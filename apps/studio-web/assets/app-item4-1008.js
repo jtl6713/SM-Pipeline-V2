@@ -23403,7 +23403,10 @@ function timedScriptAssetLabel(asset, index) {
       if (countNode) countNode.textContent = String(count);
     });
     const search = $("pipelineQuickSearch");
-    if (search && document.activeElement !== search) search.value = String(pipelineColumnFilters.output || "");
+    if (search) {
+      search.disabled = pipelineManualAllProfiles;
+      if (document.activeElement !== search) search.value = String(pipelineColumnFilters.output || "");
+    }
   }
 
   function clearPipelineColumnFilters() {
@@ -25293,8 +25296,12 @@ function timedScriptAssetLabel(asset, index) {
       }
       return;
     }
-    const cachedRows = pipelineOutputs.length ? pipelineOutputs : readPipelineOutputCache();
-    if (cachedRows.length && !target.querySelector("table")) {
+    const ownerActionView = pipelineViewFilter === "attention" || pipelineViewFilter === "manual";
+    const cachedRows = ownerActionView ? [] : (pipelineOutputs.length ? pipelineOutputs : readPipelineOutputCache());
+    if (ownerActionView && !silent) {
+      target.innerHTML = '<div class="empty">Verifying actions that require your input…</div>';
+      setPipelineLiveHint("Verifying owner actions…");
+    } else if (cachedRows.length && !target.querySelector("table")) {
       pipelineOutputs = cachedRows;
       renderOutputsTable(target, cachedRows);
       pipelineListUnverified = true;
@@ -25422,6 +25429,15 @@ function timedScriptAssetLabel(asset, index) {
       // Pipeline on screen and hold Approve All until the next successful fetch.
       if (profileAtRequest !== selectedProfileId || pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
       const message = String(e?.message || "Refresh failed");
+      if (ownerActionView) {
+        pipelineOutputs = [];
+        pipelineContentRecords = [];
+        pipelineListUnverified = true;
+        target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Retrying. ' + escapeHtml(message) + '</div>';
+        setPipelineLiveHint("Owner-action inventory unverified · retrying");
+        updatePipelineApproveAllButton();
+        return;
+      }
       const keep = (pipelineOutputs.length > 0 && target.querySelector("table"))
         ? pipelineOutputs
         : readPipelineOutputCache();
@@ -29835,6 +29851,8 @@ function timedScriptAssetLabel(asset, index) {
     }
     clearPipelineColumnFilters();
     pipelineGroupOpen.clear();
+    window.clearTimeout(pipelineGlobalSearchTimer);
+    window.clearTimeout(pipelineScheduledSearchTimer);
     pipelineGlobalSearchActive = false;
     pipelineGlobalSearchGeneration += 1;
     pipelineScheduledSearchActive = false;
