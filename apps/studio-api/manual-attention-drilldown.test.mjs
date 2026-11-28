@@ -31,7 +31,7 @@ function shaped(partial) {
   });
 }
 
-test("Music_Status Manual Action Required still counts on Home", () => {
+test("Music-only system flag does not count as owner action on Home", () => {
   const record = shaped({
     error_messages: { Music_Status: "Manual Action Required" },
   });
@@ -41,7 +41,7 @@ test("Music_Status Manual Action Required still counts on Home", () => {
     studio_state,
     platform: "TikTok",
     publish_status: "Ready to Publish",
-  }).manual_action_required, 1);
+  }).manual_action_required, 0);
 });
 
 test("Instagram Manual_Fallback Failed paints Manual Action Required", () => {
@@ -72,7 +72,7 @@ test("Worker exposes supabase manual rescue and focused modes", () => {
   const route = worker.slice(start, end);
   assert.match(route, /"manual", "attention"/);
   assert.match(route, /listSupabaseManualActionOutputs/);
-  assert.match(route, /studio_state \|\| ""\) === "Manual Action Required"/);
+  assert.match(route, /ownerManualActionReason/);
 });
 
 test("Pipeline Manual and attention use focused /api/outputs?mode= fetch", () => {
