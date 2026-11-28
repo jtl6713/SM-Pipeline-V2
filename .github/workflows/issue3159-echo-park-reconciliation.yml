@@ -6,6 +6,7 @@ on:
       - 'repair/scripts/issue3159-echo-park-reconciliation-evidence.mjs'
       - 'repair/scripts/issue3159-story11252-scheduled-probe.py'
       - 'repair/scripts/issue3159-echo-park-reconciliation-test.py'
+      - 'repair/scripts/issue3159-echo-park-reconciliation.py'
       - '.github/workflows/issue3159-echo-park-reconciliation.yml'
   push:
     branches: [main]
@@ -13,6 +14,7 @@ on:
       - 'repair/scripts/issue3159-echo-park-reconciliation-evidence.mjs'
       - 'repair/scripts/issue3159-story11252-scheduled-probe.py'
       - 'repair/scripts/issue3159-echo-park-reconciliation-test.py'
+      - 'repair/scripts/issue3159-echo-park-reconciliation.py'
       - '.github/workflows/issue3159-echo-park-reconciliation.yml'
 permissions:
   contents: read
@@ -228,19 +230,24 @@ jobs:
           python - <<'PY'
           import hashlib,json,os,re
           from pathlib import Path
-          source=Path('repair/scripts/issue3159-story11252-scheduled-probe.py')
           sha=os.environ['GITHUB_SHA']
           assert re.fullmatch(r'[0-9a-f]{40}',sha)
-          expected=hashlib.sha256(source.read_bytes()).hexdigest()
           evidence=os.environ['EVIDENCE']
           assert re.fullmatch(r'[A-Za-z0-9+/=]{1,16000}',evidence)
-          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          names=['issue3159-story11252-scheduled-probe.py','issue3159-echo-park-reconciliation.py']
           command=("$ErrorActionPreference='Stop';"
             f"$env:ISSUE3159_LA_SCHEDULE_EVIDENCE='{evidence}';"
-            "$tmp=Join-Path $env:TEMP ('issue3159-story11252-'+[guid]::NewGuid().ToString('N')+'.py');"
-            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
-            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
-            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+            "$tmp=Join-Path $env:TEMP ('issue3159-echo-park-'+[guid]::NewGuid().ToString('N'));"
+            "New-Item -ItemType Directory -Path $tmp | Out-Null;try{")
+          for name in names:
+              source=Path('repair/scripts')/name
+              expected=hashlib.sha256(source.read_bytes()).hexdigest()
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+              command+=(f"$file=Join-Path $tmp '{name}';"
+                f"Invoke-WebRequest -Uri '{url}' -OutFile $file -UseBasicParsing -TimeoutSec 55;"
+                f"if((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};")
+          command+=("& python (Join-Path $tmp 'issue3159-echo-park-reconciliation.py');"
+            "if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue}")
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           job=''
