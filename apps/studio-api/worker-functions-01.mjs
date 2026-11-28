@@ -18,6 +18,7 @@ import { studioIdeaTitleKey, studioFindRecentDuplicateTitle, studioRequiresUniqu
 import { item4EffectivePlanStatus, item4DestinationParity } from "./item4-plan-integrity.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
 import { isQueuedForPlatformDispatch } from "./overview-dispatch-counts.mjs";
+import { homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
 import {
   studioReadSource,
@@ -2933,7 +2934,7 @@ export function mapOutput(record, job = null, queueMeta = null, contentRecord = 
     ? staleInstagramPublishingDisplay(record) : null;
   if (stalePublishDisplay) studioState = stalePublishDisplay.label;
   const studioJob = job && typeof job === "object" ? job : null;
-  return {
+  const mapped = {
     id: record.id,
     created_at: record.createdTime || f(record, "Created_At") || null,
     output_id: f(record, "Output_ID"),
@@ -3048,6 +3049,8 @@ export function mapOutput(record, job = null, queueMeta = null, contentRecord = 
     creative_manifest_present: Boolean(f(record, "Creative_Render_Manifest_JSON")),
     creative_available: outputCreativeAvailable(record),
   };
+  if (typeof homeOwnerManualActionReason === "function") mapped.home_manual_action_reason = homeOwnerManualActionReason(mapped);
+  return mapped;
 }
 /*__STUDIO_WORKER_END:mapOutput__*/
 
