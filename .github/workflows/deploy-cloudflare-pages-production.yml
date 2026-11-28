@@ -244,6 +244,31 @@ jobs:
           echo "PROD_BRANCH=$PROD_BRANCH" >> "$GITHUB_ENV"
           echo "Existing production branch: $PROD_BRANCH"
 
+      # #3255 changes the owner-action read contract on both sides. The Pages
+      # release must not become live before the exact Worker release is verified.
+      - name: Require verified owner-action Worker before dependent Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq '0.6.1111-owner-manual-action-3255' apps/studio-web/index.html; then exit 0; fi
+          for attempt in $(seq 1 36); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
+              --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
+            if [[ "$state" == "success" ]]; then
+              echo "owner_action_worker_verified=$GITHUB_SHA"
+              exit 0
+            fi
+            if [[ "$state" == "failure" || "$state" == "error" ]]; then
+              echo "Dependent Worker deployment failed; refusing Pages upload." >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "Exact Worker deployment not verified; refusing Pages upload." >&2
+          exit 1
+
       - name: Deploy staged files to existing Pages production branch
         shell: bash
         run: |
