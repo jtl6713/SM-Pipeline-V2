@@ -1035,12 +1035,12 @@
     if (next === "outputs") {
       const requestedFilter = String(options.pipelineFilter || "").trim();
       pipelineViewFilter = requestedFilter || "all";
-      pipelineManualAllProfiles = pipelineViewFilter === "attention" && options.allProfilesManual === true;
-      pipelineOwnerActionRequestGeneration += 1;
       if (previous !== "outputs") {
         restorePipelineUseDefaultSchedules();
         clearDefaultSchedulesFromUnapprovedRows();
       }
+      pipelineManualAllProfiles = pipelineViewFilter === "attention" && options.allProfilesManual === true;
+      pipelineOwnerActionRequestGeneration += 1;
     }
     if (next !== "outputs") {
       pipelineManualAllProfiles = false;
