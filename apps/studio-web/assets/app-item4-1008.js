@@ -25330,7 +25330,8 @@ function timedScriptAssetLabel(asset, index) {
       if (focusedView) {
         const focusedMode = pipelineViewFilter; // Same explicit Home bucket on the server.
         const focused = await api("/api/outputs?mode=" + focusedMode, { timeoutMs: 15000, retries: 1 });
-        if (profileAtRequest !== selectedProfileId || pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
+        if (profileAtRequest !== selectedProfileId) return;
+      if (pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
         if (!Array.isArray(focused?.records)) throw new Error("Pipeline drill-down was not verified");
         if ((focusedMode === "manual" || focusedMode === "attention") && focused.complete !== true) throw new Error("Owner-action inventory incomplete");
         pipelineOutputs = focused.records;
@@ -25427,7 +25428,8 @@ function timedScriptAssetLabel(asset, index) {
     } catch (e) {
       // A short Airtable pause must not blank the list. Keep the last verified
       // Pipeline on screen and hold Approve All until the next successful fetch.
-      if (profileAtRequest !== selectedProfileId || pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
+      if (profileAtRequest !== selectedProfileId) return;
+      if (pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
       const message = String(e?.message || "Refresh failed");
       if (ownerActionView) {
         pipelineOutputs = [];
