@@ -9,8 +9,8 @@ BASE = Path.cwd() / "Services" / "pipeline-runner" / "service"
 PROJECT = "https://vkwvscgisqsbuwagdvtb.supabase.co"
 LIMIT = 24 * 1024 * 1024
 TARGETS = (
-    ("museum", "recJq3RjwfjQvwCuK", "1NWgTiLdQZ1wv3hK-AGeQv2S-tgewZnwE", "Guggenheim", "Manhattan"),
-    ("gantry", "recsuMTFNjxQt7CzS", "1lcwH0Ote_NK70j6H9S9dniyd3vPH5FPB", "Gantry Plaza State Park", "Queens"),
+    ("museum", "recJq3RjwfjQvwCuK", "1NWgTiLdQZ1wv3hK-AGeQv2S-tgewZnwE", "Guggenheim", "Manhattan", "recsWRKW12l8WiANr", "1UD1qZXvPRPOz0SaTJEk4GKAaZPj_irh9", "Solomon R Guggenheim Museum 1", 846157, "ITEM4-VARIANT-fill-crop-v2-recDY7xo59rm9K5Dr-948b367818cf476297-9x16"),
+    ("gantry", "recsuMTFNjxQt7CzS", "1lcwH0Ote_NK70j6H9S9dniyd3vPH5FPB", "Gantry Plaza State Park", "Queens", "reclWH8llHZsjjaD8", "1jycNrjtaTUFuPz0T5cbryDN53GHJZO1Z", "Gantry Plaza State Park 5", 47529, "ITEM4-VARIANT-fill-crop-v2-rec7QEqdllW3hFa6h-d5cdc0a5f45b44f3be-9x16"),
 )
 def require(ok, reason):
     if not ok:
@@ -28,6 +28,18 @@ def stream_exact_media(response, path, expected_size):
             require(n <= expected_size, "source_byte_budget")
             f.write(chunk)
     require(n == expected_size, "source_length_mismatch")
+
+def verify_variant_size(row, original, expected_size, original_id, original_drive, original_name, transfer_id):
+    meta = row.get("metadata") or {}
+    if isinstance(meta, str):
+        meta = json.loads(meta)
+    require(row.get("file_size_bytes") == original.get("file_size_bytes") == expected_size
+            and original.get("airtable_record_id") == original_id
+            and original.get("google_drive_file_id") == original_drive
+            and original.get("asset_name") == original_name
+            and row.get("google_drive_file_id") != original_drive
+            and meta.get("studio_transfer_id") == transfer_id, "variant_size_provenance_changed")
+
 
 def inspect(path):
     Image.MAX_IMAGE_PIXELS = 25_000_000
@@ -64,8 +76,10 @@ def main():
         rows = r.json()
         require(len(rows) == 1 and rows[0]["airtable_record_id"] == ident, "row_identity")
         return rows[0]
-    for topic, ident, drive_id, place, district in TARGETS:
+    for topic, ident, drive_id, place, district, original_id, original_drive, original_name, original_size, transfer_id in TARGETS:
         row = read(ident)
+        original = read(original_id)
+        verify_variant_size(row, original, original_size, original_id, original_drive, original_name, transfer_id)
         meta = row.get("metadata") or {}
         if isinstance(meta, str):
             meta = json.loads(meta)
@@ -76,22 +90,27 @@ def main():
         with tempfile.TemporaryDirectory(prefix="3159-nyc-source-") as tmp:
             path = Path(tmp) / "source.jpg"
             with g.resource_slot("transfer", key="3159-nyc-source-" + topic, limit=1, wait_seconds=5):
-                fields = "id,size,mimeType,trashed"
+                fields = "id,size,mimeType,trashed,md5Checksum"
                 dm = drive.get_file(drive_id, fields=fields)
                 size = int(dm.get("size") or 0)
                 require(dm.get("id") == drive_id and dm.get("trashed") is False and dm.get("mimeType") == "image/jpeg"
                         and 0 < size <= LIMIT, "drive_identity")
-                if row["file_size_bytes"] is not None:
-                    require(int(row["file_size_bytes"]) == size, "canonical_size_mismatch")
+                # These two exact variant rows inherited the original photo size.
+                # Drive size and checksum govern the actual transformed bytes.
+                require(re.fullmatch(r"[a-f0-9]{32}", str(dm.get("md5Checksum") or "")), "drive_checksum_missing")
                 with requests.get("https://www.googleapis.com/drive/v3/files/" + drive_id,
                     params={"alt": "media", "supportsAllDrives": "true"},
                     headers={"Authorization": "Bearer " + drive.access_token()},
                     stream=True, timeout=(5,45), allow_redirects=False) as response:
                     stream_exact_media(response, path, size)
+                with path.open("rb") as f:
+                    actual_md5 = hashlib.file_digest(f, "md5").hexdigest()
+                require(actual_md5 == dm["md5Checksum"], "drive_checksum_mismatch")
                 require(drive.get_file(drive_id, fields=fields) == dm, "drive_metadata_changed")
             evidence = inspect(path)
-        require(read(ident) == row, "canonical_changed")
+        require(read(ident) == row and read(original_id) == original, "canonical_changed")
         print("RECOVERY3159_NYC_SOURCE=" + json.dumps({"topic": topic, "asset": ident, **evidence,
+            "catalog_original_size": original_size, "drive_variant_size": size, "drive_md5_verified": True,
             "canonical_unchanged": True, "output_writes": 0, "provider_writes": 0}, separators=(",", ":")), flush=True)
     print("RECOVERY3159_NYC_SOURCE_PROOF=PASS", flush=True)
 
