@@ -72,7 +72,8 @@ test("Worker exposes supabase manual rescue and focused modes", () => {
   const route = worker.slice(start, end);
   assert.match(route, /"manual", "attention"/);
   assert.match(route, /listSupabaseManualActionOutputs/);
-  assert.match(route, /ownerManualActionReason/);
+  assert.match(route, /homeOwnerManualActionReason\(output\)/);
+  assert.match(route, /Boolean\(row\.home_manual_action_reason\)/);
 });
 
 test("Pipeline Manual and attention use focused /api/outputs?mode= fetch", () => {
