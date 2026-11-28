@@ -1926,9 +1926,12 @@ export async function listSupabaseFocusedExceptionOutputs(env, {
  * columns + error_messages bag fields. Callers still run mapOutput /
  * studio_state === "Manual Action Required" for the final badge gate.
  */
-export async function listSupabaseManualActionOutputs(env, { profileAirtableId, limit = 100 } = {}) {
+export async function listSupabaseManualActionOutputs(env, { profileAirtableId, limit = 100, strict = false } = {}) {
   const profileId = await resolveSupabaseProfileId(env, profileAirtableId);
-  if (!profileId) return [];
+  if (!profileId) {
+    if (strict) throw new Error("Manual action profile unavailable");
+    return [];
+  }
   const capped = Math.max(1, Math.min(500, Number(limit) || 100));
   const manualPublish = encodeDeskLogicValue("Manual Publish Required");
   const musicManual = encodeDeskLogicValue("Manual Action Required");
@@ -1940,6 +1943,7 @@ export async function listSupabaseManualActionOutputs(env, { profileAirtableId, 
     `publish_status.eq.${manualPublish}`,
     "tiktok_draft_status.ilike.*Manual Action*",
     "tiktok_draft_status.ilike.*Manual Fallback*",
+    "tiktok_draft_status.ilike.*Manual Completion Received*",
     `error_messages->>Manual_Completion_Status.eq.${completionRequired}`,
     `error_messages->>Music_Status.eq.${musicManual}`,
     "error_messages->>Manual_Fallback_Required.eq.true",
@@ -1953,11 +1957,27 @@ export async function listSupabaseManualActionOutputs(env, { profileAirtableId, 
     + "&do_not_publish=eq.false&test_run_id=is.null"
     + `&${openStatus}&${openPublish}&${blankPost}&${blankManualUrl}`
     + `&or=(${manualFlags})`
-    + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=${capped}`;
-  const rows = await supabaseRest(env, path).catch((error) => {
+    + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast,id.asc&limit=${capped}`;
+  let rows = [];
+  try {
+    if (strict) {
+      // Focused owner queue cannot silently return an empty or truncated
+      // census. Read deterministic bounded pages; fail visibly if incomplete.
+      for (let offset = 0; offset < 2000; offset += capped) {
+        const page = await supabaseRest(env, path + "&offset=" + offset);
+        if (!Array.isArray(page)) throw new Error("Manual action census unavailable");
+        rows.push(...page);
+        if (page.length < capped) break;
+        if (offset + capped >= 2000) throw new Error("Manual action census exceeds safe scan budget");
+      }
+    } else {
+      rows = await supabaseRest(env, path);
+    }
+  } catch (error) {
+    if (strict) throw error;
     console.warn("supabase manual-action scan failed", error);
     return [];
-  });
+  }
   return stripDeletedDuplicateOutputRecords(
     (rows || []).map((row) => airtableShapedOutputFromSupabase(flattenOutputRow(row))).filter((row) => row?.id),
   );
