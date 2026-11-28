@@ -34,7 +34,7 @@ import { readyProductionEnqueue } from "./ready-production-queue.mjs";
 import { exploreIdeaNeedsApproval, ideaPhotoMatchingSlaFinding, selectProfileFairIdeaPhotoCandidates, photoMatchSkippableOverlayReview } from "./idea-photo-wait.mjs";
 import { persistVerifiedRecoveryInAirtable } from "./qa-recovery-ledger.mjs";
 import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
-import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction } from "./profile-summary-classification.mjs";
+import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
 import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS } from "./submitted-approval-recovery.mjs";
@@ -2709,12 +2709,13 @@ export async function listOutputs(request, env, url, authorization, ctx = null) 
     const observedAt = Date.now();
     // Home Manual / Needs attention must not depend on newest-250. Under
     // supabase SoR, scan platform_outputs; Airtable stays archive-only.
-    if (manualFocused
-      && studioPipelineReadSource(env) === "supabase"
-      && studioSupabaseConfigured(env)) {
+    if (manualFocused) {
+      if (studioPipelineReadSource(env) !== "supabase" || !studioSupabaseConfigured(env))
+        throw new HttpError(503, "Supabase owner-action drill-down unavailable");
       const rows = await listSupabaseManualActionOutputs(env, {
         profileAirtableId: profile.id,
         limit: 200,
+        strict: true,
       });
       const labels = await pipelineContentLabelsById(
         env, profile, studioPipelineContentIdsFromOutputs(rows));
@@ -2726,18 +2727,17 @@ export async function listOutputs(request, env, url, authorization, ctx = null) 
           ...output,
           home_exception_kind: homeApprovedExceptionKind(output, observedAt),
           home_failed: homeIsUnpublishedFailure(output),
+          home_manual_action_reason: homeOwnerManualActionReason(output),
         };
       });
-      const matched = stripDeletedDuplicateOutputRecords(mapped).filter((row) => (
-        String(row?.studio_state || "") === "Manual Action Required"
-      ));
+      const matched = stripDeletedDuplicateOutputRecords(mapped).filter((row) => Boolean(row.home_manual_action_reason));
       return respond(request, env, {
         ok: true,
         records: matched,
         count: matched.length,
         profile: mapStudioContentProfile(profile),
         read_source: "supabase",
-        complete: rows.length < 200,
+        complete: true,
         scanned_at: new Date(observedAt).toISOString(),
         mode: focusedMode,
       });

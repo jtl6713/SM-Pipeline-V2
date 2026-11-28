@@ -221,6 +221,7 @@
 
   function actionCount(row, kind, label, countOverride = row?.[kind]) {
     const value = Number(countOverride) || 0;
+    if (value && !row?.id && kind === "manual") return `<button type="button" class="overview-action-count" data-overview-profile="" data-overview-action="manual" aria-label="Open manual action required across all profiles">${value}</button>`;
     if (!value || !row?.id) return String(value);
     return `<button type="button" class="overview-action-count" data-overview-profile="${esc(row.id)}" data-overview-action="${esc(kind)}" aria-label="Open ${esc(label)} for ${esc(row.name)}">${value}</button>`;
   }
@@ -281,6 +282,10 @@
     const view = ["approved_past_due", "approved_missing_date"].includes(kind) ? kind
       : kind === "approval" ? "approval" : kind === "failed" ? "failed" : "attention";
     if (typeof window.studioOpenPipelineFilter === "function") {
+      if (kind === "manual" && !profileId) {
+        window.studioOpenPipelineFilter("attention", { allProfilesManual: true });
+        return;
+      }
       window.studioOpenPipelineFilter(view, { profileId: profileId || "" });
       return;
     }

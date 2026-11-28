@@ -47,3 +47,21 @@ test("Home city-specific counts link to output-specific Pipeline filters", () =>
   assert.match(app, /if \(profileAtRequest !== selectedProfileId\) return;/);
   assert.match(app, /if \(pipelineViewFilter === "approved_past_due" \|\| pipelineViewFilter === "approved_missing_date"\) return true;/);
 });
+
+
+test("Owner-action drill-down uses server classification, not a rendered badge", () => {
+  const begin = app.indexOf("function pipelineRecordMatchesFilter(");
+  const end = app.indexOf("function pipelineQuickFilterCount(", begin);
+  assert.ok(begin >= 0 && end > begin);
+  const filter = new Function("pipelineStudioStateLabel", "pipelineRenderLabel", "pipelinePublishStatusLabel",
+    app.slice(begin, end) + "\nreturn pipelineRecordMatchesFilter;")(
+    () => "Ready for Render", () => "", () => "");
+  assert.equal(filter({ studio_state: "Manual Action Required" }, "attention"), false);
+  assert.equal(filter({ studio_state: "Draft Delivered", home_manual_action_reason: "Paste TikTok URL" }, "attention"), true);
+  assert.equal(filter({ home_manual_action_reason: "Paste TikTok URL" }, "manual"), true);
+  assert.match(overview, /allProfilesManual: true/);
+  assert.match(app, /async function refreshAllProfileOwnerActions/);
+  assert.match(app, /mode=manual&profile=/);
+  assert.match(app, /data-owner-action-profile/);
+  assert.match(app, /Owner-action inventory incomplete/);
+});

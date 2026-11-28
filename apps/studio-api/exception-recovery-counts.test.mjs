@@ -22,7 +22,7 @@ test("uses Home canonical failure, past due, no date, manual and hold predicates
  assert.equal(actual.totals.approved_past_due,1);
  assert.equal(actual.totals.approved_missing_date,1);
  assert.equal(actual.totals.failed,1);
- assert.equal(actual.totals.manual_action_required,1);
+ assert.equal(actual.totals.manual_action_required,0);
  assert.equal(actual.totals.held_deferred,1);
  assert.equal(actual.comparisons.approved_past_due.status,"mismatch");
  assert.equal(actual.comparisons.approved_past_due.missing_in_quality_agent,1);
@@ -132,7 +132,7 @@ test("global Exception Recovery census keeps emailed TikTok drafts in Manual Nee
    r("recBBBBBBBBBBBBBB",base)];
  const data=reconcileExceptionCensus(rows,mapOutput,{atMs:cutoff});
  assert.equal(data.totals.approved_past_due,1);
- assert.equal(data.totals.manual_action_required,2);
+ assert.equal(data.totals.manual_action_required,1);
  assert.equal(data.exception_items.filter(x=>x.categories.includes("approved_past_due")).length,1);
  assert.equal(data.exception_items.find(x=>x.record_id===rows[0].id),undefined);
 });

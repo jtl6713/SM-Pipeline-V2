@@ -121,11 +121,12 @@ test("durable V6 excludes emailed TikTok draft but preserves Manual Needed and u
   assert.equal(row.approved_unpublished, 2);
   assert.deepEqual(row.approved_calendar_slots.TikTok, []);
   assert.equal(makeV6([stillDue], at).approved_past_due, 1);
+  assert.equal(makeV6([stillDue], at).manual, 0);
 });
 
 
 test("durable summary version invalidates pre-email-handoff calendar dates", () => {
   const source = readFileSync(new URL("./profile-summary-do.mjs", import.meta.url), "utf8");
-  assert.match(source, /v8_home_ready_inventory_v1/);
+  assert.match(source, /v9_owner_manual_action_v1/);
   assert.match(source, /putMeta\("future_count_reconcile_required", "true"\)/);
 });

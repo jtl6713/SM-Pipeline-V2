@@ -284,6 +284,8 @@
   let pipelineContentVisibleIds = [];
   let pipelineContentPagingProfile = "";
   let pipelineListExceptionScope = false;
+  let pipelineManualAllProfiles = false;
+  let pipelineOwnerActionRequestGeneration = 0;
   let pipelineListUnverified = false;
   let pipelineContentRecords = [];
   let pipelineScheduleGridRecords = [];
@@ -351,7 +353,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1110-factory-resume-pending-3159";
+  const BUILD_ID = "item4-0.6.1111-owner-manual-action-3255";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -517,7 +519,12 @@
       || pathname.startsWith("/api/operations/");
     if (!scoped) return path;
     const params = new URLSearchParams(qIndex === -1 ? "" : path.slice(qIndex + 1));
-    params.set("profile", selectedProfileId);
+    // Only the read-only manual inventory may explicitly request another
+    // authorized profile; row writes still use the normal profile identity.
+    const readOnlyManualProfile = pathname === "/api/outputs"
+      && params.get("mode") === "manual"
+      && studioProfiles.some((profile) => profile.id === params.get("profile"));
+    if (!readOnlyManualProfile) params.set("profile", selectedProfileId);
     return `${pathname}?${params.toString()}`;
   }
 
@@ -728,6 +735,8 @@
   function applyStudioProfile(profile, { reload = false } = {}) {
     if (!profile) return;
     if (selectedProfileId !== profile.id) {
+      pipelineManualAllProfiles = false;
+      pipelineOwnerActionRequestGeneration += 1;
       profileFeedbackRevision += 1;
       clearProfileScopedFeedback();
       pipelineOutputs = [];
@@ -1030,8 +1039,12 @@
         restorePipelineUseDefaultSchedules();
         clearDefaultSchedulesFromUnapprovedRows();
       }
+      pipelineManualAllProfiles = pipelineViewFilter === "attention" && options.allProfilesManual === true;
+      pipelineOwnerActionRequestGeneration += 1;
     }
     if (next !== "outputs") {
+      pipelineManualAllProfiles = false;
+      pipelineOwnerActionRequestGeneration += 1;
       clearPipelineColumnFilters();
       stopPipelinePoll();
     }
@@ -23341,10 +23354,9 @@ function timedScriptAssetLabel(asset, index) {
     if (!filter || filter === "all") return true;
     if (filter === "approved_past_due" || filter === "approved_missing_date") return pipelineApprovedExceptionKind(record) === filter;
     if (filter === "published") return studio === "Published" || state === "Published";
-    // Same predicate as All Profiles manual_action_required. A stored post URL
-    // makes pipelineStudioStateLabel return Published, so the click-through
-    // cannot keep a row the overview has already cleared.
-    if (filter === "attention" || filter === "manual") return studio === "Manual Action Required";
+    // The server computes this from the very same owner-action predicate as Home.
+    // Never use a display badge: a stale render label may hide a real handoff.
+    if (filter === "attention" || filter === "manual") return Boolean(record?.home_manual_action_reason);
     if (filter === "failed") return typeof record?.home_failed === "boolean"
       ? record.home_failed
       : state === "Failed" || /failed|error/i.test(render) || /failed|error/i.test(publish);
@@ -23391,7 +23403,10 @@ function timedScriptAssetLabel(asset, index) {
       if (countNode) countNode.textContent = String(count);
     });
     const search = $("pipelineQuickSearch");
-    if (search && document.activeElement !== search) search.value = String(pipelineColumnFilters.output || "");
+    if (search) {
+      search.disabled = pipelineManualAllProfiles;
+      if (document.activeElement !== search) search.value = String(pipelineColumnFilters.output || "");
+    }
   }
 
   function clearPipelineColumnFilters() {
@@ -23512,6 +23527,8 @@ function timedScriptAssetLabel(asset, index) {
       pipelineViewFilter === "approved_past_due"
       || pipelineViewFilter === "approved_missing_date"
       || pipelineViewFilter === "rendering"
+      || pipelineViewFilter === "attention"
+      || pipelineViewFilter === "manual"
     ) {
       return all.filter((record) => pipelineRecordMatchesFilter(record)
         && pipelineRecordMatchesColumnFilters(record, pipelineColumnFilters, all));
@@ -23669,6 +23686,7 @@ function timedScriptAssetLabel(asset, index) {
   function isPipelineGroupExpanded(key, { isNewest = false, isArchived = false } = {}) {
     if (pipelineGroupOpen.has(key)) return pipelineGroupOpen.get(key);
     if (isArchived) return false;
+    if (pipelineViewFilter === "attention" || pipelineViewFilter === "manual") return true;
     if (pipelineViewFilter === "approved_past_due" || pipelineViewFilter === "approved_missing_date") return true;
     return Boolean(isNewest);
   }
@@ -23962,9 +23980,10 @@ function timedScriptAssetLabel(asset, index) {
     const render = String(pipelineRenderLabel(record) || "—");
     const review = String(record?.review_status || "—");
     const publish = String(pipelinePublishStatusLabel(record) || "—");
+    const ownerReason = record?.home_manual_action_reason ? `<div class="pipeline-owner-action-reason">${escapeHtml(record.home_manual_action_reason)}</div>` : "";
     // Keep render/review/publish detail in the DOM for operators and hermetic
     // assertions; CSS may hide .pipeline-status-detail in the dense Pipeline table.
-    return `<div class="pipeline-status-stack">${badge(pipelineStudioStateLabel(record))}<div class="pipeline-status-detail"><span title="Render status">${escapeHtml(render)}</span><span title="Review status">${escapeHtml(review)}</span><span title="Publish status">${escapeHtml(publish)}</span></div>${pipelineTiktokCompleteCell(record)}${pipelineYoutubeCompleteCell(record)}${pipelineMetaCompleteCell(record)}</div>`;
+    return `<div class="pipeline-status-stack">${badge(pipelineStudioStateLabel(record))}<div class="pipeline-status-detail"><span title="Render status">${escapeHtml(render)}</span><span title="Review status">${escapeHtml(review)}</span><span title="Publish status">${escapeHtml(publish)}</span></div>${ownerReason}${pipelineTiktokCompleteCell(record)}${pipelineYoutubeCompleteCell(record)}${pipelineMetaCompleteCell(record)}</div>`;
   }
 
   function renderOutputsTable(target, records) {
@@ -25214,6 +25233,39 @@ function timedScriptAssetLabel(asset, index) {
     refreshPipelineOutputs({ force: true }).finally(schedulePipelinePoll);
   }
 
+  // All-profile totals are a read-only inventory. Never render cross-profile
+  // write controls; switch to the owning city before opening its action forms.
+  async function refreshAllProfileOwnerActions(target, generation) {
+    const profiles = studioProfiles.filter((profile) => Boolean(profile.id));
+    if (!profiles.length) throw new Error("Authorized profiles unavailable");
+    const rows = [];
+    for (const profile of profiles) {
+      const result = await api("/api/outputs?mode=manual&profile=" + encodeURIComponent(profile.id), { timeoutMs: 15000, retries: 1 });
+      if (generation !== pipelineOwnerActionRequestGeneration || !pipelineManualAllProfiles) return;
+      if (result?.complete !== true || !Array.isArray(result.records)) throw new Error("Owner-action inventory incomplete for " + (profile.city_label || profile.name || profile.id));
+      for (const record of result.records) {
+        if (record.home_manual_action_reason) rows.push({ profile, record });
+      }
+    }
+    if (generation !== pipelineOwnerActionRequestGeneration || !pipelineManualAllProfiles) return;
+    pipelineOutputs = [];
+    pipelineContentRecords = [];
+    pipelineListExceptionScope = true;
+    pipelineListUnverified = false;
+    updatePipelineQuickTabs(rows.map(({ record }) => record));
+    updatePipelineContentControls();
+    updatePipelineFilterBar(rows.length);
+    target.innerHTML = rows.length
+      ? '<div class="pipeline-stale-note">All profiles · select the owning city to complete an action.</div><table class="pipeline-table"><thead><tr><th>Profile</th><th>Output</th><th>Action required</th><th>Open</th></tr></thead><tbody>'
+        + rows.map(({ profile, record }) => `<tr><td>${escapeHtml(profile.city_label || profile.name || "")}</td><td>#${escapeHtml(String(record.output_id || ""))} · ${escapeHtml(record.content_title || record.platform || "")}</td><td>${escapeHtml(record.home_manual_action_reason)}</td><td><button type="button" class="secondary-button" data-owner-action-profile="${escapeHtml(profile.id)}">Open city actions</button></td></tr>`).join("")
+        + '</tbody></table>'
+      : '<div class="empty pipeline-compact-empty">No owner actions required across all profiles.</div>';
+    target.querySelectorAll("[data-owner-action-profile]").forEach((button) => {
+      button.addEventListener("click", () => window.studioOpenPipelineFilter("attention", { profileId: button.dataset.ownerActionProfile }));
+    });
+    setPipelineLiveHint("Authoritative all-profile manual action · " + rows.length + " matching outputs · refreshed");
+  }
+
   async function refreshPipelineOutputs({ silent = false, force = false } = {}) {
     const target = $("outputsList");
     if (!target) return;
@@ -25228,8 +25280,28 @@ function timedScriptAssetLabel(asset, index) {
     }
     const profileAtRequest = selectedProfileId;
     const pageScopeAtRequest = pipelineContentPageScope();
-    const cachedRows = pipelineOutputs.length ? pipelineOutputs : readPipelineOutputCache();
-    if (cachedRows.length && !target.querySelector("table")) {
+    const ownerActionGeneration = ++pipelineOwnerActionRequestGeneration;
+    if (pipelineManualAllProfiles) {
+      try {
+        if (!silent) target.innerHTML = '<div class="empty">Loading owner actions across all profiles…</div>';
+        await refreshAllProfileOwnerActions(target, ownerActionGeneration);
+      } catch (error) {
+        if (ownerActionGeneration === pipelineOwnerActionRequestGeneration && pipelineManualAllProfiles) {
+          pipelineListUnverified = true;
+          target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Retrying. ' + escapeHtml(error?.message || String(error)) + '</div>';
+          setPipelineLiveHint("Owner-action inventory unverified · retrying");
+        }
+      } finally {
+        pipelinePollInFlight = false;
+      }
+      return;
+    }
+    const ownerActionView = pipelineViewFilter === "attention" || pipelineViewFilter === "manual";
+    const cachedRows = ownerActionView ? [] : (pipelineOutputs.length ? pipelineOutputs : readPipelineOutputCache());
+    if (ownerActionView && !silent) {
+      target.innerHTML = '<div class="empty">Verifying actions that require your input…</div>';
+      setPipelineLiveHint("Verifying owner actions…");
+    } else if (cachedRows.length && !target.querySelector("table")) {
       pipelineOutputs = cachedRows;
       renderOutputsTable(target, cachedRows);
       pipelineListUnverified = true;
@@ -25259,7 +25331,9 @@ function timedScriptAssetLabel(asset, index) {
         const focusedMode = pipelineViewFilter; // Same explicit Home bucket on the server.
         const focused = await api("/api/outputs?mode=" + focusedMode, { timeoutMs: 15000, retries: 1 });
         if (profileAtRequest !== selectedProfileId) return;
+      if (pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
         if (!Array.isArray(focused?.records)) throw new Error("Pipeline drill-down was not verified");
+        if ((focusedMode === "manual" || focusedMode === "attention") && focused.complete !== true) throw new Error("Owner-action inventory incomplete");
         pipelineOutputs = focused.records;
         pipelineListExceptionScope = true;
         pipelineContentRecords = [];
@@ -25355,7 +25429,17 @@ function timedScriptAssetLabel(asset, index) {
       // A short Airtable pause must not blank the list. Keep the last verified
       // Pipeline on screen and hold Approve All until the next successful fetch.
       if (profileAtRequest !== selectedProfileId) return;
+      if (pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
       const message = String(e?.message || "Refresh failed");
+      if (ownerActionView) {
+        pipelineOutputs = [];
+        pipelineContentRecords = [];
+        pipelineListUnverified = true;
+        target.innerHTML = '<div class="error" role="alert">Owner-action inventory unavailable. Retrying. ' + escapeHtml(message) + '</div>';
+        setPipelineLiveHint("Owner-action inventory unverified · retrying");
+        updatePipelineApproveAllButton();
+        return;
+      }
       const keep = (pipelineOutputs.length > 0 && target.querySelector("table"))
         ? pipelineOutputs
         : readPipelineOutputCache();
@@ -29703,6 +29787,8 @@ function timedScriptAssetLabel(asset, index) {
   restorePipelineUseDefaultSchedules();
   document.querySelectorAll("[data-pipeline-quick-view]").forEach((button) => {
     button.addEventListener("click", () => {
+      pipelineManualAllProfiles = false;
+      pipelineOwnerActionRequestGeneration += 1;
       pipelineViewFilter = String(button.dataset.pipelineQuickView || "all");
       pipelineOpenSingleOnLoad = false;
       window.clearTimeout(pipelineScheduledSearchTimer);
@@ -29766,7 +29852,14 @@ function timedScriptAssetLabel(asset, index) {
       if (target) target.innerHTML = "";
     }
     clearPipelineColumnFilters();
-    showStudioPage("outputs", { pipelineFilter: String(filter || "approval").trim() || "approval" });
+    pipelineGroupOpen.clear();
+    window.clearTimeout(pipelineGlobalSearchTimer);
+    window.clearTimeout(pipelineScheduledSearchTimer);
+    pipelineGlobalSearchActive = false;
+    pipelineGlobalSearchGeneration += 1;
+    pipelineScheduledSearchActive = false;
+    pipelineScheduledSearchGeneration += 1;
+    showStudioPage("outputs", { pipelineFilter: String(filter || "approval").trim() || "approval", allProfilesManual: options.allProfilesManual === true });
   };
   async function refreshPipelineScheduledSearch(needle) {
     const generation = ++pipelineScheduledSearchGeneration;
