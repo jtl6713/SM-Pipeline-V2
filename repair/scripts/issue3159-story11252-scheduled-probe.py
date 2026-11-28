@@ -29,6 +29,7 @@ LOCAL = "http://127.0.0.1:3350"
 REMOTION = "http://127.0.0.1:3333"
 GATE = dt.datetime(2026,11,28,7,tzinfo=dt.timezone.utc)
 PHASE = "init"
+RECONCILIATION = "SM_Issue3159_Legacy_Schedule_Reconciliation"
 
 def require(value, reason):
     if not value: raise RuntimeError(reason)
