@@ -57,7 +57,7 @@ def require_receipt(row):
 
 def target_fence(row):
     require(row["airtable_record_id"] in PAIR and row["output_number"]==PAIR[row["airtable_record_id"]]
-        and row["do_not_publish"] is False and row["auto_publish_enabled"] in (None, False)
+        and row["do_not_publish"] is False and row["auto_publish_enabled"] is False
         and row["review_status"] not in ("Approved","Final Approved")
         and row["output_status"] in ("In Production","Ready for Review")
         and row["publish_status"]=="Not Ready"
@@ -68,6 +68,11 @@ def target_fence(row):
     require(not any(bag.get(k) for k in ("Production_Approved_At","Platform_Post_ID","Platform_Media_ID","IG_Story_Container_ID","IG_Story_Post_ID","Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Locked_At")),"target_attempt_evidence")
     require(not any(str(bag.get(k) or "") not in ("","0") for k in ("Publish_Attempt_Count","Studio_Publish_Dispatch_Count")),"target_attempt_counter")
     require_receipt(row)
+    archived=bag.get("SM_Issue3159_Legacy_Schedule_Reconciliation")
+    require(isinstance(archived,dict) and archived.get("output_number")==row["output_number"]
+            and archived.get("publication_authorized") is False
+            and archived.get("approved") is False
+            and archived.get("prior_scheduled_post_date"),"legacy_schedule_archive_missing")
 
 # Only these two independently identified, never-approved blocked outputs.
 # Archive the exact legacy values before changing the operational schedule field.
@@ -150,8 +155,9 @@ def reconcile_legacy_pair(before, read_rows, patch_row, proof, now):
     validate_schedule_evidence(proof,now)
     patches={i:legacy_patch(before[i],i,proof) for i in PAIR}
     for ident in PAIR:
-        require(read_rows()==before if ident==TARGET else
-                all(read_rows()[i]==before[i] for i in SIBLINGS|{ident}),"legacy_baseline_drift")
+        live=read_rows()
+        require(live==before if ident==TARGET else
+                all(live[i]==before[i] for i in SIBLINGS|{ident}),"legacy_baseline_drift")
         row=before[ident]
         selector={"id":"eq."+row["id"],"airtable_record_id":"eq."+ident,"updated_at":"eq."+row["updated_at"],
                   "content_item_id":"eq."+PARENT_UUID,"content_profile_id":"eq."+PROFILE_UUID,
