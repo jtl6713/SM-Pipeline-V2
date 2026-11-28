@@ -13,7 +13,6 @@ p=Path(__file__).with_name("issue3159-story11252-scheduled-probe.py")
 spec=importlib.util.spec_from_file_location("echo_park_probe",p)
 probe=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
-from types import SimpleNamespace
 TARGET,PAIR,SIBLINGS,PARENT,PROJECT,FINGERPRINT=(probe.TARGET,probe.PAIR,probe.SIBLINGS,probe.PARENT,probe.PROJECT,probe.FINGERPRINT)
 require,require_receipt,receipt,target_fence=(probe.require,probe.require_receipt,probe.receipt,probe.target_fence)
 
