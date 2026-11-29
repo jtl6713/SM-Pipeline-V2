@@ -458,12 +458,14 @@ def process_request(
     timeline = timed_script_from_request(request)
     measured_timeline = None
     segment_seconds: list[float] = []
-    voice_id = resolve_content_voice_id(item)
-    spoken_script = field_str(item, "Voiceover_Script")
     from p2.voiceover_floor import lengthen_voiceover_script, speak_until_minimum
 
     with content_tts_lock(item["id"]):
         item = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
+        voice_id = resolve_content_voice_id(item, client=client)
+        spoken_script = field_str(item, "Voiceover_Script")
+        request = _narration_request(client, item)
+        timeline = timed_script_from_request(request)
         if field_str(item, "Voiceover_URL"):
             return {
                 **preview,
@@ -529,6 +531,19 @@ def process_request(
                 "skipped_tts": True,
             }
         item = claimed
+        source_script = spoken_script
+
+        def assert_current_voice_claim() -> None:
+            fresh = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
+            if (resolve_content_voice_id(fresh, client=client) != voice_id
+                    or field_str(fresh, "Voiceover_Script") != source_script
+                    or field_str(fresh, "Voiceover_Normalization_Details").strip() != lease
+                    or field_str(fresh, "Voiceover_URL")):
+                raise RuntimeError("Narration profile, script or generation claim changed; reconcile exact attempt")
+
+        def synthesize_current(text: str, *, voice_id: str, speed: float = 1.0) -> bytes:
+            assert_current_voice_claim()
+            return synthesize_voiceover_by_id(text, voice_id=voice_id, speed=speed)
 
         if timeline and timeline.get("segments"):
             # Per-scene TTS + measured durations. One pass per scene, then the
@@ -547,7 +562,7 @@ def process_request(
             raw_mp3, measured_timeline, segment_seconds = synthesize_timed_script_voiceover(
                 timeline,
                 voice_id=voice_id,
-                synthesize=synthesize_voiceover_by_id,
+                synthesize=synthesize_current,
                 normalize_segment=_normalize_timed_scene,
             )
             norm_payload, normalized_mp3 = normalize_voiceover(
@@ -560,7 +575,7 @@ def process_request(
             speed = speech_speed_for_timeline(timeline)
 
             def _synthesize(script: str) -> bytes:
-                return synthesize_voiceover_by_id(script, voice_id=voice_id, speed=speed)
+                return synthesize_current(script, voice_id=voice_id, speed=speed)
 
             def _normalize(raw: bytes):
                 return normalize_voiceover(
@@ -629,6 +644,7 @@ def process_request(
                     content_item=item,
                     request=request,
                 )
+        assert_current_voice_claim()
         voice_file = drive.upload_and_share(
             VOICEOVER_DRIVE_FOLDER_ID,
             f"{content_id}_voice_normalized.mp3",
@@ -645,6 +661,7 @@ def process_request(
         # failure must not leave Voiceover_URL blank, or the next pass buys
         # the same sentence again.
         voice_link = voice_file.get("webContentLink") or drive_voiceover_url(voice_file, voice_file.get("id") or "")
+        assert_current_voice_claim()
         # The id and URL land first. A later thumbnail or duration failure
         # must still leave a file the next pass can reuse.
         client.update_record(
