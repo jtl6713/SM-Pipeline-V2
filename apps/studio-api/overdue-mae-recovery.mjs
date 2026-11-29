@@ -1,4 +1,6 @@
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
+import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
+import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
 import { archivedHoldMaeEvidence, ARCHIVED_HOLD_EVIDENCE } from "./archived-hold-mae.mjs";
 import { explicitGalleryHoldMaeEvidence, verifyExplicitGalleryPackage, EXPLICIT_GALLERY_HOLD_EVIDENCE } from "./explicit-gallery-hold-mae.mjs";
 import { explicitStoryHoldMaeEvidence, EXPLICIT_STORY_HOLD_EVIDENCE } from "./explicit-story-hold-mae.mjs";
@@ -418,6 +420,33 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     const found=await bucket.get(key);
     return !!found&&JSON.stringify(JSON.parse(await found.text()))===JSON.stringify(receipt);
   };
+  // Same immutable global recovery tick and existing per-profile/output leases.
+  // Give the exact owner-accepted replacement one transaction, never an extra
+  // concurrent mutation owner. Do not consume the tick on an unavailable lane.
+  if(env.STUDIO_SCHEDULE_RESERVATIONS&&env.STUDIO_3096_REVIEWED_REPAIR_MAE_DISABLED!=="true"&&healthy()&&
+     laneEnabled(REVIEWED_REPAIR_PROFILE,"Instagram")){
+    let candidate=null;
+    try{
+      const entry=(await read([REVIEWED_REPAIR_ID])).get(REVIEWED_REPAIR_ID);
+      const proof=reviewedRepairEntry(entry);
+      if(proof.ok&&!await bucket.get("studio/state/initial-publish-fence/v1/"+REVIEWED_REPAIR_ID+".json")){
+        const lane=await readLane({content_profile_id:REVIEWED_REPAIR_PROFILE,platform:"Instagram"});
+        const hour=Math.floor(at/3600000);
+        if(proof.state==="pending_commit"?reviewedRepairLedgerReceipt(entry,lane,proof.receipt):
+          lane?.ok===true&&!lane.bypass&&!lane.quarantine&&!lane.lock?.owner_operation_id&&
+          !lane.active_reservation&&!await bucket.get(prefix+"checked/"+REVIEWED_REPAIR_ID+"/"+hour+".json"))
+          candidate={entry,proof,hour};
+      }
+    }catch{/* unavailable exact replacement does not block ordinary recovery */}
+    if(candidate){
+      const slot=Math.floor(at/300000),id=REVIEWED_REPAIR_ID;
+      if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used"};
+      if(candidate.proof.state==="bound"&&!await claim(prefix+"checked/"+id+"/"+candidate.hour+".json",{id,hour:candidate.hour}))
+        return {status:"budget_used"};
+      try{return await recoverReviewedRepairMae(env,{horizonDays,now});}
+      catch(error){return {status:"transaction_unconfirmed_no_replay",output:11195,...outageMaeSafeFailure(error)};}
+    }
+  }
   const blocked={}, candidate_diagnostics=[], laneCache=new Map();
   const recordDiagnostic=(entry,reason,extra={})=>{
     blocked[reason]=(blocked[reason]||0)+1;
