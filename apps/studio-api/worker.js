@@ -1,6 +1,7 @@
 import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
 import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./worker-functions-02.mjs";
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
+import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 import { runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED } from "./windows-outage-control.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
@@ -1464,9 +1465,9 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1055-staged-outage-mae-3159",
+          version: "0.10.1056-staged-fresh-video-3159",
           airtable_activity: airtableActivity,
-          windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 5, maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
+          windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 6, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
           quality_failed_output_scan_v2: true,
           qa_ig_stale_upload_scan_v1: env.STUDIO_IG_STALE_UPLOAD_SCAN_ENABLED !== "false",
@@ -4827,6 +4828,9 @@ export default {
       // branch below remains unreachable while the incident watermark is null.
       const maintenance = windowsOutageMaintenancePlan(collectorCron, scheduledAt);
       if (maintenance && !windowsOutageProductionPaused() && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
+        if (maintenance !== "daily") ctx.waitUntil(runStagedFreshVideoPublish(env)
+          .then(result=>console.info("3159 staged fresh video",JSON.stringify(result)))
+          .catch(()=>console.warn("3159 staged fresh video unavailable; no replay")));
         ctx.waitUntil((async () => {
           const summary = { cadence: maintenance, tasks: {} };
           const task = async (name, fn) => {
@@ -8725,6 +8729,7 @@ const STUDIO_PUBLISH_ORCH_PYTHON = Object.freeze({
 // The webhook POST is the only step that actually hands an output to a publisher. Everything
 // after it is recoverable on a later pass, so it is split off: this half runs on the request
 // path where it cannot be dropped by a cancelled background task or an exhausted invocation.
+/*__STUDIO_WORKER_EXTRACT:studioDispatchOutageFreshVideo__*/
 /*__STUDIO_WORKER_EXTRACT:studioDispatchApprovedPublishNow__*/
 /*__STUDIO_WORKER_EXTRACT:studioDispatchApprovedPublishTail__*/
 /*__STUDIO_WORKER_EXTRACT:studioPublishDispatchNote__*/

@@ -1,4 +1,5 @@
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
+import { freshVideoEntryGate, freshVideoRecordGate, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, FRESH_VIDEO_TICK_PREFIX } from "./staged-fresh-video-policy.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
 import {
   airtableAiClassification,
@@ -14533,12 +14534,33 @@ export async function studioEnsureOutputCaption(env, record) {
 }
 /*__STUDIO_WORKER_END:studioEnsureOutputCaption__*/
 
-export async function studioDispatchApprovedPublishNow(env, record) {
+const OUTAGE_FRESH_VIDEO_PERMIT=Symbol("3159-exact-fresh-video");
+export async function studioDispatchOutageFreshVideo(env, entry, marker) {
+  // This is an internal-only capability. Recheck current clock, immutable
+  // reservation-bound package, Python route and both durable claims.
+  const gate=freshVideoEntryGate(entry,Date.now());
+  if(!gate.ok||!env.STUDIO_MEDIA||env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true"||
+      !marker||JSON.stringify(marker)!==JSON.stringify(freshVideoMarker(entry,gate,marker.started_ms))||
+      !Number.isFinite(marker.started_ms)||Math.floor(marker.started_ms/300000)!==Math.floor(Date.now()/300000)||
+      studioPublishDispatchTarget(entry.record)?.target!==gate.target||
+      !gate.backends.every(name=>pipelineStageBackend(env,name).mode==="python"))
+    return {ok:false,skipped:"fresh_video_capability_unverified"};
+  const found=await env.STUDIO_MEDIA.get(FRESH_VIDEO_FENCE_PREFIX+entry.record.id+".json");
+  const slot=Math.floor(marker.started_ms/300000);
+  const tick=await env.STUDIO_MEDIA.get(FRESH_VIDEO_TICK_PREFIX+slot+".json");
+  if(!found||!tick||JSON.stringify(JSON.parse(await found.text()))!==JSON.stringify(marker)||
+      JSON.stringify(JSON.parse(await tick.text()))!==JSON.stringify({id:entry.record.id,stage:"fresh-video-initial",slot}))
+    return {ok:false,skipped:"fresh_video_capability_unverified"};
+  return studioDispatchApprovedPublishNow(env,entry.record,OUTAGE_FRESH_VIDEO_PERMIT);
+}
+/*__STUDIO_WORKER_END:studioDispatchOutageFreshVideo__*/
+
+export async function studioDispatchApprovedPublishNow(env, record, outagePermit=null) {
   // #3159: no provider admission during the incident or from an expired reservation.
   // An explicitly requested unscheduled manual path retains its pre-existing
   // authorization after recovery; scheduled auto admission separately requires a date.
   const outageBlock = windowsOutagePublishBlock(Date.parse(String(f(record, "Scheduled_Post_Date") || "")));
-  if (outageBlock && outageBlock !== "schedule_required") return { ok: true, skipped: outageBlock, record };
+  if (outageBlock && outageBlock !== "schedule_required" && !(outageBlock==="windows_outage_paused" && outagePermit===OUTAGE_FRESH_VIDEO_PERMIT && freshVideoRecordGate(record,Date.now()).ok)) return { ok: true, skipped: outageBlock, record };
   if (!studioPublishCanDispatchNow(record)) {
     return {
       ok: true,
