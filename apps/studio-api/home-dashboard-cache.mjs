@@ -43,12 +43,13 @@ function localDays(profiles,now,f){
  }
  return keys;
 }
-function rowsFor(index,metric,f){
+function rowsFor(index,metric,f,calendar){
  if(!Object.hasOwn(index.members,metric))throw Error('Unknown metric');
  // Individual profiles use their own civil-day horizon, not the union.
  const day=metric.match(/^upcoming\.(\d{4}-\d{2}-\d{2})(?:\.\d+)?$/)?.[1];
  if(day&&!localDays(index.profiles,index.observedAt,f).has(day))throw Error('Metric outside selected range');
- return index.members[metric].map(id=>index.records[id]).filter(r=>r&&matches(r,f));
+ const byProfile=day?(calendar||new Map(index.profiles.map(p=>[p.id,localDays([p],index.observedAt,{...f,profileId:p.id})]))):null;
+ return index.members[metric].map(id=>index.records[id]).filter(r=>r&&matches(r,f)&&(!day||byProfile.get(r.profileId)?.has(day)));
 }
 export function makeDashboardIndex(source,profiles,observedAt,base){
  const s=buildDashboardSnapshot(source,profiles,{now:observedAt,generation:base,days:30});
@@ -62,7 +63,8 @@ export function makeDashboardIndex(source,profiles,observedAt,base){
 export function projectDashboardIndex(index,f){
  if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
  const generation=token(index.base,f),dates=localDays(index.profiles,index.observedAt,f);
- const point=p=>p.count===null?p:{...p,count:rowsFor(index,p.drilldown.metricId,f).length,drilldown:{...p.drilldown,snapshotGeneration:generation}};
+ const calendar=new Map(index.profiles.map(p=>[p.id,localDays([p],index.observedAt,{...f,profileId:p.id})]));
+ const point=p=>p.count===null?p:{...p,count:rowsFor(index,p.drilldown.metricId,f,calendar).length,drilldown:{...p.drilldown,snapshotGeneration:generation}};
  const panels=index.aggregate.panels.map(p=>{
   const next={...p};
   if(p.total)next.total=point(p.total);
