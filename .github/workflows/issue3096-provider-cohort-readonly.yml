@@ -51,6 +51,32 @@ jobs:
           try {$decoded=$reader.ReadToEnd()|ConvertFrom-Json} finally {$reader.Dispose();$memory.Dispose()}
           if($decoded.read_only -ne $true -or $decoded.rows.Count -ne 527 -or $decoded.rows[526] -ne 527){throw 'frame_roundtrip_failed'}
           Write-Output 'frame_roundtrip_527=PASS'
+      - name: Exercise exact cohort identity and duplicate rejection without network
+        shell: pwsh
+        run: |
+          $src=Get-Content -Raw 'repair/scripts/issue3096-provider-cohort-readonly.ps1'
+          $prefix=$src.Substring(0,$src.IndexOf('function Write-EvidenceFrame'))
+          $probe=[ScriptBlock]::Create($prefix+@'
+
+          $row=[pscustomobject]@{output_number=1;airtable_record_id='recAAAAAAAAAAAAAA';content_profile_id='profile-uuid';platform='Facebook';test_run_id=$null}
+          $profiles=@{'profile-uuid'='recBBBBBBBBBBBBBB'}
+          Verify-ExactCohortRow $row $profiles
+          foreach($field in @('airtable_record_id','platform','content_profile_id','test_run_id')){
+            $copy=$row.PSObject.Copy()
+            $copy.$field='wrong'
+            $rejected=$false
+            try{Verify-ExactCohortRow $copy $profiles}catch{$rejected=$true}
+            if(-not $rejected){throw 'identity_negative_fixture_failed'}
+          }
+          '@)
+          $target=@{output=1;record_id='recAAAAAAAAAAAAAA';profile_id='recBBBBBBBBBBBBBB';platform='Facebook';cohort='remote_publication_unconfirmed'}
+          $valid=@{schema='3096-provider-cohort-v1';targets=@($target)}|ConvertTo-Json -Depth 6 -Compress
+          & $probe -CohortJson $valid
+          $duplicate=@{schema='3096-provider-cohort-v1';targets=@($target,$target)}|ConvertTo-Json -Depth 6 -Compress
+          $rejected=$false
+          try{& $probe -CohortJson $duplicate}catch{$rejected=$_.Exception.Message -match 'invalid_or_duplicate_cohort_identity'}
+          if(-not $rejected){throw 'duplicate_fixture_not_rejected'}
+          Write-Output 'cohort_identity_positive_and_negative=PASS'
       - name: Require bounded provider GET, source-only reads, no status writes
         shell: bash
         run: |
