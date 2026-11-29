@@ -66,6 +66,7 @@ import {
   patchProfilesOverviewRefreshState,
   publicProfilesOverviewRefreshState,
   readProfilesOverviewRefreshStateRecord,
+  publishProfilesOverviewGeneration,
 } from "./profiles-overview-refresh.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { reconcileCreativeMasterAtFactoryApproval } from "./creative-master-factory-guard.mjs";
@@ -5523,8 +5524,8 @@ export function studioOverviewScheduledCounts(mappedOutputs) {
 }
 /*__STUDIO_WORKER_END:studioOverviewScheduledCounts__*/
 
-export function studioOverviewOperationalMetrics(mappedOutputs, ideas) {
-  const outputCounts = combineHomeContributions((mappedOutputs || []).map(homeOutputContribution));
+export function studioOverviewOperationalMetrics(mappedOutputs, ideas, evaluationAtMs = Date.now()) {
+  const outputCounts = combineHomeContributions((mappedOutputs || []).map(row => homeOutputContribution(row, evaluationAtMs)));
   const ideaCounts = combineHomeContributions((ideas || []).map(homeIdeaContribution));
   return {
     manual_action_required: outputCounts.manual_action_required,
@@ -5670,6 +5671,8 @@ async function listStudioOverviewUnpromotedIdeas(env, profiles, options = {}) {
 }
 
 export async function buildStudioProfilesOverviewRows(env, profiles, options = {}) {
+  const evaluationAtMs = options.atMs ?? Date.now();
+  if (!Number.isFinite(evaluationAtMs)) throw new Error("Invalid Home evaluation clock");
   let outputRows = null;
   let supabaseIdeaRows = [];
   let supabaseIdeasUsable = false;
@@ -5797,8 +5800,8 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     const profileOutputs = (outputRows || []).filter((row) => studioOverviewRowMatchesProfile(row, profile));
     // Skip produce-job hydration — overview only needs studio_state + schedule fields.
     const mappedOutputs = profileOutputs.map((row) => mappedById.get(row.id) || mapOutput(row, null));
-    const metrics = studioOverviewOperationalMetrics(mappedOutputs, []);
-    const calendar = homeApprovedCalendarCounts(mappedOutputs);
+    const metrics = studioOverviewOperationalMetrics(mappedOutputs, [], evaluationAtMs);
+    const calendar = homeApprovedCalendarCounts(mappedOutputs, evaluationAtMs);
     // Approved future outputs and rendered awaiting final human approval are
     // disjoint platform-output records. Past due and missing date are exceptions.
     let ideasCount = 0;
@@ -6035,13 +6038,9 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
   };
 
   if (extra.durableRequired === true) {
-    if (!env?.STUDIO_MEDIA?.put) throw new Error("STUDIO_MEDIA binding is not configured");
-    await env.STUDIO_MEDIA.put(
-      STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY,
-      JSON.stringify(rawSnapshot),
-      { httpMetadata: { contentType: "application/json" } },
-    );
-    return rememberProfilesOverviewSnapshot(rawSnapshot);
+    const result = await publishProfilesOverviewGeneration(env, STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY, rawSnapshot);
+    if (result.status !== "published") throw new Error("Forced Home observation was superseded before publication");
+    return rememberProfilesOverviewSnapshot(result.snapshot);
   }
 
   // Fence ordinary/background writes while a manual rebuild owns the durable
@@ -6059,18 +6058,17 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
     return profilesOverviewSnapshotView();
   }
 
-  const snapshot = rememberProfilesOverviewSnapshot(rawSnapshot);
-  if (!snapshot || !env?.STUDIO_MEDIA?.put) return snapshot;
+  if (!env?.STUDIO_MEDIA?.get || !env?.STUDIO_MEDIA?.put) return rememberProfilesOverviewSnapshot(rawSnapshot);
   try {
-    await env.STUDIO_MEDIA.put(
-      STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY,
-      JSON.stringify(rawSnapshot),
-      { httpMetadata: { contentType: "application/json" } },
-    );
+    const result = await publishProfilesOverviewGeneration(env, STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY, rawSnapshot);
+    return rememberProfilesOverviewSnapshot(result.snapshot);
   } catch (error) {
     console.warn("profiles overview snapshot write failed", error);
+    const durable = await readStudioProfilesOverviewSnapshotFromR2(env).catch(() => null);
+    if (durable?.complete) return rememberProfilesOverviewSnapshot(durable);
+    if (studioProfilesOverviewCache.complete) return profilesOverviewSnapshotView();
+    throw error;
   }
-  return snapshot;
 }
 /*__STUDIO_WORKER_END:writeStudioProfilesOverviewSnapshot__*/
 
@@ -6098,12 +6096,14 @@ export async function refreshStudioProfilesOverviewSnapshot(env, authorization, 
       ? await resolveAuthorizedContentProfiles(env, authorization)
       : (await listContentProfileRecords(env)).filter((record) => Boolean(f(record, "Active")));
     if (!profiles?.length) return cache.rows || [];
-    const rows = await buildStudioProfilesOverviewRows(env, profiles, { forceIdeas });
-    await writeStudioProfilesOverviewSnapshot(env, rows, studioProfilesOverviewAuthKey(profiles), {
+    const observedAt = Date.now();
+    const rows = await buildStudioProfilesOverviewRows(env, profiles, { forceIdeas, atMs: observedAt });
+    const saved = await writeStudioProfilesOverviewSnapshot(env, rows, studioProfilesOverviewAuthKey(profiles), {
+      at: observedAt,
       readSource: rows[0]?.read_source || "",
       ideasAt: studioProfilesOverviewCache.ideasAt || 0,
     });
-    return rows;
+    return saved?.rows || [];
   })().finally(() => {
     if (cache.inflight === run) cache.inflight = null;
   });
@@ -6171,6 +6171,7 @@ export async function refreshStudioProfilesOverviewIdeas(env, authorization) {
     if (Array.isArray(cache.rows) && cache.rows.length) {
       await writeStudioProfilesOverviewSnapshot(env, cache.rows, cache.authKey || studioProfilesOverviewAuthKey(profiles), {
         at: cache.at || Date.now(),
+        generation: cache.generation,
         ideasAt: cache.ideasAt,
         readSource: cache.readSource || cache.rows[0]?.read_source || "",
       });
@@ -6339,11 +6340,14 @@ export async function profilesOverview(request, env, authorization, ctx) {
       "overview-resolve",
     );
     cache.authKey = studioProfilesOverviewAuthKey(profiles);
-    const build = buildStudioProfilesOverviewRows(env, profiles)
-      .then((rows) => writeStudioProfilesOverviewSnapshot(env, rows, cache.authKey, {
+    const observedAt = Date.now();
+    const authKey = cache.authKey;
+    const build = buildStudioProfilesOverviewRows(env, profiles, { atMs: observedAt })
+      .then((rows) => writeStudioProfilesOverviewSnapshot(env, rows, authKey, {
+        at: observedAt,
         readSource: rows[0]?.read_source || "",
         ideasAt: studioProfilesOverviewCache.ideasAt || 0,
-      }).then(() => rows));
+      }).then(saved => saved?.rows || []));
     cache.inflight = build;
     build.finally(() => {
       if (cache.inflight === build) cache.inflight = null;
@@ -6454,7 +6458,8 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
     );
     if (!profiles?.length) throw new Error("Profiles overview refresh resolved no authorized profiles");
 
-    const build = buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true });
+    const manualObservedAt = Date.now();
+    const build = buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt });
     const trackedBuild = build.finally(() => {
       if (cache.inflight === trackedBuild) cache.inflight = null;
     });
@@ -6466,7 +6471,10 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
 
     // Publish and verify one Supabase-authoritative snapshot. No Airtable
     // parity rebuild is permitted to overwrite it after completion.
-    const snapshotAt = Math.max(Date.now(), Number(refreshState?.baseline_snapshot_at || 0) + 1);
+    const snapshotAt = manualObservedAt;
+    if (snapshotAt <= Number(refreshState?.baseline_snapshot_at || 0)) throw new Error("Forced Home observation is not newer than baseline");
+    const owner = await readProfilesOverviewRefreshStateRecord(env);
+    if (owner?.state?.operation_id !== operationId || owner.state.status !== "refreshing") throw new Error("Forced Home refresh ownership superseded");
     const generation = `manual-${operationId}`;
     const snapshot = await writeStudioProfilesOverviewSnapshot(
       env,
