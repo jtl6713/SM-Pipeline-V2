@@ -44,7 +44,7 @@ import { assessRecoveryPreflight } from "./exception-recovery-preflight.mjs";
 import { withExceptionConversationLock } from "./exception-recovery-lock.mjs";
 import { verifyExistingProviderReceipt } from "./exception-recovery-receipt.mjs";
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
-import { buildFrozenCensusPartition } from "./exception-observation-partitions.mjs";
+import { buildFrozenCensusPartition, buildFrozenQaPartition } from "./exception-observation-partitions.mjs";
 import { QA_HOME_FAILED_CANDIDATE_FORMULA, qaHomePastDueCandidateFormula, classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { readExceptionRecoveryCensusCache, persistExceptionRecoveryCensusCache } from "./exception-recovery-census-cache.mjs";
@@ -10893,6 +10893,16 @@ export async function getStudioExceptionRecoveryCenter(request, env) {
     const observationId=url.searchParams.get("observation_id");
     const observation=observationId?await readSupabaseExceptionObservation(env,observationId):null;
     if(observation&&!observation.home_snapshot)throw new HttpError(409,"Frozen Home generation not bound");
+    const partitionParam=url.searchParams.get("partition_start");
+    if(partitionParam!==null&&!observation)throw new HttpError(400,"Frozen observation required for QA partition");
+    if(observation){
+      if(url.searchParams.get("fresh")!=="1"||partitionParam===null||!/^\d+$/.test(partitionParam))throw new HttpError(400,"Explicit fresh QA partition required");
+      const data=await buildFrozenQaPartition({
+        observation,partitionStart:Number(partitionParam),mapOutput,
+        pageOutputs:options=>listSupabaseExceptionObservationPage(env,observation,options),
+      });
+      return respond(request,env,data);
+    }
     const snapshot = await loadStudioFailedOutputSnapshot(env, {
       fresh: url.searchParams.get("fresh") === "1",
       observation,
