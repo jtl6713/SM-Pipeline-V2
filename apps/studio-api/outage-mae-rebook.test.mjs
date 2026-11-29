@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { outageUnattemptedEvidence,planOutageUnattemptedMaeReschedule,OUTAGE_MAE_RECEIPT } from "./outage-mae-rebook.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
-import { overdueMaeSchedulePatch } from "./overdue-mae-recovery.mjs";
+import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure } from "./overdue-mae-recovery.mjs";
 const nowMs=Date.parse("2026-11-29T01:20:00Z");
 const profile="recBBBBBBBBBBBBBB", output="recAAAAAAAAAAAAAA";
 const slot="2026-11-27T03:01:00.000Z";
@@ -46,4 +46,18 @@ test("reject held, attempted, mismatched, stale and incomplete candidates",()=>{
   ];
   for(const mutate of mutations){const e=fixture();mutate(e);assert.equal(outageUnattemptedEvidence(e,nowMs).ok,false);}
   assert.equal(planOutageUnattemptedMaeReschedule(fixture(),{...context,occupancyComplete:false}).ok,false);
+});
+
+
+test("full observed JSON compare-and-swap size is checked before any reservation",()=>{
+  const row=fixture().row;
+  assert.equal(outageMaeSelectorPreflight(row).ok,true);
+  row.error_messages.Large_Metadata="x".repeat(17000);
+  assert.deepEqual(outageMaeSelectorPreflight(row),{ok:false,reason:"exact_bag_requires_body_cas"});
+  assert.equal(outageMaeSelectorPreflight({...row,id:null}).reason,"exact_selector_unverified");
+});
+test("transaction failure projection never prints raw URL, SQL, tokens or metadata",()=>{
+  assert.deepEqual(outageMaeSafeFailure({message:"overdue_mae_exact_selector_too_large",schedule_reservation_phase:"write"}),{phase:"write",reason:"overdue_mae_exact_selector_too_large"});
+  assert.deepEqual(outageMaeSafeFailure({message:"private SQL or URL",schedule_reservation_phase:"reserve",code:"schedule_reservation_lane_busy"}),{phase:"reserve",reason:"schedule_reservation_lane_busy"});
+  assert.deepEqual(outageMaeSafeFailure({message:"secret token",schedule_reservation_phase:"private data",code:"private"}),{phase:"unknown",reason:"transaction_requires_reconciliation"});
 });
