@@ -1,5 +1,5 @@
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
-import { freshVideoEntryGate, freshVideoRecordGate, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, FRESH_VIDEO_TICK_PREFIX } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate, freshVideoRecordGate, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
 import {
   airtableAiClassification,
@@ -14539,15 +14539,16 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
   // This is an internal-only capability. Recheck current clock, immutable
   // reservation-bound package, Python route and both durable claims.
   const gate=freshVideoEntryGate(entry,Date.now());
-  if(!gate.ok||!env.STUDIO_MEDIA||env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true"||
-      !marker||JSON.stringify(marker)!==JSON.stringify(freshVideoMarker(entry,gate,marker.started_ms))||
+  const budgetIndex=marker?.budget_index??0;
+  if(!Number.isInteger(budgetIndex)||budgetIndex<0||budgetIndex>=FRESH_VIDEO_MAX_PER_TICK||!gate.ok||!env.STUDIO_MEDIA||env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true"||
+      !marker||JSON.stringify(marker)!==JSON.stringify(freshVideoMarker(entry,gate,marker.started_ms,budgetIndex))||
       !Number.isFinite(marker.started_ms)||Math.floor(marker.started_ms/300000)!==Math.floor(Date.now()/300000)||
       studioPublishDispatchTarget(entry.record)?.target!==gate.target||
       !gate.backends.every(name=>pipelineStageBackend(env,name).mode==="python"))
     return {ok:false,skipped:"fresh_video_capability_unverified"};
   const found=await env.STUDIO_MEDIA.get(FRESH_VIDEO_FENCE_PREFIX+entry.record.id+".json");
   const slot=Math.floor(marker.started_ms/300000);
-  const tick=await env.STUDIO_MEDIA.get(FRESH_VIDEO_TICK_PREFIX+slot+".json");
+  const tick=await env.STUDIO_MEDIA.get(freshVideoTickKey(slot,budgetIndex));
   if(!found||!tick||JSON.stringify(JSON.parse(await found.text()))!==JSON.stringify(marker)||
       JSON.stringify(JSON.parse(await tick.text()))!==JSON.stringify({id:entry.record.id,stage:"fresh-video-initial",slot}))
     return {ok:false,skipped:"fresh_video_capability_unverified"};

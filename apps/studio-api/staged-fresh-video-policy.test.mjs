@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey } from "./staged-fresh-video-policy.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 const at=Date.parse("2026-11-29T03:03:00Z"),due="2026-11-29T03:01:00Z",id="recAAAAAAAAAAAAAA",profile="recBBBBBBBBBBBBBB",parent="recDDDDDDDDDDDDDD";
 function fixture(){
@@ -54,4 +54,44 @@ test("ambiguous remote call preserves fence, no retry; gallery and backend gates
   const g=harness();g.storage.set(FRESH_VIDEO_TICK_PREFIX+Math.floor(at/300000)+".json","{}");
   assert.equal((await runStagedFreshVideoPublish(g.env,g.deps)).status,"budget_used");
   assert.equal(g.calls(),0);
+});
+
+test("legacy canonical approval receipt remains valid without invented actor; corrupt receipts stay blocked",()=>{
+  const e=fixture(),a=e.record.fields.SM_Factory_Supabase_Approval_Receipt;
+  delete a.actor_provenance;delete a.approval_actor_record_id;
+  a.approved_at="2026-11-22T21:00:00Z";
+  assert.equal(freshVideoEntryGate(e,at).ok,true);
+  a.approved_at="2026-11-24T01:00:00Z";
+  assert.equal(freshVideoEntryGate(e,at).ok,false);
+  a.approved_at="2026-11-22T21:00:00Z";a.output_number=8;
+  assert.equal(freshVideoEntryGate(e,at).ok,false);
+  delete e.record.fields.SM_Factory_Supabase_Approval_Receipt;
+  assert.equal(freshVideoEntryGate(e,at).ok,true);
+  assert.equal(freshVideoReservationMatches(e,{ok:true,lane:lane().lane,recent_reservations:[]}),false);
+  e.row.publish_hold_released_at=due;
+  assert.equal(freshVideoEntryGate(e,at).ok,false);
+});
+test("Instagram Story uses only the normal native AP1-IGS route",()=>{
+  const e=fixture(); e.row.platform="Instagram";e.row.platform_output_type="Instagram Story";
+  e.record.fields.Platform="Instagram";e.record.fields.Platform_Output_Type="Instagram Story";
+  assert.equal(freshVideoEntryGate(e,at).target,"AP1-IGS");
+  e.record.fields.IG_Story_Container_ID="123456789";
+  assert.equal(freshVideoEntryGate(e,at).ok,false);
+});
+test("three distinct canonical profile/platform lanes use a shared immutable primary and two supplemental slots",async()=>{
+  const h=harness(),ids=[id,"recEEEEEEEEEEEEEE","recFFFFFFFFFFFFFF","recGGGGGGGGGGGGGG"];
+  const entries=ids.map((rid,i)=>{
+    const e=fixture(); e.row.airtable_record_id=rid;e.record.id=rid;
+    e.profileId=i?("rec"+String(i).repeat(14)):profile;
+    e.record.fields.Content_Profile=[e.profileId];
+    Object.assign(e.record.fields.SM_Factory_Supabase_Approval_Receipt,{output_record_id:rid,profile_record_id:e.profileId});
+    return e;
+  });
+  h.deps.rest=async()=>ids.map(airtable_record_id=>({airtable_record_id}));
+  h.deps.read=async rid=>entries.find(e=>e.row.airtable_record_id===rid);
+  h.deps.reservation=async e=>{const l=lane();l.lane.content_profile_id=e.profileId;l.recent_reservations[0].platform_output_record_id=e.row.airtable_record_id;return l;};
+  for(let i=0;i<3;i++)assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+  assert.equal(h.calls(),3);
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"budget_used");
+  for(let i=0;i<3;i++)assert.ok(h.storage.has(freshVideoTickKey(Math.floor(at/300000),i)));
 });
