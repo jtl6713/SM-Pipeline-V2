@@ -65,6 +65,26 @@ function assess(row, nowMs, planningOriginalHold) {
     && slotAt > plannedAt + MAE_SUGGEST_LEAD_MS
     && typeof receipt.time_zone === "string" && receipt.time_zone === maeNormalizeTimeZone(receipt.time_zone)
     && !maeIsBlackoutLocalTime(slotAt, receipt.time_zone);
+  // The separate #3159 missed-slot transaction preserves the original Factory
+  // receipt. A pending or inconsistent MAE commit cannot authorize a publish.
+  const outageReceipt=read("SM_3159_Outage_MAE_Receipt","sm_3159_outage_mae_receipt");
+  if(outageReceipt!=null){
+    const approval=read("SM_Factory_Supabase_Approval_Receipt","sm_factory_supabase_approval_receipt");
+    const original=time(outageReceipt.original_scheduled_at),planned=time(outageReceipt.planned_at);
+    const profiles=read("Content_Profile","content_profile_airtable_id");
+    const profile=Array.isArray(profiles)?(profiles.length===1?profiles[0]:null):profiles;
+    if(outageReceipt.version!=="3159-outage-mae-v1"||outageReceipt.state!=="committed"||
+      outageReceipt.output_record_id!==row.id||outageReceipt.profile_record_id!==profile||
+      outageReceipt.platform!==str(read("Platform","platform"))||outageReceipt.output_type!==str(read("Platform_Output_Type","platform_output_type"))||
+      original===null||planned===null||original>=planned||planned>nowMs||slotAt===null||
+      slotAt!==time(outageReceipt.scheduled_for)||slotAt!==time(read("Studio_Scheduled_At","studio_scheduled_at"))||
+      slotAt<=planned+MAE_SUGGEST_LEAD_MS||approval?.authority!=="supabase"||
+      approval.output_record_id!==row.id||approval.profile_record_id!==profile||
+      approval.request_id!==outageReceipt.original_approval_request_id||
+      approval.approved_at!==outageReceipt.original_approved_at||time(approval.scheduled_for)!==original||
+      typeof outageReceipt.time_zone!=="string"||outageReceipt.time_zone!==maeNormalizeTimeZone(outageReceipt.time_zone)||
+      maeIsBlackoutLocalTime(slotAt,outageReceipt.time_zone))return block("outage_mae_commit_unverified");
+  }
   const auditedEarlyHold = originalProof && (receiptValid || originalSlot === slotAt);
   if (!Number.isFinite(dispatchCount) || !Number.isFinite(providerAttempts) ||
       providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))

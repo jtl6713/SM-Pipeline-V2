@@ -1,0 +1,67 @@
+// #3159: rebook an explicitly approved, unattempted, outage-missed video.
+// No provider action, approval, hold release or legacy schedule fallback.
+import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { WINDOWS_OUTAGE_STARTED_AT } from "./windows-outage-control.mjs";
+import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
+import { maeScheduleNextSlot, maeNormalizeHorizonDays, maeNormalizeTimeZone, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
+
+export const OUTAGE_MAE_RECEIPT = "SM_3159_Outage_MAE_Receipt";
+const supported = new Map([["Facebook","Facebook Reel"],["Instagram","Instagram Reel"],["YouTube","YouTube Short"],["TikTok","TikTok Video"]]);
+const id = value => /^rec[A-Za-z0-9]{14}$/.test(String(value || ""));
+const ms = value => Date.parse(String(value || ""));
+const has = value => value !== null && value !== undefined && String(value).trim() !== "";
+const deny = reason => ({ok:false,reason});
+
+export function outageUnattemptedEvidence(entry, nowMs) {
+  const r=entry?.row, record=entry?.record, b=r?.error_messages;
+  if(!r||!record||record.id!==r.airtable_record_id||!id(record.id)||!id(entry.profileId)||
+      !r.content_item_id||!r.content_profile_id||!r.updated_at||!b||typeof b!=="object"||Array.isArray(b))
+    return deny("canonical_output_identity_required");
+  if(supported.get(r.platform)!==r.platform_output_type||r.render_status!=="Rendered"||
+      !has(r.final_file_url)||r.publish_method!=="Automated"||r.do_not_publish!==false||
+      r.auto_publish_enabled!==true||r.review_status!=="Approved"||r.output_status!=="Approved for Publishing"||
+      r.test_run_id||r.published_at||r.platform_post_url||r.publish_hold_reason||b[OUTAGE_MAE_RECEIPT]||
+      b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_2618_Creative_QA_Hold?.publishing_permitted===false||
+      renderingReviewHoldPresent(key=>record.fields?.[key]??b[key]))
+    return deny("approved_unheld_rendered_video_required");
+  const original=ms(r.scheduled_post_date);
+  if(!Number.isFinite(nowMs)||!Number.isFinite(original)||original<Date.parse(WINDOWS_OUTAGE_STARTED_AT)||
+      original>=nowMs||original!==ms(r.studio_scheduled_at)||
+      (r.platform==="YouTube"&&original!==ms(r.youtube_scheduled_publish_at)))
+    return deny("exact_outage_missed_slot_required");
+  const a=b.SM_Factory_Supabase_Approval_Receipt, approved=ms(a?.approved_at), release=ms(r.publish_hold_released_at);
+  if(a?.authority!=="supabase"||a.scheduled!==true||a.published!==false||
+      a.output_record_id!==record.id||a.profile_record_id!==entry.profileId||
+      Number(a.output_number)!==Number(r.output_number)||!has(a.request_id)||
+      a.actor_provenance!=="authenticated_factory_submission"||!id(a.approval_actor_record_id)||
+      ms(a.scheduled_for)!==original||!Number.isFinite(approved)||approved>original||
+      (Number.isFinite(release)&&approved<release))
+    return deny("original_authenticated_factory_approval_required");
+  if (has(b.Publish_Locked_By)||has(b.Publish_Locked_At)||has(b.Publish_Error_Stage)||has(b.Publish_Error_Message)||
+      Number(b.Studio_Publish_Dispatch_Count||0)!==0||Number(b.Publish_Attempt_Count||0)!==0||
+      r.platform_publish_response&&Object.keys(r.platform_publish_response).length)
+    return deny("previous_attempt_requires_provider_reconciliation");
+  const gate=assessFreshSupabasePublish(record,{nowMs});
+  if(!gate.eligible||gate.reason!=="fresh_approved_due_unattempted")return deny(gate.reason);
+  return {ok:true,original,approval:a};
+}
+
+export function planOutageUnattemptedMaeReschedule(entry,{nowMs,timeZone,horizonDays,laneOccupiedMs,platformOccupiedMs,occupancyComplete}={}) {
+  const proof=outageUnattemptedEvidence(entry,nowMs);
+  if(!proof.ok)return proof;
+  if(occupancyComplete!==true||!Array.isArray(laneOccupiedMs)||!Array.isArray(platformOccupiedMs)||
+      [...laneOccupiedMs,...platformOccupiedMs].some(t=>!Number.isFinite(t))||
+      typeof timeZone!=="string"||timeZone!==maeNormalizeTimeZone(timeZone)||
+      !Number.isInteger(horizonDays)||horizonDays!==maeNormalizeHorizonDays(horizonDays))
+    return deny("verified_schedule_context_required");
+  const r=entry.row;
+  const pick=maeScheduleNextSlot({timeZone,now:new Date(nowMs),horizonDays,laneOccupiedMs,platformOccupiedMs,
+    leadMs:r.platform==="TikTok"?15*60000:MAE_SUGGEST_LEAD_MS});
+  if(!pick.ok||!(ms(pick.iso)>nowMs+MAE_SUGGEST_LEAD_MS))return deny("no_verified_future_mae_slot");
+  return {ok:true,scheduled_for:pick.iso,receipt:{
+    version:"3159-outage-mae-v1",output_record_id:r.airtable_record_id,profile_record_id:entry.profileId,
+    platform:r.platform,output_type:r.platform_output_type,original_scheduled_at:new Date(proof.original).toISOString(),
+    original_approval_request_id:proof.approval.request_id,original_approved_at:proof.approval.approved_at,
+    planned_at:new Date(nowMs).toISOString(),scheduled_for:pick.iso,time_zone:timeZone,
+  }};
+}
