@@ -26,7 +26,7 @@ export function dashboardRecoveryEvents(rows,from,to){
   const events=normalizeRecoveryHistory([{id:row.airtable_record_id,fields:{Exception_Signature:row.exception_signature,Event_Key:row.event_key,Output_Record_ID:row.output_record_id,Role:row.role,Actor:row.actor,Created_At:row.created_at,Intent_JSON:intent}}]);
   const event=events[0];
   // Never trust a JSON payload to substitute a different output identity.
-  if(!event||event.phase!=='outcome'||event.record_id!==row.output_record_id)continue;
+  if(!event||event.phase!=='outcome'||(event.record_id&&event.record_id!==row.output_record_id))continue;
   out.push({outputId:row.output_record_id,actor:String(row.actor||''),outcome:String(event.outcome||''),timestamp:row.created_at});
  }
  return out;
