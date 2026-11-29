@@ -1,4 +1,4 @@
-import { commitCandidateMedia, scanCandidateMediaWatches, candidateUploadEligible } from "./idea-candidate-media.mjs";
+import { commitCandidateMedia, candidateUploadEligible } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
 import { freshVideoEntryGate, freshVideoRecordGate, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
@@ -833,11 +833,6 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   const scanLimit = filterKeys.length ? IDEA_LIBRARY_PLACE_FILTER_LIMIT : IDEA_LIBRARY_SCAN_LIMIT;
   const crossScope = candidateOnly ? false : await readLibraryCrossScopeSetting(env);
   const profileId = firstLinkedRecordId(f(idea, "Content_Profile"));
-  const scopeFormula = await mediaAssetProfileScopeForId(
-    env,
-    profileId,
-    { crossScope, includeUnscoped: !candidateOnly },
-  );
   if (!crossScope && !profileId) throw new HttpError(503, "Idea photo discovery cannot resolve the content profile");
   const minimum = Math.max(1, Number(f(idea, "Production_Carousel_Slide_Count_Min")) || 1);
   let records = null;
@@ -866,6 +861,7 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
   }
   if (!records && candidateOnly) throw new HttpError(503,"Canonical candidate library unavailable");
   if (!records) {
+    const scopeFormula = await mediaAssetProfileScopeForId(env, profileId, { crossScope, includeUnscoped: true });
     records = await listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, {
       limit: scanLimit,
       sortField: "Intake_Date",
@@ -1734,8 +1730,7 @@ export async function runWaitingIdeaPhotoMatches(env, { limit = 8 } = {}) {
       results.push({ action: "error", idea_id: idea.id, error: error?.message || String(error) });
     }
   }
-  const candidateWatch = await scanCandidateMediaWatches(env,{rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),limit:1}).catch(error=>{console.warn("candidate media watch failed",error);return {scanned:0,errors:1};});
-  return { evaluated: results.length, ready: results.filter((row) => row.action === "ready").length, candidate_watch:candidateWatch };
+  return { evaluated: results.length, ready: results.filter((row) => row.action === "ready").length };
 }
 
 /*__STUDIO_WORKER_END:runWaitingIdeaPhotoMatches__*/
