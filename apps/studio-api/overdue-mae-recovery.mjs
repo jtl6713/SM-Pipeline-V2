@@ -434,7 +434,9 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
         const hour=Math.floor(at/3600000);
         if(proof.state==="pending_commit"?reviewedRepairLedgerReceipt(entry,lane,proof.receipt):
           lane?.ok===true&&!lane.bypass&&!lane.quarantine&&!lane.lock?.owner_operation_id&&
-          !lane.active_reservation&&!await bucket.get(prefix+"checked/"+REVIEWED_REPAIR_ID+"/"+hour+".json"))
+          (!lane.active_reservation||lane.active_reservation.committed===true)&&
+          lane.lane?.content_profile_id===REVIEWED_REPAIR_PROFILE&&lane.lane?.platform==="instagram"&&
+          !await bucket.get(prefix+"checked/"+REVIEWED_REPAIR_ID+"/"+hour+".json"))
           candidate={entry,proof,hour};
       }
     }catch{/* unavailable exact replacement does not block ordinary recovery */}
