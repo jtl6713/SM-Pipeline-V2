@@ -72,11 +72,20 @@ jobs:
           TOKEN=$(cat /tmp/3334-token)
           echo "::add-mask::$TOKEN"
           DOMAIN=$(cat /tmp/3334-subdomain)
-          URL="https://$BRIDGE_WORKER.$DOMAIN.workers.dev/acceptance"
-          code=$(curl -sS --max-time 180 -o /tmp/3334-evidence.json -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" "$URL" || true)
+          URL="https://$BRIDGE_WORKER.$DOMAIN.workers.dev"
+          ready=false
+          for attempt in $(seq 1 12); do
+            code=$(curl -sS --max-time 10 -o /tmp/3334-ready.json -w '%{http_code}' -H "X-3334-Acceptance-Token: $TOKEN" "$URL/ready" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ready==true and .scope=="3334-watch-only"' /tmp/3334-ready.json >/dev/null; then ready=true; break; fi
+            echo "readiness_attempt=$attempt http=$code"
+            sleep 5
+          done
+          test "$ready" = true
+          # One mutation request only; do not retry ambiguous outcomes.
+          code=$(curl -sS --max-time 180 -o /tmp/3334-evidence.json -w '%{http_code}' -X POST -H "X-3334-Acceptance-Token: $TOKEN" "$URL/acceptance" || true)
           echo "protected_watch_http=$code"
+          if [[ "$code" == 200 || "$code" == 409 ]]; then jq . /tmp/3334-evidence.json; fi
           test "$code" = 200
-          jq . /tmp/3334-evidence.json
           jq -e '.ok==true and (.results|length)==4 and all(.results[];.pass==true and .lifecycle_unchanged==true and .restored==true and .enabled_readback==true)' /tmp/3334-evidence.json >/dev/null
       - name: Delete exact temporary bridge and verify active target unchanged
         if: always()
