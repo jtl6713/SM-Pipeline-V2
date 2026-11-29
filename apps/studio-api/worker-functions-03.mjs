@@ -14572,11 +14572,21 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
   if(!found||!tick||JSON.stringify(JSON.parse(await found.text()))!==JSON.stringify(marker)||
       JSON.stringify(JSON.parse(await tick.text()))!==JSON.stringify({id:entry.record.id,stage:"fresh-video-initial",slot}))
     return {ok:false,skipped:"fresh_video_capability_unverified"};
+  // A historical prepared YT1 already has exact approved bytes and YT0 package.
+  // Never run AP0/YT0 again or regenerate the caption; start only under both
+  // verified immutable claims, the exact committed reservation, and the due window.
+  if(gate.auditedYt0){
+    const outageBlock=windowsOutagePublishBlock(Date.parse(String(f(entry.record,"Scheduled_Post_Date")||"")));
+    if(outageBlock&&outageBlock!=="windows_outage_paused")return {ok:false,skipped:outageBlock};
+    return studioPulseYtRecord(env,"ytp1","YTP1",entry.record);
+  }
   return studioDispatchApprovedPublishNow(env,entry.record,OUTAGE_FRESH_VIDEO_PERMIT);
 }
 /*__STUDIO_WORKER_END:studioDispatchOutageFreshVideo__*/
 
 export async function studioDispatchApprovedPublishNow(env, record, outagePermit=null) {
+  // #3096 historical YT0 recovery belongs only to the committed, fenced due-time scheduler.
+  if(f(record,"Studio_YT0_Preparation_Evidence_3096")!=null)return {ok:false,skipped:"yt0_archive_requires_fenced_due_scheduler"};
   // #3159: no provider admission during the incident or from an expired reservation.
   // An explicitly requested unscheduled manual path retains its pre-existing
   // authorization after recovery; scheduled auto admission separately requires a date.
