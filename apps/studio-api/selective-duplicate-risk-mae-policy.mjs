@@ -82,7 +82,10 @@ export function planSelectiveDuplicateRiskMae(entry,evidence,options={}){
   if(!s.ok||!(ms(s.iso)>nowMs+MAE_SUGGEST_LEAD_MS)||maeIsBlackoutLocalTime(ms(s.iso),timeZone))return no("no_verified_future_mae_slot");
   return {ok:true,scheduled_for:s.iso,receipt:{version,state:"planned",authorization_issue_comment:CANARY_AUTHORIZATION.issue_comment,
     output_record_id:gate.output_record_id,profile_record_id:entry.profileId,content_item_id:entry.row.content_item_airtable_id,
-    platform:entry.row.platform,output_type:entry.row.platform_output_type,original_approved_at:gate.original_approval,
+    platform:entry.row.platform,output_type:entry.row.platform_output_type,output_number:entry.row.output_number,
+    canonical_row_id:entry.row.id,original_approved_at:gate.original_approval,
+    approved_final_url:entry.row.final_file_url,approved_publish_asset_url:entry.row.publish_asset_url,
+    approved_title:entry.row.output_title,approved_caption:entry.row.output_caption,asset_revision:entry.row.asset_set_revision??null,
     original_scheduled_at:gate.original_scheduled_at,original_last_attempt_at:entry.row.error_messages.Last_Publish_Attempt_At??null,
     original_publish_started_at:entry.row.error_messages.Publish_Started_At??null,
     media_sha256:gate.media_sha256,provider_outcome:"inconclusive",planned_at:new Date(nowMs).toISOString(),
@@ -94,9 +97,17 @@ export function planSelectiveDuplicateRiskMae(entry,evidence,options={}){
 export function verifySelectiveDuplicateRiskCommit(entry,plan,ledger){
   const r=entry?.row,p=plan?.receipt,c=r?.error_messages?.Studio_3096_Selective_Duplicate_Risk_Receipt;
   if(!plan?.ok||p?.version!==version||p.state!=="planned"||!r||!c||c.state!=="committed"||
-     c.publication_authorized!==false||r.airtable_record_id!==p.output_record_id||entry.profileId!==p.profile_record_id||
-     r.review_status!=="Approved"||r.output_status!=="Approved for Publishing"||r.do_not_publish!==false||r.auto_publish_enabled!==true||
-     r.published_at||r.platform_post_url||receipt(r.platform_publish_response)||
+     c.publication_authorized!==false||r.airtable_record_id!==p.output_record_id||entry.record?.id!==p.output_record_id||entry.profileId!==p.profile_record_id||
+     r.id!==p.canonical_row_id||r.output_number!==p.output_number||CANARY_AUTHORIZATION.ids[p.output_record_id]!==p.output_number||
+     r.content_item_airtable_id!==p.content_item_id||r.platform!==p.platform||r.platform_output_type!==p.output_type||
+     r.review_status!=="Approved"||r.output_status!=="Approved for Publishing"||r.publish_status!=="Ready to Schedule"||r.publish_method!=="Automated"||
+     r.render_status!=="Rendered"||r.do_not_publish!==false||r.auto_publish_enabled!==true||r.publish_retry_eligible===false||r.test_run_id||
+     r.publish_hold_reason||r.publish_hold_set_at||r.publish_hold_released_at||r.publish_next_retry_at||
+     r.error_messages.SM_2618_Creative_QA_Hold?.publishing_permitted===false||r.error_messages.Studio_Render_Review_Hold_Active===true||
+     r.final_file_url!==p.approved_final_url||r.publish_asset_url!==p.approved_publish_asset_url||r.output_title!==p.approved_title||
+     r.output_caption!==p.approved_caption||(r.asset_set_revision??null)!==p.asset_revision||
+     r.published_at||r.platform_post_url||receipt(r.platform_publish_response)||receipt(r.platform_publish_response_text)||
+     activeFields.some(k=>present(r.error_messages[k])||present(entry.record?.fields?.[k]))||receipt(r.error_messages.YouTube_Response_JSON)||
      r.error_messages.Review_Decision_At!==p.original_approved_at||
      (r.error_messages.Last_Publish_Attempt_At??null)!==p.original_last_attempt_at||
      (r.error_messages.Publish_Started_At??null)!==p.original_publish_started_at||
