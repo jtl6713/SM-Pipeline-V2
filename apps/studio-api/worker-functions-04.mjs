@@ -1,5 +1,5 @@
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
-import { windowsOutageGuardedScheduler, windowsOutagePublishBlock } from "./windows-outage-control.mjs";
+import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
 import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
 import { automaticEzIdeaKind, automaticEzAcceptanceMarked, automaticEzAcceptedContext, automaticEzIntakeEnabled, hasAutomaticEzIntakeMarker, automaticEzDestinationPlanMatches } from "./automatic-ez-intake.mjs";
@@ -1266,7 +1266,7 @@ export async function studioReconcileTiktokProcessing(env, options = {}) {
         status: poll?.ok === false ? "poll_failed" : (poll?.still_processing ? "processing" : (poll?.needs_email ? "draft_delivered" : (poll?.skipped || "polled"))),
         existing_draft_only: true, no_new_upload: true,
       };
-      if (poll?.ok !== false && poll?.needs_email === true) {
+      if (options.deferEmail !== true && poll?.ok !== false && poll?.needs_email === true) {
         const confirmed = await studioReadTiktokReconcileOutput(env, candidate.id);
         if (String(f(confirmed, "TikTok_Draft_Publish_ID") || "") === currentId
             && !f(confirmed, "TikTok_Draft_Email_Sent_At")
@@ -1288,6 +1288,34 @@ export async function studioReconcileTiktokProcessing(env, options = {}) {
 
 export async function studioReconcileTiktokDrafts(env, options = {}) {
   if (pipelineStageBackend(env, "TTD0").mode !== "python") return [];
+  // A confirmed inbox delivery can notify the owner without authorizing a
+  // fresh upload. The broad stage scan must never compete with the guarded
+  // initial publisher, even if a future caller forgets the email-only option.
+  if (windowsOutageGuardedScheduler() || options.guardedEmailOnly === true) {
+    if (options.guardedEmailOnly !== true || !env.STUDIO_MEDIA ||
+        studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) return [];
+    const candidates = await listSupabaseDeskHealOutputs(env, {
+      kind: "ttd3_email", limit: Math.max(1, Math.min(4, Number(options.limit || 2))), sortDirection: "asc",
+    });
+    const outcomes = [];
+    for (const candidate of candidates) {
+      try {
+        const result = await withOutputApprovalLock(env.STUDIO_MEDIA, candidate.id, async () => {
+          const entry = (await factorySupabaseApprovalRows(env, [candidate.id])).get(candidate.id);
+          if (!guardedTiktokEmailEligible(entry)) return { status: "skipped_changed_or_held" };
+          const sent = await studioPulseTtd3(env, entry.record);
+          const after = (await factorySupabaseApprovalRows(env, [candidate.id])).get(candidate.id);
+          const sameDraft = after?.record?.fields?.TikTok_Draft_Publish_ID === entry.record.fields.TikTok_Draft_Publish_ID;
+          return { status: sent?.ok !== false && sameDraft && after?.record?.fields?.TikTok_Draft_Email_Sent_At
+            ? "email_receipt_verified" : "email_unconfirmed", no_new_upload: true };
+        });
+        outcomes.push({ id: candidate.id, ...result });
+      } catch {
+        outcomes.push({ id: candidate.id, status: "email_unavailable", no_new_upload: true });
+      }
+    }
+    return outcomes;
+  }
   const limit = Number(options.limit || 3);
   const results = [];
   const scans = [

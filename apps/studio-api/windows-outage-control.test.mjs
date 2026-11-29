@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { windowsOutageState, windowsOutagePublishBlock, windowsOutageProductionPaused, windowsOutageCronInventoryAllowed, WINDOWS_OUTAGE_STARTED_AT, windowsOutageMaintenancePlan, windowsOutageRetiredRequest, windowsOutageGuardedScheduler, windowsOutageFreshCutoff, WINDOWS_OUTAGE_RESUMED_AT } from "./windows-outage-control.mjs";
+import { windowsOutageState, windowsOutagePublishBlock, windowsOutageProductionPaused, windowsOutageCronInventoryAllowed, WINDOWS_OUTAGE_STARTED_AT, windowsOutageMaintenancePlan, windowsOutageRetiredRequest, windowsOutageGuardedScheduler, windowsOutageFreshCutoff, WINDOWS_OUTAGE_RESUMED_AT, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
 
 const start = Date.parse(WINDOWS_OUTAGE_STARTED_AT);
 const resume = "2026-11-26T15:00:00.000Z";
@@ -78,7 +78,7 @@ test("stage two restores staggered render and read-only Quality work without pub
   assert.match(stage,/collectorMinute % 5 === 4[\s\S]*?runQualityFactoryHandoffCron/);
   assert.match(stage,/QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true"/);
   assert.match(stage,/sweepSchedulingApprovalPreflight\(env, \{ limit: 2 \}\)/);
-  assert.doesNotMatch(stage,/repair:|canaryRecordId:|studioReconcileApprovedPublishes|studioDispatchApprovedPublish|studioReconcileInstagramCarousels|studioReconcileTiktokDrafts/);
+  assert.doesNotMatch(stage,/repair:|canaryRecordId:|studioReconcileApprovedPublishes|studioDispatchApprovedPublish|studioReconcileInstagramCarousels|studioReconcileTiktokDrafts\(env, \{(?! limit: 4, guardedEmailOnly: true \})/);
   assert.equal(windowsOutagePublishBlock(resumed+1,resumed,null),"windows_outage_paused");
   assert.equal(windowsOutageCronInventoryAllowed(["* * * * *"],resumed,null,true),true);
   assert.equal(windowsOutageCronInventoryAllowed(["*/5 * * * *"],resumed,null,true),false);
@@ -107,7 +107,7 @@ test("stage four restores exact original cron inventory only, without lifting pu
   const worker=readFileSync(new URL("worker.js",import.meta.url),"utf8");
   const block=worker.split("const maintenance = windowsOutageMaintenancePlan")[1].split("// #2853: verified independent")[0];
   for(const fn of ["runStudioDailyIdeas","runStudioAutonomousProduce","item4DrainAllPendingWork","runWaitingIdeaPhotoMatches","studioReconcileTiktokProcessing","studioReconcileYoutubeUploadProcessing"])assert.ok(block.includes(fn));
-  assert.doesNotMatch(block,/studioDispatchApprovedPublish|studioReconcileApprovedPublishes|studioReconcileTiktokDrafts|studioReconcileInstagramCarousels/);
+  assert.doesNotMatch(block,/studioDispatchApprovedPublish|studioReconcileApprovedPublishes|studioReconcileTiktokDrafts\(env, \{(?! limit: 4, guardedEmailOnly: true \})|studioReconcileInstagramCarousels/);
   assert.match(block,/studioWriteSource\(env\) === "supabase"/);
   assert.match(block,/return;/);
 });
@@ -151,4 +151,35 @@ test("exact retired incident requests cannot reenter producer enqueue", () => {
   assert.match(read("worker-functions-04.mjs"),/if \(windowsOutageGuardedScheduler\(\)\) return \[\]/);
   assert.match(read("staged-fresh-video-publish.mjs"),/gate\.due<=cutoff/);
   assert.match(read("staged-gallery-recovery.mjs"),/decision\.initial&&decision\.due<=cutoff/);
+});
+
+
+test("3159 resumed guarded cron can notify a confirmed TikTok draft without a new upload", () => {
+  const worker = readFileSync(new URL("worker.js",import.meta.url),"utf8");
+  const block = worker.split("const maintenance = windowsOutageMaintenancePlan")[1].split("// #2853: verified independent")[0];
+  assert.match(block,/studioReconcileTiktokProcessing\(env, \{ limit: 2, deferEmail: true \}\)/);
+  assert.match(block,/if \(!windowsOutageState\(\).active\) \{[\s\S]*?studioReconcileTiktokDrafts\(env, \{ limit: 4, guardedEmailOnly: true \}\)/);
+  const functions=readFileSync(new URL("worker-functions-04.mjs",import.meta.url),"utf8");
+  const guarded=functions.split("export async function studioReconcileTiktokDrafts")[1].split("const limit = Number(options.limit || 3);")[0];
+  assert.match(guarded,/windowsOutageGuardedScheduler\(\) \|\| options.guardedEmailOnly/);
+  assert.match(guarded,/withOutputApprovalLock/);
+  assert.match(guarded,/factorySupabaseApprovalRows/);
+  assert.match(guarded,/guardedTiktokEmailEligible/);
+  assert.match(guarded,/studioPulseTtd3/);
+  assert.doesNotMatch(guarded,/studioPulseTtd[012]\(/);
+  const id="recAAAAAAAAAAAAAA", profile="recBBBBBBBBBBBBBB",at=Date.parse("2026-11-29T14:00:00Z");
+  for(const type of ["TikTok Video","TikTok Slideshow"]){
+    const entry={profileId:profile,row:{airtable_record_id:id,platform:"TikTok",platform_output_type:type,do_not_publish:false,
+      output_status:"Approved for Publishing",review_status:"Approved",tiktok_draft_status:"Draft Delivered — Manual Action Required"},
+      record:{id,fields:{Platform:"TikTok",Platform_Output_Type:type,Content_Profile:[profile],Do_Not_Publish:false,Manual_Completion_Status:"Required",
+        TikTok_Draft_Publish_ID:"saved-draft-id",TikTok_Draft_Delivered_At:"2026-11-29T13:59:00Z"}}};
+    assert.equal(guardedTiktokEmailEligible(entry,at),true);
+    for(const mutate of [
+      e=>e.row.do_not_publish=true,e=>e.row.publish_hold_reason="manual hold",e=>e.row.published_at="2026-11-29T13:59:30Z",
+      e=>e.record.fields.TikTok_Draft_Email_Sent_At="2026-11-29T13:59:30Z",e=>e.record.fields.Operational_Email_Sent_At="2026-11-29T13:59:30Z",
+      e=>delete e.record.fields.TikTok_Draft_Publish_ID,e=>delete e.record.fields.TikTok_Draft_Delivered_At,
+      e=>e.record.fields.Content_Profile=["recCCCCCCCCCCCCCC"],e=>e.row.tiktok_draft_status="Ready for Delivery",
+      e=>e.row.publish_next_retry_at="2026-11-29T14:10:00Z",e=>e.record.fields.Manual_Completion_Status="Completed",
+    ]){const x=structuredClone(entry);mutate(x);assert.equal(guardedTiktokEmailEligible(x,at),false);}
+  }
 });

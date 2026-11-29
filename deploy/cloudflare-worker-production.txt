@@ -1758,3 +1758,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-11-29 UTC — #3096 Worker 0.10.1070: separate read-only discovery from the existing 30-second serial MAE transaction budget; preserve five-minute immutable tick, distinct lanes, exact evidence, circuit and no-replay guards. Emit committed count and discovery duration.
 
 2026-11-29 UTC — #3096 Worker 0.10.1071: exact archived Facebook Reel local Video Ready eligibility requires restored verified media, original hold proof, and committed future MAE receipt before first publish.
+
+2026-11-29 UTC — #3159 Worker 0.10.1072-tiktok-inbox-3159: restore bounded exact canonical TTD3 inbox-email retry after operational resume, separate from all initial upload paths. Shared output lease, existing runner email claim and exact draft delivery/hold/manual completion checks; no new upload, public posting, schedule changes or counter reset. Require protected deployment and provider/email receipt proof.

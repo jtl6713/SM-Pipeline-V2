@@ -1465,7 +1465,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1071-archived-reel-media-3096",
+          version: "0.10.1072-tiktok-inbox-3159",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4858,7 +4858,14 @@ export default {
             await task("idea_listen", () => autoListenOpenPhotoIdeas(env, { limit: 2 }));
             await task("idea_matching", () => runWaitingIdeaPhotoMatches(env, { limit: 2 }));
           } else if (maintenance === "receipts") {
-            await task("existing_tiktok_drafts", () => studioReconcileTiktokProcessing(env, { limit: 2 }));
+            await task("existing_tiktok_drafts", () => studioReconcileTiktokProcessing(env, { limit: 2, deferEmail: true }));
+            if (!windowsOutageState().active) {
+              await task("confirmed_tiktok_inbox_email", async () => {
+                const results = await studioReconcileTiktokDrafts(env, { limit: 4, guardedEmailOnly: true });
+                console.info("3159 guarded TikTok inbox email", JSON.stringify(results));
+                return results;
+              });
+            }
             await task("existing_youtube_uploads", () => studioReconcileYoutubeUploadProcessing(env, { limit: 2 }));
             await task("idea_resume", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: true }));
           }
