@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stagedGalleryCandidate,GALLERY_STAGE_CUTOFF,committedGalleryReservation,exactGalleryFinalizationReadback } from "./staged-gallery-recovery.mjs";
+import { stagedGalleryCandidate,GALLERY_STAGE_CUTOFF,committedGalleryReservation,exactGalleryFinalizationReadback,galleryCanaryCanAdvance,advanceVerifiedGalleryCanary } from "./staged-gallery-recovery.mjs";
 const id="rec12345678901234", profile="rec12345678901235";
 const now=GALLERY_STAGE_CUTOFF+600000;
 const fresh=()=>({profileId:profile,profileUuid:"profile-uuid",row:{airtable_record_id:id,content_item_id:"content",platform:"Instagram",platform_output_type:"Instagram Carousel",studio_output_type:"Carousel",render_status:"Native Photo Route",review_status:"Approved",output_status:"Approved for Publishing",publish_status:"Ready to Publish",publish_method:"Automated",do_not_publish:false,auto_publish_enabled:true,scheduled_post_date:new Date(now-1000).toISOString(),studio_scheduled_at:new Date(now-1000).toISOString(),asset_set_revision:"r1"},record:{id,fields:{Platform:"Instagram",Platform_Output_Type:"Instagram Carousel",Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Status:"Ready to Publish",Do_Not_Publish:false,Auto_Publish_Enabled:true,Scheduled_Post_Date:new Date(now-1000).toISOString(),Image_Count:4,Assets_Ready_Count:4,Output_Caption:"Verified gallery",IG_Carousel_Status:"Ready for Asset Prep"}}});
@@ -67,4 +67,28 @@ test("gallery finalization requires exact canonical provider ID, profile, URL an
  assert.equal(exactGalleryFinalizationReadback(fb,fbAfter,fbReceipt),true);
  fbAfter.record.fields.Platform_Media_ID="wrong";
  assert.equal(exactGalleryFinalizationReadback(fb,fbAfter,fbReceipt),false);
+});
+
+
+test("rolling gallery pointer advances only after matching immutable public receipt",()=>{
+ const e=fresh();e.row.output_number=42;e.row.output_status="Published";e.row.publish_status="Published";e.row.published_at=new Date(now).toISOString();e.row.platform_post_url="https://www.instagram.com/p/example/";e.record.fields.IG_Carousel_Published_Media_ID="123456789";
+ const canary={version:1,id,account:"987654321",at:now-500};
+ const marker={...proof(e),account:canary.account};
+ const receipt={id,output:42,remote:"123456789",published_at:e.row.published_at,checked_at:now};
+ assert.equal(galleryCanaryCanAdvance(canary,marker,receipt,e),true);
+ for(const invalid of [null,{...receipt,remote:"123456788"},{...receipt,output:43},{...receipt,published_at:null},{...receipt,checked_at:now-1000}])assert.equal(galleryCanaryCanAdvance(canary,marker,invalid,e),false);
+ assert.equal(galleryCanaryCanAdvance(canary,{...marker,account:"another"},receipt,e),false);
+ assert.equal(galleryCanaryCanAdvance(canary,{...marker,asset_revision:"changed"},receipt,e),false);
+ assert.equal(galleryCanaryCanAdvance(canary,marker,receipt,{...e,row:{...e.row,output_status:"Approved for Publishing"}}),false);
+});
+test("rolling pointer uses compare and swap and rejects replay or lost ownership",async()=>{
+ const first={version:1,id,account:"987654321",at:now};
+ const second={version:1,id:"rec12345678901236",account:"987654322",at:now+1000};
+ let stored=first,etag="e1",writes=0;
+ const bucket={get:async()=>({etag,text:async()=>JSON.stringify(stored)}),put:async(_key,value,opts)=>{if(opts.onlyIf.etagMatches!==etag)return null;stored=JSON.parse(value);etag="e2";writes++;return {etag};}};
+ assert.equal(await advanceVerifiedGalleryCanary(bucket,"active",null,first,second),false);
+ assert.equal(await advanceVerifiedGalleryCanary(bucket,"active",{etag:"e1"},first,first),false);
+ assert.equal(await advanceVerifiedGalleryCanary(bucket,"active",{etag:"e1"},first,second),true);
+ assert.equal(await advanceVerifiedGalleryCanary(bucket,"active",{etag:"e1"},first,second),false);
+ assert.equal(writes,1);assert.deepEqual(stored,second);
 });
