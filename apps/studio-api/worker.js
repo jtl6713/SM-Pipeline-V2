@@ -8729,6 +8729,7 @@ const STUDIO_PUBLISH_ORCH_PYTHON = Object.freeze({
 // The webhook POST is the only step that actually hands an output to a publisher. Everything
 // after it is recoverable on a later pass, so it is split off: this half runs on the request
 // path where it cannot be dropped by a cancelled background task or an exhausted invocation.
+/*__STUDIO_WORKER_EXTRACT:studioDispatchOutageFreshVideo__*/
 /*__STUDIO_WORKER_EXTRACT:studioDispatchApprovedPublishNow__*/
 /*__STUDIO_WORKER_EXTRACT:studioDispatchApprovedPublishTail__*/
 /*__STUDIO_WORKER_EXTRACT:studioPublishDispatchNote__*/
