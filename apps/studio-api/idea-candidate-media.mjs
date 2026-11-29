@@ -115,3 +115,106 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
     throw fail(409, "Candidate media readback did not match; reload before retrying");
   return result;
 }
+
+export function candidateWatchState(fields = {}) {
+  const state = fields.Studio_Candidate_Photo_Watch;
+  if (!state || typeof state !== "object" || Array.isArray(state)) return {enabled:false};
+  return {
+    enabled: state.enabled === true,
+    started_at: state.started_at || null,
+    last_scan_at: state.last_scan_at || null,
+    status: state.status || "waiting",
+    match_ids: ids(state.match_ids).slice(0,20),
+  };
+}
+
+function candidateStorageAvailable(env) {
+  return studioSupabaseConfigured(env) && studioWriteSource(env) === "supabase" &&
+    studioPhase6WriteSource(env) === "supabase";
+}
+
+const candidateSelect = env => "airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at" + ideaProductionModeSelect(env);
+
+async function writeCandidateWatchRow(env, row, next, rest) {
+  const select = candidateSelect(env);
+  if (!row.updated_at || !row.content_profile_id || !row.payload) throw fail(409, "Idea watch revision unavailable");
+  const result = await rest(env,
+    "idea_candidates?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id) +
+    "&content_profile_id=eq." + encodeURIComponent(row.content_profile_id) +
+    "&updated_at=eq." + encodeURIComponent(row.updated_at) + "&select=" + select, {
+    method:"PATCH", body:{payload:{...row.payload,Studio_Candidate_Photo_Watch:next},updated_at:new Date().toISOString()},
+    headers:{Prefer:"return=representation"},
+  });
+  if (!Array.isArray(result) || result.length !== 1 || result[0].airtable_record_id !== row.airtable_record_id ||
+      result[0].content_profile_id !== row.content_profile_id || result[0].status !== row.status ||
+      result[0].production_mode !== row.production_mode || result[0].production_source !== row.production_source)
+    throw fail(409, "Idea watch changed before save; reload to verify");
+  const record = airtableShapedIdeaFromSupabase(result[0]);
+  const verified = candidateWatchState(record.fields);
+  if (verified.enabled !== next.enabled || verified.status !== next.status ||
+      verified.last_scan_at !== (next.last_scan_at || null) ||
+      JSON.stringify(verified.match_ids || []) !== JSON.stringify(next.match_ids || []))
+    throw fail(409, "Idea watch readback did not match; reload to verify");
+  return record;
+}
+
+export async function setCandidateMediaWatch(env, {ideaId,profileId,enabled}, deps = {}) {
+  if (!candidateStorageAvailable(env)) throw fail(503, "Candidate listening requires canonical Supabase storage");
+  if (!ID.test(ideaId) || !ID.test(profileId) || typeof enabled !== "boolean")
+    throw fail(400, "Exact Idea, profile and listening choice are required");
+  const rest = deps.rest || supabaseRest;
+  const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
+  const profileUuid = await resolveProfile(env, profileId);
+  if (!profileUuid) throw fail(403, "Idea profile not available");
+  const rows = await rest(env, "idea_candidates?airtable_record_id=eq." + encodeURIComponent(ideaId) +
+    "&content_profile_id=eq." + encodeURIComponent(profileUuid) + "&select=" + candidateSelect(env) + "&limit=2");
+  if (!Array.isArray(rows) || rows.length !== 1 || rows[0].airtable_record_id !== ideaId || rows[0].content_profile_id !== profileUuid)
+    throw fail(404, "Idea not found in the authorized profile");
+  const row = rows[0], record = airtableShapedIdeaFromSupabase(row);
+  if (!candidateMediaEligible(record.fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
+  const current = candidateWatchState(record.fields);
+  if (current.enabled === enabled) return record;
+  return writeCandidateWatchRow(env,row,{
+    enabled, started_at:enabled?new Date().toISOString():current.started_at,
+    last_scan_at:null,status:enabled?"waiting":"stopped",match_ids:[],
+  },rest);
+}
+
+/** Bounded, suggestion-only candidate listener, independent of production
+ * photo-wait state. It never creates drafts, links assets, or enqueues work.
+ * A changed/stopped watch wins over any earlier scan via the revision fence.
+ */
+export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()}={},deps={}) {
+  if (!candidateStorageAvailable(env)) return {scanned:0};
+  const rest = deps.rest || supabaseRest;
+  const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
+  const rows = await rest(env,"idea_candidates?payload->Studio_Candidate_Photo_Watch->>enabled=eq.true" +
+    "&status=in.(Generated,Sent%20for%20Review,Tune%20Requested,On%20Hold)" +
+    "&select=" + candidateSelect(env) + "&order=updated_at.asc&limit=100");
+  if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
+  const due = rows.filter(row=>{
+    const watch = candidateWatchState(row.payload);
+    return watch.enabled && (!watch.last_scan_at || now-Date.parse(watch.last_scan_at)>=300000);
+  }).slice(0,Math.min(2,Math.max(0,Number(limit)||0)));
+  let scanned=0, errors=0;
+  for(const row of due) {
+    const record=airtableShapedIdeaFromSupabase(row), fields=record.fields;
+    if(!candidateMediaEligible(fields) || !row.updated_at) continue;
+    const profileId=arr(fields.Content_Profile)[0];
+    if (!profileId || await resolveProfile(env,profileId)!==row.content_profile_id) continue;
+    const current=candidateWatchState(fields);
+    let matchIds=[],status="waiting";
+    try {
+      const matches=await rank(record);
+      matchIds=[...new Set(arr(matches).filter(m=>m?.confidence==="high" &&
+        arr(m.record?.fields?.Content_Profile)[0]===profileId &&
+        candidateAssetIsNew(fields,m.record)).map(m=>m.id).filter(id=>ID.test(id)))].slice(0,20);
+      if(matchIds.length) status="matches";
+    } catch {status="error";errors++;}
+    try {
+      await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest);
+      scanned++;
+    } catch {errors++;} // stale/ambiguous write: never retry the mutation
+  }
+  return {scanned,errors};
+}
