@@ -25,7 +25,7 @@ def voice_id_for_name(voice_name: str) -> str:
     )
 
 
-def resolve_content_voice_id(item: dict[str, Any] | None, *, client: Any) -> str:
+def resolve_content_voice_identity(item: dict[str, Any] | None, *, client: Any) -> tuple[str, str]:
     """Read the current typed content/profile relationship, bypassing reference caches.
 
     Content Voice_ID/Voice_Name are legacy snapshots, not evidence of an
@@ -55,7 +55,11 @@ def resolve_content_voice_id(item: dict[str, Any] | None, *, client: Any) -> str
     voice_id = str(setup.get("Default_Narration_Voice_ID") or "").strip() if isinstance(setup, dict) else ""
     if not voice_id:
         raise NarrationVoiceConfigurationError(f"Profile {profile_id} has no configured default narration voice ID")
-    return voice_id
+    return profile_id, voice_id
+
+
+def resolve_content_voice_id(item: dict[str, Any] | None, *, client: Any) -> str:
+    return resolve_content_voice_identity(item, client=client)[1]
 
 
 def _clean_api_key(raw: str) -> str:
