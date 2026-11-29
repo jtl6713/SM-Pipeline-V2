@@ -24,7 +24,8 @@ export function savedPublisherAttemptEvidence(f = {}) {
     || ["Studio_Publish_Dispatch_At","Studio_Publish_Dispatch_Note","Last_Publish_Attempt_At",
       "Publish_Started_At","IG_Story_Last_Attempt_At","Publish_Locked_By","Publish_Locked_At",
       "IG_Story_Locked_By","IG_Story_Locked_At","YouTube_Upload_Job_ID",
-      "Instagram_Reel_Container_ID","FB_Slideshow_Meta_Video_ID"].some(k => nonempty(f[k]))
+      "Instagram_Reel_Container_ID","FB_Slideshow_Meta_Video_ID","TikTok_Draft_Publish_ID",
+      "YouTube_Video_ID","IG_Story_Container_ID","IG_Carousel_Parent_Container_ID"].some(k => nonempty(f[k]))
     || ["Platform_Publish_Response","Platform_Publish_Response_JSON","Platform_Publish_Response_Text",
       "FB_Slideshow_Response_JSON","IG_Story_Response_JSON","IG_Carousel_Parent_Response_JSON",
       "IG_Carousel_Publish_Response_JSON","TikTok_Draft_Response_JSON","YouTube_Response_JSON"].some(k => responsePresent(f[k]));
