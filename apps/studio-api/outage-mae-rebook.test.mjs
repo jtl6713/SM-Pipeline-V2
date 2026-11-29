@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { outageUnattemptedEvidence,planOutageUnattemptedMaeReschedule,OUTAGE_MAE_RECEIPT } from "./outage-mae-rebook.mjs";
+import { outageUnattemptedEvidence,planOutageUnattemptedMaeReschedule,OUTAGE_MAE_RECEIPT,outageMaeBodyCasSupported } from "./outage-mae-rebook.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
 import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure, outageMaeBodyCasRequest, writeExactMaeSchedule, outageMaeLaneObservation, runOutageMaeRebookCron, outageMaeNotCommittedProbe, reconcileOutageMaeQuarantine } from "./overdue-mae-recovery.mjs";
 const nowMs=Date.parse("2026-11-29T01:20:00Z");
@@ -259,5 +259,75 @@ test("two distinct MAE lanes commit serially under a single immutable tick; neve
     clock=nowMs;
     await runOutageMaeRebookCron(env,deps);
     assert.equal(attempts.length,both?2:1,scenario);
+  }
+});
+
+
+test("#3096 recognizes exact pre-provenance original approvals without inventing an actor",()=>{
+  const e=fixture(),a=e.row.error_messages.SM_Factory_Supabase_Approval_Receipt;
+  delete a.actor_provenance;delete a.approval_actor_record_id;
+  a.approved_at="2026-11-22T21:11:12.093Z";a.request_id="11111111-2222-3333-4444-555555555555";
+  e.record.fields.SM_Factory_Supabase_Approval_Receipt=a;
+  assert.equal(outageUnattemptedEvidence(e,nowMs).ok,true);
+  assert.equal(outageMaeBodyCasSupported(e.row),false,"legacy never enters modern-only RPC");
+  const plan=planOutageUnattemptedMaeReschedule(e,context);
+  assert.equal(plan.ok,true,plan.reason);
+  for(const mutate of [
+    x=>x.row.error_messages.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-23T00:00:00Z",
+    x=>x.row.error_messages.SM_Factory_Supabase_Approval_Receipt.request_id="unknown",
+    x=>x.row.error_messages.SM_Factory_Supabase_Approval_Receipt.approval_actor_record_id="recCCCCCCCCCCCCCC",
+    x=>x.row.publish_hold_released_at="2026-11-22T01:00:00Z",
+    x=>x.row.error_messages.Studio_Publish_Dispatch_Note="ambiguous prior dispatch",
+    x=>x.row.platform_publish_response_text='{"id":"prior"}'
+  ]){const copy=structuredClone(e);mutate(copy);assert.equal(outageUnattemptedEvidence(copy,nowMs).ok,false);}
+});
+
+test("#3096 recognizes missed original Story slots with canonical media, no prior operations",()=>{
+  for(const platform of ["Facebook","Instagram"]){
+    const e=fixture(),type=platform+" Story";
+    Object.assign(e.row,{platform,platform_output_type:type,youtube_scheduled_publish_at:null,publish_asset_url:"https://media.chicagoshining.com/test.mp4"});
+    Object.assign(e.record.fields,{Platform:platform,Platform_Output_Type:type,Publish_Asset_URL:e.row.publish_asset_url});
+    assert.equal(outageUnattemptedEvidence(e,nowMs).ok,true);
+    assert.equal(outageMaeBodyCasSupported(e.row),false);
+    assert.equal(planOutageUnattemptedMaeReschedule(e,context).ok,true);
+    for(const key of ["IG_Story_Locked_By","IG_Story_Locked_At","Studio_Publish_Dispatch_Note"]){
+      const copy=structuredClone(e);copy.row.error_messages[key]="prior";
+      assert.equal(outageUnattemptedEvidence(copy,nowMs).ok,false,key);
+    }
+    if(platform==="Facebook"){
+      e.row.publish_asset_url="https://other.example/test.mp4";
+      assert.equal(outageUnattemptedEvidence(e,nowMs).reason,"facebook_story_public_preview_required");
+    }
+  }
+});
+
+test("#3096 batch budget up to eight serial distinct lanes, no replay and stop on ambiguity",async()=>{
+  for(const scenario of ["all","rollback","ambiguous"]){
+    const entries=new Map();
+    for(let n=1;n<=9;n++){
+      const e=fixture(),id="rec"+String(n).padStart(14,"0"),p="rec"+String(n+100).padStart(14,"0");
+      Object.assign(e.row,{id:"uuid"+n,airtable_record_id:id,output_number:n,content_profile_id:"profile"+n});
+      Object.assign(e.row.error_messages.SM_Factory_Supabase_Approval_Receipt,{output_record_id:id,output_number:n,profile_record_id:p});
+      e.record.id=id;e.record.fields.Content_Profile=[p];e.profileId=p;
+      entries.set(id,e);
+    }
+    const objects=new Map(),attempts=[];
+    const env={STUDIO_MEDIA:{get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}}};
+    if(scenario==="rollback")env.STUDIO_3096_MAE_BATCH_DISABLED="true";
+    let active=0;
+    const deps={horizonDays:30,now:()=>nowMs,sourceOk:()=>true,healthy:()=>true,
+      rest:async()=>[...entries.keys()].map(airtable_record_id=>({airtable_record_id})),
+      read:async ids=>new Map(ids.map(id=>[id,entries.get(id)])),laneEnabled:()=>true,readLane:async()=>freeLane,
+      recover:async id=>{assert.equal(active,0);active++;attempts.push(id);try{
+        if(scenario==="ambiguous"&&attempts.length===3)throw Error("ambiguous");
+        return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};
+      }finally{active--;}}};
+    const result=await runOutageMaeRebookCron(env,deps);
+    const expected=scenario==="all"?8:scenario==="rollback"?2:3;
+    assert.equal(attempts.length,expected);
+    assert.equal(result.committed_count,scenario==="ambiguous"?2:expected);
+    assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
+    await runOutageMaeRebookCron(env,deps);
+    assert.equal(attempts.length,expected,"no same tick replay");
   }
 });
