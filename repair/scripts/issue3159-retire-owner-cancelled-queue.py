@@ -49,10 +49,10 @@ def retire(db, eligible):
                 result[request] = "already_absent"
                 continue
             state, token, lease, resume = rows[0]
-            if state != "paused" or token is not None or lease is not None or resume != 0:
+            if state != "paused" or token is not None or lease is not None or resume not in (0,1):
                 result[request] = "preserved_" + str(state)
                 continue
-            n = db.execute("DELETE FROM producer_jobs WHERE request_id=? AND state='paused' AND token IS NULL AND lease_until IS NULL AND resume_requested=0", (request,)).rowcount
+            n = db.execute("DELETE FROM producer_jobs WHERE request_id=? AND state='paused' AND token IS NULL AND lease_until IS NULL AND resume_requested=?", (request,resume)).rowcount
             require(n == 1, "retirement_cas_failed")
             result[request] = "retired"
         db.commit()
@@ -141,8 +141,9 @@ def selftest():
         (keys[4],"paused",None,None,1),("unrelated","paused",None,None,0)])
     x=retire(db,set(keys))
     assert x[keys[0]]=="retired" and x[keys[5]]=="already_absent"
-    assert all(x[k].startswith("preserved_") for k in keys[1:5])
-    assert db.execute("SELECT count(*) FROM producer_jobs").fetchone()[0]==5
+    assert all(x[k].startswith("preserved_") for k in keys[1:4])
+    assert x[keys[4]]=="retired"
+    assert db.execute("SELECT count(*) FROM producer_jobs").fetchone()[0]==4
     assert db.execute("SELECT state FROM producer_jobs WHERE request_id='unrelated'").fetchone()[0]=="paused"
     assert retire(db,{keys[0]})[keys[0]]=="already_absent"
     try:
