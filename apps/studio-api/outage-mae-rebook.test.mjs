@@ -442,7 +442,7 @@ test("#3096 archived Facebook Reel local readiness is not a remote operation",()
 
 
 test("#3096 archive-only serial lane reuse preserves global tick, exact row and lane fences",async()=>{
-  for(const scenario of ["success","rollback","disabled","changed","quarantined","ambiguous","expired","fenced"]){
+  for(const scenario of ["success","rollback","disabled","changed","quarantined","ambiguous","expired","fenced","slow_archive","slow_rollback","slow_expired","slow_circuit"]){
     const entries=new Map(),objects=new Map(),attempts=[],reads=[];
     for(let n=1;n<=10;n++){
       const e=archivedFixture(),id="rec"+String(n).padStart(14,"0");
@@ -455,22 +455,26 @@ test("#3096 archive-only serial lane reuse preserves global tick, exact row and 
     const env={STUDIO_MEDIA:{get:async k=>{if(scenario==="fenced"&&attempts.length&&k.startsWith("studio/state/initial-publish-fence/v1/"))return {};return objects.has(k)?{text:async()=>objects.get(k)}:null;},put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}}};
     if(scenario==="rollback")env.STUDIO_3096_MAE_BATCH_DISABLED="true";
     if(scenario==="disabled")env.STUDIO_3096_ARCHIVE_SERIAL_DRAIN_DISABLED="true";
-    const deps={horizonDays:30,now:()=>clock,sourceOk:()=>true,healthy:()=>true,
+    if(scenario==="slow_rollback")env.STUDIO_3096_ARCHIVE_EXTENDED_BUDGET_DISABLED="true";
+    const deps={horizonDays:30,now:()=>clock,sourceOk:()=>true,healthy:()=>!(scenario==="slow_circuit"&&attempts.length>=3),
       rest:async q=>q.includes(ARCHIVED_HOLD_EVIDENCE)?ids.map(airtable_record_id=>({airtable_record_id})):[],
       read:async rs=>new Map(rs.map(id=>{const e=entries.get(id);return [id,scenario==="changed"&&rs.length===1&&attempts.length?{...e,row:{...e.row,updated_at:"changed"}}:e];})),
       laneEnabled:()=>true,readLane:async arg=>{reads.push(arg);return scenario==="quarantined"&&attempts.length?{...freeLane,quarantine:{}}:freeLane;},
       recover:async(id,opts)=>{assert.equal(active,0);assert.equal(opts.outageUnattempted,false);active++;attempts.push(id);try{
         if(scenario==="ambiguous"&&attempts.length===2)throw Error("ambiguous");
         if(scenario==="expired")clock+=300000;
+        if(scenario.startsWith("slow_"))clock+=7000;
+        if(scenario==="slow_expired"&&attempts.length===3)clock+=300000;
         return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};
       }finally{active--;}}};
     const result=await runOutageMaeRebookCron(env,deps);
-    const expected=scenario==="success"?8:scenario==="ambiguous"?2:1;
+    const expected=["success","slow_archive"].includes(scenario)?8:scenario==="slow_rollback"?5:["slow_expired","slow_circuit"].includes(scenario)?3:scenario==="ambiguous"?2:1;
     assert.equal(attempts.length,expected,scenario);
     assert.equal(new Set(attempts).size,expected,scenario);
     assert.equal(result.committed_count,scenario==="ambiguous"?1:expected,scenario);
     assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
-    if(scenario==="success")assert.ok(reads.length>=8,"fresh lane read before every additional commit");
+    if(["success","slow_archive"].includes(scenario))assert.ok(reads.length>=8,"fresh lane read before every additional commit");
+    if(scenario==="slow_archive"||scenario==="slow_rollback")assert.equal(result.execution_budget_ms,scenario==="slow_archive"?60000:30000);
     clock=nowMs;await runOutageMaeRebookCron(env,deps);
     assert.equal(attempts.length,expected,"no replay "+scenario);
   }

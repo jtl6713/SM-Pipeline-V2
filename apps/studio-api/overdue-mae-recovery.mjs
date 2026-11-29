@@ -498,7 +498,14 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   // Stop immediately on an ambiguous/deferred result, changed row, unsafe
   // lane or circuit, or elapsed budget. No provider calls or attempt resets.
   if(first.status!=="rescheduled"||selectedBatch.length<2)return response;
-  const withinBudget=()=>Math.floor(now()/300000)===slot&&now()-executionStarted<30000&&now()>=executionStarted&&healthy()&&sourceOk();
+  // Archive-only ticks are currently spending their 30-second start budget
+  // on four to six serial transactions. Preserve the original eight-transaction
+  // cap and immutable five-minute owner. Never extend a mixed/ordinary tick,
+  // rollback mode, or a tick carrying an unattempted outage candidate.
+  const archiveDrainExtended=archiveSerialDrain&&env.STUDIO_3096_ARCHIVE_EXTENDED_BUDGET_DISABLED!=="true"&&selectedBatch.every(c=>c.historical);
+  const executionBudgetMs=archiveDrainExtended?60000:30000;
+  response.execution_budget_ms=executionBudgetMs;
+  const withinBudget=()=>Math.floor(now()/300000)===slot&&now()-executionStarted<executionBudgetMs&&now()>=executionStarted&&healthy()&&sourceOk();
   const batchAttempts=[first];
   for(const candidate of selectedBatch.slice(1)){
     if(!withinBudget())break;
