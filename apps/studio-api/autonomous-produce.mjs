@@ -146,17 +146,11 @@ export function pickAutonomousMusicAssetId(poolIds, fallbackId = AUTONOMOUS_DEFA
   return pool[Math.max(0, index)];
 }
 
-/** Profile default narration voice, with Kate/global fallback. */
-export function resolveAutonomousNarrationVoice(profile, defaults = {}) {
-  const fallbackId = String(defaults.voice_id || "").trim();
-  const fallbackName = String(defaults.voice_name || "").trim() || "Kate";
-  const voiceId = String(profile?.default_narration_voice_id || profile?.Default_Narration_Voice_ID || "").trim();
-  const voiceName = String(profile?.default_narration_voice_name || profile?.Default_Narration_Voice_Name || "").trim();
-  if (voiceId) return { voice_id: voiceId, voice_name: voiceName || voiceId };
-  return { voice_id: fallbackId, voice_name: fallbackName };
+/** The exact profile is the sole narration authority; never use caller/global defaults. */
+export function resolveAutonomousNarrationVoice(profile, _defaults = {}) {
+  return resolveRequiredProfileNarrationVoice(profile);
 }
 
-/** A narration default belongs to exactly one profile, never a working-profile or global fallback. */
 export function resolveRequiredProfileNarrationVoice(profile) {
   const voiceId = String(profile?.default_narration_voice_id || profile?.Default_Narration_Voice_ID || "").trim();
   const voiceName = String(profile?.default_narration_voice_name || profile?.Default_Narration_Voice_Name || "").trim();
@@ -164,23 +158,16 @@ export function resolveRequiredProfileNarrationVoice(profile) {
   return { voice_id: voiceId, voice_name: voiceName || voiceId };
 }
 
-/** Older requests used Kate as a placeholder. Do not treat it as an override without evidence. */
-export function resolveProductionNarrationVoice(storedId, storedName, profile, legacyDefaultId) {
-  const configured = resolveRequiredProfileNarrationVoice(profile);
-  const id = String(storedId || "").trim();
-  if (!id || id === legacyDefaultId) return configured;
-  return { voice_id: id, voice_name: String(storedName || "").trim() || id };
+/** Legacy request snapshots are not verified owner overrides, regardless of voice ID. */
+export function resolveProductionNarrationVoice(_storedId, _storedName, profile, _legacyDefaultId) {
+  return resolveRequiredProfileNarrationVoice(profile);
 }
 
-/** First profile that actually set a narration default wins; empty defaults are skipped. */
-export function pickNarrationVoiceFromProfiles(profiles, fallback = {}) {
-  const fallbackId = String(fallback.voice_id || "").trim();
-  const fallbackName = String(fallback.voice_name || "").trim() || "Kate";
-  for (const profile of Array.isArray(profiles) ? profiles : []) {
-    const resolved = resolveAutonomousNarrationVoice(profile, { voice_id: "", voice_name: "" });
-    if (resolved.voice_id) return resolved;
-  }
-  return { voice_id: fallbackId, voice_name: fallbackName };
+/** Compatibility entry point: exactly one linked profile is required. */
+export function pickNarrationVoiceFromProfiles(profiles, _fallback = {}) {
+  if (!Array.isArray(profiles) || profiles.length !== 1)
+    throw new Error("Exactly one linked content profile is required for narration");
+  return resolveRequiredProfileNarrationVoice(profiles[0]);
 }
 
 export function autonomousSlot(chicago) {

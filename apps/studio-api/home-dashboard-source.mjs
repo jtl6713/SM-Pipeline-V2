@@ -2,6 +2,7 @@
 import {supabaseRest,airtableShapedOutputFromSupabase,airtableShapedIdeaFromSupabase,stripDeletedDuplicateOutputRecords} from './supabase-pipeline-reads.mjs';
 import {mapOutput,mapIdea} from './worker-functions-01.mjs';
 import {productionRouting} from './production-mode-policy.mjs';
+import {readDashboardAnalytics,dashboardPublicationEvidence} from './home-dashboard-analytics.mjs';
 import {productionModeCaptureEnabled,ideaProductionModeSelect} from './production-mode-capture.mjs';
 const recordId=v=>typeof v==='string'&&/^rec[A-Za-z0-9]{14}$/.test(v);
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -62,5 +63,18 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  }
  const outputs=stripDeletedDuplicateOutputRecords(outputRows).map(row=>({...mapOutput(row,null),profileId:row.fields.Content_Profile?.[0],production_mode:modeById.get(row.id)||null}));
  if(outputs.some(row=>!authorizedIds.includes(row.profileId))||new Set(outputs.map(x=>x.id)).size!==outputs.length||new Set(ideas.map(x=>x.id)).size!==ideas.length)throw new Error('Dashboard source identity mismatch');
- return {source:'supabase',outputs,ideas};
+ // Historical evidence must not cause the primary source scan to fail. All
+ // rows are independently checked against the authorized profile UUID mapping.
+ const mapHistory=(rows,byUuid)=>{
+  const rawById=new Map(rows.map(r=>[r.airtable_record_id,r]));
+  if(rawById.size!==rows.length||rows.some(r=>!recordId(r.airtable_record_id)||!byUuid.has(r.content_profile_id)||r.test_run_id))throw Error('Invalid historical output identity');
+  const shaped=rows.map(row=>airtableShapedOutputFromSupabase({...row,content_profile_airtable_id:byUuid.get(row.content_profile_id).airtable_record_id,content_item_airtable_id:row.content_items?.airtable_record_id||null,content_number:row.content_items?.content_number??null,content_title:row.content_items?.content_title||null}));
+  return stripDeletedDuplicateOutputRecords(shaped).map(row=>{
+   const raw=rawById.get(row.id);
+   return {...mapOutput(row,null),profileId:byUuid.get(raw.content_profile_id).airtable_record_id,production_mode:dashboardOutputMode(raw),published_at:raw.published_at,production_approved_at:raw.production_approved_at,platform_post_url:raw.platform_post_url,recorded_output_status:raw.output_status,recorded_publish_status:raw.publish_status};
+  });
+ };
+ const analytics=await readDashboardAnalytics(env,{read:get,profiles,scan:strictDashboardScan,outputFields:selectedOutputFields,mapRows:mapHistory}).catch(()=>null);
+ if(analytics?.publication)analytics.publication=analytics.publication.map(row=>({...row,publicationEvidence:dashboardPublicationEvidence({...row,output_status:row.recorded_output_status,publish_status:row.recorded_publish_status},analytics.from,analytics.to)}));
+ return {source:'supabase',outputs,ideas,analytics};
 }

@@ -218,23 +218,70 @@ def run_voiceover_p2(client: AirtableClient, ctx: dict[str, Any]) -> dict[str, A
     return refreshed
 
 
+def _mutable_narration_output(output: dict[str, Any], parent_id: str) -> bool:
+    """Only unapproved, unpublished and not-yet-rendered generated video rows."""
+    from studio_produce.story_voiceover import is_story
+    if is_story(output) or _output_type(output) not in RENDERED_VIDEO_OUTPUTS:
+        return False
+    if first_linked_id(field(output, "Content_Item")) != parent_id:
+        return False
+    if field_str(output, "Studio_Effective_Voiceover_Mode").strip().lower() in {"no", "false", "0"}:
+        return False
+    if field_str(output, "Review_Status").lower() == "approved":
+        return False
+    if field_str(output, "Output_Status") != "In Production":
+        return False
+    if field_str(output, "Render_Status").lower() in {"rendering", "rendered", "waiting in render queue"}:
+        return False
+    return not any(field_str(output, key) for key in (
+        "Remotion_Job_ID", "Final_File_URL", "Production_Approved_At", "Published_At",
+        "Scheduled_Post_Date", "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At",
+        "Platform_Post_ID", "Platform_Media_ID", "Platform_Post_URL", "Publish_Started_At",
+        "Studio_Publish_Dispatch_At", "Publish_Locked_At",
+    ))
+
+
 def copy_voiceover_to_outputs(client: AirtableClient, parent: dict[str, Any], outputs: list[dict[str, Any]]) -> int:
     vo = field_str(parent or {}, "Voiceover_URL")
-    if not vo:
+    parent_id = (parent or {}).get("id")
+    if not vo or not parent_id:
         return 0
     copied = 0
-    from studio_produce.story_voiceover import is_story
-    for output in outputs or []:
-        if is_story(output):
-            continue
-        effective_mode = field_str(output, "Studio_Effective_Voiceover_Mode").strip().lower()
-        if effective_mode in {"no", "false", "0"}:
-            continue
-        if field_str(output, "Voiceover_URL"):
-            continue
-        client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], {"Voiceover_URL": vo}, typecast=True)
-        output.setdefault("fields", {})["Voiceover_URL"] = vo
-        copied += 1
+    from p2.narration_provenance import read_receipt
+    from p2.voiceover_claim import content_tts_lock
+    from p2.processor import _reuse_verified_voiceover
+    from integrations.google_drive import GoogleDriveClient
+
+    # Keep already-completed/historical packages untouched. New verified
+    # narration can replace a stale pointer only before any render or approval.
+    candidates = [row for row in (outputs or [])
+                  if _mutable_narration_output(row, parent_id)
+                  and field_str(row, "Voiceover_URL") != vo]
+    if not candidates:
+        return 0
+    with content_tts_lock(parent_id):
+        live = client.get_record(CONTENT_ITEMS_TABLE, parent_id)
+        if field_str(live, "Voiceover_URL") != vo:
+            raise StepWait("Narration parent revision changed before output propagation")
+        receipt = read_receipt(field_str(live, "Voiceover_Normalization_Details"))
+        if not receipt:
+            raise StepBlocked("Narration provenance reconciliation required before output propagation")
+        result = _reuse_verified_voiceover(client, GoogleDriveClient(), live,
+                                           field_str(live, "Voiceover_Google_Drive_File_ID"))
+        if not result.get("processed"):
+            raise StepBlocked("Narration identity or bytes changed before output propagation")
+        for output in candidates:
+            fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+            if not _mutable_narration_output(fresh, parent_id):
+                raise StepWait("Output ownership changed before narration propagation")
+            if field_str(fresh, "Voiceover_URL") == vo:
+                output.setdefault("fields", {})["Voiceover_URL"] = vo
+                continue
+            if field_str(fresh, "Voiceover_URL") != field_str(output, "Voiceover_URL"):
+                raise StepWait("Output narration changed before propagation")
+            client.update_record(PLATFORM_OUTPUTS_TABLE, fresh["id"], {"Voiceover_URL": vo}, typecast=True)
+            output.setdefault("fields", {})["Voiceover_URL"] = vo
+            copied += 1
     return copied
 
 
