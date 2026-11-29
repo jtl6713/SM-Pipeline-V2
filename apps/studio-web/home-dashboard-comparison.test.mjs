@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {chartPalette,colorSwatch} from './assets/home-dashboard-charts.mjs';
 const source=fs.readFileSync(new URL('./assets/home-dashboard-v2.mjs',import.meta.url),'utf8').replace(/^import[^\n]*\n/,'');
 function harness(saved){
  const elements=[];
@@ -17,7 +18,7 @@ function harness(saved){
  oldRefresh.handlers.click=()=>legacyRefreshes++;
  const storage=new Map(saved?[['studio.home.dashboard.view.v3',saved]]:[]);
  const document={getElementById:id=>({homeDashboardV2:root,allProfilesOverview:legacy,allProfilesRefresh:oldRefresh}[id]),createElement:t=>new El(t)};
- vm.runInNewContext(source,{document,window:{setInterval(){}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},URLSearchParams,Date,fetch:()=>{requests++;return new Promise(()=>{});}});
+ vm.runInNewContext(source,{chartPalette,colorSwatch,document,window:{setInterval(){}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},URLSearchParams,Date,fetch:()=>{requests++;return new Promise(()=>{});}});
  const byLabel=label=>elements.find(e=>e.tag==='button'&&e.textContent===label);
  const charts=elements.find(e=>e.className==='home-v2-grid');
  return {legacy,charts,byLabel,storage,requests:()=>requests,legacyRefreshes:()=>legacyRefreshes};
