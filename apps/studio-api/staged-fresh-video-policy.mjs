@@ -1,4 +1,5 @@
 // #3159 fresh, already-approved video admission. Never a backlog drain.
+import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
@@ -38,7 +39,10 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
 
   if(!id(profile))return no("exact_factory_approval_required");
   const release=ms(f.Publish_Hold_Released_At);
-  if(a==null){
+  const reviewed=record.id===REVIEWED_REPAIR_ID||f[REVIEWED_REPAIR_KEY]!=null;
+  if(reviewed){
+    if(!reviewedRepairEvidence(record,{committed:true}).ok)return no("reviewed_repair_commit_unverified");
+  }else if(a==null){
     // Canonical approved row + exact committed reservation (checked under
     // output lease by the caller) is sufficient for an untouched legacy row.
     // No fallback from an existing malformed receipt, rebook or released hold.
@@ -79,7 +83,7 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
     r.final_file_url!==record.fields.Final_File_URL||
     (g.target==="FB-STORY-GRAPH"&&String(r.publish_asset_url||r.studio_preview_url||"")!==String(record.fields.Publish_Asset_URL||record.fields.Studio_Preview_URL||""))||
     (record.fields.SM_Factory_Supabase_Approval_Receipt!=null&&Number(record.fields.SM_Factory_Supabase_Approval_Receipt.output_number)!==Number(r.output_number))||
-    (record.fields.SM_Factory_Supabase_Approval_Receipt==null&&(r.publish_hold_set_at||r.publish_hold_released_at)))
+    (record.fields.SM_Factory_Supabase_Approval_Receipt==null&&record.id!==REVIEWED_REPAIR_ID&&(r.publish_hold_set_at||r.publish_hold_released_at)))
     return no("canonical_video_state_changed");
   return g;
 }
@@ -116,6 +120,10 @@ export function freshVideoReservationMatches(entry,lane){
   if(!r||lane?.ok!==true||lane.bypass||lane.quarantine||
     lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!==String(r.platform).toLowerCase()||
     !Array.isArray(lane.recent_reservations))return false;
+  if(r.airtable_record_id===REVIEWED_REPAIR_ID){
+    const proof=reviewedRepairEvidence(entry.record,{committed:true});
+    return proof.ok&&!!reviewedRepairLedgerReceipt(entry,lane,proof.receipt);
+  }
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
   if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane);
   return matches.length===1&&matches[0].output_type===r.platform_output_type&&
