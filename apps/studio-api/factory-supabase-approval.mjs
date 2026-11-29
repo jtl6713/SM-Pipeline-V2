@@ -37,7 +37,7 @@ const FACTORY_APPROVAL_SELECT = [
   "image_count", "assets_ready_count", "image_output_selected", "ig_carousel_status", "fb_publish_status", "tiktok_draft_status", "tiktok_9x16_ready_count",
   "render_total_frames", "asset_set_revision", "studio_effective_voiceover_mode", "studio_effective_background_music_mode",
   "error_messages", "updated_at", "auto_publish_enabled", "scheduled_post_date",
-  "studio_scheduled_at", "youtube_scheduled_publish_at", "published_at", "platform_post_url",
+  "studio_scheduled_at", "youtube_scheduled_publish_at", "youtube_stage", "published_at", "platform_post_url",
   "platform_publish_response", "platform_publish_response_text",
 ].join(",");
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
