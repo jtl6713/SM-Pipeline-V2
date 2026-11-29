@@ -68,6 +68,13 @@ jobs:
                       if isinstance(body.get('tasks'),dict):
                           safe['tasks']={k:{'status':v.get('status'),'count':v.get('count')} for k,v in body['tasks'].items() if isinstance(v,dict) and re.fullmatch(r'[a-z_]{1,40}',k) and v.get('status') in ('returned','unavailable')}
                       if label=='3159 outage MAE':
+                          additional=body.get('additional_attempt')
+                          if isinstance(additional,dict):
+                              safe['additional_attempt']={}
+                              for k in ('status','reason','output','phase','scheduled_for'):
+                                  v=additional.get(k)
+                                  if type(v) is int or isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.:+ -]{1,100}',v):
+                                      safe['additional_attempt'][k]=v
                           candidates=body.get('candidate_diagnostics')
                           if isinstance(candidates,list):
                               safe['candidate_diagnostics']=[]
