@@ -42,7 +42,18 @@ def main():
         require(r.ok,"canonical_read_failed")
         rows=r.json(); require(len(rows)==1,"canonical_identity")
         o=rows[0]; e=o["error_messages"]; a=e["SM_Factory_Supabase_Approval_Receipt"]
-        require(o["updated_at"]=="2026-11-25T02:07:46.119+00:00" and o["content_number"]==2312
+        review=e.get("Studio_3096_Reviewed_Repair_Candidate_v1",{})
+        require(o["updated_at"]=="2026-11-29T19:28:10.327295+00:00"
+          and review.get("candidate_sha256")==CANDIDATE
+          and review.get("original_sha256")==ORIGINAL_HASH
+          and review.get("candidate_drive_file_id")=="1tH1KPPe9l7dhExVVG_EX6lAB2RZGADu9"
+          and review.get("candidate_preview_url")==URL
+          and review.get("issue_comment_id")=="7261295345"
+          and review.get("review_accepted_in_owner_chat") is True
+          and review.get("candidate_bound") is False
+          and review.get("mae_committed") is False
+          and review.get("publication_authorized_by_this_receipt") is False
+          and o["content_number"]==2312
           and o["platform"]=="Instagram" and o["output_status"]=="Approved for Publishing"
           and o["review_status"]=="Approved" and o["render_status"]=="Rendered"
           and o["publish_status"]=="Ready to Schedule" and o["auto_publish_enabled"] is True and o["do_not_publish"] is False
@@ -69,13 +80,8 @@ def main():
         require(read()==before and not recovery_read_only_active() and not circuit_open(),"revision_drift")
         q=f"'{folder}' in parents and name = '{NAME}' and trashed = false"
         rows=drive.list_files(query=q,page_size=10,fields="files(id,name,mimeType,parents)")
-        require(len(rows)<=1,"duplicate_review_files")
-        if rows: file_id=rows[0]["id"]
-        else:
-            # An ambiguous upload is not automatically retried; next invocation
-            # must first search the exact content-addressed name.
-            receipt=drive.upload_file(folder,NAME,bytes(data),"video/mp4")
-            file_id=receipt["id"]
+        require(len(rows)==1 and rows[0]["id"]=="1tH1KPPe9l7dhExVVG_EX6lAB2RZGADu9","review_file_identity")
+        file_id=rows[0]["id"]
         require(re.fullmatch(r"[A-Za-z0-9_-]+",file_id) and file_id!=ORIGINAL,"new_drive_identity")
         m=drive.get_file(file_id,fields="id,name,parents,mimeType,trashed")
         require(m["id"]==file_id and m["name"]==NAME and m["parents"]==[folder] and m["mimeType"]=="video/mp4" and not m["trashed"],"drive_metadata_mismatch")
