@@ -321,6 +321,32 @@ jobs:
           print('predeploy_binding_contract=PASS')
           PY
 
+      - name: Verify exact immutable incident MAE tick receipts (read only)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, urllib.parse, urllib.request
+          from pathlib import Path
+          bucket=Path('/tmp/studio-media-bucket.txt').read_text().strip()
+          root='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/r2/buckets/'+urllib.parse.quote(bucket,safe='')+'/objects/'
+          headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']}
+          prefix='studio/state/3159-outage-mae/v1/'
+          def read_exact(key):
+              req=urllib.request.Request(root+urllib.parse.quote(prefix+key,safe=''),headers=headers,method='GET')
+              with urllib.request.urlopen(req,timeout=20) as response:
+                  raw=response.read(4097)
+              if len(raw)>4096: raise RuntimeError('Unexpected receipt size')
+              return json.loads(raw)
+          first='reckgKjanErnF0fu6'
+          second='recRL0ElgmiMeCrCB'
+          assert read_exact('tick/5986415.json')=={'id':first,'slot':5986415}, 'Unexpected immutable tick owner'
+          for rid in (first,second):
+              assert read_exact('checked/'+rid+'/498867.json')=={'id':rid,'hour':498867}, 'Unexpected immutable checked receipt'
+          print('mae_3159_exact_tick_claim=PASS slot=5986415 first_output=11367 second_checked_output=11366')
+          PY
+
       - name: Generate binding-preserving Wrangler config and dry run
         shell: bash
         run: |
@@ -975,6 +1001,31 @@ jobs:
           jq -e '.ok==true and .writeAuthority=="Supabase" and (.tests|type)=="array" and (.tests|length)>=88 and (.safeAutomations|type)=="array"' /tmp/qa-live-catalog.json >/dev/null
           code=$(curl -sS --fail-with-body --retry 8 --retry-all-errors --retry-delay 2 --max-time 60 "$BASE/qa-runs" -o /tmp/qa-live-runs.json -w '%{http_code}' || true)
           echo "qa_runs_http=$code"
+          # Only emit a fixed diagnostic class, never the response body, URL,
+          # credentials or run data. Preserve the existing fail-closed gate.
+          if [[ "$code" != "200" ]]; then
+            python - <<'PY'
+          import json
+          from pathlib import Path
+          allowed={
+              'QA ledger URL unavailable':'binding_url_missing',
+              'QA ledger service credential unavailable':'binding_service_credential_missing',
+              'QA ledger target invalid':'binding_url_invalid',
+              'QA ledger network operation unavailable':'ledger_transport_failure',
+              'QA canonical persistence unavailable':'ledger_http_failure',
+              'QA ledger response unreadable':'ledger_json_unreadable',
+              'QA ledger response invalid':'ledger_shape_invalid',
+              'QA ledger canonical row invalid':'ledger_row_invalid',
+              'QA ledger timestamp invalid':'ledger_timestamp_invalid',
+          }
+          try:
+              body=json.loads(Path('/tmp/qa-live-runs.json').read_text())
+              reason=allowed.get(body.get('error'),'unclassified_response')
+          except (OSError,ValueError,AttributeError,TypeError):
+              reason='unreadable_response'
+          print('qa_runs_failure_class='+reason)
+          PY
+          fi
           [[ "$code" == "200" ]]
           jq -e '.ok==true and (.runs|type)=="array" and (.limited_to==1)' /tmp/qa-live-runs.json >/dev/null
           # A workers.dev 1042/1104 is served as 404/500 and is not an auth result.
