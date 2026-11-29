@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import { compareIndependentQaCensus } from '../../apps/studio-api/exception-recovery-qa-parity.mjs';
+import { FROZEN_CENSUS_PARTITION_ROWS, mergeFrozenCensusPartitions, mergeFrozenQaPartitions } from '../../apps/studio-api/exception-observation-partitions.mjs';
 import { summarizeStage3ExceptionDispositions } from './exception-recovery-disposition.mjs';
 import { assessHomeRefresh, verifyHomeOverviewGeneration, homeParityVerified } from './exception-recovery-home-freshness.mjs';
 const account=process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -81,6 +82,10 @@ try {
      if(!observation||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(observation))
        return new Response('Invalid observation identity',{status:400});
      path+='&observation_id='+encodeURIComponent(observation);
+     const partition=url.searchParams.get('partition_start');
+     if(partition===null||!/^[0-9]{1,5}$/.test(partition)||Number(partition)>=12000||Number(partition)%500!==0)
+       return new Response('Invalid partition start',{status:400});
+     path+='&partition_start='+encodeURIComponent(partition);
    }
    if(url.pathname==='/${token}/home-overview'){
      const generation=url.searchParams.get('min_generation');
@@ -101,7 +106,7 @@ try {
  const {subdomain}=await cf('/workers/subdomain');
  async function probe(route, options={}) {
   for(let attempt=0;attempt<30;attempt++) {
-   const query=options.observation_id?'?observation_id='+encodeURIComponent(options.observation_id):options.generation?'?min_generation='+encodeURIComponent(options.generation):'';
+   const query=options.observation_id?'?observation_id='+encodeURIComponent(options.observation_id)+'&partition_start='+encodeURIComponent(String(options.partition_start)):options.generation?'?min_generation='+encodeURIComponent(options.generation):'';
    const res=await fetch('https://'+bridge+'.'+subdomain+'.workers.dev/'+token+'/'+route+query,{method:options.body?'POST':'GET',headers:options.body?{'Content-Type':'application/json'}:{},...(options.body?{body:JSON.stringify(options.body)}:{}),redirect:'error',signal:AbortSignal.timeout(route==='counts'?150000:route==='quality'?120000:60000)});
    const text=await res.text();
    if(text.includes('error code: 1042') || (res.status===404 && !text.trim().startsWith('{'))){await new Promise(r=>setTimeout(r,3000));continue;}
@@ -256,31 +261,40 @@ try {
    throw error;
  }
  const observation_id=report.home_refresh.observation_id;
- // Explicit expensive full-source census requested by the administrator.
- // Count parity requires a pinned, stable, fresh Home generation; report honestly.
- let census;
- try{census=await probe('counts',{observation_id});}catch(error){report.counts={status:'unavailable',reason:String(error?.message||error).slice(0,130)};}
- const c=census?.body||{};
- if(census)report.counts={http_status:census.status,status:c.status||null,source_rows:c.source_row_count??null,
-  observation_id:c.observation_id||null,observation_boundary:c.observation_boundary||null,
-  totals:c.totals||null,quality_agent_disagreements:c.comparisons||null,
-  home_snapshot_comparison:c.home_snapshot_comparison||null,cache_status:c.census_cache_status||null,
-  scanned_at:c.scan_completed_at||null};
- if(census&&(census.status!==200||c.status!=='complete_census'))report.counts.warning='authoritative_complete_census_not_proven';
- // Separate, authenticated, GET-only Quality Agent formula scan. Never force
- // this independent scan inside the 8k-record census: doing so caused 500s.
- // Full source exception-ID coverage, snapshot skew and QA scope must all pass.
+ // Each protected GET handles at most one 500-row partition and returns compact
+ // evidence only. QA runs separately, never reuses census classification.
+ const sourceParts=[],qaParts=[];
+ const first=await probe('counts',{observation_id,partition_start:0});
+ if(first.status!==200||first.body?.status!=='complete_partition')throw new Error('frozen_census_first_partition_http_'+first.status);
+ const rowCount=first.body.observation_row_count;
+ const observedAt=first.body.scan_completed_at;
+ if(!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>12000||
+    Date.parse(observedAt)!==report.home_refresh.snapshot_at||
+    first.body.observation_id!==observation_id)throw new Error('frozen_census_manifest_invalid');
+ const options={observationId:observation_id,observedAt,rowCount};
+ sourceParts.push(first.body);
+ for(let start=FROZEN_CENSUS_PARTITION_ROWS;start<rowCount;start+=FROZEN_CENSUS_PARTITION_ROWS){
+   const part=await probe('counts',{observation_id,partition_start:start});
+   if(part.status!==200||part.body?.status!=='complete_partition')throw new Error('frozen_census_partition_http_'+part.status);
+   sourceParts.push(part.body);
+ }
+ const c=mergeFrozenCensusPartitions(sourceParts,options);
+ const census={status:200,body:c};
+ report.counts={http_status:200,status:c.status,source_rows:c.source_row_count,
+  observation_id:c.observation_id,observation_boundary:c.observation_boundary,
+  totals:c.totals,home_snapshot_comparison:c.home_snapshot_comparison,
+  cache_status:c.census_cache_status,scanned_at:c.scan_completed_at,partitions:sourceParts.length};
  let qualitySnapshot=null;
  try{
-  const quality=await probe('quality',{observation_id});
-  if(quality.status===200) qualitySnapshot=quality.body;
-  report.quality_agent_parity=quality.status===200
-    ?compareIndependentQaCensus(c,quality.body)
-    :{status:'unavailable',reason:'quality_agent_http_'+quality.status};
-  report.quality_agent_parity.http_status=quality.status;
+   for(let start=0;start<rowCount;start+=FROZEN_CENSUS_PARTITION_ROWS){
+     const part=await probe('quality',{observation_id,partition_start:start});
+     if(part.status!==200||part.body?.status!=='complete_qa_partition')throw new Error('frozen_qa_partition_http_'+part.status);
+     qaParts.push(part.body);
+   }
+   qualitySnapshot=mergeFrozenQaPartitions(sourceParts,qaParts,options);
+   report.quality_agent_parity={...compareIndependentQaCensus(c,qualitySnapshot),http_status:200,partitions:qaParts.length};
  }catch(error){
-  report.quality_agent_parity={status:'unavailable',
-    reason:String(error?.message||error).slice(0,160)};
+   report.quality_agent_parity={status:'unavailable',reason:String(error?.message||error).slice(0,160)};
  }
  // This is a read-only disposition manifest, not provider or Airtable recovery.
  // Fail closed when the canonical census is truncated or a case is unclassified.
