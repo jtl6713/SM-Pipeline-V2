@@ -51,7 +51,8 @@ test("production Worker keeps five-minute Studio cron and isolates Factory one-m
   assert.equal(windowsOutageCronInventoryAllowed(["* * * * *"], now, null, false), false);
   assert.equal(windowsOutageCronInventoryAllowed(["* * * * *"], now, null, true), true);
   assert.equal(windowsOutageCronInventoryAllowed(["*/5 * * * *"], now, null, true), false);
-  assert.equal(windowsOutageCronInventoryAllowed(["* * * * *", "*/5 * * * *", "0 6 * * *"], now, null, true), false);
+  assert.equal(windowsOutageCronInventoryAllowed(["* * * * *", "*/5 * * * *", "0 6 * * *"], now, null, true, false), false);
+  assert.equal(windowsOutageCronInventoryAllowed(["* * * * *", "*/5 * * * *", "0 6 * * *"], now, null, true, true), true);
   assert.ok(deployWorkflow.includes("if schedules(call('GET')) != expected or config['triggers']['crons'] != expected:"));
   assert.ok(deployWorkflow.includes("if observed != expected:"));
   assert.doesNotMatch(deployWorkflow, /'crons':\s*\[/);
@@ -85,7 +86,13 @@ test("Idea harvest and five-minute photo-ready resume start independently of coo
   assert.match(independent, /resume_only: !atHour/);
   assert.match(independent, /runStudioAutonomousProduce/);
   assert.doesNotMatch(independent, /airtableCooldownWaitMs\(\)/);
-  assert.equal((scheduled.match(/runStudioAutonomousProduce\(null, env,/g) || []).length, 1);
+  // Exactly one normal-path owner. The staged outage branch returns before this path.
+  assert.equal((scheduled.slice(cronStart).match(/runStudioAutonomousProduce\(null, env,/g) || []).length, 1);
+  const staged = scheduled.slice(scheduled.indexOf("const maintenance = windowsOutageMaintenancePlan"), scheduled.indexOf("// #2853: verified independent"));
+  assert.match(staged, /maintenance === "hourly"/);
+  assert.match(staged, /maintenance === "receipts"/);
+  assert.match(staged, /return;/);
+  assert.equal((staged.match(/runStudioAutonomousProduce\(null, env,/g) || []).length, 2);
 });
 
 test("scheduled retries daily ideas throughout Chicago hour 1, not only heavy ticks", () => {
