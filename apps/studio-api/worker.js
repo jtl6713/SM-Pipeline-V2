@@ -3935,6 +3935,7 @@ export default {
         if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
         assertWriteRequest(request, env);
         requireAnyPermission(authorization, ["tenant_admin", "publishing_control", "production_configure", "outputs_review"]);
+        if (url.searchParams.get("audit_observation")==="1") requirePermission(authorization,"tenant_admin");
         return startProfilesOverviewForceRefresh(request, env, authorization, ctx);
       }
 
