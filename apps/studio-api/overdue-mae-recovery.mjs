@@ -1,8 +1,9 @@
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { archivedHoldMaeEvidence, ARCHIVED_HOLD_EVIDENCE } from "./archived-hold-mae.mjs";
 import { explicitGalleryHoldMaeEvidence, verifyExplicitGalleryPackage, EXPLICIT_GALLERY_HOLD_EVIDENCE } from "./explicit-gallery-hold-mae.mjs";
-const historicalEvidencePresent=e=>Boolean(e?.row?.error_messages?.[ARCHIVED_HOLD_EVIDENCE]||e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]);
-const historicalEvidence=(e,at)=>e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]?explicitGalleryHoldMaeEvidence(e,at):archivedHoldMaeEvidence(e,at);
+import { explicitStoryHoldMaeEvidence, EXPLICIT_STORY_HOLD_EVIDENCE } from "./explicit-story-hold-mae.mjs";
+const historicalEvidencePresent=e=>Boolean(e?.row?.error_messages?.[ARCHIVED_HOLD_EVIDENCE]||e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]||e?.row?.error_messages?.[EXPLICIT_STORY_HOLD_EVIDENCE]);
+const historicalEvidence=(e,at)=>e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]?explicitGalleryHoldMaeEvidence(e,at):e?.row?.error_messages?.[EXPLICIT_STORY_HOLD_EVIDENCE]?explicitStoryHoldMaeEvidence(e,at):archivedHoldMaeEvidence(e,at);
 import { STORY_2915_ID } from "./story-expired-generation-2915.mjs";
 import { planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
 import { OUTAGE_MAE_RECEIPT, outageUnattemptedEvidence, planOutageUnattemptedMaeReschedule, outageMaeBodyCasSupported } from "./outage-mae-rebook.mjs";
@@ -392,7 +393,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   // monopolizing the first page, and never add another dispatch owner.
   let archived=[],archiveInventoryAvailable=true;
   if(env.STUDIO_3096_ARCHIVE_MAE_DISABLED!=="true"){
-    const aq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(upper)+"&or=(error_messages->"+ARCHIVED_HOLD_EVIDENCE+".not.is.null,error_messages->"+EXPLICIT_GALLERY_HOLD_EVIDENCE+".not.is.null)&error_messages->"+RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=401";
+    const aq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(upper)+"&or=(error_messages->"+ARCHIVED_HOLD_EVIDENCE+".not.is.null,error_messages->"+EXPLICIT_GALLERY_HOLD_EVIDENCE+".not.is.null,error_messages->"+EXPLICIT_STORY_HOLD_EVIDENCE+".not.is.null)&error_messages->"+RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=401";
     try{
       const found=await rest(aq);
       if(!Array.isArray(found)||found.length>400)throw Error("archive_inventory_unverified");

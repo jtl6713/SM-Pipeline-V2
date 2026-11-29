@@ -475,3 +475,36 @@ test("#3096 archive-only serial lane reuse preserves global tick, exact row and 
     assert.equal(attempts.length,expected,"no replay "+scenario);
   }
 });
+
+import { explicitStoryHoldMaeEvidence,EXPLICIT_STORY_HOLD_EVIDENCE } from "./explicit-story-hold-mae.mjs";
+function explicitStoryFixture(){
+  const e=archivedFixture(),r=e.row,f=e.record.fields;
+  const rid="recQcGkNe7lhiAyzo",prof="recpNlNn6U6eq0M9r",item="recwBsoIvUJE1E3kZ";
+  const proof=r.error_messages[ARCHIVED_HOLD_EVIDENCE],media="https://media.chicagoshining.com/studio/previews/"+rid+"/current.mp4";
+  Object.assign(r,{airtable_record_id:rid,output_number:1953,content_item_airtable_id:item,platform:"Facebook",platform_output_type:"Facebook Story",publish_asset_url:media,studio_preview_url:media});
+  e.record.id=rid;e.profileId=prof;e.profileUuid="profile";
+  delete r.error_messages[ARCHIVED_HOLD_EVIDENCE];delete f[ARCHIVED_HOLD_EVIDENCE];
+  const note="held until "+slot;
+  r.error_messages.Studio_Publish_Dispatch_Note=note;
+  r.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE]={version:"issue-3096-explicit-story-hold-v1",output_number:1953,output_record_id:rid,profile_record_id:prof,content_item_id:item,platform:r.platform,output_type:r.platform_output_type,owner_audit_run:"46235526943",owner_verified:true,live_fence_media_run:"46270000001",initial_fence_observation:"not_found",cdn_mp4_header_and_size_verified:true,media_bytes:100000,media_url:media,final_file_url:r.final_file_url,asset_revision:null,approved_caption:r.output_caption,original_hold_note:note,original_slot:slot,dispatch_at:proof.dispatch_at,approved_at:proof.approved_at};
+  Object.assign(f,{Platform:r.platform,Platform_Output_Type:r.platform_output_type,Content_Profile:[prof],Publish_Asset_URL:media,Studio_Preview_URL:media,...r.error_messages});
+  return e;
+}
+test("#3096 exact explicit Story hold, never inferred archive provenance",()=>{
+  assert.equal(explicitStoryHoldMaeEvidence(explicitStoryFixture(),nowMs).ok,true);
+  for(const mutate of [e=>e.row.output_number=1954,e=>e.row.error_messages.Studio_Publish_Dispatch_Note="",e=>e.row.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE].initial_fence_observation="present",e=>e.row.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE].owner_verified=false,e=>e.row.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE].cdn_mp4_header_and_size_verified=false,e=>e.row.publish_asset_url="changed",e=>e.row.publish_hold_reason="repair",e=>e.record.fields.Publish_Attempt_Count=1,e=>e.record.fields.IG_Story_Container_ID="prior",e=>e.row.platform_publish_response_text='{"id":"prior"}']){
+    const e=explicitStoryFixture();mutate(e);assert.equal(explicitStoryHoldMaeEvidence(e,nowMs).ok,false);
+  }
+});
+test("#3096 explicit Story shares the immutable atomic MAE tick",async()=>{
+  const e=explicitStoryFixture(),id=e.record.id,objects=new Map(),attempts=[];
+  const result=await runOutageMaeRebookCron({STUDIO_MEDIA:{get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}}},{
+    horizonDays:30,now:()=>nowMs,sourceOk:()=>true,
+    rest:async q=>q.includes(EXPLICIT_STORY_HOLD_EVIDENCE)?[{airtable_record_id:id}]:[],
+    read:async()=>new Map([[id,e]]),laneEnabled:()=>true,readLane:async()=>freeLane,
+    recover:async(rid,opts)=>{attempts.push({rid,outage:opts.outageUnattempted});return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};}
+  });
+  assert.equal(result.status,"rescheduled");
+  assert.deepEqual(attempts,[{rid:id,outage:false}]);
+  assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
+});
