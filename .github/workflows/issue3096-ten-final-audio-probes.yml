@@ -24,6 +24,7 @@ jobs:
         shell: bash
         run: |
           python3 -m py_compile repair/scripts/issue3096-ten-final-audio-probes.py
+          python3 repair/scripts/issue3096-ten-final-audio-probes.py --synthetic
           python3 - <<'PY'
           from pathlib import Path
           s=Path('repair/scripts/issue3096-ten-final-audio-probes.py').read_text()
