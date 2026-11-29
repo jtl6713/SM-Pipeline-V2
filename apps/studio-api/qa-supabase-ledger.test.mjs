@@ -150,16 +150,19 @@ test("refuses a uniqueness conflict and never hides provider failure details",as
   },e=>e.status===409&&!String(e).includes("confidential"));
 });
 
-// Cloudflare Web API methods can require their native global receiver.
-test("default QA transport preserves the native global fetch receiver",async()=>{
+// Exercise the actual shared REST client rather than an injected ledger requester.
+test("default QA transport uses the shared REST client with exact bounded GET",async()=>{
   const original=globalThis.fetch;
   let requests=0;
   try {
     globalThis.fetch=async function(url,options){
-      assert.equal(this,globalThis);
       assert.equal(new URL(url).pathname,"/rest/v1/studio_qa_runs");
       assert.equal(options.method,"GET");
-      assert.equal(options.redirect,"error");
+      assert.equal(options.redirect,"manual");
+      assert.equal(options.headers.Prefer,"return=representation");
+      assert.equal(options.headers.apikey,ENV.SUPABASE_SERVICE_ROLE_KEY);
+      assert.equal(new URL(url).searchParams.get("limit"),"2");
+      assert.ok(options.signal instanceof AbortSignal);
       requests++;
       return json([sampleRun("bound")]);
     };
@@ -167,4 +170,20 @@ test("default QA transport preserves the native global fetch receiver",async()=>
     assert.equal(page.records[0].id,"qa-sb-bound");
     assert.equal(requests,1);
   } finally { globalThis.fetch=original; }
+});
+
+test("shared default transport rejects redirects and 409 conflicts without replay or disclosure",async()=>{
+  const original=globalThis.fetch;
+  let requests=0;
+  try {
+    globalThis.fetch=async (_url,options)=>{
+      assert.equal(options.redirect,"manual");
+      requests++;
+      return new Response("sensitive fixture",{status:302,headers:{Location:"https://example.invalid/"}});
+    };
+    await assert.rejects(()=>createSupabaseQaLedger(ENV).listPage(QA_RUNS_TABLE,null,null,1),e=>e.status===503&&!String(e).includes("sensitive fixture"));
+    globalThis.fetch=async()=>{requests++;return json({message:"sensitive fixture"},409);};
+    await assert.rejects(()=>createSupabaseQaLedger(ENV).listPage(QA_RUNS_TABLE,null,null,1),e=>e.status===409&&!String(e).includes("sensitive fixture"));
+    assert.equal(requests,2);
+  } finally {globalThis.fetch=original;}
 });
