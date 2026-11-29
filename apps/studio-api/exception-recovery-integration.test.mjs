@@ -75,7 +75,7 @@ test("bulk existing-post recovery reuses individually audited admin actions and 
  assert.match(bulk,/break; \/\/ Do not reissue an approval after an uncertain write/);
  assert.doesNotMatch(bulk,/\/publish|\/delete|\/reschedule|studioPulseFb0|studioPulseFb1|studioPulseFb2/);
 });
-test("live receipt and full-count endpoints stay administrator-only GET",()=>{
+test("receipt remains administrator-only GET and counts permits only scoped audit lifecycle POST",()=>{
  for(const [key,handler] of [
   ["isAdminExceptionReceiptRoute","getStudioExceptionRecoveryReceipt"],
   ["isAdminExceptionCountsRoute","getStudioExceptionRecoveryCounts"],
@@ -87,7 +87,12 @@ test("live receipt and full-count endpoints stay administrator-only GET",()=>{
   assert.match(route,/requirePermission\(authorization, "tenant_admin"\)/);
   assert.match(route,/request.method !== "GET"/);
   assert.ok(route.includes(handler));
-  assert.doesNotMatch(route,/assertWriteRequest|PATCH|POST/);
+  if(key==="isAdminExceptionReceiptRoute") assert.doesNotMatch(route,/assertWriteRequest|PATCH|POST/);
+  else {
+    assert.match(route,/assertWriteRequest\(request, env\)/);
+    assert.match(route,/\["capture","release"\]\.includes\(url\.searchParams\.get\("observation_action"\)\)/);
+    assert.doesNotMatch(route,/PATCH|DELETE/);
+  }
  }
 });
 test("mutating FB3 route requires POST, admin, origin safety and no other stage",()=>{
@@ -197,9 +202,9 @@ test("reconciliation captures stable Home generation before and after full censu
  const section=service.slice(service.indexOf("export async function getStudioExceptionRecoveryCounts"),
    service.indexOf("/*__STUDIO_WORKER_END:getStudioExceptionRecoveryCounts__*/"));
  const before=section.indexOf("const homeBefore=");
- const scan=section.indexOf("scanOutstandingFailedOutputs(");
+ const scan=section.indexOf("scanOutstandingFailedOutputs(",before);
  const after=section.indexOf("const homeAfter=");
- const comparison=section.indexOf("compareHomeSnapshotToExceptionCensus(");
+ const comparison=section.indexOf("compareHomeSnapshotToExceptionCensus(",after);
  assert.ok(before>0&&before<scan&&scan<after&&after<comparison);
 });
 
