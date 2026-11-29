@@ -932,6 +932,10 @@ export class ScheduleReservationLane {
       if (!reservation) {
         throw authorityError(423, "reservation_ledger_missing", "Reservation ledger is missing; lane remains quarantined");
       }
+      if (expectedId!==undefined &&
+          (reservation.reservation_id!==expectedId || reservation.fencing_generation!==expectedGeneration ||
+           reservation.platform_output_record_id!==expectedOutput))
+        throw authorityError(409,"recovery_target_changed","Scheduling reservation ledger changed; re-read before reconciling");
 
       // Fence the previous owner before evaluating any recovery result.
       const sameRecoveryOwner = lock.state === SCHEDULE_RESERVATION_STATES.RECOVERY_REQUIRED
