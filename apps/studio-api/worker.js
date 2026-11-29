@@ -1,3 +1,5 @@
+import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
+import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
 import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
 import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./worker-functions-02.mjs";
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
@@ -4015,6 +4017,17 @@ export default {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
         requireAnyPermission(authorization, ["tenant_admin", "publishing_control", "production_configure", "outputs_review"]);
         return respond(request, env, await studioProfileSummaryStatus(env));
+      }
+
+      if (url.pathname === "/api/profiles/overview/v2" || url.pathname === "/api/profiles/overview/v2/records" || url.pathname === "/api/profiles/overview/v2/capacity") {
+        if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+        requireAnyPermission(authorization, ["tenant_admin", "publishing_control", "production_configure", "outputs_review"]);
+        const scoped = await resolveFactoryReviewResolveAuthorization(env, authorization);
+        const profiles = (await reviewAuthorizedProfiles(env, scoped))
+          .filter(p => scoped.authorized_profile_ids.includes(p.id))
+          .map(p => {const mapped=mapDashboardProfile(p);return {id:mapped.id,name:mapped.city_label||mapped.name,theme:mapped.theme,timezone:mapped.timezone};});
+        const result = await dashboardV2Request(env, url, profiles);
+        return respond(request, env, result.body, result.status);
       }
 
       if (url.pathname === "/api/profiles/overview") {
