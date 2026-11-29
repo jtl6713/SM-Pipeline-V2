@@ -45,6 +45,8 @@ function localDays(profiles,now,f){
 }
 function rowsFor(index,metric,f,calendar){
  if(!Object.hasOwn(index.members,metric))throw Error('Unknown metric');
+ const metricProfile=metric.match(/^work_by_profile\.(?:output|idea)\.(rec[A-Za-z0-9]{14})$/)?.[1];
+ if(metricProfile&&f.profileId&&metricProfile!==f.profileId)throw Error('Metric outside selected profile');
  // Individual profiles use their own civil-day horizon, not the union.
  const day=metric.match(/^upcoming\.(\d{4}-\d{2}-\d{2})(?:\.\d+)?$/)?.[1];
  if(day&&!localDays(index.profiles,index.observedAt,f).has(day))throw Error('Metric outside selected range');
@@ -68,7 +70,7 @@ export function projectDashboardIndex(index,f){
  const panels=index.aggregate.panels.map(p=>{
   const next={...p};
   if(p.total)next.total=point(p.total);
-  for(const k of ['segments','points','extras'])if(p[k])next[k]=p[k].map(point);
+  for(const k of ['segments','points','extras'])if(p[k])next[k]=p[k].filter(x=>!f.profileId||!x.drilldown?.profileId||x.drilldown.profileId===f.profileId).map(point);
   if(p.days)next.days=p.days.filter(d=>dates.has(d.day)).map(d=>({...d,total:point(d.total),segments:d.segments.map(point)}));
   return next;
  });
