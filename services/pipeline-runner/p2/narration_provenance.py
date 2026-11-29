@@ -25,12 +25,14 @@ def narration_identity(content_id: str, profile_id: str, voice_id: str,
 
 
 def encode_receipt(details: str, identity: dict, *, file_id: str, url: str,
-                   audio: bytes, generated_at: str, attempt: str) -> str:
+                   audio: bytes, generated_at: str, attempt: str,
+                   provider_receipts: list[dict] | None = None) -> str:
     if not all(identity.values()) or not all((file_id, url, audio, generated_at, attempt)):
         raise ValueError("Incomplete narration provenance")
     receipt = {**identity, "version": 1, "file_id": file_id, "url": url,
                "audio_sha256": sha256_bytes(audio), "generated_at": generated_at,
-               "attempt": attempt, "provider": "elevenlabs"}
+               "attempt": attempt, "provider": "elevenlabs",
+               "provider_receipts": list(provider_receipts or [])}
     return details.split(MARKER, 1)[0] + MARKER + json.dumps(receipt, sort_keys=True, separators=(",", ":"))
 
 

@@ -7172,57 +7172,23 @@ export function phase6NarrationVoiceFallback(voiceId, voiceName) {
 /*__STUDIO_WORKER_END:phase6NarrationVoiceFallback__*/
 
 export async function phase6ResolveNarrationVoice(env, outputRecord, parentRecord = null) {
-  const fromOutput = phase6NarrationVoiceFallback(
-    f(outputRecord || {}, "Voice_ID"),
-    f(outputRecord || {}, "Voice_Name")
-  );
-  if (fromOutput.voice_id && fromOutput.voice_id !== PHASE6_DEFAULT_VOICE_ID) return fromOutput;
-
-  let parent = parentRecord;
-  const parentId = studioFirstLinkedId(f(outputRecord || {}, "Content_Item"));
-  if (!parent && parentId) {
-    try {
-      parent = await airtableFetch(env, env.AIRTABLE_CONTENT_TABLE_ID, parentId);
-    } catch (error) {
-      console.warn("phase6ResolveNarrationVoice parent load failed", parentId, error);
-    }
-  }
-  if (parent) {
-    const fromParent = phase6NarrationVoiceFallback(f(parent, "Voice_ID"), f(parent, "Voice_Name"));
-    if (fromParent.voice_id && fromParent.voice_id !== PHASE6_DEFAULT_VOICE_ID) return fromParent;
-
-    const prId = studioFirstLinkedId(f(parent, "Production_Request"))
-      || studioFirstLinkedId(f(parent, "Production Requests"));
-    if (prId) {
-      try {
-        const requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, prId);
-        const fromRequest = phase6NarrationVoiceFallback(
-          f(requestRecord, "Voice_ID"),
-          f(requestRecord, "Voice_Name")
-        );
-        if (fromRequest.voice_id && fromRequest.voice_id !== PHASE6_DEFAULT_VOICE_ID) return fromRequest;
-      } catch (error) {
-        console.warn("phase6ResolveNarrationVoice production request load failed", prId, error);
-      }
-    }
-
-    const profileId = studioFirstLinkedId(f(parent, "Content_Profile"));
-    if (profileId) {
-      try {
-        const profile = await airtableFetch(env, "Content Profiles", profileId);
-        const fromProfile = phase6NarrationVoiceFallback(
-          f(profile, "Default_Narration_Voice_ID"),
-          f(profile, "Default_Narration_Voice_Name")
-        );
-        if (fromProfile.voice_id) return fromProfile;
-      } catch (error) {
-        console.warn("phase6ResolveNarrationVoice profile load failed", profileId, error);
-      }
-    }
-
-    if (fromParent.voice_id) return fromParent;
-  }
-  return fromOutput.voice_id ? fromOutput : { voice_id: PHASE6_DEFAULT_VOICE_ID, voice_name: "Kate" };
+  if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env))
+    throw new HttpError(503, "Canonical Supabase narration authority unavailable");
+  const parentIds = Array.isArray(f(outputRecord, "Content_Item")) ? f(outputRecord, "Content_Item") : [];
+  const parentId = parentIds.length === 1 ? String(parentIds[0]) : "";
+  if (!/^rec[A-Za-z0-9]{14}$/.test(parentId) || (parentRecord && parentRecord.id !== parentId))
+    throw new HttpError(409, "Exact content owner required for narration");
+  const parents = await supabaseRest(env, `content_items?airtable_record_id=eq.${encodeURIComponent(parentId)}&select=airtable_record_id,content_profile_id&limit=2`);
+  if (!Array.isArray(parents) || parents.length !== 1 || parents[0].airtable_record_id !== parentId || !parents[0].content_profile_id)
+    throw new HttpError(409, "Canonical narration content/profile link unavailable");
+  const profileId = String(parents[0].content_profile_id);
+  const profiles = await supabaseRest(env, `content_profiles?id=eq.${encodeURIComponent(profileId)}&select=id,platform_setup&limit=2`);
+  if (!Array.isArray(profiles) || profiles.length !== 1 || profiles[0].id !== profileId)
+    throw new HttpError(409, "Exact narration profile unavailable");
+  const setup = profiles[0].platform_setup || {};
+  const id = String(setup.Default_Narration_Voice_ID || "").trim();
+  if (!id) throw new HttpError(409, "Content profile has no configured default narration voice");
+  return { voice_id: id, voice_name: String(setup.Default_Narration_Voice_Name || "").trim() || id };
 }
 /*__STUDIO_WORKER_END:phase6ResolveNarrationVoice__*/
 
@@ -8608,14 +8574,11 @@ async function phase6PersistAcceptedVisualScript(env, outputRecord, mappedOutput
     const text = silent ? "" : phase6Text(accepted.narration_text, 5000);
     const priorText = String(f(existing, "Slide_Voiceover_Text") || "").trim();
     const priorEnabled = oldVoice.enabled !== false && String(f(existing, "Slide_Voiceover_Status") || "") !== "Not Requested";
-    const audioChanged = priorText !== text || priorEnabled === silent;
-    const voiceId = String(f(existing, "Slide_Voice_ID") || oldVoice.voiceId || PHASE6_DEFAULT_VOICE_ID).trim() || PHASE6_DEFAULT_VOICE_ID;
-    const voiceName = String(
-      f(existing, "Slide_Voice_Name")
-      || f(existing, "Slide_Voice")
-      || oldVoice.voice
-      || "Kate"
-    ).trim() || "Kate";
+    const narration = silent ? {voice_id: null, voice_name: null} : await phase6ResolveNarrationVoice(env, outputRecord);
+    const voiceId = narration.voice_id;
+    const voiceName = narration.voice_name;
+    const audioChanged = priorText !== text || priorEnabled === silent
+      || String(f(existing, "Slide_Voice_ID") || "") !== String(voiceId || "");
 
     const nextDirective = {
       ...directive,
@@ -8985,8 +8948,11 @@ export async function updateOutputCreative(request, env, url, authorization) {
       overlayChanged = true;
     }
     const voiceText = directive.voiceover.enabled ? phase6Text(directive.voiceover.text, 5000) : "";
-    const voiceId = directive.voiceover.enabled ? phase6Text(directive.voiceover.voiceId, 120) : (f(existing, "Slide_Voice_ID") || PHASE6_DEFAULT_VOICE_ID);
-    const voice = directive.voiceover.enabled ? phase6Text(directive.voiceover.voice, 120) : (f(existing, "Slide_Voice_Name") || f(existing, "Slide_Voice") || "Kate");
+    const canonical = directive.voiceover.enabled ? await phase6ResolveNarrationVoice(env, existingOutput) : {voice_id: null, voice_name: null};
+    const voiceId = canonical.voice_id;
+    const voice = canonical.voice_name;
+    directive.voiceover.voiceId = voiceId;
+    directive.voiceover.voice = voice;
     const voiceChanged = voiceText !== String(f(existing, "Slide_Voiceover_Text") || "").trim() ||
       voiceId !== String(f(existing, "Slide_Voice_ID") || "").trim() ||
       voice !== String(f(existing, "Slide_Voice_Name") || f(existing, "Slide_Voice") || "").trim();
@@ -12212,7 +12178,7 @@ export async function phase6AdvanceVoicePrepShort(env, outputRecord) {
 
 export async function phase6AutoVoicePrepForOutput(env, outputRecord, authorization) {
   const python = pipelineStageBackend(env, "P0202").mode === "python";
-  if (!python) await phase6EnsureP0202ProductionGeneric(env, authorization);
+  if (!python) throw new HttpError(409, "Slide narration requires canonical Python P0202; legacy Make synthesis disabled");
   let slides = await phase6SlidesForOutput(env, outputRecord);
   let pending = phase6PendingVoicePrepSlides(slides);
   if (!pending.length) {

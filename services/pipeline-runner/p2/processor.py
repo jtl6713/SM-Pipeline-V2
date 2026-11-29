@@ -29,6 +29,7 @@ from p2.constants import (
 from p2.elevenlabs_client import resolve_content_voice_identity, synthesize_voiceover_by_id
 from p2.narration_provenance import encode_receipt, narration_identity, read_receipt, receipt_matches, timeline_hash
 from p2.voiceover_claim import (
+    compare_and_set_content_claim,
     content_tts_lock,
     drive_voiceover_url,
     lease_is_fresh,
@@ -496,18 +497,10 @@ def process_request(
                 "reason": "voiceover_already_in_flight",
                 "skipped_tts": True,
             }
-        # Last writer wins. A racer that sees a different claim backs off
-        # without calling ElevenLabs.
         lease = lease_text(fingerprint)
-        client.update_record(
-            CONTENT_ITEMS_TABLE,
-            item["id"],
-            {
-                "Voiceover_Normalization_Details": lease,
-                "Voiceover_Normalized_At": _now_iso(),
-            },
-            typecast=True,
-        )
+        if not compare_and_set_content_claim(client, item, lease, _now_iso()):
+            return {**preview, "processed": False, "reason": "voiceover_claim_or_attempt_reconciliation_required",
+                    "skipped_tts": True}
         claimed = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
         if field_str(claimed, "Voiceover_URL") or field_str(claimed, "Voiceover_Google_Drive_File_ID"):
             return {**preview, **_reuse_verified_voiceover(client, drive, claimed,
@@ -531,9 +524,12 @@ def process_request(
                     or field_str(fresh, "Voiceover_URL")):
                 raise RuntimeError("Narration profile, script or generation claim changed; reconcile exact attempt")
 
+        provider_receipts = []
+
         def synthesize_current(text: str, *, voice_id: str, speed: float = 1.0) -> bytes:
             assert_current_voice_claim()
-            return synthesize_voiceover_by_id(text, voice_id=voice_id, speed=speed)
+            return synthesize_voiceover_by_id(text, voice_id=voice_id, speed=speed,
+                                             on_provider_receipt=provider_receipts.append)
 
         if timeline and timeline.get("segments"):
             # Per-scene TTS + measured durations. One pass per scene, then the
@@ -658,7 +654,7 @@ def process_request(
         norm_details = encode_receipt(norm_details,
             narration_identity(item["id"], profile_id, voice_id, spoken_script, final_timeline),
             file_id=voice_file.get("id") or "", url=voice_link, audio=normalized_mp3,
-            generated_at=sent_at, attempt=lease)
+            generated_at=sent_at, attempt=lease, provider_receipts=provider_receipts)
         # The id and URL land first. A later thumbnail or duration failure
         # must still leave a file the next pass can reuse.
         client.update_record(

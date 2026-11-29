@@ -680,7 +680,7 @@ import {
   listLibraryBatchExistingNames,
   item4PreviewPendingRows,
   item4DrainPreviewCacheWorker,
-  phase6NarrationVoiceFromRequest,
+  phase6ResolveNarrationVoice,
   phase6MakeApiConfig,
   cadenceQueueHasWork,
   studioFirstLinkedId,
@@ -3853,12 +3853,11 @@ export function isUnsetOrKateDefaultVoice(voiceId, { explicit = false } = {}) {
 export async function maybeHealDraftNarrationVoice(env, record, idea, authorization, preferredProfileId = null) {
   if (String(f(record, "Voiceover_Mode") || "Yes").trim() !== "Yes") return record;
   const storedId = String(f(record, "Voice_ID") || "").trim();
-  if (!isUnsetOrKateDefaultVoice(storedId)) return record;
   const narration = await resolveDraftNarrationVoice(env, idea, authorization, {
     voice_id: PHASE6_DEFAULT_VOICE_ID,
     voice_name: "Kate",
   }, preferredProfileId);
-  if (!narration.voice_id || narration.voice_id === storedId) return record;
+  if (narration.voice_id === storedId && narration.voice_name === String(f(record, "Voice_Name") || "").trim()) return record;
   try {
     return await item4UpdateRequestState(env, record.id, {
       Voice_ID: narration.voice_id,
@@ -3876,11 +3875,8 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
   // picked a voice, so Admin profile defaults (Hank, etc.) still win.
-  const incomingVoiceId = String(input?.voice_id || defaults.voice_id || "").trim();
-  const explicitVoice = Boolean(input?.voice_explicit);
   if (
     String((input || defaults).voiceover_mode || "Yes").trim() === "Yes"
-    && isUnsetOrKateDefaultVoice(incomingVoiceId, { explicit: explicitVoice })
   ) {
     const narration = await resolveDraftNarrationVoice(env, idea, authorization, {
       voice_id: PHASE6_DEFAULT_VOICE_ID,
@@ -4237,8 +4233,8 @@ export async function createProductionRequestFromBody(request, env, authorizatio
     });
   }
 
-  const explicitVoice = Boolean(payload?.voice_explicit)
-    || (String(payload?.voice_id || "").trim() && String(payload.voice_id).trim() !== PHASE6_DEFAULT_VOICE_ID);
+  // Stored IDs and client booleans are not a durable owner authorization record.
+  const explicitVoice = false;
   const input = await cleanProductionRequestPayload(payload, env);
   if (!explicitVoice && String(input.voiceover_mode || "Yes").trim() === "Yes") {
     input.voice_id = "";
@@ -6732,7 +6728,9 @@ export async function item4SeedAiCarouselSlides(env, parentId, requestRecord, ne
   const title = item4StudioThemeTitle(requestRecord, parentRecord)
     || String(f(requestRecord, "Production_Request_ID") || "Chicago").trim();
   const caption = String(f(requestRecord, "Requested_Caption") || "").trim();
-  const narration = phase6NarrationVoiceFromRequest(requestRecord, parentRecord);
+  const narration = String(f(requestRecord, "Voiceover_Mode") || "").trim() === "Yes"
+    ? await phase6ResolveNarrationVoice(env, {fields: {Content_Item: [parentId]}}, parentRecord)
+    : {voice_id: null, voice_name: null};
   const created = [];
   for (let i = 0; i < missing; i += 1) {
     const n = afterLive.length + created.length + 1;

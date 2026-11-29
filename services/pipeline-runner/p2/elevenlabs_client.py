@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 import requests
@@ -110,7 +110,8 @@ def _quota_exhausted_message(api_key: str, *, status_code: int, detail: str) -> 
     )
 
 
-def synthesize_voiceover_by_id(text: str, *, voice_id: str, speed: float = 1.0) -> bytes:
+def synthesize_voiceover_by_id(text: str, *, voice_id: str, speed: float = 1.0,
+                               on_provider_receipt: Callable[[dict], None] | None = None) -> bytes:
     settings = load_settings()
     api_key = _clean_api_key(str(settings.get("elevenlabs_api_key") or ""))
     if not api_key:
@@ -160,6 +161,15 @@ def synthesize_voiceover_by_id(text: str, *, voice_id: str, speed: float = 1.0) 
     content = response.content
     if not content:
         raise RuntimeError("ElevenLabs returned empty audio")
+    if on_provider_receipt is not None:
+        headers = response.headers
+        on_provider_receipt({
+            "provider": "elevenlabs",
+            "requested_voice_id": voice_id,
+            "request_id": headers.get("request-id") or headers.get("x-request-id"),
+            "history_item_id": headers.get("history-item-id"),
+            "audio_sha256": __import__("hashlib").sha256(content).hexdigest(),
+        })
     return content
 
 
