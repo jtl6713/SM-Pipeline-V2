@@ -2,7 +2,7 @@
 // R2 state is private, scope-specific and bounded. A current aggregate is small;
 // immutable source generations are retained in a fixed-size time-slot ring.
 import {readDashboardSource} from './home-dashboard-source.mjs';
-import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
+import {buildDashboardSnapshot,prepareDashboardSource} from './home-dashboard-v2-projection.mjs';
 export const DASHBOARD_REFRESH_MS=120000;
 export const DASHBOARD_RECORD_RETENTION_MS=12*60*1000;
 const RING=8, MAX_BYTES=20*1024*1024, LEASE_MS=60000, VERSION=1;
@@ -70,9 +70,10 @@ export async function refreshDashboardCache(env,profiles,{readSource=readDashboa
  const owner=makeId();
  const claim=await bucket.put(leaseKey,JSON.stringify({owner,slot,expiresAt:now+LEASE_MS}),{...opts,onlyIf:lease?{etagMatches:lease.etag}:{etagDoesNotMatch:'*'}});
  if(!claim)return {skipped:'refresh_contended'};
- const source=await readSource(env,ids(profiles));
- if(source?.source!=='supabase')throw Error('Invalid dashboard source');
+ const raw=await readSource(env,ids(profiles));
+ if(raw?.source!=='supabase')throw Error('Invalid dashboard source');
  const observedAt=clock(),base=slot+'-'+owner,generation=dashboardGeneration(base,defaultFilters);
+ const source=prepareDashboardSource(raw,profiles,observedAt);
  const snapshot=buildDashboardSnapshot(source,profiles,{...defaultFilters,now:observedAt,generation});
  const value={version:VERSION,scope,base,startedAt:now,observedAt,profiles,source};
  const body=JSON.stringify(value);
@@ -80,7 +81,7 @@ export async function refreshDashboardCache(env,profiles,{readSource=readDashboa
  const liveLease=await read(bucket,leaseKey);
  if(liveLease?.value?.owner!==owner||liveLease.value.expiresAt<=clock())throw Error('Dashboard refresh lease expired');
  const dataKey=key+'/slot-'+slot%RING+'.json';
- const priorSlot=await read(bucket,dataKey);
+ const priorSlot=await (bucket.head?bucket.head(dataKey):bucket.get(dataKey));
  const dataWrite=await bucket.put(dataKey,body,{...opts,onlyIf:priorSlot?{etagMatches:priorSlot.etag}:{etagDoesNotMatch:'*'}});
  if(!dataWrite)throw Error('Dashboard generation write conflict');
  const head={version:VERSION,scope,base,startedAt:now,observedAt,public:publicPart(snapshot)};

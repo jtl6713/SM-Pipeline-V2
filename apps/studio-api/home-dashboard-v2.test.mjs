@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
+import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence,prepareDashboardSource} from './home-dashboard-v2-projection.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
 import {refreshDashboardCache,DASHBOARD_RECORD_RETENTION_MS} from './home-dashboard-snapshot-cache.mjs';
 import {strictDashboardScan,dashboardOutputMode} from './home-dashboard-source.mjs';
@@ -125,4 +125,15 @@ test('Factory package evidence distinguishes actual review readiness, revision a
  assert.equal(factoryDashboardEvidence({...ready,review_status:'Approved'}),null);
  assert.equal(factoryDashboardEvidence({...ready,output_status:'In Production',render_status:'Rendering',studio_state:'Rendering'}),null);
  assert.equal(factoryDashboardEvidence({...ready,output_notes:'origin=az-finished-video'}),null);
+});
+
+test('compact materialized rows preserve every projected count and drawer identity without creative payloads',()=>{
+ const raw={...fixture,outputs:fixture.outputs.map(r=>({...r,arbitrary_creative_blob:'private-manifest',output_caption:'not persisted'}))};
+ const compact=prepareDashboardSource(raw,profiles,now);
+ assert.ok(!JSON.stringify(compact).includes('private-manifest'));
+ assert.ok(!JSON.stringify(compact).includes('not persisted'));
+ const direct=buildDashboardSnapshot(raw,profiles,{now,generation:'compact',days:30});
+ const materialized=buildDashboardSnapshot(JSON.parse(JSON.stringify(compact)),profiles,{now,generation:'compact',days:30});
+ assert.deepEqual(materialized.panels,direct.panels);assert.deepEqual(materialized.groups,direct.groups);
+ assert.throws(()=>buildDashboardSnapshot(compact,profiles,{now:now+1,generation:'other'}),/observation/);
 });
