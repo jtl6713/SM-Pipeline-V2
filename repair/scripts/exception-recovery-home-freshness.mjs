@@ -24,6 +24,7 @@ export function assessHomeRefresh(body, atMs = Date.now(), { maxAgeMs = 60000 } 
   return {
     status: age <= maxAgeMs ? "fresh" : "needs_refresh",
     generation: gen, snapshot_at: at, age_ms: age,
+    observation_id: refresh.home_parity?.observation_id || null,
     reason: age <= maxAgeMs ? null : "home_generation_too_old",
   };
 }
@@ -31,6 +32,7 @@ export function assessHomeRefresh(body, atMs = Date.now(), { maxAgeMs = 60000 } 
 export function verifyHomeOverviewGeneration(overview, assessment) {
   if (assessment?.status !== "fresh" || overview?.ok !== true
       || overview?.snapshot_generation !== assessment.generation
+      || (assessment.observation_id && overview?.observation_id !== assessment.observation_id)
       || Number(overview?.snapshot_at) !== assessment.snapshot_at
       || !Array.isArray(overview.records) || overview.records.length !== 4)
     return false;
@@ -47,6 +49,7 @@ export function homeParityVerified(home, counts) {
     && comparison?.status === "counts_match_stable_generation"
     && typeof home.generation === "string" && home.generation.length > 0
     && comparison.snapshot_generation === home.generation
+    && (!home.observation_id || (counts.observation_id === home.observation_id && counts.observation_boundary === "supabase_frozen_mvcc"))
     && Number.isFinite(home.snapshot_at)
     && Date.parse(comparison.snapshot_at) === home.snapshot_at;
 }
