@@ -23,3 +23,22 @@ test("provider GET failure never writes or retries within hour",async()=>{
  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"no_eligible_receipt");
  assert.equal(gets,1);assert.equal(writes,0);
 });
+
+test("#3096 overdue exact saved receipts take precedence over already published metadata repair",async()=>{
+ const {entry,source,receipt}=fixture(),oldId="rec12345678901236",objects=new Map(),queries=[],gets=[];
+ const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+ const deps={bucket,now:()=>now,rest:async(q,o)=>{assert.equal(o?.method,undefined);queries.push(q);return q.includes("output_status=eq.Approved%20for%20Publishing")?[{airtable_record_id:id}]:[{airtable_record_id:oldId}];},
+ read:async k=>{if(k===id)return entry;return {...entry,row:{...entry.row,airtable_record_id:oldId}};},
+ readSource:async k=>k===id?source:{...source,row:{...source.row,id:oldId}},
+ verifyRemote:async row=>{gets.push(row.id);return {...receipt,verified_public:false};},lock:async(_,fn)=>fn()};
+ assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"unverified_no_write");
+ assert.deepEqual(gets,[id]);assert.equal(queries.length,1);assert.ok(queries[0].includes("scheduled_post_date=lte."));
+ assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"budget_used");assert.deepEqual(gets,[id]);
+});
+test("#3096 unavailable or oversized priority census fails closed before provider GET",async()=>{
+ for(const bad of [null,Array.from({length:41},()=>({airtable_record_id:id}))]){
+  let gets=0,calls=0;
+  await assert.rejects(runStagedPublicReceiptRecovery({bucket:{},now:()=>now,rest:async()=>{calls++;return bad;},read:async()=>null,readSource:async()=>null,verifyRemote:async()=>{gets++;},lock:async(_,fn)=>fn()}),/inventory_unavailable/);
+  assert.equal(gets,0);assert.equal(calls,1);
+ }
+});
