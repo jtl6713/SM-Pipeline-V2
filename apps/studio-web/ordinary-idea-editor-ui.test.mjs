@@ -52,3 +52,18 @@ test("editor, timeline and library entry paths verify fresh capability before pe
   assert.match(code,/api\("\/api\/production-mode\/capabilities", \{ timeoutMs: 8000, retries: 0 \}\)/);
   assert.match(code,/profile !== selectedProfileId/);
 });
+
+test("candidate media remains visible under the automatic editor boundary and lifecycle hold",()=>{
+  const controls=new Map();
+  const ctx={ordinaryEditorGuardActive:true,ideaHasProductionRequest:()=>false,$:id=>{
+    if(!controls.has(id))controls.set(id,{hidden:false,disabled:false});
+    return controls.get(id);
+  }};
+  vm.createContext(ctx);vm.runInContext(code,ctx);
+  ctx.syncOrdinaryIdeaModeControls({production_mode:"automatic",production_source:"idea",candidate_media_editable:true,is_on_hold:true});
+  for(const id of ["configureProductionButton","openIdeaProductionButton","createIdeaTimelineButton"])
+    assert.equal(controls.get(id).hidden,true);
+  for(const id of ["useExistingLibraryButton","ideaLibraryContinueButton"])
+    assert.equal(ctx.$(id).hidden,false);
+  assert.match(controls.get("ideaProductionModeHint").textContent,/independent of Production mode/);
+});
