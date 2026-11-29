@@ -32,3 +32,16 @@ test("full publication exception census is Supabase-only and never falls back to
  assert.doesNotMatch(scope,/listRecordsPage\(/);
  assert.match(scope,/source:"supabase"/);
 });
+
+test("frozen audit routes require explicit bounded partitions and never invoke the live scan",()=>{
+ assert.match(center,/partitionParam===null/);
+ assert.match(center,/buildFrozenQaPartition\(\{/);
+ const counts=source.slice(source.indexOf("export async function getStudioExceptionRecoveryCounts"),source.indexOf("/*__STUDIO_WORKER_END:getStudioExceptionRecoveryCounts"));
+ assert.match(counts,/Explicit frozen partition start required/);
+ assert.match(counts,/buildFrozenCensusPartition\(\{/);
+ assert.match(counts,/const data=await studioReadCoalesce\("exception-recovery-fresh-census"/);
+ assert.ok(counts.indexOf("return respond(request,env,data)")<counts.indexOf("const all=await scanOutstandingFailedOutputs"));
+ const worker=fs.readFileSync(path.join(dir,"worker.js"),"utf8");
+ assert.match(worker,/if \(isAdminExceptionCountsRoute\) \{[\s\S]*?requirePermission\(authorization, "tenant_admin"\)/);
+ assert.match(worker,/if \(isAdminExceptionRecoveryRoute\) \{[\s\S]*?requirePermission\(authorization, "tenant_admin"\)/);
+});
