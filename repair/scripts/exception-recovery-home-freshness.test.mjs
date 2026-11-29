@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assessHomeRefresh, verifyHomeOverviewGeneration } from "./exception-recovery-home-freshness.mjs";
+import { assessHomeRefresh, verifyHomeOverviewGeneration, boundedHomeParityRecheck, homeParityVerified } from "./exception-recovery-home-freshness.mjs";
 
 const now=Date.parse("2026-11-04T05:00:00Z");
 const complete=(at=now-20_000)=>({refresh:{
@@ -33,4 +33,75 @@ test("snapshot verification requires same generation, time and four complete pro
  assert.equal(verifyHomeOverviewGeneration({...o,records:o.records.slice(1)},assessment),false);
  assert.equal(verifyHomeOverviewGeneration({...o,records:[{},...o.records.slice(1)]},assessment),false);
  assert.equal(verifyHomeOverviewGeneration({...o,records:o.records.map(x=>({...x,approved_past_due:0}))},assessment),true);
+});
+
+
+function parityRound(generation, status = "counts_match_stable_generation", overrides = {}) {
+  const at = now - 1000;
+  return {
+    home: {status:"fresh_complete_generation",generation,snapshot_at:at,profiles:4},
+    counts: {http_status:200,status:"complete_census",source_rows:10509,
+      home_snapshot_comparison:{status,snapshot_generation:generation,snapshot_at:new Date(at).toISOString()}},
+    qa: {status:"complete",failed:{status:"matched"},approved_past_due:{status:"matched"}},
+    ...overrides
+  };
+}
+
+test("exact Home generation and timestamp are required even if counts agree",()=>{
+  const a=parityRound("a");
+  assert.equal(homeParityVerified(a.home,a.counts),true);
+  assert.equal(homeParityVerified({...a.home,generation:"b"},a.counts),false);
+  assert.equal(homeParityVerified({...a.home,snapshot_at:a.home.snapshot_at+1},a.counts),false);
+  assert.equal(homeParityVerified(a.home,{...a.counts,http_status:503}),false);
+});
+test("stable first round does not trigger another scan",async()=>{
+  const calls=[];
+  const a=parityRound("a");
+  const result=await boundedHomeParityRecheck(async force=>{calls.push(force);return a;});
+  assert.deepEqual(calls,[false]);
+  assert.equal(result.round,a);
+  assert.equal(result.rounds.length,1);
+});
+for(const status of ["mismatch","generation_changed_during_census","snapshot_too_old"]){
+  test("bounded new complete round after "+status,async()=>{
+    const calls=[];
+    const a=parityRound("a",status), b=parityRound("b");
+    const result=await boundedHomeParityRecheck(async force=>{calls.push(force);return force?b:a;});
+    assert.deepEqual(calls,[false,true]);
+    assert.equal(result.round,b);
+    assert.equal(result.rounds.length,2);
+    assert.equal(result.rounds[0].comparison.status,status);
+    assert.equal(homeParityVerified(result.round.home,result.round.counts),true);
+  });
+}
+test("persistent disagreement is never tolerated or retried indefinitely",async()=>{
+  const calls=[];
+  const result=await boundedHomeParityRecheck(async force=>{
+    calls.push(force);return parityRound(force?"b":"a","mismatch");
+  });
+  assert.deepEqual(calls,[false,true]);
+  assert.equal(homeParityVerified(result.round.home,result.round.counts),false);
+});
+test("retry cannot pass by reusing the old generation",async()=>{
+  const result=await boundedHomeParityRecheck(async force=>parityRound("a",force?"counts_match_stable_generation":"mismatch"));
+  assert.equal(result.round.home.reason,"retry_did_not_build_new_generation");
+  assert.equal(homeParityVerified(result.round.home,result.round.counts),false);
+});
+test("incomplete source or QA mismatch cannot trigger a parity retry",async()=>{
+  for(const overrides of [
+    {counts:{http_status:503,status:"unavailable"}},
+    {qa:{status:"complete",failed:{status:"matched"},approved_past_due:{status:"mismatch"}}},
+    {home:{status:"unavailable"}},
+  ]){
+    const calls=[];
+    await boundedHomeParityRecheck(async force=>{calls.push(force);return parityRound("a","mismatch",overrides);});
+    assert.deepEqual(calls,[false]);
+  }
+});
+test("second-round independent QA failure is not masked by first-round success",async()=>{
+  const result=await boundedHomeParityRecheck(async force=>force
+    ?parityRound("b","counts_match_stable_generation",{qa:{status:"unavailable"}})
+    :parityRound("a","mismatch"));
+  assert.equal(result.round.qa.status,"unavailable");
+  assert.equal(result.rounds[1].qa_status,"unavailable");
 });
