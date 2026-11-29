@@ -2,7 +2,7 @@
 export const QA_CATALOG = Object.freeze({
   "schemaVersion": 1,
   "source": "QA Test Center comprehensive Studio regression plan expanded from 2026-10-31 baseline",
-  "catalogVersion": "2026-11-29.1",
+  "catalogVersion": "2026-11-29.2",
   "tests": [
     {
       "id": "QA-AUTH-001",
@@ -2744,6 +2744,105 @@ export const QA_CATALOG = Object.freeze({
         "release_publication_hold"
       ],
       "version": 1
+    },
+    {
+      "category": "IDEA",
+      "severity": "High",
+      "automation": "manual",
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1,
+      "id": "QA-IDEA-3334A",
+      "title": "Candidate-only existing media selection and persistence",
+      "prerequisites": [
+        "Authenticated QA administrator and exact deployed UI/Worker identities",
+        "Owner-approved isolated held manual and automatic/unheld candidate fixtures in each of Chicago, LA, Miami and NYC; automatic fixtures must be in a non-admitting test environment",
+        "Verified owned, available, same-profile assets and independent canonical Supabase readback"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Open Ideas > Manage for each fixture; record lifecycle, typed production mode, current assets, and request ownership before any test mutation"
+        },
+        {
+          "order": 2,
+          "instruction": "Open Use existing, search for an eligible exact-profile asset, select it and save; close and reopen Manage and reload the page"
+        },
+        {
+          "order": 3,
+          "instruction": "Verify exact canonical saved association, then exercise clearing, stale revision, duplicate click, failed save and profile switching; restore only the fixture's initial selection using the latest expected IDs"
+        },
+        {
+          "order": 4,
+          "instruction": "Confirm legacy acquisition candidates #2523, #2533, #2543 and #2553 expose the picker while rejecting preexisting or unverified media; never substitute prohibited assets"
+        },
+        {
+          "order": 5,
+          "instruction": "Verify no Production request, render, scheduling, publication or hold release; attach screenshots and sanitized API/readback evidence"
+        }
+      ],
+      "expectedResults": [
+        "Selection survives reopening and reload with exact profile ownership; duplicate saves and stale requests cannot corrupt selection",
+        "Candidate-only actions remain independent of lifecycle and production mode; automatic items do not enter ordinary Production",
+        "Acquisition restrictions remain intact; record Blocked instead of Pass when authenticated browser, eligible fixture assets, or independent readback are unavailable"
+      ]
+    },
+    {
+      "category": "IDEA",
+      "severity": "High",
+      "automation": "manual",
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1,
+      "id": "QA-IDEA-3334B",
+      "title": "Candidate-only upload, explicit image search and photo listening",
+      "prerequisites": [
+        "Authenticated QA administrator, exact deployed UI/Worker identities and approved isolated candidate fixtures for all four profiles",
+        "Authentic owned image bytes and a disposable, approved test intake location; no unrelated or synthetic image may satisfy an authentic acquisition brief",
+        "Independent canonical asset and candidate readback; test-media cleanup plan"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Open Manage on each fixture; verify Find images now works while listening is off and returns results or a clear empty/error state; retry without duplicate requests"
+        },
+        {
+          "order": 2,
+          "instruction": "Upload the approved new image using Add new media / Upload photos; verify actual intake receipt, exact profile, canonical asset association and persistence after reopen"
+        },
+        {
+          "order": 3,
+          "instruction": "Enable Listen for photos, reload, verify enabled state; allow a bounded scan and verify suggestions only; disable and reload to verify it stopped"
+        },
+        {
+          "order": 4,
+          "instruction": "Verify Create VO timeline is unavailable with an explanation when the ordinary Production editor is ineligible"
+        },
+        {
+          "order": 5,
+          "instruction": "Check held acquisition candidates #2523, #2533, #2543 and #2553 via read-only probe; record restrictions without modifying their media or lifecycle"
+        },
+        {
+          "order": 6,
+          "instruction": "Read back fixture lifecycle, typed production mode, photo-wait state and request ownership; clean up only explicitly approved disposable test data; attach browser screenshots, upload receipt and sanitized API evidence"
+        }
+      ],
+      "expectedResults": [
+        "Explicit search does not require listening; errors and empty results are distinguishable, and repeated clicks do not duplicate work",
+        "Upload creates a valid exact-profile asset association and does not implicitly create Production requests",
+        "Watch toggles persist and are suggestion-only; all lifecycle and publication controls remain unchanged",
+        "Record Blocked rather than Pass if real upload bytes, authenticated browser or independent canonical readback are unavailable"
+      ]
     }
   ]
 });
