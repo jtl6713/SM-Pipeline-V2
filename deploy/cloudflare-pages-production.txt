@@ -984,3 +984,5 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-11-28 — #3255 protected Pages 0.6.1111-owner-manual-action-3255 release. Deploy only after matching Worker owner-action classification is live. Verify exact per-city and aggregate IDs and authenticated URL entry control without submitting a URL; no approval, hold, schedule or publisher changes. Existing release guards mandatory.
 
 2026-11-29 — Studio Pages 0.6.1112-autonomous-handoff-health: distinguish intentional autonomous capacity/quota skips from actual production handoff failure; preserve real and unknown errors; no automation settings, producer or publishing changes. Protected custom-domain version and BUILD_ID readback required.
+
+2026-11-29 UTC — #3289 Studio Pages 0.6.1113-home-dashboard-v2: merged #3290 graphical Home dashboard initial six panels, original Table View retained, exact record drilldowns, MAE observational check. Release only after matching Worker protected production workflow 46272325661 passes. Existing version and custom-domain BUILD_ID gates mandatory. No changes to operational authority, settings, holds, approval, scheduling, or publishing.
