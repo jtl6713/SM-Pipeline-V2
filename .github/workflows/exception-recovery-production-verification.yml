@@ -59,7 +59,9 @@ jobs:
           NODE
   live:
     name: Authenticated deployed conversation, provider and counts audit
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    # A main push can precede the Worker deployment. Run live only after the
+    # deployment succeeds or via an explicit administrator dispatch.
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
     needs: contract
     runs-on: ubuntu-latest
     timeout-minutes: 12
