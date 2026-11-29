@@ -119,6 +119,23 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
   };
 
   let phase = "acquire";
+  const timingStarted = performance.now();
+  let phaseStarted = timingStarted;
+  const phaseMs = {};
+  const recordPhase = () => {
+    const at = performance.now();
+    phaseMs[phase] = (phaseMs[phase] || 0) + Math.max(0, at-phaseStarted);
+    phaseStarted = at;
+  };
+  const enterPhase = next => { recordPhase(); phase = next; };
+  const timing = status => {
+    recordPhase();
+    const result = { status, elapsed_ms: Math.round(Math.max(0,performance.now()-timingStarted)),
+      phase_ms: Object.fromEntries(Object.entries(phaseMs).map(([key,value])=>[key,Math.round(value)])) };
+    // Only emit timings and fixed route categories, never output/customer IDs.
+    try { console.log("MAE_ATOMIC_TIMING "+JSON.stringify(result)); } catch {}
+    return result;
+  };
   let token = null;
   let externalCommitPossible = false;
   let committed = false;
@@ -165,6 +182,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
         already_committed: true,
         reservation: acquired.reservation,
         fencing_generation: acquired.fencing_generation,
+        timing_ms: timing("already_committed"),
       };
     }
 
@@ -176,7 +194,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     heartbeatTimer = setInterval(() => { void heartbeatTick(); }, heartbeatIntervalMs);
     if (typeof heartbeatTimer?.unref === "function") heartbeatTimer.unref();
 
-    phase = "plan";
+    enterPhase("plan");
     const plan = await callbacks.plan({
       token,
       fencing_generation: token.fencing_generation,
@@ -189,7 +207,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     const selectedIso = action === "vacate" ? "" : clean(plan?.selectedIso || plan?.selected_iso, 128);
     const previousIso = clean(plan?.previousIso || plan?.previous_iso || args.previous_iso, 128);
 
-    phase = "reserve";
+    enterPhase("reserve");
     await stageScheduleReservation(env, {
       ...token,
       action,
@@ -199,14 +217,14 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
 
     // Refresh the lease immediately before declaring that an external write
     // may be in flight. This maximizes the legitimate write/verify window.
-    phase = "heartbeat";
+    enterPhase("heartbeat");
     await heartbeatScheduleReservation(env, token);
 
-    phase = "begin_verify";
+    enterPhase("begin_verify");
     await beginScheduleReservationVerification(env, token);
     externalCommitPossible = true;
 
-    phase = "write";
+    enterPhase("write");
     const controller = new AbortController();
     activeWriteAbort = controller;
     const writeTimeout = setTimeout(() => {
@@ -240,7 +258,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     // between PATCH completion and verification.
     await heartbeatScheduleReservation(env, token);
 
-    phase = "verify";
+    enterPhase("verify");
     const authoritativeIsoRaw = await callbacks.verify(writeResult, plan, {
       token,
       action,
@@ -254,7 +272,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
       128,
     );
 
-    phase = "commit";
+    enterPhase("commit");
     const commit = await commitScheduleReservation(env, {
       ...token,
       authoritative_iso: authoritativeIso,
@@ -263,10 +281,10 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
 
     // Lock release happens only after the Durable Object has accepted a
     // verified authoritative commit.
-    phase = "release";
+    enterPhase("release");
     const release = await safeRelease(env, token);
 
-    phase = "after_commit";
+    enterPhase("after_commit");
     if (typeof callbacks.afterCommit === "function") {
       await callbacks.afterCommit(writeResult, plan, {
         token,
@@ -286,6 +304,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
       fencing_generation: token.fencing_generation,
       commit,
       released: Boolean(release?.released),
+      timing_ms: timing("committed"),
     };
   } catch (error) {
     stopHeartbeat();
@@ -305,6 +324,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     ) {
       await safeRelease(env, token);
     }
+    timing(committed ? "post_commit_failure" : "failed");
     throw phaseError(error, phase, token);
   }
 }

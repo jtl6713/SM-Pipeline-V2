@@ -83,6 +83,10 @@ test("atomic transaction releases only after authoritative verification and dura
 
   assert.equal(result.atomic_schedule, true);
   assert.equal(result.released, true);
+  assert.equal(result.timing_ms.status, "committed");
+  assert.ok(Number.isFinite(result.timing_ms.elapsed_ms) && result.timing_ms.elapsed_ms >= 0);
+  for (const stage of ["acquire","plan","reserve","heartbeat","begin_verify","write","verify","commit","release","after_commit"])
+    assert.ok(Number.isFinite(result.timing_ms.phase_ms[stage]), stage);
   assert.deepEqual(events, ["plan", "write", "verify", "afterCommit"]);
 });
 
