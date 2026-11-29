@@ -34,6 +34,33 @@ export function overdueMaeExactSelector(row) {
   return query;
 }
 
+// Check BOTH the current exact selector and a conservative upper-bound
+// estimate for the pending receipt selector before taking a durable lane.
+export function outageMaeSelectorPreflight(row){
+  try {
+    overdueMaeExactSelector(row);
+    const preview={...row,error_messages:{...row.error_messages,[OUTAGE_MAE_RECEIPT]:{
+      version:"3159-outage-mae-v1",output_record_id:row.airtable_record_id,
+      profile_record_id:"rec00000000000000",platform:row.platform,output_type:row.platform_output_type,
+      original_scheduled_at:"2026-11-28T00:00:00.000Z",original_approval_request_id:"00000000-0000-0000-0000-000000000000",
+      original_approved_at:"2026-11-28T00:00:00.000Z",planned_at:"2026-11-29T00:00:00.000Z",
+      scheduled_for:"2027-01-01T00:00:00.000Z",time_zone:"America/Los_Angeles",state:"pending_commit"
+    }}};
+    overdueMaeExactSelector(preview);
+    return {ok:true};
+  } catch(error) {
+    return {ok:false,reason:error?.message==="overdue_mae_exact_selector_too_large"?"exact_bag_requires_body_cas":"exact_selector_unverified"};
+  }
+}
+const safeMaePhases=new Set(["acquire","plan","reserve","heartbeat","begin_verify","write","verify","commit","release","after_commit"]);
+export function outageMaeSafeFailure(error){
+  const phase=safeMaePhases.has(error?.schedule_reservation_phase)?error.schedule_reservation_phase:"unknown";
+  const reason=typeof error?.message==="string"&&/^overdue_mae_[a-z0-9_]{1,70}$/.test(error.message)?error.message:
+    typeof error?.code==="string"&&/^(schedule_reservation|reservation|lane|fencing|schedule)_[a-z0-9_]{1,65}$/.test(error.code)?error.code:
+    "transaction_requires_reconciliation";
+  return {phase,reason};
+}
+
 export function overdueMaeSchedulePatch(row, plan, state, nowMs, receiptKey=RECEIPT) {
   const iso = plan.scheduled_for;
   if (!plan.ok || !Number.isFinite(ms(iso)) || !["pending_commit","committed"].includes(state)) throw Error("overdue_mae_invalid_plan");
@@ -81,7 +108,10 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
   const before = await read();
   if (!before?.row || !RECORD_ID.test(before.profileId) || !before.profileUuid ||
       !enabled(before.profileId,before.row.platform)) return skip(id,"overdue_mae_atomic_lane_unavailable");
-  if(outageUnattempted===true){const evidence=outageUnattemptedEvidence(before,now());if(!evidence.ok)return skip(id,evidence.reason);}
+  if(outageUnattempted===true){
+    const evidence=outageUnattemptedEvidence(before,now());if(!evidence.ok)return skip(id,evidence.reason);
+    const selector=outageMaeSelectorPreflight(before.row);if(!selector.ok)return skip(id,selector.reason);
+  }
   const owner = "overdue-mae-"+crypto.randomUUID();
   if (!await claim(before.profileId,owner,now())) return skip(id,"overdue_mae_factory_profile_busy");
   try {
@@ -92,7 +122,10 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
           || row.platform !== before.row.platform || row.publish_method !== "Automated"
           || (row.error_messages?.[RECEIPT] || row.error_messages?.[OUTAGE_MAE_RECEIPT]) || row.platform_publish_response && Object.keys(row.platform_publish_response).length)
         return skip(id,"overdue_mae_original_state_changed");
-      if(outageUnattempted===true){const evidence=outageUnattemptedEvidence(current,now());if(!evidence.ok)return skip(id,evidence.reason);}
+      if(outageUnattempted===true){
+        const evidence=outageUnattemptedEvidence(current,now());if(!evidence.ok)return skip(id,evidence.reason);
+        const selector=outageMaeSelectorPreflight(row);if(!selector.ok)return skip(id,selector.reason);
+      }
       const fenceKey = "studio/state/initial-publish-fence/v1/"+id+".json";
       if (await (deps.fenceExists || (key=>bucket.get(key)))(fenceKey))
         return skip(id,"prior_fenced_dispatch_requires_provider_reconciliation");
@@ -189,20 +222,23 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     const found=await bucket.get(key);
     return !!found&&JSON.stringify(JSON.parse(await found.text()))===JSON.stringify(receipt);
   };
+  const blocked={};
   for(let offset=0;offset<ids.length;offset+=20){
     const entries=await read(ids.slice(offset,offset+20));
     for(const id of ids.slice(offset,offset+20)){
-      const evidence=outageUnattemptedEvidence(entries.get(id),at);
+      const entry=entries.get(id),evidence=outageUnattemptedEvidence(entry,at);
       if(!evidence.ok)continue;
+      const selector=outageMaeSelectorPreflight(entry.row);
+      if(!selector.ok){blocked[selector.reason]=(blocked[selector.reason]||0)+1;continue;}
       const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
       if(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"))continue;
       if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used"};
       if(!await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour}))return {status:"budget_used"};
       try{
         const result=await recover(id,{horizonDays,now,outageUnattempted:true});
-        return {status:result.rescheduled===true?"rescheduled":"deferred",id,reason:result.skipped||null,scheduled_for:result.scheduled_for||null};
-      }catch{return {status:"transaction_unconfirmed_no_replay",id};}
+        return {status:result.rescheduled===true?"rescheduled":"deferred",id,output:entry.row.output_number,reason:result.skipped||null,scheduled_for:result.scheduled_for||null,blocked};
+      }catch(error){return {status:"transaction_unconfirmed_no_replay",id,output:entry.row.output_number,...outageMaeSafeFailure(error),blocked};}
     }
   }
-  return {status:"no_eligible_missed_video",inspected:ids.length};
+  return {status:"no_eligible_missed_video",inspected:ids.length,blocked};
 }

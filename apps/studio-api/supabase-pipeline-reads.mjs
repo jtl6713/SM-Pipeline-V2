@@ -1766,6 +1766,12 @@ const OVERVIEW_OUTPUT_SELECT = [
   "tiktok_draft_status",
   // #3096: Home must not mistake untouched auto-approved outputs for manual holds.
   "auto_publish_enabled",
+  // Keep the same typed publisher/readiness evidence as the canonical QA
+  // census; a missing projection must not change a derived exception state.
+  "publish_asset_url", "publish_next_retry_at", "publish_retry_eligible",
+  "youtube_stage", "tiktok_draft_type", "image_count", "image_output_selected",
+  "fb_publish_status", "ig_carousel_status", "ig_carousel_next_retry_at",
+  "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_resolved_publish_mode",
   "error_messages",
   "created_at",
 ].join(",");
@@ -4626,7 +4632,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
     ].join("&");
     const outputPromise = Promise.all(uuids.map((uuid) => supabaseRestAll(
       env,
-      `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
+      `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast,airtable_record_id.asc`,
       { pageSize: 1000, maxRows: outCeiling, headers: pageHeaders, signal },
     )));
     const ideaPromise = includeIdeas
