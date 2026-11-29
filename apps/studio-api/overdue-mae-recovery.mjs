@@ -1,4 +1,5 @@
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
+import { archivedHoldMaeEvidence, ARCHIVED_HOLD_EVIDENCE } from "./archived-hold-mae.mjs";
 import { STORY_2915_ID } from "./story-expired-generation-2915.mjs";
 import { planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
 import { OUTAGE_MAE_RECEIPT, outageUnattemptedEvidence, planOutageUnattemptedMaeReschedule, outageMaeBodyCasSupported } from "./outage-mae-rebook.mjs";
@@ -151,6 +152,10 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
   const bodyCas=bodyCasEnabled&&outageMaeBodyCasSupported(before?.row);
   if (!before?.row || !RECORD_ID.test(before.profileId) || !before.profileUuid ||
       !enabled(before.profileId,before.row.platform)) return skip(id,"overdue_mae_atomic_lane_unavailable");
+  if(before.row.error_messages?.[ARCHIVED_HOLD_EVIDENCE]){
+    const evidence=archivedHoldMaeEvidence(before,now());if(!evidence.ok)return skip(id,evidence.reason);
+    const selector=outageMaeSelectorPreflight(before.row,{bodyCas:false});if(!selector.ok)return skip(id,selector.reason);
+  }
   if(outageUnattempted===true){
     const evidence=outageUnattemptedEvidence(before,now());if(!evidence.ok)return skip(id,evidence.reason);
     const selector=outageMaeSelectorPreflight(before.row,{bodyCas});if(!selector.ok)return skip(id,selector.reason);
@@ -165,6 +170,10 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
           || row.platform !== before.row.platform || row.publish_method !== "Automated"
           || (row.error_messages?.[RECEIPT] || row.error_messages?.[OUTAGE_MAE_RECEIPT]) || row.platform_publish_response && Object.keys(row.platform_publish_response).length)
         return skip(id,"overdue_mae_original_state_changed");
+      if(before.row.error_messages?.[ARCHIVED_HOLD_EVIDENCE]){
+        const evidence=archivedHoldMaeEvidence(current,now());if(!evidence.ok)return skip(id,evidence.reason);
+        const selector=outageMaeSelectorPreflight(row,{bodyCas:false});if(!selector.ok)return skip(id,selector.reason);
+      }
       if(outageUnattempted===true){
         const evidence=outageUnattemptedEvidence(current,now());if(!evidence.ok)return skip(id,evidence.reason);
         const selector=outageMaeSelectorPreflight(row,{bodyCas});if(!selector.ok)return skip(id,selector.reason);
@@ -187,6 +196,10 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
               || entry.profileId!==current.profileId || entry.profileUuid!==current.profileUuid
               || original.platform_publish_response && Object.keys(original.platform_publish_response).length)
             throw Error("overdue_mae_source_changed_under_lane");
+          if(before.row.error_messages?.[ARCHIVED_HOLD_EVIDENCE]){
+            if(!archivedHoldMaeEvidence(entry,now()).ok||!outageMaeSelectorPreflight(original,{bodyCas:false}).ok)
+              throw Error("overdue_mae_archive_evidence_changed_under_lane");
+          }
           if(outageUnattempted===true){
             const selector=outageMaeSelectorPreflight(original,{bodyCas});
             if(!selector.ok)throw Error("overdue_mae_selector_changed_under_lane");
@@ -250,14 +263,14 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
 
 // Read-only classification before consuming the scarce recovery tick or checked
 // marker. The atomic transaction remains the only authority to acquire a lane.
-export function outageMaeLaneObservation(entry, status) {
+export function outageMaeLaneObservation(entry, status, historical=false) {
   if (!status || status.ok!==true || status.bypass===true || status.schema!=="studio.schedule-reservation-lane.1")
     return {reason:"reservation_status_unavailable"};
   const lane=status.lane;
   if (lane && (lane.content_profile_id!==entry.profileId || lane.platform!==String(entry.row.platform).toLowerCase()))
     return {reason:"reservation_lane_identity_mismatch"};
   const lock=status.lock, active=status.active_reservation;
-  const op="outage-mae-3159:"+entry.row.airtable_record_id+":"+String(entry.row.scheduled_post_date);
+  const op=(historical?"overdue-mae-3096:":"outage-mae-3159:")+entry.row.airtable_record_id+":"+String(entry.row.scheduled_post_date);
   const exact=scheduleReservationId(entry.row.airtable_record_id,op);
   const recent=(status.recent_reservations||[]).some(r=>r.reservation_id===exact);
   const observation={
@@ -370,7 +383,23 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   const query="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&studio_scheduled_at=not.is.null&scheduled_post_date=gte."+encodeURIComponent(WINDOWS_OUTAGE_STARTED_AT)+"&scheduled_post_date=lte."+encodeURIComponent(upper)+"&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video)&error_messages->SM_Factory_Supabase_Approval_Receipt=not.is.null&error_messages->"+OUTAGE_MAE_RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit="+scanLimit;
   const list=await rest(query);
   if(!Array.isArray(list)||list.length>scanLimit)return {status:"unavailable",reason:"inventory_unverified"};
-  const ids=[...new Set(list.map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))];
+  // A finite archived cohort shares this same immutable recovery tick. Read
+  // only IDs, rotate a bounded window to avoid permanently blocked rows
+  // monopolizing the first page, and never add another dispatch owner.
+  let archived=[],archiveInventoryAvailable=true;
+  if(env.STUDIO_3096_ARCHIVE_MAE_DISABLED!=="true"){
+    const aq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(upper)+"&error_messages->"+ARCHIVED_HOLD_EVIDENCE+"=not.is.null&error_messages->"+RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=401";
+    try{
+      const found=await rest(aq);
+      if(!Array.isArray(found)||found.length>400)throw Error("archive_inventory_unverified");
+      const start=found.length?Math.floor(at/300000)*40%found.length:0;
+      archived=found.slice(start).concat(found.slice(0,start)).slice(0,80);
+    }catch{archiveInventoryAvailable=false;}
+  }
+  const ids=[...new Set([...list.slice(0,40),...archived,...list].map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))].slice(0,scanLimit);
+  const evidenceFor=(entry,at)=>entry?.row?.error_messages?.[ARCHIVED_HOLD_EVIDENCE]?archivedHoldMaeEvidence(entry,at):outageUnattemptedEvidence(entry,at);
+  const historicalFor=entry=>Boolean(entry?.row?.error_messages?.[ARCHIVED_HOLD_EVIDENCE]);
+  const selectorFor=entry=>outageMaeSelectorPreflight(entry.row,{bodyCas:!historicalFor(entry)&&bodyCasFor(entry.row)});
   const claim=async(key,receipt)=>{
     const wrote=await bucket.put(key,JSON.stringify(receipt),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
     if(!wrote)return false;
@@ -389,9 +418,9 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   for(let offset=0;offset<ids.length;offset+=20){
     const entries=await read(ids.slice(offset,offset+20));
     for(const id of ids.slice(offset,offset+20)){
-      const entry=entries.get(id),evidence=outageUnattemptedEvidence(entry,at);
+      const entry=entries.get(id),historical=historicalFor(entry),evidence=evidenceFor(entry,at);
       if(!evidence.ok){recordDiagnostic(entry,evidence.reason);continue;}
-      const selector=outageMaeSelectorPreflight(entry.row,{bodyCas:bodyCasFor(entry.row)});
+      const selector=selectorFor(entry);
       if(!selector.ok){recordDiagnostic(entry,selector.reason);continue;}
       if(!laneEnabled(entry.profileId,entry.row.platform)){
         recordDiagnostic(entry,"atomic_lane_not_enabled");continue;
@@ -401,12 +430,12 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
         try{laneCache.set(laneKey,await readLane({content_profile_id:entry.profileId,platform:entry.row.platform}));}
         catch{laneCache.set(laneKey,null);}
       }
-      const observation=outageMaeLaneObservation(entry,laneCache.get(laneKey));
+      const observation=outageMaeLaneObservation(entry,laneCache.get(laneKey),historical);
       const {reason:laneReason,...laneDetails}=observation;
       const checked=Boolean(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"));
       if(laneReason!=="reservation_lane_available"){
         recordDiagnostic(entry,laneReason,{checked_this_hour:checked,...laneDetails});
-        if(!selectedRecovery&&laneReason==="reservation_lane_quarantined"&&observation.exact_active&&
+        if(!historical&&!selectedRecovery&&laneReason==="reservation_lane_quarantined"&&observation.exact_active&&
            outageMaeNotCommittedProbe(entry,laneCache.get(laneKey),at).ok)
           selectedRecovery={id,entry};
         continue;
@@ -417,13 +446,13 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       }
       const first=selectedBatch.length===0;
       if(selectedBatch.length<maxBatch&&!selectedLanes.has(laneKey)){
-        selectedBatch.push({id,entry,laneKey});selectedLanes.add(laneKey);
+        selectedBatch.push({id,entry,laneKey,historical});selectedLanes.add(laneKey);
       }
       recordDiagnostic(entry,first?"selected_for_atomic_recovery":"eligible_next_tick",laneDetails);
     }
   }
   const selected=selectedBatch[0];
-  const diagnostics={inspected:ids.length,blocked,candidate_diagnostics};
+  const diagnostics={inspected:ids.length,archive_inventory_available:archiveInventoryAvailable,blocked,candidate_diagnostics};
   if(!selected&&selectedRecovery){
     const {id,entry}=selectedRecovery;
     if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used",...diagnostics};
@@ -440,7 +469,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   if(!await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour}))return {status:"budget_used",...diagnostics};
   const attempt=async (candidate)=>{
     try{
-      const result=await recover(candidate.id,{horizonDays,now,outageUnattempted:true});
+      const result=await recover(candidate.id,{horizonDays,now,outageUnattempted:!candidate.historical});
       return {status:result.rescheduled===true?"rescheduled":"deferred",id:candidate.id,output:candidate.entry.row.output_number,reason:result.skipped||null,scheduled_for:result.scheduled_for||null};
     }catch(error){return {status:"transaction_unconfirmed_no_replay",id:candidate.id,output:candidate.entry.row.output_number,...outageMaeSafeFailure(error)};}
   };
@@ -458,10 +487,10 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       const fresh=(await read([candidate.id])).get(candidate.id);
       if(!fresh||fresh.profileId!==candidate.entry.profileId||fresh.row.platform!==candidate.entry.row.platform||
          fresh.row.id!==candidate.entry.row.id||fresh.row.updated_at!==candidate.entry.row.updated_at||
-         !outageUnattemptedEvidence(fresh,now()).ok||
-         !outageMaeSelectorPreflight(fresh.row,{bodyCas:bodyCasFor(fresh.row)}).ok||
+         historicalFor(fresh)!==candidate.historical||!evidenceFor(fresh,now()).ok||
+         !selectorFor(fresh).ok||
          !laneEnabled(fresh.profileId,fresh.row.platform)||
-         outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform})).reason!=="reservation_lane_available"||
+         outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform}),candidate.historical).reason!=="reservation_lane_available"||
          await bucket.get("studio/state/initial-publish-fence/v1/"+candidate.id+".json")||
          !withinBudget())break;
       if(!await claim(prefix+"checked/"+candidate.id+"/"+hour+".json",{id:candidate.id,hour}))break;

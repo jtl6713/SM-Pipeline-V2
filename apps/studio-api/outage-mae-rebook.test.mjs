@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { outageUnattemptedEvidence,planOutageUnattemptedMaeReschedule,OUTAGE_MAE_RECEIPT,outageMaeBodyCasSupported } from "./outage-mae-rebook.mjs";
+import { archivedHoldMaeEvidence, ARCHIVED_HOLD_EVIDENCE } from "./archived-hold-mae.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
 import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure, outageMaeBodyCasRequest, writeExactMaeSchedule, outageMaeLaneObservation, runOutageMaeRebookCron, outageMaeNotCommittedProbe, reconcileOutageMaeQuarantine } from "./overdue-mae-recovery.mjs";
 const nowMs=Date.parse("2026-11-29T01:20:00Z");
@@ -330,4 +331,58 @@ test("#3096 batch budget up to eight serial distinct lanes, no replay and stop o
     await runOutageMaeRebookCron(env,deps);
     assert.equal(attempts.length,expected,"no same tick replay");
   }
+});
+
+function archivedFixture(){
+  const e=fixture(),r=e.row,f=e.record.fields;
+  const dispatch="2026-10-19T10:00:02.000Z",approval="2026-10-19T10:00:00.000Z",held="2026-11-24T20:00:00.000Z";
+  Object.assign(r,{platform:"Instagram",platform_output_type:"Instagram Reel",content_item_airtable_id:"recDDDDDDDDDDDDDD",
+    studio_scheduled_at:null,youtube_scheduled_publish_at:null,studio_preview_url:"https://media.chicagoshining.com/studio/previews/"+output+"/current.mp4",
+    publish_asset_url:null,asset_set_revision:null});
+  const proof={version:"issue-3096-archive-hold-v1",output_record_id:output,output_number:r.output_number,profile_record_id:profile,platform:r.platform,output_type:r.platform_output_type,content_item_id:r.content_item_airtable_id,
+    archive_evidence_commit:"0".repeat(40),live_fence_media_run:"46234720974",owner_audit_run:"46234720975",initial_fence_observation:"not_found",owner_verified:true,cdn_mp4_header_and_size_verified:true,media_bytes:1000,
+    media_url:r.studio_preview_url,final_file_url:r.final_file_url,asset_revision:null,approved_caption:r.output_caption,
+    archived_dispatch_note:"held until "+held,original_held_until:held,archived_last_scheduled_at:slot,canonical_missed_slot:slot,
+    dispatch_at:dispatch,approved_at:approval};
+  r.error_messages={Review_Decision_At:approval,Studio_Publish_Dispatch_Count:1,Studio_Publish_Dispatch_At:dispatch,
+    Studio_Early_Hold_Recovery_Proof:"issue-2340-scheduled-hold-v1",Studio_Early_Hold_Original_Dispatch_At:dispatch,
+    Studio_Early_Hold_Original_Scheduled_At:slot,[ARCHIVED_HOLD_EVIDENCE]:proof};
+  delete f.SM_Factory_Supabase_Approval_Receipt;
+  Object.assign(f,{Platform:r.platform,Platform_Output_Type:r.platform_output_type,Studio_Scheduled_At:null,
+    Studio_Preview_URL:r.studio_preview_url,...r.error_messages});
+  return e;
+}
+test("#3096 archival held-until and archived last schedule are independent positive evidence",()=>{
+  const e=archivedFixture();
+  assert.equal(archivedHoldMaeEvidence(e,nowMs).ok,true);
+  for(const mutate of [
+    x=>x.row.error_messages[ARCHIVED_HOLD_EVIDENCE].owner_verified=false,
+    x=>x.row.error_messages[ARCHIVED_HOLD_EVIDENCE].initial_fence_observation="present",
+    x=>x.row.error_messages[ARCHIVED_HOLD_EVIDENCE].archived_last_scheduled_at="2026-11-26T03:01:00Z",
+    x=>x.row.error_messages[ARCHIVED_HOLD_EVIDENCE].archived_dispatch_note="",
+    x=>x.row.error_messages[ARCHIVED_HOLD_EVIDENCE].approved_caption="changed",
+    x=>x.row.error_messages[ARCHIVED_HOLD_EVIDENCE].media_url="https://other.example/video.mp4",
+    x=>x.row.studio_scheduled_at="2026-11-26T03:01:00Z",
+    x=>x.row.error_messages.Studio_Publish_Dispatch_Count=2,
+    x=>x.row.error_messages.Publish_Locked_By="prior",
+    x=>x.row.platform_publish_response_text='{"id":"prior"}',
+    x=>x.record.fields.Publish_Attempt_Count=1,
+    x=>x.record.fields.SM_FB_Original_Photo_Stories_20261122={verified_page_story_ids:["1_2"]},
+    x=>x.row.publish_hold_set_at="2026-11-22T03:01:00Z",
+    x=>x.row.publish_status="Publishing",
+    x=>x.row.output_caption="changed",
+    x=>x.row.error_messages.Studio_Overdue_MAE_Recovery_Receipt={state:"pending_commit"},
+  ]){const copy=structuredClone(e);mutate(copy);assert.equal(archivedHoldMaeEvidence(copy,nowMs).ok,false);}
+});
+test("#3096 historical and modern candidates use same immutable tick and existing atomic operation",async()=>{
+  const e=archivedFixture(),id=e.record.id,objects=new Map(),attempts=[];
+  const result=await runOutageMaeRebookCron({STUDIO_MEDIA:{get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}}},{
+    horizonDays:30,now:()=>nowMs,sourceOk:()=>true,
+    rest:async q=>q.includes(ARCHIVED_HOLD_EVIDENCE)?[{airtable_record_id:id}]:[],
+    read:async()=>new Map([[id,e]]),laneEnabled:()=>true,readLane:async()=>freeLane,
+    recover:async (rid,opts)=>{attempts.push({rid,outage:opts.outageUnattempted});return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};}
+  });
+  assert.equal(result.status,"rescheduled");
+  assert.deepEqual(attempts,[{rid:id,outage:false}]);
+  assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
 });

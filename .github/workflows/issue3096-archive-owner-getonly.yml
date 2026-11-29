@@ -1,0 +1,181 @@
+name: Issue 3096 archived recovery destination ownership
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3096-archive-owner-getonly.ps1'
+      - '.github/workflows/issue3096-archive-owner-getonly.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3096-archive-owner-getonly.ps1'
+      - '.github/workflows/issue3096-archive-owner-getonly.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+  statuses: write
+concurrency:
+  group: issue3096-archive-owner-getonly
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse PowerShell script and fail on syntax errors
+        shell: pwsh
+        run: |
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'repair/scripts/issue3096-archive-owner-getonly.ps1'),[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count -gt 0){$errors|ForEach-Object{Write-Error $_.Message};exit 1}
+      - name: Round-trip framed transport through Windows-compatible PowerShell syntax
+        shell: pwsh
+        run: |
+          $src=Get-Content -Raw 'repair/scripts/issue3096-archive-owner-getonly.ps1'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseInput($src,[ref]$tokens,[ref]$errors)
+          if($errors.Count -ne 0){throw 'frame_source_parse_failed'}
+          $fn=$ast.Find({param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Write-EvidenceFrame'},$true)
+          if(-not $fn){throw 'frame_function_missing'}
+          . ([ScriptBlock]::Create($fn.Extent.Text))
+          $original=[Console]::Out
+          $capture=New-Object IO.StringWriter
+          try {[Console]::SetOut($capture);Write-EvidenceFrame 'TEST_FRAME=' @{read_only=$true;rows=@(1..527)}} finally {[Console]::SetOut($original)}
+          $line=$capture.ToString().Trim()
+          if($line -notmatch '^TEST_FRAME=([A-Za-z0-9+/=]+)$'){throw 'frame_missing'}
+          $bytes=[Convert]::FromBase64String($Matches[1])
+          $memory=New-Object IO.MemoryStream(,$bytes)
+          $gzip=New-Object IO.Compression.GZipStream($memory,[IO.Compression.CompressionMode]::Decompress)
+          $reader=New-Object IO.StreamReader($gzip,[Text.Encoding]::UTF8)
+          try {$decoded=$reader.ReadToEnd()|ConvertFrom-Json} finally {$reader.Dispose();$memory.Dispose()}
+          if($decoded.read_only -ne $true -or $decoded.rows.Count -ne 527 -or $decoded.rows[526] -ne 527){throw 'frame_roundtrip_failed'}
+          Write-Output 'frame_roundtrip_527=PASS'
+      - name: Verify GET-only fixed owner and canonical source contract
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('repair/scripts/issue3096-archive-owner-getonly.ps1').read_text()
+          for x in ['ISSUE3096_OWNERS=', '$script:gets -gt 12','provider_writes=0','output_writes=0','publish_calls=0','required_scopes_granted','wrong_supabase_project_or_credentials','graph.facebook.com','profile_identity_unverified']:
+              assert x in s
+          for x in ['-Method Post','-Method Patch','-Method Put','-Method Delete','/media_publish','AIRTABLE_PAT','api.airtable.com','Write-Host $sk','Write-Output $sk']:
+              assert x not in s
+          print('owner_getonly_static=PASS')
+          PY
+  live-readonly-audit:
+    if: github.event_name != 'pull_request'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate Ops without revealing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            http=$(curl -sS --max-time 20 -o /tmp/issue3096-owner-ops-check.json -w '%{http_code}' -H "Authorization: Bearer $candidate" 'https://ops.chicagoshining.com/api/catalog' || true)
+            if [[ "$http" == 200 ]] && jq -e '.ok==true' /tmp/issue3096-owner-ops-check.json >/dev/null 2>&1; then
+              echo "::add-mask::$candidate"
+              echo "ISSUE3096_OWNER_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Approved Ops credential unavailable';exit 1
+      - name: Build SHA256 pinned immutable GET-only source loader
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,hashlib,json,pathlib
+          path=pathlib.Path('repair/scripts/issue3096-archive-owner-getonly.ps1')
+          sha=hashlib.sha256(path.read_bytes()).hexdigest()
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(x in '0123456789abcdef' for x in commit)
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path.as_posix()}'
+          cmd=(
+              "$ErrorActionPreference='Stop';"
+              f"$url='{url}';"
+              "$src=[string](Invoke-WebRequest -Uri $url -Method Get -UseBasicParsing -TimeoutSec 45).Content;"
+              "$digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($src))).Replace('-','').ToLowerInvariant();"
+              f"if($digest -ne '{sha}'){{throw 'pinned_source_hash_mismatch'}};"
+              "& ([ScriptBlock]::Create($src))"
+          )
+          pathlib.Path('/tmp/issue3096-owner-ops-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          print('immutable_main_source_hash_guard=PASS')
+          PY
+      - name: Execute one full-cohort owner-scoped provider GET batch
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only HTTP 409 (Ops admitted ZERO job, another protected recovery
+          # currently owns the shell) may be retried. Never resubmit a 200/202
+          # accepted job; this is a read-only audit but other jobs may publish.
+          admitted=false
+          for admission in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/issue3096-owner-ops-start.json -w '%{http_code}' \
+              -X POST 'https://ops.chicagoshining.com/api/shell' \
+              -H "Authorization: Bearer $ISSUE3096_OWNER_OPS_TOKEN" -H 'Content-Type: application/json' \
+              --data-binary @/tmp/issue3096-owner-ops-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then admitted=true; break; fi
+            if [[ "$code" != 409 ]]; then
+              echo "Ops audit rejected ($code), no replay or provider action";exit 2
+            fi
+            echo "Ops shell busy: waiting for owner job without bypassing its lock"
+            sleep 12
+          done
+          if [[ "$admitted" != true ]]; then
+            echo 'Ops remained occupied; audit not executed, no retry/publish permitted';exit 2
+          fi
+          job=$(jq -er '.job.id // .jobId' /tmp/issue3096-owner-ops-start.json)
+          for attempt in $(seq 1 480); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $ISSUE3096_OWNER_OPS_TOKEN" \
+              "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/issue3096-owner-ops-status.json
+            state=$(jq -r '.job.status // empty' /tmp/issue3096-owner-ops-status.json)
+            if [[ "$state" == ok ]]; then
+              python3 - <<'PY'
+          import base64,gzip,json,re,pathlib
+          o=json.loads(pathlib.Path('/tmp/issue3096-owner-ops-status.json').read_text())
+          log=o.get('job',{}).get('log','')
+          matches=re.findall(r'(?m)^ISSUE3096_OWNERS=([A-Za-z0-9+/=]+)\s*$',log)
+          assert len(matches)==1,'owner_frame_missing'
+          d=json.loads(gzip.decompress(base64.b64decode(matches[0],validate=True)))
+          assert d['read_only'] is True and d['provider_writes']==d['output_writes']==d['publish_calls']==0 and d['gets']<=12
+          assert len(d['rows'])==12 and len({(x['profile'],x['platform']) for x in d['rows']})==12
+          assert all(isinstance(x['owner_verified'],bool) for x in d['rows'])
+          pathlib.Path('/tmp/issue3096-owner-report.json').write_text(json.dumps(d))
+          print('ISSUE3096_OWNER_REPORT='+json.dumps(d,separators=(',',':')))
+          PY
+              exit 0
+            elif [[ "$state" == failed ]]; then
+              echo 'Owner-scoped read-only batch failed. No retry/publish/status operation authorized.'
+              jq -r '.job.log // ""' /tmp/issue3096-owner-ops-status.json | tail -n 12 \
+                | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g; s#https?://[^[:space:]]+#[url]#g' \
+                | grep -Ev 'Authorization:|Bearer |Setting_Value|SUPABASE_SERVICE_ROLE_KEY|ACCESS_TOKEN' | tail -n 8 || true
+              exit 3
+            fi
+            sleep 3
+          done
+          echo 'Provider-history audit incomplete or timed out; no negative-delivery claims';exit 4
+      - name: Retain exact owner audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-archive-owner-report
+          path: /tmp/issue3096-owner-report.json
+          retention-days: 30
+          if-no-files-found: warn
+      - name: Report protected owner audit status
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          STATE=failure
+          if [[ "$RESULT" == success ]]; then STATE=success; fi
+          jq -nc --arg state "$STATE" --arg url "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{state:$state,context:"production/issue3096-archive-owner-audit",target_url:$url,description:"Authenticated owner GET only"}' >/tmp/owner-status.json
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --data-binary @/tmp/owner-status.json >/dev/null
