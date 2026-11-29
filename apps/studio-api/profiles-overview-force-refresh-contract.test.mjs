@@ -35,7 +35,8 @@ test("manual refresh bypasses normal snapshot TTL and refreshes Ideas too", () =
   assert.match(functions04, /forceIdeas && !supabaseIdeasUsable/);
   assert.match(functions04, /listStudioOverviewUnpromotedIdeas/);
   assert.match(functions04, /AIRTABLE_IDEA_TABLE_ID/);
-  assert.match(force, /home_parity: null/);
+  assert.match(force, /home_parity: observation\?\{observation_id:observation.id/);
+  assert.match(force, /bindSupabaseExceptionObservationHome\(env,observation,verified\)/);
   assert.doesNotMatch(force, /runHomeOverviewAirtableParityAfterRefresh/);
   assert.doesNotMatch(functions04, /compareHomeOverviewParity/);
   assert.doesNotMatch(functions04, /reconcileHomeOverviewWithAirtable/);
