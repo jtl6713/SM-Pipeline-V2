@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  factorySupabaseApprovalRows, factorySupabaseGroupPreflight,
+  factorySupabaseApprovalRows, factorySupabaseReservationRows, factorySupabaseGroupPreflight,
   factorySupabaseApprovalDisposition, factorySupabaseApproveOutput, encodedMediaReviewIssue, nativeGalleryInitialReadiness,
 } from "./factory-supabase-approval.mjs";
 import { factoryGlobalPolicy } from "./factory-batch-global-policy.mjs";
@@ -576,4 +576,41 @@ test("#3096 initial gallery readiness refuses stale attempts, stages, counts or 
   ]) assert.throws(()=>nativeGalleryInitialReadiness({...row,...override},proof),/Native gallery/);
   assert.throws(()=>nativeGalleryInitialReadiness(row,{...proof,eligible:false}),/verified final slide/);
   assert.deepEqual(nativeGalleryInitialReadiness({...row,platform:"YouTube"},proof),{});
+});
+
+
+test("#3096 approved reservation read preserves exact Factory projection in one joined canonical GET", async t => {
+  const row = output(IDS[0],8946,"Approved for Publishing");
+  row.error_messages={Studio_Publish_Dispatch_Count:1,Studio_Archived_Hold_Evidence_3096:{version:"test-proof"}};
+  const mock=mockSupabase(t,[row],{timeZone:"America/Los_Angeles"});
+  const legacy=(await factorySupabaseApprovalRows(env,[IDS[0]])).get(IDS[0]);
+  const profile={id:PROFILE_UUID,airtable_record_id:PROFILE_ID,market_name:"Los Angeles",platform_setup:{Timezone:"America/Los_Angeles"}};
+  const joined={...row,reservation_direct_profile:profile,reservation_content:{id:CONTENT_UUID,airtable_record_id:CONTENT_ID,content_profile_id:PROFILE_UUID,reservation_profile:profile}};
+  const queries=[];
+  const actual=(await factorySupabaseReservationRows(env,[IDS[0]],{rest:async q=>{queries.push(q);return [structuredClone(joined)];}})).get(IDS[0]);
+  assert.equal(queries.length,1);
+  assert.match(queries[0],/content_items!platform_outputs_content_item_id_fkey/);
+  assert.match(queries[0],/content_profiles!platform_outputs_content_profile_id_fkey/);
+  assert.match(queries[0],/content_profiles!content_items_content_profile_id_fkey/);
+  for (const key of ["row","record","profileId","profileUuid","profileTimeZone"])assert.deepEqual(actual[key],legacy[key],key);
+  assert.ok(mock.calls.every(x=>x.method==="GET"));
+  assert.equal(mock.calls.length,3,"legacy ownership path has three independent GETs");
+  for(const corrupt of [
+    x=>delete x.reservation_content,
+    x=>x.reservation_content.id="bad",
+    x=>x.reservation_content.content_profile_id="wrong",
+    x=>x.reservation_content.airtable_record_id="wrong",
+    x=>x.reservation_direct_profile=null,
+    x=>x.reservation_direct_profile.id="wrong",
+    x=>x.reservation_content.reservation_profile=null,
+    x=>x.reservation_content.reservation_profile={...x.reservation_direct_profile,airtable_record_id:"rec00000000000000"},
+    x=>x.reservation_content.reservation_profile={...x.reservation_direct_profile,platform_setup:{Timezone:"America/New_York"}},
+    x=>x.airtable_record_id=IDS[1],
+  ]){
+    const copy=structuredClone(joined);corrupt(copy);
+    await assert.rejects(factorySupabaseReservationRows(env,[IDS[0]],{rest:async()=>[copy]}),/MAE canonical/);
+  }
+  await assert.rejects(factorySupabaseReservationRows(env,[IDS[0]],{rest:async()=>[joined,joined]}),/MAE canonical/);
+  const restored=await factorySupabaseReservationRows({...env,STUDIO_3096_MAE_JOINED_READ_DISABLED:"true"},[IDS[0]],{rest:async()=>{throw Error("rollback must use legacy reader");}});
+  assert.deepEqual(restored.get(IDS[0]).record,legacy.record);
 });
