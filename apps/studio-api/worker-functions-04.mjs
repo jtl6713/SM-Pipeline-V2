@@ -5685,29 +5685,17 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
   const profileList = Array.isArray(profiles) ? profiles : [];
   const profileIds = profileList.map((profile) => profile?.id).filter(Boolean);
   const ideaCounts = overviewIdeaCountMap();
-  // During every Supabase-backed Home refresh, recount Ideas against current
-  // promotion links. Cached per-profile counters can outlive a promotion and
-  // advertise phantom Miami/LA ideas even when the Ideas page is empty.
   const missingIdeaCounts = forceIdeas || studioHomeReadSource(env) === "supabase"
     || profileIds.some((id) => !ideaCounts.has(String(id)));
-
-  // Home opens Supabase only when its own flag is set. preferSupabase marks a
-  // manual refresh, but it must not open a database connection on its own.
-  // forceAirtable is the parity hardener: rebuild the same columns from Airtable
-  // so a Supabase projection cannot silently drift from the write source of truth.
   if (options.forceAirtable !== true && studioHomeReadSource(env) === "supabase") {
     try {
       const pack = await listSupabaseOverviewPack(env, {
         profileAirtableIds: profileIds,
         outputLimit: STUDIO_PROFILES_OVERVIEW_OUTPUT_LIMIT,
         ideaLimit: STUDIO_PROFILES_OVERVIEW_IDEA_LIMIT,
-        // Open-idea filter (status != Promoted + blank promotion id) lives in
-        // listSupabaseOverviewPack so Home can keep STUDIO_HOME_READ_SOURCE=supabase.
         includeIdeas: missingIdeaCounts,
         ...(options.observation ? {observation: options.observation} : {}),
       });
-      // Require a non-empty output pack. Empty ideas used to short-circuit to 0
-      // Ideas totals while still painting supabase scheduled counts.
       if (!pack.profilesMissing && (pack.outputs || []).length) {
         outputRows = pack.outputs || [];
         supabaseIdeaRows = Array.isArray(pack.ideas) ? pack.ideas : [];
@@ -5719,20 +5707,11 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       console.warn("supabase profiles overview read failed", error);
     }
   }
-
-  // Supabase is authoritative for Home. A transient Supabase failure must
-  // never silently read Airtable or publish an Airtable-derived snapshot.
   if (studioHomeReadSource(env) === "supabase" && !usedSupabaseOutputs) {
     throw new Error("Supabase Home output inventory unavailable; Airtable fallback disabled");
   }
-
-  // Legacy Airtable fallback is available only when Home explicitly uses Airtable.
   let airtableIdeaRows = null;
   if (!usedSupabaseOutputs) {
-    // Scan each profile independently and in parallel. Airtable request starts are
-    // still globally paced by airtableRequestSlot(), but network waits overlap.
-    // This avoids one 15–25 page serial cursor across all cities, which made an
-    // explicit Home refresh exceed the Worker lifetime even though each city is small.
     const perProfile = await Promise.all(profileList.map(async (profile) => {
       const profileFormula = contentProfileFilterFormula(profile);
       const profileOutputFormula = profileFormula
@@ -5772,8 +5751,6 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     airtableIdeaRows = [...ideaById.values()];
     readSource = "airtable";
   } else if (forceIdeas && !supabaseIdeasUsable && studioHomeReadSource(env) !== "supabase") {
-    // Legacy Airtable-mode idea scan. Never enter this branch in Supabase mode.
-    // Supabase failures must instead fail closed.
     airtableIdeaRows = await listStudioOverviewUnpromotedIdeas(env, profileList, {
       airtableEgressSource: options.airtableEgressSource === "autonomous_refill_scan"
         ? "autonomous_refill_scan"
@@ -5784,9 +5761,6 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
   if (usedSupabaseOutputs && missingIdeaCounts && !supabaseIdeasUsable) {
     throw new Error("Supabase Home Ideas inventory incomplete; Airtable fallback disabled");
   }
-
-  // Supabase owns publication evidence and all Home display inventory. Do not
-  // overlay Airtable publication status on a Supabase-authoritative refresh.
   const mappedAll = (outputRows || []).map((row) => mapOutput(row, null));
   const mappedById = new Map(mappedAll.filter((row) => row?.id).map((row) => [row.id, row]));
 
@@ -5800,12 +5774,9 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
 
   return profileList.map((profile) => {
     const profileOutputs = (outputRows || []).filter((row) => studioOverviewRowMatchesProfile(row, profile));
-    // Skip produce-job hydration — overview only needs studio_state + schedule fields.
     const mappedOutputs = profileOutputs.map((row) => mappedById.get(row.id) || mapOutput(row, null));
     const metrics = studioOverviewOperationalMetrics(mappedOutputs, [], options.observation ? Date.parse(options.observation.observed_at) : Date.now());
     const calendar = homeApprovedCalendarCounts(mappedOutputs, options.observation ? Date.parse(options.observation.observed_at) : Date.now());
-    // Approved future outputs and rendered awaiting final human approval are
-    // disjoint platform-output records. Past due and missing date are exceptions.
     let ideasCount = 0;
     let ideasSource = "snapshot";
     if (airtableIdeaRows) {
@@ -5821,7 +5792,6 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       metrics.ideas = counted.total;
       if (commitIdeas) rememberOverviewIdeaCount(profile.id, ideasCount, "supabase");
     } else if (ideaCounts.has(String(profile.id))) {
-      // Reuse last-good Ideas counts only when no complete fresh idea pack is available.
       ideasCount = ideaCounts.get(String(profile.id));
       ideasSource = studioProfilesOverviewCache.ideasSource || "snapshot";
     }
@@ -6448,8 +6418,6 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
   try {
     const cache = studioProfilesOverviewCache;
     if (cache.inflight) {
-      // A slow background rebuild must never cause the operator's explicit refresh
-      // to fail. Give it a brief chance to finish, then start a fenced manual build.
       try {
         await raceStudioOverviewBudget(cache.inflight, 250, "overview-existing-build");
       } catch (error) {
@@ -6462,9 +6430,6 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       "overview-force-resolve",
     );
     if (!profiles?.length) throw new Error("Profiles overview refresh resolved no authorized profiles");
-
-    // Only the explicit administrator audit requests a frozen output inventory.
-    // Ordinary Home refreshes retain their normal read path and cadence.
     let observation=null;
     const build = (async()=>{
       if(auditObservation){
@@ -6480,13 +6445,8 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       if (cache.inflight === trackedBuild) cache.inflight = null;
     });
     cache.inflight = trackedBuild;
-    // Keep the detached waitUntil operation safely inside Cloudflare's post-response
-    // lifetime. If this budget is exceeded, state is marked failed instead of hanging.
     const rows = await raceStudioOverviewBudget(trackedBuild, 26_000, "overview-force-build");
     validateStudioProfilesOverviewRows(rows, profiles);
-
-    // Publish and verify one Supabase-authoritative snapshot. No Airtable
-    // parity rebuild is permitted to overwrite it after completion.
     const snapshotAt = observation ? Date.parse(observation.observed_at)
       : Math.max(Date.now(), Number(refreshState?.baseline_snapshot_at || 0) + 1);
     if(observation && snapshotAt<=Number(refreshState?.baseline_snapshot_at||0))
@@ -11323,8 +11283,6 @@ export const EXCEPTION_CENSUS_FIELDS = Object.freeze([
 export async function getStudioExceptionRecoveryCounts(request, env) {
   const url=new URL(request.url);
   const fresh=url.searchParams.get("fresh")==="1";
-  // Normal page navigation never triggers the 8k-record, cursor-paginated
-  // Supabase census. Only the administrator's explicit Reconcile action does.
   if(!fresh){
     const cached=await readExceptionRecoveryCensusCache(env.STUDIO_MEDIA);
     if(!cached) return respond(request,env,{
@@ -11337,25 +11295,14 @@ export async function getStudioExceptionRecoveryCounts(request, env) {
   const observation=observationId?await readSupabaseExceptionObservation(env,observationId):null;
   if(observation&&!observation.home_snapshot)throw new HttpError(409,"Frozen Home generation not bound");
   const data=await studioReadCoalesce(observation?"exception-recovery-frozen:"+observation.id:"exception-recovery-fresh-census",0,async()=>{
-    // Pin the Home R2 snapshot generation on both sides of the source census.
-    // If Home uses summary reads, R2 is not the visible source and this
-    // comparison stays unavailable instead of claiming the wrong cache.
     const homeBefore=observation?observation.home_snapshot:env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true"?null:
       await readStudioProfilesOverviewSnapshotFromR2(env).catch(()=>null);
-    // Supabase is the production source of truth. Never fall back to Airtable
-    // during the quiet migration window or on a missing Supabase credential.
     if(studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
       throw new HttpError(503,"Authoritative Supabase census unavailable; Airtable fallback prohibited");
     const all=await scanOutstandingFailedOutputs(
       (options)=>observation?listSupabaseExceptionObservationPage(env,observation,{...options,scope:"all"}):listSupabaseOutputCensusPage(env,options),{
         filterFormula:"{Test_Run_ID}=BLANK()",pageSize:100,requireUnique:true,
       });
-    // A source-canonical census must not launch a second expensive QA scan.
-    // The 8k+ full-output scan already pages the entire authoritative table;
-    // A forced Quality Agent refresh also runs multiple
-    // independent Airtable sweeps and has timed out the production request.
-    // Do not silently reuse stale QA evidence as if it were same-generation:
-    // the source/Quality Agent exact-ID comparison is explicitly unavailable.
     if(observation&&all.length!==observation.row_count)throw new Error("Frozen census incomplete");
     const scanAtMs=observation?Date.parse(observation.observed_at):Date.now();
     const counts=reconcileExceptionCensus(all,mapOutput,{
