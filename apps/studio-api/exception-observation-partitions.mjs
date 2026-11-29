@@ -42,12 +42,41 @@ export function mergeFrozenCensusPartitions(parts,{observationId,observedAt,rowC
     for(const [items,count,truncated] of [[p.exception_items,p.exception_items_count,p.exception_items_truncated],[p.overdue_provider_evidence_cases,p.overdue_provider_evidence_count,p.overdue_provider_evidence_cases_truncated]]){
       if(truncated!==false||!Array.isArray(items)||items.length!==count||items.some(x=>!ids.has(x.record_id))||new Set(items.map(x=>x.record_id)).size!==items.length) fail("incomplete or conflicting cases");
     }
-    const coveredProfiles={};
-    for(const x of p.coverage) coveredProfiles[x.profile_id]=(coveredProfiles[x.profile_id]||0)+1;
+    const coveredProfiles=Object.create(null);
+    const profileById=new Map();
+    for(const x of p.coverage) {
+      coveredProfiles[x.profile_id]=(coveredProfiles[x.profile_id]||0)+1;
+      profileById.set(x.record_id,x.profile_id);
+    }
+    for(const item of [...p.exception_items,...p.overdue_provider_evidence_cases]){
+      if(item.profile_id!==profileById.get(item.record_id)) fail("case profile identity mismatch");
+    }
+    for(const key of counterKeys){
+      const expected=p.totals[key];
+      if(!Number.isSafeInteger(expected)||expected<0||expected>p.coverage.length) fail("invalid partition total "+key);
+      for(const groups of [p.by_profile,p.by_platform]){
+        if(!groups||typeof groups!=="object"||Array.isArray(groups)) fail("missing grouped counters");
+        let sum=0;
+        for(const group of Object.values(groups)){
+          const n=group?.[key];
+          if(!Number.isSafeInteger(n)||n<0||n>group.outputs) fail("invalid grouped counter "+key);
+          sum+=n;
+        }
+        if(sum!==expected) fail("grouped total mismatch "+key);
+      }
+    }
+    for(const key of ["approved_past_due","approved_missing_date","failed","held_deferred"]){
+      const matching=p.exception_items.filter(item=>Array.isArray(item.categories)&&item.categories.includes(key));
+      if(matching.length!==p.totals[key]) fail("case count mismatch "+key);
+      for(const [profile,group] of Object.entries(p.by_profile)){
+        if(matching.filter(item=>item.profile_id===profile).length!==group[key]) fail("case profile count mismatch "+key);
+      }
+    }
     if(Object.keys(coveredProfiles).length!==Object.keys(p.by_profile||{}).length||Object.entries(coveredProfiles).some(([k,n])=>p.by_profile[k]?.outputs!==n)) fail("profile identity coverage mismatch");
     addCounters(totals,p.totals,counterKeys);addGroup(by_profile,p.by_profile);addGroup(by_platform,p.by_platform);
     addCounters(overdue_recovery_lanes,p.overdue_recovery_lanes);addCounters(overdue_provider_evidence_lanes,p.overdue_provider_evidence_lanes);
     if(!Number.isSafeInteger(p.unverified_remote_ids)||p.unverified_remote_ids<0) fail("invalid remote count");
+    if(p.exception_items.filter(item=>Array.isArray(item.categories)&&item.categories.includes("remote_identity_unverified")).length!==p.unverified_remote_ids) fail("remote evidence count mismatch");
     unverified_remote_ids+=p.unverified_remote_ids;
     exception_items.push(...p.exception_items);overdue_provider_evidence_cases.push(...p.overdue_provider_evidence_cases);
     if(!p.home_snapshot||p.home_snapshot.observation_id!==observationId||Number(p.home_snapshot.at)!==at) fail("unbound Home generation");
