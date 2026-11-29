@@ -1,0 +1,170 @@
+import {donutModel,barModel,renderDonut,renderHorizontalBars,metricPoint} from './home-dashboard-charts.mjs';
+const root=document.getElementById('homeDashboardV2');
+const legacy=document.getElementById('allProfilesOverview');
+if(root&&legacy)mount();
+function mount(){
+ const storageKey='studio.home.dashboard.view.v2';
+ const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+ const button=(label,fn,cls)=>{const b=node('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
+ let snapshot=null,requestVersion=0,drawerVersion=0,loading=false,selected=null,lastLoad=0;
+ const filter={profile:'',platform:'',type:'',mode:'',days:'7'};
+ const palette={blue:'#2563eb',green:'#16803d',purple:'#7c3aed',gray:'#6b7280',amber:'#b45309',red:'#c62828'};
+ let view='chart';
+ try{if(localStorage.getItem(storageKey)==='table')view='table';}catch{}
+ const toolbar=node('div',undefined,'home-v2-toolbar');
+ const heading=node('div',undefined,'home-v2-heading');
+ heading.append(node('h1','Operations dashboard'),node('p','All authorized profiles · Read-only operational monitoring'));
+ const controls=node('div',undefined,'home-v2-view-buttons');
+ const chartBtn=button('Chart View',()=>setView('chart'));
+ const tableBtn=button('Table View',()=>setView('table'));
+ const refresh=button('Refresh',()=>{if(view==='chart')load(true);else document.getElementById('allProfilesRefresh')?.click();});
+ controls.append(chartBtn,tableBtn,refresh);toolbar.append(heading,controls);
+ const filters=node('div',undefined,'home-v2-filters');
+ const selects={};
+ function select(key,label,options){
+  const wrap=node('label',undefined,'home-v2-filter');wrap.append(node('span',label));
+  const el=node('select');selects[key]=el;
+  for(const [value,name] of options){const opt=node('option',name);opt.value=value;el.append(opt);}
+  el.value=filter[key];el.addEventListener('change',()=>{filter[key]=el.value;load(false);});wrap.append(el);filters.append(wrap);
+ }
+ select('profile','Profile',[['','All profiles']]);
+ select('platform','Platform',[['','All platforms'],...['Facebook','Instagram','TikTok','YouTube'].map(x=>[x,x])]);
+ select('type','Output type',[['','All output types']]);
+ select('mode','Idea production mode',[['','All modes'],['automatic','Automatic'],['manual','Manual'],['unknown','Unknown']]);
+ select('days','Upcoming range',[['7','Next 7 days'],['14','Next 14 days'],['30','Next 30 days']]);
+ const status=node('p',undefined,'home-v2-status');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
+ const grid=node('div',undefined,'home-v2-grid');
+ const drawer=node('dialog',undefined,'home-v2-drawer');drawer.setAttribute('aria-label','Dashboard records');
+ const drawerHead=node('div',undefined,'home-v2-drawer-heading');
+ const drawerTitle=node('h2','Records');const drawerClose=button('Close',()=>drawer.close());
+ const drawerBody=node('div',undefined,'home-v2-drawer-body');
+ drawerHead.append(drawerTitle,drawerClose);drawer.append(drawerHead,drawerBody);
+ drawer.addEventListener('close',()=>{drawerVersion++;selected=null;});
+ root.append(toolbar,filters,status,grid,drawer);
+ function setOptions(el,items){
+  const current=el.value;el.replaceChildren(...items.map(([v,label])=>{const o=node('option',label);o.value=v;return o;}));
+  el.value=items.some(([v])=>v===current)?current:'';
+ }
+ function setView(next){
+  view=next;try{localStorage.setItem(storageKey,view);}catch{}
+  chartBtn.setAttribute('aria-pressed',String(view==='chart'));tableBtn.setAttribute('aria-pressed',String(view==='table'));
+  legacy.hidden=view==='chart';filters.hidden=view!=='chart';status.hidden=view!=='chart';grid.hidden=view!=='chart';
+  if(view==='chart'&&!snapshot&&!loading)load(false);
+ }
+ async function get(path,params){
+  const q=new URLSearchParams(params);
+  const response=await fetch(path+'?'+q.toString(),{credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}});
+  const data=await response.json();if(!response.ok||data.ok!==true)throw Error(data.error||'Dashboard request unavailable');return data;
+ }
+ async function load(force){
+  if(view!=='chart')return;
+  const version=++requestVersion;loading=true;refresh.disabled=true;
+  status.textContent=snapshot?'Refreshing · previous snapshot remains visible':'Loading verified Supabase records…';
+  try{
+   const data=await get('/api/profiles/overview/v2',{...filter,...(force?{refresh:'1'}:{})});
+   if(version!==requestVersion)return;
+   if(data.source!=='supabase'||!data.generation||!Array.isArray(data.panels))throw Error('Unverified dashboard source');
+   const rendered=render(data);snapshot=data;grid.replaceChildren(rendered);lastLoad=Date.now();
+   setOptions(selects.profile,[['','All profiles'],...data.profiles.map(p=>[p.id,p.name])]);
+   setOptions(selects.type,[['','All output types'],...data.outputTypes.map(x=>[x,x])]);
+   status.textContent='Supabase snapshot · '+new Date(data.observedAt).toLocaleString()+' · Counts open matching records';
+  }catch(error){if(version===requestVersion)status.textContent=(snapshot?'Refresh failed; showing previous snapshot. ':'Dashboard unavailable. ')+String(error.message||error)+' · Table View remains available.';}
+  finally{if(version===requestVersion){loading=false;refresh.disabled=false;}}
+ }
+ function pointControl(p){
+  const x=metricPoint(p);
+  const b=button(x.label+' · '+(x.count===null?'Unavailable':x.count.toLocaleString()),()=>open(x.drilldown,x.label),'home-v2-count');
+  b.disabled=!x.drilldown;
+  if(x.drilldown)b.title='Open matching records';
+  return b;
+ }
+ function render(data){
+  const fragment=document.createDocumentFragment();
+  for(const panel of data.panels){
+   const card=node('section',undefined,'home-v2-panel');
+   card.dataset.panel=panel.id;
+   const title=node('h2',panel.title);card.append(title);
+   const labels=new Map();
+   for(const x of [panel.total,...(panel.segments||[]),...(panel.points||[]),...(panel.extras||[])].filter(Boolean)){if(x.drilldown)labels.set(x.drilldown.metricId,x.label);}
+   const onOpen=d=>open(d,labels.get(d.metricId)||panel.title);
+   if(panel.kind==='donut')card.append(renderDonut(document,donutModel({total:panel.total,segments:panel.segments,disjoint:true}),onOpen));
+   else if(panel.kind==='bars'){
+    if(panel.total)card.append(pointControl(panel.total));
+    card.append(renderHorizontalBars(document,barModel(panel.points),onOpen));
+   }else if(panel.kind==='stacked')card.append(stacked(panel.days));
+   else throw Error('Unknown dashboard visualization');
+   for(const extra of panel.extras||[])card.append(pointControl(extra));
+   card.append(node('p',panel.note,'home-v2-note'));fragment.append(card);
+  }
+  return fragment;
+ }
+ function stacked(days){
+  const out=node('div',undefined,'home-v2-upcoming');
+  const legend=node('div',undefined,'home-v2-stack-legend');
+  for(const [label,tone] of [['Morning','blue'],['Afternoon','green'],['Evening','purple'],['Overflow / other','gray']]){
+   const key=node('span',label);key.style.borderLeftColor=palette[tone];legend.append(key);
+  }
+  out.append(legend);
+  const scroll=node('div',undefined,'home-v2-stack-scroll');
+  const max=Math.max(1,...days.map(d=>d.total.count));
+  for(const day of days){
+   const col=node('div',undefined,'home-v2-stack-day');
+   const chart=node('div',undefined,'home-v2-stack-column');
+   for(const p of [...day.segments].reverse()){
+    const b=button(p.count?String(p.count):'0',()=>open(p.drilldown,day.day+' · '+p.label),'home-v2-stack-segment');
+    b.style.backgroundColor=palette[p.tone];b.style.height=(p.count/max*100)+'%';
+    b.setAttribute('aria-label',day.day+' '+p.label+': '+p.count+' outputs');b.title=p.label+' · '+p.count;
+    if(p.count===0)b.classList.add('home-v2-zero-segment');
+    chart.append(b);
+   }
+   const dayButton=button(day.day.slice(5)+' · '+day.total.count,()=>open(day.total.drilldown,day.day),'home-v2-stack-date');
+   dayButton.title=day.day+' · '+day.total.count+' scheduled outputs';
+   col.append(chart,dayButton);scroll.append(col);
+  }
+  out.append(scroll);return out;
+ }
+ function open(d,label){
+  if(!d)return;
+  selected={descriptor:d,label};drawerTitle.textContent=label;drawerBody.replaceChildren(node('p','Loading exact records…'));
+  if(!drawer.open)drawer.showModal();
+  page(0);
+ }
+ async function page(offset){
+  if(!selected)return;
+  const version=++drawerVersion,selection=selected;
+  try{
+   const data=await get('/api/profiles/overview/v2/records',{generation:selection.descriptor.snapshotGeneration,metric:selection.descriptor.metricId,offset:String(offset),limit:'50'});
+   if(version!==drawerVersion||!drawer.open)return;
+   if(data.generation!==selection.descriptor.snapshotGeneration)throw Error('Dashboard snapshot changed');
+   const listing=node('div',undefined,'home-v2-record-list');
+   listing.append(node('p',data.total+' matching '+selection.descriptor.entity+' records · '+(data.total?offset+1:0)+'–'+(offset+data.records.length)));
+   if(!data.records.length)listing.append(node('p','No matching records.'));
+   for(const record of data.records){
+    const row=node('article',undefined,'home-v2-record');
+    const p=snapshot?.profiles?.find(p=>p.id===record.profileId);
+    row.append(node('strong',record.title),node('p',[p?.name||record.profileId,record.number!=null?'#'+record.number:null,record.platform,record.outputType,record.status,record.mode&&'Mode: '+record.mode].filter(Boolean).join(' · ')));
+    if(record.scheduledAt)row.append(node('p','Scheduled: '+new Date(record.scheduledAt).toLocaleString()));
+    if(record.reason)row.append(node('p',record.reason,'home-v2-record-reason'));
+    row.append(button('Open record',async()=>{
+     try{
+      const selector=document.getElementById('studioProfileSelect');
+      if(!selector)throw Error('Profile selector unavailable');
+      if(selector.value!==record.profileId){selector.value=record.profileId;selector.dispatchEvent(new Event('change',{bubbles:true}));}
+      const fn=record.entity==='idea'?window.StudioOpenIdeaById:window.StudioOpenPipelineOutputById;
+      if(typeof fn!=='function')throw Error('Record editor is not ready');
+      drawer.close();await fn(record.id);
+     }catch(error){status.textContent='Could not open record: '+String(error.message||error);}
+    }));
+    listing.append(row);
+   }
+   const nav=node('div',undefined,'home-v2-pagination');
+   if(offset>0)nav.append(button('Previous',()=>page(Math.max(0,offset-50))));
+   if(data.nextOffset!==null)nav.append(button('Next',()=>page(data.nextOffset)));
+   listing.append(nav);drawerBody.replaceChildren(listing);drawerBody.scrollTop=0;
+  }catch(error){if(version===drawerVersion)drawerBody.replaceChildren(node('p',String(error.message||error)),button('Close and refresh',()=>{drawer.close();load(true);}));}
+ }
+ // Keep the original table mounted, with its existing refresh/actions intact.
+ setView(view);
+ // Refresh at a bounded interval only while Home and Chart View are visible.
+ window.setInterval(()=>{if(view==='chart'&&!loading&&!drawer.open&&!document.hidden&&document.getElementById('page-dashboard')?.classList.contains('active')&&Date.now()-lastLoad>=90000)load(false);},30000);
+}
