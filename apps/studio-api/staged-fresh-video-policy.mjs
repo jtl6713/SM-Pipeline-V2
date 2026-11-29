@@ -9,7 +9,7 @@ export function freshVideoTickKey(slot,index=0){
   if(!Number.isInteger(slot)||!Number.isInteger(index)||index<0||index>=FRESH_VIDEO_MAX_PER_TICK)throw Error("invalid_fresh_video_budget");
   return FRESH_VIDEO_TICK_PREFIX+slot+(index===0?"":"-video-"+index)+".json";
 }
-const routes=new Map([["Facebook Reel",["Facebook","FBS3",["AP0","FBS1","FBS3"]]],["Facebook Story",["Facebook","FB-STORY-GRAPH",[]]],["Instagram Reel",["Instagram","AP1-IG",["AP0","AP1_IG"]]],["Instagram Story",["Instagram","AP1-IGS",["AP0","AP1_IGS"]]],["YouTube Short",["YouTube","YT0",["AP0","YT0"]]],["TikTok Video",["TikTok","TTD0",["AP0","TTD0"]]]]);
+const routes=new Map([["Facebook Reel",["Facebook","FBS3",["AP0","FBS1","FBS3"]]],["Facebook Story",["Facebook","FB-STORY-GRAPH",[]]],["Instagram Reel",["Instagram","AP1-IG",["AP0","AP1_IG"]]],["Instagram Story",["Instagram","AP1-IGS",["AP0","AP1_IGS"]]],["YouTube Short",["YouTube","YT0",["AP0","YT0"]]],["TikTok Video",["TikTok","TTD0",["AP0","TTD0"]]],["TikTok Slideshow",["TikTok","TTD0",["AP0","TTD0"]]]]);
 // Original canonical receipts created before actor provenance was recorded.
 // The last observed such scheduled approval was Nov 22 21:11 UTC. Never
 // synthesize an actor or ignore an invalid receipt on a modern approval.
@@ -18,19 +18,29 @@ const id=v=>/^rec[A-Za-z0-9]{14}$/.test(String(v||""));
 const ms=v=>Date.parse(String(v||""));
 const has=v=>v!=null&&String(v).trim()!=="";
 const no=reason=>({ok:false,reason});
+export const TIKTOK_INBOX_LEAD_MS=15*60000;
+export function guardedTikTokSlideshowCount(record){
+  const f=record?.fields||{};
+  const count=Number(f.Selected_Clip_Count);
+  return f.Platform==="TikTok"&&f.Platform_Output_Type==="TikTok Slideshow"&&f.Render_Status==="Native Photo Route"&&
+    Number.isInteger(count)&&count>=2&&count<=10&&Number(f.Image_Count)===count&&Number(f.TikTok_9x16_Ready_Count)===count&&
+    f.Image_Output_Selected===true&&f.Asset_Aspect_Family==="9:16"&&f.TikTok_Draft_Type==="Photo Carousel"&&f.Image_Publish_Mode==="TikTok Draft"?count:0;
+}
 export function freshVideoRecordGate(record,nowMs=Date.now()){
   const f=record?.fields||{},route=routes.get(f.Platform_Output_Type),due=ms(f.Scheduled_Post_Date);
+  const photo=f.Platform_Output_Type==="TikTok Slideshow";
+  const photoCount=photo?guardedTikTokSlideshowCount(record):0;
   if(!id(record?.id)||!route||f.Platform!==route[0]||
     f.Output_Status!=="Approved for Publishing"||f.Review_Status!=="Approved"||
-    f.Render_Status!=="Rendered"||f.Publish_Method!=="Automated"||
-    f.Auto_Publish_Enabled!==true||f.Do_Not_Publish!==false||!has(f.Final_File_URL)||
+    (photo?!photoCount:f.Render_Status!=="Rendered"||!has(f.Final_File_URL))||f.Publish_Method!=="Automated"||
+    f.Auto_Publish_Enabled!==true||f.Do_Not_Publish!==false||
     renderingReviewHoldPresent(key=>f[key])||f.SM_2618_Creative_QA_Hold?.publishing_permitted===false)
     return no("fresh_approved_video_required");
   const originalHold=exactOriginalScheduledHold(record);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    due>nowMs||nowMs-due>=300000||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||nowMs-due>=300000||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;
@@ -61,20 +71,21 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const auditedRebook=historical?.state==="committed"&&gate.reason==="audited_pre_schedule_hold_first_publish";
   if(!gate.eligible||!(["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason)||auditedRebook))return no(gate.reason);
   if(historical!=null&&!auditedRebook)return no("historical_mae_commit_unverified");
-  return {ok:true,due,target:route[1],backends:route[2],profile,originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{})};
+  return {ok:true,due,target:route[1],backends:route[2],profile,...(photo?{photoCount}:{}),originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{})};
 }
 export function freshVideoEntryGate(entry,nowMs=Date.now()){
   const r=entry?.row,record=entry?.record,g=freshVideoRecordGate(record,nowMs);
   if(!g.ok)return g;
   if(!r||r.airtable_record_id!==record.id||entry.profileId!==g.profile||r.do_not_publish!==false||
-    r.auto_publish_enabled!==true||r.publish_method!=="Automated"||r.render_status!=="Rendered"||
+    r.auto_publish_enabled!==true||r.publish_method!=="Automated"||r.render_status!==(g.photoCount?"Native Photo Route":"Rendered")||
     r.platform!==record.fields.Platform||r.platform_output_type!==record.fields.Platform_Output_Type||
     r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
     r.published_at||r.platform_post_url||r.publish_hold_reason||
     r.platform_publish_response&&Object.keys(r.platform_publish_response).length||
     ms(r.scheduled_post_date)!==g.due||(ms(r.studio_scheduled_at)!==g.due&&!(g.originalHold&&!has(r.studio_scheduled_at)))||
     (r.platform==="YouTube"&&ms(r.youtube_scheduled_publish_at)!==g.due)||
-    r.final_file_url!==record.fields.Final_File_URL||
+    (!g.photoCount&&r.final_file_url!==record.fields.Final_File_URL)||
+    (g.photoCount&&(Number(r.selected_clip_count)!==g.photoCount||Number(r.image_count)!==g.photoCount||Number(r.tiktok_9x16_ready_count)!==g.photoCount||r.image_output_selected!==true||r.asset_aspect_family!=="9:16"||r.tiktok_draft_type!=="Photo Carousel"))||
     (g.target==="FB-STORY-GRAPH"&&String(r.publish_asset_url||r.studio_preview_url||"")!==String(record.fields.Publish_Asset_URL||record.fields.Studio_Preview_URL||""))||
     (record.fields.SM_Factory_Supabase_Approval_Receipt!=null&&Number(record.fields.SM_Factory_Supabase_Approval_Receipt.output_number)!==Number(r.output_number))||
     (record.fields.SM_Factory_Supabase_Approval_Receipt==null&&(r.publish_hold_set_at||r.publish_hold_released_at)))
