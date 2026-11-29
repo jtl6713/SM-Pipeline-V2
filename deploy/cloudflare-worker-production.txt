@@ -1760,3 +1760,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-11-29 UTC — #3096 Worker 0.10.1071: exact archived Facebook Reel local Video Ready eligibility requires restored verified media, original hold proof, and committed future MAE receipt before first publish.
 
 2026-11-29 UTC — #3159 Worker 0.10.1072-tiktok-inbox-3159: restore bounded exact canonical TTD3 inbox-email retry after operational resume, separate from all initial upload paths. Shared output lease, existing runner email claim and exact draft delivery/hold/manual completion checks; no new upload, public posting, schedule changes or counter reset. Require protected deployment and provider/email receipt proof.
+
+2026-11-29 UTC — #3289: deploy merged PR #3290 (88922fb0c02df59262c7055786b142468099f4f3), read-only Home Dashboard V2 aggregates, record drilldown and MAE observation. 27/27 PR workflows passed. Preserve existing production flags, cron inventory, reservations, approvals and publishing controls. Require protected Worker verification before Pages deployment.
