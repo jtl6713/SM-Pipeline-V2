@@ -175,15 +175,21 @@ function mount(){
     row.append(node('strong',record.title),node('p',[p?.name||record.profileId,record.number!=null?'#'+record.number:null,record.platform,record.outputType,record.status,record.mode&&'Mode: '+record.mode].filter(Boolean).join(' · ')));
     if(record.scheduledAt)row.append(node('p','Scheduled: '+new Date(record.scheduledAt).toLocaleString()));
     if(record.reason)row.append(node('p',record.reason,'home-v2-record-reason'));
-    row.append(button('Open record',async()=>{
+    const productionDetail=selection.descriptor.metricId==='production.5'&&record.entity==='output';
+    row.append(button(productionDetail?'Open in Production':'Open record',async()=>{
      try{
       const selector=document.getElementById('studioProfileSelect');
       if(!selector)throw Error('Profile selector unavailable');
       if(selector.value!==record.profileId){selector.value=record.profileId;selector.dispatchEvent(new Event('change',{bubbles:true}));}
+      if(selector.value!==record.profileId)throw Error('Profile switch was cancelled');
+      if(productionDetail){
+       openDashboardProductionRecord(record,p?.name||record.profileId,snapshot?.observedAt,drawer);
+       return;
+      }
       const fn=record.entity==='idea'?window.StudioOpenIdeaById:window.StudioOpenPipelineOutputById;
       if(typeof fn!=='function')throw Error('Record editor is not ready');
       drawer.close();await fn(record.id);
-     }catch(error){status.textContent='Could not open record: '+String(error.message||error);}
+     }catch(error){const message='Could not open record: '+String(error.message||error);status.textContent=message;if(drawer.open){const notice=node('p',message);notice.setAttribute('role','alert');row.append(notice);}}
     }));
     listing.append(row);
    }
@@ -198,3 +204,42 @@ function mount(){
  // Refresh at a bounded interval only while Home and charts are visible (including comparison).
  window.setInterval(()=>{if(view!=='table'&&!loading&&!drawer.open&&!document.hidden&&document.getElementById('page-dashboard')?.classList.contains('active')&&Date.now()-lastLoad>=30000)load(false);},30000);
 }
+
+ // Exact production observation, deliberately not the ordinary editable draft list.
+ // The dashboard returns output IDs, not verified Production Request IDs.
+ // Opening the ordinary editor can reconcile media and stop photo listening.
+ function openDashboardProductionRecord(record,profileName,observedAt,sourceDrawer){
+  const nav=document.querySelector('.nav-item[data-page="content"]');
+  const production=document.getElementById('page-content');
+  if(!nav||!production||record.entity!=='output'||!record.id)throw Error('Exact Production destination unavailable');
+  nav.click();
+  if(!production.classList.contains('active'))throw Error('Production navigation was cancelled');
+  const prior=document.getElementById('homeProductionObservation');
+  if(prior){if(prior.open)prior.close();prior.remove();}
+  const detail=document.createElement('dialog');
+  detail.id='homeProductionObservation';
+  detail.className='home-v2-drawer';
+  detail.setAttribute('aria-label','Selected Production output');
+  const make=(tag,text,cls)=>{const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el;};
+  const head=make('div',null,'home-v2-drawer-heading');
+  const close=make('button','Close');close.type='button';close.addEventListener('click',()=>detail.close());
+  head.append(make('h2','Production · selected output'),close);
+  const body=make('div',null,'home-v2-drawer-body');
+  body.append(make('h3',record.title||'Untitled output'),
+    make('p',profileName+' · '+(record.number!=null?'#'+record.number:record.id)),
+    make('p','Output record: '+record.id),
+    make('p','Platform / type: '+[record.platform,record.outputType].filter(Boolean).join(' · ')),
+    make('p','Production mode: '+(record.mode||'unknown')),
+    make('p','Saved status: '+(record.status||'Unknown')),
+    make('p','Render status: '+(record.renderStatus||'Unknown')),
+    make('p','Review status: '+(record.reviewStatus||'Unknown')),
+    make('p','Stage unverified — this is the exact dashboard output, not proof of an active render or an editable Production Request.'),
+    make('p','Snapshot: '+(observedAt?new Date(observedAt).toLocaleString():'Unknown')));
+  if(record.reason)body.append(make('p',record.reason,'home-v2-record-reason'));
+  body.append(make('p','Read-only production observation. Automatic and unclassified items remain outside the ordinary manual Production list.'));
+  detail.append(head,body);
+  detail.addEventListener('close',()=>{detail.remove();nav.focus();},{once:true});
+  document.body.append(detail);
+  sourceDrawer.close();
+  detail.showModal();
+ }
