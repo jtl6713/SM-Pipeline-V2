@@ -46,6 +46,7 @@ import { verifyExistingProviderReceipt } from "./exception-recovery-receipt.mjs"
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
 import { QA_HOME_FAILED_CANDIDATE_FORMULA, qaHomePastDueCandidateFormula, classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
+import { handleExceptionObservationRequest, pinHomeExceptionObservation } from "./exception-observation.mjs";
 import { readExceptionRecoveryCensusCache, persistExceptionRecoveryCensusCache } from "./exception-recovery-census-cache.mjs";
 import { FB3_ACTION, RECEIPT_REPAIR_ACTION, executeFb3AdminRecovery, executeApprovedReceiptRepair } from "./exception-recovery-actions.mjs";
 import { actionApprovalAudit, actionOutcomeAudit } from "./exception-recovery-action-audit.mjs";
@@ -149,7 +150,7 @@ import {
   readSupabaseMaeOutput,
   readSupabaseCreativeMasterContent,
   listSupabaseOutputCensusPage,
-  captureExceptionObservation, readExceptionObservation, releaseExceptionObservation, listExceptionObservationPage, validExceptionObservationId,
+  readExceptionObservation, listExceptionObservationPage,
   listSupabaseDeskHealOutputs,
   listSupabaseDeskInventoryRequests,
   listSupabaseQualityRecoveryPage,
@@ -6492,15 +6493,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       throw new Error("Forced overview refresh did not publish a newer verified snapshot");
     }
 
-    if(exceptionObservation) {
-      if(verified.exception_observation_id!==exceptionObservation.id || verified.exception_observed_at!==exceptionObservation.observed_at)
-        throw new Error("Home observation binding not verified");
-      // Pin the actual published Home generation, not a recomputed counter.
-      await env.STUDIO_MEDIA.put("studio/state/exception-observation-home-v1.json",JSON.stringify(verified),{httpMetadata:{contentType:"application/json"}});
-      const pinned=await env.STUDIO_MEDIA.get("studio/state/exception-observation-home-v1.json");
-      const proof=pinned?await pinned.json():null;
-      if(JSON.stringify(proof)!==JSON.stringify(verified))throw new Error("Pinned Home observation readback failed");
-    }
+    await pinHomeExceptionObservation(env,verified,exceptionObservation);
     const durationMs = Date.now() - startedMs;
     await patchProfilesOverviewRefreshState(env, operationId, {
       status: "completed",
@@ -11315,27 +11308,7 @@ export const EXCEPTION_CENSUS_FIELDS = Object.freeze([
 export async function getStudioExceptionRecoveryCounts(request, env) {
   const url=new URL(request.url);
   const fresh=url.searchParams.get("fresh")==="1";
-  const observationId=url.searchParams.get("observation_id");
-  if(request.method==="POST") {
-    const action=url.searchParams.get("observation_action");
-    if(action==="capture"&&!observationId)return respond(request,env,{observation:await captureExceptionObservation(env)});
-    if(action==="release"&&validExceptionObservationId(observationId))return respond(request,env,{released:await releaseExceptionObservation(env,observationId)});
-    throw new HttpError(400,"Invalid exception observation action");
-  }
-  if(observationId!==null&&!fresh)throw new HttpError(400,"Pinned census requires fresh=1");
-  if(observationId!==null){
-    const observation=await readExceptionObservation(env,observationId);
-    const rows=await scanOutstandingFailedOutputs(options=>listExceptionObservationPage(env,observation,"source",options),{pageSize:100,requireUnique:true});
-    if(rows.length!==observation.source_count)throw new Error("Atomic source census incomplete");
-    const atMs=Date.parse(observation.observed_at);
-    const counts=reconcileExceptionCensus(rows,mapOutput,{atMs,source:"supabase"});
-    const pinnedObject=await env.STUDIO_MEDIA.get("studio/state/exception-observation-home-v1.json");
-    const pinned=pinnedObject?await pinnedObject.json():null;
-    if(pinned?.exception_observation_id!==observationId||pinned?.exception_observed_at!==observation.observed_at||pinned?.readSource!=="supabase")throw new HttpError(409,"Matching published Home observation unavailable");
-    const comparison=compareHomeSnapshotToExceptionCensus(counts,pinned,pinned,{scanAtMs:Number(pinned.at),maxSnapshotAgeMs:0});
-    return respond(request,env,{...counts,observation_id:observationId,observation_at:observation.observed_at,
-      home_snapshot_comparison:{...comparison,observation_id:observationId,observation_at:observation.observed_at},census_cache_status:"pinned_audit_only"});
-  }
+  if(request.method==="POST"||url.searchParams.has("observation_id"))return handleExceptionObservationRequest(request,env,{respond,mapOutput,HttpError});
   // Normal page navigation never triggers the 8k-record, cursor-paginated
   // Supabase census. Only the administrator's explicit Reconcile action does.
   if(!fresh){
