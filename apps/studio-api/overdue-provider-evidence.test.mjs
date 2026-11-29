@@ -93,3 +93,19 @@ test("provider-only audit reports full count and explicit truncation, never hidd
  assert.equal(actual.overdue_provider_evidence_lanes.published_label_without_saved_public_receipt,1501);
  assert.ok(actual.overdue_provider_evidence_cases.every(x=>x.actions_enabled===false));
 });
+
+test("#3096 zero counter cannot erase prior attempt evidence in the census",()=>{
+  for(const evidence of [
+    {Last_Publish_Attempt_At:"2026-10-19T10:31:31Z"},
+    {Studio_Publish_Dispatch_Note:"held until unknown"},
+    {IG_Carousel_Parent_Poll_Attempt_Count:1},
+    {Platform_Publish_Response_Text:'{"id":"remote"}'},
+    {Publish_Attempt_Count:"malformed"},
+    {YouTube_Upload_Job_ID:"existing"}
+  ]){
+    const result=assess({Platform:"YouTube",Studio_Publish_Dispatch_Count:0,...evidence});
+    assert.equal(result.lane,"prior_dispatch_without_saved_remote_identity");
+    assert.equal(result.authorized_to_reupload,false);
+  }
+  assert.equal(assess({Studio_Publish_Dispatch_Count:0,Publish_Attempt_Count:"0",Platform_Publish_Response_JSON:{}}).lane,"no_saved_dispatch_provider_preflight_required");
+});
