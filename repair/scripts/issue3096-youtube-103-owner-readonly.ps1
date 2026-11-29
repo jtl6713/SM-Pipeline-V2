@@ -150,7 +150,11 @@ foreach($o in $targets) {
   }else{
     $owner=$ytOwner[$city]
     $savedId=[string]$f.YouTube_Video_ID
-    $matchedJobs=@($jobs.Values|Where-Object{[string]$_.outputRecordId -eq [string]$o.airtable_record_id})
+    # October uploader jobs stored the deterministic key but not outputRecordId.
+    # Match the exact archived BASE generation key, never a fuzzy suffix or title.
+    $legacyKey='YT-'+[string]$n+'-'+[string]$o.airtable_record_id+'-BASE'
+    $matchedJobs=@($jobs.Values|Where-Object{[string]$_.outputRecordId -eq [string]$o.airtable_record_id -or [string]$_.idempotencyKey -ceq $legacyKey})
+    $result.legacy_key_job_count=@($matchedJobs|Where-Object{[string]$_.idempotencyKey -ceq $legacyKey}).Count
     $jobIds=@($matchedJobs|Where-Object{[string]$_.videoId}|ForEach-Object{[string]$_.videoId}|Sort-Object -Unique)
     $remote=@($owner.videos|Where-Object{[string]$_.id -eq $savedId -and $savedId} )
     $title=Norm ([string]$o.output_title)
@@ -161,7 +165,7 @@ foreach($o in $targets) {
     $result.dispatch_at=[string]$f.Studio_Publish_Dispatch_At
     $result.original_stage=[string]$f.YouTube_Stage
     $result.last_attempt_at=[string]$f.Last_Publish_Attempt_At
-    $state=if(-not $owner.ok){'youtube_owner_inventory_unavailable_no_negative_proof'}elseif($savedId -and $remote.Count -eq 1){'saved_video_id_found_in_owner_uploads'}elseif($jobIds.Count -gt 0){'original_jobstore_video_id_needs_exact_get'}elseif($titleHits.Count -gt 0){'same_owner_title_candidate_needs_asset_and_time_review'}else{'no_exact_youtube_proof_no_negative_delivery_claim'}
+    $state=if(-not $owner.ok){'youtube_owner_inventory_unavailable_no_negative_proof'}elseif($savedId -and $remote.Count -eq 1){'saved_video_id_found_in_owner_uploads'}elseif($jobIds.Count -gt 0){'original_jobstore_video_id_needs_exact_get'}elseif($matchedJobs.Count -gt 0){'original_jobstore_identity_requires_reconciliation'}elseif($titleHits.Count -gt 0){'same_owner_title_candidate_needs_asset_and_time_review'}else{'no_exact_youtube_proof_no_negative_delivery_claim'}
     $result.owner_inventory_state=$owner.state
     $result.owner_inventory_complete=$owner.complete
     $result.owner_video_ids_scanned=$owner.ids
@@ -192,7 +196,7 @@ $report=@{
   read_only=$true;provider_media_writes=0;output_writes=0;publish_calls=0;airtable_operations=0
   nonpublication_proved=$false;retry_authorized=$false;targets=$targets.Count
   youtube_targets=103;tiktok_targets=0;http_get_calls=$script:httpGets
-  jobstores_seen=$jobSources.Count;jobstore_rows=$jobstoreRows
+  jobstores_seen=$jobSources.Count;jobstores_readable=@($jobSources|Where-Object{$_.available -eq $true}).Count;jobstore_rows=$jobstoreRows;legacy_key_matching=$true
   provider_owner_coverage=$ownerSummary;counts=$counts;all_output_dispositions=$results
 }
 Write-Output ('ISSUE3096_YT103_OWNER_AUDIT='+($report|ConvertTo-Json -Compress -Depth 9))
