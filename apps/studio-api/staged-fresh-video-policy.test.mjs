@@ -9,10 +9,11 @@ function fixture(){
   const record={id,fields:{Platform:row.platform,Platform_Output_Type:row.platform_output_type,Content_Profile:[profile],Output_Status:row.output_status,Review_Status:row.review_status,Publish_Status:row.publish_status,Render_Status:row.render_status,Publish_Method:row.publish_method,Auto_Publish_Enabled:true,Do_Not_Publish:false,Scheduled_Post_Date:due,Studio_Scheduled_At:due,Final_File_URL:row.final_file_url,Output_Caption:"approved caption",SM_Factory_Supabase_Approval_Receipt:approval}};
   return {row,record,profileId:profile};
 }
-const lane=()=>({ok:true,lane:{content_profile_id:profile,platform:"YouTube"},recent_reservations:[{platform_output_record_id:id,output_type:"YouTube Short",content_item_id:parent,scheduled_iso:due,reservation_id:"r1",fencing_generation:3,committed_timestamp:"2026-11-28T14:01:00Z"}]});
+const lane=()=>({ok:true,lane:{content_profile_id:profile,platform:"youtube"},recent_reservations:[{platform_output_record_id:id,output_type:"YouTube Short",content_item_id:parent,scheduled_iso:due,reservation_id:"r1",fencing_generation:3,committed_timestamp:"2026-11-28T14:01:00Z"}]});
 test("fresh exact approved video and committed reservation only",()=>{
   assert.equal(freshVideoEntryGate(fixture(),at).ok,true);
   assert.equal(freshVideoReservationMatches(fixture(),lane()),true);
+  for(const platform of ["instagram","YouTube",""]){const wrong=lane();wrong.lane.platform=platform;assert.equal(freshVideoReservationMatches(fixture(),wrong),false);} 
   assert.equal(freshVideoEntryGate(fixture(),at+300000).ok,false);
   assert.equal(freshVideoEntryGate(fixture(),at-300000).ok,false);
   for(const modify of [
