@@ -68,7 +68,7 @@ test("failed dispatch moves to Quality Agent Failed; Pending Finalize remains an
 });
 
 test("Home uses platform-output timestamps, explicit future and past due columns, no parenthesized number", () => {
-  assert.match(worker,/homeApprovedCalendarCounts\(mappedOutputs\)/);
+  assert.match(worker,/homeApprovedCalendarCounts\(mappedOutputs, evaluationAtMs\)/);
   assert.match(worker,/approved_future_by_platform: calendar\.future_by_platform/);
   assert.match(worker,/approved_calendar_slots: calendar\.slots/);
   assert.match(ui,/studio\.allProfilesOverview\.v8/);
