@@ -37,6 +37,7 @@ jobs:
       - run: node --check repair/scripts/exception-recovery-home-freshness.mjs
       - run: node --test repair/scripts/exception-recovery-home-freshness.test.mjs
       - run: node --test apps/studio-api/exception-recovery-fresh-scan-route.test.mjs
+      - run: node --test apps/studio-api/exception-observation-partitions.test.mjs
       - run: node --test apps/studio-api/exception-recovery-conversation.test.mjs apps/studio-api/exception-recovery-home-parity.test.mjs apps/studio-api/exception-recovery-autonomous.test.mjs apps/studio-api/exception-recovery-qa-parity.test.mjs
       - name: Refuse any provider writes or broad output mutations in verification script
         shell: bash
