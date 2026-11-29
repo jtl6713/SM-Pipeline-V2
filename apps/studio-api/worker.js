@@ -1469,7 +1469,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1078-yt0-atomic-recovery-3096",
+          version: "0.10.1079-candidate-media-3334",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4151,7 +4151,7 @@ export default {
 
       if (isIdeaLibrarySuggestionsRoute) {
         requirePermission(authorization, "production_configure");
-        return getIdeaLibrarySuggestions(request, env, url, authorization);
+        return await getIdeaLibrarySuggestions(request, env, url, authorization);
       }
 
       if (storyboardHandoffMatch) {
@@ -4475,7 +4475,7 @@ export default {
         if (request.method === "PATCH") {
           assertWriteRequest(request, env);
           requirePermission(authorization, "ideas_edit");
-          return updateIdea(request, env, url, authorization);
+          return await updateIdea(request, env, url, authorization);
         }
         if (request.method === "DELETE") {
           assertWriteRequest(request, env);

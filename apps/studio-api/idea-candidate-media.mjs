@@ -48,6 +48,7 @@ export function validateCandidateSelection(value) {
 export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
   if (!candidateMediaEligible(fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
   const next = uploaded ? [...new Set([...candidateMediaIds(fields), ...selected])] : selected;
+  if (next.length > 50) throw fail(400, "Candidate media is limited to 50 assets");
   const matched = ids(fields.Studio_Matched_Media_Assets);
   if (!uploaded && matched.some(id => !next.includes(id)))
     throw fail(409, "An existing matched asset belongs to the photo workflow; remove it there before saving this selection");

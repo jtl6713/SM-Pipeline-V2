@@ -1,3 +1,5 @@
+import { commitCandidateMedia, scanCandidateMediaWatches } from "./idea-candidate-media.mjs";
+import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
 import { freshVideoEntryGate, freshVideoRecordGate, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
@@ -816,7 +818,7 @@ export async function findDraftProductionRequestForIdea(env, ideaRecordId) {
 }
 /*__STUDIO_WORKER_END:findDraftProductionRequestForIdea__*/
 
-export async function rankStillsForIdeaPhotoWait(env, idea) {
+export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false}={}) {
   const ideaTokens = ideaLibraryTokens([
     f(idea, "Candidate_Title"),
     f(idea, "Idea_Summary"),
@@ -829,12 +831,12 @@ export async function rankStillsForIdeaPhotoWait(env, idea) {
     ? ideaLibraryFilterKeys(placeKeys, subjectKeys)
     : scanKeys;
   const scanLimit = filterKeys.length ? IDEA_LIBRARY_PLACE_FILTER_LIMIT : IDEA_LIBRARY_SCAN_LIMIT;
-  const crossScope = await readLibraryCrossScopeSetting(env);
+  const crossScope = candidateOnly ? false : await readLibraryCrossScopeSetting(env);
   const profileId = firstLinkedRecordId(f(idea, "Content_Profile"));
   const scopeFormula = await mediaAssetProfileScopeForId(
     env,
     profileId,
-    { crossScope, includeUnscoped: true },
+    { crossScope, includeUnscoped: !candidateOnly },
   );
   if (!crossScope && !profileId) throw new HttpError(503, "Idea photo discovery cannot resolve the content profile");
   const minimum = Math.max(1, Number(f(idea, "Production_Carousel_Slide_Count_Min")) || 1);
@@ -862,6 +864,7 @@ export async function rankStillsForIdeaPhotoWait(env, idea) {
       console.warn("supabase idea photo-wait stills failed; falling back to Airtable", error);
     }
   }
+  if (!records && candidateOnly) throw new HttpError(503,"Canonical candidate library unavailable");
   if (!records) {
     records = await listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, {
       limit: scanLimit,
@@ -877,6 +880,7 @@ export async function rankStillsForIdeaPhotoWait(env, idea) {
   const rankPage = page => {
   for (const record of page) {
     if (!record?.id || seen.has(record.id)) continue;
+    if (candidateOnly && firstLinkedRecordId(f(record,'Content_Profile')) !== profileId) continue;
     seen.add(record.id);
     if (!ideaLibraryIsEligibleImage(record)) { rejectedEligibility++; continue; }
     const row = ideaLibraryRankAsset(record, {
@@ -1247,6 +1251,15 @@ export async function linkIdeaUploadedAssets(request, env, url, authorization) {
   const assetIds = [...new Set(submitted)];
   const idea = await loadAuthorizedIdea(env, id, authorization);
   assertIdeaUnpromoted(idea, "Adding photos");
+  if (body.candidate_only === true) {
+    const profileId = String(body.content_profile_id || "");
+    if (!profileId || firstLinkedRecordId(f(idea,"Content_Profile")) !== profileId) throw new HttpError(403,"Idea profile mismatch");
+    const saved = await commitCandidateMedia(env,{ideaId:id,profileId,selected:assetIds,uploaded:true,validateAsset:async mid=>{
+      const photo=await candidateMediaCanonicalRead(env,env.AIRTABLE_MEDIA_TABLE_ID,mid);
+      if (!photo || firstLinkedRecordId(f(photo,"Content_Profile"))!==profileId || String(f(photo,"Media_Class")||"")!=="Image" || !googleDriveFileId(photo) || f(photo,"Active")===false || Boolean(f(photo,"Do_Not_Use")) || String(f(photo,"Rights_Status")||"")!=="Owned") throw new HttpError(403,"Photo must be owned, stored in Drive and assigned to the exact Idea profile");
+    }});
+    return respond(request,env,{ok:true,candidate_media_only:true,idea_id:saved.id,saved:assetIds.length,complete:body.complete===true,message:"Photos linked to Idea; lifecycle and production mode unchanged."});
+  }
   // Approved Ideas can legitimately remain in the photo-wait lane. Do not
   // block supplying their missing media, but never reopen a separately
   // approved, non-listening Idea during promotion.
@@ -1721,7 +1734,8 @@ export async function runWaitingIdeaPhotoMatches(env, { limit = 8 } = {}) {
       results.push({ action: "error", idea_id: idea.id, error: error?.message || String(error) });
     }
   }
-  return { evaluated: results.length, ready: results.filter((row) => row.action === "ready").length };
+  const candidateWatch = await scanCandidateMediaWatches(env,{rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),limit:1}).catch(error=>{console.warn("candidate media watch failed",error);return {scanned:0,errors:1};});
+  return { evaluated: results.length, ready: results.filter((row) => row.action === "ready").length, candidate_watch:candidateWatch };
 }
 
 /*__STUDIO_WORKER_END:runWaitingIdeaPhotoMatches__*/
