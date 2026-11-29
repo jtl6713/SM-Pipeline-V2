@@ -63,11 +63,24 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
     "&and=(or(published_at.is.null,platform_post_url.is.null,platform_post_url.eq.,publish_status.neq.Published,output_status.neq.Published),"+
     "or(and(platform.eq.Instagram,or(error_messages->>Platform_Post_ID.not.is.null,error_messages->>IG_Carousel_Published_Media_ID.not.is.null)),and(platform.eq.YouTube,or(error_messages->>YouTube_Video_ID.not.is.null,error_messages->>Platform_Post_ID.not.is.null))))"+
     "&select=airtable_record_id&order=updated_at.asc,airtable_record_id.asc&limit=40";
-  const rows=await rest(query);
-  if(!Array.isArray(rows))throw Error("staged_receipt_inventory_unavailable");
+  // #3096: the old first page can be entirely historical Published metadata
+  // repairs. Prioritize actually overdue approved rows carrying an exact saved
+  // remote identity. Keep a single existing immutable tick and all status-only
+  // verification/CAS gates. Fall back to the older metadata queue only if no
+  // priority record consumed the tick.
+  const cutoff=now();
+  const priority=query.replace("output_status=in.(Approved%20for%20Publishing,Published,Awaiting%20Public%20Release)",
+    "output_status=eq.Approved%20for%20Publishing&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(new Date(cutoff).toISOString()))
+    .replace("order=updated_at.asc,airtable_record_id.asc","order=scheduled_post_date.asc,airtable_record_id.asc");
+  let inspected=0;
+  const seen=new Set();
+  for(const inventory of [priority,query]){
+  const rows=await rest(inventory);
+  if(!Array.isArray(rows)||rows.length>40)throw Error("staged_receipt_inventory_unavailable");
   for(const item of rows){
     const id=item.airtable_record_id;
-    if(!idOk(id))continue;
+    if(!idOk(id)||seen.has(id))continue;
+    seen.add(id);inspected++;
     const hour=Math.floor(now()/HOUR);
     if(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"))continue;
     let result;
@@ -110,5 +123,6 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
     }catch{return {status:"reconciliation_unconfirmed_no_replay"};}
     if(result.status!=="skipped")return result;
   }
-  return {status:"no_eligible_receipt",inspected:rows.length};
+  }
+  return {status:"no_eligible_receipt",inspected};
 }
