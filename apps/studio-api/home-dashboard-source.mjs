@@ -1,0 +1,53 @@
+// #3289: strict read-only Supabase source. No legacy fallback, writes or job triggers.
+import {supabaseRest,airtableShapedOutputFromSupabase,airtableShapedIdeaFromSupabase,stripDeletedDuplicateOutputRecords} from './supabase-pipeline-reads.mjs';
+import {mapOutput,mapIdea} from './worker-functions-01.mjs';
+const recordId=v=>typeof v==='string'&&/^rec[A-Za-z0-9]{14}$/.test(v);
+const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+// Same evidence projection as Home, plus title and content ownership.
+const outputSelect='airtable_record_id,output_number,content_profile_id,platform,format,platform_output_type,studio_output_type,aspect_ratio,output_status,render_status,review_status,publish_status,publish_method,do_not_publish,test_run_id,output_title,output_caption,thumbnail_url,final_file_url,studio_preview_url,selected_clip_count,platform_post_url,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,remotion_job_id,tiktok_draft_status,auto_publish_enabled,publish_asset_url,publish_next_retry_at,publish_retry_eligible,youtube_stage,tiktok_draft_type,image_count,image_output_selected,fb_publish_status,ig_carousel_status,ig_carousel_next_retry_at,ig_carousel_child_count,ig_carousel_children_ready_count,fb_resolved_publish_mode,error_messages,created_at,content_items(airtable_record_id,content_number,content_title)';
+const ideaSelect='airtable_record_id,content_profile_id,candidate_title,status,production_mode,production_source,payload,created_at';
+export async function strictDashboardScan(read,path,{profileUuid,limit=4000,pageSize=250}={}){
+ if(!uuid(profileUuid)||!Number.isInteger(limit)||limit<1||!Number.isInteger(pageSize)||pageSize<1||pageSize>1000)throw new Error('Invalid dashboard scan scope');
+ const records=[],seen=new Set();
+ // Keyset avoids shifting offsets when earlier rows change. No truncated result
+ // can masquerade as a complete zero or complete inventory.
+ let cursor='';
+ while(records.length<=limit){
+  const n=Math.min(pageSize,limit+1-records.length);
+  const page=await read(path+'&order=airtable_record_id.asc&limit='+n+(cursor?'&airtable_record_id=gt.'+encodeURIComponent(cursor):''));
+  if(!Array.isArray(page)||page.length>n)throw new Error('Incomplete dashboard source page');
+  for(const row of page){
+   if(!recordId(row?.airtable_record_id)||row.content_profile_id!==profileUuid||seen.has(row.airtable_record_id))throw new Error('Invalid or repeated dashboard record identity');
+   seen.add(row.airtable_record_id);records.push(row);
+  }
+  if(records.length>limit)throw new Error('Dashboard scan exceeds verified ceiling');
+  if(page.length<n)return records;
+  cursor=page.at(-1).airtable_record_id;
+ }
+ throw new Error('Dashboard source incomplete');
+}
+export async function readDashboardSource(env,authorizedIds,{read=(path,options)=>supabaseRest(env,path,options),signal=AbortSignal.timeout(18000)}={}){
+ if(!Array.isArray(authorizedIds)||!authorizedIds.length||authorizedIds.length>20||new Set(authorizedIds).size!==authorizedIds.length||authorizedIds.some(x=>!recordId(x)))throw new Error('Invalid authorized dashboard profile scope');
+ const get=path=>read(path,{signal,headers:{Prefer:'count=none'}});
+ const profiles=await get('content_profiles?airtable_record_id=in.('+authorizedIds.join(',')+')&select=id,airtable_record_id&limit='+authorizedIds.length);
+ if(!Array.isArray(profiles)||profiles.length!==authorizedIds.length||new Set(profiles.map(p=>p.id)).size!==profiles.length||new Set(profiles.map(p=>p.airtable_record_id)).size!==profiles.length||profiles.some(p=>!uuid(p.id)||!authorizedIds.includes(p.airtable_record_id)))throw new Error('Incomplete authorized profile resolution');
+ const outputRows=[],ideas=[];
+ // Sequential profiles and two concurrent queries avoid unbounded DB fan-out.
+ for(const p of profiles){
+  const scope='content_profile_id=eq.'+p.id;
+  const [out,idea]=await Promise.all([
+   strictDashboardScan(get,'platform_outputs?'+scope+'&test_run_id=is.null&or=(output_status.is.null,output_status.neq.Published)&or=(publish_status.is.null,publish_status.neq.Published)&select='+outputSelect,{profileUuid:p.id}),
+   strictDashboardScan(get,'idea_candidates?'+scope+'&or=(status.is.null,status.neq.Promoted)&or=(payload->>Promoted_Content_Record_ID.is.null,payload->>Promoted_Content_Record_ID.eq.)&select='+ideaSelect,{profileUuid:p.id})
+  ]);
+  for(const row of out){
+   outputRows.push(airtableShapedOutputFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id,content_item_airtable_id:row.content_items?.airtable_record_id||null,content_number:row.content_items?.content_number??null,content_title:row.content_items?.content_title||null}));
+  }
+  for(const row of idea){
+   const mapped=mapIdea(airtableShapedIdeaFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id}));
+   ideas.push({...mapped,profileId:p.airtable_record_id});
+  }
+ }
+ const outputs=stripDeletedDuplicateOutputRecords(outputRows).map(row=>({...mapOutput(row,null),profileId:row.fields.Content_Profile?.[0]}));
+ if(outputs.some(row=>!authorizedIds.includes(row.profileId))||new Set(outputs.map(x=>x.id)).size!==outputs.length||new Set(ideas.map(x=>x.id)).size!==ideas.length)throw new Error('Dashboard source identity mismatch');
+ return {source:'supabase',outputs,ideas};
+}
