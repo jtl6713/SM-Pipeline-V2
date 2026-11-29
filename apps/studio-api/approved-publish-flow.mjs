@@ -174,7 +174,22 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   const tiktok = str(read("TikTok_Draft_Status", "tiktok_draft_status"));
   if (tiktok && !["Not Selected", "Ready for Assets", "Waiting for Schedule"].includes(tiktok)) return block("tiktok_stage_requires_continuation");
   const fbSlide = str(read("FB_Slideshow_Status", "fb_slideshow_status"));
-  if (fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide)) return block("facebook_slideshow_stage_not_fresh");
+  // An archived Video Ready Reel is local preparation, not a provider attempt.
+  // Require the exact restored, audited approved media and original hold proof.
+  const archive=read("Studio_Archived_Hold_Evidence_3096","studio_archived_hold_evidence_3096");
+  const asset=str(read("Publish_Asset_URL","publish_asset_url"));
+  const archivedReelReady=fbSlide==="Video Ready" && platform==="Facebook" &&
+    str(read("Platform_Output_Type","platform_output_type"))==="Facebook Reel" &&
+    originalProof && (planningOriginalHold || receiptValid) &&
+    archive?.version==="issue-3096-archive-hold-v1" &&
+    archive.output_record_id===row.id && archive.platform==="Facebook" && archive.output_type==="Facebook Reel" &&
+    archive.owner_verified===true && archive.initial_fence_observation==="not_found" &&
+    archive.cdn_mp4_header_and_size_verified===true && archive.reel_media_reference_restored===true &&
+    archive.media_url===asset && archive.final_file_url===read("Final_File_URL","final_file_url") &&
+    archive.approved_caption===read("Output_Caption","output_caption") &&
+    asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url")) &&
+    /^https:\/\/media\.chicagoshining\.com\/studio\/previews\/rec[A-Za-z0-9]{14}\/(?:current\.mp4|jobs\/job-[A-Za-z0-9-]+\.mp4)$/.test(asset);
+  if (fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide) && !archivedReelReady) return block("facebook_slideshow_stage_not_fresh");
 
   // A fresh record can still be incomplete. Never start a provider upload
   // merely because it is marked Ready to Publish.

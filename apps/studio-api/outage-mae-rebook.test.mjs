@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { outageUnattemptedEvidence,planOutageUnattemptedMaeReschedule,OUTAGE_MAE_RECEIPT,outageMaeBodyCasSupported } from "./outage-mae-rebook.mjs";
 import { archivedHoldMaeEvidence, ARCHIVED_HOLD_EVIDENCE } from "./archived-hold-mae.mjs";
-import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { assessFreshSupabasePublish, planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
 import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure, outageMaeBodyCasRequest, writeExactMaeSchedule, outageMaeLaneObservation, runOutageMaeRebookCron, outageMaeNotCommittedProbe, reconcileOutageMaeQuarantine } from "./overdue-mae-recovery.mjs";
 const nowMs=Date.parse("2026-11-29T01:20:00Z");
 const profile="recBBBBBBBBBBBBBB", output="recAAAAAAAAAAAAAA";
@@ -408,4 +408,34 @@ test("#3096 slow discovery does not consume the serial transaction budget",async
   assert.equal(result.committed_count,2);
   assert.equal(attempts.length,2);
   assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
+});
+
+test("#3096 archived Facebook Reel local readiness is not a remote operation",()=>{
+  const e=archivedFixture(),r=e.row,f=e.record.fields,proof=r.error_messages[ARCHIVED_HOLD_EVIDENCE];
+  Object.assign(r,{platform:"Facebook",platform_output_type:"Facebook Reel",publish_asset_url:r.studio_preview_url});
+  Object.assign(proof,{platform:r.platform,output_type:r.platform_output_type,reel_media_reference_restored:true});
+  Object.assign(r.error_messages,{FB_Slideshow_Status:"Video Ready",FB_Slideshow_Public_URL:r.publish_asset_url});
+  Object.assign(f,{Platform:r.platform,Platform_Output_Type:r.platform_output_type,Publish_Asset_URL:r.publish_asset_url,...r.error_messages});
+  assert.equal(archivedHoldMaeEvidence(e,nowMs).ok,true);
+  const plan=planAuditedEarlyHoldMaeReschedule(e.record,context);
+  assert.equal(plan.ok,true,plan.reason);
+  assert.equal(assessFreshSupabasePublish(e.record,{nowMs}).eligible,false,"old slot never publishes");
+  for(const mutate of [
+    x=>x.fields.Publish_Asset_URL="https://other.example/video.mp4",
+    x=>x.fields.FB_Slideshow_Public_URL="https://other.example/video.mp4",
+    x=>x.fields.FB_Slideshow_Meta_Video_ID="123",
+    x=>x.fields.FB_Slideshow_Attempt_Count=1,
+    x=>x.fields.FB_Slideshow_Response_JSON={id:"123"},
+    x=>x.fields[ARCHIVED_HOLD_EVIDENCE].reel_media_reference_restored=false,
+    x=>x.fields.Output_Caption="changed",
+    x=>x.fields.Final_File_URL="https://other.example/video.mp4",
+    x=>x.fields[ARCHIVED_HOLD_EVIDENCE].owner_verified=false
+  ]){const copy=structuredClone(e.record);mutate(copy);assert.equal(planAuditedEarlyHoldMaeReschedule(copy,context).ok,false);}
+  const fresh=structuredClone(e.record);
+  Object.assign(fresh.fields,{Scheduled_Post_Date:plan.scheduled_for,Studio_Scheduled_At:plan.scheduled_for,Studio_Overdue_MAE_Recovery_Receipt:{...plan.receipt,state:"pending_commit"}});
+  assert.equal(assessFreshSupabasePublish(fresh,{nowMs:Date.parse(plan.scheduled_for)}).eligible,false);
+  fresh.fields.Studio_Overdue_MAE_Recovery_Receipt.state="committed";
+  assert.equal(assessFreshSupabasePublish(fresh,{nowMs:Date.parse(plan.scheduled_for)}).eligible,true);
+  fresh.fields.Publish_Asset_URL="https://other.example/video.mp4";
+  assert.equal(assessFreshSupabasePublish(fresh,{nowMs:Date.parse(plan.scheduled_for)}).eligible,false);
 });
