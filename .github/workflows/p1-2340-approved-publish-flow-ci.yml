@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'apps/studio-api/approved-publish-flow.mjs'
+      - 'apps/studio-api/outage-mae-rebook.mjs'
+      - 'apps/studio-api/outage-mae-rebook.test.mjs'
+      - 'apps/studio-api/overdue-mae-recovery.mjs'
       - 'apps/studio-api/approved-publish-flow.test.mjs'
       - 'apps/studio-api/approved-publish-flow-contract.test.mjs'
       - 'apps/studio-api/supabase-pipeline-reads.mjs'
@@ -14,6 +17,9 @@ on:
     branches: [main]
     paths:
       - 'apps/studio-api/approved-publish-flow.mjs'
+      - 'apps/studio-api/outage-mae-rebook.mjs'
+      - 'apps/studio-api/outage-mae-rebook.test.mjs'
+      - 'apps/studio-api/overdue-mae-recovery.mjs'
       - 'apps/studio-api/approved-publish-flow.test.mjs'
       - 'apps/studio-api/approved-publish-flow-contract.test.mjs'
       - 'apps/studio-api/supabase-pipeline-reads.mjs'
@@ -35,9 +41,11 @@ jobs:
       - name: Syntax and source ownership checks
         run: |
           node --check apps/studio-api/approved-publish-flow.mjs
+          node --check apps/studio-api/outage-mae-rebook.mjs
+          node --check apps/studio-api/overdue-mae-recovery.mjs
           node --check apps/studio-api/supabase-pipeline-reads.mjs
           node --check apps/studio-api/worker-functions-03.mjs
           node --check apps/studio-api/worker-functions-04.mjs
           node --check apps/studio-api/worker.js
       - name: Reject ambiguous replays, assert Supabase and durable at-most-once fencing
-        run: node --test apps/studio-api/approved-publish-flow.test.mjs apps/studio-api/approved-publish-flow-contract.test.mjs apps/studio-api/approved-past-due-supabase-triage-contract.test.mjs
+        run: node --test apps/studio-api/approved-publish-flow.test.mjs apps/studio-api/approved-publish-flow-contract.test.mjs apps/studio-api/approved-past-due-supabase-triage-contract.test.mjs apps/studio-api/outage-mae-rebook.test.mjs

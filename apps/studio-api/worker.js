@@ -1,6 +1,7 @@
 import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
 import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./worker-functions-02.mjs";
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
+import { runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED } from "./windows-outage-control.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
@@ -1463,9 +1464,9 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1054-staged-maintenance-3159",
+          version: "0.10.1055-staged-outage-mae-3159",
           airtable_activity: airtableActivity,
-          windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 4, maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
+          windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 5, maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
           quality_failed_output_scan_v2: true,
           qa_ig_stale_upload_scan_v1: env.STUDIO_IG_STALE_UPLOAD_SCAN_ENABLED !== "false",
@@ -4849,6 +4850,13 @@ export default {
             await task("existing_tiktok_drafts", () => studioReconcileTiktokProcessing(env, { limit: 2 }));
             await task("existing_youtube_uploads", () => studioReconcileYoutubeUploadProcessing(env, { limit: 2 }));
             await task("idea_resume", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: true }));
+          }
+          if (maintenance !== "daily") {
+            await task("outage_mae_rebooking", async () => {
+              const result = await runOutageMaeRebookCron(env,{horizonDays:await studioScheduleHorizonDays(env)});
+              console.info("3159 outage MAE",JSON.stringify(result));
+              return result;
+            });
           }
           console.info("3159 staged maintenance", JSON.stringify(summary));
         })());
