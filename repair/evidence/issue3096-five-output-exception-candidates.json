@@ -22,7 +22,14 @@
       "format": "Vertical Short Video",
       "studio_output_type": "Short",
       "n": 6096,
-      "status": "exception_candidate"
+      "status": "exception_candidate",
+      "voice_required": "Yes",
+      "music_required": "Yes",
+      "target_duration": "30",
+      "voice_source": "https://drive.google.com/uc?id=1_-AxxS3Oo3tm1fgqBUCde7FwKUPB5vuY&export=download",
+      "profile_voice": "hv8WzBOrsvuSUeIQGOCM",
+      "source_voice": null,
+      "selected_assets": false
     },
     {
       "output_number": 6330,
@@ -41,7 +48,14 @@
       "format": "Vertical Short Video",
       "studio_output_type": "Short",
       "n": 6330,
-      "status": "exception_candidate"
+      "status": "exception_candidate",
+      "voice_required": "Yes",
+      "music_required": "Yes",
+      "target_duration": null,
+      "voice_source": "https://drive.google.com/uc?id=1H4fdMZavVASNNmlNj15YWYRvihdDyXRq&export=download",
+      "profile_voice": "xVQH621DS3eyBYrseRt5",
+      "source_voice": null,
+      "selected_assets": false
     },
     {
       "output_number": 7052,
@@ -60,7 +74,14 @@
       "format": "Vertical Short Video",
       "studio_output_type": "Short",
       "n": 7052,
-      "status": "exception_candidate"
+      "status": "exception_candidate",
+      "voice_required": "Yes",
+      "music_required": "Yes",
+      "target_duration": "37.059",
+      "voice_source": "https://drive.google.com/uc?id=16zWFAH8hI6TDmhP24B93ZkPjvP8nfAk5&export=download",
+      "profile_voice": "hv8WzBOrsvuSUeIQGOCM",
+      "source_voice": null,
+      "selected_assets": false
     },
     {
       "output_number": 7071,
@@ -79,7 +100,14 @@
       "format": "Vertical Short Video",
       "studio_output_type": "Short",
       "n": 7071,
-      "status": "exception_candidate"
+      "status": "exception_candidate",
+      "voice_required": "Yes",
+      "music_required": "Yes",
+      "target_duration": "17.369",
+      "voice_source": "https://drive.google.com/uc?id=1UcwMi44INjjiNeczqFksrhOIq2BGGxyL&export=download",
+      "profile_voice": "hv8WzBOrsvuSUeIQGOCM",
+      "source_voice": null,
+      "selected_assets": false
     },
     {
       "output_number": 7819,
@@ -98,7 +126,14 @@
       "format": "Vertical Short Video",
       "studio_output_type": "Short",
       "n": 7819,
-      "status": "exception_candidate"
+      "status": "exception_candidate",
+      "voice_required": "Yes",
+      "music_required": "Yes",
+      "target_duration": "30",
+      "voice_source": "https://drive.google.com/uc?id=1l69TgjakAtvXbAKgAbYZlI8wc59Xg5Pv&export=download",
+      "profile_voice": "xVQH621DS3eyBYrseRt5",
+      "source_voice": null,
+      "selected_assets": false
     }
   ]
 }
