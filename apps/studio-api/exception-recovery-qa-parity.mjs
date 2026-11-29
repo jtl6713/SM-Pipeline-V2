@@ -22,7 +22,7 @@ export function compareIndependentQaCensus(source,qa,{maxSkewMs=300000}={}){
    !Array.isArray(source?.exception_items)||!source?.totals)
    return unavailable("source_census_incomplete_or_truncated");
  if(source?.observation_id||qa?.observation_id){
-   if(!source?.observation_id||source.observation_id!==qa?.observation_id||source.scan_completed_at!==qa?.as_of)
+   if(!source?.observation_id||source.observation_id!==qa?.observation_id||Date.parse(source.scan_completed_at)!==Date.parse(qa?.as_of))
      return unavailable("source_quality_agent_observation_mismatch");
  }
  const sourceAt=Date.parse(source.scan_completed_at),qaAt=Date.parse(qa?.as_of);
