@@ -1,4 +1,18 @@
 # Issue #3159 exact 527-output GET-only batch; separate scopes.
+# Ops retains only a bounded console tail. Emit lossless gzip/base64 frames
+# directly to stdout rather than large PowerShell pipeline JSON strings.
+function Write-EvidenceFrame([string]$prefix,$value) {
+  $json=ConvertTo-Json -InputObject $value -Compress -Depth 12
+  $bytes=[Text.Encoding]::UTF8.GetBytes($json)
+  $stream=New-Object IO.MemoryStream
+  $gzip=New-Object IO.Compression.GZipStream($stream,[IO.Compression.CompressionMode]::Compress,$true)
+  try {$gzip.Write($bytes,0,$bytes.Length)} finally {$gzip.Dispose()}
+  $encoded=[Convert]::ToBase64String($stream.ToArray())
+  $stream.Dispose()
+  if($encoded.Length -gt 90000){throw 'evidence_frame_budget_exceeded'}
+  [Console]::WriteLine('')
+  [Console]::WriteLine($prefix+$encoded)
+}
 & {
 # Issue #2374: bounded, GET-only public provider-history reconciliation for the
 # entire CURRENT overdue Supabase cohort. A positive caption match is a candidate,
@@ -218,7 +232,7 @@ $report=@{
   })
 }
 # Do not print source captions, tokens, raw settings, worker auth or API URLs.
-Write-Output ('ISSUE3159_META_AUDIT='+($report|ConvertTo-Json -Compress -Depth 9))
+Write-EvidenceFrame 'ISSUE3159_META_AUDIT=' $report
 
 }
 & {
@@ -427,13 +441,13 @@ $report=@{
   jobstores_seen=$jobSources.Count;jobstore_rows=$jobstoreRows
   provider_owner_coverage=$ownerSummary;counts=$counts;all_output_dispositions=$results
 }
-Write-Output ('ISSUE3159_YT_TT_OWNER_AUDIT='+($report|ConvertTo-Json -Compress -Depth 9))
+Write-EvidenceFrame 'ISSUE3159_YT_TT_OWNER_AUDIT=' $report
 
 # Independent canonical readback is not provider confirmation.
 $fresh=@(Supa '/rest/v1/platform_outputs?select=output_number,platform,platform_output_type,published_at,platform_post_url,output_status&test_run_id=is.null&published_at=gte.2026-11-29T03:10:00Z&order=published_at.asc&limit=1000')
 if($fresh.Count -eq 1 -and $fresh[0] -is [array]){$fresh=@($fresh[0])}
 if($fresh.Count -ge 1000){throw 'publication_readback_truncated'}
 $pub=@($fresh|ForEach-Object{@{output=[int]$_.output_number;platform=[string]$_.platform;type=[string]$_.platform_output_type;published_at=[string]$_.published_at;has_post_url=([bool]([string]$_.platform_post_url));status=[string]$_.output_status}})
-Write-Output ('ISSUE3159_PUBLICATION_READBACK='+(@{read_only=$true;provider_verified=$false;canonical_count=$fresh.Count;outputs=$pub}|ConvertTo-Json -Compress -Depth 5))
+Write-EvidenceFrame 'ISSUE3159_PUBLICATION_READBACK=' @{read_only=$true;provider_verified=$false;canonical_count=$fresh.Count;outputs=$pub}
 
 }
