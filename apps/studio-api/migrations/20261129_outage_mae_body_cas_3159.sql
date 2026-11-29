@@ -169,7 +169,7 @@ BEGIN
      OR proposed.studio_scheduled_at IS DISTINCT FROM proposed.scheduled_post_date
      OR (next_receipt->>'scheduled_for')::timestamptz IS DISTINCT FROM proposed.scheduled_post_date
      OR proposed.youtube_scheduled_publish_at IS DISTINCT FROM
-        CASE WHEN locked_row.platform='YouTube' THEN proposed.scheduled_post_date ELSE NULL END
+        (CASE WHEN locked_row.platform='YouTube' THEN proposed.scheduled_post_date ELSE NULL END)
      OR proposed.updated_at IS NULL OR proposed.updated_at<locked_row.updated_at
   THEN RETURN; END IF;
 
