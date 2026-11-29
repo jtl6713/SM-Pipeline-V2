@@ -533,9 +533,17 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   const response={...first,...diagnostics,discovery_ms:executionStarted-at,committed_count:first.status==="rescheduled"?1:0};
   // One immutable global tick owner, serial transactions: distinct lanes first,
   // then bounded archive-only reuse with a fresh lane and row check.
-  // Stop immediately on an ambiguous/deferred result, changed row, unsafe
-  // lane or circuit, or elapsed budget. No provider calls or attempt resets.
-  if(first.status!=="rescheduled"||selectedBatch.length<2)return response;
+  // Stop on ambiguity, unknown deferral, circuit or elapsed budget. Exact pre-mutation
+  // lane deferrals may be isolated; no provider calls or attempt resets.
+  // Only explicit pre-mutation exits from recoverAuditedOverdueMae may allow another independent lane.
+  // Unknown skips and any possibly committed transaction still end the entire tick.
+  const safePreMutationDeferral=result=>result.status==="deferred"&&[
+    "overdue_mae_atomic_lane_unavailable","overdue_mae_factory_profile_busy",
+    "overdue_mae_original_state_changed","prior_fenced_dispatch_requires_provider_reconciliation",
+  ].includes(result.reason);
+  const isolateDeferrals=env.STUDIO_3096_MAE_LANE_ISOLATION_DISABLED!=="true"&&maxBatch===8;
+  const canContinue=result=>result.status==="rescheduled"||(isolateDeferrals&&safePreMutationDeferral(result));
+  if(!canContinue(first)||selectedBatch.length<2)return response;
   // Archive-only ticks are currently spending their 30-second start budget
   // on four to six serial transactions. Preserve the original eight-transaction
   // cap and immutable five-minute owner. Never extend a mixed/ordinary tick,
@@ -556,12 +564,17 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
          !laneEnabled(fresh.profileId,fresh.row.platform)||
          outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform}),candidate.historical).reason!=="reservation_lane_available"||
          await bucket.get("studio/state/initial-publish-fence/v1/"+candidate.id+".json")||
-         !withinBudget())break;
+         !withinBudget()){
+        if(!isolateDeferrals||!withinBudget())break;
+        // No checked marker, claim, schedule or provider operation has occurred for this candidate.
+        (response.batch_preflight_deferrals??=[]).push({output:candidate.entry.row.output_number,reason:"candidate_revalidation_blocked"});
+        continue;
+      }
       if(!await claim(prefix+"checked/"+candidate.id+"/"+hour+".json",{id:candidate.id,hour}))break;
       if(!withinBudget())break;
       const result=await attempt({...candidate,entry:fresh});
       batchAttempts.push(result);
-      if(result.status!=="rescheduled")break;
+      if(!canContinue(result))break;
     }catch{
       batchAttempts.push({status:"deferred",output:candidate.entry.row.output_number,reason:"second_lane_revalidation_unavailable"});
       break;
