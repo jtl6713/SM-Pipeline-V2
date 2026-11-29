@@ -1,0 +1,234 @@
+name: Issue 3096 bounded bulk provider cohort evidence
+on:
+  pull_request:
+    paths:
+      - 'repair/manifests/issue3096-provider-cohort.json'
+      - 'repair/scripts/issue3096-provider-cohort-readonly.ps1'
+      - '.github/workflows/issue3096-provider-cohort-readonly.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/manifests/issue3096-provider-cohort.json'
+      - 'repair/scripts/issue3096-provider-cohort-readonly.ps1'
+      - '.github/workflows/issue3096-provider-cohort-readonly.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue3159-p0-meta-provider-history-getonly
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse PowerShell script and fail on syntax errors
+        shell: pwsh
+        run: |
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'repair/scripts/issue3096-provider-cohort-readonly.ps1'),[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count -gt 0){$errors|ForEach-Object{Write-Error $_.Message};exit 1}
+      - name: Round-trip framed transport through Windows-compatible PowerShell syntax
+        shell: pwsh
+        run: |
+          $src=Get-Content -Raw 'repair/scripts/issue3096-provider-cohort-readonly.ps1'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseInput($src,[ref]$tokens,[ref]$errors)
+          if($errors.Count -ne 0){throw 'frame_source_parse_failed'}
+          $fn=$ast.Find({param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Write-EvidenceFrame'},$true)
+          if(-not $fn){throw 'frame_function_missing'}
+          . ([ScriptBlock]::Create($fn.Extent.Text))
+          $original=[Console]::Out
+          $capture=New-Object IO.StringWriter
+          try {[Console]::SetOut($capture);Write-EvidenceFrame 'TEST_FRAME=' @{read_only=$true;rows=@(1..527)}} finally {[Console]::SetOut($original)}
+          $line=$capture.ToString().Trim()
+          if($line -notmatch '^TEST_FRAME=([A-Za-z0-9+/=]+)$'){throw 'frame_missing'}
+          $bytes=[Convert]::FromBase64String($Matches[1])
+          $memory=New-Object IO.MemoryStream(,$bytes)
+          $gzip=New-Object IO.Compression.GZipStream($memory,[IO.Compression.CompressionMode]::Decompress)
+          $reader=New-Object IO.StreamReader($gzip,[Text.Encoding]::UTF8)
+          try {$decoded=$reader.ReadToEnd()|ConvertFrom-Json} finally {$reader.Dispose();$memory.Dispose()}
+          if($decoded.read_only -ne $true -or $decoded.rows.Count -ne 527 -or $decoded.rows[526] -ne 527){throw 'frame_roundtrip_failed'}
+          Write-Output 'frame_roundtrip_527=PASS'
+      - name: Require bounded provider GET, source-only reads, no status writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('repair/scripts/issue3096-provider-cohort-readonly.ps1').read_text()
+          assert "ISSUE3096_META_AUDIT=" in s and "output_writes=0" in s
+          assert 'GZipStream' in s and '[Console]::WriteLine($prefix+$encoded)' in s
+          assert "ISSUE3096_YT_TT_OWNER_AUDIT=" in s and "ISSUE3096_PUBLICATION_READBACK=" in s
+          assert "nonpublication_proved=$false" in s and "retry_authorized=$false" in s
+          assert 'youtube_targets=@(' in s and 'tiktok_targets=@(' in s and "$script:httpGets -gt 8" in s
+          assert 'Verify-ExactCohortRow' in s and '$i+=50' in s and 'invalid_or_duplicate_cohort_identity' in s
+          import json,re
+          m=json.loads(Path('repair/manifests/issue3096-provider-cohort.json').read_text())
+          assert m['schema']=='3096-provider-cohort-v1'
+          rows=m['targets']; assert 0<len(rows)<=400
+          assert len({r['output'] for r in rows})==len({r['record_id'] for r in rows})==len(rows)
+          assert all(isinstance(r['output'],int) and r['output']>0 and re.fullmatch(r'rec[A-Za-z0-9]{14}',r['record_id']) and re.fullmatch(r'rec[A-Za-z0-9]{14}',r['profile_id']) and r['platform'] in ['Facebook','Instagram','YouTube','TikTok'] and r['cohort'] in ['remote_publication_unconfirmed','approved_due_without_dispatch'] for r in rows)
+          assert "provider_writes=0" in s and "publish_calls=0" in s
+          assert "$script:graphCalls -gt 100" in s
+          assert "graph.facebook.com" in s and "SUPABASE_SERVICE_ROLE_KEY" in s
+          assert "wrong_supabase_project_or_credentials" in s
+          for required in ["SameProviderFormat", "'Instagram Story'", "'Facebook Story'",
+                            "'Instagram Carousel'", "'Facebook Reel'", "CAROUSEL_ALBUM",
+                            "cross_format_caption_reuse"]:
+              assert required in s, "provider output kind must be verified"
+          assert "'https://vkwvscgisqsbuwagdvtb.supabase.co'" in s
+          for bad in ["-Method Post","-Method Patch","-Method Put","-Method Delete",
+                      "Invoke-Sqlcmd","Invoke-WebRequest -Method Post","/media_publish",
+                      "Write-Host $sk","Write-Output $sk","AIRTABLE_PAT","api.airtable.com"]:
+              assert bad not in s, "unsafe provider/database or credential behavior"
+          print("issue3096-cohort_batch_static_gate=GET_ONLY")
+          PY
+  live-readonly-audit:
+    if: github.event_name != 'pull_request'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate Ops without revealing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            http=$(curl -sS --max-time 20 -o /tmp/issue3096-cohort-ops-check.json -w '%{http_code}' -H "Authorization: Bearer $candidate" 'https://ops.chicagoshining.com/api/catalog' || true)
+            if [[ "$http" == 200 ]] && jq -e '.ok==true' /tmp/issue3096-cohort-ops-check.json >/dev/null 2>&1; then
+              echo "::add-mask::$candidate"
+              echo "ISSUE3096_P0_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Approved Ops credential unavailable';exit 1
+      - name: Build SHA256 pinned immutable GET-only source loader
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,hashlib,json,pathlib,base64
+          path=pathlib.Path('repair/scripts/issue3096-provider-cohort-readonly.ps1')
+          sha=hashlib.sha256(path.read_bytes()).hexdigest()
+          manifest_path=pathlib.Path('repair/manifests/issue3096-provider-cohort.json')
+          manifest_sha=hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(x in '0123456789abcdef' for x in commit)
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path.as_posix()}'
+          manifest_url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{manifest_path.as_posix()}'
+          cmd=(
+              "$ErrorActionPreference='Stop';"
+              f"$url='{url}';"
+              "$src=[string](Invoke-WebRequest -Uri $url -Method Get -UseBasicParsing -TimeoutSec 45).Content;"
+              "$digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($src))).Replace('-','').ToLowerInvariant();"
+              f"if($digest -ne '{sha}'){{throw 'pinned_source_hash_mismatch'}};"
+              f"$manifest=[string](Invoke-WebRequest -Uri '{manifest_url}' -Method Get -UseBasicParsing -TimeoutSec 45).Content;"
+              "$mh=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest))).Replace('-','').ToLowerInvariant();"
+              f"if($mh -ne '{manifest_sha}'){{throw 'pinned_manifest_hash_mismatch'}};"
+              "& ([ScriptBlock]::Create($src)) -CohortJson $manifest"
+          )
+          pathlib.Path('/tmp/issue3096-cohort-ops-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          print('immutable_main_source_hash_guard=PASS')
+          PY
+      - name: Execute one full-cohort owner-scoped provider GET batch
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only HTTP 409 (Ops admitted ZERO job, another protected recovery
+          # currently owns the shell) may be retried. Never resubmit a 200/202
+          # accepted job; this is a read-only audit but other jobs may publish.
+          admitted=false
+          for admission in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/issue3096-cohort-ops-start.json -w '%{http_code}' \
+              -X POST 'https://ops.chicagoshining.com/api/shell' \
+              -H "Authorization: Bearer $ISSUE3096_P0_OPS_TOKEN" -H 'Content-Type: application/json' \
+              --data-binary @/tmp/issue3096-cohort-ops-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then admitted=true; break; fi
+            if [[ "$code" != 409 ]]; then
+              echo "Ops audit rejected ($code), no replay or provider action";exit 2
+            fi
+            echo "Ops shell busy: waiting for owner job without bypassing its lock"
+            sleep 12
+          done
+          if [[ "$admitted" != true ]]; then
+            echo 'Ops remained occupied; audit not executed, no retry/publish permitted';exit 2
+          fi
+          job=$(jq -er '.job.id // .jobId' /tmp/issue3096-cohort-ops-start.json)
+          for attempt in $(seq 1 480); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $ISSUE3096_P0_OPS_TOKEN" \
+              "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/issue3096-cohort-ops-status.json
+            state=$(jq -r '.job.status // empty' /tmp/issue3096-cohort-ops-status.json)
+            if [[ "$state" == ok ]]; then
+              # Decode only the three explicit frames; never log raw Ops output.
+              python3 - <<'PY'
+          import base64,gzip,json,re,pathlib
+          source=json.loads(pathlib.Path('/tmp/issue3096-cohort-ops-status.json').read_text())
+          log=source.get('job',{}).get('log','')
+          frames={'ISSUE3096_META_AUDIT':'full-cohort-audit','ISSUE3096_YT_TT_OWNER_AUDIT':'yt-tt','ISSUE3096_PUBLICATION_READBACK':'publications'}
+          for name,dest in frames.items():
+              matches=re.findall(r'(?m)^'+name+r'=([A-Za-z0-9+/=]+)\s*$',log)
+              if len(matches)!=1:
+                  raise SystemExit(f'evidence_frame_missing_or_duplicate: {name}; log_chars={len(log)}; matches={len(matches)}')
+              try:
+                  raw=gzip.decompress(base64.b64decode(matches[0],validate=True))
+                  obj=json.loads(raw)
+                  assert isinstance(obj,dict) and obj.get('read_only') is True
+              except Exception:
+                  raise SystemExit(f'evidence_frame_decode_failed: {name}')
+              pathlib.Path('/tmp/issue3096-cohort-'+dest+'.json').write_text(json.dumps(obj))
+              print(f'evidence_frame_decoded: {name}; chars={len(matches[0])}')
+          PY
+              python3 - <<'PY'
+          import json,pathlib,collections
+          m=json.loads(pathlib.Path('repair/manifests/issue3096-provider-cohort.json').read_text())
+          expected={r['output']:(r['record_id'],r['platform'],r['cohort']) for r in m['targets']}
+          load=lambda name:json.loads(pathlib.Path('/tmp/issue3096-cohort-'+name+'.json').read_text())
+          meta,native,pub=load('full-cohort-audit'),load('yt-tt'),load('publications')
+          for obj,key in [(meta,'provider_writes'),(native,'provider_media_writes')]:
+              assert obj['read_only'] is True and obj[key]==obj['output_writes']==obj['publish_calls']==0
+              assert obj['retry_authorized'] is False and obj['nonpublication_proved'] is False
+              assert obj['targets']==len(obj['all_output_dispositions'])
+          assert meta['graph_get_calls']<=100 and native['http_get_calls']<=8
+          rows=meta['all_output_dispositions']+native['all_output_dispositions']
+          assert len(rows)==len(expected) and len({r['output'] for r in rows})==len(expected)
+          assert all(expected[r['output']]==(r['record_id'],r['platform'],r['cohort']) for r in rows)
+          assert all(r['platform'] in ('Facebook','Instagram') for r in meta['all_output_dispositions'])
+          assert all(r['platform'] in ('YouTube','TikTok') for r in native['all_output_dispositions'])
+          assert pub['read_only'] is True and pub['provider_verified'] is False
+          assert pub['canonical_count']==len(pub['outputs'])==len(expected)
+          assert len({r['output'] for r in pub['outputs']})==len(expected)
+          assert all(expected[r['output']][:2]==(r['record_id'],r['platform']) for r in pub['outputs'])
+          pathlib.Path('/tmp/issue3096-cohort-combined.json').write_text(json.dumps({'meta':meta,'native':native,'publications':pub}))
+          print(json.dumps({'exact_targets':len(rows),'by_platform':dict(collections.Counter(r['platform'] for r in rows)),'by_cohort':dict(collections.Counter(r['cohort'] for r in rows)),'meta_counts':meta['counts'],'native_counts':native['counts'],'provider_writes':0,'output_writes':0,'retry_authorized':False}))
+          PY
+              exit 0
+            elif [[ "$state" == failed ]]; then
+              echo 'Owner-scoped read-only batch failed. No retry/publish/status operation authorized.'
+              jq -r '.job.log // ""' /tmp/issue3096-cohort-ops-status.json | tail -n 12 \
+                | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g; s#https?://[^[:space:]]+#[url]#g' \
+                | grep -Ev 'Authorization:|Bearer |Setting_Value|SUPABASE_SERVICE_ROLE_KEY|ACCESS_TOKEN' | tail -n 8 || true
+              exit 3
+            fi
+            sleep 3
+          done
+          echo 'Provider-history audit incomplete or timed out; no negative-delivery claims';exit 4
+      - name: Retain per-output sanitized evidence for 30 days
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-cohort-all-profiles-provider-history
+          path: |
+            /tmp/issue3096-cohort-full-cohort-audit.json
+            /tmp/issue3096-cohort-yt-tt.json
+            /tmp/issue3096-cohort-publications.json
+            /tmp/issue3096-cohort-combined.json
+          retention-days: 30
+          if-no-files-found: warn
