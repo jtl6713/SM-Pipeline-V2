@@ -5,7 +5,7 @@ const at=Date.parse("2026-11-29T19:00:00Z"), observedAt=new Date(at).toISOString
 const id=n=>"rec"+String(n).padStart(14,"0");
 const profiles=Array.from({length:4},(_,i)=>id(9000+i));
 const counters=n=>({outputs:n,approved_past_due:0,approved_missing_date:0,failed:0,manual_action_required:0,held_deferred:0});
-const home_snapshot={complete:true,schemaVersion:6,generation:"fixture",at,observation_id:observationId,rows:profiles.map(id=>({id,...counters(0)}))};
+const home_snapshot={complete:true,schemaVersion:6,generation:"fixture",at,observation_id:observationId,rows:profiles.map(id=>({id,...counters(0),exception_ids:{approved_past_due:[],approved_missing_date:[],failed:[]}}))};
 function part(start){
  const coverage=Array.from({length:Math.min(SIZE,rowCount-start)},(_,i)=>({ordinal:start+i+1,record_id:id(start+i+1),profile_id:profiles[(start+i)%4],updated_at:observedAt}));
  const by_profile={};
@@ -39,7 +39,7 @@ test("mixed observation and classification version fail",()=>{
    assert.throws(()=>mergeFrozenCensusPartitions([a,{...b,...patch}],opts),/conflicting partition/);
 });
 test("a genuine Home difference is not treated as parity",()=>{
- const a=part(0),b=part(SIZE),h=structuredClone(home_snapshot);h.rows[0].approved_past_due=1;
+ const a=part(0),b=part(SIZE),h=structuredClone(home_snapshot);h.rows[0].approved_past_due=1;h.rows[0].exception_ids.approved_past_due=[id(1)];
  const c=mergeFrozenCensusPartitions([{...a,home_snapshot:h},{...b,home_snapshot:h}],opts);
  assert.equal(c.home_snapshot_comparison.status,"mismatch");
 });
@@ -147,4 +147,28 @@ test("four arbitrary profile IDs cannot substitute for exact Home membership",()
  const a=part(0),b=part(SIZE),h=structuredClone(home_snapshot);
  h.rows[0].id=id(9999);
  assert.throws(()=>mergeFrozenCensusPartitions([{...a,home_snapshot:h},{...b,home_snapshot:h}],opts),/Home profile membership mismatch/);
+});
+
+test("independent QA classification verifies complete exact source revision coverage",async()=>{
+ const pageOutputs=async opts=>fakePage(opts);
+ const sourceParts=await Promise.all([0,SIZE].map(partitionStart=>buildFrozenCensusPartition({observation,partitionStart,mapOutput,pageOutputs})));
+ const qaParts=await Promise.all([0,SIZE].map(partitionStart=>buildFrozenQaPartition({observation,partitionStart,mapOutput,pageOutputs})));
+ const q=mergeFrozenQaPartitions(sourceParts,qaParts,opts);
+ assert.equal(q.source_row_count,rowCount);
+ assert.equal(q.metrics.approved_past_due.observed,0);
+ assert.equal(q.metrics.failed.observed,0);
+ for(const patch of [{record_id:id(998)},{updated_at:new Date(at+1000).toISOString()},{profile_id:profiles[2]},{ordinal:2}]){
+   const altered=structuredClone(qaParts);Object.assign(altered[0].coverage[0],patch);
+   assert.throws(()=>mergeFrozenQaPartitions(sourceParts,altered,opts),/coverage mismatch/);
+ }
+ assert.throws(()=>mergeFrozenQaPartitions(sourceParts,qaParts.slice(0,1),opts),/partition set/);
+});
+test("independent QA failure cannot become an empty successful scan",async()=>{
+ await assert.rejects(buildFrozenQaPartition({observation,partitionStart:0,mapOutput,pageOutputs:async()=>{throw new Error("QA database timeout");}}),/QA database timeout/);
+});
+test("independent QA classification returns the exact overdue ID at the frozen threshold",async()=>{
+ const mapper=row=>row.id===id(1)?{id:row.id,platform:"YouTube",studio_state:"Scheduled",review_status:"Approved",output_status:"Approved for Publishing",publish_status:"Ready to Schedule",scheduled_post_date:observedAt,auto_publish_enabled:true}:mapOutput(row);
+ const pageOutputs=async opts=>fakePage(opts);
+ const p=await buildFrozenQaPartition({observation,partitionStart:0,mapOutput:mapper,pageOutputs});
+ assert.deepEqual(p.items,[{record_id:id(1),profile_id:profiles[0],categories:["approved_past_due"]}]);
 });
