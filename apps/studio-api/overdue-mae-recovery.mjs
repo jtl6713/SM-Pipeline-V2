@@ -412,7 +412,12 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     if(Number.isSafeInteger(entry?.row?.output_number)&&entry.row.output_number>0)
       candidate_diagnostics.push({output:entry.row.output_number,reason,...extra});
   };
-  const selectedBatch=[],selectedLanes=new Set();
+  const selectedBatch=[],selectedLanes=new Set(),archiveOverflow=[];
+  // #3096: prefer distinct lanes, then fill unused serial transaction budget
+  // only with positively audited archive candidates. Each later transaction
+  // rereads canonical state and the lane after the previous commit; the
+  // reservation engine acquires its own exclusive lane lease and rereads occupancy.
+  const archiveSerialDrain=env.STUDIO_3096_ARCHIVE_SERIAL_DRAIN_DISABLED!=="true"&&maxBatch===8;
   let selectedRecovery=null;
   const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
   for(let offset=0;offset<ids.length;offset+=20){
@@ -447,10 +452,15 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       const first=selectedBatch.length===0;
       if(selectedBatch.length<maxBatch&&!selectedLanes.has(laneKey)){
         selectedBatch.push({id,entry,laneKey,historical});selectedLanes.add(laneKey);
+      }else if(archiveSerialDrain&&historical&&archiveOverflow.length<maxBatch){
+        archiveOverflow.push({id,entry,laneKey,historical});
       }
       recordDiagnostic(entry,first?"selected_for_atomic_recovery":"eligible_next_tick",laneDetails);
     }
   }
+  // Distinct lanes always have precedence. A repeated lane is permitted only
+  // for a different archived output, never a second attempt at the same ID.
+  if(archiveSerialDrain)selectedBatch.push(...archiveOverflow.slice(0,maxBatch-selectedBatch.length));
   const selected=selectedBatch[0];
   const diagnostics={inspected:ids.length,archive_inventory_available:archiveInventoryAvailable,blocked,candidate_diagnostics};
   if(!selected&&selectedRecovery){
@@ -478,7 +488,8 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   const executionStarted=now();
   const first=await attempt(selected);
   const response={...first,...diagnostics,discovery_ms:executionStarted-at,committed_count:first.status==="rescheduled"?1:0};
-  // One immutable global tick owner, serial transactions on distinct lanes.
+  // One immutable global tick owner, serial transactions: distinct lanes first,
+  // then bounded archive-only reuse with a fresh lane and row check.
   // Stop immediately on an ambiguous/deferred result, changed row, unsafe
   // lane or circuit, or elapsed budget. No provider calls or attempt resets.
   if(first.status!=="rescheduled"||selectedBatch.length<2)return response;
