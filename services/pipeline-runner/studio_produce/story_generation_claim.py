@@ -137,3 +137,47 @@ class StoryGenerationClaim:
         # Never release a paid-attempt claim, including after timeouts.
         if self.state not in {"failed","verified"}:
             self._transition("failed")
+
+def verified_cached_provenance(client, parent, claims, *, voice_id, text, frames, fingerprint, audio_sha256):
+    """Only a current durable receipt can upgrade a cached file to v1 provenance.
+
+    Legacy receipts remain legacy; exact historical recovery is handled by its
+    existing narrowly scoped path. A conflicting v1 receipt is never ignored.
+    """
+    candidates=[c for c in claims if c.get("provenance_version") is not None]
+    if not candidates:
+        return {}
+    from p2.elevenlabs_client import resolve_content_voice_identity
+    profile_id,current_voice=resolve_content_voice_identity(parent,client=client)
+    if current_voice!=voice_id:
+        raise RuntimeError("Canonical Story narrator changed during cache verification")
+    expected={"profile_id":profile_id,"voice_id":voice_id,
+              "script_sha256":_hash(text.encode("utf-8")),"timeline_frames":frames}
+    first=candidates[0]
+    token=first.get("claim_token")
+    try:
+        token=str(uuid.UUID(str(token)))
+    except (ValueError,TypeError,AttributeError) as exc:
+        raise RuntimeError("Invalid Story claim token") from exc
+    keys=("provenance_version","claim_token","profile_id","voice_id","script_sha256","timeline_frames","provider_receipt")
+    proof={k:first.get(k) for k in keys}
+    provider=proof["provider_receipt"]
+    if (proof["provenance_version"]!=1 or proof["claim_token"]!=token
+        or any(proof[k]!=v for k,v in expected.items())
+        or not isinstance(provider,dict) or provider.get("provider")!="elevenlabs"
+        or provider.get("requested_voice_id")!=voice_id
+        or not HEX.fullmatch(str(provider.get("audio_sha256") or ""))
+        or not (provider.get("request_id") or provider.get("history_item_id"))
+        or any(any(c.get(k)!=v for k,v in proof.items()) or c.get("sha256")!=audio_sha256 for c in candidates)):
+        raise RuntimeError("Conflicting Story narration provenance")
+    path=TABLE+"?"+ "&".join(_eq(k,v) for k,v in {
+        "content_record_id":parent["id"],"fingerprint":fingerprint,"claim_token":token}.items())+"&limit=2"
+    rows=_rest(_authority(client),path,"GET")
+    if (not isinstance(rows,list) or len(rows)!=1 or rows[0].get("state") not in {"prepared","verified","failed"}
+        or any(rows[0].get(k)!=v for k,v in expected.items())
+        or rows[0].get("claim_token")!=token or rows[0].get("content_record_id")!=parent["id"]
+        or rows[0].get("fingerprint")!=fingerprint
+        or rows[0].get("provider_receipt")!=provider
+        or rows[0].get("normalized_sha256")!=audio_sha256):
+        raise RuntimeError("Cached Story narration lacks exact durable provider receipt")
+    return proof
