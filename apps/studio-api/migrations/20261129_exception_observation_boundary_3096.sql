@@ -6,6 +6,7 @@ create table if not exists public.studio_exception_observations (
   observed_at timestamptz not null,
   expires_at timestamptz not null,
   row_count integer not null check (row_count between 1 and 12000),
+  scope_counts jsonb not null default '{}'::jsonb,
   home_snapshot jsonb
 );
 create table if not exists public.studio_exception_observation_rows (
@@ -41,6 +42,7 @@ as $$
 declare
   v_clock timestamptz;
   v_count integer;
+  v_scopes jsonb;
   v_existing public.studio_exception_observations%rowtype;
 begin
   if p_id is null then raise exception 'observation_id_required'; end if;
@@ -52,7 +54,7 @@ begin
   select * into v_existing from public.studio_exception_observations where id=p_id;
   if found then
     return jsonb_build_object('id',v_existing.id,'observed_at',v_existing.observed_at,
-      'expires_at',v_existing.expires_at,'row_count',v_existing.row_count);
+      'expires_at',v_existing.expires_at,'row_count',v_existing.row_count,'scope_counts',v_existing.scope_counts);
   end if;
   if (select count(*) from public.studio_exception_observations) >= 2 then
     raise exception 'exception_observation_capacity';
@@ -126,13 +128,22 @@ begin
     p.assets_ready_count,
     p.asset_set_revision,
     p.fb_resolved_publish_mode,
+    p.tiktok_9x16_ready_count,
     p.error_messages,
     p.created_at,
     p.updated_at) projection;
   get diagnostics v_count = row_count;
   if v_count < 1 or v_count > 12000 then raise exception 'exception_observation_incomplete_or_over_limit'; end if;
-  update public.studio_exception_observations set row_count=v_count where id=p_id;
-  return jsonb_build_object('id',p_id,'observed_at',v_clock,'expires_at',v_clock+interval '15 minutes','row_count',v_count);
+  select jsonb_build_object(
+    'failed', count(*) filter(where qa_failed_candidate),
+    'due', count(*) filter(where qa_due_candidate),
+    'home', (select coalesce(jsonb_object_agg(profile_record_id,n),'{}'::jsonb)
+      from (select profile_record_id,count(*) n from public.studio_exception_observation_rows
+        where observation_id=p_id and home_open and profile_record_id is not null
+        group by profile_record_id) h)
+  ) into v_scopes from public.studio_exception_observation_rows where observation_id=p_id;
+  update public.studio_exception_observations set row_count=v_count,scope_counts=v_scopes where id=p_id;
+  return jsonb_build_object('id',p_id,'observed_at',v_clock,'expires_at',v_clock+interval '15 minutes','row_count',v_count,'scope_counts',v_scopes);
 end;
 $$;
 revoke all on function public.studio_capture_exception_observation(uuid) from public,anon,authenticated;
