@@ -159,7 +159,10 @@ BEGIN
      OR approval->>'output_record_id' IS DISTINCT FROM locked_row.airtable_record_id
      OR approval->>'output_number' IS DISTINCT FROM locked_row.output_number::text
      OR nullif(approval->>'request_id','') IS NULL
-     OR coalesce(approval->>'approval_actor_record_id','') !~ '^rec[A-Za-z0-9]{14}
+     OR coalesce(approval->>'approval_actor_record_id','') !~ '^rec[A-Za-z0-9]{14}$'
+     OR (approval->>'approved_at')::timestamptz IS NULL
+     OR (approval->>'approved_at')::timestamptz>(next_receipt->>'original_scheduled_at')::timestamptz
+     OR (locked_row.publish_hold_released_at IS NOT NULL AND (approval->>'approved_at')::timestamptz<locked_row.publish_hold_released_at)
      OR NOT EXISTS (SELECT 1 FROM public.content_profiles cp
         WHERE cp.id=locked_row.content_profile_id AND cp.airtable_record_id=approval->>'profile_record_id')
      OR proposed.scheduled_post_date IS NULL
