@@ -157,7 +157,7 @@ test("#3096 exact audited historical rebook enters only on the new committed slo
     Studio_Early_Hold_Original_Dispatch_At:dispatch,Studio_Early_Hold_Original_Scheduled_At:original,
     Studio_Overdue_MAE_Recovery_Receipt:{version:"issue-3096-mae-v1",state:"committed",output_record_id:id,
       platform:f.Platform,output_type:f.Platform_Output_Type,original_dispatch_at:dispatch,original_scheduled_at:original,
-      planned_at:planned,scheduled_for:due,time_zone:"America/Chicago"}});
+      planned_at:planned,scheduled_for:due,time_zone:"America/New_York"}});
   assert.equal(freshVideoEntryGate(e,at).auditedRebook,true);
   assert.equal(freshVideoReservationMatches(e,lane()),true);
   assert.equal(freshVideoReservationMatches(e,{...lane(),recent_reservations:[]}),false);
