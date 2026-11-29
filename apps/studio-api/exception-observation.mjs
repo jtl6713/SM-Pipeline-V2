@@ -36,7 +36,15 @@ export async function handleExceptionObservationRequest(request,env,{respond,map
     const pinnedObject=await env.STUDIO_MEDIA.get(PIN_KEY);
     const pinned=pinnedObject?await pinnedObject.json():null;
     if(pinned?.exception_observation_id!==observationId||pinned?.exception_observed_at!==observation.observed_at||pinned?.readSource!=="supabase")throw new HttpError(409,"Matching published Home observation unavailable");
-    const comparison=compareHomeSnapshotToExceptionCensus(counts,pinned,pinned,{scanAtMs:Number(pinned.at),maxSnapshotAgeMs:0});
+    const publishedAt=Number(pinned.at);
+    if(!Number.isFinite(publishedAt)||publishedAt<atMs||publishedAt>Date.parse(observation.expires_at)
+      ||Date.now()>=Date.parse(observation.expires_at)||Date.parse(counts.scan_completed_at)!==atMs)
+      throw new HttpError(409,"Pinned Home observation timestamp or expiry invalid");
+    const comparison=compareHomeSnapshotToExceptionCensus(counts,pinned,pinned,{scanAtMs:publishedAt,maxSnapshotAgeMs:0});
+    comparison.note=comparison.status==="counts_match_stable_generation"
+      ?"The published Home generation and complete source census share one immutable Supabase observation."
+      :"The pinned Home and source projections disagree on the same observation; no action is authorized.";
+    comparison.observation_age_ms=Date.now()-atMs;
     return respond(request,env,{...counts,observation_id:observationId,observation_at:observation.observed_at,
       home_snapshot_comparison:{...comparison,observation_id:observationId,observation_at:observation.observed_at},census_cache_status:"pinned_audit_only"});
   }
