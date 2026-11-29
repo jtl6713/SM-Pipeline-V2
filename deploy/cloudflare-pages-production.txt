@@ -990,3 +990,5 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-11-29 UTC — #3289 UI 0.6.1114-home-compare-grid: original Home grid visible beneath charts by default; Compare Views / Chart View / Table View, existing table unchanged. UI only; protected Pages deploy and version verification mandatory. No Worker, scheduling, approval or publishing changes.
 
 2026-11-29 UTC — #3289 UI 0.6.1115-home-chart-legends: explicit matching swatches for donut, horizontal bar, and upcoming MAE chart legends; distinct shades for repeated status tones. Preserve chart clicks and original comparison grid; no Worker or operational changes.
+
+2026-11-29 UTC — #3289 UI 0.6.1116: release merged #3318 fast cached Home dashboard after protected Worker deployment 46279735597 attempt 2 success. Preserve Table View and exact drilldowns; no production lifecycle or publication changes. Require protected Pages version and custom-domain verification. Dashboard cache readback and timing acceptance tracked separately in #3289.
