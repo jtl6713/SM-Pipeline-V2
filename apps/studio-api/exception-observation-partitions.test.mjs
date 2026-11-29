@@ -1,0 +1,45 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {FROZEN_CENSUS_PARTITION_ROWS as SIZE,FROZEN_CENSUS_CLASSIFICATION_VERSION as VERSION,mergeFrozenCensusPartitions} from "./exception-observation-partitions.mjs";
+const at=Date.parse("2026-11-29T19:00:00Z"), observedAt=new Date(at).toISOString(), observationId="fixture-observation",rowCount=SIZE+4;
+const id=n=>"rec"+String(n).padStart(14,"0");
+const profiles=Array.from({length:4},(_,i)=>id(9000+i));
+const counters=n=>({outputs:n,approved_past_due:0,approved_missing_date:0,failed:0,manual_action_required:0,held_deferred:0});
+const home_snapshot={complete:true,schemaVersion:6,generation:"fixture",at,observation_id:observationId,rows:profiles.map(id=>({id,...counters(0)}))};
+function part(start){
+ const coverage=Array.from({length:Math.min(SIZE,rowCount-start)},(_,i)=>({ordinal:start+i+1,record_id:id(start+i+1),profile_id:profiles[(start+i)%4],updated_at:observedAt}));
+ const by_profile={};
+ for(const row of coverage){by_profile[row.profile_id]??=counters(0);by_profile[row.profile_id].outputs++;}
+ return {status:"complete_partition",observation_id:observationId,classification_version:VERSION,scan_completed_at:observedAt,partition_start:start,observation_row_count:rowCount,source:"supabase",read_only:true,coverage,source_row_count:coverage.length,totals:counters(coverage.length),by_profile,by_platform:{YouTube:counters(coverage.length)},exception_items:[],exception_items_count:0,exception_items_truncated:false,overdue_provider_evidence_cases:[],overdue_provider_evidence_count:0,overdue_provider_evidence_cases_truncated:false,overdue_recovery_lanes:{},overdue_provider_evidence_lanes:{},unverified_remote_ids:0,home_snapshot};
+}
+const opts={observationId,observedAt,rowCount};
+test("complete disjoint frozen partitions prove four-profile coverage",()=>{
+ const c=mergeFrozenCensusPartitions([part(0),part(SIZE)],opts);
+ assert.equal(c.source_row_count,rowCount);
+ assert.equal(c.totals.outputs,rowCount);
+ assert.equal(c.home_snapshot_comparison.status,"counts_match_stable_generation");
+});
+test("missing or duplicate source partition cannot prove completeness",()=>{
+ assert.throws(()=>mergeFrozenCensusPartitions([part(0)],opts),/coverage incomplete/);
+ assert.throws(()=>mergeFrozenCensusPartitions([part(0),part(0)],opts),/conflicting partition/);
+});
+test("same count with duplicate record ID fails",()=>{
+ const a=part(0),b=part(SIZE);b.coverage[0].record_id=a.coverage[0].record_id;
+ assert.throws(()=>mergeFrozenCensusPartitions([a,b],opts),/duplicate source revision/);
+});
+test("wrong profile and missing revision evidence fail",()=>{
+ const a=part(0),b=part(SIZE);b.coverage[0].profile_id=profiles[1];
+ assert.throws(()=>mergeFrozenCensusPartitions([a,b],opts),/profile identity coverage/);
+ b.coverage[0].updated_at=null;
+ assert.throws(()=>mergeFrozenCensusPartitions([a,b],opts),/source revision/);
+});
+test("mixed observation and classification version fail",()=>{
+ const a=part(0),b=part(SIZE);
+ for(const patch of [{observation_id:"different"},{classification_version:"different"},{scan_completed_at:new Date(at+1000).toISOString()}])
+   assert.throws(()=>mergeFrozenCensusPartitions([a,{...b,...patch}],opts),/conflicting partition/);
+});
+test("a genuine Home difference is not treated as parity",()=>{
+ const a=part(0),b=part(SIZE),h=structuredClone(home_snapshot);h.rows[0].approved_past_due=1;
+ const c=mergeFrozenCensusPartitions([{...a,home_snapshot:h},{...b,home_snapshot:h}],opts);
+ assert.equal(c.home_snapshot_comparison.status,"mismatch");
+});
