@@ -74,15 +74,15 @@ def test_story_accepts_only_audible_narration_with_room_to_finish(monkeypatch):
         story.checked_voice(b"audio",10)
 
 
-def test_explicit_short_existing_audio_preserves_user_choice(monkeypatch):
+@pytest.mark.parametrize("duration", [7.5, 41.889])
+def test_unreceipted_existing_story_audio_requires_reconciliation(monkeypatch, duration):
     client=Mock()
     row=output(Voiceover_URL="https://example.test/short.mp3")
-    monkeypatch.setattr(story,"probe_audio_duration_url",lambda _:7.5)
-    assert story.ensure_story_voiceover(client,row,parent()) is row
-    client.update_record.assert_not_called()
-    monkeypatch.setattr(story,"probe_audio_duration_url",lambda _:41.889)
-    with pytest.raises(story.StoryVoiceoverError):
+    probe=Mock(return_value=duration)
+    monkeypatch.setattr(story,"probe_audio_duration_url",probe)
+    with pytest.raises(story.StoryVoiceoverError, match="provenance unavailable"):
         story.ensure_story_voiceover(client,row,parent())
+    probe.assert_not_called()
     client.update_record.assert_not_called()
 
 
