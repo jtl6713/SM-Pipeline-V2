@@ -81,7 +81,6 @@ def stale_completion_cleanup_fields(current: dict[str, Any] | None) -> dict[str,
     deleted = field(current or {}, "Deleted From Carousel") in (True, 1, "1")
     narrated = (
         bool(field_str(current or {}, "Slide_Voiceover_Text"))
-        and bool(field_str(current or {}, "Slide_Voice_ID"))
         and not deleted
     )
     return {
@@ -191,7 +190,9 @@ def process_request(
     order = _order(slide)
     raw_name = f"p0202_{slide['id']}_slide_{order}_voice.mp3"
     current_claim()
-    raw_mp3 = synthesize_voiceover_by_id(text, voice_id=voice_id)
+    provider_receipt = {}
+    raw_mp3 = synthesize_voiceover_by_id(text, voice_id=voice_id,
+                                         on_provider_receipt=provider_receipt.update)
     _norm_payload, normalized_mp3 = normalize_voiceover(
         raw_mp3, filename=raw_name, normalizer_base_url=normalizer_url)
     current_claim()
@@ -208,6 +209,7 @@ def process_request(
         raise RuntimeError("Slide narration Drive readback mismatch")
     current = current_claim()
     receipt = {**claim, "state": "verified", "file_id": file_id, "url": url,
+               "provider_receipt": provider_receipt,
                "audio_sha256": sha256_bytes(actual), "generated_at": datetime.now(timezone.utc).isoformat()}
     if not _compare_and_set_slide(client, current, {
             "Slide_Voiceover_Status": "Generated", "Slide_Voiceover_URL": url,
