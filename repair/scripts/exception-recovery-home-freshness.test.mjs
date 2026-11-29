@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assessHomeRefresh, verifyHomeOverviewGeneration, boundedHomeParityRecheck, homeParityVerified } from "./exception-recovery-home-freshness.mjs";
+import { assessHomeRefresh, verifyHomeOverviewGeneration, boundedHomeParityRecheck, homeParityVerified, assessFrozenHomeReadback } from "./exception-recovery-home-freshness.mjs";
 
 const now=Date.parse("2026-11-04T05:00:00Z");
 const complete=(at=now-20_000)=>({refresh:{
@@ -104,4 +104,33 @@ test("second-round independent QA failure is not masked by first-round success",
     :parityRound("a","mismatch"));
   assert.equal(result.round.qa.status,"unavailable");
   assert.equal(result.rounds[1].qa_status,"unavailable");
+});
+
+test("frozen audit cannot pass with different or absent observation identity",()=>{
+ const a=parityRound("a");
+ const home={...a.home,observation_id:"obs-x"};
+ const counts={...a.counts,observation_id:"obs-x",observation_boundary:"supabase_frozen_mvcc",home_snapshot_comparison:{...a.counts.home_snapshot_comparison,exact_ids_verified:true}};
+ assert.equal(homeParityVerified(home,counts),true);
+ assert.equal(homeParityVerified(home,{...counts,observation_id:"obs-y"}),false);
+ assert.equal(homeParityVerified(home,a.counts),false);
+});
+
+test("historical frozen generation remains verifiable after a newer complete live refresh",()=>{
+ const a={...assessHomeRefresh(complete(),now),observation_id:"obs-x"};
+ const live={...overview(),observation_id:"obs-x",read_source:"supabase"};
+ const bound={complete:true,readSource:"supabase",schemaVersion:6,observation_id:"obs-x",generation:a.generation,at:a.snapshot_at,rows:live.records.map(x=>({...x,id:x.profile_id}))};
+ assert.equal(assessFrozenHomeReadback(live,a,bound).status,"exact_live_generation");
+ const newer={...live,snapshot_generation:"manual-newer",snapshot_at:a.snapshot_at+1000,observation_id:null,records:live.records.map(x=>({...x,approved_past_due:9}))};
+ assert.equal(assessFrozenHomeReadback(newer,a,bound).status,"historical_generation_verified_live_superseded");
+ for(const x of [{...newer,snapshot_at:a.snapshot_at-1000},{...newer,snapshot_generation:a.generation},{...newer,records:newer.records.slice(1)},{...newer,records:newer.records.map((r,i)=>i===0?{...r,profile_id:"recBBBBBBBBBBBBBB"}:r)}]){
+   assert.equal(assessFrozenHomeReadback(x,a,bound).status,"unavailable");
+ }
+ assert.equal(assessFrozenHomeReadback(live,a,{...bound,observation_id:"other"}).status,"unavailable");
+ assert.equal(assessFrozenHomeReadback({...live,records:live.records.map(x=>({...x,failed:3}))},a,bound).status,"unavailable");
+});
+test("frozen Home acceptance must explicitly prove exact IDs",()=>{
+ const a=parityRound("a");
+ const home={...a.home,observation_id:"obs-x"};
+ const counts={...a.counts,observation_id:"obs-x",observation_boundary:"supabase_frozen_mvcc"};
+ assert.equal(homeParityVerified(home,counts),false);
 });

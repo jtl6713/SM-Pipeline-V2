@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import { compareIndependentQaCensus } from '../../apps/studio-api/exception-recovery-qa-parity.mjs';
+import { FROZEN_CENSUS_PARTITION_ROWS, mergeFrozenCensusPartitions, mergeFrozenQaPartitions } from '../../apps/studio-api/exception-observation-partitions.mjs';
 import { summarizeStage3ExceptionDispositions } from './exception-recovery-disposition.mjs';
-import { assessHomeRefresh, verifyHomeOverviewGeneration, boundedHomeParityRecheck, homeParityVerified } from './exception-recovery-home-freshness.mjs';
+import { assessHomeRefresh, assessFrozenHomeReadback, homeParityVerified } from './exception-recovery-home-freshness.mjs';
 const account=process.env.CLOUDFLARE_ACCOUNT_ID;
 const api='https://api.cloudflare.com/client/v4/accounts/'+account;
 const target='chicagoshining-studio-api';
@@ -15,7 +16,7 @@ if(!/^rec[A-Za-z0-9]{14}$/.test(String(rollout.canary_record_id)) ||
    !Number.isInteger(rollout.canary_output_id)) throw new Error('invalid_canary_manifest');
 const bridge='studio-exception-admin-audit-'+String(process.env.GITHUB_RUN_ID||Date.now());
 const token=crypto.randomBytes(32).toString('hex');
-const report={source:'deployed_studio_service_binding',provider_operations:'GET only',conversation_write_only:false,allowed_internal_writes:['administrator_conversation','home_overview_cache_refresh'],output_writes:0,remote_writes:0,started_at:new Date().toISOString()};
+const report={source:'deployed_studio_service_binding',provider_operations:'GET only',conversation_write_only:false,allowed_internal_writes:['administrator_conversation','home_overview_cache_refresh','bounded_frozen_output_observation'],output_writes:0,remote_writes:0,started_at:new Date().toISOString()};
 let bridgeCreated=false;
 async function cf(path,options={}) {
  const response=await fetch(api+path,{...options,headers:{Authorization:'Bearer '+process.env.CLOUDFLARE_API_TOKEN,...options.headers},signal:AbortSignal.timeout(30000)});
@@ -66,7 +67,7 @@ try {
     '/${token}/counts':'/api/admin/exception-recovery/counts?fresh=1',
     // A parity verification must compare a fresh independent Airtable QA scan.
     '/${token}/quality':'/api/admin/exception-recovery?fresh=1',
-    '/${token}/home-refresh':'/api/profiles/overview/refresh',
+    '/${token}/home-refresh':'/api/profiles/overview/refresh?audit_observation=1',
     '/${token}/home-refresh-status':'/api/profiles/overview/refresh-status',
     '/${token}/home-overview':'/api/profiles/overview',
     '/${token}/yt3374':'/api/admin/exception-recovery/rec9uw6xfRJGXpqz1/receipt?authenticated=1',
@@ -75,7 +76,21 @@ try {
     '/${token}/yt9469':'/api/admin/exception-recovery/recd4mZzGBpVmGwZN/receipt?authenticated=1',
     '/${token}/yt9277':'/api/admin/exception-recovery/recI3x5A6Cz9vIQIs/receipt?authenticated=1'
    };
-   const path=routes[url.pathname];if(!path)return new Response('Not found',{status:404});
+   let path=routes[url.pathname];if(!path)return new Response('Not found',{status:404});
+   const observation=url.searchParams.get('observation_id');
+   if(url.pathname==='/${token}/counts'||url.pathname==='/${token}/quality'){
+     if(!observation||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(observation))
+       return new Response('Invalid observation identity',{status:400});
+     path+='&observation_id='+encodeURIComponent(observation);
+     const partition=url.searchParams.get('partition_start');
+     if(partition===null||!/^[0-9]{1,5}$/.test(partition)||Number(partition)>=12000||Number(partition)%500!==0)
+       return new Response('Invalid partition start',{status:400});
+     path+='&partition_start='+encodeURIComponent(partition);
+   }
+   if(url.pathname==='/${token}/home-overview'){
+     const generation=url.searchParams.get('min_generation');
+     if(generation&&/^manual-[0-9a-f-]{36}$/i.test(generation))path+='?min_generation='+encodeURIComponent(generation);
+   }
    const headers={'Accept':'application/json','Origin':'https://studio.chicagoshining.com'};
    if(!url.pathname.endsWith('/denied')&&!url.pathname.endsWith('/conversation-denied'))headers['Cf-Access-Authenticated-User-Email']='joseph.t.logan@gmail.com';
    if(request.method==='POST')headers['Content-Type']='application/json';
@@ -91,7 +106,8 @@ try {
  const {subdomain}=await cf('/workers/subdomain');
  async function probe(route, options={}) {
   for(let attempt=0;attempt<30;attempt++) {
-   const res=await fetch('https://'+bridge+'.'+subdomain+'.workers.dev/'+token+'/'+route,{method:options.body?'POST':'GET',headers:options.body?{'Content-Type':'application/json'}:{},...(options.body?{body:JSON.stringify(options.body)}:{}),redirect:'error',signal:AbortSignal.timeout(route==='counts'?150000:route==='quality'?120000:60000)});
+   const query=options.observation_id?'?observation_id='+encodeURIComponent(options.observation_id)+'&partition_start='+encodeURIComponent(String(options.partition_start)):options.generation?'?min_generation='+encodeURIComponent(options.generation):'';
+   const res=await fetch('https://'+bridge+'.'+subdomain+'.workers.dev/'+token+'/'+route+query,{method:options.body?'POST':'GET',headers:options.body?{'Content-Type':'application/json'}:{},...(options.body?{body:JSON.stringify(options.body)}:{}),redirect:'error',signal:AbortSignal.timeout(route==='counts'?150000:route==='quality'?120000:60000)});
    const text=await res.text();
    if(text.includes('error code: 1042') || (res.status===404 && !text.trim().startsWith('{'))){await new Promise(r=>setTimeout(r,3000));continue;}
    let body;try{body=JSON.parse(text);}catch{throw new Error('verification_bridge_non_json_'+res.status);}
@@ -204,81 +220,87 @@ try {
    blocked_reason:body.verification?.blocked_reason||body.evidence||body.error||null,
   });
  }
- // A retry is a complete new Home/source/QA round; no observations are mixed.
- const {round,rounds}=await boundedHomeParityRecheck(async (forceRefresh)=>{
- const report={};
- // Home must be rebuilt BEFORE the canonical census, not several minutes
- // earlier at deployment time. Respect refresh cooldown and component-budget
- // gates; this POST updates only an existing Home cache, never output records.
+ // One explicit immutable observation, not a retry against a moving dataset.
+ // Wait only on the existing Home refresh lease/cooldown; publishing continues.
+ let first;
  try {
-   const before=await probe('home-refresh-status');
-   if(before.status!==200)throw new Error('home_refresh_status_http_'+before.status);
-   const initial=assessHomeRefresh(before.body,Date.now());
-   const baseline=String(before.body?.refresh?.snapshot_generation||'');
-   let started=false;
-   if(initial.status!=='building' && (forceRefresh || initial.status!=='fresh')){
-     if(initial.status==='cooling_down')throw new Error('home_refresh_cooling_down');
-     const trigger=await probe('home-refresh',{body:{}});
-     const code=String(trigger.body?.refresh?.status||trigger.body?.status||'');
-     if(![200,202].includes(trigger.status) || !['refreshing','completed'].includes(code))
-       throw new Error('home_refresh_not_accepted_http_'+trigger.status+'_state_'+code);
-     started=true;
-   }
-   let fresh=null;
-   for(let attempt=0;attempt<90;attempt++) {
+   let operationId=null;
+   for(let attempt=0;attempt<90;attempt++){
      const status=await probe('home-refresh-status');
-     if(status.status!==200)throw new Error('home_refresh_poll_http_'+status.status);
-     const assessment=assessHomeRefresh(status.body,Date.now());
-     if(assessment.status==='fresh' && (!forceRefresh || assessment.generation!==baseline)){fresh=assessment;break;}
-     if(assessment.status==='failed'||assessment.status==='cooling_down')
-       throw new Error('home_refresh_'+assessment.status+'_'+String(assessment.reason||''));
-     if(assessment.status==='needs_refresh' && started && attempt>=3)
-       throw new Error('home_refresh_returned_incomplete_or_stale_generation');
+     if(status.status!==200)throw new Error('home_refresh_status_http_'+status.status);
+     const refresh=status.body?.refresh||{};
+     if(refresh.status==='refreshing'||Number(refresh.cooldown_remaining_ms||0)>0){
+       await new Promise(resolve=>setTimeout(resolve,1500));continue;
+     }
+     const trigger=await probe('home-refresh',{body:{}});
+     if(![200,202].includes(trigger.status))throw new Error('home_refresh_not_accepted_http_'+trigger.status);
+     if(trigger.body?.accepted===true){operationId=trigger.body?.refresh?.operation_id;break;}
      await new Promise(resolve=>setTimeout(resolve,1500));
    }
-   if(!fresh)throw new Error('home_refresh_timeout');
-   const snapshot=await probe('home-overview');
-   if(snapshot.status!==200 || !verifyHomeOverviewGeneration(snapshot.body,fresh))
-     throw new Error('home_refresh_generation_readback_mismatch');
-   report.home_refresh={status:'fresh_complete_generation',triggered:started,
-     generation:fresh.generation,snapshot_at:fresh.snapshot_at,
-     age_ms_at_readback:Date.now()-fresh.snapshot_at,profiles:snapshot.body.records.length};
+   if(!operationId)throw new Error('frozen_observation_refresh_claim_timeout');
+   let fresh=null;
+   for(let attempt=0;attempt<90;attempt++){
+     const status=await probe('home-refresh-status');
+     if(status.status!==200)throw new Error('home_refresh_poll_http_'+status.status);
+     const refresh=status.body?.refresh||{};
+     if(refresh.operation_id!==operationId)throw new Error('frozen_observation_refresh_ownership_changed');
+     const assessment=assessHomeRefresh(status.body,Date.now());
+     if(assessment.status==='fresh'&&assessment.observation_id===operationId){fresh=assessment;break;}
+     if(refresh.status==='failed'||refresh.status==='completed')
+       throw new Error('frozen_observation_refresh_'+String(refresh.error||'missing_identity').slice(0,120));
+     await new Promise(resolve=>setTimeout(resolve,1500));
+   }
+   if(!fresh)throw new Error('frozen_observation_refresh_timeout');
+   first=await probe('counts',{observation_id:fresh.observation_id,partition_start:0});
+   if(first.status!==200||first.body?.status!=='complete_partition')
+     throw new Error('frozen_census_first_partition_http_'+first.status);
+   const snapshot=await probe('home-overview',{generation:fresh.generation});
+   const readback=assessFrozenHomeReadback(snapshot.body,fresh,first.body.home_snapshot);
+   if(snapshot.status!==200||readback.status==='unavailable')
+     throw new Error('home_refresh_generation_readback_'+(readback.reason||'unavailable'));
+   report.home_refresh={status:'fresh_complete_generation',triggered:true,
+     generation:fresh.generation,snapshot_at:fresh.snapshot_at,observation_id:fresh.observation_id,
+     age_ms_at_readback:Date.now()-fresh.snapshot_at,profiles:first.body.home_snapshot.rows.length,
+     readback};
  }catch(error){
    report.home_refresh={status:'unavailable',reason:String(error?.message||error).slice(0,160)};
+   throw error;
  }
- // Explicit expensive full-source census requested by the administrator.
- // Count parity requires a pinned, stable, fresh Home generation; report honestly.
- let census;
- try{census=await probe('counts');}catch(error){report.counts={status:'unavailable',reason:String(error?.message||error).slice(0,130)};}
- const c=census?.body||{};
- if(census)report.counts={http_status:census.status,status:c.status||null,source_rows:c.source_row_count??null,
-  totals:c.totals||null,quality_agent_disagreements:c.comparisons||null,
-  home_snapshot_comparison:c.home_snapshot_comparison||null,cache_status:c.census_cache_status||null,
-  scanned_at:c.scan_completed_at||null};
- if(census&&(census.status!==200||c.status!=='complete_census'))report.counts.warning='authoritative_complete_census_not_proven';
- // Separate, authenticated, GET-only Quality Agent formula scan. Never force
- // this independent scan inside the 8k-record census: doing so caused 500s.
- // Full source exception-ID coverage, snapshot skew and QA scope must all pass.
+ const observation_id=report.home_refresh.observation_id;
+ // Each protected GET handles at most one 500-row partition and returns compact
+ // evidence only. QA runs separately, never reuses census classification.
+ const sourceParts=[],qaParts=[];
+ if(first.status!==200||first.body?.status!=='complete_partition')throw new Error('frozen_census_first_partition_http_'+first.status);
+ const rowCount=first.body.observation_row_count;
+ const observedAt=first.body.scan_completed_at;
+ if(!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>12000||
+    Date.parse(observedAt)!==report.home_refresh.snapshot_at||
+    first.body.observation_id!==observation_id)throw new Error('frozen_census_manifest_invalid');
+ const options={observationId:observation_id,observedAt,rowCount};
+ sourceParts.push(first.body);
+ for(let start=FROZEN_CENSUS_PARTITION_ROWS;start<rowCount;start+=FROZEN_CENSUS_PARTITION_ROWS){
+   const part=await probe('counts',{observation_id,partition_start:start});
+   if(part.status!==200||part.body?.status!=='complete_partition')throw new Error('frozen_census_partition_http_'+part.status);
+   sourceParts.push(part.body);
+ }
+ const c=mergeFrozenCensusPartitions(sourceParts,options);
+ const census={status:200,body:c};
+ report.counts={http_status:200,status:c.status,source_rows:c.source_row_count,
+  observation_id:c.observation_id,observation_boundary:c.observation_boundary,
+  totals:c.totals,home_snapshot_comparison:c.home_snapshot_comparison,
+  cache_status:c.census_cache_status,scanned_at:c.scan_completed_at,partitions:sourceParts.length};
  let qualitySnapshot=null;
  try{
-  const quality=await probe('quality');
-  if(quality.status===200) qualitySnapshot=quality.body;
-  report.quality_agent_parity=quality.status===200
-    ?compareIndependentQaCensus(c,quality.body)
-    :{status:'unavailable',reason:'quality_agent_http_'+quality.status};
-  report.quality_agent_parity.http_status=quality.status;
+   for(let start=0;start<rowCount;start+=FROZEN_CENSUS_PARTITION_ROWS){
+     const part=await probe('quality',{observation_id,partition_start:start});
+     if(part.status!==200||part.body?.status!=='complete_qa_partition')throw new Error('frozen_qa_partition_http_'+part.status);
+     qaParts.push(part.body);
+   }
+   qualitySnapshot=mergeFrozenQaPartitions(sourceParts,qaParts,options);
+   report.quality_agent_parity={...compareIndependentQaCensus(c,qualitySnapshot),http_status:200,partitions:qaParts.length};
  }catch(error){
-  report.quality_agent_parity={status:'unavailable',
-    reason:String(error?.message||error).slice(0,160)};
+   report.quality_agent_parity={status:'unavailable',reason:String(error?.message||error).slice(0,160)};
  }
- return {home:report.home_refresh,counts:report.counts,qa:report.quality_agent_parity,census,qualitySnapshot};
- });
- report.home_parity_rounds=rounds;
- report.home_refresh=round.home;
- report.counts=round.counts;
- report.quality_agent_parity=round.qa;
- const {census,qualitySnapshot}=round;
- const c=census?.body||{};
  // This is a read-only disposition manifest, not provider or Airtable recovery.
  // Fail closed when the canonical census is truncated or a case is unclassified.
  report.exception_disposition=summarizeStage3ExceptionDispositions(c,qualitySnapshot);
@@ -322,7 +344,8 @@ try {
    status:failures.length?'blocked':'passed',
    reasons:failures,source_rows:c.source_row_count??null,
    scan_skew_ms:report.quality_agent_parity?.scan_skew_ms??null,
-   note:'Strict independent source/QA exact-ID and fresh Home generation; no count fudging during active publication.'
+   observation_id,
+   note:'Independent Home, census and QA computations against one immutable Supabase output observation; no publication pause or count tolerance.'
  };
  if(failures.length)process.exitCode=1;
 } catch(error) {

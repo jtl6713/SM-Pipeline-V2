@@ -4231,6 +4231,80 @@ export async function listSupabaseContentPlatformOutputs(env, contentAirtableId,
   })).filter((row) => row?.id);
 }
 
+/** Frozen production observation: internal service role only. No output writes. */
+export async function captureSupabaseExceptionObservation(env, id = crypto.randomUUID()) {
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase")
+    throw new Error("Supabase observation authority unavailable");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+    throw new Error("Invalid observation identity");
+  const receipt = await supabaseRest(env,"rpc/studio_capture_exception_observation",{
+    method:"POST",body:{p_id:id},headers:{Prefer:"return=representation"},
+  });
+  return validateExceptionObservation(receipt,id);
+}
+export function validateExceptionObservation(receipt,id,now=Date.now()) {
+  const observed=Date.parse(receipt?.observed_at),expires=Date.parse(receipt?.expires_at);
+  if (receipt?.id!==id || !Number.isInteger(receipt.row_count) || receipt.row_count<1
+      || receipt.row_count>12000 || !Number.isFinite(observed) || observed>now+5000
+      || !Number.isFinite(expires) || expires<=now || expires-observed!==900000
+      || !receipt.scope_counts || !Number.isInteger(receipt.scope_counts.failed) || !Number.isInteger(receipt.scope_counts.due)
+      || receipt.scope_counts.failed<0 || receipt.scope_counts.due<0 || receipt.scope_counts.failed>receipt.row_count || receipt.scope_counts.due>receipt.row_count
+      || !receipt.scope_counts.home || typeof receipt.scope_counts.home!=="object" || Array.isArray(receipt.scope_counts.home)
+      || Object.entries(receipt.scope_counts.home).some(([id,n])=>!/^rec[A-Za-z0-9]{14}$/.test(id)||!Number.isInteger(n)||n<0||n>receipt.row_count)
+      || Object.values(receipt.scope_counts.home).reduce((n,v)=>n+v,0)>receipt.row_count)
+    throw new Error("Incomplete or expired frozen output observation");
+  return receipt;
+}
+export async function readSupabaseExceptionObservation(env,id) {
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env)!=="supabase"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+    throw new Error("Invalid observation identity or authority");
+  const rows=await supabaseRest(env,"studio_exception_observations?id=eq."+id
+    +"&select=id,observed_at,expires_at,row_count,scope_counts,home_snapshot&limit=2");
+  if (!Array.isArray(rows) || rows.length!==1) throw new Error("Exact observation unavailable");
+  return validateExceptionObservation(rows[0],id);
+}
+export async function bindSupabaseExceptionObservationHome(env,observation,snapshot) {
+  validateExceptionObservation(observation,observation.id);
+  if (snapshot?.complete!==true || snapshot?.readSource!=="supabase"
+      || snapshot?.observation_id!==observation.id || Number(snapshot.at)!==Date.parse(observation.observed_at))
+    throw new Error("Home snapshot does not belong to frozen observation");
+  const result=await supabaseRest(env,"studio_exception_observations?id=eq."+observation.id
+    +"&home_snapshot=is.null",{method:"PATCH",body:{home_snapshot:snapshot},headers:{Prefer:"return=representation"}});
+  if (!Array.isArray(result) || result.length!==1 || result[0]?.home_snapshot?.generation!==snapshot.generation)
+    throw new Error("Immutable Home observation binding not verified");
+}
+export async function listSupabaseExceptionObservationPage(env,observation,{limit=100,offset=0,scope="all",profileId=null,signal=null}={}) {
+  validateExceptionObservation(observation,observation.id);
+  const size=Math.max(1,Math.min(250,Math.trunc(Number(limit)||100)));
+  const start=Number(offset);
+  if (!Number.isInteger(start)||start<0||start>12000) throw new Error("Invalid observation page cursor");
+  const filters={all:"",home:"&home_open=eq.true",failed:"&qa_failed_candidate=eq.true",due:"&qa_due_candidate=eq.true"};
+  if (!Object.hasOwn(filters,scope)) throw new Error("Invalid observation scope");
+  if ((scope==="home" && !profileId) || (profileId!==null && (scope!=="home"||!/^rec[A-Za-z0-9]{14}$/.test(profileId))))
+    throw new Error("Invalid observation profile scope");
+  const query="studio_exception_observation_rows?observation_id=eq."+observation.id+filters[scope]
+    +(profileId?"&profile_record_id=eq."+encodeURIComponent(profileId):"")
+    +"&select=ordinal,output_record_id,profile_record_id,payload&order=ordinal.asc&limit="+size+"&offset="+start;
+  const rows=await supabaseRest(env,query,{signal});
+  if (!Array.isArray(rows)||rows.length>size) throw new Error("Invalid frozen observation page");
+  let last=0;
+  const records=rows.map(row=>{
+    if (!Number.isInteger(row.ordinal)||row.ordinal<=last||row.ordinal>observation.row_count
+        ||row.payload?.airtable_record_id!==row.output_record_id)
+      throw new Error("Invalid frozen observation row");
+    last=row.ordinal;
+    return shapeDeskHealRecord(row.payload);
+  });
+  if (scope==="all" && rows.some((row,i)=>row.ordinal!==start+i+1))
+    throw new Error("Incomplete frozen observation page");
+  const expected=scope==="all"?observation.row_count:scope==="home"?(observation.scope_counts.home[profileId]||0):observation.scope_counts[scope];
+  if (records.length!==Math.min(size,Math.max(0,expected-start)))
+    throw new Error("Frozen observation row count mismatch");
+  const shaped=scope==="failed"?records.filter(row=>supabaseOutputMatchesHomeFailure(row.fields)):records;
+  const coverage=scope==="all"?rows.map(row=>({ordinal:row.ordinal,record_id:row.output_record_id,profile_id:row.profile_record_id,updated_at:row.payload?.updated_at})):undefined;
+  return {records:shaped,offset:start+size<expected?String(start+size):null,...(coverage?{coverage}: {})};
+}
 /** One page of a Platform Output census. Offset is a raw row count. */
 export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 0, filterFormula = "" } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase output census is not configured");
@@ -4595,7 +4669,7 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
   };
 }
 
-export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], outputLimit = 10000, ideaLimit = 10000, includeIdeas = true } = {}) {
+export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], outputLimit = 10000, ideaLimit = 10000, includeIdeas = true, observation = null } = {}) {
   const ids = (profileAirtableIds || []).map((id) => String(id || "").trim()).filter(Boolean);
   if (!ids.length) return { outputs: [], ideas: [], profilesMissing: true };
 
@@ -4632,7 +4706,16 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       "or=(output_status.is.null,and(output_status.neq.Published,output_status.neq.Cancelled))",
       "or=(publish_status.is.null,publish_status.neq.Published)",
     ].join("&");
-    const outputPromise = Promise.all(uuids.map((uuid) => supabaseRestAll(
+    const outputPromise = observation ? Promise.all(ids.map(async(profileId)=>{
+      const rows=[];let offset=0;
+      do {
+        const page=await listSupabaseExceptionObservationPage(env,observation,{scope:"home",profileId,offset,limit:250,signal});
+        rows.push(...page.records);
+        if(rows.length>=outCeiling)throw new Error("Frozen Home inventory exceeds complete-scan ceiling");
+        offset=page.offset;
+      } while(offset!==null);
+      return rows;
+    })) : Promise.all(uuids.map((uuid) => supabaseRestAll(
       env,
       `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast,airtable_record_id.asc`,
       { pageSize: 1000, maxRows: outCeiling, headers: pageHeaders, signal },
@@ -4706,7 +4789,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
 
     return {
       profilesMissing: false,
-      outputs: stripDeletedDuplicateOutputRecords((outputRows || []).map(shapeOutput)),
+      outputs: stripDeletedDuplicateOutputRecords(observation ? outputRows : (outputRows || []).map(shapeOutput)),
       ideas: (ideaRows || []).map(shapeIdea),
       ideas_incomplete: ideasIncomplete,
       output_count: (outputRows || []).length,

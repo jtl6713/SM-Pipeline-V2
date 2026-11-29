@@ -44,6 +44,7 @@ import { assessRecoveryPreflight } from "./exception-recovery-preflight.mjs";
 import { withExceptionConversationLock } from "./exception-recovery-lock.mjs";
 import { verifyExistingProviderReceipt } from "./exception-recovery-receipt.mjs";
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
+import { buildFrozenCensusPartition, buildFrozenQaPartition } from "./exception-observation-partitions.mjs";
 import { QA_HOME_FAILED_CANDIDATE_FORMULA, qaHomePastDueCandidateFormula, classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { readExceptionRecoveryCensusCache, persistExceptionRecoveryCensusCache } from "./exception-recovery-census-cache.mjs";
@@ -150,6 +151,10 @@ import {
   readSupabaseMaeOutput,
   readSupabaseCreativeMasterContent,
   listSupabaseOutputCensusPage,
+  captureSupabaseExceptionObservation,
+  readSupabaseExceptionObservation,
+  bindSupabaseExceptionObservationHome,
+  listSupabaseExceptionObservationPage,
   listSupabaseDeskHealOutputs,
   listSupabaseDeskInventoryRequests,
   listSupabaseQualityRecoveryPage,
@@ -5524,8 +5529,8 @@ export function studioOverviewScheduledCounts(mappedOutputs) {
 }
 /*__STUDIO_WORKER_END:studioOverviewScheduledCounts__*/
 
-export function studioOverviewOperationalMetrics(mappedOutputs, ideas, evaluationAtMs = Date.now()) {
-  const outputCounts = combineHomeContributions((mappedOutputs || []).map(row => homeOutputContribution(row, evaluationAtMs)));
+export function studioOverviewOperationalMetrics(mappedOutputs, ideas, now = Date.now()) {
+  const outputCounts = combineHomeContributions((mappedOutputs || []).map(row => homeOutputContribution(row, now)));
   const ideaCounts = combineHomeContributions((ideas || []).map(homeIdeaContribution));
   return {
     manual_action_required: outputCounts.manual_action_required,
@@ -5671,8 +5676,8 @@ async function listStudioOverviewUnpromotedIdeas(env, profiles, options = {}) {
 }
 
 export async function buildStudioProfilesOverviewRows(env, profiles, options = {}) {
-  const evaluationAtMs = options.atMs ?? Date.now();
-  if (!Number.isFinite(evaluationAtMs)) throw new Error("Invalid Home evaluation clock");
+  const evaluationAtMs = options.observation ? Date.parse(options.observation.observed_at) : (options.atMs ?? Date.now());
+  if (!Number.isFinite(evaluationAtMs)) throw new Error("Invalid Home output evaluation timestamp");
   let outputRows = null;
   let supabaseIdeaRows = [];
   let supabaseIdeasUsable = false;
@@ -5684,28 +5689,17 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
   const profileList = Array.isArray(profiles) ? profiles : [];
   const profileIds = profileList.map((profile) => profile?.id).filter(Boolean);
   const ideaCounts = overviewIdeaCountMap();
-  // During every Supabase-backed Home refresh, recount Ideas against current
-  // promotion links. Cached per-profile counters can outlive a promotion and
-  // advertise phantom Miami/LA ideas even when the Ideas page is empty.
   const missingIdeaCounts = forceIdeas || studioHomeReadSource(env) === "supabase"
     || profileIds.some((id) => !ideaCounts.has(String(id)));
-
-  // Home opens Supabase only when its own flag is set. preferSupabase marks a
-  // manual refresh, but it must not open a database connection on its own.
-  // forceAirtable is the parity hardener: rebuild the same columns from Airtable
-  // so a Supabase projection cannot silently drift from the write source of truth.
   if (options.forceAirtable !== true && studioHomeReadSource(env) === "supabase") {
     try {
       const pack = await listSupabaseOverviewPack(env, {
         profileAirtableIds: profileIds,
         outputLimit: STUDIO_PROFILES_OVERVIEW_OUTPUT_LIMIT,
         ideaLimit: STUDIO_PROFILES_OVERVIEW_IDEA_LIMIT,
-        // Open-idea filter (status != Promoted + blank promotion id) lives in
-        // listSupabaseOverviewPack so Home can keep STUDIO_HOME_READ_SOURCE=supabase.
         includeIdeas: missingIdeaCounts,
+        ...(options.observation ? {observation: options.observation} : {}),
       });
-      // Require a non-empty output pack. Empty ideas used to short-circuit to 0
-      // Ideas totals while still painting supabase scheduled counts.
       if (!pack.profilesMissing && (pack.outputs || []).length) {
         outputRows = pack.outputs || [];
         supabaseIdeaRows = Array.isArray(pack.ideas) ? pack.ideas : [];
@@ -5717,20 +5711,11 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       console.warn("supabase profiles overview read failed", error);
     }
   }
-
-  // Supabase is authoritative for Home. A transient Supabase failure must
-  // never silently read Airtable or publish an Airtable-derived snapshot.
   if (studioHomeReadSource(env) === "supabase" && !usedSupabaseOutputs) {
     throw new Error("Supabase Home output inventory unavailable; Airtable fallback disabled");
   }
-
-  // Legacy Airtable fallback is available only when Home explicitly uses Airtable.
   let airtableIdeaRows = null;
   if (!usedSupabaseOutputs) {
-    // Scan each profile independently and in parallel. Airtable request starts are
-    // still globally paced by airtableRequestSlot(), but network waits overlap.
-    // This avoids one 15–25 page serial cursor across all cities, which made an
-    // explicit Home refresh exceed the Worker lifetime even though each city is small.
     const perProfile = await Promise.all(profileList.map(async (profile) => {
       const profileFormula = contentProfileFilterFormula(profile);
       const profileOutputFormula = profileFormula
@@ -5770,8 +5755,6 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     airtableIdeaRows = [...ideaById.values()];
     readSource = "airtable";
   } else if (forceIdeas && !supabaseIdeasUsable && studioHomeReadSource(env) !== "supabase") {
-    // Legacy Airtable-mode idea scan. Never enter this branch in Supabase mode.
-    // Supabase failures must instead fail closed.
     airtableIdeaRows = await listStudioOverviewUnpromotedIdeas(env, profileList, {
       airtableEgressSource: options.airtableEgressSource === "autonomous_refill_scan"
         ? "autonomous_refill_scan"
@@ -5782,9 +5765,6 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
   if (usedSupabaseOutputs && missingIdeaCounts && !supabaseIdeasUsable) {
     throw new Error("Supabase Home Ideas inventory incomplete; Airtable fallback disabled");
   }
-
-  // Supabase owns publication evidence and all Home display inventory. Do not
-  // overlay Airtable publication status on a Supabase-authoritative refresh.
   const mappedAll = (outputRows || []).map((row) => mapOutput(row, null));
   const mappedById = new Map(mappedAll.filter((row) => row?.id).map((row) => [row.id, row]));
 
@@ -5801,9 +5781,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     // Skip produce-job hydration — overview only needs studio_state + schedule fields.
     const mappedOutputs = profileOutputs.map((row) => mappedById.get(row.id) || mapOutput(row, null));
     const metrics = studioOverviewOperationalMetrics(mappedOutputs, [], evaluationAtMs);
-    const calendar = homeApprovedCalendarCounts(mappedOutputs, evaluationAtMs);
-    // Approved future outputs and rendered awaiting final human approval are
-    // disjoint platform-output records. Past due and missing date are exceptions.
+    const calendar = homeApprovedCalendarCounts(mappedOutputs, evaluationAtMs, { includeExceptionIds: Boolean(options.observation) });
     let ideasCount = 0;
     let ideasSource = "snapshot";
     if (airtableIdeaRows) {
@@ -5845,6 +5823,10 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       approved_past_due: calendar.past_due,
       approved_missing_date: calendar.missing_date,
       approved_calendar_slots: calendar.slots,
+      ...(options.observation ? { exception_ids: {
+        ...calendar.exception_ids,
+        failed: mappedOutputs.filter(row => homeOutputContribution(row, evaluationAtMs).failed_outputs === 1).map(row => row.id),
+      } } : {}),
       ideas: ideasCount,
       ideas_source: ideasSource,
       metrics,
@@ -5875,6 +5857,7 @@ export function respondProfilesOverviewSoft(request, env, { records = [], cached
     snapshot: Boolean(snapshot),
     snapshot_at: Number(meta.at || 0) || null,
     snapshot_generation: meta.generation || null,
+    observation_id: meta.observation_id || null,
     ideas_at: Number(meta.ideasAt || 0) || null,
     read_source: meta.readSource || null,
     records: Array.isArray(records) ? records : [],
@@ -5928,6 +5911,7 @@ function profilesOverviewSnapshotView() {
     complete: cache.complete === true,
     schemaVersion: cache.schemaVersion || 0,
     generation: String(cache.generation || ""),
+    observation_id: cache.observation_id || null,
     ideasAt: Number(cache.ideasAt || 0),
     ideasSource: String(cache.ideasSource || cache.rows?.[0]?.ideas_source || ""),
     readSource: String(cache.readSource || cache.rows?.[0]?.read_source || ""),
@@ -5949,6 +5933,7 @@ export function rememberProfilesOverviewSnapshot(snapshot) {
   studioProfilesOverviewCache.complete = snapshot.complete === true;
   studioProfilesOverviewCache.schemaVersion = Number(snapshot.schemaVersion || 0);
   studioProfilesOverviewCache.generation = String(snapshot.generation || "");
+  studioProfilesOverviewCache.observation_id = snapshot.observation_id || null;
   if (snapshot.ideasAt != null) studioProfilesOverviewCache.ideasAt = Number(snapshot.ideasAt) || 0;
   const readSource = String(snapshot.readSource || rows[0]?.read_source || studioProfilesOverviewCache.readSource || "");
   if (readSource) studioProfilesOverviewCache.readSource = readSource;
@@ -6032,6 +6017,7 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
     complete: true,
     schemaVersion: 6,
     generation,
+    ...(extra.observation_id ? {observation_id: extra.observation_id} : {}),
     ideasAt,
     readSource,
     ideasSource: String(extra.ideasSource || studioProfilesOverviewCache.ideasSource || merged?.[0]?.ideas_source || ""),
@@ -6058,6 +6044,8 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
     return profilesOverviewSnapshotView();
   }
 
+  // Cross-isolate monotonic write: do not stamp a slow build as newer merely
+  // because it finished later, or expose rows that lost the durable CAS.
   if (!env?.STUDIO_MEDIA?.get || !env?.STUDIO_MEDIA?.put) return rememberProfilesOverviewSnapshot(rawSnapshot);
   try {
     const result = await publishProfilesOverviewGeneration(env, STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY, rawSnapshot);
@@ -6172,6 +6160,7 @@ export async function refreshStudioProfilesOverviewIdeas(env, authorization) {
       await writeStudioProfilesOverviewSnapshot(env, cache.rows, cache.authKey || studioProfilesOverviewAuthKey(profiles), {
         at: cache.at || Date.now(),
         generation: cache.generation,
+        observation_id: cache.observation_id || null,
         ideasAt: cache.ideasAt,
         readSource: cache.readSource || cache.rows[0]?.read_source || "",
       });
@@ -6347,7 +6336,7 @@ export async function profilesOverview(request, env, authorization, ctx) {
         at: observedAt,
         readSource: rows[0]?.read_source || "",
         ideasAt: studioProfilesOverviewCache.ideasAt || 0,
-      }).then(saved => saved?.rows || []));
+      }).then((saved) => saved?.rows || []));
     cache.inflight = build;
     build.finally(() => {
       if (cache.inflight === build) cache.inflight = null;
@@ -6431,7 +6420,7 @@ function profilesOverviewRefreshFailureComponents(error) {
   return { outputs: "failed", ideas: "failed" };
 }
 
-export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState) {
+export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false}={}) {
   const operationId = String(refreshState?.operation_id || "");
   const startedMs = Date.now();
   await patchProfilesOverviewRefreshState(env, operationId, {
@@ -6443,8 +6432,6 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
   try {
     const cache = studioProfilesOverviewCache;
     if (cache.inflight) {
-      // A slow background rebuild must never cause the operator's explicit refresh
-      // to fail. Give it a brief chance to finish, then start a fenced manual build.
       try {
         await raceStudioOverviewBudget(cache.inflight, 250, "overview-existing-build");
       } catch (error) {
@@ -6457,22 +6444,28 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       "overview-force-resolve",
     );
     if (!profiles?.length) throw new Error("Profiles overview refresh resolved no authorized profiles");
-
+    let observation=null;
     const manualObservedAt = Date.now();
-    const build = buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt });
+    const build = (async()=>{
+      if(auditObservation){
+        if(env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true" || profiles.length!==4)
+          throw new Error("Frozen Home audit requires the four-profile Supabase snapshot source");
+        observation=await captureSupabaseExceptionObservation(env,operationId);
+      }
+      return observation
+        ? buildStudioProfilesOverviewRows(env, profiles, {forceIdeas:true,commitIdeas:false,preferSupabase:true,observation})
+        : buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt });
+    })();
     const trackedBuild = build.finally(() => {
       if (cache.inflight === trackedBuild) cache.inflight = null;
     });
     cache.inflight = trackedBuild;
-    // Keep the detached waitUntil operation safely inside Cloudflare's post-response
-    // lifetime. If this budget is exceeded, state is marked failed instead of hanging.
     const rows = await raceStudioOverviewBudget(trackedBuild, 26_000, "overview-force-build");
     validateStudioProfilesOverviewRows(rows, profiles);
-
-    // Publish and verify one Supabase-authoritative snapshot. No Airtable
-    // parity rebuild is permitted to overwrite it after completion.
-    const snapshotAt = manualObservedAt;
-    if (snapshotAt <= Number(refreshState?.baseline_snapshot_at || 0)) throw new Error("Forced Home observation is not newer than baseline");
+    const snapshotAt = observation ? Date.parse(observation.observed_at)
+      : manualObservedAt;
+    if(snapshotAt<=Number(refreshState?.baseline_snapshot_at||0))
+      throw new Error("Frozen observation is not newer than previous Home generation");
     const owner = await readProfilesOverviewRefreshStateRecord(env);
     if (owner?.state?.operation_id !== operationId || owner.state.status !== "refreshing") throw new Error("Forced Home refresh ownership superseded");
     const generation = `manual-${operationId}`;
@@ -6483,9 +6476,10 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       {
         at: snapshotAt,
         generation,
+        ...(observation?{observation_id:observation.id}:{}),
         durableRequired: true,
         preserveRowIdeas: true,
-        ideasAt: snapshotAt,
+        ideasAt: observation ? Date.now() : snapshotAt,
         ideasSource: rows[0]?.ideas_source || studioProfilesOverviewCache.ideasSource || "airtable",
         readSource: rows[0]?.read_source || "",
       },
@@ -6495,6 +6489,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       throw new Error("Forced overview refresh did not publish a newer verified snapshot");
     }
 
+    if(observation) await bindSupabaseExceptionObservationHome(env,observation,verified);
     const durationMs = Date.now() - startedMs;
     await patchProfilesOverviewRefreshState(env, operationId, {
       status: "completed",
@@ -6506,7 +6501,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       duration_ms: durationMs,
       error: "",
       component_status: { outputs: "completed", ideas: "completed" },
-      home_parity: null,
+      home_parity: observation?{observation_id:observation.id,observed_at:observation.observed_at,row_count:observation.row_count}:null,
     });
     console.info("profiles overview force refresh completed", {
       operation_id: operationId,
@@ -6515,7 +6510,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       snapshot_generation: generation,
       profiles: rows.length,
       read_source: rows[0]?.read_source || "",
-      home_parity_status: "disabled_supabase_authoritative",
+      home_parity_status: observation ? "frozen_supabase_observation_bound" : "not_requested",
     });
 
     return verified;
@@ -6572,7 +6567,8 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
     }, claim.reason === "in_progress" ? 202 : 200);
   }
 
-  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state);
+  const auditObservation = new URL(request.url).searchParams.get("audit_observation")==="1";
+  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation});
   if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null));
   else await run;
   return respond(request, env, {
@@ -10087,13 +10083,13 @@ export function deskOutputsForRequest(outputs, requestId) {
 }
 /*__STUDIO_WORKER_END:deskOutputsForRequest__*/
 
-async function loadStudioFailedOutputSnapshot(env, { fresh = false } = {}) {
+async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation = null } = {}) {
   // Force a fresh census only after an explicit user recovery or refresh.
   // Ordinary polling still uses a 60-second coalesced Airtable read.
-  return studioReadCoalesce(fresh ? "quality-agent-census-fresh:" + Date.now()
-    : "quality-agent-failed-output-census", fresh ? 0 : 60000, async () => {
-    const scanAtMs = Date.now();
-    const pageOutputs = (options) => (
+  return studioReadCoalesce(observation ? "quality-agent-frozen:"+observation.id : fresh ? "quality-agent-census-fresh:" + Date.now()
+    : "quality-agent-failed-output-census", fresh || observation ? 0 : 60000, async () => {
+    const scanAtMs = observation ? Date.parse(observation.observed_at) : Date.now();
+    const pageOutputs = (options) => observation ? listSupabaseExceptionObservationPage(env,observation,{...options,scope:options.filterFormula===QA_HOME_FAILED_CANDIDATE_FORMULA?"failed":"due"}) : (
       studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
         ? listSupabaseOutputCensusPage(env, options)
         : listRecordsPage(env, env.AIRTABLE_OUTPUT_TABLE_ID, options)
@@ -10112,7 +10108,7 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false } = {}) {
       listContentProfileRecords(env).catch(() => []),
       // Independent, persistent events survive overwritten dispatch notes.
       // Full pagination; never report an unavailable ledger as zero recovered.
-      scanOutstandingFailedOutputs(pageLedger,
+      observation ? Promise.resolve({status:"unavailable",records:[],error:"Live recovery ledger excluded from frozen output observation"}) : scanOutstandingFailedOutputs(pageLedger,
       { filterFormula: 'AND({Outcome}="reconciled_published",{Reconciled_At}!="")' })
         .then((records) => ({ status: "ok", records }))
         .catch((error) => ({ status: "unavailable", records: [], error: String(error?.message || error) })),
@@ -10135,7 +10131,8 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false } = {}) {
       return { ...item, profile_name: profileNames.get(item.profile_id) || item.profile_id };
     });
     return {
-      status: "ok", scanned_at: new Date().toISOString(),
+      status: "ok", scanned_at: observation ? observation.observed_at : new Date().toISOString(),
+      ...(observation?{observation_id:observation.id}:{}),
       count: rows.length, rows, items,
       canonical_failed: { status: "ok", count: canonical.failed.length,
         items: canonical.failed.map((record) => {
@@ -10146,7 +10143,7 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false } = {}) {
         ledgerScanStatus: recoveredScan.status,
       }),
       approved_past_due: overdueScan.status === "ok" ? {
-        status: "ok", scanned_at: new Date().toISOString(),
+        status: "ok", scanned_at: observation ? observation.observed_at : new Date().toISOString(),
         count: canonical.approved_past_due.length,
         items: canonical.approved_past_due.map((record) => {
           const item = classifyApprovedPastDue(record, scanAtMs);
@@ -10897,8 +10894,22 @@ export async function getStudioExceptionRecoveryCenter(request, env) {
     const url = new URL(request.url);
     // Production Stage 3 ID parity must bypass the normal 60-second QA cache.
     // Ordinary Center polling remains coalesced and read-only.
+    const observationId=url.searchParams.get("observation_id");
+    const observation=observationId?await readSupabaseExceptionObservation(env,observationId):null;
+    if(observation&&!observation.home_snapshot)throw new HttpError(409,"Frozen Home generation not bound");
+    const partitionParam=url.searchParams.get("partition_start");
+    if(partitionParam!==null&&!observation)throw new HttpError(400,"Frozen observation required for QA partition");
+    if(observation){
+      if(url.searchParams.get("fresh")!=="1"||partitionParam===null||!/^\d+$/.test(partitionParam))throw new HttpError(400,"Explicit fresh QA partition required");
+      const data=await buildFrozenQaPartition({
+        observation,partitionStart:Number(partitionParam),mapOutput,
+        pageOutputs:options=>listSupabaseExceptionObservationPage(env,observation,options),
+      });
+      return respond(request,env,data);
+    }
     const snapshot = await loadStudioFailedOutputSnapshot(env, {
       fresh: url.searchParams.get("fresh") === "1",
+      observation,
     });
     const view = buildExceptionRecoveryCenter(snapshot, {
       profile_id: url.searchParams.get("profile_id"),
@@ -10910,6 +10921,7 @@ export async function getStudioExceptionRecoveryCenter(request, env) {
       ...item,recovery_worker:index<100?await readRecoveryState(env.STUDIO_MEDIA,recoveryStateKey(item.record_id)).catch(()=>null):null,
     })));
     return respond(request, env, {...view,items,automation,
+      ...(observation?{observation_id:observation.id,source_of_truth:"supabase"}:{}),
       automation_items_truncated:(view.items||[]).length>100}, view.status === "unavailable" ? 503 : 200);
   } catch (error) {
     console.warn("Exception Recovery Center read-only census unavailable", String(error?.message || error));
@@ -11298,8 +11310,6 @@ export const EXCEPTION_CENSUS_FIELDS = Object.freeze([
 export async function getStudioExceptionRecoveryCounts(request, env) {
   const url=new URL(request.url);
   const fresh=url.searchParams.get("fresh")==="1";
-  // Normal page navigation never triggers the 8k-record, cursor-paginated
-  // Supabase census. Only the administrator's explicit Reconcile action does.
   if(!fresh){
     const cached=await readExceptionRecoveryCensusCache(env.STUDIO_MEDIA);
     if(!cached) return respond(request,env,{
@@ -11308,26 +11318,29 @@ export async function getStudioExceptionRecoveryCounts(request, env) {
     },503);
     return respond(request,env,cached);
   }
+  const observationId=url.searchParams.get("observation_id");
+  const observation=observationId?await readSupabaseExceptionObservation(env,observationId):null;
+  if(observation&&!observation.home_snapshot)throw new HttpError(409,"Frozen Home generation not bound");
+  const partitionParam=url.searchParams.get("partition_start");
+  if(partitionParam!==null&&!observation)throw new HttpError(400,"Frozen observation required for partition");
+  if(observation){
+    if(partitionParam===null||!/^\d+$/.test(partitionParam))throw new HttpError(400,"Explicit frozen partition start required");
+    const partitionStart=Number(partitionParam);
+    const data=await buildFrozenCensusPartition({
+      observation,partitionStart,mapOutput,
+      pageOutputs:options=>listSupabaseExceptionObservationPage(env,observation,options),
+    });
+    return respond(request,env,data);
+  }
   const data=await studioReadCoalesce("exception-recovery-fresh-census",0,async()=>{
-    // Pin the Home R2 snapshot generation on both sides of the source census.
-    // If Home uses summary reads, R2 is not the visible source and this
-    // comparison stays unavailable instead of claiming the wrong cache.
     const homeBefore=env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true"?null:
       await readStudioProfilesOverviewSnapshotFromR2(env).catch(()=>null);
-    // Supabase is the production source of truth. Never fall back to Airtable
-    // during the quiet migration window or on a missing Supabase credential.
     if(studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
       throw new HttpError(503,"Authoritative Supabase census unavailable; Airtable fallback prohibited");
     const all=await scanOutstandingFailedOutputs(
       (options)=>listSupabaseOutputCensusPage(env,options),{
         filterFormula:"{Test_Run_ID}=BLANK()",pageSize:100,requireUnique:true,
       });
-    // A source-canonical census must not launch a second expensive QA scan.
-    // The 8k+ full-output scan already pages the entire authoritative table;
-    // A forced Quality Agent refresh also runs multiple
-    // independent Airtable sweeps and has timed out the production request.
-    // Do not silently reuse stale QA evidence as if it were same-generation:
-    // the source/Quality Agent exact-ID comparison is explicitly unavailable.
     const scanAtMs=Date.now();
     const counts=reconcileExceptionCensus(all,mapOutput,{
       atMs:scanAtMs,qaFailed:null,qaPastDue:null,

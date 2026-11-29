@@ -187,7 +187,7 @@ test("Supabase Home force refresh verifies one snapshot without Airtable parity"
   assert.match(force, /writeStudioProfilesOverviewSnapshot/);
   assert.match(force, /verifyStudioProfilesOverviewSnapshot/);
   assert.match(force, /status: "completed"/);
-  assert.match(force, /home_parity: null/);
+  assert.match(force, /home_parity: observation\?\{observation_id:observation\.id,observed_at:observation\.observed_at,row_count:observation\.row_count\}:null/);
   assert.doesNotMatch(force, /runHomeOverviewAirtableParityAfterRefresh/);
   assert.doesNotMatch(functions04, /forceAirtable: true/);
   assert.doesNotMatch(functions04, /reconcileHomeOverviewWithAirtable\(/);

@@ -5,10 +5,11 @@ import { isTikTokEmailedManualHandoff } from "./tiktok-emailed-handoff.mjs";
 // Each mapped Platform Output is counted once, including Stories, Reels and carousels.
 // Due timestamps are preserved so browser counts can cross the deadline without
 // treating yesterday's durable Home snapshot as an eternally future schedule.
-export function homeApprovedCalendarCounts(outputs, now = Date.now()) {
+export function homeApprovedCalendarCounts(outputs, now = Date.now(), { includeExceptionIds = false } = {}) {
   const slots = Object.fromEntries(HOME_PLATFORMS.map((platform) => [platform, []]));
   const awaiting_by_platform = Object.fromEntries(HOME_PLATFORMS.map((platform) => [platform, 0]));
   let missing = 0;
+  const exceptionIds = includeExceptionIds ? { approved_past_due: [], approved_missing_date: [] } : null;
   for (const row of outputs || []) {
     if (!HOME_PLATFORMS.includes(row?.platform)) continue;
     // Reuse exactly the production Awaiting Approval classifier: rendered and
@@ -24,6 +25,7 @@ export function homeApprovedCalendarCounts(outputs, now = Date.now()) {
     const kind = homeApprovedExceptionKind(row, now);
     if (kind === "approved_missing_date") {
       missing += 1;
+      if (exceptionIds) exceptionIds.approved_missing_date.push(row.id);
       continue;
     }
     const stamp = Date.parse(String(row.scheduled_post_date || ""));
@@ -31,6 +33,7 @@ export function homeApprovedCalendarCounts(outputs, now = Date.now()) {
     // Past Due is the overdue receipt clock, not every approved date that has passed.
     if (stamp <= now && !homeOverdueDueAt(row)) continue;
     slots[row.platform].push(stamp);
+    if (exceptionIds && stamp <= now) exceptionIds.approved_past_due.push(row.id);
   }
   for (const platform of HOME_PLATFORMS) slots[platform].sort((a, b) => a - b);
   const future_by_platform = Object.fromEntries(HOME_PLATFORMS.map((platform) => [
@@ -48,5 +51,6 @@ export function homeApprovedCalendarCounts(outputs, now = Date.now()) {
     slots, future_by_platform, future, past_due, missing_date: missing,
     awaiting_by_platform, awaiting, pipeline_by_platform,
     pipeline_total: future + awaiting,
+    ...(exceptionIds ? { exception_ids: exceptionIds } : {}),
   };
 }

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "source": "QA Test Center comprehensive Studio regression plan expanded from 2026-10-31 baseline",
-  "catalogVersion": "2026-11-29.2",
+  "catalogVersion": "2026-11-29.3",
   "tests": [
     {
       "id": "QA-AUTH-001",
@@ -2842,6 +2842,85 @@
         "Watch toggles persist and are suggestion-only; all lifecycle and publication controls remain unchanged",
         "Record Blocked rather than Pass if real upload bytes, authenticated browser or independent canonical readback are unavailable"
       ]
+    },
+    {
+      "id": "QA-HOME-3096A",
+      "title": "Immutable four-profile Home, Supabase and independent QA exact-ID parity",
+      "category": "HOME",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated tenant administrator; exact deployed Worker and Supabase projection schema versions",
+        "Normal production activity remains active; protected diagnostic capture only"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Trigger the administrator-only immutable observation refresh. Verify the fixed database timestamp, observation ID, complete four-profile Home generation, durable receipt and schema/classification versions."
+        },
+        {
+          "order": 2,
+          "instruction": "Execute all bounded census and separately classified QA partitions. Verify exact ordinals, revisions, profile membership, complete counts and exception IDs. Record total rows, per-page/partition latency and Worker memory or runtime budget evidence."
+        },
+        {
+          "order": 3,
+          "instruction": "In isolated fixtures perturb equal-count IDs, profile, revision, partition cursor, duplicate/missing/truncated coverage, overdue threshold, database timeout and QA failure; verify each cannot pass."
+        },
+        {
+          "order": 4,
+          "instruction": "Overlap normal and manual refreshes, verify monotonic generations and a newer complete Home generation does not overwrite or misrepresent the historical receipt. Compare normal polling latency before and after deployment."
+        }
+      ],
+      "expectedResults": [
+        "Exact source/Home/QA identities match for the frozen observation without pausing publishing, and no historical result is represented as current live counts",
+        "Any incomplete, conflicting or stale source, failed independent scan or genuine mismatch is Fail or Blocked, never Pass",
+        "Provider verification remains GET-only; zero output/approval/hold/schedule writes; protected admin access unchanged"
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-HOME-3096B",
+      "title": "Bounded observation isolation and ongoing Home performance",
+      "category": "HOME",
+      "severity": "High",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator; production deployment identity and explicit diagnostic scope",
+        "Verified baseline normal Home polling and database health; isolated failure fixtures"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Compare ordinary Home polling against baseline during active publishing and concurrent diagnostic scans; check cache hits, p95 response duration, database request duration and Worker memory."
+        },
+        {
+          "order": 2,
+          "instruction": "Confirm no raw full-inventory response or accumulation in an audit request; inspect page limits, per-partition coverage, cancellation and expiry handling."
+        },
+        {
+          "order": 3,
+          "instruction": "Try missing/expired observations and wrong admin scope in isolated requests; verify no fallback to live or Airtable data and no stale snapshot publication."
+        }
+      ],
+      "expectedResults": [
+        "Ordinary Home polling retains the established cache behavior and remains fast; audit reads remain bounded and fail closed",
+        "Normal QA recovery still uses live authoritative rows and current-state mutation guards; audit snapshot is never a mutation permit"
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1
     }
   ]
 }

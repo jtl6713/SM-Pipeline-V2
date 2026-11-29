@@ -40,6 +40,8 @@ import {
   listSupabaseRevisionOpenProductionRequests,
   listSupabaseContentPlatformOutputs,
   listSupabaseOverviewPack,
+  validateExceptionObservation,
+  listSupabaseExceptionObservationPage,
   syncAirtableContentRowToSupabase,
   syncAirtableOutputRowToSupabase,
   readSupabaseMaeOutput,
@@ -6875,4 +6877,32 @@ test("independent production watchdog has a gated minute owner and does not dupl
   assert.match(produce, /skipped: "request_no_longer_eligible"/);
   assert.match(produce, /enqueueStudioProductionJob\(env, requestId, \{ resume: isBlocked \}\)/);
   assert.match(worker, /studio_produce_watchdog_independent_enabled:/);
+});
+
+test("immutable observation validates expiry, row counts, and exact page identities",async()=>{
+ const now=Date.now(), id="00000000-0000-4000-8000-000000000001",profile="recAAAAAAAAAAAAAA",record="recBBBBBBBBBBBBBB";
+ const o={id,observed_at:new Date(now-1000).toISOString(),expires_at:new Date(now+899000).toISOString(),row_count:1,scope_counts:{failed:0,due:1,home:{[profile]:1}}};
+ assert.equal(validateExceptionObservation(o,id,now),o);
+ assert.throws(()=>validateExceptionObservation({...o,scope_counts:{...o.scope_counts,due:2}},id,now));
+ assert.throws(()=>validateExceptionObservation(o,"wrong",now));
+ assert.throws(()=>validateExceptionObservation(o,id,now+900000));
+ const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"test-secret"};
+ const original=globalThis.fetch;
+ let response=[{ordinal:1,output_record_id:record,payload:{airtable_record_id:record,platform:"Facebook",content_profiles:{airtable_record_id:profile}}}];
+ let seen=[];
+ globalThis.fetch=async url=>{seen.push(String(url));return Response.json(response);};
+ try{
+   const all=await listSupabaseExceptionObservationPage(env,o,{scope:"all"});
+   assert.deepEqual(all.records.map(r=>r.id),[record]);assert.equal(all.offset,null);
+   assert.match(seen[0],/observation_id=eq\.00000000-0000-4000-8000-000000000001/);
+   await listSupabaseExceptionObservationPage(env,o,{scope:"home",profileId:profile});
+   assert.match(seen[1],/home_open=eq\.true/);
+   await listSupabaseExceptionObservationPage(env,o,{scope:"due"});
+   assert.match(seen[2],/qa_due_candidate=eq\.true/);
+   response=[];
+   await assert.rejects(listSupabaseExceptionObservationPage(env,o,{scope:"due"}),/row count mismatch/);
+   await assert.rejects(listSupabaseExceptionObservationPage(env,o,{scope:"home",profileId:profile}),/row count mismatch/);
+   response=[{ordinal:1,output_record_id:record,payload:{airtable_record_id:profile}}];
+   await assert.rejects(listSupabaseExceptionObservationPage(env,o,{scope:"all"}),/Invalid frozen observation row/);
+ }finally{globalThis.fetch=original;}
 });
