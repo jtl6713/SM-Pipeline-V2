@@ -523,7 +523,7 @@ export function assertSupabaseCircuitAllowsTraffic() {
   throw new Error(`Supabase circuit open (${snap.last_error || "pool/timeout"}); try again later`);
 }
 
-export async function supabaseRest(env, pathAndQuery, { method = "GET", body = null, headers = {}, signal = null } = {}) {
+export async function supabaseRest(env, pathAndQuery, { method = "GET", body = null, headers = {}, signal = null, redirect = null } = {}) {
   const base = studioSupabaseBaseUrl(env);
   const key = String(env?.SUPABASE_SERVICE_ROLE_KEY || "").trim();
   if (!base || !key) throw new Error("Supabase is not configured");
@@ -550,6 +550,7 @@ export async function supabaseRest(env, pathAndQuery, { method = "GET", body = n
       },
       body: body == null ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
       signal: deadline || undefined,
+      ...(redirect === "manual" || redirect === "error" ? {redirect} : {}),
     });
   } catch (error) {
     noteSupabaseCircuitFailure(error);
@@ -565,6 +566,7 @@ export async function supabaseRest(env, pathAndQuery, { method = "GET", body = n
   if (!res.ok) {
     const detail = typeof parsed === "string" ? parsed.slice(0, 400) : JSON.stringify(parsed).slice(0, 400);
     const error = new Error(`Supabase ${method} ${url} failed ${res.status}: ${detail}`);
+    error.status = res.status;
     noteSupabaseCircuitFailure(error);
     throw error;
   }
