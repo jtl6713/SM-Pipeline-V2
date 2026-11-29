@@ -4791,9 +4791,9 @@ export default {
     // #3334: candidate-only listening has its own bounded scheduler owner.
     // Do not wait for legacy matching, asset transfer, or archive cooldown.
     // Preserve incident maintenance cadence, the production pause and DB circuit.
-    const guardedScheduler = windowsOutageGuardedScheduler();
+
     if (shouldRunCandidateMediaWatchCron({
-      cron: collectorCron, minute: collectorMinute, guarded: guardedScheduler,
+      cron: collectorCron, minute: collectorMinute, guarded: windowsOutageGuardedScheduler(),
       maintenance: windowsOutageMaintenancePlan(collectorCron, scheduledAt),
       paused: windowsOutageProductionPaused(), source: studioWriteSource(env),
       phase6: studioPhase6WriteSource(env), configured: studioSupabaseConfigured(env),
@@ -4806,7 +4806,7 @@ export default {
         .catch(() => console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
     }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
-    if (guardedScheduler) {
+    if (windowsOutageGuardedScheduler()) {
       if (windowsOutageState().active) console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");
       else console.info("GUARDED_SCHEDULER_ACTIVE");
       // Stage 1 permits only the minute cadence, normal bounded admission and
