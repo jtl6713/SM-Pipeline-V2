@@ -450,6 +450,8 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
     existing=field_str(output,"Voiceover_URL")
     parent_url=field_str(parent,"Voiceover_URL")
     receipt=parse_json_field(field(output,RECEIPT)) or {}
+    if not isinstance(receipt,dict):
+        raise StoryVoiceoverError("Story narration receipt malformed; reconcile before synthesis")
     exact_cache = output.get("id") in EXACT_3159_CACHED_STORIES
     if exact_cache and not exact_3159_cache_receipt(output, parent["id"], receipt):
         raise StoryVoiceoverError("Exact cached Story receipt or hold changed; no new synthesis")
