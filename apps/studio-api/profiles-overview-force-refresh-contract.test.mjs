@@ -28,7 +28,7 @@ test("manual refresh bypasses normal snapshot TTL and refreshes Ideas too", () =
   const start = functions04.indexOf("export async function runStudioProfilesOverviewForceRefresh");
   const end = functions04.indexOf("/*__STUDIO_WORKER_END:runStudioProfilesOverviewForceRefresh__*/", start);
   const force = functions04.slice(start, end);
-  assert.match(force, /buildStudioProfilesOverviewRows\(env, profiles, \{ forceIdeas: true, commitIdeas: false, preferSupabase: true \}\)/);
+  assert.match(force, /buildStudioProfilesOverviewRows\(env, profiles, \{ forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt \}\)/);
   assert.doesNotMatch(force, /studioProfilesOverviewFreshMs/);
   assert.match(functions04, /includeIdeas: missingIdeaCounts/);
   assert.match(functions04, /supabaseIdeasUsable = missingIdeaCounts && pack\.ideas_incomplete !== true/);
@@ -60,6 +60,9 @@ test("manual generation is fenced from pre-existing background rebuilds", () => 
   assert.match(functions04, /refreshState\.status === "completed"[\s\S]*cooldown_remaining_ms/);
   assert.match(functions04, /readStudioProfilesOverviewSnapshotFromR2\(env\)/);
   assert.match(functions04, /trackedBuild = build\.finally/);
+  assert.match(functions04, /publishProfilesOverviewGeneration\(env, STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY, rawSnapshot\)/);
+  assert.match(functions04, /at: observedAt/);
+  assert.match(functions04, /Forced Home refresh ownership superseded/);
 });
 
 test("scheduled overview stays on the canonical platform-dispatch eligibility function", () => {
