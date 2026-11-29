@@ -457,15 +457,11 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
         market_story_revision(output,parent)
         if existing and existing!=parent_url and not receipt:
             raise StoryVoiceoverError("Market Story has unexpected existing narration; no new synthesis")
-    if allow_generate and existing and existing!=parent_url and not receipt:
-        # Preserve explicit per-output VO, including exact incident recovery.
-        try:
-            measured=probe_audio_duration_url(existing)
-        except Exception as exc:
-            raise StoryVoiceoverError("Story-specific narration is not readable") from exc
-        if measured is not None and 2<=measured<=cap-0.1:
-            return output
-        raise StoryVoiceoverError("Story-specific narration does not fit; rework the source")
+    if existing and existing!=parent_url and not receipt:
+        # A different URL, or an audible/short clip, does not prove an owner
+        # override or the provider voice. Preserve bytes; reconcile the exact
+        # attempt instead of silently accepting it or paying for another.
+        raise StoryVoiceoverError("Story narration provenance unavailable; reconcile exact existing audio")
     from p2.elevenlabs_client import resolve_content_voice_id,synthesize_voiceover_by_id
     from p2.normalizer_client import normalize_voiceover
     from p2.constants import PIPELINE_SETTING_NORMALIZER_URL
