@@ -613,6 +613,7 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                             story_text_for_output(paid_output,paid_parent),cap)!=digest
                         or parse_json_field(field(paid_output,RECEIPT))!=claim):
                     raise StoryVoiceoverError("Story voice or claim changed before paid synthesis")
+                durable.assert_current_source(client, paid_parent)
                 raw=synthesize_voiceover_by_id(text,voice_id=voice_id,on_provider_receipt=durable.record_provider)
                 settings=pipeline_settings(client)
                 _,data=normalize_voiceover(raw,filename="story-"+digest[:16]+".mp3",

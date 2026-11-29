@@ -45,6 +45,24 @@ def _exact(settings, table, rid, select):
     return rows[0]
 
 
+def _assert_source(settings, client, parent, output_id, voice_id, expected_profile=None):
+    from p2.elevenlabs_client import resolve_content_voice_identity
+    parent_id = str(parent.get("id") or "")
+    profile_id, current_voice = resolve_content_voice_identity(parent, client=client)
+    if current_voice != voice_id or (expected_profile is not None and profile_id != expected_profile):
+        raise RuntimeError("Canonical profile narrator changed before Story claim")
+    content = _exact(settings, "content_items", parent_id, "id,airtable_record_id,content_profile_id")
+    row = _exact(settings, "platform_outputs", output_id,
+                 "airtable_record_id,content_item_id,content_profile_id,review_status,output_status,published_at,platform_post_url,final_file_url,remotion_job_id")
+    if (not content.get("id") or content.get("content_profile_id") != profile_id
+            or row.get("content_item_id") != content["id"] or row.get("content_profile_id") != profile_id
+            or str(row.get("review_status") or "").strip().lower() == "approved"
+            or str(row.get("output_status") or "").strip().lower() in {"published", "approved for publishing", "cancelled"}
+            or any(row.get(k) for k in ("published_at", "platform_post_url", "final_file_url", "remotion_job_id"))):
+        raise RuntimeError("Story generation no longer belongs to an unapproved source revision")
+    return profile_id
+
+
 class StoryGenerationClaim:
     """Insert-once ownership; an ambiguous insert can never authorize TTS."""
 
@@ -57,7 +75,7 @@ class StoryGenerationClaim:
 
     @classmethod
     def begin(cls, client, parent, output, voice_id, text, frames, fingerprint):
-        from p2.elevenlabs_client import resolve_content_voice_identity
+        from studio_produce.story_voiceover import fingerprint as story_fingerprint
         settings = _authority(client)
         parent_id, output_id = str(parent.get("id") or ""), str(output.get("id") or "")
         if (not RECORD.fullmatch(parent_id) or not RECORD.fullmatch(output_id)
@@ -65,18 +83,9 @@ class StoryGenerationClaim:
                 or not isinstance(frames, int) or not 120 <= frames <= 450
                 or not text or not voice_id):
             raise RuntimeError("Invalid Story narration claim identity")
-        profile_id, current_voice = resolve_content_voice_identity(parent, client=client)
-        if current_voice != voice_id:
-            raise RuntimeError("Canonical profile narrator changed before Story claim")
-        content = _exact(settings, "content_items", parent_id, "id,airtable_record_id,content_profile_id")
-        row = _exact(settings, "platform_outputs", output_id,
-                     "airtable_record_id,content_item_id,content_profile_id,review_status,output_status,published_at,platform_post_url,final_file_url,remotion_job_id")
-        if (not content.get("id") or content.get("content_profile_id") != profile_id
-                or row.get("content_item_id") != content["id"] or row.get("content_profile_id") != profile_id
-                or str(row.get("review_status") or "").lower() == "approved"
-                or str(row.get("output_status") or "").lower() in {"published", "approved for publishing", "cancelled"}
-                or any(row.get(k) for k in ("published_at","platform_post_url","final_file_url","remotion_job_id"))):
-            raise RuntimeError("Story generation no longer belongs to an unapproved source revision")
+        if story_fingerprint(parent_id, voice_id, text, frames / 30) != fingerprint:
+            raise RuntimeError("Story narration fingerprint mismatch")
+        profile_id = _assert_source(settings, client, parent, output_id, voice_id)
         identity = {"content_record_id": parent_id, "fingerprint": fingerprint,
                     "claim_token": str(uuid.uuid4()), "output_record_id": output_id,
                     "profile_id": profile_id, "voice_id": voice_id,
@@ -89,6 +98,18 @@ class StoryGenerationClaim:
                 or rows[0].get("state") != "claimed"):
             raise RuntimeError("Story narration generation already claimed or ambiguous; reconcile, never retry")
         return cls(settings, identity)
+
+    def assert_current_source(self, client, parent):
+        if self.state != "claimed" or parent.get("id") != self.identity["content_record_id"]:
+            raise RuntimeError("Story paid-generation claim is not current")
+        _assert_source(self.settings, client, parent, self.identity["output_record_id"],
+                       self.identity["voice_id"], self.identity["profile_id"])
+        path = TABLE + "?" + "&".join(_eq(k,self.identity[k]) for k in ("content_record_id","fingerprint","claim_token")) + "&limit=2"
+        rows = _rest(self.settings, path, "GET")
+        if (not isinstance(rows,list) or len(rows)!=1 or rows[0].get("state")!="claimed"
+                or any(rows[0].get(k)!=v for k,v in self.identity.items())
+                or rows[0].get("provider_receipt") is not None or rows[0].get("normalized_sha256") is not None):
+            raise RuntimeError("Story paid-generation ownership readback failed")
 
     def _transition(self, state, **fields):
         path = TABLE + "?" + "&".join(_eq(k,self.identity[k]) for k in ("content_record_id","fingerprint","claim_token"))

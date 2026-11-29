@@ -8,22 +8,27 @@ from urllib.parse import parse_qs
 import pytest
 
 from studio_produce import story_generation_claim as claims
+from studio_produce.story_voiceover import fingerprint
 
 PARENT="rec00000000000001"
 OUTPUT="rec00000000000002"
 PROFILE="00000000-0000-4000-8000-000000000001"
-DIGEST="a"*64
+DIGEST=fingerprint(PARENT,"voice-id","Story text.",300/30)
 
 class Store:
     def __init__(self):
         self.rows={}
         self.lock=Lock()
+        self.output_updates={}
     def rest(self,settings,path,method,body=None,prefer=None):
         with self.lock:
             if method=="GET" and path.startswith("content_items?"):
                 return [{"id":"parent","airtable_record_id":PARENT,"content_profile_id":PROFILE}]
             if method=="GET" and path.startswith("platform_outputs?"):
-                return [{"airtable_record_id":OUTPUT,"content_item_id":"parent","content_profile_id":PROFILE}]
+                return [{"airtable_record_id":OUTPUT,"content_item_id":"parent","content_profile_id":PROFILE,**self.output_updates}]
+            if method=="GET" and path.startswith(claims.TABLE+"?"):
+                q=parse_qs(path.partition("?")[2]); q.pop("limit",None)
+                return [deepcopy(row) for row in self.rows.values() if all(str(row.get(k))==v[0][3:] for k,v in q.items())]
             if method=="POST":
                 key=(body["content_record_id"],body["fingerprint"])
                 if key in self.rows:
@@ -97,3 +102,26 @@ def test_wrong_voice_or_missing_provider_identity_is_not_verification(store):
     c.fail()
     with pytest.raises(RuntimeError,match="already claimed"):
         begin()
+
+
+def test_wrong_fingerprint_cannot_claim(store):
+    with pytest.raises(RuntimeError,match="fingerprint mismatch"):
+        claims.StoryGenerationClaim.begin(SimpleNamespace(),{"id":PARENT},{"id":OUTPUT},"voice-id","Story text.",300,"a"*64)
+    assert not store.rows
+
+
+@pytest.mark.parametrize("changed",[{"review_status":"Approved"},{"output_status":"Published"},{"content_profile_id":"wrong"},{"remotion_job_id":"job"}])
+def test_source_change_before_paid_call_fails_closed(store,changed):
+    claim=begin()
+    claim.assert_current_source(SimpleNamespace(),{"id":PARENT})
+    store.output_updates.update(changed)
+    with pytest.raises(RuntimeError,match="unapproved source revision"):
+        claim.assert_current_source(SimpleNamespace(),{"id":PARENT})
+    assert next(iter(store.rows.values()))["state"]=="claimed"
+
+
+def test_missing_or_changed_claim_before_paid_call_fails_closed(store):
+    claim=begin()
+    next(iter(store.rows.values()))["state"]="failed"
+    with pytest.raises(RuntimeError,match="ownership readback failed"):
+        claim.assert_current_source(SimpleNamespace(),{"id":PARENT})

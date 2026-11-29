@@ -17,6 +17,7 @@ create table if not exists public.studio_story_narration_claims (
   primary key (content_record_id,fingerprint)
 );
 alter table public.studio_story_narration_claims enable row level security;
-revoke all on public.studio_story_narration_claims from public,anon,authenticated;
-grant select,insert,update on public.studio_story_narration_claims to service_role;
+revoke all on public.studio_story_narration_claims from public,anon,authenticated,service_role;
+grant select,insert on public.studio_story_narration_claims to service_role;
+grant update (state,provider_receipt,normalized_sha256,updated_at) on public.studio_story_narration_claims to service_role;
 comment on table public.studio_story_narration_claims is 'Immutable generation identity; no automatic expiry, delete or retry. Only exact owner-token state transitions.';
