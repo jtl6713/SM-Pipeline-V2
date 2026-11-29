@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildDashboardSnapshot,dashboardPage} from './home-dashboard-v2-projection.mjs';
+import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
 import {strictDashboardScan,dashboardOutputMode} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
@@ -46,7 +46,7 @@ test('scope filters and unavailable evidence are explicit',()=>{
  assert.equal(panel(snap,'ideas').total.count,1);
  assert.equal(panel(snap,'upcoming').days.length,14);
  assert.equal(panel(snap,'upcoming').days[0].total.count,1);
- assert.equal(panel(snap,'factory').points[1].count,null);
+ assert.equal(panel(snap,'factory').extras[1].count,null);
  assert.throws(()=>build({profileId:id(999)}));
  assert.throws(()=>build({days:10}));
 });
@@ -88,4 +88,14 @@ test('output mode comes only from the verified #3094 typed owner chain',()=>{
  const dedicated=structuredClone(row);dedicated.content_items.production_requests.idea_candidates.production_source='finished_video';
  assert.equal(dashboardOutputMode(dedicated),null);
  assert.equal(dashboardOutputMode({production_mode:'manual'}),null);
+});
+
+test('Factory package evidence distinguishes actual review readiness, revision and missing assets',()=>{
+ const ready=output(41,{output_status:'Ready for Review',review_status:'Review Sent',render_status:'Rendered',final_file_url:'https://media.chicagoshining.com/video.mp4',thumbnail_url:'https://media.chicagoshining.com/cover.jpg',output_caption:'Caption',studio_state:'Ready for Review'});
+ assert.equal(factoryDashboardEvidence(ready).stage,'Ready for approval');
+ assert.equal(factoryDashboardEvidence({...ready,final_file_url:null}).stage,'Blocked review package');
+ assert.equal(factoryDashboardEvidence({...ready,review_status:'Changes Requested'}).stage,'Repair / revision indicated');
+ assert.equal(factoryDashboardEvidence({...ready,review_status:'Approved'}),null);
+ assert.equal(factoryDashboardEvidence({...ready,output_status:'In Production',render_status:'Rendering',studio_state:'Rendering'}),null);
+ assert.equal(factoryDashboardEvidence({...ready,output_notes:'origin=az-finished-video'}),null);
 });

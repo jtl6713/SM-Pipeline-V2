@@ -1,6 +1,7 @@
 // #3289: read-only snapshot projection. Membership and counts originate from
 // the same arrays. Unsupported evidence is explicit, not a synthetic zero.
-import {homeIdeaContribution,homeOutputContribution,homeApprovedExceptionKind,homeApprovedUpcomingAt,homeApprovedUnpublished,homeOwnerManualActionReason,homeIsUnpublishedFailure,homeOutputInProduction,homeAwaitingApprovalVisible,homeManualPublishHold,HOME_PLATFORMS} from './profile-summary-classification.mjs';
+import {evaluateReviewPackage,formalFactoryApprovalReady} from './review-package-readiness.mjs';
+import {homeMappedApprovalRecord,homeIdeaContribution,homeOutputContribution,homeApprovedExceptionKind,homeApprovedUpcomingAt,homeApprovedUnpublished,homeOwnerManualActionReason,homeIsUnpublishedFailure,homeOutputInProduction,homeAwaitingApprovalVisible,homeManualPublishHold,HOME_PLATFORMS} from './profile-summary-classification.mjs';
 import {productionRouting} from './production-mode-policy.mjs';
 import {MAE_PRIORITY_SCHEDULE_WINDOWS,maeTimeZoneFromTheme,maeNormalizeTimeZone,maeZonedDateTimeParts,maeCivilKey,maeAddCivilDays} from './mae-schedule.mjs';
 const lower=v=>String(v??'').trim().toLowerCase();
@@ -29,6 +30,20 @@ function productionStage(r){
  if(state==='retry pending'||r.meta_repair_required===true)return 'Recovery indicated';
  if(status==='in production'||state==='in production')return 'In production (stage unverified)';
  return 'Other / stage unverified';
+}
+// Factory review candidates are not every in-production output. Preserve the
+// established visible count, and identify only explicit review-package evidence.
+export function factoryDashboardEvidence(r){
+ if(!r||r.test_run_id||lower(r.review_status)==='approved'||confirmedPublic(r))return null;
+ const notes=String(r.output_notes||'')+' '+String(r.production_notes||'');
+ if(/origin=az-finished-video/i.test(notes)||(/az-auto-queue=1/i.test(notes)&&/ez-input=finished-video/i.test(notes)))return null;
+ if(!['ready for review','changes requested'].includes(lower(r.output_status))&&lower(r.review_status)!=='changes requested'&& !homeAwaitingApprovalVisible(r))return null;
+ const record=homeMappedApprovalRecord(r),readiness=evaluateReviewPackage(record);
+ if(formalFactoryApprovalReady(record,readiness)&&homeAwaitingApprovalVisible(r))return {stage:'Ready for approval',readiness};
+ if(r.meta_repair_required===true||readiness.reason==='revision_held'||readiness.reason==='required_processing_failed')return {stage:'Repair / revision indicated',readiness};
+ if(readiness.reason==='incomplete_review_package'||readiness.readiness==='FAILED')return {stage:'Blocked review package',readiness};
+ if(homeAwaitingApprovalVisible(r))return {stage:'Held / preview-only review',readiness};
+ return {stage:'Review readiness unverified',readiness};
 }
 function confirmedPublic(r){
  return Boolean(r.published_at||r.platform_post_url||r.manual_published_url)||lower(r.output_status)==='published'||lower(r.publish_status)==='published'||lower(r.studio_state)==='published'||(r.platform==='YouTube'&&lower(r.youtube_upload_status)==='uploaded'&&lower(r.youtube_privacy_status)==='public'&&r.youtube_video_id);
@@ -67,6 +82,9 @@ export function buildDashboardSnapshot(source,profiles,{now=Date.now(),generatio
  const active=outputs.filter(homeOutputInProduction);
  const failed=outputs.filter(homeIsUnpublishedFailure);
  const approval=outputs.filter(homeAwaitingApprovalVisible);
+ const factoryEvidence=new Map(outputs.map(r=>[r.id,factoryDashboardEvidence(r)]).filter(([,e])=>e));
+ const factoryCandidates=outputs.filter(r=>factoryEvidence.has(r.id));
+ const factoryLabels=['Ready for approval','Held / preview-only review','Repair / revision indicated','Blocked review package','Review readiness unverified'];
  const approved=outputs.filter(r=>publishStage(r,now));
  const legacyApproved=outputs.filter(r=>homeApprovedUnpublished(r,now)&&HOME_PLATFORMS.includes(r.platform));
  const productionLabels=['Queued','Preparing','Rendering','Recovery indicated','Blocked','In production (stage unverified)','Other / stage unverified'];
@@ -104,7 +122,7 @@ export function buildDashboardSnapshot(source,profiles,{now=Date.now(),generatio
  const panels=[
   {id:'ideas',title:'Ideas',kind:'donut',note:'Unpromoted idea records. Unknown mode is not treated as automatic or manual. Platform and output type filters do not apply to ideas.',total:point('ideas.total','Unpromoted ideas',ideas,'idea'),segments:partition('ideas',ideas,['automatic','manual','unknown'],modeOf,'idea',colors)},
   {id:'production',title:'Production',kind:'donut',note:'Active unfinished platform outputs, excluding failed and held records. Mode comes from the verified typed owner chain; missing/conflicting ownership is unknown. Live producer/lease evidence is not included.',total:point('production.total','Active outputs',active,'output'),segments:partition('production',active,productionLabels,productionStage,'output',{'Blocked':'red','Recovery indicated':'amber','Other / stage unverified':'gray','In production (stage unverified)':'gray'}),extras:[point('production.mode.auto','Automatic active outputs',active.filter(r=>r.production_mode==='automatic'),'output','blue'),point('production.mode.manual','Manual active outputs',active.filter(r=>r.production_mode==='manual'),'output','purple'),point('production.mode.unknown','Unclassified active outputs',active.filter(r=>!r.production_mode),'output','gray'),point('production.failures','Unpublished failures (all stages)',failed,'output','red')]},
-  {id:'factory',title:'Approval Factory',kind:'bars',note:'Existing Factory-visible approval predicate. Quality, repair and blocked sublanes need separate authoritative evidence.',points:[point('factory.approval','Awaiting approval / Needs Eyes',approval,'output','amber'),missing('Awaiting quality validation'),missing('Awaiting repair'),missing('Blocked')]},
+  {id:'factory',title:'Approval Factory',kind:'donut',note:'Review candidates partitioned by the existing package readiness and formal approval predicates. Existing Needs Eyes count remains separate. Record evidence does not prove live Quality Agent activity.',total:point('factory.total','Review candidates',factoryCandidates,'output'),segments:partition('factory.stage',factoryCandidates,factoryLabels,r=>factoryEvidence.get(r.id).stage,'output',{'Ready for approval':'green','Held / preview-only review':'purple','Repair / revision indicated':'amber','Blocked review package':'red','Review readiness unverified':'gray'}),extras:[point('factory.approval','Existing Needs Eyes inventory',approval,'output','amber'),missing('Awaiting live quality validation')]},
   {id:'publishing',title:'Publishing status',kind:'donut',note:'Final-approved unpublished outputs, including holds and failures. Legacy approved inventory is a separate count; ambiguous states are labeled.',total:point('publishing.total','Approved unpublished (expanded scope)',approved,'output'),segments:partition('publishing',approved,pubLabels,r=>publishStage(r,now),'output',{'Approved past due':'red','Approved no date':'amber','Failed (approved output)':'red','Publishing hold':'purple','Other / confirmation required':'gray'}),extras:[point('publishing.legacy','Existing Home approved inventory',legacyApproved,'output')]},
   {id:'upcoming',title:'Upcoming publications',kind:'stacked',note:'Future approved calendar dates in each profile’s scheduling timezone; overflow is separate. Select one profile and platform to check observed standard MAE opportunities.',days:upcoming},
   {id:'attention',title:'Needs Attention',kind:'bars',note:'Categories can overlap. Distinct total counts each output once; uninstrumented categories are unavailable.',total:point('attention.total','Distinct legacy exceptions',attentionRows,'output','red'),points:[...attention.map(([id,label,f,tone])=>point('attention.'+id,label,outputs.filter(f),'output',tone)),missing('Stalled jobs'),missing('Missing media'),missing('Quality validation failed'),missing('Infrastructure issues')]}
