@@ -206,8 +206,7 @@ try {
  report.youtube_candidates=[];
  for(const candidate of candidates){
   let response;
-  let first;
- try{response=await probe(candidate.route);}catch(error){report.youtube_candidates.push({output_id:candidate.id,status:'unavailable',reason:String(error?.message||error).slice(0,130)});continue;}
+  try{response=await probe(candidate.route);}catch(error){report.youtube_candidates.push({output_id:candidate.id,status:'unavailable',reason:String(error?.message||error).slice(0,130)});continue;}
   const body=response.body||{};
   report.youtube_candidates.push({
    output_id:candidate.id,record_id:candidate.record,http_status:response.status,
@@ -223,6 +222,7 @@ try {
  }
  // One explicit immutable observation, not a retry against a moving dataset.
  // Wait only on the existing Home refresh lease/cooldown; publishing continues.
+ let first;
  try {
    let operationId=null;
    for(let attempt=0;attempt<90;attempt++){
