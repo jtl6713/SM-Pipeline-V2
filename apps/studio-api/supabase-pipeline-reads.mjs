@@ -4231,6 +4231,84 @@ export async function listSupabaseContentPlatformOutputs(env, contentAirtableId,
   })).filter((row) => row?.id);
 }
 
+// Explicit administrator audit only. Normal production reads never create snapshots.
+export function validExceptionObservationId(value) {
+  return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function validateExceptionObservation(meta, expectedId = null) {
+  if (!meta || !validExceptionObservationId(meta.id) || (expectedId && meta.id !== expectedId)
+      || !Number.isFinite(Date.parse(meta.observed_at)) || Date.parse(meta.expires_at) <= Date.now()
+      || !Number.isFinite(Date.parse(meta.expires_at))
+      || !Number.isInteger(meta.source_count) || meta.source_count < 1 || meta.source_count > 12000
+      || ["home_count","failure_count","due_count"].some(k => !Number.isInteger(meta[k]) || meta[k] < 0 || meta[k] > meta.source_count))
+    throw new Error("Exception observation missing, expired or incomplete");
+  return meta;
+}
+export async function captureExceptionObservation(env) {
+  if (studioWriteSource(env) !== "supabase") throw new Error("Supabase observation authority required");
+  const meta = await supabaseRest(env, "rpc/capture_studio_exception_observation", {method:"POST",body:{},headers:{Prefer:"return=representation"}});
+  return validateExceptionObservation(meta);
+}
+export async function readExceptionObservation(env, id) {
+  if (!validExceptionObservationId(id) || studioWriteSource(env) !== "supabase") throw new Error("Invalid exception observation authority or ID");
+  const rows = await supabaseRest(env, "studio_exception_observations?id=eq."+encodeURIComponent(id)+"&select=*&limit=2");
+  if (!Array.isArray(rows) || rows.length !== 1) throw new Error("Exact exception observation unavailable");
+  return validateExceptionObservation(rows[0],id);
+}
+export async function releaseExceptionObservation(env, id) {
+  if (!validExceptionObservationId(id) || studioWriteSource(env) !== "supabase") throw new Error("Invalid exception observation release");
+  const rows = await supabaseRest(env,"studio_exception_observations?id=eq."+encodeURIComponent(id),
+    {method:"DELETE",headers:{Prefer:"return=representation"}});
+  if (!Array.isArray(rows) || rows.length !== 1 || rows[0].id !== id) throw new Error("Exact observation release not verified");
+  return true;
+}
+export async function listExceptionObservationPage(env, meta, scope, {limit=100,offset=0,signal=null}={}) {
+  validateExceptionObservation(meta);
+  const scopes={source:["source_count",""],home:["home_count","&home_candidate=eq.true"],
+    failure:["failure_count","&failure_candidate=eq.true"],due:["due_count","&due_candidate=eq.true"]};
+  const entry=scopes[scope];
+  if(!entry)throw new Error("Unknown exception observation scope");
+  const [countKey,filter]=entry;
+  const count=meta[countKey];
+  const start=Number(offset||0);
+  const size=Math.max(1,Math.min(500,Number(limit)||100));
+  if(!Number.isInteger(start)||start<0||start>count)throw new Error("Invalid observation page");
+  if(start===count)return {records:[],offset:null};
+  const page=await supabaseRest(env,"studio_exception_observation_rows?observation_id=eq."+encodeURIComponent(meta.id)
+    +filter+"&select=record_id,row_data&order=record_id.asc&limit="+size+"&offset="+start,{signal});
+  const expected=Math.min(size,count-start);
+  if(!Array.isArray(page)||page.length!==expected)throw new Error("Exception observation page incomplete");
+  const records=page.map(item=>{
+    const raw=item?.row_data;
+    if(!raw||raw.airtable_record_id!==item.record_id)throw new Error("Observation row identity mismatch");
+    // Preserve the exact production Home vs QA projections rather than make
+    // both paths agree by feeding them a new common shaped row.
+    const cols=(scope==="home"?OVERVIEW_OUTPUT_SELECT:QA_CENSUS_OUTPUT_SELECT).split(",").filter(k=>/^[a-z_0-9]+$/.test(k));
+    const row=Object.fromEntries(cols.map(k=>[k,raw[k]]));
+    row.content_profiles=raw.content_profiles;
+    if(scope!=="home")row.content_items=raw.content_items;
+    if(scope==="home")return airtableShapedOutputFromSupabase(flattenOutputRow(row));
+    return shapeDeskHealRecord(row);
+  });
+  return {records,offset:start+expected<count?String(start+expected):null};
+}
+async function listExceptionObservationHomeRows(env, meta, signal) {
+  const rows=[];
+  const seen=new Set();
+  let offset=0;
+  do {
+    const page=await listExceptionObservationPage(env,meta,"home",{limit:500,offset,signal});
+    for(const row of page.records){
+      if(!row.id||seen.has(row.id))throw new Error("Duplicate Home observation identity");
+      seen.add(row.id);rows.push(row);
+    }
+    offset=page.offset;
+  } while(offset!==null);
+  if(rows.length!==meta.home_count)throw new Error("Home observation scope incomplete");
+  return stripDeletedDuplicateOutputRecords(rows);
+}
+
 /** One page of a Platform Output census. Offset is a raw row count. */
 export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 0, filterFormula = "" } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase output census is not configured");
@@ -4595,7 +4673,7 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
   };
 }
 
-export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], outputLimit = 10000, ideaLimit = 10000, includeIdeas = true } = {}) {
+export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], outputLimit = 10000, ideaLimit = 10000, includeIdeas = true, exceptionObservation = null } = {}) {
   const ids = (profileAirtableIds || []).map((id) => String(id || "").trim()).filter(Boolean);
   if (!ids.length) return { outputs: [], ideas: [], profilesMissing: true };
 
@@ -4632,7 +4710,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       "or=(output_status.is.null,and(output_status.neq.Published,output_status.neq.Cancelled))",
       "or=(publish_status.is.null,publish_status.neq.Published)",
     ].join("&");
-    const outputPromise = Promise.all(uuids.map((uuid) => supabaseRestAll(
+    const outputPromise = exceptionObservation ? Promise.resolve([]) : Promise.all(uuids.map((uuid) => supabaseRestAll(
       env,
       `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast,airtable_record_id.asc`,
       { pageSize: 1000, maxRows: outCeiling, headers: pageHeaders, signal },
@@ -4652,7 +4730,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
         );
       })
       : Promise.resolve([]);
-    const [outputGroups, ideaResult] = await Promise.all([outputPromise, ideaPromise]);
+    const [outputGroups, ideaResult, observedOutputs] = await Promise.all([outputPromise, ideaPromise, exceptionObservation ? listExceptionObservationHomeRows(env,exceptionObservation,signal) : Promise.resolve(null)]);
     const outputRows = outputGroups.flat();
     let ideaRows = Array.isArray(ideaResult) ? ideaResult : [];
     const ideasIncomplete = includeIdeas && !Array.isArray(ideaResult);
@@ -4706,10 +4784,10 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
 
     return {
       profilesMissing: false,
-      outputs: stripDeletedDuplicateOutputRecords((outputRows || []).map(shapeOutput)),
+      outputs: observedOutputs || stripDeletedDuplicateOutputRecords((outputRows || []).map(shapeOutput)),
       ideas: (ideaRows || []).map(shapeIdea),
       ideas_incomplete: ideasIncomplete,
-      output_count: (outputRows || []).length,
+      output_count: observedOutputs ? observedOutputs.length : (outputRows || []).length,
       idea_count: ideasIncomplete ? 0 : (ideaRows || []).length,
     };
   } catch (error) {
