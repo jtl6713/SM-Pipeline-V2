@@ -46,6 +46,59 @@ def music_windows(mix,stem):
             hits.append(round(start/RATE,2))
     return hits,lag/RATE
 
+
+def stem_evidence(mix, stem):
+    # Discover offsets on first half of disjoint two-second windows, then
+    # independently validate the second half. A quiet or missing stem never
+    # constitutes proof of absence. Require a common offset across windows.
+    block=2*RATE
+    candidates={}
+    for start in range(0,min(len(mix),len(stem))-block+1,block):
+        end=start+RATE
+        lag=max(range(-MAX_LAG,MAX_LAG+1),key=lambda d:score(mix,stem,start,end,d,16)[0])
+        c,g,r=score(mix,stem,start,end,lag)
+        c2,g2,r2=score(mix,stem,end,end+RATE,lag)
+        if min(c,c2)>=0.20 and min(g,g2)>=0.025 and min(r,r2)>=0.002:
+            candidates.setdefault(lag,[]).append(start)
+    if not candidates:
+        return {"proven":False,"windows":[],"lag_samples":0}
+    lag=max(candidates,key=lambda d:sum(len(v) for k,v in candidates.items() if abs(k-d)<=2))
+    windows=[]
+    for start in range(0,min(len(mix),len(stem))-block+1,block):
+        c,g,r=score(mix,stem,start,start+RATE,lag)
+        c2,g2,r2=score(mix,stem,start+RATE,start+block,lag)
+        if min(c,c2)>=0.20 and min(g,g2)>=0.025 and min(r,r2)>=0.002:
+            windows.append({"seconds":start/RATE,"gain":g,"validation_correlation":c2})
+    return {"proven":len(windows)>=2,"windows":windows,"lag_samples":lag}
+
+def residual_after_voice(mix,voice,evidence):
+    # Only subtract gain learned on the discovery half; never fit on the
+    # validation half. Unverified windows are left untouched.
+    out=array("f",mix)
+    if not evidence["proven"]: return out
+    lag=evidence["lag_samples"]
+    for w in evidence["windows"]:
+        start=int(w["seconds"]*RATE)+RATE
+        for i in range(max(start,lag,0),min(start+RATE,len(out),len(voice)+lag)):
+            out[i]-=w["gain"]*voice[i-lag]
+    return out
+
+def source_separation_synthetic():
+    rng=random.Random(13096)
+    music=[rng.gauss(0,.10) for _ in range(RATE*12)]
+    voice=[rng.gauss(0,.12) for _ in range(RATE*12)]
+    other=[rng.gauss(0,.10) for _ in range(RATE*12)]
+    lag=19
+    mix=[.9*voice[i]+(.35*music[i-lag] if i>=lag else 0) for i in range(len(music))]
+    v=stem_evidence(mix,voice)
+    assert v["proven"] and v["lag_samples"]==0
+    assert stem_evidence(residual_after_voice(mix,voice,v),music)["proven"]
+    assert not stem_evidence(mix,other)["proven"]
+    assert not stem_evidence([0.0]*len(mix),voice)["proven"]
+    # One matching two-second excerpt is not sufficient.
+    assert not stem_evidence(voice[:2*RATE]+other[2*RATE:],voice)["proven"]
+    print("ISSUE3096_SOURCE_SEPARATION=PASS")
+
 def synthetic():
     rng=random.Random(3096)
     music=[rng.gauss(0,0.1) for _ in range(RATE*12)]
@@ -57,6 +110,7 @@ def synthetic():
     assert len(music_windows(noise,music)[0])<2
     assert len(music_windows([0.0]*len(music),music)[0])==0
     print("ISSUE3096_STDLIB_MUSIC_ATTRIBUTION=PASS")
+    source_separation_synthetic()
 
 import os, re, tempfile
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
@@ -74,6 +128,26 @@ def drive_id(url):
     m=re.fullmatch(r"https://drive\.google\.com/file/d/([A-Za-z0-9_-]+)/view",url or "")
     require(m is not None,"final_drive_identity_invalid")
     return m.group(1)
+def bounded_cdn(url,limit,mime_prefix):
+    import requests
+    require(re.fullmatch(r"https://media\.chicagoshining\.com/studio/previews/[A-Za-z0-9_./-]+",url) is not None,"cdn_identity_invalid")
+    with requests.get(url,stream=True,allow_redirects=False,timeout=(10,40)) as res:
+        require(res.status_code==200 and res.headers.get("Content-Type","").startswith(mime_prefix),"cdn_media_unavailable")
+        data=bytearray()
+        for chunk in res.iter_content(65536):
+            data.extend(chunk)
+            require(len(data)<=limit,"cdn_media_too_large")
+        require(bool(data),"cdn_media_unavailable")
+        return bytes(data)
+
+def narration_source(client,url):
+    m=re.fullmatch(r"https://drive\.google\.com/uc\?id=([A-Za-z0-9_-]+)&export=download",url)
+    if m:
+        data,mime=client.download_file(m.group(1))
+        require(str(mime).startswith("audio/") and 0<len(data)<=40*1024*1024,"voice_source_invalid")
+        return data
+    return bounded_cdn(url,40*1024*1024,"audio/")
+
 def main():
     import requests
     from dotenv import load_dotenv
@@ -118,6 +192,26 @@ def main():
                     mix=pcm(p)
                     hits,lag=music_windows(mix,cache[x["asset"]])
                     r.update(music_windows=hits,lag_seconds=lag,music_signal_proven=len(hits)>=2,source_duration_seconds=proof["duration_seconds"],planned_duration_seconds=float(x["target_seconds"]),duration_matches_plan=abs(r["seconds"]-float(x["target_seconds"]))<0.1,frames_match_approved=r["frames"]==x["frames"],voiceover_not_verified=True)
+                    # Independent pinned narration and preview evidence; preserve successful
+                    # final/music results even if either auxiliary read is unavailable.
+                    try:
+                        require(f.get("Voiceover_URL")==x["voice"],"voice_identity_changed")
+                        vd=narration_source(client,x["voice"])
+                        vp=Path(td)/(str(x["n"])+".voice")
+                        vp.write_bytes(vd)
+                        voice=pcm(vp); vp.unlink()
+                        ve=stem_evidence(mix,voice)
+                        direct=stem_evidence(mix,cache[x["asset"]])
+                        residual=stem_evidence(residual_after_voice(mix,voice,ve),cache[x["asset"]])
+                        r.update(voiceover_not_verified=not ve["proven"],voiceover_signal_proven=ve["proven"],voiceover_sha256=hashlib.sha256(vd).hexdigest(),voiceover_decoded_seconds=len(voice)/RATE,voiceover_evidence=ve,music_direct_evidence=direct,music_voice_residual_evidence=residual,music_signal_proven=bool(r["music_signal_proven"] or direct["proven"] or residual["proven"]))
+                    except Exception:
+                        r["voiceover_probe_unavailable"]=True
+                    try:
+                        preview=bounded_cdn(x["preview"],100*1024*1024,"video/")
+                        ph=hashlib.sha256(preview).hexdigest()
+                        r.update(preview_sha256=ph,preview_byte_identical_to_final=ph==r["final_sha256"],publish_asset_url_present=bool(o.get("publish_asset_url")))
+                    except Exception:
+                        r["preview_probe_unavailable"]=True
                     require(read("platform_outputs",params)==o,"canonical_revision_changed")
                     r["verified"]=True
                 except Exception as e:
