@@ -26,6 +26,8 @@ jobs:
       - run: |
           node --check repair/scripts/issue3334-ideas-live-watch.mjs
           node --test repair/scripts/issue3334-ideas-live-watch.test.mjs
+          node --test apps/studio-web/idea-candidate-media-actions.test.mjs
+          node --test apps/studio-api/qa-http.test.mjs
   live:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: hermetic
