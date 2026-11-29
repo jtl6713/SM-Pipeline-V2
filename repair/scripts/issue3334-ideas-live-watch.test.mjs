@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {runWatchAcceptance} from "./issue3334-ideas-live-watch.mjs";
+import {runWatchAcceptance,watchBridgeAction} from "./issue3334-ideas-live-watch.mjs";
 const fixture=({existingWatch=false,failEnable=false,failStop=false,drift=false}={})=>{
  const themes=["chicago","la","miami","nyc"],numbers=[2523,2533,2543,2553];
  const profiles=themes.map((theme,i)=>({theme,id:"recProfile"+i,active:true}));
@@ -48,4 +48,12 @@ test("cleanup error or lifecycle drift stops the remaining profiles",async()=>{
   assert.equal(r.ok,false);assert.equal(r.results.length,1);assert.equal(r.results[0].restored,false);
   assert.ok(f.writes.every(([i])=>i===0));
  }
+});
+
+test("readiness and mutation require the exact token, path and method",()=>{
+ const token="x".repeat(48),req=(method,path,secret=token)=>new Request("https://example.test"+path,{method,headers:{"X-3334-Acceptance-Token":secret}});
+ assert.equal(watchBridgeAction(req("GET","/ready"),token),"ready");
+ assert.equal(watchBridgeAction(req("POST","/acceptance"),token),"acceptance");
+ for(const request of [req("POST","/ready"),req("GET","/acceptance"),req("POST","/acceptance?x=1"),req("GET","/ready","wrong"),new Request("https://example.test/ready")])assert.equal(watchBridgeAction(request,token),null);
+ assert.equal(watchBridgeAction(req("GET","/ready","short"),"short"),null);
 });

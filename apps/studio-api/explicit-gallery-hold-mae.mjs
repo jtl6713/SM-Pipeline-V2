@@ -1,9 +1,17 @@
-// #3096: only the six independently audited, already approved native galleries.
+// #3096: only the independently audited, already approved native galleries.
 import { planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 export const EXPLICIT_GALLERY_HOLD_EVIDENCE="Studio_Explicit_Gallery_Hold_Evidence_3096";
-const exact=new Map([[10395,"recBr7LBeegx0jBz3"],[10396,"recbcJJ2oqJsBiDgG"],[10416,"recwhWDbOaVitRWop"],[10420,"recNimqvFhPcQA6Ys"],[10424,"rec5rWGZ6TuLtLu44"],[10427,"recqpfjbIQQrRZ4ZO"]]);
+const exact=new Map([[10038,"recFFqtIBJ5SDiyH7"],[10395,"recBr7LBeegx0jBz3"],[10396,"recbcJJ2oqJsBiDgG"],[10416,"recwhWDbOaVitRWop"],[10420,"recNimqvFhPcQA6Ys"],[10424,"rec5rWGZ6TuLtLu44"],[10427,"recqpfjbIQQrRZ4ZO"]]);
+const CLOUD_GATE=Object.freeze({number:10038,record:"recFFqtIBJ5SDiyH7",profile:"recT2rbKX3MF7cVFU",item:"rech2nFqqgXBSunCA",mediaCommit:"258337c5976c7ba8a14bf36c9733ea884622147c",mediaRun:"46302728876",fenceRun:"46302728876",
+  approved:"2026-11-17T03:33:54.425Z",dispatch:"2026-11-17T03:33:56.261Z",slot:"2026-11-26T11:30:00.000Z",
+  slides:[
+    ["recXLf8gvgEDyfSmN","recmDbf8CrGDZjABx","1ciUYGI4xaV1gk3M74DQYsBFCOJxv6Qne","0e795ab50ea3d5ef200df1503418e1e4ff5a56148d15e897a4d31ae05062d755"],
+    ["recINWz6uarT0TpkU","recwMoE0hUZyj5eCj","1ZLD-F-ZV2YHN3Lur4c2FEAj12v2h4n5z","2b8e7d72679e211b72e6a7f2b9d81a9c34a303317aba2fb6c086a70a90855616"],
+    ["recxtnzb8xNB497yp","recWZ08N6TvtBMEz1","1i0K8bgnjUTC6AThahIgKPH8GaH6QrNGS","ce61f7aee48f059e0f74e4247c01d508a84b047de57fd28946bb912372251a24"],
+    ["recqQa2szpVeoKrcu","rec7g876W9P2lnTqq","1Aq5iwKW_cBAmx_w1ZeMBROqhlNbE2I1y","893f4655167955f846861f383386e1a7f96c5576af2ce195c35f446d87b43048"]
+  ]});
 const ms=v=>Date.parse(String(v||""));
 const same=(a,b)=>Number.isFinite(ms(a))&&ms(a)===ms(b);
 const has=v=>v!=null&&String(v).trim()!=="";
@@ -12,13 +20,33 @@ const rid=v=>/^rec[A-Za-z0-9]{14}$/.test(String(v||""));
 const response=v=>v!=null&&v!==false&&(typeof v==="object"?Object.keys(v).length>0:!["","null","{}","[]"].includes(String(v).trim()));
 export function explicitGalleryHoldMaeEvidence(entry,nowMs){
   const r=entry?.row,f=entry?.record?.fields,b=r?.error_messages,e=b?.[EXPLICIT_GALLERY_HOLD_EVIDENCE];
+  const cloud=r?.output_number===CLOUD_GATE.number;
+  const audit=cloud?CLOUD_GATE:{profile:"recgtK8Z7eNADNtVy",mediaCommit:"91f263b634e0ef69a0ae5a9dc22415343af74a12",mediaRun:"46273389681"};
   if(!r||!f||!e||e.version!=="issue-3096-explicit-gallery-hold-v1"||exact.get(r.output_number)!==r.airtable_record_id||
-    entry.record.id!==r.airtable_record_id||entry.profileId!=="recgtK8Z7eNADNtVy"||!r.content_item_id||!r.content_profile_id||
+    entry.record.id!==r.airtable_record_id||entry.profileId!==audit.profile||!r.content_item_id||!r.content_profile_id||
     e.output_record_id!==r.airtable_record_id||e.output_number!==r.output_number||e.profile_record_id!==entry.profileId||
     e.platform!==r.platform||e.output_type!==r.platform_output_type||e.content_item_id!==r.content_item_airtable_id||
-    e.media_audit_commit!=="91f263b634e0ef69a0ae5a9dc22415343af74a12"||e.media_audit_run!=="46273389681"||
+    e.media_audit_commit!==audit.mediaCommit||e.media_audit_run!==audit.mediaRun||
     !/^\d{8,15}$/.test(String(e.fence_audit_run))||e.owner_audit_run!=="46235526943"||
     e.owner_verified!==true||e.initial_fence_observation!=="not_found")return bad("explicit_gallery_audit_identity_unverified");
+  if(cloud){
+    const restored=b.Studio_3096_Reconstructed_Gallery_Package_v1;
+    if(r.airtable_record_id!==CLOUD_GATE.record||r.content_item_airtable_id!==CLOUD_GATE.item||
+      r.platform!=="Facebook"||r.platform_output_type!=="Facebook Photo Set"||
+      r.output_title!=="Cloud Gate Angles"||e.fence_audit_run!==CLOUD_GATE.fenceRun||
+      e.approved_at!==CLOUD_GATE.approved||e.dispatch_at!==CLOUD_GATE.dispatch||e.original_slot!==CLOUD_GATE.slot||
+      restored?.version!==1||restored.output_number!==CLOUD_GATE.number||restored.approval_unchanged!==true||
+      restored.publication_authorized!==false||restored.mae_committed!==false||
+      restored.original_row_hash!=="15d761c082eb2b8b3425c5fc97a5c904"||
+      restored.byte_audit_run!=="46302646497"||restored.byte_audit_commit!=="154d22e6646fe29b7529cd95bfafe833111d45a0"||
+      r.selected_assets?.authority!=="issue3096_restored_existing_final_approved_slide_inventory"||
+      !Array.isArray(e.slides)||!Array.isArray(restored.slides)||e.slides.length!==4||restored.slides.length!==4||
+      CLOUD_GATE.slides.some(([id,family,drive,sha256],i)=>{
+        const a=e.slides[i],v=restored.slides[i];
+        return !a||!v||a.id!==id||a.family!==family||a.drive!==drive||a.sha256!==sha256||
+          v.id!==id||v.family!==family||v.drive!==drive||v.sha256!==sha256||v.url!==a.url||v.width!==1080||v.height!==1350;
+      }))return bad("cloud_gate_reconstructed_package_unverified");
+  }
   if(!((r.platform==="Facebook"&&r.platform_output_type==="Facebook Photo Set"&&b.FB_Resolved_Publish_Mode==="Multi-Photo Collage"&&r.fb_publish_status==="Ready for Assets")||
     (r.platform==="Instagram"&&r.platform_output_type==="Instagram Carousel"&&r.ig_carousel_status==="Ready for Asset Prep"))||
     r.render_status!=="Native Photo Route"||r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
@@ -56,7 +84,10 @@ export async function verifyExplicitGalleryPackage(entry,rest){
       s.fields.Asset_Family_Key!==e.slides[i].family||s.fields["Final Image URL"]!==e.slides[i].url||
       ["IG_Carousel_Child_Container_ID","IG_Child_Container_ID","FB_Photo_ID","Platform_Media_ID"].some(k=>has(s.fields[k]))))return false;
   const ids=e.slides.map(s=>s.family);
-  const assets=await rest("media_assets?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,active,do_not_use,asset_status,metadata&limit=5");
+  const cloud=r.output_number===CLOUD_GATE.number;
+  const assets=await rest("media_assets?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,active,do_not_use,asset_status,metadata"+(cloud?",google_drive_file_id":"")+"&limit=5");
   return Array.isArray(assets)&&assets.length===4&&new Set(assets.map(a=>a.airtable_record_id)).size===4&&
-    assets.every(a=>ids.includes(a.airtable_record_id)&&a.active===true&&a.do_not_use===false&&a.asset_status==="Available"&&a.metadata?.rights_status==="Owned");
+    assets.every(a=>ids.includes(a.airtable_record_id)&&a.active===true&&a.do_not_use===false&&a.asset_status==="Available"&&a.metadata?.rights_status==="Owned"&&
+      (!cloud||(a.metadata?.content_profile_airtable_id===CLOUD_GATE.profile&&a.metadata?.location==="Cloud Gate, Millennium Park, Chicago"&&
+      CLOUD_GATE.slides.some(([,family,drive])=>a.airtable_record_id===family&&a.google_drive_file_id===drive))));
 }

@@ -3,6 +3,7 @@
  * This is deliberately NOT the backlog recovery gate: any ambiguous historical
  * dispatch must be verified against its provider before it can be retried.
  */
+import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence } from "./reviewed-repair-mae-policy.mjs";
 import {YT0_ARCHIVE_EVIDENCE,yt0ArchiveRecordEvidence} from "./yt0-archive-mae.mjs";
 import { STORY_2915_ID, story2915DispatchFence } from "./story-expired-generation-2915.mjs";
 import { maeScheduleNextSlot, maeNormalizeHorizonDays, maeNormalizeTimeZone, maeIsBlackoutLocalTime, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
@@ -52,6 +53,13 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   if (present(read("Published_At", "published_at")) ||
       present(read("Platform_Post_URL", "platform_post_url")) ||
       present(read("Manual_Published_URL", "manual_published_url"))) return block("existing_publication_receipt");
+
+  // A reviewed replacement is never an untouched legacy approval. Require
+  // the exact committed generation even if an old writer restores auto=true.
+  if(row.id===REVIEWED_REPAIR_ID||read(REVIEWED_REPAIR_KEY)!=null){
+    const reviewed=reviewedRepairEvidence(row,{committed:true});
+    if(!reviewed.ok)return block(reviewed.reason);
+  }
 
   // A verified partial Facebook operation is not a first-time publication.
   // The original photo/story side-effect record survives later approval and

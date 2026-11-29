@@ -1,4 +1,6 @@
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
+import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
+import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
 import { archivedHoldMaeEvidence, ARCHIVED_HOLD_EVIDENCE } from "./archived-hold-mae.mjs";
 import { explicitGalleryHoldMaeEvidence, verifyExplicitGalleryPackage, EXPLICIT_GALLERY_HOLD_EVIDENCE } from "./explicit-gallery-hold-mae.mjs";
 import { explicitStoryHoldMaeEvidence, EXPLICIT_STORY_HOLD_EVIDENCE } from "./explicit-story-hold-mae.mjs";
@@ -418,6 +420,35 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     const found=await bucket.get(key);
     return !!found&&JSON.stringify(JSON.parse(await found.text()))===JSON.stringify(receipt);
   };
+  // Same immutable global recovery tick and existing per-profile/output leases.
+  // Give the exact owner-accepted replacement one transaction, never an extra
+  // concurrent mutation owner. Do not consume the tick on an unavailable lane.
+  if(env.STUDIO_SCHEDULE_RESERVATIONS&&env.STUDIO_3096_REVIEWED_REPAIR_MAE_DISABLED!=="true"&&healthy()&&
+     laneEnabled(REVIEWED_REPAIR_PROFILE,"Instagram")){
+    let candidate=null;
+    try{
+      const entry=(await read([REVIEWED_REPAIR_ID])).get(REVIEWED_REPAIR_ID);
+      const proof=reviewedRepairEntry(entry);
+      if(proof.ok&&!await bucket.get("studio/state/initial-publish-fence/v1/"+REVIEWED_REPAIR_ID+".json")){
+        const lane=await readLane({content_profile_id:REVIEWED_REPAIR_PROFILE,platform:"Instagram"});
+        const hour=Math.floor(at/3600000);
+        if(proof.state==="pending_commit"?reviewedRepairLedgerReceipt(entry,lane,proof.receipt):
+          lane?.ok===true&&!lane.bypass&&!lane.quarantine&&!lane.lock?.owner_operation_id&&
+          (!lane.active_reservation||lane.active_reservation.committed===true)&&
+          lane.lane?.content_profile_id===REVIEWED_REPAIR_PROFILE&&lane.lane?.platform==="instagram"&&
+          !await bucket.get(prefix+"checked/"+REVIEWED_REPAIR_ID+"/"+hour+".json"))
+          candidate={entry,proof,hour};
+      }
+    }catch{/* unavailable exact replacement does not block ordinary recovery */}
+    if(candidate){
+      const slot=Math.floor(at/300000),id=REVIEWED_REPAIR_ID;
+      if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used"};
+      if(candidate.proof.state==="bound"&&!await claim(prefix+"checked/"+id+"/"+candidate.hour+".json",{id,hour:candidate.hour}))
+        return {status:"budget_used"};
+      try{return await recoverReviewedRepairMae(env,{horizonDays,now});}
+      catch(error){return {status:"transaction_unconfirmed_no_replay",output:11195,...outageMaeSafeFailure(error)};}
+    }
+  }
   const blocked={}, candidate_diagnostics=[], laneCache=new Map();
   const recordDiagnostic=(entry,reason,extra={})=>{
     blocked[reason]=(blocked[reason]||0)+1;
@@ -502,9 +533,17 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   const response={...first,...diagnostics,discovery_ms:executionStarted-at,committed_count:first.status==="rescheduled"?1:0};
   // One immutable global tick owner, serial transactions: distinct lanes first,
   // then bounded archive-only reuse with a fresh lane and row check.
-  // Stop immediately on an ambiguous/deferred result, changed row, unsafe
-  // lane or circuit, or elapsed budget. No provider calls or attempt resets.
-  if(first.status!=="rescheduled"||selectedBatch.length<2)return response;
+  // Stop on ambiguity, unknown deferral, circuit or elapsed budget. Exact pre-mutation
+  // lane deferrals may be isolated; no provider calls or attempt resets.
+  // Only explicit pre-mutation exits from recoverAuditedOverdueMae may allow another independent lane.
+  // Unknown skips and any possibly committed transaction still end the entire tick.
+  const safePreMutationDeferral=result=>result.status==="deferred"&&[
+    "overdue_mae_atomic_lane_unavailable","overdue_mae_factory_profile_busy",
+    "overdue_mae_original_state_changed","prior_fenced_dispatch_requires_provider_reconciliation",
+  ].includes(result.reason);
+  const isolateDeferrals=env.STUDIO_3096_MAE_LANE_ISOLATION_DISABLED!=="true"&&maxBatch===8;
+  const canContinue=result=>result.status==="rescheduled"||(isolateDeferrals&&safePreMutationDeferral(result));
+  if(!canContinue(first)||selectedBatch.length<2)return response;
   // Archive-only ticks are currently spending their 30-second start budget
   // on four to six serial transactions. Preserve the original eight-transaction
   // cap and immutable five-minute owner. Never extend a mixed/ordinary tick,
@@ -525,12 +564,17 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
          !laneEnabled(fresh.profileId,fresh.row.platform)||
          outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform}),candidate.historical).reason!=="reservation_lane_available"||
          await bucket.get("studio/state/initial-publish-fence/v1/"+candidate.id+".json")||
-         !withinBudget())break;
+         !withinBudget()){
+        if(!isolateDeferrals||!withinBudget())break;
+        // No checked marker, claim, schedule or provider operation has occurred for this candidate.
+        (response.batch_preflight_deferrals??=[]).push({output:candidate.entry.row.output_number,reason:"candidate_revalidation_blocked"});
+        continue;
+      }
       if(!await claim(prefix+"checked/"+candidate.id+"/"+hour+".json",{id:candidate.id,hour}))break;
       if(!withinBudget())break;
       const result=await attempt({...candidate,entry:fresh});
       batchAttempts.push(result);
-      if(result.status!=="rescheduled")break;
+      if(!canContinue(result))break;
     }catch{
       batchAttempts.push({status:"deferred",output:candidate.entry.row.output_number,reason:"second_lane_revalidation_unavailable"});
       break;

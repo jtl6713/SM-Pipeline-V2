@@ -224,7 +224,7 @@ test("cron selects exact quarantine observation without hourly marker or schedul
 });
 
 test("two distinct MAE lanes commit serially under a single immutable tick; never retry",async()=>{
-  for(const scenario of ["success","first_ambiguous","first_deferred","circuit_open","rollback","tick_expired","same_lane","second_changed","second_quarantined","second_ambiguous"]){
+  for(const scenario of ["success","first_ambiguous","first_deferred","first_safe_deferral","circuit_open","rollback","tick_expired","same_lane","second_changed","second_quarantined","second_ambiguous"]){
     const a=fixture(),b=fixture(),c=fixture();
     for(const [e,n,platform] of [[a,1,"YouTube"],[b,2,scenario==="same_lane"?"YouTube":"Facebook"],[c,3,"YouTube"]]){
       const id="rec"+String(n).padStart(14,"0"),r=e.row;
@@ -247,16 +247,17 @@ test("two distinct MAE lanes commit serially under a single immutable tick; neve
           await Promise.resolve();
           if(scenario==="first_ambiguous"||scenario==="second_ambiguous"&&id===b.record.id)throw Error("ambiguous");
           if(scenario==="first_deferred")return {skipped:"busy"};
+          if(scenario==="first_safe_deferral"&&id===a.record.id)return {skipped:"overdue_mae_factory_profile_busy"};
           if(scenario==="tick_expired")clock+=300000;
           return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};
         }finally{active--;}
       }};
     const result=await runOutageMaeRebookCron(env,deps);
-    const both=["success","second_ambiguous"].includes(scenario);
+    const both=["success","second_ambiguous","first_safe_deferral"].includes(scenario);
     assert.deepEqual(attempts,both?[a.record.id,b.record.id]:[a.record.id],scenario);
     assert.equal(writes.filter(k=>k.includes("/tick/")).length,1,scenario);
     assert.equal(writes.length,both?3:2,scenario);
-    if(both)assert.equal(result.additional_attempt.status,scenario==="success"?"rescheduled":"transaction_unconfirmed_no_replay");
+    if(both)assert.equal(result.additional_attempt.status,scenario==="second_ambiguous"?"transaction_unconfirmed_no_replay":"rescheduled");
     clock=nowMs;
     await runOutageMaeRebookCron(env,deps);
     assert.equal(attempts.length,both?2:1,scenario);
@@ -303,7 +304,7 @@ test("#3096 recognizes missed original Story slots with canonical media, no prio
 });
 
 test("#3096 batch budget up to eight serial distinct lanes, no replay and stop on ambiguity",async()=>{
-  for(const scenario of ["all","rollback","ambiguous"]){
+  for(const scenario of ["all","rollback","ambiguous","safe_deferral","second_changed","isolation_disabled","unknown_deferral"]){
     const entries=new Map();
     for(let n=1;n<=9;n++){
       const e=fixture(),id="rec"+String(n).padStart(14,"0"),p="rec"+String(n+100).padStart(14,"0");
@@ -315,18 +316,24 @@ test("#3096 batch budget up to eight serial distinct lanes, no replay and stop o
     const objects=new Map(),attempts=[];
     const env={STUDIO_MEDIA:{get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}}};
     if(scenario==="rollback")env.STUDIO_3096_MAE_BATCH_DISABLED="true";
+    if(scenario==="isolation_disabled")env.STUDIO_3096_MAE_LANE_ISOLATION_DISABLED="true";
     let active=0;
     const deps={horizonDays:30,now:()=>nowMs,sourceOk:()=>true,healthy:()=>true,
       rest:async()=>[...entries.keys()].map(airtable_record_id=>({airtable_record_id})),
-      read:async ids=>new Map(ids.map(id=>[id,entries.get(id)])),laneEnabled:()=>true,readLane:async()=>freeLane,
+      read:async ids=>new Map(ids.map(id=>[id,scenario==="second_changed"&&ids.length===1&&attempts.length===1&&id==="rec00000000000002"?{...entries.get(id),row:{...entries.get(id).row,updated_at:"changed"}}:entries.get(id)])),laneEnabled:()=>true,readLane:async()=>freeLane,
       recover:async id=>{assert.equal(active,0);active++;attempts.push(id);try{
         if(scenario==="ambiguous"&&attempts.length===3)throw Error("ambiguous");
+        if(attempts.length===1&&["safe_deferral","isolation_disabled"].includes(scenario))return {skipped:"overdue_mae_factory_profile_busy"};
+        if(attempts.length===1&&scenario==="unknown_deferral")return {skipped:"unknown"};
         return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};
       }finally{active--;}}};
     const result=await runOutageMaeRebookCron(env,deps);
-    const expected=scenario==="all"?8:scenario==="rollback"?2:3;
-    assert.equal(attempts.length,expected);
-    assert.equal(result.committed_count,scenario==="ambiguous"?2:expected);
+    const expected={all:8,rollback:2,ambiguous:3,safe_deferral:8,second_changed:7,isolation_disabled:1,unknown_deferral:1}[scenario];
+    const committed={all:8,rollback:2,ambiguous:2,safe_deferral:7,second_changed:7,isolation_disabled:0,unknown_deferral:0}[scenario];
+    assert.equal(attempts.length,expected,scenario);
+    assert.equal(result.committed_count,committed,scenario);
+    if(scenario==="second_changed")assert.deepEqual(result.batch_preflight_deferrals,[{output:2,reason:"candidate_revalidation_blocked"}]);
+    if(scenario==="safe_deferral")assert.equal(result.batch_attempts[0].status,"deferred");
     assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
     await runOutageMaeRebookCron(env,deps);
     assert.equal(attempts.length,expected,"no same tick replay");
