@@ -224,7 +224,7 @@ test("cron selects exact quarantine observation without hourly marker or schedul
 });
 
 test("two distinct MAE lanes commit serially under a single immutable tick; never retry",async()=>{
-  for(const scenario of ["success","first_ambiguous","first_deferred","circuit_open","rollback","tick_expired","same_lane","second_changed","second_quarantined","second_ambiguous"]){
+  for(const scenario of ["success","first_ambiguous","first_deferred","first_safe_deferral","circuit_open","rollback","tick_expired","same_lane","second_changed","second_quarantined","second_ambiguous"]){
     const a=fixture(),b=fixture(),c=fixture();
     for(const [e,n,platform] of [[a,1,"YouTube"],[b,2,scenario==="same_lane"?"YouTube":"Facebook"],[c,3,"YouTube"]]){
       const id="rec"+String(n).padStart(14,"0"),r=e.row;
@@ -247,16 +247,17 @@ test("two distinct MAE lanes commit serially under a single immutable tick; neve
           await Promise.resolve();
           if(scenario==="first_ambiguous"||scenario==="second_ambiguous"&&id===b.record.id)throw Error("ambiguous");
           if(scenario==="first_deferred")return {skipped:"busy"};
+          if(scenario==="first_safe_deferral"&&id===a.record.id)return {skipped:"overdue_mae_factory_profile_busy"};
           if(scenario==="tick_expired")clock+=300000;
           return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};
         }finally{active--;}
       }};
     const result=await runOutageMaeRebookCron(env,deps);
-    const both=["success","second_ambiguous"].includes(scenario);
+    const both=["success","second_ambiguous","first_safe_deferral"].includes(scenario);
     assert.deepEqual(attempts,both?[a.record.id,b.record.id]:[a.record.id],scenario);
     assert.equal(writes.filter(k=>k.includes("/tick/")).length,1,scenario);
     assert.equal(writes.length,both?3:2,scenario);
-    if(both)assert.equal(result.additional_attempt.status,scenario==="success"?"rescheduled":"transaction_unconfirmed_no_replay");
+    if(both)assert.equal(result.additional_attempt.status,scenario==="second_ambiguous"?"transaction_unconfirmed_no_replay":"rescheduled");
     clock=nowMs;
     await runOutageMaeRebookCron(env,deps);
     assert.equal(attempts.length,both?2:1,scenario);
