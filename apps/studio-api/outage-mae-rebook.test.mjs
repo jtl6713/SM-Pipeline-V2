@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { outageUnattemptedEvidence,planOutageUnattemptedMaeReschedule,OUTAGE_MAE_RECEIPT } from "./outage-mae-rebook.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
-import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure } from "./overdue-mae-recovery.mjs";
+import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure, outageMaeBodyCasRequest, writeExactMaeSchedule } from "./overdue-mae-recovery.mjs";
 const nowMs=Date.parse("2026-11-29T01:20:00Z");
 const profile="recBBBBBBBBBBBBBB", output="recAAAAAAAAAAAAAA";
 const slot="2026-11-27T03:01:00.000Z";
@@ -60,4 +60,59 @@ test("transaction failure projection never prints raw URL, SQL, tokens or metada
   assert.deepEqual(outageMaeSafeFailure({message:"overdue_mae_exact_selector_too_large",schedule_reservation_phase:"write"}),{phase:"write",reason:"overdue_mae_exact_selector_too_large"});
   assert.deepEqual(outageMaeSafeFailure({message:"private SQL or URL",schedule_reservation_phase:"reserve",code:"schedule_reservation_lane_busy"}),{phase:"reserve",reason:"schedule_reservation_lane_busy"});
   assert.deepEqual(outageMaeSafeFailure({message:"secret token",schedule_reservation_phase:"private data",code:"private"}),{phase:"unknown",reason:"transaction_requires_reconciliation"});
+});
+
+function completeBodyRow(){
+  return {...fixture().row,test_run_id:null,published_at:null,platform_post_url:null,
+    platform_publish_response:null,publish_next_retry_at:null,asset_set_revision:null,
+    publish_asset_url:null,publish_hold_reason:null,publish_hold_released_at:null,publish_hold_set_at:null};
+}
+test("large exact metadata uses bounded POST body, preserves identity and both full JSON bags",async()=>{
+  const row=completeBodyRow();
+  row.error_messages.Large_Metadata="x".repeat(19000);
+  const plan=planOutageUnattemptedMaeReschedule({...fixture(),row},context);
+  assert.equal(plan.ok,true,plan.reason);
+  const patch=overdueMaeSchedulePatch(row,plan,"pending_commit",nowMs,OUTAGE_MAE_RECEIPT);
+  assert.equal(outageMaeSelectorPreflight(row,{bodyCas:true}).ok,true);
+  const calls=[];
+  const rest=async(query,opts)=>{calls.push({query,...opts});return [{id:row.id}];};
+  const controller=new AbortController();
+  assert.deepEqual(await writeExactMaeSchedule(rest,row,patch,{bodyCas:true,signal:controller.signal}),[{id:row.id}]);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].query,"rpc/studio_3159_outage_mae_body_cas");
+  assert.equal(calls[0].method,"POST");
+  assert.equal(calls[0].signal,controller.signal);
+  assert.deepEqual(calls[0].body.p_expected.error_messages,row.error_messages);
+  assert.deepEqual(calls[0].body.p_expected.platform_publish_response,row.platform_publish_response);
+  assert.deepEqual(calls[0].body.p_patch,patch);
+  assert.equal(Object.keys(calls[0].body.p_expected).length,30);
+  assert.equal(calls[0].body.p_expected.publish_hold_reason,null);
+  assert.deepEqual(calls[0].body.p_patch.error_messages.SM_Factory_Supabase_Approval_Receipt,row.error_messages.SM_Factory_Supabase_Approval_Receipt);
+  const pending={...row,...patch};
+  await writeExactMaeSchedule(rest,pending,overdueMaeSchedulePatch(pending,plan,"committed",nowMs+1,OUTAGE_MAE_RECEIPT),{bodyCas:true});
+  assert.equal(calls[1].query,calls[0].query);
+  assert.equal(calls[1].body.p_expected.error_messages[OUTAGE_MAE_RECEIPT].state,"pending_commit");
+  assert.equal(calls[1].body.p_patch.error_messages[OUTAGE_MAE_RECEIPT].state,"committed");
+});
+test("body CAS rejects incomplete projections and over-budget payloads before claiming; no fallback on ambiguous RPC",async()=>{
+  const row=completeBodyRow(),plan=planOutageUnattemptedMaeReschedule(fixture(),context);
+  row.error_messages.Large_Metadata="x".repeat(19000);
+  const patch=overdueMaeSchedulePatch(row,plan,"pending_commit",nowMs,OUTAGE_MAE_RECEIPT);
+  const incomplete={...row};delete incomplete.publish_hold_reason;
+  assert.throws(()=>outageMaeBodyCasRequest(incomplete,patch),/incomplete_projection/);
+  assert.equal(outageMaeSelectorPreflight(incomplete,{bodyCas:true}).ok,false);
+  let calls=0;
+  await assert.rejects(writeExactMaeSchedule(async()=>{calls++;throw Error("ambiguous transport");},row,patch,{bodyCas:true}),/body_cas_unconfirmed/);
+  assert.equal(calls,1);
+  await assert.rejects(writeExactMaeSchedule(async()=>{calls++;},row,patch,{bodyCas:false}),/exact_selector_too_large/);
+  assert.equal(calls,1);
+  row.error_messages.Large_Metadata="x".repeat(150000);
+  assert.equal(outageMaeSelectorPreflight(row,{bodyCas:true}).reason,"body_cas_payload_too_large");
+});
+test("small selectors retain existing PATCH and no new dependency",async()=>{
+  const row=completeBodyRow(),plan=planOutageUnattemptedMaeReschedule(fixture(),context);
+  const patch=overdueMaeSchedulePatch(row,plan,"pending_commit",nowMs,OUTAGE_MAE_RECEIPT);
+  let called=0;
+  await writeExactMaeSchedule(async(query,opts)=>{called++;assert.ok(query.startsWith("platform_outputs?"));assert.equal(opts.method,"PATCH");assert.deepEqual(opts.body,patch);return [];},row,patch,{bodyCas:true});
+  assert.equal(called,1);
 });
