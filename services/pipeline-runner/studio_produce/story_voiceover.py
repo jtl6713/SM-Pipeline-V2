@@ -320,7 +320,7 @@ def storage_guard_clear(client, output, parent):
         return False
     try:
         cap = story_seconds(output)
-        voice = resolve_content_voice_id(parent)
+        voice = resolve_content_voice_id(parent, client=client)
         digest = fingerprint(parent["id"], voice, story_text_for_output(output, parent), cap)
         if output.get("id") in HELD_STORAGE_RECOVERY and (
                 not held_storage_identity(output, parent)
@@ -334,7 +334,7 @@ def storage_guard_clear(client, output, parent):
             if (not story_sentence_recovery_candidate(current, live_parent)
                     or field_str(current, "Remotion_Error_Message") != storage_recovery_error(current)
                     or exact_story_snapshot(current, parent["id"]) != exact_story_snapshot(output, parent["id"])
-                    or fingerprint(parent["id"], resolve_content_voice_id(live_parent),
+                    or fingerprint(parent["id"], resolve_content_voice_id(live_parent, client=client),
                         story_text_for_output(current, live_parent), story_seconds(current)) != digest):
                 return False
             claims = matching_story_claims(client, live_parent, current["id"], digest, url)
@@ -475,7 +475,7 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
 
     if not enabled():
         raise StoryVoiceoverError("Story narration requires the durable runner governor")
-    voice_id=resolve_content_voice_id(parent)
+    voice_id=resolve_content_voice_id(parent, client=client)
     text=story_text_for_output(output,parent)
     digest=fingerprint(parent["id"],voice_id,text,cap)
     key=f"studio/previews/story-voiceover/{parent['id']}/{digest}.mp3"
@@ -485,7 +485,7 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
         current=client.get_record(PLATFORM_OUTPUTS_TABLE,output["id"])
         live_parent=client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
         if (exact_story_snapshot(current,parent["id"])!=snapshot or story_seconds(current)!=cap
-                or fingerprint(parent["id"],resolve_content_voice_id(live_parent),
+                or fingerprint(parent["id"],resolve_content_voice_id(live_parent, client=client),
                     story_text_for_output(current,live_parent),cap)!=digest):
             raise StoryVoiceoverError("Story or parent revision changed before narration preparation")
         if current.get("id") in HELD_STORAGE_RECOVERY and (
@@ -547,7 +547,7 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     if (not story_sentence_recovery_candidate(latest,latest_parent,cached_only=True)
                             or field(latest,"Do_Not_Publish") is not expected_hold
                             or exact_story_snapshot(latest,parent["id"])!=snapshot
-                            or fingerprint(parent["id"],resolve_content_voice_id(latest_parent),
+                            or fingerprint(parent["id"],resolve_content_voice_id(latest_parent, client=client),
                                 story_text_for_output(latest,latest_parent),cap)!=digest
                             or matching_story_claims(client,latest_parent,latest["id"],digest,url)!=claims):
                         raise StoryVoiceoverError("Story history recovery changed before write")
@@ -597,6 +597,14 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     or exact_story_snapshot(persisted,parent["id"])!=snapshot):
                 raise StoryVoiceoverError("Story narration claim not durably recorded")
             try:
+                paid_parent=client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
+                paid_output=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
+                if (exact_story_snapshot(paid_output,parent["id"])!=snapshot
+                        or story_seconds(paid_output)!=cap
+                        or fingerprint(parent["id"],resolve_content_voice_id(paid_parent, client=client),
+                            story_text_for_output(paid_output,paid_parent),cap)!=digest
+                        or parse_json_field(field(paid_output,RECEIPT))!=claim):
+                    raise StoryVoiceoverError("Story voice or claim changed before paid synthesis")
                 raw=synthesize_voiceover_by_id(text,voice_id=voice_id)
                 settings=pipeline_settings(client)
                 _,data=normalize_voiceover(raw,filename="story-"+digest[:16]+".mp3",
@@ -616,7 +624,7 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                 raise StoryVoiceoverError("Story narration preparation failed; reconcile its exact attempt") from exc
         fresh=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
         live_parent=client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
-        if fingerprint(parent["id"],resolve_content_voice_id(live_parent),
+        if fingerprint(parent["id"],resolve_content_voice_id(live_parent, client=client),
                 story_text_for_output(current,live_parent),cap)!=digest:
             raise StoryVoiceoverError("Parent script or voice changed before narration binding")
         if exact_story_snapshot(fresh,parent["id"])!=snapshot or story_seconds(fresh)!=cap:
