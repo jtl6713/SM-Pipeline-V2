@@ -347,6 +347,7 @@ jobs:
           print('mae_3159_exact_tick_claim=PASS slot=5986415 first_output=11367 second_checked_output=11366')
           PY
 
+      - name: Generate binding-preserving Wrangler config and dry run
         shell: bash
         run: |
           set -euo pipefail
