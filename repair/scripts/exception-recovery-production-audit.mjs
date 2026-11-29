@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { compareIndependentQaCensus } from '../../apps/studio-api/exception-recovery-qa-parity.mjs';
 import { FROZEN_CENSUS_PARTITION_ROWS, mergeFrozenCensusPartitions, mergeFrozenQaPartitions } from '../../apps/studio-api/exception-observation-partitions.mjs';
 import { summarizeStage3ExceptionDispositions } from './exception-recovery-disposition.mjs';
-import { assessHomeRefresh, verifyHomeOverviewGeneration, homeParityVerified } from './exception-recovery-home-freshness.mjs';
+import { assessHomeRefresh, assessFrozenHomeReadback, homeParityVerified } from './exception-recovery-home-freshness.mjs';
 const account=process.env.CLOUDFLARE_ACCOUNT_ID;
 const api='https://api.cloudflare.com/client/v4/accounts/'+account;
 const target='chicagoshining-studio-api';
@@ -206,7 +206,8 @@ try {
  report.youtube_candidates=[];
  for(const candidate of candidates){
   let response;
-  try{response=await probe(candidate.route);}catch(error){report.youtube_candidates.push({output_id:candidate.id,status:'unavailable',reason:String(error?.message||error).slice(0,130)});continue;}
+  let first;
+ try{response=await probe(candidate.route);}catch(error){report.youtube_candidates.push({output_id:candidate.id,status:'unavailable',reason:String(error?.message||error).slice(0,130)});continue;}
   const body=response.body||{};
   report.youtube_candidates.push({
    output_id:candidate.id,record_id:candidate.record,http_status:response.status,
@@ -250,12 +251,17 @@ try {
      await new Promise(resolve=>setTimeout(resolve,1500));
    }
    if(!fresh)throw new Error('frozen_observation_refresh_timeout');
+   first=await probe('counts',{observation_id:fresh.observation_id,partition_start:0});
+   if(first.status!==200||first.body?.status!=='complete_partition')
+     throw new Error('frozen_census_first_partition_http_'+first.status);
    const snapshot=await probe('home-overview',{generation:fresh.generation});
-   if(snapshot.status!==200||!verifyHomeOverviewGeneration(snapshot.body,fresh))
-     throw new Error('home_refresh_generation_readback_mismatch');
+   const readback=assessFrozenHomeReadback(snapshot.body,fresh,first.body.home_snapshot);
+   if(snapshot.status!==200||readback.status==='unavailable')
+     throw new Error('home_refresh_generation_readback_'+(readback.reason||'unavailable'));
    report.home_refresh={status:'fresh_complete_generation',triggered:true,
      generation:fresh.generation,snapshot_at:fresh.snapshot_at,observation_id:fresh.observation_id,
-     age_ms_at_readback:Date.now()-fresh.snapshot_at,profiles:snapshot.body.records.length};
+     age_ms_at_readback:Date.now()-fresh.snapshot_at,profiles:first.body.home_snapshot.rows.length,
+     readback};
  }catch(error){
    report.home_refresh={status:'unavailable',reason:String(error?.message||error).slice(0,160)};
    throw error;
@@ -264,7 +270,6 @@ try {
  // Each protected GET handles at most one 500-row partition and returns compact
  // evidence only. QA runs separately, never reuses census classification.
  const sourceParts=[],qaParts=[];
- const first=await probe('counts',{observation_id,partition_start:0});
  if(first.status!==200||first.body?.status!=='complete_partition')throw new Error('frozen_census_first_partition_http_'+first.status);
  const rowCount=first.body.observation_row_count;
  const observedAt=first.body.scan_completed_at;
