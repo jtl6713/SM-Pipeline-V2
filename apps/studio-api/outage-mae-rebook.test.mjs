@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { outageUnattemptedEvidence,planOutageUnattemptedMaeReschedule,OUTAGE_MAE_RECEIPT } from "./outage-mae-rebook.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
-import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure, outageMaeBodyCasRequest, writeExactMaeSchedule, outageMaeLaneObservation, runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
+import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure, outageMaeBodyCasRequest, writeExactMaeSchedule, outageMaeLaneObservation, runOutageMaeRebookCron, outageMaeNotCommittedProbe, reconcileOutageMaeQuarantine } from "./overdue-mae-recovery.mjs";
 const nowMs=Date.parse("2026-11-29T01:20:00Z");
 const profile="recBBBBBBBBBBBBBB", output="recAAAAAAAAAAAAAA";
 const slot="2026-11-27T03:01:00.000Z";
@@ -176,4 +176,48 @@ test("existing hourly marker and initial provider fence are not cleared or repla
     assert.equal(result.candidate_diagnostics[0].reason,reason);
     assert.equal(writes,0);assert.equal(attempts,0);
   }
+});
+
+function quarantineFixture(){
+  const e=fixture();e.row.content_item_airtable_id="recDDDDDDDDDDDDDD";
+  const op="outage-mae-3159:"+output+":"+slot,rid=output+"::"+op;
+  const lock={state:"Recovery Required",reservation_id:rid,fencing_generation:14,platform_output_record_id:output,owner_operation_id:op,lease_expired:true,external_commit_possible:true};
+  const active={...lock,content_profile_id:profile,platform:"youtube",output_type:"YouTube Short",content_item_id:e.row.content_item_airtable_id,action:"move",committed:false,previous_iso:slot,selected_iso:"2026-11-29T14:00:00Z",commit_started_timestamp:"2026-11-29T00:30:00Z"};
+  return {e,status:{...freeLane,lane:{content_profile_id:profile,platform:"youtube"},generation:14,lock,active_reservation:active,quarantine:{reservation_id:rid,fencing_generation:14}}};
+}
+test("only exact unchanged settled outage reservation can be probed, never other output or generation",()=>{
+  const {e,status}=quarantineFixture();
+  const probe=outageMaeNotCommittedProbe(e,status,nowMs);
+  assert.equal(probe.ok,true);
+  assert.equal(probe.args.expected_fencing_generation,14);
+  assert.equal(probe.args.observation,"not_committed");
+  for(const mutate of [
+    x=>x.lock.platform_output_record_id="other",x=>x.active_reservation.fencing_generation=13,
+    x=>x.active_reservation.previous_iso="2026-11-27T04:00:00Z",x=>x.active_reservation.commit_started_timestamp=new Date(nowMs-1000).toISOString(),
+    x=>x.lock.lease_expired=false,x=>x.lock.owner_operation_id="other-recovery",x=>x.active_reservation.committed=true
+  ]){const copy=structuredClone(status);mutate(copy);assert.equal(outageMaeNotCommittedProbe(e,copy,nowMs).ok,false);}
+  e.row.error_messages[OUTAGE_MAE_RECEIPT]={state:"pending_commit"};
+  assert.equal(outageMaeNotCommittedProbe(e,status,nowMs).ok,false);
+});
+test("reconciliation only probes existing durable authority; preserves initial publication fence and never schedules",async()=>{
+  const {e,status}=quarantineFixture();
+  let calls=0;
+  const deps={read:async()=>e,readLane:async()=>status,claim:async()=>true,release:async()=>{},lock:async fn=>fn(),
+    fenceExists:async()=>false,reconcile:async args=>{calls++;assert.equal(args.expected_reservation_id,status.lock.reservation_id);throw Object.assign(Error("still settling"),{code:"recovery_still_ambiguous"});}};
+  const result=await reconcileOutageMaeQuarantine({STUDIO_MEDIA:{}},output,{now:()=>nowMs},deps);
+  assert.equal(result.status,"reconciliation_probe_recorded");assert.equal(calls,1);
+  const blocked=await reconcileOutageMaeQuarantine({STUDIO_MEDIA:{}},output,{now:()=>nowMs},{...deps,fenceExists:async()=>true});
+  assert.equal(blocked.reason,"prior_fenced_dispatch_requires_provider_reconciliation");assert.equal(calls,1);
+});
+test("cron selects exact quarantine observation without hourly marker or schedule replay",async()=>{
+  const {e,status}=quarantineFixture(),objects=new Map(),writes=[];
+  let probes=0,schedules=0;
+  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);writes.push(k);return {};}};
+  const result=await runOutageMaeRebookCron({STUDIO_MEDIA:bucket},{
+    horizonDays:30,now:()=>nowMs,sourceOk:()=>true,rest:async()=>[{airtable_record_id:output}],read:async()=>new Map([[output,e]]),
+    laneEnabled:()=>true,readLane:async()=>status,recover:async()=>{schedules++;return {};},
+    reconcileQuarantine:async id=>{assert.equal(id,output);probes++;return {status:"reconciliation_probe_recorded"};}
+  });
+  assert.equal(result.status,"reconciliation_probe_recorded");assert.equal(probes,1);assert.equal(schedules,0);
+  assert.equal(writes.length,1);assert.equal(writes[0].includes("/tick/"),true);
 });
