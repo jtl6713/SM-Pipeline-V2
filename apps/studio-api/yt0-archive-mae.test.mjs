@@ -20,9 +20,9 @@ function committed(x,r,plan,state="committed"){
   return {id:r.id,fields:{...r.fields,...x.pkg,Scheduled_Post_Date:plan.scheduled_for,Studio_Scheduled_At:plan.scheduled_for,
     YouTube_Scheduled_Publish_At:plan.scheduled_for,Studio_Overdue_MAE_Recovery_Receipt:{...plan.receipt,state}}};
 }
-test("all 85 exact proofs plan only future normal MAE and require committed due-time receipt",()=>{
-  assert.equal(YT0_ARCHIVE_ROWS.length,85);
-  assert.equal(new Set(YT0_ARCHIVE_ROWS.map(x=>x.rid)).size,85);
+test("all 91 exact proofs plan only future normal MAE and require committed due-time receipt",()=>{
+  assert.equal(YT0_ARCHIVE_ROWS.length,91);
+  assert.equal(new Set(YT0_ARCHIVE_ROWS.map(x=>x.rid)).size,91);
   for(const x of YT0_ARCHIVE_ROWS){
     const r=fixture(x);
     assert.equal(yt0ArchiveRecordEvidence(r,now,{planning:true}).ok,true,String(x.n));
@@ -65,3 +65,5 @@ test("no proof, unknown output, mutated owner, media, slot, provider identity or
   assert.equal(freshVideoRecordGate(c,due).ok,false);
   assert.throws(()=>yt0ArchivePackage({airtable_record_id:x.rid,error_messages:{[YT0_ARCHIVE_EVIDENCE]:yt0ArchiveMarker(x),YouTube_Idempotency_Key:"different"}}));
 });
+
+test("documented rebook lineage is required for the six previously moved slots",()=>{const rows=YT0_ARCHIVE_ROWS.filter(x=>x.rebook_event);assert.equal(rows.length,6);for(const x of rows){const r=fixture(x);assert.equal(yt0ArchiveRecordEvidence(r,now,{planning:true}).ok,true);for(const k of ["rebook_event","historical_slot"]){const marker={...r.fields[YT0_ARCHIVE_EVIDENCE]};delete marker[k];assert.equal(yt0ArchiveRecordEvidence({...r,fields:{...r.fields,[YT0_ARCHIVE_EVIDENCE]:marker}},now,{planning:true}).ok,false);}}});
