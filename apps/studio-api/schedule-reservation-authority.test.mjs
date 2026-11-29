@@ -397,3 +397,29 @@ test("crash after authoritative write before ledger confirmation preserves and r
   assert.equal(next.status, 200);
   assert.deepEqual(next.body.occupied_reservations.map((row) => row.scheduled_iso), [iso]);
 });
+
+test("exact recovery target CAS rejects changed generation or output before fencing",async()=>{
+  const {lane,advance}=makeLane(),a=op("recOutA","op-a");
+  const old="2026-10-17T12:00:00.000Z",next="2026-10-18T10:30:00.000Z";
+  await post(lane,"/acquire",a);
+  await post(lane,"/reserve",{...a,fencing_generation:1,action:"move",previous_iso:old,selected_iso:next});
+  await post(lane,"/begin-verify",{...a,fencing_generation:1});
+  await post(lane,"/fail",{...a,fencing_generation:1,error:"ambiguous"});
+  advance(SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS+1);
+  const probe={...base,recovery_operation_id:"exact-recovery",observation:"not_committed",authoritative_iso:old,
+    expected_reservation_id:a.reservation_id,expected_fencing_generation:1,expected_platform_output_record_id:a.platform_output_record_id};
+  const before=(await get(lane)).body;
+  for(const change of [{expected_fencing_generation:2},{expected_platform_output_record_id:"other"},{expected_reservation_id:"other"}]){
+    const bad=await post(lane,"/reconcile",{...probe,...change});
+    assert.equal(bad.status,409);assert.equal(bad.body.code,"recovery_target_changed");
+    assert.deepEqual((await get(lane)).body,before);
+  }
+  const first=await post(lane,"/reconcile",probe);
+  assert.equal(first.status,423);assert.equal(first.body.code,"recovery_still_ambiguous");
+  advance(SCHEDULE_RESERVATION_RECOVERY_STABLE_MS+1);
+  const stale=await post(lane,"/reconcile",probe);
+  assert.equal(stale.status,409);assert.equal(stale.body.code,"recovery_target_changed");
+  const final=await post(lane,"/reconcile",{...probe,expected_fencing_generation:2});
+  assert.equal(final.status,200);assert.equal(final.body.committed,false);
+  assert.equal((await get(lane)).body.quarantine,null);
+});
