@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {FROZEN_CENSUS_PARTITION_ROWS as SIZE,FROZEN_CENSUS_CLASSIFICATION_VERSION as VERSION,mergeFrozenCensusPartitions,buildFrozenCensusPartition} from "./exception-observation-partitions.mjs";
+import {FROZEN_CENSUS_PARTITION_ROWS as SIZE,FROZEN_CENSUS_CLASSIFICATION_VERSION as VERSION,FROZEN_OBSERVATION_SCHEMA_VERSION as SCHEMA,mergeFrozenCensusPartitions,buildFrozenCensusPartition,buildFrozenQaPartition,mergeFrozenQaPartitions} from "./exception-observation-partitions.mjs";
 const at=Date.parse("2026-11-29T19:00:00Z"), observedAt=new Date(at).toISOString(), observationId="fixture-observation",rowCount=SIZE+4;
 const id=n=>"rec"+String(n).padStart(14,"0");
 const profiles=Array.from({length:4},(_,i)=>id(9000+i));
@@ -10,7 +10,7 @@ function part(start){
  const coverage=Array.from({length:Math.min(SIZE,rowCount-start)},(_,i)=>({ordinal:start+i+1,record_id:id(start+i+1),profile_id:profiles[(start+i)%4],updated_at:observedAt}));
  const by_profile={};
  for(const row of coverage){by_profile[row.profile_id]??=counters(0);by_profile[row.profile_id].outputs++;}
- return {status:"complete_partition",observation_id:observationId,classification_version:VERSION,scan_completed_at:observedAt,partition_start:start,observation_row_count:rowCount,source:"supabase",read_only:true,coverage,source_row_count:coverage.length,totals:counters(coverage.length),by_profile,by_platform:{YouTube:counters(coverage.length)},exception_items:[],exception_items_count:0,exception_items_truncated:false,overdue_provider_evidence_cases:[],overdue_provider_evidence_count:0,overdue_provider_evidence_cases_truncated:false,overdue_recovery_lanes:{},overdue_provider_evidence_lanes:{},unverified_remote_ids:0,home_snapshot};
+ return {status:"complete_partition",observation_id:observationId,schema_version:SCHEMA,classification_version:VERSION,scan_completed_at:observedAt,partition_start:start,observation_row_count:rowCount,source:"supabase",read_only:true,coverage,source_row_count:coverage.length,totals:counters(coverage.length),by_profile,by_platform:{YouTube:counters(coverage.length)},exception_items:[],exception_items_count:0,exception_items_truncated:false,overdue_provider_evidence_cases:[],overdue_provider_evidence_count:0,overdue_provider_evidence_cases_truncated:false,overdue_recovery_lanes:{},overdue_provider_evidence_lanes:{},unverified_remote_ids:0,home_snapshot};
 }
 const opts={observationId,observedAt,rowCount};
 test("complete disjoint frozen partitions prove four-profile coverage",()=>{
@@ -35,7 +35,7 @@ test("wrong profile and missing revision evidence fail",()=>{
 });
 test("mixed observation and classification version fail",()=>{
  const a=part(0),b=part(SIZE);
- for(const patch of [{observation_id:"different"},{classification_version:"different"},{scan_completed_at:new Date(at+1000).toISOString()}])
+ for(const patch of [{observation_id:"different"},{classification_version:"different"},{schema_version:"different"},{scan_completed_at:new Date(at+1000).toISOString()}])
    assert.throws(()=>mergeFrozenCensusPartitions([a,{...b,...patch}],opts),/conflicting partition/);
 });
 test("a genuine Home difference is not treated as parity",()=>{
@@ -109,4 +109,42 @@ test("partition producer fails closed on a truncated page, bad cursor or wrong p
 });
 test("partition producer does not substitute live rows on database timeout",async()=>{
  await assert.rejects(buildFrozenCensusPartition({observation,partitionStart:0,mapOutput,pageOutputs:async()=>{throw new Error("database timeout");}}),/database timeout/);
+});
+
+test("independent QA partition scan matches exact source revision coverage",async()=>{
+ const pageOutputs=async opts=>fakePage(opts);
+ const a=await buildFrozenCensusPartition({observation,partitionStart:0,pageOutputs,mapOutput});
+ const b=await buildFrozenCensusPartition({observation,partitionStart:SIZE,pageOutputs,mapOutput});
+ const c=mergeFrozenCensusPartitions([a,b],opts);
+ const qaA=await buildFrozenQaPartition({observation,partitionStart:0,pageOutputs,mapOutput});
+ const qaB=await buildFrozenQaPartition({observation,partitionStart:SIZE,pageOutputs,mapOutput});
+ const q=mergeFrozenQaPartitions([qaA,qaB],c);
+ assert.equal(q.metrics.failed.observed,0);
+ assert.equal(q.metrics.approved_past_due.observed,0);
+ assert.equal(q.observation_id,c.observation_id);
+ assert.throws(()=>mergeFrozenQaPartitions([qaA],c),/QA source coverage incomplete/);
+ const altered=structuredClone(qaB);
+ altered.coverage[0].updated_at=new Date(at+1000).toISOString();
+ assert.throws(()=>mergeFrozenQaPartitions([qaA,altered],c),/QA source revision mismatch/);
+ altered.coverage[0].updated_at=qaB.coverage[0].updated_at;
+ altered.coverage[0].profile_id=profiles[1];
+ assert.throws(()=>mergeFrozenQaPartitions([qaA,altered],c),/QA source revision mismatch/);
+});
+test("QA classifications are independently derived and preserve mismatch IDs",async()=>{
+ const pageOutputs=async opts=>fakePage(opts);
+ const a=await buildFrozenCensusPartition({observation,partitionStart:0,pageOutputs,mapOutput});
+ const b=await buildFrozenCensusPartition({observation,partitionStart:SIZE,pageOutputs,mapOutput});
+ const c=mergeFrozenCensusPartitions([a,b],opts);
+ const qaMap=row=>row.id===id(1)?{id:row.id,platform:"YouTube",output_status:"Failed",studio_state:"Failed"}:mapOutput(row);
+ const qaA=await buildFrozenQaPartition({observation,partitionStart:0,pageOutputs,mapOutput:qaMap});
+ const qaB=await buildFrozenQaPartition({observation,partitionStart:SIZE,pageOutputs,mapOutput:qaMap});
+ const q=mergeFrozenQaPartitions([qaA,qaB],c);
+ assert.equal(q.metrics.failed.observed,1);
+ assert.equal(q.items[0].record_id,id(1));
+ assert.equal(c.totals.failed,0);
+});
+test("four arbitrary profile IDs cannot substitute for exact Home membership",()=>{
+ const a=part(0),b=part(SIZE),h=structuredClone(home_snapshot);
+ h.rows[0].id=id(9999);
+ assert.throws(()=>mergeFrozenCensusPartitions([{...a,home_snapshot:h},{...b,home_snapshot:h}],opts),/Home profile membership mismatch/);
 });
