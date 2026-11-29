@@ -28,3 +28,28 @@ test("auxiliary tables have RLS and service-role-only permissions",()=>{
     assert.ok(sql.includes("REVOKE ALL ON public.rendering_review_"+table+" FROM PUBLIC, anon, authenticated"));
   }
 });
+
+
+test("workspace authorized profile OR translates narrowly", async()=>{
+  const {studioSideTableRead}=await import("./supabase-pipeline-reads.mjs");
+  const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"test-key"};
+  const profile="recT2rbKX3MF7cVFU",profile2="rec12345678901234";
+  const original=globalThis.fetch;
+  let calls=0;
+  globalThis.fetch=async (input)=>{
+    calls++;
+    const url=new URL(typeof input==="string"?input:input.url);
+    assert.ok(url.pathname.endsWith("/rendering_review_sessions"));
+    assert.equal(url.searchParams.get("fields->>Profile_Record_ID"),"in.("+profile+","+profile2+")");
+    return Response.json([]);
+  };
+  try {
+    const params=new URLSearchParams({filterByFormula:'OR({Profile_Record_ID}="'+profile+'",{Profile_Record_ID}="'+profile2+'")',pageSize:"30"});
+    const result=await studioSideTableRead(env,RENDER_REVIEW_TABLES.sessions,params);
+    assert.deepEqual(result,{records:[]});
+    assert.equal(calls,1);
+    const bad=new URLSearchParams({filterByFormula:'OR({Profile_Record_ID}="'+profile+'",{Job_State}="Queued")'});
+    await assert.rejects(()=>studioSideTableRead(env,RENDER_REVIEW_TABLES.sessions,bad),/rendering_review_filter_not_allowlisted/);
+    assert.equal(calls,1);
+  } finally {globalThis.fetch=original;}
+});
