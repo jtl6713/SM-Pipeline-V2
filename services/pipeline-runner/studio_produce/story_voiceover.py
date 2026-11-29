@@ -12,6 +12,7 @@ from airtable.constants import CONTENT_ITEMS_TABLE, PLATFORM_OUTPUTS_TABLE
 from audio.speech_activity import probe_max_volume_db
 from audio.voiceover_duration import probe_audio_duration_bytes, probe_audio_duration_url
 from render.fields import field, field_str, first_linked_id, parse_json_field
+from studio_produce.story_voice_claim import claim_story_generation, persist_story_provider_receipt, cached_story_provenance
 
 RECEIPT = "Studio_Story_Voiceover_Receipt_JSON"
 logger = logging.getLogger(__name__)
@@ -571,8 +572,9 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     storage = R2UploadClient(pipeline_settings(client))
                     data = storage.read_story_audio(key, next(iter(known)))
                     measured = verified_cached_voice(data, claims, cap)
+                    provenance = cached_story_provenance(claims, voice_id)
                     if history and any(c.get("history_original_sha256")==history["sha256"] for c in claims):
-                        provenance={"history_original_sha256":history["sha256"],
+                        provenance={**provenance,"history_original_sha256":history["sha256"],
                                     "history_created_at":history["created_at"]}
                 except (OSError, RuntimeError, ValueError, requests.RequestException) as exc:
                     raise StoryVoiceoverError("Story narration cache unavailable; refuse duplicate paid attempt") from exc
@@ -586,7 +588,17 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     raise StoryVoiceoverError("Story audio already exists without a verified receipt")
             except (OSError, RuntimeError, ValueError, requests.RequestException) as exc:
                 raise StoryVoiceoverError("Story narration storage existence not safely resolved") from exc
-            claim={"fingerprint":digest,"state":"generating","url":url}
+            # The local governor is not a cross-host claim. Insert once in the
+            # canonical ledger before any paid request. An ambiguous insert or
+            # existing row is a hard fence, not a lease that can expire.
+            try:
+                attempt=claim_story_generation(client, parent_id=parent["id"],
+                    output_id=current["id"], digest=digest, voice_id=voice_id,
+                    text=text, seconds=cap)
+            except (OSError, RuntimeError, ValueError, requests.RequestException) as exc:
+                raise StoryVoiceoverError("Story atomic narration claim unavailable; reconcile before paid generation") from exc
+            claim={"fingerprint":digest,"state":"generating","url":url,
+                   "generation_attempt":attempt,"requested_voice_id":voice_id}
             client.update_record(PLATFORM_OUTPUTS_TABLE,current["id"],{RECEIPT:json.dumps(claim)},typecast=True)
             persisted=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
             if (parse_json_field(field(persisted,RECEIPT))!=claim
@@ -601,7 +613,20 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                             story_text_for_output(paid_output,paid_parent),cap)!=digest
                         or parse_json_field(field(paid_output,RECEIPT))!=claim):
                     raise StoryVoiceoverError("Story voice or claim changed before paid synthesis")
-                raw=synthesize_voiceover_by_id(text,voice_id=voice_id)
+                provider_receipt = {}
+                def record_provider_receipt(receipt):
+                    if provider_receipt:
+                        raise StoryVoiceoverError("Duplicate Story provider response receipt")
+                    persisted_receipt = persist_story_provider_receipt(client, digest=digest,
+                        attempt=attempt, voice_id=voice_id, receipt=receipt)
+                    provider_receipt.update(persisted_receipt)
+                raw=synthesize_voiceover_by_id(text,voice_id=voice_id,
+                    on_provider_receipt=record_provider_receipt)
+                if provider_receipt.get("audio_sha256") != hashlib.sha256(raw).hexdigest():
+                    raise StoryVoiceoverError("Story provider response receipt unavailable or bytes changed")
+                provenance={"generation_attempt":attempt,"requested_voice_id":voice_id,
+                            "provider_receipt":provider_receipt}
+                claim={**claim,**provenance}
                 settings=pipeline_settings(client)
                 _,data=normalize_voiceover(raw,filename="story-"+digest[:16]+".mp3",
                     normalizer_base_url=settings.get(PIPELINE_SETTING_NORMALIZER_URL))

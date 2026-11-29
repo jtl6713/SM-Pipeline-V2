@@ -110,6 +110,7 @@ def test_story_sibling_failed_generation_fences_second_paid_call(monkeypatch):
     monkeypatch.setattr(workload_governor, "enabled", lambda: True)
     monkeypatch.setattr(workload_governor, "resource_slot", lambda *a, **k: nullcontext())
     monkeypatch.setattr(elevenlabs_client, "resolve_content_voice_id", lambda _, **kwargs: "voice-1")
+    monkeypatch.setattr(story, "claim_story_generation", lambda *a, **k: "12345678-1234-4234-8234-123456789abc")
     synthesize = Mock(side_effect=RuntimeError("ambiguous provider timeout"))
     monkeypatch.setattr(elevenlabs_client, "synthesize_voiceover_by_id", synthesize)
     from integrations.r2_upload import R2UploadClient
@@ -820,7 +821,16 @@ def test_market_story_binding_is_output_only_and_shared_paid_claim_once(monkeypa
     monkeypatch.setattr(workload_governor,"enabled",lambda:True)
     monkeypatch.setattr(workload_governor,"resource_slot",lambda *a,**k:nullcontext())
     monkeypatch.setattr(elevenlabs_client,"resolve_content_voice_id",lambda _, **kwargs:"xVQH621DS3eyBYrseRt5")
-    paid=Mock(return_value=b"raw")
+    attempt="12345678-1234-4234-8234-123456789abc"
+    monkeypatch.setattr(story,"claim_story_generation",lambda *a,**k:attempt)
+    monkeypatch.setattr(story,"persist_story_provider_receipt",lambda *a,**k:k["receipt"])
+    def provider(text, *, voice_id, on_provider_receipt):
+        import hashlib
+        on_provider_receipt({"provider":"elevenlabs","requested_voice_id":voice_id,
+            "request_id":"test-request","history_item_id":"test-history",
+            "audio_sha256":hashlib.sha256(b"raw").hexdigest()})
+        return b"raw"
+    paid=Mock(side_effect=provider)
     monkeypatch.setattr(elevenlabs_client,"synthesize_voiceover_by_id",paid)
     monkeypatch.setattr(normalizer_client,"normalize_voiceover",lambda *a,**k:(None,b"normalized"))
     monkeypatch.setattr(item_settings,"pipeline_settings",lambda *_:{})
@@ -837,6 +847,9 @@ def test_market_story_binding_is_output_only_and_shared_paid_claim_once(monkeypa
         assert rec["creative_revision"]=="3159-market-story-v1"
         assert rec["previous_fingerprint"]==spec["previous_fingerprint"]
         assert rec["state"]=="verified" and rec["text"]==spec["text"]
-    paid.assert_called_once_with(spec["text"],voice_id="xVQH621DS3eyBYrseRt5")
+    from unittest.mock import ANY
+    paid.assert_called_once_with(spec["text"],voice_id="xVQH621DS3eyBYrseRt5",on_provider_receipt=ANY)
+    assert all(json.loads(row["fields"][story.RECEIPT])["generation_attempt"]==attempt for row in rows.values())
+    assert all(json.loads(row["fields"][story.RECEIPT])["provider_receipt"]["request_id"]=="test-request" for row in rows.values())
     assert p==original and all(row["fields"]["Do_Not_Publish"] for row in rows.values())
     assert sum("Output_Caption" in w for w in writes)==2
