@@ -44,6 +44,7 @@ import { assessRecoveryPreflight } from "./exception-recovery-preflight.mjs";
 import { withExceptionConversationLock } from "./exception-recovery-lock.mjs";
 import { verifyExistingProviderReceipt } from "./exception-recovery-receipt.mjs";
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
+import { buildFrozenCensusPartition } from "./exception-observation-partitions.mjs";
 import { QA_HOME_FAILED_CANDIDATE_FORMULA, qaHomePastDueCandidateFormula, classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { readExceptionRecoveryCensusCache, persistExceptionRecoveryCensusCache } from "./exception-recovery-census-cache.mjs";
@@ -11306,28 +11307,37 @@ export async function getStudioExceptionRecoveryCounts(request, env) {
   const observationId=url.searchParams.get("observation_id");
   const observation=observationId?await readSupabaseExceptionObservation(env,observationId):null;
   if(observation&&!observation.home_snapshot)throw new HttpError(409,"Frozen Home generation not bound");
-  const data=await studioReadCoalesce(observation?"exception-recovery-frozen:"+observation.id:"exception-recovery-fresh-census",0,async()=>{
-    const homeBefore=observation?observation.home_snapshot:env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true"?null:
+  const partitionParam=url.searchParams.get("partition_start");
+  if(partitionParam!==null&&!observation)throw new HttpError(400,"Frozen observation required for partition");
+  if(observation){
+    if(partitionParam===null||!/^\d+$/.test(partitionParam))throw new HttpError(400,"Explicit frozen partition start required");
+    const partitionStart=Number(partitionParam);
+    const data=await buildFrozenCensusPartition({
+      observation,partitionStart,mapOutput,
+      pageOutputs:options=>listSupabaseExceptionObservationPage(env,observation,options),
+    });
+    return respond(request,env,data);
+  }
+  const data=await studioReadCoalesce("exception-recovery-fresh-census",0,async()=>{
+    const homeBefore=env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true"?null:
       await readStudioProfilesOverviewSnapshotFromR2(env).catch(()=>null);
     if(studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
       throw new HttpError(503,"Authoritative Supabase census unavailable; Airtable fallback prohibited");
     const all=await scanOutstandingFailedOutputs(
-      (options)=>observation?listSupabaseExceptionObservationPage(env,observation,{...options,scope:"all"}):listSupabaseOutputCensusPage(env,options),{
+      (options)=>listSupabaseOutputCensusPage(env,options),{
         filterFormula:"{Test_Run_ID}=BLANK()",pageSize:100,requireUnique:true,
       });
-    if(observation&&all.length!==observation.row_count)throw new Error("Frozen census incomplete");
-    const scanAtMs=observation?Date.parse(observation.observed_at):Date.now();
+    const scanAtMs=Date.now();
     const counts=reconcileExceptionCensus(all,mapOutput,{
       atMs:scanAtMs,qaFailed:null,qaPastDue:null,
       source:"supabase",
     });
-    const homeAfter=observation?observation.home_snapshot:env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true"?null:
+    const homeAfter=env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true"?null:
       await readStudioProfilesOverviewSnapshotFromR2(env).catch(()=>null);
     const home_snapshot_comparison=compareHomeSnapshotToExceptionCensus(
-      counts,homeBefore,homeAfter,{scanAtMs,observationId:observation?.id||null});
-    return {...counts,...(observation?{observation_id:observation.id,observation_boundary:"supabase_frozen_mvcc"}:{}),quality_agent_scan_at:null,quality_agent_parity_note:"Quality Agent comparison is deferred; no second full source scan ran in this request.",home_snapshot_comparison};
+      counts,homeBefore,homeAfter,{scanAtMs});
+    return {...counts,quality_agent_scan_at:null,quality_agent_parity_note:"Quality Agent comparison is deferred; no second full source scan ran in this request.",home_snapshot_comparison};
   });
-  if(observation)return respond(request,env,{...data,census_cache_status:"not_written_frozen_observation"});
   const cached=await persistExceptionRecoveryCensusCache(env.STUDIO_MEDIA,data);
   return respond(request,env,{...data,census_cache_status:cached.status,
     census_cache_note:cached.status==="durable_verified"
