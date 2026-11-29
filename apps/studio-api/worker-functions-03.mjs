@@ -13306,6 +13306,8 @@ export async function verifyStagedFacebookStoryOwner(env,record,settings=null) {
     return String((await response.json())?.id||"")===page;
   }catch{return false;}
 }
+/*__STUDIO_WORKER_END:verifyStagedFacebookStoryOwner__*/
+
 export async function studioPublishFacebookPageStory(env, record, {requireVerifiedOwner=false}={}) {
   const stage = String(f(record, "Publish_Error_Stage") || "");
   const retryMs = Date.parse(String(f(record, "Publish_Next_Retry_At") || ""));

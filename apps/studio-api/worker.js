@@ -8664,6 +8664,7 @@ const STUDIO_CHICAGO_PLACE_PAGE_IDS = {
 /*__STUDIO_WORKER_EXTRACT:studioLookupPlacePageId__*/
 /*__STUDIO_WORKER_EXTRACT:studioResolvePublishLocation__*/
 /*__STUDIO_WORKER_EXTRACT:studioPublishInstagramFeedPhotoInner__*/
+/*__STUDIO_WORKER_EXTRACT:verifyStagedFacebookStoryOwner__*/
 /*__STUDIO_WORKER_EXTRACT:studioPublishFacebookPageStory__*/
 /*__STUDIO_WORKER_EXTRACT:studioPulseAp0PublicAsset__*/
 /*__STUDIO_WORKER_EXTRACT:studioPulseAp1IgReel__*/
