@@ -67,6 +67,21 @@ jobs:
                           if isinstance(value,(int,bool)) or isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9_.:+ -]{1,100}',value): safe[key]=value
                       if isinstance(body.get('tasks'),dict):
                           safe['tasks']={k:{'status':v.get('status'),'count':v.get('count')} for k,v in body['tasks'].items() if isinstance(v,dict) and re.fullmatch(r'[a-z_]{1,40}',k) and v.get('status') in ('returned','unavailable')}
+                      if label=='3159 outage MAE':
+                          candidates=body.get('candidate_diagnostics')
+                          if isinstance(candidates,list):
+                              safe['candidate_diagnostics']=[]
+                              for c in candidates[:40]:
+                                  if not isinstance(c,dict) or type(c.get('output')) is not int or c['output']<=0: continue
+                                  reason=c.get('reason')
+                                  if not isinstance(reason,str) or not re.fullmatch(r'[a-z0-9_]{1,90}',reason): continue
+                                  row={'output':c['output'],'reason':reason}
+                                  if c.get('lane_state') in ('Unoccupied','Waiting','Acquired','Reserving','Verifying','Committed','Released','Retryable Failure','Recovery Required','Expired','Reconciled'): row['lane_state']=c['lane_state']
+                                  if type(c.get('generation')) is int: row['generation']=c['generation']
+                                  for k in ('exact_active','exact_committed','quarantined','checked_this_hour'):
+                                      if type(c.get(k)) is bool: row[k]=c[k]
+                                  safe['candidate_diagnostics'].append(row)
+                          if isinstance(body.get('phase'),str) and re.fullmatch(r'[a-z_]{1,40}',body['phase']): safe['phase']=body['phase']
                       matches.append({'lane':label,'result':safe})
                       break
           print('cron_events='+str(cron_events)+' cron_errors='+str(errors))
