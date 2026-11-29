@@ -1,3 +1,5 @@
+import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
+import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
 import { newIdeaProductionCapture } from "./production-mode-capture.mjs";
 import { verifiedVibeRequest, vibeRequestOperationAllowed } from "./vibe-dedicated-intake.mjs";
@@ -2620,6 +2622,9 @@ export function mapIdea(record) {
     asset_readiness: String(f(record, "Asset_Readiness") || ""),
     required_asset_checklist: Array.isArray(f(record, "Required_Asset_Checklist")) ? f(record, "Required_Asset_Checklist") : [],
     suggested_library_asset_ids: Array.isArray(f(record, "Suggested_Library_Asset_IDs")) ? f(record, "Suggested_Library_Asset_IDs") : [],
+    candidate_media_editable: candidateMediaEligible(record.fields),
+    candidate_media_requires_new: candidateRequiresNewMedia(record.fields),
+    candidate_media_watch: candidateWatchState(record.fields),
     photo_match: parseIdeaPhotoMatchJson(f(record, "Studio_Photo_Match_JSON")),
     matched_media_asset_links: f(record, "Studio_Matched_Media_Assets") || [],
     library_asset_ids: [...new Set([
@@ -4475,6 +4480,32 @@ export async function updateIdea(request, env, url, authorization) {
   const recordId = ideaRecordIdFromPath(url);
   const record = await loadAuthorizedIdea(env, recordId, authorization);
   assertIdeaUnpromoted(record, "Editing");
+  if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_watch")) {
+    const profileId = String(payload.content_profile_id || "");
+    const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
+    if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
+    const saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch});
+    return respond(request, env, {ok: true, candidate_media_only: true, record: mapIdea(saved)});
+  }
+  if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_selection")) {
+    const profileId = String(payload.content_profile_id || "");
+    const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
+    if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
+    const saved = await commitCandidateMedia(env, {
+      ideaId: recordId, profileId, selected: payload.candidate_media_selection, expectedIds: payload.expected_media_ids,
+      validateAsset: async (id, fields) => {
+        const asset = await candidateMediaCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID, id);
+        if (!asset || asset.id !== id || firstLinkedRecordId(f(asset, "Content_Profile")) !== profileId)
+          throw new HttpError(403, "Selected asset is not in this Idea’s exact Content Profile");
+        if (!["owned", "licensed", "public domain", "cleared"].includes(String(f(asset, "Rights_Status") || "").trim().toLowerCase()))
+          throw new HttpError(409, "Selected asset has uncleared rights");
+        const reason = ideaLibraryRejectReason(asset, {allowVideo: true, allowLowQuality: true});
+        if (reason) throw new HttpError(409, reason);
+        if (!candidateAssetIsNew(fields, asset)) throw new HttpError(409, "This acquisition brief requires newly acquired media. Upload new photos or select a verified newer intake.");
+      },
+    });
+    return respond(request, env, {ok: true, updated: true, candidate_media_only: true, record: mapIdea(saved)});
+  }
   assertIdeaNotApproved(record, "Editing");
   if (/\[automatic-ez-(?:intake|accepted)\.1\]/i.test(String(f(record,"Production_Config_Notes")||"")) ||
       /\[automatic-ez-(?:intake|accepted)\.1\]/i.test(JSON.stringify(payload)))
@@ -7627,6 +7658,7 @@ async function listIdeaLibraryMediaRecords(env, {
   kind = "",
   profileId = "",
   filterFormula = null,
+  canonicalOnly = false,
 } = {}) {
   if (preferSupabaseIdeaLibraryMedia(env)) {
     try {
@@ -7641,9 +7673,11 @@ async function listIdeaLibraryMediaRecords(env, {
       });
       if (Array.isArray(packed?.records)) return packed.records;
     } catch (error) {
+      if (canonicalOnly) throw error;
       console.warn("supabase idea library media list failed; falling back to Airtable", error);
     }
   }
+  if (canonicalOnly) throw new HttpError(503, "Canonical Supabase media search is unavailable");
   return listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID, {
     limit,
     sortField: "Intake_Date",
@@ -7716,7 +7750,11 @@ export async function getMediaLibraryStills(request, env, url, authorization) {
 export async function getIdeaLibrarySuggestions(request, env, url, authorization) {
   if (!env.AIRTABLE_MEDIA_TABLE_ID) throw new HttpError(503, "Media Assets table is not configured");
   const ideaId = ideaRecordIdFromPath(url);
-  const idea = await loadAuthorizedIdea(env, ideaId, authorization);
+  const authorizedIdea = await loadAuthorizedIdea(env, ideaId, authorization);
+  const candidateOnly = url.searchParams.get("candidate_only") === "1";
+  const idea = candidateOnly ? await candidateMediaCanonicalRead(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId) : authorizedIdea;
+  if (!idea || idea.id !== ideaId || firstLinkedRecordId(f(idea, "Content_Profile")) !== firstLinkedRecordId(f(authorizedIdea, "Content_Profile")))
+    throw new HttpError(503, "Idea identity could not be verified in canonical storage");
   const query = String(url.searchParams.get("q") || "").trim();
   const phrase = libraryQuotedPhrase(query);
   const includeVideo = ["1", "true", "video", "all", "clips"].includes(
@@ -7742,8 +7780,9 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
   const scanLimit = operatorSearch
     ? IDEA_LIBRARY_SCAN_LIMIT
     : (filterKeys.length ? IDEA_LIBRARY_PLACE_FILTER_LIMIT : IDEA_LIBRARY_SCAN_LIMIT);
-  const profileId = await resolveLibraryScopeProfileId(env, authorization, url, { idea }).catch(() => "");
-  const scopeFormula = await libraryProfileScopeFormula(env, authorization, url, { idea });
+  const profileId = candidateOnly ? firstLinkedRecordId(f(idea, "Content_Profile")) : await resolveLibraryScopeProfileId(env, authorization, url, { idea }).catch(() => "");
+  if (candidateOnly && (!profileId || !preferSupabaseIdeaLibraryMedia(env))) throw new HttpError(503, "Candidate image search requires a verified Supabase Content Profile");
+  const scopeFormula = candidateOnly ? null : await libraryProfileScopeFormula(env, authorization, url, { idea });
   const records = await listIdeaLibraryMediaRecords(env, {
     limit: scanLimit,
     // Use the same structured candidate keys as the background matcher.
@@ -7751,6 +7790,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     searchTokens: operatorSearch ? null : filterKeys,
     kind: includeVideo ? "" : "photo",
     profileId: profileId || "",
+    canonicalOnly: candidateOnly,
     filterFormula: combineAirtableFormulas(
       phrase
         ? ideaLibraryNamePhraseFormula(phrase, { includeVideo })
@@ -7762,6 +7802,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
   });
   const ranked = [];
   for (const record of records) {
+    if (candidateOnly && firstLinkedRecordId(f(record, "Content_Profile")) !== profileId) continue;
     const eligible = ideaLibraryIsEligibleImage(record, { allowLowQuality: true })
       || (includeVideo && ideaLibraryIsEligibleVideo(record));
     if (!eligible) continue;
@@ -7818,7 +7859,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     if (a.preselected !== b.preselected) return a.preselected ? -1 : 1;
     return String(f(a.record, "Asset Name") || "").localeCompare(String(f(b.record, "Asset Name") || ""));
   });
-  const capped = ranked.slice(0, operatorSearch || phrase ? 200 : 40).map((row) => mapIdeaLibraryAsset(row.record, row));
+  const capped = ranked.slice(0, operatorSearch || phrase ? 200 : 40).map((row) => ({...mapIdeaLibraryAsset(row.record, row), ...(candidateOnly ? {candidate_media_new: candidateAssetIsNew(idea.fields, row.record)} : {})}));
   return respond(request, env, {
     ok: true,
     idea_id: ideaId,
