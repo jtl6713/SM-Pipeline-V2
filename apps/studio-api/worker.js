@@ -1,4 +1,6 @@
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
+import { refreshDashboardCache } from "./home-dashboard-snapshot-cache.mjs";
+import { listSupabaseContentProfiles as dashboardWarmProfiles } from "./supabase-pipeline-reads.mjs";
 import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
 import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
 import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./worker-functions-02.mjs";
@@ -4026,7 +4028,7 @@ export default {
         const profiles = (await reviewAuthorizedProfiles(env, scoped))
           .filter(p => scoped.authorized_profile_ids.includes(p.id))
           .map(p => {const mapped=mapDashboardProfile(p);return {id:mapped.id,name:mapped.city_label||mapped.name,theme:mapped.theme,timezone:mapped.timezone};});
-        const result = await dashboardV2Request(env, url, profiles);
+        const result = await dashboardV2Request(env, url, profiles, {defer: task=>ctx.waitUntil(task),allowRefresh: !windowsOutageState().active && !recoverySupabaseCircuitOpen()});
         return respond(request, env, result.body, result.status);
       }
 
@@ -4767,6 +4769,19 @@ export default {
       ctx.waitUntil(recordStudioAirtableCollectorHeartbeat(env).catch(error =>
         console.warn("airtable_retirement_collector_heartbeat_unavailable",
           String(error?.message || error))));
+    }
+    // #3289: precompute the authorized Home read model, independent of page views.
+    // Reuse the existing minute cron, never add or restore a trigger. Bounded
+    // once per five minutes, fail closed during outage/circuit deferral.
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 1 &&
+        !windowsOutageState().active && !windowsOutageProductionPaused() &&
+        studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()) {
+      ctx.waitUntil((async()=>{
+        const rows=await dashboardWarmProfiles(env,{activeOnly:true,limit:100});
+        if(!Array.isArray(rows)||!rows.length||rows.length>20)return;
+        const profiles=rows.map(mapDashboardProfile).filter(p=>p.active).map(p=>({id:p.id,name:p.city_label||p.name,theme:p.theme,timezone:p.timezone}));
+        if(profiles.length===rows.length)await refreshDashboardCache(env,profiles);
+      })().catch(e=>console.warn("Home dashboard read-model warm deferred",String(e?.message||e).slice(0,120))));
     }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {

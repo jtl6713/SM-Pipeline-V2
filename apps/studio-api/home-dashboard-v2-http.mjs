@@ -1,14 +1,10 @@
 import {readDashboardMaeCapacity} from './home-dashboard-mae-capacity.mjs';
-import {readDashboardSource} from './home-dashboard-source.mjs';
-import {buildDashboardSnapshot,dashboardPage} from './home-dashboard-v2-projection.mjs';
-const sources=new Map(),snapshots=new Map(),inflight=new Map();
-const TTL=90000,MAX=8;
-function prune(map,now){for(const [key,x] of map)if(now-x.at>TTL)map.delete(key);while(map.size>=MAX)map.delete(map.keys().next().value);}
-function reply(body,status=200){return {body,status};}
-function keyFor(profiles){return profiles.map(p=>p.id).sort().join(',');}
-export async function dashboardV2Request(env,url,profiles,{readSource=readDashboardSource,readCapacity=readDashboardMaeCapacity,clock=Date.now,makeGeneration=()=>crypto.randomUUID()}={}){
+import {DASHBOARD_REFRESH_MS,defaultDashboardFilters,dashboardGeneration,readDashboardHead,readDashboardGeneration,dashboardFromGeneration,refreshDashboardCache} from './home-dashboard-snapshot-cache.mjs';
+import {dashboardPage} from './home-dashboard-v2-projection.mjs';
+const reply=(body,status=200)=>({body,status});
+export async function dashboardV2Request(env,url,profiles,{readCapacity=readDashboardMaeCapacity,clock=Date.now,defer,allowRefresh=true,refresh=refreshDashboardCache}={}){
  if(!Array.isArray(profiles)||!profiles.length||profiles.some(p=>!p.id)||new Set(profiles.map(p=>p.id)).size!==profiles.length)return reply({ok:false,error:'No authorized dashboard profiles'},403);
- const scope=keyFor(profiles),now=clock(),q=url.searchParams;
+ const now=clock(),q=url.searchParams,bucket=env.STUDIO_MEDIA;
  if(url.pathname.endsWith('/capacity')){
   const profile=profiles.find(p=>p.id===q.get('profile')),platform=q.get('platform'),days=Number(q.get('days')||7);
   if(!profile)return reply({ok:false,error:'Select one authorized profile'},403);
@@ -17,32 +13,34 @@ export async function dashboardV2Request(env,url,profiles,{readSource=readDashbo
  }
  if(url.pathname.endsWith('/records')){
   const generation=q.get('generation')||'',metric=q.get('metric')||'';
-  const stored=snapshots.get(generation);
-  if(!stored||stored.scope!==scope||now-stored.at>TTL)return reply({ok:false,error:'Dashboard snapshot expired; refresh the dashboard'},409);
-  try{return reply({ok:true,...dashboardPage(stored.snapshot,metric,Number(q.get('offset')||0),Number(q.get('limit')||50))});}
-  catch{return reply({ok:false,error:'Invalid dashboard drill-down'},400);}
+  try{
+   const stored=await readDashboardGeneration(bucket,profiles,generation,now);
+   if(!stored)return reply({ok:false,error:'Dashboard snapshot expired; refresh the dashboard'},409);
+   return reply({ok:true,...dashboardPage(dashboardFromGeneration(stored,generation),metric,Number(q.get('offset')||0),Number(q.get('limit')||50))});
+  }catch{return reply({ok:false,error:'Dashboard drill-down unavailable'},503);}
  }
  const profileId=q.get('profile')||'',platform=q.get('platform')||'',outputType=q.get('type')||'',mode=q.get('mode')||'',days=Number(q.get('days')||7);
  if(profileId&&!profiles.some(p=>p.id===profileId))return reply({ok:false,error:'Profile outside authorized scope'},403);
  if(![7,14,30].includes(days)||!['','Facebook','Instagram','TikTok','YouTube'].includes(platform)||!['','automatic','manual','unknown'].includes(mode)||outputType.length>80)return reply({ok:false,error:'Invalid dashboard filter'},400);
  try{
-  let cached=sources.get(scope);
-  if(!cached||now-cached.at>TTL||q.get('refresh')==='1'){
-   let pending=inflight.get(scope);
-   if(!pending){
-    pending=Promise.resolve().then(()=>readSource(env,profiles.map(p=>p.id))).then(source=>{
-     const at=clock();prune(sources,at);const item={source,at};sources.set(scope,item);return item;
-    }).finally(()=>inflight.delete(scope));
-    inflight.set(scope,pending);
-   }
-   cached=await pending;
+  const head=await readDashboardHead(bucket,profiles);
+  const stale=!head||now-head.observedAt>=DASHBOARD_REFRESH_MS;
+  // Return the last complete read model immediately; expensive work is never
+  // awaited by the aggregate route, even for manual refresh or a cold cache.
+  const refreshRequested=allowRefresh&&typeof defer==='function'&&(stale||q.get('refresh')==='1');
+  if(refreshRequested){
+   defer(refresh(env,profiles).catch(e=>console.warn('Home dashboard snapshot refresh unavailable',String(e?.message||e).slice(0,140))));
   }
-  const generation=makeGeneration(),snapshot=buildDashboardSnapshot(cached.source,profiles,{now:cached.at,generation,days,profileId,platform,outputType,mode});
-  prune(snapshots,clock());snapshots.set(generation,{scope,at:cached.at,snapshot});
-  const {groups,...publicSnapshot}=snapshot;
-  return reply({ok:true,source:'supabase',...publicSnapshot});
+  if(!head)return reply({ok:true,pending:true,source:'supabase',retryAfterMs:refreshRequested?2000:30000},202);
+  const filters={profileId,platform,outputType,mode,days};
+  if(defaultDashboardFilters(filters))return reply({ok:true,source:'supabase',cached:true,stale,refreshRequested,...head.public});
+  const generation=dashboardGeneration(head.base,filters);
+  const stored=await readDashboardGeneration(bucket,profiles,generation,now);
+  if(!stored)return reply({ok:true,pending:true,source:'supabase',retryAfterMs:refreshRequested?2000:30000},202);
+  const {groups,...publicSnapshot}=dashboardFromGeneration(stored,generation);
+  return reply({ok:true,source:'supabase',cached:true,stale,refreshRequested,...publicSnapshot});
  }catch(error){
-  console.warn('Home dashboard V2 read unavailable',String(error?.message||error).slice(0,180));
-  return reply({ok:false,error:'Dashboard data unavailable; use Table View or retry'},503);
+  console.warn('Home dashboard V2 cache unavailable',String(error?.message||error).slice(0,180));
+  return reply({ok:false,error:'Dashboard snapshot unavailable; use Table View or retry'},503);
  }
 }
