@@ -14553,6 +14553,7 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
     return {ok:false,skipped:"fresh_video_capability_unverified"};
   return studioDispatchApprovedPublishNow(env,entry.record,OUTAGE_FRESH_VIDEO_PERMIT);
 }
+/*__STUDIO_WORKER_END:studioDispatchOutageFreshVideo__*/
 
 export async function studioDispatchApprovedPublishNow(env, record, outagePermit=null) {
   // #3159: no provider admission during the incident or from an expired reservation.
