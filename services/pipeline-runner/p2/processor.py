@@ -26,7 +26,8 @@ from p2.constants import (
     THUMBNAIL_DRIVE_FOLDER_ID,
     VOICEOVER_DRIVE_FOLDER_ID,
 )
-from p2.elevenlabs_client import resolve_content_voice_id, synthesize_voiceover_by_id
+from p2.elevenlabs_client import resolve_content_voice_identity, synthesize_voiceover_by_id
+from p2.narration_provenance import encode_receipt, narration_identity, read_receipt, receipt_matches, timeline_hash
 from p2.voiceover_claim import (
     content_tts_lock,
     drive_voiceover_url,
@@ -296,12 +297,47 @@ def _commit_existing_voiceover(
             "Voiceover_URL": link,
             "Voiceover_Status": "Generated",
             "Voiceover_Google_Drive_File_ID": file_id,
-            "Voiceover_Normalization_Details": (
-                "Reused the Drive voiceover already paid for. ElevenLabs was not called again."
-            ),
+            "Voiceover_Normalization_Details": field_str(item, "Voiceover_Normalization_Details"),
         },
         typecast=True,
     )
+
+
+def _reuse_verified_voiceover(client, drive, item, file_id):
+    """Only reattach a paid file when the current exact identity and bytes agree."""
+    from studio_produce.timed_script import timed_script_from_request
+
+    result = {"processed": False, "reason": "voiceover_provenance_reconciliation_required",
+              "skipped_tts": True, "content_item_record_id": item["id"]}
+    try:
+        profile, voice = resolve_content_voice_identity(item, client=client)
+        timeline = timed_script_from_request(_narration_request(client, item))
+        identity = narration_identity(item["id"], profile, voice,
+                                      field_str(item, "Voiceover_Script"), timeline)
+        receipt = read_receipt(field_str(item, "Voiceover_Normalization_Details"))
+        if not receipt or receipt.get("file_id") != file_id:
+            return result
+        meta = drive.get_file(file_id)
+        if meta.get("trashed"):
+            return result
+        link = drive_voiceover_url(meta, file_id)
+        audio, _ = drive.download_file(file_id)
+        if not receipt_matches(receipt, identity, file_id=file_id, url=link, audio=audio):
+            return result
+        fresh = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
+        if (resolve_content_voice_identity(fresh, client=client) != (profile, voice)
+                or field_str(fresh, "Voiceover_Script") != field_str(item, "Voiceover_Script")
+                or timeline_hash(timed_script_from_request(_narration_request(client, fresh))) != timeline_hash(timeline)
+                or field_str(fresh, "Voiceover_Google_Drive_File_ID") != file_id
+                or field_str(fresh, "Voiceover_Normalization_Details") != field_str(item, "Voiceover_Normalization_Details")
+                or field_str(fresh, "Voiceover_URL") not in ("", link)):
+            return result
+        if not field_str(fresh, "Voiceover_URL"):
+            _commit_existing_voiceover(client, fresh, link, file_id)
+        return {**result, "processed": True, "reason": "voiceover_reused_verified_drive_file",
+                "voiceover_drive_file_id": file_id}
+    except Exception as exc:
+        return {**result, "error": str(exc)}
 
 
 def _preview(item: dict[str, Any], *, route: str | None) -> dict[str, Any]:
@@ -344,31 +380,13 @@ def process_request(
         client.update_record(CONTENT_ITEMS_TABLE, item["id"], clears, typecast=True)
         item = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
 
-    existing_file = field_str(item, "Voiceover_Google_Drive_File_ID")
-    if not dry_run and existing_file and not field_str(item, "Voiceover_URL"):
-        drive = GoogleDriveClient()
-        try:
-            meta = drive.get_file(existing_file)
-        except Exception as exc:
-            return {
-                "processed": False,
-                "reason": "voiceover_drive_reuse_failed",
-                "error": str(exc),
-                "skipped_tts": True,
-                "content_item_record_id": item["id"],
-                "make_scenario_id": MAKE_SCENARIO_ID,
-            }
-        if not meta.get("trashed"):
-            link = drive_voiceover_url(meta, existing_file)
-            _commit_existing_voiceover(client, item, link, existing_file)
-            return {
-                "processed": True,
-                "reason": "voiceover_reused_drive_file",
-                "voiceover_drive_file_id": existing_file,
-                "skipped_tts": True,
-                "content_item_record_id": item["id"],
-                "make_scenario_id": MAKE_SCENARIO_ID,
-            }
+    # The early Drive recovery path must not bypass canonical voice and byte proof.
+    if not dry_run and field_str(item, "Voiceover_Google_Drive_File_ID") and not field_str(item, "Voiceover_URL"):
+        with content_tts_lock(item["id"]):
+            item = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
+            existing_file = field_str(item, "Voiceover_Google_Drive_File_ID")
+            if existing_file:
+                return _reuse_verified_voiceover(client, GoogleDriveClient(), item, existing_file)
 
     settings_store = pipeline_settings(client)
     normalizer_url = settings_store.get(PIPELINE_SETTING_NORMALIZER_URL)
@@ -462,39 +480,14 @@ def process_request(
 
     with content_tts_lock(item["id"]):
         item = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
-        voice_id = resolve_content_voice_id(item, client=client)
+        profile_id, voice_id = resolve_content_voice_identity(item, client=client)
         spoken_script = field_str(item, "Voiceover_Script")
         request = _narration_request(client, item)
         timeline = timed_script_from_request(request)
-        if field_str(item, "Voiceover_URL"):
-            return {
-                **preview,
-                "processed": True,
-                "reason": "voiceover_already_saved",
-                "skipped_tts": True,
-            }
         existing_file = field_str(item, "Voiceover_Google_Drive_File_ID")
-        if existing_file:
-            try:
-                meta = drive.get_file(existing_file)
-            except Exception as exc:
-                return {
-                    **preview,
-                    "processed": False,
-                    "reason": "voiceover_drive_reuse_failed",
-                    "error": str(exc),
-                    "skipped_tts": True,
-                }
-            if not meta.get("trashed"):
-                link = drive_voiceover_url(meta, existing_file)
-                _commit_existing_voiceover(client, item, link, existing_file)
-                return {
-                    **preview,
-                    "processed": True,
-                    "reason": "voiceover_reused_drive_file",
-                    "voiceover_drive_file_id": existing_file,
-                    "skipped_tts": True,
-                }
+        if existing_file or field_str(item, "Voiceover_URL"):
+            return {**preview, **_reuse_verified_voiceover(client, drive, item, existing_file)}
+        expected_timeline_hash = timeline_hash(timeline)
         fingerprint = script_fingerprint(voice_id, spoken_script)
         if lease_is_fresh(field_str(item, "Voiceover_Normalization_Details"), fingerprint):
             return {
@@ -516,13 +509,9 @@ def process_request(
             typecast=True,
         )
         claimed = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
-        if field_str(claimed, "Voiceover_URL"):
-            return {
-                **preview,
-                "processed": True,
-                "reason": "voiceover_already_saved",
-                "skipped_tts": True,
-            }
+        if field_str(claimed, "Voiceover_URL") or field_str(claimed, "Voiceover_Google_Drive_File_ID"):
+            return {**preview, **_reuse_verified_voiceover(client, drive, claimed,
+                field_str(claimed, "Voiceover_Google_Drive_File_ID"))}
         if field_str(claimed, "Voiceover_Normalization_Details").strip() != lease:
             return {
                 **preview,
@@ -535,7 +524,8 @@ def process_request(
 
         def assert_current_voice_claim() -> None:
             fresh = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
-            if (resolve_content_voice_id(fresh, client=client) != voice_id
+            if (resolve_content_voice_identity(fresh, client=client) != (profile_id, voice_id)
+                    or timeline_hash(timed_script_from_request(_narration_request(client, fresh))) != expected_timeline_hash
                     or field_str(fresh, "Voiceover_Script") != source_script
                     or field_str(fresh, "Voiceover_Normalization_Details").strip() != lease
                     or field_str(fresh, "Voiceover_URL")):
@@ -606,6 +596,7 @@ def process_request(
             from studio_produce.timed_script import apply_measured_durations
 
             measured_timeline = apply_measured_durations(measured_timeline or timeline, scaled) or measured_timeline
+            assert_current_voice_claim()
             _persist_measured_timed_script(
                 client,
                 item=item,
@@ -613,6 +604,7 @@ def process_request(
                 timeline=measured_timeline,
                 measured_seconds=measured_seconds,
             )
+            expected_timeline_hash = timeline_hash(measured_timeline)
             scene_detail = ",".join(f"{seconds:.2f}" for seconds in scaled)
             scene_lufs = []
             for payload in scene_normalization_payloads:
@@ -662,6 +654,11 @@ def process_request(
         # the same sentence again.
         voice_link = voice_file.get("webContentLink") or drive_voiceover_url(voice_file, voice_file.get("id") or "")
         assert_current_voice_claim()
+        final_timeline = measured_timeline or timeline
+        norm_details = encode_receipt(norm_details,
+            narration_identity(item["id"], profile_id, voice_id, spoken_script, final_timeline),
+            file_id=voice_file.get("id") or "", url=voice_link, audio=normalized_mp3,
+            generated_at=sent_at, attempt=lease)
         # The id and URL land first. A later thumbnail or duration failure
         # must still leave a file the next pass can reuse.
         client.update_record(
@@ -671,6 +668,8 @@ def process_request(
                 "Voiceover_URL": voice_link,
                 "Voiceover_Status": "Generated",
                 "Voiceover_Google_Drive_File_ID": voice_file.get("id"),
+                "Voiceover_Normalization_Details": norm_details,
+                "Voiceover_Script": spoken_script,
             },
             typecast=True,
         )
