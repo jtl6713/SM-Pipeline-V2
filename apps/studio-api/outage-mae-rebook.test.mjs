@@ -221,3 +221,43 @@ test("cron selects exact quarantine observation without hourly marker or schedul
   assert.equal(result.status,"reconciliation_probe_recorded");assert.equal(probes,1);assert.equal(schedules,0);
   assert.equal(writes.length,1);assert.equal(writes[0].includes("/tick/"),true);
 });
+
+test("two distinct MAE lanes commit serially under a single immutable tick; never retry",async()=>{
+  for(const scenario of ["success","first_ambiguous","first_deferred","circuit_open","rollback","tick_expired","same_lane","second_changed","second_quarantined","second_ambiguous"]){
+    const a=fixture(),b=fixture(),c=fixture();
+    for(const [e,n,platform] of [[a,1,"YouTube"],[b,2,scenario==="same_lane"?"YouTube":"Facebook"],[c,3,"YouTube"]]){
+      const id="rec"+String(n).padStart(14,"0"),r=e.row;
+      Object.assign(r,{id:"uuid"+n,airtable_record_id:id,output_number:n,platform,platform_output_type:platform==="YouTube"?"YouTube Short":"Facebook Reel",youtube_scheduled_publish_at:platform==="YouTube"?slot:null});
+      Object.assign(r.error_messages.SM_Factory_Supabase_Approval_Receipt,{output_record_id:id,output_number:n});
+      Object.assign(e.record.fields,{Platform:platform,Platform_Output_Type:r.platform_output_type});e.record.id=id;
+    }
+    const entries=new Map([a,b,c].map(e=>[e.record.id,e]));
+    const objects=new Map(),attempts=[],writes=[];
+    const env={STUDIO_MEDIA:{get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);writes.push(k);return {};}}};
+    if(scenario==="rollback")env.STUDIO_3159_MAE_SINGLE_TRANSACTION="true";
+    let clock=nowMs,active=0;
+    const deps={horizonDays:30,now:()=>clock,sourceOk:()=>true,healthy:()=>scenario!=="circuit_open",
+      rest:async()=>[...entries.keys()].map(airtable_record_id=>({airtable_record_id})),
+      read:async ids=>{if(ids.length===1&&ids[0]===b.record.id&&scenario==="second_changed")return new Map([[b.record.id,{...b,row:{...b.row,updated_at:"changed"}}]]);return entries;},
+      laneEnabled:()=>true,readLane:async({platform})=>platform==="Facebook"&&attempts.length&&scenario==="second_quarantined"?{...freeLane,quarantine:{}}:freeLane,
+      recover:async id=>{
+        assert.equal(active,0);active++;attempts.push(id);
+        try{
+          await Promise.resolve();
+          if(scenario==="first_ambiguous"||scenario==="second_ambiguous"&&id===b.record.id)throw Error("ambiguous");
+          if(scenario==="first_deferred")return {skipped:"busy"};
+          if(scenario==="tick_expired")clock+=300000;
+          return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};
+        }finally{active--;}
+      }};
+    const result=await runOutageMaeRebookCron(env,deps);
+    const both=["success","second_ambiguous"].includes(scenario);
+    assert.deepEqual(attempts,both?[a.record.id,b.record.id]:[a.record.id],scenario);
+    assert.equal(writes.filter(k=>k.includes("/tick/")).length,1,scenario);
+    assert.equal(writes.length,both?3:2,scenario);
+    if(both)assert.equal(result.additional_attempt.status,scenario==="success"?"rescheduled":"transaction_unconfirmed_no_replay");
+    clock=nowMs;
+    await runOutageMaeRebookCron(env,deps);
+    assert.equal(attempts.length,both?2:1,scenario);
+  }
+});
