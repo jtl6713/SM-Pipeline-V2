@@ -34,6 +34,24 @@ export function overdueMaeExactSelector(row) {
   return query;
 }
 
+// Reject oversized exact CAS selectors before taking a reservation or spending
+// the tick budget. Never remove the full observed bag from the CAS predicate.
+export function overdueMaeSelectorPreflight(row, plan=null, nowMs=Date.now(), receiptKey=OUTAGE_MAE_RECEIPT) {
+  try {
+    overdueMaeExactSelector(row);
+    if(plan)overdueMaeExactSelector({...row,...overdueMaeSchedulePatch(row,plan,"pending_commit",nowMs,receiptKey)});
+    return {ok:true};
+  } catch (e) {
+    return {ok:false,reason:e?.message==="overdue_mae_exact_selector_too_large"?"overdue_mae_exact_selector_too_large":"overdue_mae_exact_identity_missing"};
+  }
+}
+const safeMaeFailure = e => {
+  const phase=String(e?.schedule_reservation_phase||"unknown");
+  const code=String(e?.code||e?.message||"");
+  const known=/^(?:overdue_mae_[a-z_]+|outage_mae_[a-z_]+|schedule_[a-z_]+|reservation_[a-z_]+|no_verified_future_mae_slot|verified_schedule_context_required)$/;
+  return {phase:["acquire","plan","reserve","heartbeat","begin_verify","write","verify","commit","release","after_commit"].includes(phase)?phase:"unknown",reason:known.test(code)?code:"transaction_error_unclassified"};
+};
+
 export function overdueMaeSchedulePatch(row, plan, state, nowMs, receiptKey=RECEIPT) {
   const iso = plan.scheduled_for;
   if (!plan.ok || !Number.isFinite(ms(iso)) || !["pending_commit","committed"].includes(state)) throw Error("overdue_mae_invalid_plan");
@@ -81,7 +99,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
   const before = await read();
   if (!before?.row || !RECORD_ID.test(before.profileId) || !before.profileUuid ||
       !enabled(before.profileId,before.row.platform)) return skip(id,"overdue_mae_atomic_lane_unavailable");
-  if(outageUnattempted===true){const evidence=outageUnattemptedEvidence(before,now());if(!evidence.ok)return skip(id,evidence.reason);}
+  if(outageUnattempted===true){const evidence=outageUnattemptedEvidence(before,now());if(!evidence.ok)return skip(id,evidence.reason);const selector=overdueMaeSelectorPreflight(before.row);if(!selector.ok)return skip(id,selector.reason);}
   const owner = "overdue-mae-"+crypto.randomUUID();
   if (!await claim(before.profileId,owner,now())) return skip(id,"overdue_mae_factory_profile_busy");
   try {
@@ -142,6 +160,8 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
           const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete};
           planned=outageUnattempted===true?planOutageUnattemptedMaeReschedule(entry,planningContext):planAuditedEarlyHoldMaeReschedule(entry.record,planningContext);
           if(!planned.ok)throw Error(planned.reason);
+          const selector=overdueMaeSelectorPreflight(original,planned,at,receiptKey);
+          if(!selector.ok)throw Error(selector.reason);
           return {action:"move",previousIso:original.scheduled_post_date,selectedIso:planned.scheduled_for};
         },
         write:async(_plan,{signal})=>{
@@ -189,11 +209,14 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     const found=await bucket.get(key);
     return !!found&&JSON.stringify(JSON.parse(await found.text()))===JSON.stringify(receipt);
   };
+  const deferred={};
   for(let offset=0;offset<ids.length;offset+=20){
     const entries=await read(ids.slice(offset,offset+20));
     for(const id of ids.slice(offset,offset+20)){
       const evidence=outageUnattemptedEvidence(entries.get(id),at);
       if(!evidence.ok)continue;
+      const selector=overdueMaeSelectorPreflight(entries.get(id)?.row);
+      if(!selector.ok){deferred[selector.reason]=(deferred[selector.reason]||0)+1;continue;}
       const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
       if(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"))continue;
       if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used"};
@@ -201,8 +224,8 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       try{
         const result=await recover(id,{horizonDays,now,outageUnattempted:true});
         return {status:result.rescheduled===true?"rescheduled":"deferred",id,reason:result.skipped||null,scheduled_for:result.scheduled_for||null};
-      }catch{return {status:"transaction_unconfirmed_no_replay",id};}
+      }catch(e){return {status:"transaction_unconfirmed_no_replay",id,...safeMaeFailure(e)};}
     }
   }
-  return {status:"no_eligible_missed_video",inspected:ids.length};
+  return {status:"no_eligible_missed_video",inspected:ids.length,deferred};
 }
