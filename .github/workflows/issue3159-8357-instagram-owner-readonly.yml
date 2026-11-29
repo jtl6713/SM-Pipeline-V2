@@ -47,15 +47,19 @@ jobs:
       OPS_C: ${{ secrets.OPS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify minute-only scheduler
+      - name: Verify restored scheduler inventory before read-only provider audit
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           PYTHONPATH=repair/scripts python - <<'PY'
           from issue3159_cron_containment import call,schedules
-          assert schedules(call('GET'))==['* * * * *']
-          print('ig3159_pre_crons=minute_only')
+          import json
+          from pathlib import Path
+          observed=schedules(call('GET'))
+          assert observed==sorted(['* * * * *','*/5 * * * *','0 6 * * *'])
+          Path('/tmp/ig3159-crons-before.json').write_text(json.dumps(observed))
+          print('ig3159_pre_crons=original_inventory_verified')
           PY
       - name: Obtain existing protected Ops credential
         shell: bash
@@ -132,8 +136,12 @@ jobs:
         run: |
           PYTHONPATH=repair/scripts python - <<'PY'
           from issue3159_cron_containment import call,schedules
-          assert schedules(call('GET'))==['* * * * *']
-          print('ig3159_post_crons=minute_only')
+          import json
+          from pathlib import Path
+          before=json.loads(Path('/tmp/ig3159-crons-before.json').read_text())
+          assert before==sorted(['* * * * *','*/5 * * * *','0 6 * * *'])
+          assert schedules(call('GET'))==before
+          print('ig3159_post_crons=unchanged_original_inventory')
           PY
       - name: Record protected readback receipt
         if: always()
