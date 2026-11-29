@@ -1266,7 +1266,7 @@ export async function studioReconcileTiktokProcessing(env, options = {}) {
         status: poll?.ok === false ? "poll_failed" : (poll?.still_processing ? "processing" : (poll?.needs_email ? "draft_delivered" : (poll?.skipped || "polled"))),
         existing_draft_only: true, no_new_upload: true,
       };
-      if (poll?.ok !== false && poll?.needs_email === true) {
+      if (options.deferEmail !== true && poll?.ok !== false && poll?.needs_email === true) {
         const confirmed = await studioReadTiktokReconcileOutput(env, candidate.id);
         if (String(f(confirmed, "TikTok_Draft_Publish_ID") || "") === currentId
             && !f(confirmed, "TikTok_Draft_Email_Sent_At")
@@ -1305,8 +1305,8 @@ export async function studioReconcileTiktokDrafts(env, options = {}) {
           if (!guardedTiktokEmailEligible(entry)) return { status: "skipped_changed_or_held" };
           const sent = await studioPulseTtd3(env, entry.record);
           const after = (await factorySupabaseApprovalRows(env, [candidate.id])).get(candidate.id);
-          const sameDraft = f(after?.record, "TikTok_Draft_Publish_ID") === f(entry.record, "TikTok_Draft_Publish_ID");
-          return { status: sent?.ok !== false && sameDraft && f(after?.record, "TikTok_Draft_Email_Sent_At")
+          const sameDraft = after?.record?.fields?.TikTok_Draft_Publish_ID === entry.record.fields.TikTok_Draft_Publish_ID;
+          return { status: sent?.ok !== false && sameDraft && after?.record?.fields?.TikTok_Draft_Email_Sent_At
             ? "email_receipt_verified" : "email_unconfirmed", no_new_upload: true };
         });
         outcomes.push({ id: candidate.id, ...result });
