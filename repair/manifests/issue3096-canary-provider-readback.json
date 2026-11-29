@@ -1,0 +1,47 @@
+{
+  "schema": "3096-provider-cohort-v1",
+  "targets": [
+    {
+      "output": 6096,
+      "record_id": "recqtFaNF31vpwVDg",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "YouTube",
+      "cohort": "approved_due_without_dispatch"
+    },
+    {
+      "output": 6330,
+      "record_id": "recihhBFBVmNvvKl0",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "YouTube",
+      "cohort": "approved_due_without_dispatch"
+    },
+    {
+      "output": 7052,
+      "record_id": "recVSCpE6R1cJUREd",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "YouTube",
+      "cohort": "approved_due_without_dispatch"
+    },
+    {
+      "output": 7071,
+      "record_id": "recXkErYPz9yQVynr",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "YouTube",
+      "cohort": "approved_due_without_dispatch"
+    },
+    {
+      "output": 7819,
+      "record_id": "rec0DFc1iYQcrZSlp",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "YouTube",
+      "cohort": "approved_due_without_dispatch"
+    },
+    {
+      "output": 10506,
+      "record_id": "recO7nabPyasvJ1bF",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "Facebook",
+      "cohort": "remote_publication_unconfirmed"
+    }
+  ]
+}
