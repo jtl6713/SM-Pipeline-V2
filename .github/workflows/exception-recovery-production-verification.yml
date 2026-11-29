@@ -51,7 +51,7 @@ jobs:
           if(!src.includes("const failures=[];"))throw Error('stage3 acceptance fail-closed gate missing');
           if(!src.includes("'/api/admin/exception-recovery?fresh=1'"))throw Error('fresh independent QA query missing');
           if(!src.includes("report.counts="))throw Error('counts audit missing');
-          if(!src.includes("await boundedHomeParityRecheck(") || !src.includes("if(!homeParityVerified(report.home_refresh,report.counts))"))throw Error('strict bounded Home parity gate missing');
+          if(!src.includes("audit_observation=1") || !src.includes("probe('counts',{observation_id})") || !src.includes("probe('quality',{observation_id})") || !src.includes("if(!homeParityVerified(report.home_refresh,report.counts))"))throw Error('strict shared observation Home/QA/census gate missing');
           for(const forbidden of ["'/api/outputs/publish'","'/api/admin/exception-recovery/'+", 'method:"PATCH"', 'method:"DELETE"']) {
             if(src.includes(forbidden))throw Error('unsafe verification mutation: '+forbidden);
           }
