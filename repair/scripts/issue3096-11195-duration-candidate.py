@@ -51,7 +51,7 @@ def retime(source,dest,source_frames,target_frames):
     # A short music-only fade is applied at the new end, not during speech.
     run(["ffmpeg","-nostdin","-v","error","-y","-i",str(source),
          "-vf",f"setpts={target_frames}/{source_frames}*PTS,fps=30",
-         "-af",f"atrim=0:{target},asetpts=PTS-STARTPTS,afade=t=out:st={target-.5}:d=.5",
+         "-af",f"atrim=0:{target},asetpts=PTS-STARTPTS,afade=t=out:st={target-.5}:d=0.5",
          "-map","0:v:0","-map","0:a:0","-frames:v",str(target_frames),"-t",str(target),
          "-c:v","libx264","-preset","veryfast","-crf","17","-threads","2",
          "-pix_fmt","yuv420p","-c:a","aac","-b:a","192k","-movflags","+faststart",str(dest)])
