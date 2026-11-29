@@ -386,3 +386,26 @@ test("#3096 historical and modern candidates use same immutable tick and existin
   assert.deepEqual(attempts,[{rid:id,outage:false}]);
   assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
 });
+
+
+test("#3096 slow discovery does not consume the serial transaction budget",async()=>{
+  const a=fixture(),b=fixture(),objects=new Map(),attempts=[];
+  const id="rec00000000000002",profileId="rec00000000000022";
+  Object.assign(b.row,{id:"uuid2",airtable_record_id:id,output_number:2,content_profile_id:"profile2"});
+  Object.assign(b.row.error_messages.SM_Factory_Supabase_Approval_Receipt,{output_record_id:id,output_number:2,profile_record_id:profileId});
+  b.record.id=id;b.record.fields.Content_Profile=[profileId];b.profileId=profileId;
+  const entries=new Map([[a.record.id,a],[id,b]]);
+  let clock=nowMs,reads=0;
+  const env={STUDIO_MEDIA:{get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}}};
+  const result=await runOutageMaeRebookCron(env,{
+    horizonDays:30,now:()=>clock,sourceOk:()=>true,healthy:()=>true,
+    rest:async q=>q.includes(ARCHIVED_HOLD_EVIDENCE)?[]:[...entries.keys()].map(airtable_record_id=>({airtable_record_id})),
+    read:async ids=>{if(++reads===1)clock+=31000;return new Map(ids.map(id=>[id,entries.get(id)]));},
+    laneEnabled:()=>true,readLane:async()=>freeLane,
+    recover:async id=>{attempts.push(id);return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};}
+  });
+  assert.equal(result.discovery_ms,31000);
+  assert.equal(result.committed_count,2);
+  assert.equal(attempts.length,2);
+  assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
+});
