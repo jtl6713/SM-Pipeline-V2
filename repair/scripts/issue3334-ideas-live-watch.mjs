@@ -54,9 +54,22 @@ export async function runWatchAcceptance(get,patch){
   }
   return {ok:results.length===4&&results.every(r=>r.pass&&r.restored),method:"bounded live listening on/off and reopen; disabled restored, audit metadata retained",results};
 }
+// The readiness request authenticates identically to the mutation but cannot
+// reach the service binding. A dedicated header avoids intermediary handling
+// of generic Authorization headers. Do not log the secret or retry POST.
+export function watchBridgeAction(request,token){
+  if(typeof token!=="string"||token.length<32||request.headers.get("X-3334-Acceptance-Token")!==token)return null;
+  const u=new URL(request.url);
+  if(u.search)return null;
+  if(request.method==="GET"&&u.pathname==="/ready")return "ready";
+  if(request.method==="POST"&&u.pathname==="/acceptance")return "acceptance";
+  return null;
+}
 export default {
   async fetch(request,env){
-    if(request.method!=="POST"||new URL(request.url).pathname!=="/acceptance"||request.headers.get("Authorization")!=="Bearer "+READBACK_TOKEN)return new Response("Not found",{status:404});
+    const action=watchBridgeAction(request,READBACK_TOKEN);
+    if(!action)return new Response("Not found",{status:404});
+    if(action==="ready")return Response.json({ready:true,scope:"3334-watch-only"},{headers:{"Cache-Control":"no-store"}});
     const invoke=async(path,body)=>{
       const url=new URL(path,"https://studio.chicagoshining.com");
       const get=body===undefined;
