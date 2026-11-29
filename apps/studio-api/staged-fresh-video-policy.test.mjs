@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey,originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 const at=Date.parse("2026-11-29T03:03:00Z"),due="2026-11-29T03:01:00Z",id="recAAAAAAAAAAAAAA",profile="recBBBBBBBBBBBBBB",parent="recDDDDDDDDDDDDDD";
 function fixture(){
@@ -94,4 +94,45 @@ test("three distinct canonical profile/platform lanes use a shared immutable pri
   assert.equal(h.calls(),3);
   assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"budget_used");
   for(let i=0;i<3;i++)assert.ok(h.storage.has(freshVideoTickKey(Math.floor(at/300000),i)));
+});
+
+test("older exact Factory receipt may use canonical slot only when no conflicting ledger state",()=>{
+  const e=fixture(),a=e.record.fields.SM_Factory_Supabase_Approval_Receipt;
+  delete a.actor_provenance;delete a.approval_actor_record_id;
+  a.approved_at="2026-11-22T21:00:00Z";a.request_id="e66968fb-e382-4255-a1b5-8d7638bdf362";
+  const l=lane();l.recent_reservations=[];
+  assert.equal(freshVideoReservationMatches(e,l),true);
+  for(const conflict of [{quarantine:{reason:"unknown"}},{lock:{owner_operation_id:"active"}},{active_reservation:{committed:false}},
+    {recent_reservations:[{platform_output_record_id:"recEEEEEEEEEEEEEE",scheduled_iso:due}]},
+    {recent_reservations:[{platform_output_record_id:id,scheduled_iso:due}]}])
+    assert.equal(freshVideoReservationMatches(e,{...l,...conflict}),false);
+  a.actor_provenance="authenticated_factory_submission";a.approval_actor_record_id="recCCCCCCCCCCCCCC";
+  assert.equal(freshVideoReservationMatches(e,l),false);
+});
+test("explicit original held-until note survives absent legacy mirror; missing note and native evidence never pass",()=>{
+  const e=fixture(),f=e.record.fields;
+  delete f.SM_Factory_Supabase_Approval_Receipt;
+  e.row.platform="Instagram";e.row.platform_output_type="Instagram Story";e.row.studio_scheduled_at=null;
+  f.Platform="Instagram";f.Platform_Output_Type="Instagram Story";delete f.Studio_Scheduled_At;
+  f.Studio_Publish_Dispatch_Count=1;f.Studio_Publish_Dispatch_At="2026-11-17T03:33:40.676Z";f.Studio_Publish_Dispatch_Note="held until 2026-11-29T03:01:00.000Z";
+  const l=lane();l.lane.platform="instagram";l.recent_reservations=[];
+  assert.equal(freshVideoEntryGate(e,at).ok,true);
+  assert.equal(originalLegacyScheduleAuthority(e,l),true);
+  assert.equal(freshVideoEntryGate(e,at+300000).ok,false);
+  for(const [k,v] of [["Studio_Publish_Dispatch_Note",""],["Studio_Publish_Dispatch_Note","held until 2026-11-29T03:02:00.000Z"],["Publish_Attempt_Count",1],["IG_Story_Container_ID","123456789"],["Last_Publish_Attempt_At",due],["Studio_Scheduled_At","2026-11-29T03:02:00Z"]]){
+    const x=structuredClone(e);x.record.fields[k]=v;assert.equal(freshVideoEntryGate(x,at).ok,false,k);
+  }
+});
+test("Facebook Story requires matching owned public preview and verified destination before a fence",async()=>{
+  const e=fixture(),f=e.record.fields;
+  e.row.platform="Facebook";e.row.platform_output_type="Facebook Story";f.Platform="Facebook";f.Platform_Output_Type="Facebook Story";
+  e.row.studio_preview_url=f.Studio_Preview_URL="https://media.chicagoshining.com/studio/previews/story.mp4";
+  assert.equal(freshVideoEntryGate(e,at).target,"FB-STORY-GRAPH");
+  const h=harness();h.deps.read=async()=>e;h.deps.target=()=>"FB-STORY-GRAPH";
+  h.deps.reservation=async()=>{const l=lane();l.lane.platform="facebook";l.recent_reservations[0].output_type="Facebook Story";return l;};
+  h.deps.owner=async()=>false;
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"no_eligible_fresh_video");
+  assert.equal(h.calls(),0);assert.equal(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"),false);
+  h.deps.owner=async()=>true;
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
 });

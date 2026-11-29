@@ -1,6 +1,7 @@
 // #3159: temporary, narrow future-slot native gallery recovery. The general outage
 // fence and the normal broad provider reconciler remain unchanged.
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -105,6 +106,7 @@ export function committedGalleryReservation(entry,lane){
      lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!==String(r.platform).toLowerCase()||
      !Array.isArray(lane.recent_reservations))return false;
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
+  if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane);
   return matches.length===1&&matches[0].output_type===r.platform_output_type&&
     matches[0].content_item_id===r.content_item_airtable_id&&
     ms(matches[0].scheduled_iso)===ms(r.scheduled_post_date)&&

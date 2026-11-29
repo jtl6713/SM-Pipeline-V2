@@ -6,7 +6,7 @@ import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import { pipelineStageBackend } from "./worker-functions-01.mjs";
-import { studioPublishDispatchTarget,studioDispatchOutageFreshVideo,studioStampPublishDispatch,studioPublishDispatchNote } from "./worker-functions-03.mjs";
+import { studioPublishDispatchTarget,studioDispatchOutageFreshVideo,studioStampPublishDispatch,studioPublishDispatchNote,verifyStagedFacebookStoryOwner } from "./worker-functions-03.mjs";
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const validId=id=>/^rec[A-Za-z0-9]{14}$/.test(String(id||""));
 async function claim(bucket,key,receipt){
@@ -21,6 +21,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
   lock=(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
   target=entry=>studioPublishDispatchTarget(entry.record)?.target,
   backend=name=>pipelineStageBackend(env,name).mode==="python",
+  owner=(entry,gate)=>gate.target!=="FB-STORY-GRAPH"||verifyStagedFacebookStoryOwner(env,entry.record),
   dispatch=(entry,marker)=>studioDispatchOutageFreshVideo(env,entry,marker),
   stamp=(entry,result)=>studioStampPublishDispatch(env,entry.record,studioPublishDispatchNote(result)),
   sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)}={}){
@@ -47,7 +48,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
   }
   if(budgetIndex>=FRESH_VIDEO_MAX_PER_TICK)return {status:"budget_used"};
   const tick=freshVideoTickKey(slot,budgetIndex);
-  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
   if(!Array.isArray(list)||list.length>20)return {status:"unavailable",reason:"inventory_unverified"};
   for(const item of list){
     const id=item.airtable_record_id;
@@ -62,6 +63,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
         if(!freshVideoReservationMatches(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
         if(await bucket.get(key))return {status:"skipped",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
+        if(!await owner(entry,gate))return {status:"skipped",reason:"provider_owner_unverified"};
         const latest=await read(id),latestGate=freshVideoEntryGate(latest,now());
         if(!latestGate.ok||!same(entry.row,latest.row)||entry.profileId!==latest.profileId||
           !freshVideoReservationMatches(latest,await reservation(latest))||target(latest)!==latestGate.target||

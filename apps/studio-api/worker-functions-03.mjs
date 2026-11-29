@@ -13289,7 +13289,24 @@ async function studioParkFacebookStoryRateLimit(env, record, message) {
   return { ok: false, skipped: "facebook_story_rate_limit", until: parkUntil };
 }
 
-export async function studioPublishFacebookPageStory(env, record) {
+// Read-only exact destination check before acquiring the first-send fence.
+export async function verifyStagedFacebookStoryOwner(env,record,settings=null) {
+  if(studioWriteSource(env)!=="supabase"||!studioSupabaseConfigured(env))return false;
+  try{
+    const profile=await studioPipelineSettingsProfileRecord(env,record);
+    const linked=f(record,"Content_Profile");
+    if(!Array.isArray(linked)||linked.length!==1||profile?.id!==linked[0]||f(profile,"Active")!==true)return false;
+    const s=settings||await studioActivePipelineSettings(env,["FACEBOOK_PAGE_ID","FACEBOOK_PAGE_ACCESS_TOKEN","FACEBOOK_GRAPH_API_VERSION"],record,{requireSupabase:true});
+    const page=String(s.FACEBOOK_PAGE_ID||""),token=String(s.FACEBOOK_PAGE_ACCESS_TOKEN||"");
+    const version=String(s.FACEBOOK_GRAPH_API_VERSION||"v25.0").replace(/^\/+|\/+$/g,"");
+    const direct=studioProfileDestinationFieldValue(profile,"FACEBOOK_PAGE_ID");
+    if(!/^\d{6,35}$/.test(page)||!token||!/^v\d{1,2}\.\d$/.test(version)||(direct&&String(direct)!==page))return false;
+    const response=await fetch("https://graph.facebook.com/"+version+"/me?fields=id",{method:"GET",redirect:"manual",signal:AbortSignal.timeout(10000),headers:{Authorization:"Bearer "+token,Accept:"application/json"}});
+    if(!response.ok)return false;
+    return String((await response.json())?.id||"")===page;
+  }catch{return false;}
+}
+export async function studioPublishFacebookPageStory(env, record, {requireVerifiedOwner=false}={}) {
   const stage = String(f(record, "Publish_Error_Stage") || "");
   const retryMs = Date.parse(String(f(record, "Publish_Next_Retry_At") || ""));
   const noRemoteStory = !String(f(record, "Platform_Media_ID") || "").trim()
@@ -13310,7 +13327,8 @@ export async function studioPublishFacebookPageStory(env, record) {
     "FACEBOOK_PAGE_ID",
     "FACEBOOK_PAGE_ACCESS_TOKEN",
     "FACEBOOK_GRAPH_API_VERSION",
-  ], record);
+  ], record, {requireSupabase:requireVerifiedOwner||studioWriteSource(env)==="supabase"});
+  if(requireVerifiedOwner&&!await verifyStagedFacebookStoryOwner(env,record,settings))return {ok:false,skipped:"provider_owner_unverified"};
   const pageId = settings.FACEBOOK_PAGE_ID;
   const token = settings.FACEBOOK_PAGE_ACCESS_TOKEN;
   const version = String(settings.FACEBOOK_GRAPH_API_VERSION || "v25.0").replace(/^\/+|\/+$/g, "");
@@ -14577,7 +14595,7 @@ export async function studioDispatchApprovedPublishNow(env, record, outagePermit
   }
   const plan = studioPublishDispatchTarget(record);
   if (!plan) return { ok: true, skipped: "no-dispatch", record };
-  if (plan.graphStory) return { ...await studioPublishFacebookPageStory(env, record), plan, record };
+  if (plan.graphStory) return { ...await studioPublishFacebookPageStory(env, record, {requireVerifiedOwner:outagePermit===OUTAGE_FRESH_VIDEO_PERMIT}), plan, record };
   if (plan.graphFeedPhoto) return { ...await studioPublishInstagramFeedPhoto(env, record), plan, record };
   let ap0 = null;
   if (plan.target !== "AP0C" && plan.target !== "FB0") {
