@@ -1,3 +1,4 @@
+import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache } from "./home-dashboard-cache.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
@@ -829,6 +830,7 @@ import {
 } from "./worker-functions-02.mjs";
 import {
   scanIdeaPhotoMatchingQuality,
+  rankStillsForIdeaPhotoWait,
   runWaitingIdeaPhotoMatches,
   listContent,
   listOutputScheduleGrid,
@@ -4785,6 +4787,23 @@ export default {
         });
         await refreshDashboardCache(env, profiles);
       })().catch(error => console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160))));
+    }
+    // #3334: candidate-only listening has its own bounded scheduler owner.
+    // Do not wait for legacy matching, asset transfer, or archive cooldown.
+    // Preserve incident maintenance cadence, the production pause and DB circuit.
+
+    if (shouldRunCandidateMediaWatchCron({
+      cron: collectorCron, minute: collectorMinute, guarded: windowsOutageGuardedScheduler(),
+      maintenance: windowsOutageMaintenancePlan(collectorCron, scheduledAt),
+      paused: windowsOutageProductionPaused(), source: studioWriteSource(env),
+      phase6: studioPhase6WriteSource(env), configured: studioSupabaseConfigured(env),
+      circuitOpen: recoverySupabaseCircuitOpen(),
+      disabled: env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED === "true",
+    })) {
+      ctx.waitUntil(scanCandidateMediaWatches(env, {
+        rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}), limit: 1,
+      }).then(result => console.info("CANDIDATE_MEDIA_WATCH_3334", JSON.stringify(result)))
+        .catch(() => console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
     }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {

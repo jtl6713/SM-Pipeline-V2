@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches} from "./idea-candidate-media.mjs";
+import {candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
 for(const profile of ["recChicago","recLA","recMiami","recNewYork"]) {
   for(const mode of ["manual","automatic"]) test(profile+" "+mode+" held candidate media is independent of lifecycle",()=>{
     const fields={Candidate_Status:"On Hold",Studio_Production_Source:"idea",Studio_Production_Mode:mode,Content_Profile:[profile],Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"owner brief"};
@@ -86,4 +86,12 @@ test("new upload requires actual canonical intake receipt and exact profile",()=
   assert.equal(candidateUploadEligible(fields,a,"recMiami"),false);
   assert.equal(candidateUploadEligible(fields,{...a,fields:{...a.fields,Intake_Date:"2026-11-26T00:00:00Z"}},"recChicago"),false);
   assert.equal(candidateUploadEligible(fields,{...a,fields:{...a.fields,Studio_Transfer_ID:null}},"recChicago"),false);
+});
+
+test("candidate listener cron respects existing guarded assets cadence, canonical storage and safety gates",()=>{
+  const base={cron:"*/5 * * * *",minute:10,guarded:true,maintenance:"assets",paused:false,source:"supabase",phase6:"supabase",configured:true,circuitOpen:false,disabled:false};
+  assert.equal(shouldRunCandidateMediaWatchCron(base),true);
+  for(const overrides of [{maintenance:"receipts"},{maintenance:"hourly"},{maintenance:null},{paused:true},{source:"airtable"},{phase6:"airtable"},{configured:false},{circuitOpen:true},{disabled:true},{cron:"* * * * *"},{minute:11},{minute:60},{minute:-5}]) assert.equal(shouldRunCandidateMediaWatchCron({...base,...overrides}),false,JSON.stringify(overrides));
+  assert.equal(shouldRunCandidateMediaWatchCron({...base,guarded:false,maintenance:null,minute:5}),true);
+  assert.equal(shouldRunCandidateMediaWatchCron({...base,guarded:false,cron:"0 6 * * *",minute:0}),false);
 });
