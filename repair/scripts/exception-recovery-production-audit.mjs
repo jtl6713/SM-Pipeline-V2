@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import { compareIndependentQaCensus } from '../../apps/studio-api/exception-recovery-qa-parity.mjs';
 import { summarizeStage3ExceptionDispositions } from './exception-recovery-disposition.mjs';
-import { assessHomeRefresh, verifyHomeOverviewGeneration } from './exception-recovery-home-freshness.mjs';
+import { assessHomeRefresh, verifyHomeOverviewGeneration, boundedHomeParityRecheck, homeParityVerified } from './exception-recovery-home-freshness.mjs';
 const account=process.env.CLOUDFLARE_ACCOUNT_ID;
 const api='https://api.cloudflare.com/client/v4/accounts/'+account;
 const target='chicagoshining-studio-api';
@@ -204,6 +204,9 @@ try {
    blocked_reason:body.verification?.blocked_reason||body.evidence||body.error||null,
   });
  }
+ // A retry is a complete new Home/source/QA round; no observations are mixed.
+ const {round,rounds}=await boundedHomeParityRecheck(async (forceRefresh)=>{
+ const report={};
  // Home must be rebuilt BEFORE the canonical census, not several minutes
  // earlier at deployment time. Respect refresh cooldown and component-budget
  // gates; this POST updates only an existing Home cache, never output records.
@@ -211,8 +214,9 @@ try {
    const before=await probe('home-refresh-status');
    if(before.status!==200)throw new Error('home_refresh_status_http_'+before.status);
    const initial=assessHomeRefresh(before.body,Date.now());
+   const baseline=String(before.body?.refresh?.snapshot_generation||'');
    let started=false;
-   if(initial.status!=='fresh' && initial.status!=='building'){
+   if(initial.status!=='building' && (forceRefresh || initial.status!=='fresh')){
      if(initial.status==='cooling_down')throw new Error('home_refresh_cooling_down');
      const trigger=await probe('home-refresh',{body:{}});
      const code=String(trigger.body?.refresh?.status||trigger.body?.status||'');
@@ -225,7 +229,7 @@ try {
      const status=await probe('home-refresh-status');
      if(status.status!==200)throw new Error('home_refresh_poll_http_'+status.status);
      const assessment=assessHomeRefresh(status.body,Date.now());
-     if(assessment.status==='fresh'){fresh=assessment;break;}
+     if(assessment.status==='fresh' && (!forceRefresh || assessment.generation!==baseline)){fresh=assessment;break;}
      if(assessment.status==='failed'||assessment.status==='cooling_down')
        throw new Error('home_refresh_'+assessment.status+'_'+String(assessment.reason||''));
      if(assessment.status==='needs_refresh' && started && attempt>=3)
@@ -267,6 +271,14 @@ try {
   report.quality_agent_parity={status:'unavailable',
     reason:String(error?.message||error).slice(0,160)};
  }
+ return {home:report.home_refresh,counts:report.counts,qa:report.quality_agent_parity,census,qualitySnapshot};
+ });
+ report.home_parity_rounds=rounds;
+ report.home_refresh=round.home;
+ report.counts=round.counts;
+ report.quality_agent_parity=round.qa;
+ const {census,qualitySnapshot}=round;
+ const c=census?.body||{};
  // This is a read-only disposition manifest, not provider or Airtable recovery.
  // Fail closed when the canonical census is truncated or a case is unclassified.
  report.exception_disposition=summarizeStage3ExceptionDispositions(c,qualitySnapshot);
@@ -299,7 +311,7 @@ try {
  if(!census||census.status!==200||c.status!=='complete_census')throw new Error('authoritative_census_unverified');
  const failures=[];
  if(report.home_refresh?.status!=='fresh_complete_generation')failures.push('home_refresh_unverified');
- if(c.home_snapshot_comparison?.status!=='counts_match_stable_generation')failures.push('home_counts_not_fresh_and_equal');
+ if(!homeParityVerified(report.home_refresh,report.counts))failures.push('home_counts_not_fresh_and_equal');
  if(report.quality_agent_parity?.status!=='complete'
      || report.quality_agent_parity?.failed?.status!=='matched'
      || report.quality_agent_parity?.approved_past_due?.status!=='matched')
