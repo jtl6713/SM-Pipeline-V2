@@ -137,7 +137,7 @@ function validatedConfig(env) {
 }
 
 // Requester can be replaced by a strict mock for deterministic offline tests.
-export function createSupabaseQaLedger(env, requester=fetch) {
+export function createSupabaseQaLedger(env, requester=(...args)=>globalThis.fetch(...args)) {
   const {origin,key}=validatedConfig(env);
   async function send(table, params, method="GET", body=undefined) {
     spec(table);

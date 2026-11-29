@@ -321,32 +321,6 @@ jobs:
           print('predeploy_binding_contract=PASS')
           PY
 
-      - name: Verify exact immutable incident MAE tick receipts (read only)
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json, os, urllib.parse, urllib.request
-          from pathlib import Path
-          bucket=Path('/tmp/studio-media-bucket.txt').read_text().strip()
-          root='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']+'/r2/buckets/'+urllib.parse.quote(bucket,safe='')+'/objects/'
-          headers={'Authorization':'Bearer '+os.environ['CLOUDFLARE_API_TOKEN']}
-          prefix='studio/state/3159-outage-mae/v1/'
-          def read_exact(key):
-              req=urllib.request.Request(root+urllib.parse.quote(prefix+key,safe=''),headers=headers,method='GET')
-              with urllib.request.urlopen(req,timeout=20) as response:
-                  raw=response.read(4097)
-              if len(raw)>4096: raise RuntimeError('Unexpected receipt size')
-              return json.loads(raw)
-          first='reckgKjanErnF0fu6'
-          second='recRL0ElgmiMeCrCB'
-          assert read_exact('tick/5986415.json')=={'id':first,'slot':5986415}, 'Unexpected immutable tick owner'
-          for rid in (first,second):
-              assert read_exact('checked/'+rid+'/498867.json')=={'id':rid,'hour':498867}, 'Unexpected immutable checked receipt'
-          print('mae_3159_exact_tick_claim=PASS slot=5986415 first_output=11367 second_checked_output=11366')
-          PY
-
       - name: Generate binding-preserving Wrangler config and dry run
         shell: bash
         run: |
@@ -820,6 +794,23 @@ jobs:
           export default {
             async fetch(request, env) {
               const url = new URL(request.url);
+              // Only this exact, token-scoped read is exposed; never return R2 contents.
+              if (url.pathname === "/$TOKEN/mae-3159-proof" && request.method === "GET") {
+                const prefix="studio/state/3159-outage-mae/v1/";
+                const first="reckgKjanErnF0fu6", second="recRL0ElgmiMeCrCB";
+                const verify=async(key,id,field,value)=>{
+                  const obj=await env.STUDIO_MEDIA.get(prefix+key);
+                  if (!obj || obj.size>4096) return false;
+                  const data=await obj.json();
+                  return data && Object.keys(data).length===2 && data.id===id && data[field]===value;
+                };
+                try {
+                  const tick=await verify("tick/5986415.json",first,"slot",5986415);
+                  const firstChecked=await verify("checked/"+first+"/498867.json",first,"hour",498867);
+                  const secondChecked=await verify("checked/"+second+"/498867.json",second,"hour",498867);
+                  return Response.json({ok:tick&&firstChecked&&secondChecked,tick,firstChecked,secondChecked},{headers:{"Cache-Control":"no-store"}});
+                } catch { return Response.json({ok:false,error:"receipt_read_failed"},{status:503,headers:{"Cache-Control":"no-store"}}); }
+              }
               const scriptedFeedbackProbe = url.pathname === "/$TOKEN/scripted-short-revise-probe";
               const scriptedMulti = scriptedFeedbackProbe && url.searchParams.get("mode") === "multi";
               const qaNativeRun = url.pathname === "/$TOKEN/qa-native-run" && request.method === "POST";
@@ -912,9 +903,8 @@ jobs:
             }
           };
           EOF
-          cat >/tmp/verify-metadata.json <<EOF
-          {"main_module":"worker.js","compatibility_date":"2026-08-02","bindings":[{"type":"service","name":"STUDIO_API","service":"$TARGET_WORKER"}]}
-          EOF
+          jq -n --arg service "$TARGET_WORKER" --arg bucket "$(cat /tmp/studio-media-bucket.txt)" \
+            '{main_module:"worker.js",compatibility_date:"2026-08-02",bindings:[{type:"service",name:"STUDIO_API",service:$service},{type:"r2_bucket",name:"STUDIO_MEDIA",bucket_name:$bucket}]}' >/tmp/verify-metadata.json
           node --check /tmp/verify-worker.js
           API_ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
@@ -980,6 +970,19 @@ jobs:
           jq -c . /tmp/pilsen-preview-proof.json
           jq -e '.http==200 and .ok and .identity and .platform and .ratio=="9:16" and .count==19 and .slides==19 and .orderedTrustedImages' /tmp/pilsen-preview-proof.json >/dev/null
           echo "LIVE_PILSEN_TIKTOK_CREATIVE_19_PHOTOS=PASS"
+
+      - name: Verify exact immutable incident MAE tick receipts through protected R2 binding (read only)
+        id: mae_3159_proof
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain.json)
+          TOKEN=$(cat /tmp/verify-token.txt)
+          BASE="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN"
+          curl -fsS --max-time 45 "$BASE/mae-3159-proof" -o /tmp/mae-3159-proof.json
+          jq -e '.ok==true and .tick==true and .firstChecked==true and .secondChecked==true' /tmp/mae-3159-proof.json >/dev/null
+          echo "mae_3159_exact_tick_claim=PASS slot=5986415 first_output=11367 second_checked_output=11366"
 
       - name: Verify live QA catalog and bounded Supabase history through protected service binding
         id: qa_http
