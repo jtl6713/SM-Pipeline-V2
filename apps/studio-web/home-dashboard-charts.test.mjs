@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {drilldownDescriptor,metricPoint,donutModel,barModel,renderDonut,renderHorizontalBars} from './assets/home-dashboard-charts.mjs';
+import {drilldownDescriptor,metricPoint,donutModel,barModel,renderDonut,renderHorizontalBars,panelColors} from './assets/home-dashboard-charts.mjs';
 
 const point=(id,count,entity='output',extra={})=>({label:id,tone:'blue',count,drilldown:{metricId:id,entity,snapshotGeneration:'generation-1',...extra}});
 test('zero is actionable, unavailable is not a false zero',()=>{
@@ -47,4 +47,22 @@ test('clicking arc, center and legend opens the same immutable descriptor; no ac
   const bars=renderHorizontalBars(doc,barModel([point('unknown',null),point('a',2)]),d=>opened.push(d));
   assert.equal(bars.children[0].disabled,true);assert.equal(bars.children[0].events.click,undefined);
   bars.children[1].events.click();assert.equal(opened.at(-1).metricId,'a');
+});
+
+test('each donut legend swatch matches its visible arc and repeated tones are distinguishable',()=>{
+ const doc=fakeDocument(),m=donutModel({total:point('total',5),segments:[point('queued',2),point('rendering',3),point('zero',0)],disjoint:true});
+ const [svg,,legend]=renderDonut(doc,m,()=>{}).children;
+ const colors=panelColors(m.arcs);
+ assert.equal(new Set(colors).size,3);
+ assert.deepEqual(legend.children.map(b=>b.children[0].style.backgroundColor),colors);
+ assert.deepEqual(svg.children.slice(1,3).map(arc=>arc.attrs.stroke),colors.slice(0,2));
+ assert.equal(legend.children[2].children[1].textContent,'zero · 0');
+ assert.equal(legend.children[0].attrs['aria-label'],'queued · 2, open matching records');
+});
+test('horizontal bar swatches match fills, even with unavailable and zero categories',()=>{
+ const doc=fakeDocument(),points=barModel([point('a',3),point('b',1),point('zero',0),point('unknown',null)]);
+ const root=renderHorizontalBars(doc,points,()=>{});
+ assert.deepEqual(root.children.map(b=>b.children[0].style.backgroundColor),panelColors(points));
+ for(const row of root.children)assert.equal(row.children[0].style.backgroundColor,row.children[2].children[0].style.backgroundColor);
+ assert.equal(root.children[3].disabled,true);
 });

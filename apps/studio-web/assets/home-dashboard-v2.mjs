@@ -1,4 +1,4 @@
-import {donutModel,barModel,renderDonut,renderHorizontalBars,metricPoint} from './home-dashboard-charts.mjs?v=0.6.1114-home-compare-grid';
+import {donutModel,barModel,renderDonut,renderHorizontalBars,metricPoint,chartPalette,colorSwatch} from './home-dashboard-charts.mjs?v=0.6.1115-home-chart-legends';
 const root=document.getElementById('homeDashboardV2');
 const legacy=document.getElementById('allProfilesOverview');
 if(root&&legacy)mount();
@@ -9,7 +9,7 @@ function mount(){
  const button=(label,fn,cls)=>{const b=node('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
  let snapshot=null,requestVersion=0,drawerVersion=0,loading=false,selected=null,lastLoad=0;
  const filter={profile:'',platform:'',type:'',mode:'',days:'7'};
- const palette={blue:'#2563eb',green:'#16803d',purple:'#7c3aed',gray:'#6b7280',amber:'#b45309',red:'#c62828'};
+ const palette=chartPalette;
  let view='compare';
  try{const saved=localStorage.getItem(storageKey);if(['compare','chart','table'].includes(saved))view=saved;}catch{}
  const toolbar=node('div',undefined,'home-v2-toolbar');
@@ -123,7 +123,7 @@ function mount(){
   const out=node('div',undefined,'home-v2-upcoming');
   const legend=node('div',undefined,'home-v2-stack-legend');
   for(const [label,tone] of [['Morning','blue'],['Afternoon','green'],['Evening','purple'],['Overflow / other','gray']]){
-   const key=node('span',label);key.style.borderLeftColor=palette[tone];legend.append(key);
+   const key=node('span',undefined,'home-v2-stack-key');key.append(colorSwatch(document,palette[tone]),node('span',label));legend.append(key);
   }
   out.append(legend);
   const scroll=node('div',undefined,'home-v2-stack-scroll');
