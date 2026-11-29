@@ -27,17 +27,18 @@ export async function dashboardV2Request(env,url,profiles,{readCapacity=readDash
   const stale=!head||now-head.observedAt>=DASHBOARD_REFRESH_MS;
   // Return the last complete read model immediately; expensive work is never
   // awaited by the aggregate route, even for manual refresh or a cold cache.
-  if(allowRefresh&&typeof defer==='function'&&(stale||q.get('refresh')==='1')){
+  const refreshRequested=allowRefresh&&typeof defer==='function'&&(stale||q.get('refresh')==='1');
+  if(refreshRequested){
    defer(refresh(env,profiles).catch(e=>console.warn('Home dashboard snapshot refresh unavailable',String(e?.message||e).slice(0,140))));
   }
-  if(!head)return reply({ok:true,pending:true,source:'supabase',retryAfterMs:2000},202);
+  if(!head)return reply({ok:true,pending:true,source:'supabase',retryAfterMs:refreshRequested?2000:30000},202);
   const filters={profileId,platform,outputType,mode,days};
-  if(defaultDashboardFilters(filters))return reply({ok:true,source:'supabase',cached:true,stale,...head.public});
+  if(defaultDashboardFilters(filters))return reply({ok:true,source:'supabase',cached:true,stale,refreshRequested,...head.public});
   const generation=dashboardGeneration(head.base,filters);
   const stored=await readDashboardGeneration(bucket,profiles,generation,now);
-  if(!stored)return reply({ok:true,pending:true,source:'supabase',retryAfterMs:2000},202);
+  if(!stored)return reply({ok:true,pending:true,source:'supabase',retryAfterMs:refreshRequested?2000:30000},202);
   const {groups,...publicSnapshot}=dashboardFromGeneration(stored,generation);
-  return reply({ok:true,source:'supabase',cached:true,stale,...publicSnapshot});
+  return reply({ok:true,source:'supabase',cached:true,stale,refreshRequested,...publicSnapshot});
  }catch(error){
   console.warn('Home dashboard V2 cache unavailable',String(error?.message||error).slice(0,180));
   return reply({ok:false,error:'Dashboard snapshot unavailable; use Table View or retry'},503);

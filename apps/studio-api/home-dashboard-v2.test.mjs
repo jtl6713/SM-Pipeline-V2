@@ -57,9 +57,9 @@ test('record pagination rejects unknown metric and invalid range',()=>{
  assert.throws(()=>dashboardPage(snap,'unknown'));assert.throws(()=>dashboardPage(snap,'ideas.total',-1));assert.throws(()=>dashboardPage(snap,'ideas.total',0,101));
 });
 function fakeBucket(){
- const data=new Map();let sequence=0;
- return {async get(k){const v=data.get(k);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
- async put(k,body,options){const prev=data.get(k),condition=options?.onlyIf;if(condition?.etagDoesNotMatch==='*'&&prev||condition?.etagMatches&&prev?.etag!==condition.etag)return null;const v={body,etag:String(++sequence)};data.set(k,v);return v;}};
+ const data=new Map();let sequence=0,reads=0;
+ return {get readCount(){return reads;},async get(k){reads++;const v=data.get(k);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
+ async put(k,body,options){const prev=data.get(k),condition=options?.onlyIf;if(condition?.etagDoesNotMatch==='*'&&prev||condition?.etagMatches&&prev?.etag!==condition.etagMatches)return null;const v={body,etag:String(++sequence)};data.set(k,v);return v;}};
 }
 test('cold GET returns pending without waiting on source; durable warm snapshot is fast and exact across requests',async()=>{
  const env={STUDIO_MEDIA:fakeBucket()},url=new URL('https://example.test/api/profiles/overview/v2');
@@ -68,7 +68,9 @@ test('cold GET returns pending without waiting on source; durable warm snapshot 
  const cold=await dashboardV2Request(env,url,profiles,{clock:()=>now,defer:p=>pending.push(p),refresh});
  assert.equal(cold.status,202);assert.equal(cold.body.pending,true);assert.equal(pending.length,1);
  release();await pending[0];assert.equal(reads,1);
+ const before=env.STUDIO_MEDIA.readCount;
  const aggregate=await dashboardV2Request(env,url,profiles,{clock:()=>now,refresh:()=>{throw Error('warm read must not scan')}});
+ assert.equal(env.STUDIO_MEDIA.readCount-before,1,'warm default must read only the precomputed head');
  assert.equal(aggregate.status,200);assert.equal(aggregate.body.source,'supabase');assert.equal(aggregate.body.groups,undefined);
  const route=new URL(url+'/records?generation='+encodeURIComponent(aggregate.body.generation)+'&metric=ideas.total&limit=1');
  const result=await dashboardV2Request(env,route,profiles,{clock:()=>now});
