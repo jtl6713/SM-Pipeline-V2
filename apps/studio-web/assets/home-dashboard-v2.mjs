@@ -1,4 +1,4 @@
-import {donutModel,barModel,renderDonut,renderHorizontalBars,metricPoint,chartPalette,colorSwatch} from './home-dashboard-charts.mjs?v=0.6.1115-home-chart-legends';
+import {donutModel,barModel,renderDonut,renderHorizontalBars,metricPoint,chartPalette,colorSwatch} from './home-dashboard-charts.mjs?v=0.6.1116-home-fast-snapshot';
 const root=document.getElementById('homeDashboardV2');
 const legacy=document.getElementById('allProfilesOverview');
 if(root&&legacy)mount();
@@ -7,7 +7,7 @@ function mount(){
  const storageKey='studio.home.dashboard.view.v3';
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  const button=(label,fn,cls)=>{const b=node('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
- let snapshot=null,requestVersion=0,drawerVersion=0,loading=false,selected=null,lastLoad=0;
+ let snapshot=null,requestVersion=0,drawerVersion=0,loading=false,selected=null,lastLoad=0,retryTimer=0;
  const filter={profile:'',platform:'',type:'',mode:'',days:'7'};
  const palette=chartPalette;
  let view='compare';
@@ -61,16 +61,22 @@ function mount(){
  }
  async function load(force){
   if(view==='table')return;
+  if(retryTimer){window.clearTimeout(retryTimer);retryTimer=0;}
   const version=++requestVersion;loading=true;refresh.disabled=true;
-  status.textContent=snapshot?'Refreshing · previous snapshot remains visible':'Loading verified Supabase records…';
+  status.textContent=snapshot?'Refreshing · previous snapshot remains visible':'Loading saved dashboard snapshot…';
   try{
    const data=await get('/api/profiles/overview/v2',{...filter,...(force?{refresh:'1'}:{})});
    if(version!==requestVersion)return;
+   if(data.pending===true){
+    status.textContent=snapshot?'Updating cached dashboard · previous snapshot remains visible':'Preparing first dashboard snapshot · Table View is available now';
+    retryTimer=window.setTimeout(()=>{retryTimer=0;if(view!=='table')load(false);},Math.max(2000,Math.min(10000,Number(data.retryAfterMs)||2000)));
+    return;
+   }
    if(data.source!=='supabase'||!data.generation||!Array.isArray(data.panels))throw Error('Unverified dashboard source');
    const rendered=render(data);snapshot=data;grid.replaceChildren(rendered);lastLoad=Date.now();
    setOptions(selects.profile,[['','All profiles'],...data.profiles.map(p=>[p.id,p.name])]);
    setOptions(selects.type,[['','All output types'],...data.outputTypes.map(x=>[x,x])]);
-   status.textContent='Supabase snapshot · '+new Date(data.observedAt).toLocaleString()+' · Counts open matching records';
+   status.textContent=(data.stale?'Cached snapshot · refresh queued · ':'Supabase snapshot · ')+new Date(data.observedAt).toLocaleString()+' · Counts open matching records';
   }catch(error){if(version===requestVersion)status.textContent=(snapshot?'Refresh failed; showing previous snapshot. ':'Dashboard unavailable. ')+String(error.message||error)+' · Table View remains available.';}
   finally{if(version===requestVersion){loading=false;refresh.disabled=false;}}
  }

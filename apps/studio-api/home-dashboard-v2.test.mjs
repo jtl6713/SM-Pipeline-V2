@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
+import {refreshDashboardCache,DASHBOARD_RECORD_RETENTION_MS} from './home-dashboard-snapshot-cache.mjs';
 import {strictDashboardScan,dashboardOutputMode} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
 const chicago=id(90),miami=id(91);
@@ -55,16 +56,42 @@ test('record pagination rejects unknown metric and invalid range',()=>{
  assert.equal(q.total,3);assert.equal(q.nextOffset,1);assert.equal(q.records[0].id,id(1));
  assert.throws(()=>dashboardPage(snap,'unknown'));assert.throws(()=>dashboardPage(snap,'ideas.total',-1));assert.throws(()=>dashboardPage(snap,'ideas.total',0,101));
 });
-test('authenticated route snapshot is scoped and not replayed across profile ACL',async()=>{
- const deps={readSource:async()=>fixture,clock:()=>now,makeGeneration:()=> 'test-g'};
- const aggregate=await dashboardV2Request({},new URL('https://example.test/api/profiles/overview/v2'),profiles,deps);
+function fakeBucket(){
+ const data=new Map();let sequence=0;
+ return {async get(k){const v=data.get(k);return v?{etag:v.etag,json:async()=>JSON.parse(v.body)}:null;},
+ async put(k,body,options){const prev=data.get(k),condition=options?.onlyIf;if(condition?.etagDoesNotMatch==='*'&&prev||condition?.etagMatches&&prev?.etag!==condition.etag)return null;const v={body,etag:String(++sequence)};data.set(k,v);return v;}};
+}
+test('cold GET returns pending without waiting on source; durable warm snapshot is fast and exact across requests',async()=>{
+ const env={STUDIO_MEDIA:fakeBucket()},url=new URL('https://example.test/api/profiles/overview/v2');
+ let release;const barrier=new Promise(resolve=>{release=resolve});let reads=0;const pending=[];
+ const refresh=(env,profiles)=>refreshDashboardCache(env,profiles,{clock:()=>now,readSource:async()=>{reads++;await barrier;return fixture;}});
+ const cold=await dashboardV2Request(env,url,profiles,{clock:()=>now,defer:p=>pending.push(p),refresh});
+ assert.equal(cold.status,202);assert.equal(cold.body.pending,true);assert.equal(pending.length,1);
+ release();await pending[0];assert.equal(reads,1);
+ const aggregate=await dashboardV2Request(env,url,profiles,{clock:()=>now,refresh:()=>{throw Error('warm read must not scan')}});
  assert.equal(aggregate.status,200);assert.equal(aggregate.body.source,'supabase');assert.equal(aggregate.body.groups,undefined);
- const route=new URL('https://example.test/api/profiles/overview/v2/records?generation=test-g&metric=ideas.total&limit=1');
- const result=await dashboardV2Request({},route,profiles,deps);
+ const route=new URL(url+'/records?generation='+encodeURIComponent(aggregate.body.generation)+'&metric=ideas.total&limit=1');
+ const result=await dashboardV2Request(env,route,profiles,{clock:()=>now});
  assert.equal(result.status,200);assert.equal(result.body.total,3);
- assert.equal((await dashboardV2Request({},route,[profiles[1]],deps)).status,409);
- assert.equal((await dashboardV2Request({},route,profiles,{...deps,clock:()=>now+100000})).status,409);
- assert.equal((await dashboardV2Request({},new URL('https://example.test/api/profiles/overview/v2?profile='+id(99)),profiles,deps)).status,403);
+ assert.equal((await dashboardV2Request(env,route,[profiles[1]],{clock:()=>now})).status,409);
+ assert.equal((await dashboardV2Request(env,route,profiles,{clock:()=>now+DASHBOARD_RECORD_RETENTION_MS+1})).status,409);
+ assert.equal((await dashboardV2Request(env,new URL(url+'?profile='+id(99)),profiles,{clock:()=>now})).status,403);
+ const filtered=await dashboardV2Request(env,new URL(url+'?profile='+chicago+'&mode=manual'),profiles,{clock:()=>now});
+ assert.equal(filtered.body.panels.find(p=>p.id==='ideas').total.count,1);
+ const drawer=await dashboardV2Request(env,new URL(url+'/records?generation='+encodeURIComponent(filtered.body.generation)+'&metric=ideas.total'),profiles,{clock:()=>now});
+ assert.equal(drawer.body.total,1);
+});
+test('stale read returns last good data, concurrent refresh deduplicates and failure cannot erase it',async()=>{
+ const env={STUDIO_MEDIA:fakeBucket()},url=new URL('https://example.test/api/profiles/overview/v2');
+ await refreshDashboardCache(env,profiles,{clock:()=>now,readSource:async()=>fixture});
+ const pending=[];let reads=0;const later=now+125000;
+ const refresh=(env,profiles)=>refreshDashboardCache(env,profiles,{clock:()=>later,readSource:async()=>{reads++;throw Error('source unavailable')}});
+ const options={clock:()=>later,defer:p=>pending.push(p),refresh};
+ const results=await Promise.all([dashboardV2Request(env,url,profiles,options),dashboardV2Request(env,url,profiles,options)]);
+ assert.ok(results.every(r=>r.status===200&&r.body.stale===true&&r.body.observedAt===now));
+ await Promise.all(pending);assert.equal(reads,1);
+ const still=await dashboardV2Request(env,url,profiles,{clock:()=>later});
+ assert.equal(still.body.observedAt,now);
 });
 test('strict source paging rejects incomplete, duplicate, wrong profile and ceilings',async()=>{
  const profileUuid='00000000-0000-4000-8000-000000000001';
