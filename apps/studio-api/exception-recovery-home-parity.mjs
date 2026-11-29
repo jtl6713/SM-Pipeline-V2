@@ -5,7 +5,7 @@
  */
 const COUNT_FIELDS=["approved_past_due","approved_missing_date","failed"];
 const iso=n=>Number.isFinite(n)&&n>0?new Date(n).toISOString():null;
-export function compareHomeSnapshotToExceptionCensus(census,before,after,{scanAtMs=Date.now(),maxSnapshotAgeMs=120000}={}) {
+export function compareHomeSnapshotToExceptionCensus(census,before,after,{scanAtMs=Date.now(),maxSnapshotAgeMs=120000,observationId=null}={}) {
   const base={status:"unavailable",snapshot_generation:null,snapshot_at:null,
     scope:"Home active profiles only",comparison_fields:COUNT_FIELDS,
     compared_profiles:0,differences:[],missing_in_home:[],missing_in_census:[],
@@ -15,6 +15,8 @@ export function compareHomeSnapshotToExceptionCensus(census,before,after,{scanAt
   const valid=s=>s?.complete===true&&Number(s.schemaVersion)===6
     &&typeof s.generation==="string"&&s.generation.length>0&&Array.isArray(s.rows)&&s.rows.length>0;
   if(!valid(before)||!valid(after))return base;
+  if(observationId && (before.observation_id!==observationId || after.observation_id!==observationId || Number(before.at)!==scanAtMs || Number(after.at)!==scanAtMs))
+    return {...base,status:"observation_mismatch"};
   if(before.generation!==after.generation)
     return {...base,status:"generation_changed_during_census",
       snapshot_generation:after.generation,snapshot_at:iso(Number(after.at)),
@@ -49,7 +51,8 @@ export function compareHomeSnapshotToExceptionCensus(census,before,after,{scanAt
   return {...metadata,status,snapshot_age_ms:ageMs,
     compared_profiles:[...scanned.keys()].filter(id=>records.has(id)).length,
     differences,missing_in_home:missingInHome,missing_in_census:missingInCensus,
+    ...(observationId?{observation_id:observationId,observation_boundary:"supabase_frozen_mvcc"}:{}),
     note:status==="counts_match_stable_generation"
-      ?"Counts agree against one unchanged, recent Home generation; this is not an atomic cross-system snapshot."
+      ?(observationId?"Home and census agree on one immutable Supabase output observation.":"Counts agree against one unchanged, recent Home generation; this is not an atomic cross-system snapshot.")
       :"Home and the current Airtable census are not fully reconciled. No automatic action is authorized."};
 }
