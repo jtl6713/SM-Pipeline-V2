@@ -1,5 +1,6 @@
 /** Audit-only partition reducer. No provider or business-row mutations. */
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
+import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
 export const FROZEN_CENSUS_PARTITION_ROWS = 500;
 export const FROZEN_CENSUS_CLASSIFICATION_VERSION = "home-pipeline-canonical-v1";
 const validId = v => /^rec[A-Za-z0-9]{14}$/.test(String(v||""));
@@ -93,4 +94,42 @@ export function mergeFrozenCensusPartitions(parts,{observationId,observedAt,rowC
     census_cache_status:"not_written_frozen_observation",partitions:parts.length};
   census.home_snapshot_comparison=compareHomeSnapshotToExceptionCensus(census,home,home,{scanAtMs:at,observationId});
   return census;
+}
+
+/** Produce ONE bounded immutable source partition. Caller authorizes the request
+ * and supplies the service-role page reader; never use a live fallback. */
+export async function buildFrozenCensusPartition({observation,partitionStart,pageOutputs,mapOutput}) {
+  const rowCount=observation?.row_count,observedAt=observation?.observed_at,observationId=observation?.id;
+  const at=Date.parse(observedAt);
+  if(!observationId||!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>12000||
+    !Number.isFinite(at)||!Number.isSafeInteger(partitionStart)||partitionStart<0||
+    partitionStart>=rowCount||partitionStart%FROZEN_CENSUS_PARTITION_ROWS!==0||
+    typeof pageOutputs!=="function"||typeof mapOutput!=="function") fail("invalid partition request");
+  const home=observation.home_snapshot;
+  if(home?.complete!==true||home.observation_id!==observationId||Number(home.at)!==at) fail("unbound Home generation");
+  const end=Math.min(partitionStart+FROZEN_CENSUS_PARTITION_ROWS,rowCount);
+  const raw=[],coverage=[],seen=new Set();
+  for(let start=partitionStart;start<end;){
+    const limit=Math.min(100,end-start);
+    const page=await pageOutputs({offset:start,limit,scope:"all"});
+    if(!Array.isArray(page?.records)||!Array.isArray(page.coverage)||
+      page.records.length!==limit||page.coverage.length!==limit) fail("incomplete partition page");
+    const next=start+limit;
+    if(next<rowCount?String(page.offset)!==String(next):page.offset!==null) fail("invalid partition page cursor");
+    for(let i=0;i<limit;i++){
+      const row=page.records[i],x=page.coverage[i];
+      if(x?.ordinal!==start+i+1||!validId(x.record_id)||!validId(x.profile_id)||
+        !Number.isFinite(Date.parse(x.updated_at))||row?.id!==x.record_id||
+        row?.fields?.Content_Profile?.[0]!==x.profile_id||seen.has(x.record_id)) fail("invalid partition source identity");
+      seen.add(x.record_id);
+      raw.push(row);coverage.push(x);
+    }
+    start=next;
+  }
+  const counts=reconcileExceptionCensus(raw,mapOutput,{atMs:at,source:"supabase"});
+  if(counts.source_row_count!==coverage.length||counts.exception_items_truncated!==false||
+    counts.overdue_provider_evidence_cases_truncated!==false) fail("incomplete partition classification");
+  return {...counts,status:"complete_partition",observation_id:observationId,
+    classification_version:FROZEN_CENSUS_CLASSIFICATION_VERSION,partition_start:partitionStart,
+    observation_row_count:rowCount,coverage,home_snapshot:home};
 }
