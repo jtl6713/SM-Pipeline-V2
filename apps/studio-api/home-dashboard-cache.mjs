@@ -1,0 +1,124 @@
+// #3289: durable private dashboard cache. No operational record writes.
+import {buildDashboardSnapshot} from './home-dashboard-v2-projection.mjs';
+import {readDashboardSource} from './home-dashboard-source.mjs';
+import {maeNormalizeTimeZone,maeTimeZoneFromTheme,maeZonedDateTimeParts,maeCivilKey,maeAddCivilDays} from './mae-schedule.mjs';
+export const FRESH_MS=5*60*1000;
+export const MAX_AGE_MS=24*60*60*1000;
+const PREFIX='studio/state/home-dashboard-v3/';
+const meta={httpMetadata:{contentType:'application/json',cacheControl:'private, no-store'}};
+const identity=/^rec[A-Za-z0-9]{14}$/;
+const scopeOf=profiles=>profiles.map(p=>p.id).sort().join(',');
+const defaultFilters={profileId:'',platform:'',outputType:'',mode:'',days:7};
+export async function dashboardScope(profiles){
+ if(!Array.isArray(profiles)||!profiles.length||profiles.length>20||profiles.some(p=>!identity.test(p.id))||new Set(profiles.map(p=>p.id)).size!==profiles.length)throw Error('Invalid dashboard scope');
+ const scope=scopeOf(profiles);
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope));
+ return {scope,key:PREFIX+Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')};
+}
+const baseId=/^\d{13}-[0-9a-f-]{36}$/i;
+function token(base,filters){return base+'.'+encodeURIComponent(JSON.stringify(filters));}
+function decodeToken(value){
+ if(typeof value!=='string'||value.length>1200)return null;
+ const dot=value.indexOf('.'),base=value.slice(0,dot);
+ if(!baseId.test(base))return null;
+ try{const f=JSON.parse(decodeURIComponent(value.slice(dot+1)));if(!validFilters(f))return null;return {base,filters:f};}catch{return null;}
+}
+function validFilters(f){
+ return f&&Object.keys(f).length===5&&typeof f.profileId==='string'&&(!f.profileId||identity.test(f.profileId))&&['','Facebook','Instagram','TikTok','YouTube'].includes(f.platform)&&typeof f.outputType==='string'&&f.outputType.length<=80&&['','automatic','manual','unknown'].includes(f.mode)&&[7,14,30].includes(f.days);
+}
+const slot=base=>Math.floor(Number(base.slice(0,13))/60000)%60;
+const indexKey=(key,base)=>key+'/index/'+slot(base)+'.json';
+async function readJson(bucket,key){const object=await bucket.get(key);return object?{data:await object.json(),etag:object.etag}:null;}
+function matches(record,f){
+ if(f.profileId&&record.profileId!==f.profileId)return false;
+ if(f.mode&&record.mode!==f.mode)return false;
+ if(record.entity==='idea')return true;
+ return (!f.platform||record.platform===f.platform)&&(!f.outputType||record.outputType===f.outputType);
+}
+function localDays(profiles,now,f){
+ const keys=new Set();
+ for(const p of profiles.filter(p=>!f.profileId||p.id===f.profileId)){
+  const z=maeNormalizeTimeZone(p.timezone||maeTimeZoneFromTheme(p.theme)),local=maeZonedDateTimeParts(new Date(now),z);
+  for(let i=0;i<f.days;i++){const d=maeAddCivilDays(local.year,local.month,local.day,i);keys.add(maeCivilKey(d.year,d.month,d.day));}
+ }
+ return keys;
+}
+function rowsFor(index,metric,f){
+ if(!Object.hasOwn(index.members,metric))throw Error('Unknown metric');
+ // Individual profiles use their own civil-day horizon, not the union.
+ const day=metric.match(/^upcoming\.(\d{4}-\d{2}-\d{2})(?:\.\d+)?$/)?.[1];
+ if(day&&!localDays(index.profiles,index.observedAt,f).has(day))throw Error('Metric outside selected range');
+ return index.members[metric].map(id=>index.records[id]).filter(r=>r&&matches(r,f));
+}
+export function makeDashboardIndex(source,profiles,observedAt,base){
+ const s=buildDashboardSnapshot(source,profiles,{now:observedAt,generation:base,days:30});
+ const records=Object.create(null),members=Object.create(null);
+ for(const [metric,rows] of s.groups){
+  members[metric]=rows.map(r=>{records[r.id]=r;return r.id;});
+ }
+ const {groups,...aggregate}=s;
+ return {schema:1,scope:scopeOf(profiles),base,observedAt,profiles,aggregate,records,members};
+}
+export function projectDashboardIndex(index,f){
+ if(!validFilters(f)||f.profileId&&!index.profiles.some(p=>p.id===f.profileId))throw Error('Invalid scoped filter');
+ const generation=token(index.base,f),dates=localDays(index.profiles,index.observedAt,f);
+ const point=p=>p.count===null?p:{...p,count:rowsFor(index,p.drilldown.metricId,f).length,drilldown:{...p.drilldown,snapshotGeneration:generation}};
+ const panels=index.aggregate.panels.map(p=>{
+  const next={...p};
+  if(p.total)next.total=point(p.total);
+  for(const k of ['segments','points','extras'])if(p[k])next[k]=p[k].map(point);
+  if(p.days)next.days=p.days.filter(d=>dates.has(d.day)).map(d=>({...d,total:point(d.total),segments:d.segments.map(point)}));
+  return next;
+ });
+ return {...index.aggregate,generation,filters:f,panels};
+}
+export async function readDashboardHead(bucket,profiles,now=Date.now()){
+ const scope=await dashboardScope(profiles),h=(await readJson(bucket,scope.key+'/head.json'))?.data;
+ if(!h||h.schema!==1||h.scope!==scope.scope||!baseId.test(h.base)||!Number.isFinite(h.observedAt)||h.observedAt>now||now-h.observedAt>MAX_AGE_MS)return null;
+ return h;
+}
+async function loadIndex(bucket,profiles,base,now){
+ const scope=await dashboardScope(profiles),i=(await readJson(bucket,indexKey(scope.key,base)))?.data;
+ if(!i||i.schema!==1||i.scope!==scope.scope||i.base!==base||!Number.isFinite(i.observedAt)||i.observedAt>now||now-i.observedAt>MAX_AGE_MS)return null;
+ return i;
+}
+export async function dashboardCachedAggregate(bucket,profiles,head,filters,now){
+ if(JSON.stringify(filters)===JSON.stringify(defaultFilters))return head.aggregate;
+ const index=await loadIndex(bucket,profiles,head.base,now);
+ return index?projectDashboardIndex(index,filters):null;
+}
+export async function dashboardCachedRecords(bucket,profiles,generation,metric,offset,limit,now){
+ const d=decodeToken(generation);
+ if(!d||d.filters.profileId&&!profiles.some(p=>p.id===d.filters.profileId))return null;
+ const index=await loadIndex(bucket,profiles,d.base,now);
+ if(!index)return null;
+ if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100)throw Error('Invalid dashboard page');
+ const rows=rowsFor(index,metric,d.filters);
+ return {generation,total:rows.length,records:rows.slice(offset,offset+limit),nextOffset:offset+limit<rows.length?offset+limit:null};
+}
+// One global cross-isolate CAS lease throttles scans, even for differing
+// authorization scopes. Lease expires rather than risking deletion of a newer lease.
+export async function refreshDashboardCache(env,profiles,{clock=Date.now,readSource=readDashboardSource,force=false}={}){
+ const bucket=env.STUDIO_MEDIA;if(!bucket?.get||!bucket?.put)return {skipped:'cache_binding_unavailable'};
+ const {scope,key}=await dashboardScope(profiles),now=clock();
+ const head=await readDashboardHead(bucket,profiles,now);
+ if(head&&!force&&now-head.observedAt<FRESH_MS)return {skipped:'fresh'};
+ const leaseKey=PREFIX+'refresh-lease.json',lease=await readJson(bucket,leaseKey);
+ if(lease&&(!lease.etag||!Number.isFinite(lease.data?.expiresAt)))throw Error('Invalid dashboard cache lease');
+ if(lease?.data.expiresAt>now)return {skipped:'refresh_busy'};
+ const owner=crypto.randomUUID();
+ const acquired=await bucket.put(leaseKey,JSON.stringify({owner,expiresAt:now+60000}),{...meta,onlyIf:lease?{etagMatches:lease.etag}:{etagDoesNotMatch:'*'}});
+ if(!acquired)return {skipped:'refresh_contended'};
+ const source=await readSource(env,profiles.map(p=>p.id));
+ const observedAt=clock(),base=String(observedAt)+'-'+crypto.randomUUID();
+ const index=makeDashboardIndex(source,profiles,observedAt,base);
+ const aggregate=projectDashboardIndex(index,defaultFilters);
+ const current=await readJson(bucket,leaseKey);
+ if(current?.data.owner!==owner||current.data.expiresAt<=clock())throw Error('Dashboard refresh lease expired');
+ // Index first, pointer last. Failed refresh never replaces the last good head.
+ await bucket.put(indexKey(key,base),JSON.stringify(index),meta);
+ const previous=await readJson(bucket,key+'/head.json');
+ if(previous?.data.observedAt>observedAt)return {skipped:'newer_head'};
+ const written=await bucket.put(key+'/head.json',JSON.stringify({schema:1,scope,base,observedAt,aggregate}),{...meta,onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:'*'}});
+ return written?{ok:true,observedAt,metrics:Object.keys(index.members).length}:{skipped:'head_contended'};
+}
