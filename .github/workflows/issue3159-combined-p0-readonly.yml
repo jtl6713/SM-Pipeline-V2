@@ -27,6 +27,14 @@ jobs:
           $tokens=$null;$errors=$null
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'repair/scripts/issue3159-combined-p0-readonly.ps1'),[ref]$tokens,[ref]$errors)|Out-Null
           if($errors.Count -gt 0){$errors|ForEach-Object{Write-Error $_.Message};exit 1}
+      - name: Round-trip framed transport through Windows-compatible PowerShell syntax
+        shell: pwsh
+        run: |
+          $src=Get-Content -Raw 'repair/scripts/issue3159-combined-p0-readonly.ps1'
+          $fn=[System.Management.Automation.Language.Parser]::ParseInput($src,[ref]$null,[ref]$null).Find({param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $a.Name -eq 'Write-EvidenceFrame'},$true)
+          if(-not $fn){throw 'frame_function_missing'}
+          . ([ScriptBlock]::Create($fn.Extent.Text))
+          Write-EvidenceFrame 'TEST_FRAME=' @{read_only=$true;rows=@(1..527)} > $null
       - name: Require bounded provider GET, source-only reads, no status writes
         shell: bash
         run: |
@@ -35,6 +43,7 @@ jobs:
           from pathlib import Path
           s=Path('repair/scripts/issue3159-combined-p0-readonly.ps1').read_text()
           assert "ISSUE3159_META_AUDIT=" in s and "output_writes=0" in s
+          assert 'GZipStream' in s and '[Console]::WriteLine($prefix+$encoded)' in s
           assert "ISSUE3159_YT_TT_OWNER_AUDIT=" in s and "ISSUE3159_PUBLICATION_READBACK=" in s
           assert "nonpublication_proved=$false" in s and "retry_authorized=$false" in s
           assert "youtube_targets=91;tiktok_targets=85" in s and "$script:httpGets -gt 8" in s
@@ -129,14 +138,28 @@ jobs:
               "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/issue3159-p0-ops-status.json
             state=$(jq -r '.job.status // empty' /tmp/issue3159-p0-ops-status.json)
             if [[ "$state" == ok ]]; then
-              jq -r '.job.log // ""' /tmp/issue3159-p0-ops-status.json \
-                | grep '^ISSUE3159_META_AUDIT=' | tail -1 \
-                | sed 's/^ISSUE3159_META_AUDIT=//' > /tmp/issue3159-p0-full-cohort-audit.json
-              jq -e '.read_only==true and .provider_writes==0 and .output_writes==0 and .publish_calls==0 and .targets==351 and .graph_get_calls<=100 and (.all_output_dispositions|length)==351 and (.provider_coverage|length)>=8' /tmp/issue3159-p0-full-cohort-audit.json >/dev/null
-              jq -r '.job.log // ""' /tmp/issue3159-p0-ops-status.json | grep '^ISSUE3159_YT_TT_OWNER_AUDIT=' | tail -1 | sed 's/^ISSUE3159_YT_TT_OWNER_AUDIT=//' > /tmp/issue3159-p0-yt-tt.json
-              jq -e '.read_only==true and .provider_media_writes==0 and .output_writes==0 and .publish_calls==0 and .targets==176 and .youtube_targets==91 and .tiktok_targets==85 and .retry_authorized==false and .nonpublication_proved==false and .http_get_calls<=8 and (.all_output_dispositions|length)==176' /tmp/issue3159-p0-yt-tt.json >/dev/null
-              jq -r '.job.log // ""' /tmp/issue3159-p0-ops-status.json | grep '^ISSUE3159_PUBLICATION_READBACK=' | tail -1 | sed 's/^ISSUE3159_PUBLICATION_READBACK=//' > /tmp/issue3159-p0-publications.json
-              jq -e '.read_only==true and .provider_verified==false and (.outputs|length)==.canonical_count' /tmp/issue3159-p0-publications.json >/dev/null
+              # Decode only the three explicit frames; never log raw Ops output.
+              python3 - <<'PY'
+          import base64,gzip,json,re,pathlib
+          source=json.loads(pathlib.Path('/tmp/issue3159-p0-ops-status.json').read_text())
+          log=source.get('job',{}).get('log','')
+          frames={'ISSUE3159_META_AUDIT':'full-cohort-audit','ISSUE3159_YT_TT_OWNER_AUDIT':'yt-tt','ISSUE3159_PUBLICATION_READBACK':'publications'}
+          for name,dest in frames.items():
+              matches=re.findall(r'(?m)^'+name+r'=([A-Za-z0-9+/=]+)\s*$',log)
+              if len(matches)!=1:
+                  raise SystemExit(f'evidence_frame_missing_or_duplicate: {name}; log_chars={len(log)}; matches={len(matches)}')
+              try:
+                  raw=gzip.decompress(base64.b64decode(matches[0],validate=True))
+                  obj=json.loads(raw)
+                  assert isinstance(obj,dict) and obj.get('read_only') is True
+              except Exception:
+                  raise SystemExit(f'evidence_frame_decode_failed: {name}')
+              pathlib.Path('/tmp/issue3159-p0-'+dest+'.json').write_text(json.dumps(obj))
+              print(f'evidence_frame_decoded: {name}; chars={len(matches[0])}')
+          PY
+              jq -e '.read_only==true and .provider_writes==0 and .output_writes==0 and .publish_calls==0 and .targets==351 and .graph_get_calls<=100 and (.all_output_dispositions|length)==351 and (.provider_coverage|length)>=8' /tmp/issue3159-p0-full-cohort-audit.json >/dev/null || { echo 'meta_evidence_contract_failed'; exit 5; }
+              jq -e '.read_only==true and .provider_media_writes==0 and .output_writes==0 and .publish_calls==0 and .targets==176 and .youtube_targets==91 and .tiktok_targets==85 and .retry_authorized==false and .nonpublication_proved==false and .http_get_calls<=8 and (.all_output_dispositions|length)==176' /tmp/issue3159-p0-yt-tt.json >/dev/null || { echo 'native_evidence_contract_failed'; exit 5; }
+              jq -e '.read_only==true and .provider_verified==false and (.outputs|length)==.canonical_count' /tmp/issue3159-p0-publications.json >/dev/null || { echo 'publication_evidence_contract_failed'; exit 5; }
               jq -n --slurpfile meta /tmp/issue3159-p0-full-cohort-audit.json --slurpfile native /tmp/issue3159-p0-yt-tt.json --slurpfile pub /tmp/issue3159-p0-publications.json '{meta:$meta[0],native:$native[0],publications:$pub[0]}' > /tmp/issue3159-p0-combined.json
               jq -e '([.meta.all_output_dispositions[].output,.native.all_output_dispositions[].output]|unique|length)==527' /tmp/issue3159-p0-combined.json >/dev/null
               jq -c '{meta_targets:.meta.targets,meta_counts:.meta.counts,youtube_tiktok_targets:.native.targets,native_counts:.native.counts,canonical_publications:.publications.canonical_count,provider_verified:.publications.provider_verified}' /tmp/issue3159-p0-combined.json
