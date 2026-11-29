@@ -96,6 +96,16 @@ export function buildDashboardSnapshot(source,profiles,{now=Date.now(),generatio
   ['manual','Owner action required',r=>Boolean(homeOwnerManualActionReason(r)),'amber']
  ];
  const attentionRows=outputs.filter(r=>attention.some(([, ,f])=>f(r)));
+ // Separate units: one monitored platform output is counted once even if it
+ // appears in Production, Factory, Publishing and/or Attention simultaneously.
+ const monitoredOutputs=[...new Map([...active,...factoryCandidates,...approval,...approved,...legacyApproved,...attentionRows].map(r=>[r.id,r])).values()];
+ const profileScope=profiles.filter(p=>!profileId||p.id===profileId);
+ const profilePoint=(p,entity,rows,tone)=>{
+  const metric='work_by_profile.'+entity+'.'+p.id;
+  const label=(p.name||p.id)+(entity==='output'?' · outputs':' · ideas');
+  const result=point(metric,label,rows.filter(r=>r.profileId===p.id),entity,tone);
+  return {...result,drilldown:{...result.drilldown,profileId:p.id}};
+ };
  const upcoming=[];
  const windows=['Morning','Afternoon','Evening','Overflow / other'];
  const calendar=new Map();
@@ -125,7 +135,8 @@ export function buildDashboardSnapshot(source,profiles,{now=Date.now(),generatio
   {id:'factory',title:'Approval Factory',kind:'donut',note:'Review candidates partitioned by the existing package readiness and formal approval predicates. Existing Needs Eyes count remains separate. Record evidence does not prove live Quality Agent activity.',total:point('factory.total','Review candidates',factoryCandidates,'output'),segments:partition('factory.stage',factoryCandidates,factoryLabels,r=>factoryEvidence.get(r.id).stage,'output',{'Ready for approval':'green','Held / preview-only review':'purple','Repair / revision indicated':'amber','Blocked review package':'red','Review readiness unverified':'gray'}),extras:[point('factory.approval','Existing Needs Eyes inventory',approval,'output','amber'),missing('Awaiting live quality validation')]},
   {id:'publishing',title:'Publishing status',kind:'donut',note:'Final-approved unpublished outputs, including holds and failures. Legacy approved inventory is a separate count; ambiguous states are labeled.',total:point('publishing.total','Approved unpublished (expanded scope)',approved,'output'),segments:partition('publishing',approved,pubLabels,r=>publishStage(r,now),'output',{'Approved past due':'red','Approved no date':'amber','Failed (approved output)':'red','Publishing hold':'purple','Other / confirmation required':'gray'}),extras:[point('publishing.legacy','Existing Home approved inventory',legacyApproved,'output')]},
   {id:'upcoming',title:'Upcoming publications',kind:'stacked',note:'Future approved calendar dates in each profile’s scheduling timezone; overflow is separate. Select one profile and platform to check observed standard MAE opportunities.',days:upcoming},
-  {id:'attention',title:'Needs Attention',kind:'bars',note:'Categories can overlap. Distinct total counts each output once; uninstrumented categories are unavailable.',total:point('attention.total','Distinct legacy exceptions',attentionRows,'output','red'),points:[...attention.map(([id,label,f,tone])=>point('attention.'+id,label,outputs.filter(f),'output',tone)),missing('Stalled jobs'),missing('Missing media'),missing('Quality validation failed'),missing('Infrastructure issues')]}
+  {id:'attention',title:'Needs Attention',kind:'bars',note:'Categories can overlap. Distinct total counts each output once; uninstrumented categories are unavailable.',total:point('attention.total','Distinct legacy exceptions',attentionRows,'output','red'),points:[...attention.map(([id,label,f,tone])=>point('attention.'+id,label,outputs.filter(f),'output',tone)),missing('Stalled jobs'),missing('Missing media'),missing('Quality validation failed'),missing('Infrastructure issues')]},
+  {id:'work_by_profile',title:'Work by Profile',kind:'bars',note:'Distinct monitored platform outputs per profile: union of active Production, Factory, approved unpublished and legacy exceptions. Overlapping stages are deduplicated. Ideas are separate records, not added to output totals; platform and output type filters do not apply to ideas.',total:point('work_by_profile.outputs','Distinct monitored outputs',monitoredOutputs,'output'),points:profileScope.map(p=>profilePoint(p,'output',monitoredOutputs,'blue')),extras:[point('work_by_profile.ideas','Unpromoted ideas (separate unit)',ideas,'idea','purple'),...profileScope.map(p=>profilePoint(p,'idea',ideas,'purple'))]}
  ];
  return {generation,observedAt:now,profiles,panels,groups,filters:{profileId,platform,outputType,mode,days},outputTypes:[...new Set(source.outputs.map(typeOf))].sort()};
 }
