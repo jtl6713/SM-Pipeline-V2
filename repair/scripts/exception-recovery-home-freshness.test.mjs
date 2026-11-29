@@ -105,3 +105,12 @@ test("second-round independent QA failure is not masked by first-round success",
   assert.equal(result.round.qa.status,"unavailable");
   assert.equal(result.rounds[1].qa_status,"unavailable");
 });
+
+test("frozen audit cannot pass with different or absent observation identity",()=>{
+ const a=parityRound("a");
+ const home={...a.home,observation_id:"obs-x"};
+ const counts={...a.counts,observation_id:"obs-x",observation_boundary:"supabase_frozen_mvcc"};
+ assert.equal(homeParityVerified(home,counts),true);
+ assert.equal(homeParityVerified(home,{...counts,observation_id:"obs-y"}),false);
+ assert.equal(homeParityVerified(home,a.counts),false);
+});
