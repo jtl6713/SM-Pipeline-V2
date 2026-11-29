@@ -26,7 +26,14 @@
 #homeDashboardV2 button:focus-visible,#homeDashboardV2 select:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
 .home-v2-upcoming{min-width:0}
 .home-v2-stack-legend{display:flex;gap:6px;flex-wrap:wrap;font-size:10px}
-.home-v2-stack-legend span{border-left:5px solid;padding-left:4px}
+.home-v2-stack-key{display:inline-flex;align-items:center;gap:5px}
+.home-v2-color-swatch{display:inline-block;vertical-align:middle;width:11px;height:11px;min-width:11px;box-sizing:border-box;border:1px solid rgb(0 0 0 / 20%);border-radius:3px;flex:none}
+.home-v2-colored-label{display:flex;align-items:center;gap:6px}
+.home-v2-legend .home-v2-colored-label{display:flex;align-items:center;gap:6px}
+.home-v2-bars .home-v2-colored-label{display:grid;grid-template-columns:11px minmax(0,1fr);column-gap:6px;align-items:center}
+.home-v2-bars .home-v2-colored-label>span:last-child{grid-column:1/-1}
+.home-v2-bars .home-v2-colored-label>span:not(:last-child){margin-top:0;background:transparent}
+.home-v2-bars .home-v2-colored-label>span.home-v2-color-swatch{border-radius:3px}
 .home-v2-stack-scroll{display:flex;align-items:end;gap:7px;overflow-x:auto;padding:8px 0}
 .home-v2-stack-day{flex:1 0 37px;min-width:37px;display:grid;gap:3px;text-align:center}
 .home-v2-stack-column{height:112px;display:flex;flex-direction:column;justify-content:flex-end;align-items:stretch;gap:1px}

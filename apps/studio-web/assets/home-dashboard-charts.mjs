@@ -87,7 +87,27 @@ export function barModel(inputs) {
   return Object.freeze(points.map(p=>Object.freeze({...p,fraction:max && p.count!==null ? p.count/max : 0})));
 }
 
-const palette={green:'#16803d',blue:'#2563eb',amber:'#b45309',red:'#c62828',purple:'#7c3aed',gray:'#6b7280'};
+// A shared palette for all charts. A repeated tone receives a distinct shade
+// within its panel, retaining semantic hue while making adjacent segments legible.
+export const chartPalette=Object.freeze({green:'#16803d',blue:'#2563eb',amber:'#b45309',red:'#c62828',purple:'#7c3aed',gray:'#6b7280'});
+const variants={green:['#16803d','#6aaa35','#075e55'],blue:['#2563eb','#0891b2','#173b83','#6b95d8'],amber:['#b45309','#e5a423','#80421b'],red:['#c62828','#f07882','#801a36'],purple:['#7c3aed','#b274d2','#542878'],gray:['#6b7280','#b0b8c5','#374151']};
+export function panelColors(points){
+ const occurrences=new Map();
+ return points.map(point=>{
+  const i=occurrences.get(point.tone)||0;occurrences.set(point.tone,i+1);
+  const shades=variants[point.tone];if(!shades)throw TypeError('Unknown chart tone');
+  return shades[i]||`hsl(${{green:145,blue:211,amber:36,red:0,purple:274,gray:218}[point.tone]} ${point.tone==='gray'?12:65}% ${25+(i*17)%60}%)`;
+ });
+}
+export function colorSwatch(doc,color){
+ const swatch=doc.createElement('span');swatch.className='home-v2-color-swatch';
+ swatch.setAttribute('aria-hidden','true');swatch.style.backgroundColor=color;return swatch;
+}
+function labelColor(doc,button,color){
+ const label=node(doc,'span',button.textContent);button.textContent='';
+ button.append(colorSwatch(doc,color),label);button.classList?.add('home-v2-colored-label');
+ return button;
+}
 const SVG='http://www.w3.org/2000/svg';
 const node=(doc,name,text)=>{const el=doc.createElement(name); if(text!==undefined)el.textContent=text;return el;};
 function pointButton(doc,point,onOpen) {
@@ -107,11 +127,12 @@ export function renderDonut(doc,model,onOpen) {
   svg.setAttribute('viewBox','0 0 120 120');svg.setAttribute('width','120');svg.setAttribute('height','120');
   svg.setAttribute('role','group');svg.setAttribute('aria-label','Donut chart');
   const circle=(color)=>{const el=doc.createElementNS(SVG,'circle');for(const [k,v] of Object.entries({cx:60,cy:60,r:46,fill:'none',stroke:color,'stroke-width':16}))el.setAttribute(k,String(v));return el;};
-  const track=circle(palette.gray);track.setAttribute('opacity','.22');svg.append(track);
+  const track=circle(chartPalette.gray);track.setAttribute('opacity','.22');svg.append(track);
   const circumference=2*Math.PI*46;
-  for(const p of model.arcs){
+  const colors=panelColors(model.arcs);
+  for(const [index,p] of model.arcs.entries()){
     if(!p.fraction)continue;
-    const arc=circle(palette[p.tone]);arc.setAttribute('stroke-dasharray',`${p.fraction*circumference} ${circumference}`);
+    const arc=circle(colors[index]);arc.setAttribute('stroke-dasharray',`${p.fraction*circumference} ${circumference}`);
     arc.setAttribute('stroke-dashoffset',String(-p.start*circumference));arc.setAttribute('transform','rotate(-90 60 60)');
     arc.setAttribute('aria-hidden','true');arc.style.cursor='pointer';
     const tooltip=doc.createElementNS(SVG,'title');tooltip.textContent=p.label+' · '+p.count+' · '+(p.fraction*100).toFixed(1)+'%';arc.append(tooltip);
@@ -122,16 +143,18 @@ export function renderDonut(doc,model,onOpen) {
   root.append(svg,pointButton(doc,model.center,onOpen));
   if(!model.complete)root.append(node(doc,'p','Incomplete data — proportions unavailable'));
   const legend=node(doc,'div');legend.className='home-v2-legend';
-  for(const p of model.arcs)legend.append(pointButton(doc,p,onOpen));
+  for(const [index,p] of model.arcs.entries())legend.append(labelColor(doc,pointButton(doc,p,onOpen),colors[index]));
   root.append(legend);return root;
 }
 
 export function renderHorizontalBars(doc,points,onOpen) {
   const root=node(doc,'section');root.className='home-v2-bars';
-  for(const p of points){
+  const colors=panelColors(points);
+  for(const [index,p] of points.entries()){
     const row=pointButton(doc,p,onOpen);row.className='home-v2-bar';
+    labelColor(doc,row,colors[index]);
     const track=node(doc,'span');track.setAttribute('aria-hidden','true');track.style.display='block';
-    const fill=node(doc,'span');fill.style.display='block';fill.style.height='8px';fill.style.width=(p.fraction*100)+'%';fill.style.backgroundColor=palette[p.tone];track.append(fill);row.append(track);root.append(row);
+    const fill=node(doc,'span');fill.style.display='block';fill.style.height='8px';fill.style.width=(p.fraction*100)+'%';fill.style.backgroundColor=colors[index];track.append(fill);row.append(track);root.append(row);
   }
   return root;
 }
