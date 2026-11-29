@@ -6,6 +6,7 @@ import {
   patchProfilesOverviewRefreshState,
   publicProfilesOverviewRefreshState,
   readProfilesOverviewRefreshStateRecord,
+  publishProfilesOverviewGeneration,
 } from "./profiles-overview-refresh.mjs";
 
 class FakeR2 {
@@ -105,4 +106,59 @@ test("refresh state uses only the dedicated R2 key", async () => {
   const env = { STUDIO_MEDIA: bucket };
   await claimProfilesOverviewRefresh(env, { now: Date.parse("2026-10-17T13:00:00Z") });
   assert.deepEqual([...bucket.objects.keys()], [PROFILES_OVERVIEW_REFRESH_STATE_KEY]);
+});
+
+const HOME_KEY = "studio/state/profiles-overview.json";
+const home = (at, generation, observation_id=null) => ({ at, generation, observation_id, complete:true, rows:[{id:"profile"}] });
+
+test("slow ordinary refresh cannot replace a newer authoritative observation", async () => {
+  const env={STUDIO_MEDIA:new FakeR2()};
+  const pinned=home(300,"manual-3","obs-3");
+  assert.equal((await publishProfilesOverviewGeneration(env,HOME_KEY,pinned)).status,"published");
+  const late=await publishProfilesOverviewGeneration(env,HOME_KEY,home(200,"automatic-2"));
+  assert.equal(late.status,"superseded");
+  assert.deepEqual(late.snapshot,pinned);
+  assert.deepEqual(await (await env.STUDIO_MEDIA.get(HOME_KEY)).json(),pinned);
+});
+
+test("conditional generation write preserves an intervening winner", async () => {
+  const bucket=new FakeR2();
+  const env={STUDIO_MEDIA:bucket};
+  await publishProfilesOverviewGeneration(env,HOME_KEY,home(100,"initial"));
+  const original=bucket.put.bind(bucket);
+  let injected=false;
+  const winner=home(300,"manual-3","obs-3");
+  bucket.put=async (key,value,options)=>{
+    if(!injected){injected=true;await original(key,JSON.stringify(winner));}
+    return original(key,value,options);
+  };
+  const late=await publishProfilesOverviewGeneration(env,HOME_KEY,home(200,"automatic-2"));
+  assert.equal(late.status,"superseded");
+  assert.deepEqual(late.snapshot,winner);
+  assert.deepEqual(await (await bucket.get(HOME_KEY)).json(),winner);
+});
+
+test("a later legitimate automatic observation may supersede Home without altering the pinned generation", async () => {
+  const env={STUDIO_MEDIA:new FakeR2()};
+  const pinned=home(100,"manual-1","obs-1");
+  await publishProfilesOverviewGeneration(env,HOME_KEY,pinned);
+  const ordinary=home(200,"automatic-2");
+  assert.equal((await publishProfilesOverviewGeneration(env,HOME_KEY,ordinary)).status,"published");
+  assert.equal(pinned.observation_id,"obs-1");
+  assert.deepEqual(await (await env.STUDIO_MEDIA.get(HOME_KEY)).json(),ordinary);
+});
+
+test("equal-clock distinct generations do not overwrite one another", async () => {
+  const env={STUDIO_MEDIA:new FakeR2()};
+  await publishProfilesOverviewGeneration(env,HOME_KEY,home(100,"first"));
+  assert.equal((await publishProfilesOverviewGeneration(env,HOME_KEY,home(100,"second"))).status,"superseded");
+});
+
+test("incomplete or invalid timestamp cannot replace a complete Home snapshot", async () => {
+  const env={STUDIO_MEDIA:new FakeR2()};
+  const previous=home(100,"first");
+  await publishProfilesOverviewGeneration(env,HOME_KEY,previous);
+  await assert.rejects(publishProfilesOverviewGeneration(env,HOME_KEY,{...home(200,"bad"),complete:false}),/Invalid Home/);
+  await assert.rejects(publishProfilesOverviewGeneration(env,HOME_KEY,home(NaN,"bad")),/Invalid Home/);
+  assert.deepEqual(await (await env.STUDIO_MEDIA.get(HOME_KEY)).json(),previous);
 });
