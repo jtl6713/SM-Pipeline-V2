@@ -110,8 +110,13 @@ export function buildDashboardSnapshot(source,profiles,{now=Date.now(),generatio
  // of the active-inventory denominator, and unavailable ledgers stay null.
  const analytics=source.analytics;
  const historyFilter=r=>selectProfile(r)&&!r.test_run_id&&profileMap.has(r.profileId)&&(!platform||r.platform===platform)&&(!outputType||typeOf(r)===outputType)&&(!mode||(r.production_mode||'unknown')===mode);
- const historyCanonical=new Map(outputs.map(r=>[r.id,r]));
- const historicalRows=rows=>Array.isArray(rows)?rows.filter(historyFilter).map(r=>historyCanonical.get(r.id)||r):null;
+ const historyCanonical=new Map(source.outputs.map(r=>[r.id,r]));
+ for(const row of [...(analytics?.publication||[]),...(analytics?.production||[]),...(analytics?.recovery?.records||[])]){
+  const prior=historyCanonical.get(row.id);
+  if(prior&&prior.profileId!==row.profileId)throw Error('Historical output owner mismatch');
+  if(!prior)historyCanonical.set(row.id,row);
+ }
+ const historicalRows=rows=>Array.isArray(rows)?rows.map(r=>historyCanonical.get(r.id)).filter(historyFilter):null;
  const unique=rows=>[...new Map(rows.map(r=>[r.id,r])).values()];
  const pubRows=analytics?.publication;
  const publicRows=historicalRows(pubRows?.filter(r=>r.publicationEvidence==='recorded_public'));
