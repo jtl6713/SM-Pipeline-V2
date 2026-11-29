@@ -2,9 +2,23 @@
 // Changing the recovery watermark requires the normal protected Worker release.
 // Never infer permission to resume from an ISP or a healthy Worker alone.
 export const WINDOWS_OUTAGE_STARTED_AT = "2026-11-26T09:00:00.000Z";
-// Set only to a verified recovery instant after runner/media/DB/canary checks,
-// interrupted attempt reconciliation and scheduler capacity validation.
-export const WINDOWS_OUTAGE_RESUMED_AT = null;
+// Operational recovery watermark: protected Worker/Runner/session/Factory
+// readback passed and the canonical database had zero lock waiters at this
+// instant. Historical provider ambiguity is NOT resolved by this watermark.
+// Keep the guarded scheduler, exact receipts and missed-slot fencing after
+// the emergency pause ends. Never re-enable the broad legacy cron publisher.
+export const WINDOWS_OUTAGE_RESUMED_AT = "2026-11-29T05:58:23.557Z";
+export const WINDOWS_OUTAGE_GUARDED_SCHEDULER = true;
+export function windowsOutageGuardedScheduler(nowMs = Date.now(), resumedAt = WINDOWS_OUTAGE_RESUMED_AT, guarded = WINDOWS_OUTAGE_GUARDED_SCHEDULER) {
+  return windowsOutageState(nowMs, resumedAt).active || guarded === true;
+}
+// Admission cutover applies only to NEW provider operations, never to
+// verification of exact previously saved remote identities.
+export function windowsOutageFreshCutoff(originalCutoff, resumedAt = WINDOWS_OUTAGE_RESUMED_AT) {
+  const resume = typeof resumedAt === "string" ? Date.parse(resumedAt) : NaN;
+  return Number.isFinite(resume) && resume >= Date.parse(WINDOWS_OUTAGE_STARTED_AT)
+    ? Math.max(originalCutoff, resume) : originalCutoff;
+}
 // Stage 1: restore bounded nonpublishing work independently of the publication fence.
 export const WINDOWS_OUTAGE_PRODUCTION_ENABLED = true;
 // Stage 4: restore original scheduler inventory, but only explicit bounded

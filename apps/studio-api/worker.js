@@ -3,7 +3,7 @@ import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./wo
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 import { runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
-import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED } from "./windows-outage-control.mjs";
+import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
@@ -1465,9 +1465,9 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1066-original-gallery-slot-3159",
+          version: "0.10.1067-operational-resume-3159",
           airtable_activity: airtableActivity,
-          windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 6, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
+          windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
           quality_failed_output_scan_v2: true,
           qa_ig_stale_upload_scan_v1: env.STUDIO_IG_STALE_UPLOAD_SCAN_ENABLED !== "false",
@@ -4756,8 +4756,9 @@ export default {
           String(error?.message || error))));
     }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
-    if (windowsOutageState().active) {
-      console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");
+    if (windowsOutageGuardedScheduler()) {
+      if (windowsOutageState().active) console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");
+      else console.info("GUARDED_SCHEDULER_ACTIVE");
       // Stage 1 permits only the minute cadence, normal bounded admission and
       // existing authenticated Factory approvals. All other scheduled paths,
       // including publisher reconciliation and provider continuations, stay off.

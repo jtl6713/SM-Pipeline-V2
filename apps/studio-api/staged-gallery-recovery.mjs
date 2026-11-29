@@ -1,5 +1,6 @@
 // #3159: temporary, narrow future-slot native gallery recovery. The general outage
 // fence and the normal broad provider reconciler remain unchanged.
+import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
@@ -247,6 +248,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
   const canary=canaryObject?JSON.parse(await canaryObject.text()):null;
   if(canary && (!idOk(canary.id)||canary.version!==1))return {status:"blocked",reason:"canary_identity_unverified"};
   // Only indexed recent due slots, never the historic backlog or blank slots.
+  const cutoff=windowsOutageFreshCutoff(GALLERY_STAGE_CUTOFF);
   const from=new Date(Math.max(at-HOUR,GALLERY_STAGE_CUTOFF)).toISOString(),to=new Date(at).toISOString();
   const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&platform_output_type=in.(Instagram%20Carousel,Facebook%20Photo%20Set)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=12");
   if(!Array.isArray(list))throw Error("staged_gallery_inventory_unavailable");
@@ -279,6 +281,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
         const marker=await getMarker(bucket,markerKey(id));
         const decision=stagedGalleryCandidate(entry,now(),marker);
         if(!decision.ok)return {status:"skipped",reason:decision.reason};
+        if(decision.initial&&decision.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
         const r=entry.row;
         if(!committedGalleryReservation(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
         if(!backendOk(r.platform)||studioPublishDispatchTarget(entry.record)?.target!==(r.platform==="Instagram"?"AP0C":"FB0"))

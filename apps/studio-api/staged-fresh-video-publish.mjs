@@ -1,5 +1,6 @@
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
+import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
 import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,FRESH_VIDEO_MAX_PER_TICK,FRESH_VIDEO_CUTOFF } from "./staged-fresh-video-policy.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -29,7 +30,8 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
   const at=now();
   if(!Number.isFinite(at)||at<=FRESH_VIDEO_CUTOFF)return {status:"skipped",reason:"cutoff"};
   const bucket=env.STUDIO_MEDIA,slot=Math.floor(at/300000);
-  const from=new Date(Math.max(FRESH_VIDEO_CUTOFF,at-300000)).toISOString(),to=new Date(at).toISOString();
+  const cutoff=windowsOutageFreshCutoff(FRESH_VIDEO_CUTOFF);
+  const from=new Date(Math.max(cutoff,at-300000)).toISOString(),to=new Date(at).toISOString();
   // Primary slot remains shared with gallery work; supplemental slots may
   // use only a distinct profile/platform. Immutable existing slot owners
   // must be readable before any additional claim. One new dispatch per call.
@@ -58,6 +60,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
       outcome=await lock(id,async()=>{
         const entry=await read(id),gate=freshVideoEntryGate(entry,now());
         if(!gate.ok)return {status:"skipped",reason:gate.reason};
+        if(gate.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
         if(usedLanes.has(entry.profileId+"|"+entry.row.platform))return {status:"skipped",reason:"lane_budget_used"};
         if(target(entry)!==gate.target||!gate.backends.every(backend))return {status:"skipped",reason:"native_python_route_unverified"};
         if(!freshVideoReservationMatches(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
@@ -65,7 +68,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
         if(await bucket.get(key))return {status:"skipped",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
         if(!await owner(entry,gate))return {status:"skipped",reason:"provider_owner_unverified"};
         const latest=await read(id),latestGate=freshVideoEntryGate(latest,now());
-        if(!latestGate.ok||!same(entry.row,latest.row)||entry.profileId!==latest.profileId||
+        if(!latestGate.ok||latestGate.due<=cutoff||!same(entry.row,latest.row)||entry.profileId!==latest.profileId||
           !freshVideoReservationMatches(latest,await reservation(latest))||target(latest)!==latestGate.target||
           !latestGate.backends.every(backend))return {status:"skipped",reason:"authority_changed_before_dispatch"};
         const enteredAt=now();

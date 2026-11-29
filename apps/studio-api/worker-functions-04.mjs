@@ -1,5 +1,5 @@
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
-import { windowsOutageState, windowsOutagePublishBlock } from "./windows-outage-control.mjs";
+import { windowsOutageGuardedScheduler, windowsOutagePublishBlock } from "./windows-outage-control.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
 import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
 import { automaticEzIdeaKind, automaticEzAcceptanceMarked, automaticEzAcceptedContext, automaticEzIntakeEnabled, hasAutomaticEzIntakeMarker, automaticEzDestinationPlanMatches } from "./automatic-ez-intake.mjs";
@@ -2417,7 +2417,9 @@ export async function studioHealStoryCompanionDrift(env, options = {}) {
 /*__STUDIO_WORKER_END:studioHealStoryCompanionDrift__*/
 
 export async function studioReconcileApprovedPublishes(env, options = {}) {
-  if (windowsOutageState().active) return [];
+  // The guarded minute scheduler is the sole fresh automatic publisher,
+  // including after operational recovery. Never activate two dispatch owners.
+  if (windowsOutageGuardedScheduler()) return [];
   const supabaseMode = studioWriteSource(env) === "supabase";
   // Supabase ownership must fail closed; no legacy Airtable read fallback.
   if (supabaseMode && !studioSupabaseConfigured(env)) {
@@ -11105,7 +11107,7 @@ async function appendPublicationRecoveryAudit(env,event) {
 }
 export async function studioPublicationRecoveryCron(env, options = {}) {
   if (options.stagedPublicReceipts === true) {
-    if (!windowsOutageState().active || studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
+    if (!windowsOutageGuardedScheduler() || studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
       return {status:"unavailable",reason:"staged_canonical_fence_required"};
     return runStagedPublicReceiptRecovery({
       bucket:env.STUDIO_MEDIA,rest:(path,opts)=>supabaseRest(env,path,opts),
