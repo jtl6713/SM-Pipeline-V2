@@ -11,7 +11,8 @@ test("admin exact-ID verification bypasses the coalesced Quality Agent scan only
  assert.match(center,/const url = new URL\(request\.url\)/);
  assert.match(center,/loadStudioFailedOutputSnapshot\(env, \{/);
  assert.match(center,/fresh: url\.searchParams\.get\("fresh"\) === "1"/);
- assert.match(source,/studioReadCoalesce\(fresh \? "quality-agent-census-fresh:" \+ Date\.now\(\)/);
+ assert.match(source,/studioReadCoalesce\(observation \? "quality-agent-frozen:"\+observation\.id : fresh \? "quality-agent-census-fresh:" \+ Date\.now\(\)/);
+ assert.match(center,/readSupabaseExceptionObservation\(env,observationId\)/);
 });
 test("ordinary Center navigation remains read-only with cached QA diagnostics",()=>{
  assert.match(center,/get\("fresh"\) === "1"/);
