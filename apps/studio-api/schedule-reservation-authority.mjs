@@ -912,6 +912,19 @@ export class ScheduleReservationLane {
       const meta = await this._readMeta(storage);
       const lock = meta.lock;
       if (!lock?.reservation_id) throw authorityError(409, "no_recovery_target", "No scheduling reservation requires reconciliation");
+      // Optional exact compare-and-fence for callers that obtained a live
+      // status snapshot. Never reconcile a replacement reservation after a race.
+      const expectedId=payload.expected_reservation_id;
+      const expectedGeneration=payload.expected_fencing_generation;
+      const expectedOutput=payload.expected_platform_output_record_id;
+      if (expectedId!==undefined || expectedGeneration!==undefined || expectedOutput!==undefined) {
+        if (typeof expectedId!=="string" || !expectedId ||
+            !Number.isSafeInteger(expectedGeneration) || expectedGeneration<=0 ||
+            typeof expectedOutput!=="string" || !expectedOutput ||
+            lock.reservation_id!==expectedId || lock.fencing_generation!==expectedGeneration ||
+            lock.platform_output_record_id!==expectedOutput)
+          throw authorityError(409,"recovery_target_changed","Scheduling recovery target changed; re-read before reconciling");
+      }
       if (!lockExpired(lock, nowMs) && lock.state !== SCHEDULE_RESERVATION_STATES.RECOVERY_REQUIRED) {
         throw authorityError(409, "owner_still_live", "Scheduling owner is still live; recovery cannot take ownership");
       }
@@ -919,6 +932,10 @@ export class ScheduleReservationLane {
       if (!reservation) {
         throw authorityError(423, "reservation_ledger_missing", "Reservation ledger is missing; lane remains quarantined");
       }
+      if (expectedId!==undefined &&
+          (reservation.reservation_id!==expectedId || reservation.fencing_generation!==expectedGeneration ||
+           reservation.platform_output_record_id!==expectedOutput))
+        throw authorityError(409,"recovery_target_changed","Scheduling reservation ledger changed; re-read before reconciling");
 
       // Fence the previous owner before evaluating any recovery result.
       const sameRecoveryOwner = lock.state === SCHEDULE_RESERVATION_STATES.RECOVERY_REQUIRED
