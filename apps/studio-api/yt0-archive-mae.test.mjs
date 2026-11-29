@@ -20,9 +20,9 @@ function committed(x,r,plan,state="committed"){
   return {id:r.id,fields:{...r.fields,...x.pkg,Scheduled_Post_Date:plan.scheduled_for,Studio_Scheduled_At:plan.scheduled_for,
     YouTube_Scheduled_Publish_At:plan.scheduled_for,Studio_Overdue_MAE_Recovery_Receipt:{...plan.receipt,state}}};
 }
-test("all 73 exact proofs plan only future normal MAE and require committed due-time receipt",()=>{
-  assert.equal(YT0_ARCHIVE_ROWS.length,73);
-  assert.equal(new Set(YT0_ARCHIVE_ROWS.map(x=>x.rid)).size,73);
+test("all 85 exact proofs plan only future normal MAE and require committed due-time receipt",()=>{
+  assert.equal(YT0_ARCHIVE_ROWS.length,85);
+  assert.equal(new Set(YT0_ARCHIVE_ROWS.map(x=>x.rid)).size,85);
   for(const x of YT0_ARCHIVE_ROWS){
     const r=fixture(x);
     assert.equal(yt0ArchiveRecordEvidence(r,now,{planning:true}).ok,true,String(x.n));

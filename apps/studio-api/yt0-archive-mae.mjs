@@ -11,7 +11,7 @@ const present=x=>x!=null&&x!==false&&(typeof x==="object"?Object.keys(x).length>
 const no=reason=>({ok:false,reason});
 export function yt0ArchiveMarker(x){
   return {version:"3096-yt0-archive-v1",archive_hash:x.hash,output_record_id:x.rid,media_bytes:x.bytes,
-    owner_audit_run:"46278684711",media_fence_run:"46279659619",legacy_key_audit_run:"46279898082"};
+    owner_audit_run:"46278684711",media_fence_run:x.media_fence_run??"46279659619",legacy_key_audit_run:"46279898082"};
 }
 export function yt0ArchiveRecordEvidence(record,nowMs,{planning=false}={}){
   const f=record?.fields||{},x=exact.get(record?.id),e=f[YT0_ARCHIVE_EVIDENCE];
@@ -32,7 +32,7 @@ export function yt0ArchiveRecordEvidence(record,nowMs,{planning=false}={}){
     return no("yt0_archive_approved_package_changed");
   if(!same(f.Review_Decision_At,x.approval)||!same(f.Publish_Started_At,x.prep)||
     !same(f.Last_Publish_Attempt_At,x.prep)||!same(f.Studio_Publish_Dispatch_At,x.dispatch)||
-    Number(f.Studio_Publish_Dispatch_Count)!==1||ms(x.dispatch)<ms(x.prep)||ms(x.slot)-ms(x.dispatch)<=6*3600000)
+    Number(f.Studio_Publish_Dispatch_Count)!==1||ms(x.dispatch)<ms(x.prep)||ms(x.slot)-ms(x.dispatch)<=6*3600000||ms(x.yt_slot)-ms(x.dispatch)<=6*3600000)
     return no("yt0_archive_original_preparation_changed");
   // Only the original YT0 package response is allowed, and only exact source
   // values can be restored. Any saved remote/native response or lock blocks.
