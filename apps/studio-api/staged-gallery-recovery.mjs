@@ -102,7 +102,7 @@ async function claim(bucket,key,data) {
 export function committedGalleryReservation(entry,lane){
   const r=entry?.row;
   if(!r||lane?.ok!==true||lane.bypass||lane.quarantine||
-     lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!==r.platform||
+     lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!==String(r.platform).toLowerCase()||
      !Array.isArray(lane.recent_reservations))return false;
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
   return matches.length===1&&matches[0].output_type===r.platform_output_type&&
