@@ -473,13 +473,16 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       return {status:result.rescheduled===true?"rescheduled":"deferred",id:candidate.id,output:candidate.entry.row.output_number,reason:result.skipped||null,scheduled_for:result.scheduled_for||null};
     }catch(error){return {status:"transaction_unconfirmed_no_replay",id:candidate.id,output:candidate.entry.row.output_number,...outageMaeSafeFailure(error)};}
   };
+  // Start the mutation budget after discovery. Keep the immutable five-minute
+  // tick and the same serial lane/transaction guards; discovery is not a write.
+  const executionStarted=now();
   const first=await attempt(selected);
-  const response={...first,...diagnostics};
+  const response={...first,...diagnostics,discovery_ms:executionStarted-at,committed_count:first.status==="rescheduled"?1:0};
   // One immutable global tick owner, serial transactions on distinct lanes.
   // Stop immediately on an ambiguous/deferred result, changed row, unsafe
   // lane or circuit, or elapsed budget. No provider calls or attempt resets.
   if(first.status!=="rescheduled"||selectedBatch.length<2)return response;
-  const withinBudget=()=>Math.floor(now()/300000)===slot&&now()-at<30000&&now()>=at&&healthy()&&sourceOk();
+  const withinBudget=()=>Math.floor(now()/300000)===slot&&now()-executionStarted<30000&&now()>=executionStarted&&healthy()&&sourceOk();
   const batchAttempts=[first];
   for(const candidate of selectedBatch.slice(1)){
     if(!withinBudget())break;
