@@ -58,7 +58,7 @@ export function legacyHomeMembership(snapshot,query) {
     if(e.kind!==def.kind||(query.profileId&&query.profileId!==e.profile_id))continue;
     const c=typeof e.contribution==='string'?JSON.parse(e.contribution):e.contribution;
     if(!c||typeof c!=='object')throw new Error('Missing ledger contribution');
-    if(query.platform&&!HOME_PLATFORMS.includes(c.calendar_platform))throw new Error('Platform scope unavailable');
+    if(query.platform&&c.calendar_platform!==''&&!HOME_PLATFORMS.includes(c.calendar_platform))throw new Error('Platform scope unavailable');
     if(query.platform&&query.platform!==c.calendar_platform)continue;
     if(def.test(c,e,{...query,observedAt:snapshot.observedAt}))matches.push({id:e.record_id,profileId:e.profile_id,entity:e.kind});
   }
