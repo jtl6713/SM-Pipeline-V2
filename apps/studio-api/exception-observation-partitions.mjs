@@ -1,6 +1,7 @@
 /** Audit-only partition reducer. No provider or business-row mutations. */
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
+import { classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
 export const FROZEN_CENSUS_PARTITION_ROWS = 500;
 export const FROZEN_CENSUS_CLASSIFICATION_VERSION = "home-pipeline-canonical-v1";
 const validId = v => /^rec[A-Za-z0-9]{14}$/.test(String(v||""));
@@ -96,9 +97,8 @@ export function mergeFrozenCensusPartitions(parts,{observationId,observedAt,rowC
   return census;
 }
 
-/** Produce ONE bounded immutable source partition. Caller authorizes the request
- * and supplies the service-role page reader; never use a live fallback. */
-export async function buildFrozenCensusPartition({observation,partitionStart,pageOutputs,mapOutput}) {
+/** Page-by-page validation; only compact receipts survive each page. */
+async function readFrozenPartition({observation,partitionStart,pageOutputs,mapOutput},consume) {
   const rowCount=observation?.row_count,observedAt=observation?.observed_at,observationId=observation?.id;
   const at=Date.parse(observedAt);
   if(!observationId||!Number.isSafeInteger(rowCount)||rowCount<1||rowCount>12000||
@@ -108,7 +108,7 @@ export async function buildFrozenCensusPartition({observation,partitionStart,pag
   const home=observation.home_snapshot;
   if(home?.complete!==true||home.observation_id!==observationId||Number(home.at)!==at) fail("unbound Home generation");
   const end=Math.min(partitionStart+FROZEN_CENSUS_PARTITION_ROWS,rowCount);
-  const raw=[],coverage=[],seen=new Set();
+  const coverage=[],seen=new Set();
   for(let start=partitionStart;start<end;){
     const limit=Math.min(100,end-start);
     const page=await pageOutputs({offset:start,limit,scope:"all"});
@@ -121,15 +121,84 @@ export async function buildFrozenCensusPartition({observation,partitionStart,pag
       if(x?.ordinal!==start+i+1||!validId(x.record_id)||!validId(x.profile_id)||
         !Number.isFinite(Date.parse(x.updated_at))||row?.id!==x.record_id||
         row?.fields?.Content_Profile?.[0]!==x.profile_id||seen.has(x.record_id)) fail("invalid partition source identity");
-      seen.add(x.record_id);
-      raw.push(row);coverage.push(x);
+      seen.add(x.record_id);coverage.push(x);
     }
+    consume(page.records,at);
     start=next;
   }
-  const counts=reconcileExceptionCensus(raw,mapOutput,{atMs:at,source:"supabase"});
-  if(counts.source_row_count!==coverage.length||counts.exception_items_truncated!==false||
-    counts.overdue_provider_evidence_cases_truncated!==false) fail("incomplete partition classification");
-  return {...counts,status:"complete_partition",observation_id:observationId,
-    classification_version:FROZEN_CENSUS_CLASSIFICATION_VERSION,partition_start:partitionStart,
-    observation_row_count:rowCount,coverage,home_snapshot:home};
+  return {observation_id:observationId,classification_version:FROZEN_CENSUS_CLASSIFICATION_VERSION,
+    partition_start:partitionStart,observation_row_count:rowCount,coverage,source_row_count:coverage.length,
+    scan_completed_at:new Date(at).toISOString(),source:"supabase",read_only:true,home_snapshot:home};
+}
+/** Canonical census evaluates only one bounded page at a time. */
+export async function buildFrozenCensusPartition(options) {
+  const totals={},by_profile=Object.create(null),by_platform=Object.create(null);
+  const exception_items=[],overdue_provider_evidence_cases=[],overdue_recovery_lanes=Object.create(null),overdue_provider_evidence_lanes=Object.create(null);
+  let unverified_remote_ids=0;
+  const manifest=await readFrozenPartition(options,(records,at)=>{
+    const c=reconcileExceptionCensus(records,options.mapOutput,{atMs:at,source:"supabase"});
+    if(c.source_row_count!==records.length||c.exception_items_truncated!==false||
+      c.overdue_provider_evidence_cases_truncated!==false) fail("incomplete partition classification");
+    addCounters(totals,c.totals,counterKeys);addGroup(by_profile,c.by_profile);addGroup(by_platform,c.by_platform);
+    addCounters(overdue_recovery_lanes,c.overdue_recovery_lanes);addCounters(overdue_provider_evidence_lanes,c.overdue_provider_evidence_lanes);
+    exception_items.push(...c.exception_items);overdue_provider_evidence_cases.push(...c.overdue_provider_evidence_cases);
+    unverified_remote_ids+=c.unverified_remote_ids;
+  });
+  return {...manifest,status:"complete_partition",totals,by_profile,by_platform,
+    exception_items,exception_items_count:exception_items.length,exception_items_truncated:false,
+    overdue_provider_evidence_cases,overdue_provider_evidence_count:overdue_provider_evidence_cases.length,
+    overdue_provider_evidence_cases_truncated:false,overdue_provider_evidence_lanes,overdue_recovery_lanes,unverified_remote_ids};
+}
+/** Independently classify every frozen row using QA's own candidate/classification path.
+ * All-row scope deliberately avoids relying on a possibly incomplete SQL candidate filter. */
+export async function buildFrozenQaPartition(options) {
+  const items=[];
+  const manifest=await readFrozenPartition(options,(records,at)=>{
+    const buckets=classifyQualityAgentHomeBuckets(records,records,options.mapOutput,at);
+    const byId=new Map();
+    for(const category of ["failed","approved_past_due"]){
+      for(const row of buckets[category]){
+        const existing=byId.get(row.id)||{record_id:row.id,profile_id:row.fields.Content_Profile[0],categories:[]};
+        existing.categories.push(category);byId.set(row.id,existing);
+      }
+    }
+    items.push(...byId.values());
+  });
+  return {...manifest,status:"complete_qa_partition",items};
+}
+/** Compare every independent QA source ordinal, revision and profile to its
+ * matching canonical partition before constructing the existing QA parity view. */
+export function mergeFrozenQaPartitions(sourceParts,qaParts,{observationId,observedAt,rowCount}) {
+  if(!Array.isArray(sourceParts)||!Array.isArray(qaParts)||sourceParts.length!==qaParts.length||
+    !sourceParts.length) fail("incomplete independent QA partition set");
+  const items=[],seen=new Set();
+  let start=0;
+  for(let n=0;n<sourceParts.length;n++){
+    const p=sourceParts[n],q=qaParts[n],size=Math.min(FROZEN_CENSUS_PARTITION_ROWS,rowCount-start);
+    if(p?.status!=="complete_partition"||q?.status!=="complete_qa_partition"||q.source!=="supabase"||q.read_only!==true||
+      p.partition_start!==start||q.partition_start!==start||q.observation_id!==observationId||q.observation_row_count!==rowCount||
+      Date.parse(q.scan_completed_at)!==Date.parse(observedAt)||q.classification_version!==FROZEN_CENSUS_CLASSIFICATION_VERSION||
+      !Array.isArray(p.coverage)||!Array.isArray(q.coverage)||p.coverage.length!==size||q.coverage.length!==size||
+      q.source_row_count!==size||!Array.isArray(q.items)) fail("invalid independent QA manifest");
+    const profiles=new Map();
+    for(let i=0;i<size;i++){
+      const a=p.coverage[i],b=q.coverage[i];
+      if(a.ordinal!==start+i+1||a.ordinal!==b.ordinal||a.record_id!==b.record_id||
+        a.profile_id!==b.profile_id||a.updated_at!==b.updated_at||seen.has(b.record_id))
+        fail("independent QA source coverage mismatch");
+      seen.add(b.record_id);profiles.set(b.record_id,b.profile_id);
+    }
+    const ids=new Set();
+    for(const item of q.items){
+      if(!profiles.has(item.record_id)||profiles.get(item.record_id)!==item.profile_id||ids.has(item.record_id)||
+        !Array.isArray(item.categories)||!item.categories.length||new Set(item.categories).size!==item.categories.length||
+        item.categories.some(c=>!["failed","approved_past_due"].includes(c))) fail("invalid independent QA case");
+      ids.add(item.record_id);items.push(item);
+    }
+    start+=size;
+  }
+  if(start!==rowCount||seen.size!==rowCount) fail("incomplete independent QA coverage");
+  const metrics=Object.fromEntries(["failed","approved_past_due"].map(c=>[c,{status:"provisional",observed:items.filter(x=>x.categories.includes(c)).length}]));
+  return {status:"provisional",as_of:observedAt,observation_id:observationId,classification_version:FROZEN_CENSUS_CLASSIFICATION_VERSION,
+    items,metrics,source_row_count:seen.size,read_only:true};
 }
