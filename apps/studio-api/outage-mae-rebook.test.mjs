@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { outageUnattemptedEvidence,planOutageUnattemptedMaeReschedule,OUTAGE_MAE_RECEIPT } from "./outage-mae-rebook.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
-import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure, outageMaeBodyCasRequest, writeExactMaeSchedule } from "./overdue-mae-recovery.mjs";
+import { overdueMaeSchedulePatch, outageMaeSelectorPreflight, outageMaeSafeFailure, outageMaeBodyCasRequest, writeExactMaeSchedule, outageMaeLaneObservation, runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
 const nowMs=Date.parse("2026-11-29T01:20:00Z");
 const profile="recBBBBBBBBBBBBBB", output="recAAAAAAAAAAAAAA";
 const slot="2026-11-27T03:01:00.000Z";
@@ -115,4 +115,65 @@ test("small selectors retain existing PATCH and no new dependency",async()=>{
   let called=0;
   await writeExactMaeSchedule(async(query,opts)=>{called++;assert.ok(query.startsWith("platform_outputs?"));assert.equal(opts.method,"PATCH");assert.deepEqual(opts.body,patch);return [];},row,patch,{bodyCas:true});
   assert.equal(called,1);
+});
+
+const freeLane={ok:true,schema:"studio.schedule-reservation-lane.1",lane:null,lock:null,quarantine:null,generation:3,recent_reservations:[]};
+test("read-only lane admission distinguishes quarantine, busy and exact committed without releasing ownership",()=>{
+  const entry=fixture();
+  assert.equal(outageMaeLaneObservation(entry,freeLane).reason,"reservation_lane_available");
+  const quarantined={...freeLane,quarantine:{reason:"private raw diagnostic"},lock:{state:"Recovery Required",owner_operation_id:"other"}};
+  assert.equal(outageMaeLaneObservation(entry,quarantined).reason,"reservation_lane_quarantined");
+  assert.equal(JSON.stringify(outageMaeLaneObservation(entry,quarantined)).includes("private raw"),false);
+  assert.equal(outageMaeLaneObservation(entry,{...freeLane,lock:{state:"Verifying",lease_expired:true}}).reason,"reservation_lane_quarantined");
+  assert.equal(outageMaeLaneObservation(entry,{...freeLane,lock:{state:"Acquired",owner_operation_id:"other",lease_expired:false}}).reason,"reservation_lane_busy");
+  const reservation_id=output+"::outage-mae-3159:"+output+":"+slot;
+  assert.equal(outageMaeLaneObservation(entry,{...freeLane,recent_reservations:[{reservation_id}]}).reason,"exact_reservation_already_committed");
+  assert.equal(outageMaeLaneObservation(entry,{...freeLane,lane:{content_profile_id:"other",platform:"youtube"}}).reason,"reservation_lane_identity_mismatch");
+  assert.equal(outageMaeLaneObservation(entry,{ok:true,bypass:true}).reason,"reservation_status_unavailable");
+});
+test("cron reports every candidate and bypasses only non-admitted candidates before claiming one free lane",async()=>{
+  function candidate(n,plat){
+    const e=fixture(),id="rec"+String(n).padStart(14,"0"),row=e.row;
+    Object.assign(row,{airtable_record_id:id,output_number:n,platform:plat,platform_output_type:plat==="YouTube"?"YouTube Short":"Facebook Reel",youtube_scheduled_publish_at:plat==="YouTube"?slot:null});
+    Object.assign(row.error_messages.SM_Factory_Supabase_Approval_Receipt,{output_record_id:id,output_number:n});
+    e.record.id=id;Object.assign(e.record.fields,{Platform:plat,Platform_Output_Type:row.platform_output_type});
+    return e;
+  }
+  const a=candidate(1,"YouTube"),b=candidate(2,"Facebook"),c=candidate(3,"Facebook"),d=candidate(4,"Facebook");
+  delete d.row.error_messages.SM_Factory_Supabase_Approval_Receipt.actor_provenance;
+  const entries=new Map([a,b,c,d].map(e=>[e.record.id,e]));
+  const objects=new Map(),writes=[],attempts=[],laneReads=[];
+  const bucket={get:async key=>objects.has(key)?{text:async()=>objects.get(key)}:null,
+    put:async(key,value)=>{if(objects.has(key))return null;objects.set(key,value);writes.push(key);return {};}};
+  const result=await runOutageMaeRebookCron({STUDIO_MEDIA:bucket},{
+    horizonDays:30,now:()=>nowMs,sourceOk:()=>true,
+    rest:async()=>[...entries.keys()].map(airtable_record_id=>({airtable_record_id})),
+    read:async()=>entries,laneEnabled:()=>true,readLane:async({platform})=>{
+      laneReads.push(platform);return platform==="YouTube"?{...freeLane,quarantine:{reason:"private"}}:freeLane;
+    },recover:async id=>{attempts.push(id);return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};}
+  });
+  assert.equal(result.status,"rescheduled");
+  assert.deepEqual(attempts,[b.record.id]);
+  assert.equal(writes.length,2);
+  assert.equal(writes.some(k=>k.includes(a.record.id)),false);
+  assert.deepEqual(laneReads,["YouTube","Facebook"]);
+  assert.deepEqual(result.candidate_diagnostics.map(({output,reason})=>[output,reason]),[
+    [1,"reservation_lane_quarantined"],[2,"selected_for_atomic_recovery"],[3,"eligible_next_tick"],[4,"original_authenticated_factory_approval_required"]
+  ]);
+});
+test("existing hourly marker and initial provider fence are not cleared or replayed",async()=>{
+  const e=fixture(),id=e.record.id,hour=Math.floor(nowMs/3600000);
+  for(const [key,reason] of [
+    ["studio/state/3159-outage-mae/v1/checked/"+id+"/"+hour+".json","checked_this_hour"],
+    ["studio/state/initial-publish-fence/v1/"+id+".json","prior_fenced_dispatch_requires_provider_reconciliation"]
+  ]){
+    let writes=0,attempts=0;
+    const result=await runOutageMaeRebookCron({STUDIO_MEDIA:{get:async k=>k===key?{}:null,put:async()=>{writes++;return {};}}},{
+      horizonDays:30,now:()=>nowMs,sourceOk:()=>true,rest:async()=>[{airtable_record_id:id}],
+      read:async()=>new Map([[id,e]]),laneEnabled:()=>true,readLane:async()=>freeLane,recover:async()=>{attempts++;return {};}
+    });
+    assert.equal(result.status,"no_eligible_missed_video");
+    assert.equal(result.candidate_diagnostics[0].reason,reason);
+    assert.equal(writes,0);assert.equal(attempts,0);
+  }
 });
