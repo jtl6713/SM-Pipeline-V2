@@ -1465,7 +1465,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1056-staged-fresh-video-3159",
+          version: "0.10.1057-mae-runtime-proof-3159",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 6, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4857,7 +4857,7 @@ export default {
           }
           if (maintenance !== "daily") {
             await task("outage_mae_rebooking", async () => {
-              const result = await runOutageMaeRebookCron(env,{horizonDays:await studioScheduleHorizonDays(env)});
+              const result = await runOutageMaeRebookCron(env,{horizonDays:await nycGalleryScheduleHorizonDays(env)});
               console.info("3159 outage MAE",JSON.stringify(result));
               return result;
             });

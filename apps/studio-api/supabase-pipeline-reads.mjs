@@ -10166,7 +10166,7 @@ const REVIEW_LEDGER_TABLES = Object.freeze({
 });
 const REVIEW_LEDGER_FILTERS = new Set([
   "Output_Record_ID", "Session_ID", "Job_ID", "Attempt_ID", "Plan_Hash",
-  "Message_ID", "Requirement_ID", "Job_State", "Progress_Stage",
+  "Message_ID", "Requirement_ID", "Job_State", "Progress_Stage", "Profile_Record_ID",
 ]);
 function reviewLedgerRow(row) {
   const id = String(row?.airtable_record_id || "");
@@ -10178,6 +10178,15 @@ function reviewLedgerRow(row) {
 function reviewLedgerFormula(formula) {
   const cleaned = String(formula || "").trim().replace(/\s+/g, " ");
   if (!cleaned) return "";
+  // Workspace sessions are restricted to membership-authorized profile IDs.
+  // Accept only this exact OR shape; never broaden an unsupported predicate.
+  if (cleaned.startsWith("OR(") && cleaned.endsWith(")")) {
+    const clauses=splitQueueArgs(cleaned.slice(3,-1)) || [];
+    const ids=clauses.map(clause=>clause.trim().match(/^\{Profile_Record_ID\}="(rec[A-Za-z0-9]{14})"$/)?.[1]);
+    if(!ids.length||ids.length>20||ids.some(id=>!id)||new Set(ids).size!==ids.length)
+      throw new Error("rendering_review_filter_not_allowlisted");
+    return "&fields->>Profile_Record_ID=in.("+ids.map(encodeURIComponent).join(",")+")";
+  }
   const parts = cleaned.startsWith("AND(") && cleaned.endsWith(")")
     ? (splitQueueArgs(cleaned.slice(4,-1)) || []) : [cleaned];
   if (!parts.length || parts.length > 3) throw new Error("rendering_review_filter_not_allowlisted");
