@@ -168,7 +168,9 @@ def process_request(
     request_id, text, _stored_voice = _request_snapshot(slide)
     previous = field(slide, CLAIM_FIELD)
     # An interrupted or ambiguous paid call is never blindly repeated.
-    if isinstance(previous, dict) and previous.get("request_id") == request_id:
+    if isinstance(previous, dict) and (previous.get("state") != "verified"
+            or previous.get("request_id") == request_id
+            or (previous.get("voice_id") == voice_id and previous.get("script_sha256") == sha256_bytes(text.encode()))):
         return {"processed": False, "reason": "slide_narration_attempt_reconciliation_required", **preview}
     claim = {"attempt": uuid4().hex, "request_id": request_id, "content_id": content_id,
              "profile_id": profile_id, "voice_id": voice_id, "script_sha256": sha256_bytes(text.encode()),
