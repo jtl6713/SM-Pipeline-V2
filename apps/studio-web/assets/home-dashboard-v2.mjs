@@ -30,7 +30,7 @@ function mount(){
  select('profile','Profile',[['','All profiles']]);
  select('platform','Platform',[['','All platforms'],...['Facebook','Instagram','TikTok','YouTube'].map(x=>[x,x])]);
  select('type','Output type',[['','All output types']]);
- select('mode','Idea production mode',[['','All modes'],['automatic','Automatic'],['manual','Manual'],['unknown','Unknown']]);
+ select('mode','Production mode',[['','All modes'],['automatic','Automatic'],['manual','Manual'],['unknown','Unknown']]);
  select('days','Upcoming range',[['7','Next 7 days'],['14','Next 14 days'],['30','Next 30 days']]);
  const status=node('p',undefined,'home-v2-status');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
  const grid=node('div',undefined,'home-v2-grid');

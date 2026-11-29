@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage} from './home-dashboard-v2-projection.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
-import {strictDashboardScan} from './home-dashboard-source.mjs';
+import {strictDashboardScan,dashboardOutputMode} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
 const chicago=id(90),miami=id(91);
 const now=Date.parse('2026-11-29T12:00:00Z');
@@ -13,7 +13,7 @@ const fixture={source:'supabase',ideas:[idea(1,{production_mode:'automatic',prod
  output(10,{output_status:'In Production',render_status:'Waiting in Render Queue'}),
  output(11,{output_status:'Rendering',render_status:'Rendering'}),
  output(12,{output_status:'Failed',render_status:'Failed'}),
- output(13,{review_status:'Approved',output_status:'Approved for Publishing',scheduled_post_date:'2026-11-29T17:30:00Z'}),
+ output(13,{production_mode:'manual',review_status:'Approved',output_status:'Approved for Publishing',scheduled_post_date:'2026-11-29T17:30:00Z'}),
  output(14,{review_status:'Approved',output_status:'Approved for Publishing',scheduled_post_date:'2026-11-28T17:30:00Z'}),
  output(15,{review_status:'Approved',output_status:'Approved for Publishing'}),
  output(16,{review_status:'Approved',output_status:'Approved for Publishing',do_not_publish:true}),
@@ -76,4 +76,16 @@ test('strict source paging rejects incomplete, duplicate, wrong profile and ceil
  await assert.rejects(()=>strictDashboardScan(async()=>null,'x?scope=1',opts),/Incomplete/);
  await assert.rejects(()=>strictDashboardScan(async()=>[{...a,content_profile_id:'wrong'}],'x?scope=1',opts),/identity/);
  await assert.rejects(()=>strictDashboardScan(async path=>path.includes('gt.')?[b]:[a],'x?scope=1',{...opts,limit:1}),/ceiling/);
+});
+
+test('output mode comes only from the verified #3094 typed owner chain',()=>{
+ const row={content_item_id:'content',content_profile_id:'profile',content_items:{id:'content',content_profile_id:'profile',production_request_id:'request',production_requests:{id:'request',idea_candidate_id:'idea',idea_candidates:{id:'idea',content_profile_id:'profile',production_mode:'manual',production_source:'idea'}}}};
+ assert.equal(dashboardOutputMode(row),'manual');
+ const mismatch=structuredClone(row);mismatch.content_items.production_requests.idea_candidates.content_profile_id='other';
+ assert.equal(dashboardOutputMode(mismatch),null);
+ const legacy=structuredClone(row);legacy.content_items.production_requests.idea_candidates.production_mode=null;
+ assert.equal(dashboardOutputMode(legacy),null);
+ const dedicated=structuredClone(row);dedicated.content_items.production_requests.idea_candidates.production_source='finished_video';
+ assert.equal(dashboardOutputMode(dedicated),null);
+ assert.equal(dashboardOutputMode({production_mode:'manual'}),null);
 });
