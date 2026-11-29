@@ -2,8 +2,9 @@
 import { archivedHoldMaeEvidence, ARCHIVED_HOLD_EVIDENCE } from "./archived-hold-mae.mjs";
 import { explicitGalleryHoldMaeEvidence, verifyExplicitGalleryPackage, EXPLICIT_GALLERY_HOLD_EVIDENCE } from "./explicit-gallery-hold-mae.mjs";
 import { explicitStoryHoldMaeEvidence, EXPLICIT_STORY_HOLD_EVIDENCE } from "./explicit-story-hold-mae.mjs";
-const historicalEvidencePresent=e=>Boolean(e?.row?.error_messages?.[ARCHIVED_HOLD_EVIDENCE]||e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]||e?.row?.error_messages?.[EXPLICIT_STORY_HOLD_EVIDENCE]);
-const historicalEvidence=(e,at)=>e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]?explicitGalleryHoldMaeEvidence(e,at):e?.row?.error_messages?.[EXPLICIT_STORY_HOLD_EVIDENCE]?explicitStoryHoldMaeEvidence(e,at):archivedHoldMaeEvidence(e,at);
+import {YT0_ARCHIVE_EVIDENCE,yt0ArchiveEntryEvidence,yt0ArchivePackage} from "./yt0-archive-mae.mjs";
+const historicalEvidencePresent=e=>Boolean(e?.row?.error_messages?.[YT0_ARCHIVE_EVIDENCE]||e?.row?.error_messages?.[ARCHIVED_HOLD_EVIDENCE]||e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]||e?.row?.error_messages?.[EXPLICIT_STORY_HOLD_EVIDENCE]);
+const historicalEvidence=(e,at)=>e?.row?.error_messages?.[YT0_ARCHIVE_EVIDENCE]?yt0ArchiveEntryEvidence(e,at):e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]?explicitGalleryHoldMaeEvidence(e,at):e?.row?.error_messages?.[EXPLICIT_STORY_HOLD_EVIDENCE]?explicitStoryHoldMaeEvidence(e,at):archivedHoldMaeEvidence(e,at);
 import { STORY_2915_ID } from "./story-expired-generation-2915.mjs";
 import { planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
 import { OUTAGE_MAE_RECEIPT, outageUnattemptedEvidence, planOutageUnattemptedMaeReschedule, outageMaeBodyCasSupported } from "./outage-mae-rebook.mjs";
@@ -40,7 +41,9 @@ export function overdueMaeExactSelector(row) {
   // Full observed bag equality prevents losing a concurrent provider stamp even
   // if its writer did not advance updated_at. Refuse oversized requests.
   assertExactIdentity(row);
-  const keys=[...BODY_KEYS,...["studio_preview_url","platform_publish_response_text"].filter(k=>Object.hasOwn(row,k))];
+  const keys=[...BODY_KEYS,...["studio_preview_url","platform_publish_response_text"].filter(k=>Object.hasOwn(row,k)),
+    ...(row.error_messages?.[YT0_ARCHIVE_EVIDENCE]?["output_title","output_caption","youtube_stage"]:[])];
+  if(row.error_messages?.[YT0_ARCHIVE_EVIDENCE]&&["output_title","output_caption","youtube_stage"].some(k=>!Object.hasOwn(row,k)))throw Error("overdue_mae_yt0_projection_incomplete");
   const query = "platform_outputs?" + keys.map(k=>filter(k,row[k])).join("&") + "&select=id";
   if (query.length > 16000) throw Error("overdue_mae_exact_selector_too_large");
   return query;
@@ -75,7 +78,8 @@ export async function writeExactMaeSchedule(rest,row,patch,{signal,bodyCas=false
 export function outageMaeSelectorPreflight(row,{bodyCas=false}={}){
   try {
     assertExactIdentity(row);
-    const preview={...row,error_messages:{...row.error_messages,[OUTAGE_MAE_RECEIPT]:{
+    const yt0=row.error_messages?.[YT0_ARCHIVE_EVIDENCE]?yt0ArchivePackage(row):null;
+    const preview={...row,error_messages:{...row.error_messages,...(yt0||{}),[OUTAGE_MAE_RECEIPT]:{
       version:"3159-outage-mae-v1",output_record_id:row.airtable_record_id,
       profile_record_id:"rec00000000000000",platform:row.platform,output_type:row.platform_output_type,
       original_scheduled_at:"2026-11-28T00:00:00.000Z",original_approval_request_id:"00000000-0000-0000-0000-000000000000",
@@ -113,7 +117,7 @@ export function overdueMaeSchedulePatch(row, plan, state, nowMs, receiptKey=RECE
   return { scheduled_post_date:iso, studio_scheduled_at:iso,
     youtube_scheduled_publish_at:row.platform==="YouTube" ? iso : null,
     updated_at:new Date(nowMs).toISOString(),
-    error_messages:{...row.error_messages,[receiptKey]:{...plan.receipt,state}} };
+    error_messages:{...row.error_messages,...(plan.receipt?.preparation_kind==="yt0"?yt0ArchivePackage(row):{}),[receiptKey]:{...plan.receipt,state}} };
 }
 
 function verify(entry, original, plan, state, receiptKey=RECEIPT) {
@@ -131,6 +135,9 @@ function verify(entry, original, plan, state, receiptKey=RECEIPT) {
       || receipt?.state !== state || Object.entries(plan.receipt).some(([k,v])=>receipt[k]!==v)
       || Object.entries(original.error_messages).some(([k,v])=>k!==receiptKey && JSON.stringify(row.error_messages[k])!==JSON.stringify(v)))
     throw Error("overdue_mae_authoritative_readback_failed");
+  if(plan.receipt?.preparation_kind==="yt0"&&(row.youtube_stage!==original.youtube_stage||row.output_title!==original.output_title||row.output_caption!==original.output_caption||
+    row.final_file_url!==original.final_file_url||row.publish_asset_url!==original.publish_asset_url||row.studio_preview_url!==original.studio_preview_url||
+    Object.entries(yt0ArchivePackage(original)).some(([k,v])=>row.error_messages[k]!==v)))throw Error("overdue_mae_yt0_package_readback_failed");
   return row;
 }
 
@@ -393,7 +400,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   // monopolizing the first page, and never add another dispatch owner.
   let archived=[],archiveInventoryAvailable=true;
   if(env.STUDIO_3096_ARCHIVE_MAE_DISABLED!=="true"){
-    const aq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(upper)+"&or=(error_messages->"+ARCHIVED_HOLD_EVIDENCE+".not.is.null,error_messages->"+EXPLICIT_GALLERY_HOLD_EVIDENCE+".not.is.null,error_messages->"+EXPLICIT_STORY_HOLD_EVIDENCE+".not.is.null)&error_messages->"+RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=401";
+    const aq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(upper)+"&or=(error_messages->"+ARCHIVED_HOLD_EVIDENCE+".not.is.null,error_messages->"+EXPLICIT_GALLERY_HOLD_EVIDENCE+".not.is.null,error_messages->"+EXPLICIT_STORY_HOLD_EVIDENCE+".not.is.null,error_messages->"+YT0_ARCHIVE_EVIDENCE+".not.is.null)&error_messages->"+RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=401";
     try{
       const found=await rest(aq);
       if(!Array.isArray(found)||found.length>400)throw Error("archive_inventory_unverified");
