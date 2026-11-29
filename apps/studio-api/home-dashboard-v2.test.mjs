@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildDashboardSnapshot,dashboardPage,factoryDashboardEvidence} from './home-dashboard-v2-projection.mjs';
+import {refreshDashboardCache,makeDashboardIndex,projectDashboardIndex,MAX_AGE_MS} from './home-dashboard-cache.mjs';
 import {dashboardV2Request} from './home-dashboard-v2-http.mjs';
 import {strictDashboardScan,dashboardOutputMode} from './home-dashboard-source.mjs';
 const id=n=>'rec'+String(n).padStart(14,'0');
@@ -55,16 +56,50 @@ test('record pagination rejects unknown metric and invalid range',()=>{
  assert.equal(q.total,3);assert.equal(q.nextOffset,1);assert.equal(q.records[0].id,id(1));
  assert.throws(()=>dashboardPage(snap,'unknown'));assert.throws(()=>dashboardPage(snap,'ideas.total',-1));assert.throws(()=>dashboardPage(snap,'ideas.total',0,101));
 });
-test('authenticated route snapshot is scoped and not replayed across profile ACL',async()=>{
- const deps={readSource:async()=>fixture,clock:()=>now,makeGeneration:()=> 'test-g'};
- const aggregate=await dashboardV2Request({},new URL('https://example.test/api/profiles/overview/v2'),profiles,deps);
+function bucketFixture(){
+ const values=new Map();let revision=0;
+ return {async get(k){const x=values.get(k);return x?{etag:x.etag,json:async()=>JSON.parse(x.value)}:null;},async put(k,value,opts={}){const old=values.get(k),c=opts.onlyIf;if(c?.etagMatches&&c.etagMatches!==old?.etag||c?.etagDoesNotMatch==='*'&&old)return null;const item={value,etag:String(++revision)};values.set(k,item);return {etag:item.etag};},values};
+}
+test('authenticated route uses durable scope-bound cache; no inventory scan on warm request',async()=>{
+ const env={STUDIO_MEDIA:bucketFixture()},tasks=[];let scans=0;
+ const refresh=(e,p,o)=>refreshDashboardCache(e,p,{...o,clock:()=>now,readSource:async()=>{scans++;return fixture;}});
+ const deps={clock:()=>now,refresh,ctx:{waitUntil:p=>tasks.push(p)}};
+ const url=new URL('https://example.test/api/profiles/overview/v2');
+ const first=await dashboardV2Request(env,url,profiles,deps);
+ assert.equal(first.status,202);assert.equal(first.body.pending,true);
+ await Promise.all(tasks);assert.equal(scans,1);
+ const aggregate=await dashboardV2Request(env,url,profiles,deps);
  assert.equal(aggregate.status,200);assert.equal(aggregate.body.source,'supabase');assert.equal(aggregate.body.groups,undefined);
- const route=new URL('https://example.test/api/profiles/overview/v2/records?generation=test-g&metric=ideas.total&limit=1');
- const result=await dashboardV2Request({},route,profiles,deps);
+ assert.equal(aggregate.body.cached,true);assert.equal(scans,1);
+ const route=new URL('https://example.test/api/profiles/overview/v2/records');route.search=new URLSearchParams({generation:aggregate.body.generation,metric:'ideas.total',limit:'1'});
+ const result=await dashboardV2Request(env,route,profiles,deps);
  assert.equal(result.status,200);assert.equal(result.body.total,3);
- assert.equal((await dashboardV2Request({},route,[profiles[1]],deps)).status,409);
- assert.equal((await dashboardV2Request({},route,profiles,{...deps,clock:()=>now+100000})).status,409);
- assert.equal((await dashboardV2Request({},new URL('https://example.test/api/profiles/overview/v2?profile='+id(99)),profiles,deps)).status,403);
+ assert.equal((await dashboardV2Request(env,route,[profiles[1]],deps)).status,409);
+ assert.equal((await dashboardV2Request(env,route,profiles,{...deps,clock:()=>now+MAX_AGE_MS+1})).status,409);
+ assert.equal((await dashboardV2Request(env,new URL(url+'?profile='+id(99)),profiles,deps)).status,403);
+ const stale=await dashboardV2Request(env,url,profiles,{...deps,clock:()=>now+6*60000});
+ assert.equal(stale.status,200);assert.equal(stale.body.stale,true);assert.equal(stale.body.generation,aggregate.body.generation);
+ await Promise.all(tasks);
+});
+test('cache projection equals direct canonical projection for all filtered metric memberships',()=>{
+ const index=makeDashboardIndex(fixture,profiles,now,String(now)+'-00000000-0000-4000-8000-000000000000');
+ for(const f of [{profileId:'',platform:'',outputType:'',mode:'',days:7},{profileId:chicago,platform:'Facebook',outputType:'Reel',mode:'manual',days:14},{profileId:miami,platform:'Instagram',outputType:'Reel',mode:'unknown',days:30}]){
+  const cached=projectDashboardIndex(index,f),direct=build(f);
+  const points=s=>s.panels.flatMap(p=>[p.total,...(p.segments||[]),...(p.points||[]),...(p.extras||[]),...(p.days||[]).flatMap(d=>[d.total,...d.segments])].filter(Boolean).map(x=>[x.drilldown?.metricId||x.label,x.count]));
+  assert.deepEqual(points(cached),points(direct));
+ }
+});
+test('failed refresh never replaces last good head; CAS lease prevents concurrent scans',async()=>{
+ const env={STUDIO_MEDIA:bucketFixture()};
+ await refreshDashboardCache(env,profiles,{clock:()=>now,readSource:async()=>fixture});
+ const url=new URL('https://example.test/api/profiles/overview/v2');
+ const before=await dashboardV2Request(env,url,profiles,{clock:()=>now});
+ let reads=0;
+ const options={clock:()=>now+600000,readSource:async()=>{reads++;throw Error('database unavailable');}};
+ const results=await Promise.allSettled([refreshDashboardCache(env,profiles,options),refreshDashboardCache(env,profiles,options)]);
+ assert.equal(reads,1);assert.equal(results.filter(x=>x.status==='rejected').length,1);
+ const after=await dashboardV2Request(env,url,profiles,{clock:()=>now+600000});
+ assert.equal(after.body.generation,before.body.generation);assert.equal(after.body.stale,true);
 });
 test('strict source paging rejects incomplete, duplicate, wrong profile and ceilings',async()=>{
  const profileUuid='00000000-0000-4000-8000-000000000001';
