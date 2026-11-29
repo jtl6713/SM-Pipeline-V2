@@ -1,24 +1,26 @@
-import {donutModel,barModel,renderDonut,renderHorizontalBars,metricPoint} from './home-dashboard-charts.mjs?v=0.6.1113-home-dashboard-v2';
+import {donutModel,barModel,renderDonut,renderHorizontalBars,metricPoint} from './home-dashboard-charts.mjs?v=0.6.1114-home-compare-grid';
 const root=document.getElementById('homeDashboardV2');
 const legacy=document.getElementById('allProfilesOverview');
 if(root&&legacy)mount();
 function mount(){
- const storageKey='studio.home.dashboard.view.v2';
+ // New preference namespace: existing users see both views once after upgrade.
+ const storageKey='studio.home.dashboard.view.v3';
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  const button=(label,fn,cls)=>{const b=node('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
  let snapshot=null,requestVersion=0,drawerVersion=0,loading=false,selected=null,lastLoad=0;
  const filter={profile:'',platform:'',type:'',mode:'',days:'7'};
  const palette={blue:'#2563eb',green:'#16803d',purple:'#7c3aed',gray:'#6b7280',amber:'#b45309',red:'#c62828'};
- let view='chart';
- try{if(localStorage.getItem(storageKey)==='table')view='table';}catch{}
+ let view='compare';
+ try{const saved=localStorage.getItem(storageKey);if(['compare','chart','table'].includes(saved))view=saved;}catch{}
  const toolbar=node('div',undefined,'home-v2-toolbar');
  const heading=node('div',undefined,'home-v2-heading');
  heading.append(node('h1','Operations dashboard'),node('p','All authorized profiles · Read-only operational monitoring'));
  const controls=node('div',undefined,'home-v2-view-buttons');
+ const compareBtn=button('Compare Views',()=>setView('compare'));
  const chartBtn=button('Chart View',()=>setView('chart'));
  const tableBtn=button('Table View',()=>setView('table'));
- const refresh=button('Refresh',()=>{if(view==='chart')load(true);else document.getElementById('allProfilesRefresh')?.click();});
- controls.append(chartBtn,tableBtn,refresh);toolbar.append(heading,controls);
+ const refresh=button('Refresh',()=>{if(view!=='table')load(true);if(view!=='chart')document.getElementById('allProfilesRefresh')?.click();});
+ controls.append(compareBtn,chartBtn,tableBtn,refresh);toolbar.append(heading,controls);
  const filters=node('div',undefined,'home-v2-filters');
  const selects={};
  function select(key,label,options){
@@ -32,6 +34,7 @@ function mount(){
  select('type','Output type',[['','All output types']]);
  select('mode','Production mode',[['','All modes'],['automatic','Automatic'],['manual','Manual'],['unknown','Unknown']]);
  select('days','Upcoming range',[['7','Next 7 days'],['14','Next 14 days'],['30','Next 30 days']]);
+ const comparisonNote=node('p','Original all-profiles grid appears below the charts. Chart filters affect charts only; compare all profiles with filters cleared and check each snapshot time.','home-v2-note');
  const status=node('p',undefined,'home-v2-status');status.setAttribute('role','status');status.setAttribute('aria-live','polite');
  const grid=node('div',undefined,'home-v2-grid');
  const drawer=node('dialog',undefined,'home-v2-drawer');drawer.setAttribute('aria-label','Dashboard records');
@@ -40,16 +43,16 @@ function mount(){
  const drawerBody=node('div',undefined,'home-v2-drawer-body');
  drawerHead.append(drawerTitle,drawerClose);drawer.append(drawerHead,drawerBody);
  drawer.addEventListener('close',()=>{drawerVersion++;selected=null;});
- root.append(toolbar,filters,status,grid,drawer);
+ root.append(toolbar,comparisonNote,filters,status,grid,drawer);
  function setOptions(el,items){
   const current=el.value;el.replaceChildren(...items.map(([v,label])=>{const o=node('option',label);o.value=v;return o;}));
   el.value=items.some(([v])=>v===current)?current:'';
  }
  function setView(next){
   view=next;try{localStorage.setItem(storageKey,view);}catch{}
-  chartBtn.setAttribute('aria-pressed',String(view==='chart'));tableBtn.setAttribute('aria-pressed',String(view==='table'));
-  legacy.hidden=view==='chart';filters.hidden=view!=='chart';status.hidden=view!=='chart';grid.hidden=view!=='chart';
-  if(view==='chart'&&!snapshot&&!loading)load(false);
+  compareBtn.setAttribute('aria-pressed',String(view==='compare'));chartBtn.setAttribute('aria-pressed',String(view==='chart'));tableBtn.setAttribute('aria-pressed',String(view==='table'));
+  legacy.hidden=view==='chart';comparisonNote.hidden=view!=='compare';filters.hidden=view==='table';status.hidden=view==='table';grid.hidden=view==='table';
+  if(view!=='table'&&(!snapshot||Date.now()-lastLoad>=90000)&&!loading)load(false);
  }
  async function get(path,params){
   const q=new URLSearchParams(params);
@@ -57,7 +60,7 @@ function mount(){
   const data=await response.json();if(!response.ok||data.ok!==true)throw Error(data.error||'Dashboard request unavailable');return data;
  }
  async function load(force){
-  if(view!=='chart')return;
+  if(view==='table')return;
   const version=++requestVersion;loading=true;refresh.disabled=true;
   status.textContent=snapshot?'Refreshing · previous snapshot remains visible':'Loading verified Supabase records…';
   try{
@@ -183,6 +186,6 @@ function mount(){
  }
  // Keep the original table mounted, with its existing refresh/actions intact.
  setView(view);
- // Refresh at a bounded interval only while Home and Chart View are visible.
- window.setInterval(()=>{if(view==='chart'&&!loading&&!drawer.open&&!document.hidden&&document.getElementById('page-dashboard')?.classList.contains('active')&&Date.now()-lastLoad>=90000)load(false);},30000);
+ // Refresh at a bounded interval only while Home and charts are visible (including comparison).
+ window.setInterval(()=>{if(view!=='table'&&!loading&&!drawer.open&&!document.hidden&&document.getElementById('page-dashboard')?.classList.contains('active')&&Date.now()-lastLoad>=90000)load(false);},30000);
 }
