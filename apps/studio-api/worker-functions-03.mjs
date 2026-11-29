@@ -1,4 +1,5 @@
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
+import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { freshVideoEntryGate, freshVideoRecordGate, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
 import {
@@ -14572,6 +14573,27 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
   if(!found||!tick||JSON.stringify(JSON.parse(await found.text()))!==JSON.stringify(marker)||
       JSON.stringify(JSON.parse(await tick.text()))!==JSON.stringify({id:entry.record.id,stage:"fresh-video-initial",slot}))
     return {ok:false,skipped:"fresh_video_capability_unverified"};
+  if(gate.target==="TTD0"){
+    // The fresh immutable fence is already owned under the output lease.
+    // Arm blank and waiting drafts, not retries or already-initialized drafts.
+    const current=(await factorySupabaseApprovalRows(env,[entry.record.id])).get(entry.record.id);
+    if(!current||JSON.stringify(current.row)!==JSON.stringify(entry.row)||!freshVideoEntryGate(current,Date.now()).ok)
+      return {ok:false,skipped:"fresh_tiktok_authority_changed"};
+    const fields={TikTok_Draft_Status:"Ready for Assets",Publish_Status:"Ready to Publish"};
+    if(!gate.photoCount)fields.TikTok_Draft_Type="Video";
+    await airtableFetch(env,env.AIRTABLE_OUTPUT_TABLE_ID,entry.record.id,{method:"PATCH",body:JSON.stringify({fields,typecast:true})});
+    const armed=(await factorySupabaseApprovalRows(env,[entry.record.id])).get(entry.record.id);
+    if(!armed||!freshVideoEntryGate(armed,Date.now()).ok||armed.profileId!==entry.profileId||
+      armed.record.fields.TikTok_Draft_Status!=="Ready for Assets"||
+      armed.row.scheduled_post_date!==entry.row.scheduled_post_date||
+      armed.row.asset_set_revision!==entry.row.asset_set_revision||
+      armed.row.final_file_url!==entry.row.final_file_url||
+      JSON.stringify(armed.row.selected_assets)!==JSON.stringify(entry.row.selected_assets)||
+      JSON.stringify(armed.row.render_clip_list)!==JSON.stringify(entry.row.render_clip_list)||
+      armed.row.output_caption!==entry.row.output_caption)
+      return {ok:false,skipped:"fresh_tiktok_arming_unverified"};
+    return studioDispatchApprovedPublishNow(env,armed.record,OUTAGE_FRESH_VIDEO_PERMIT);
+  }
   return studioDispatchApprovedPublishNow(env,entry.record,OUTAGE_FRESH_VIDEO_PERMIT);
 }
 /*__STUDIO_WORKER_END:studioDispatchOutageFreshVideo__*/
@@ -14643,7 +14665,7 @@ export async function studioDispatchApprovedPublishNow(env, record, outagePermit
   if (plan.target === "TTD0" && pipelineStageBackend(env, "TTD0").mode === "python") {
     const prepared = await studioPulseTtd0(env, record);
     if (!prepared.ok || prepared.skipped || !prepared.needs_init) {
-      if (prepared.ok && prepared.skipped) {
+      if (prepared.ok && prepared.skipped && outagePermit!==OUTAGE_FRESH_VIDEO_PERMIT) {
         const next = await studioEnsureTiktokDraft(env, record);
         return { ...next, prepare: prepared, ap0, armed: [], plan, record };
       }

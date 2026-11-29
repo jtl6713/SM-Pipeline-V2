@@ -197,8 +197,10 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   const final = present(read("Final_File_URL", "final_file_url")) || present(read("Publish_Asset_URL", "publish_asset_url"));
   const imageCount = Number(read("Image_Count", "image_count") || 0);
   const readyCount = Number(read("Assets_Ready_Count", "assets_ready_count") || 0);
-  const photo = /(?:Photo Set|Carousel|Photo|Image)/i.test(outputType);
-  if (photo && !(readyCount > 0 && imageCount > 0 && readyCount >= imageCount) && !final)
+  const tiktokPhoto=platform==="TikTok"&&outputType==="TikTok Slideshow";
+  if(tiktokPhoto&&!(imageCount>=2&&imageCount<=10&&Number(read("TikTok_9x16_Ready_Count","tiktok_9x16_ready_count"))===imageCount&&Number(read("Selected_Clip_Count","selected_clip_count"))===imageCount))return block("tiktok_photo_package_not_ready");
+  const photo = tiktokPhoto||/(?:Photo Set|Carousel|Photo|Image)/i.test(outputType);
+  if (photo && !tiktokPhoto && !(readyCount > 0 && imageCount > 0 && readyCount >= imageCount) && !final)
     return block("media_not_ready");
   if (!photo && !final) return block("media_not_ready");
   if (!present(read("Output_Caption", "output_caption"))) return block("caption_not_ready");
