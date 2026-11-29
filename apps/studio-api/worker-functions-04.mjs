@@ -6472,7 +6472,9 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
           throw new Error("Frozen Home audit requires the four-profile Supabase snapshot source");
         observation=await captureSupabaseExceptionObservation(env,operationId);
       }
-      return buildStudioProfilesOverviewRows(env, profiles, {forceIdeas:true,commitIdeas:false,preferSupabase:true,observation});
+      return observation
+        ? buildStudioProfilesOverviewRows(env, profiles, {forceIdeas:true,commitIdeas:false,preferSupabase:true,observation})
+        : buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true });
     })();
     const trackedBuild = build.finally(() => {
       if (cache.inflight === trackedBuild) cache.inflight = null;
@@ -11363,7 +11365,7 @@ export async function getStudioExceptionRecoveryCounts(request, env) {
     const homeAfter=observation?observation.home_snapshot:env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true"?null:
       await readStudioProfilesOverviewSnapshotFromR2(env).catch(()=>null);
     const home_snapshot_comparison=compareHomeSnapshotToExceptionCensus(
-      counts,homeBefore,homeAfter,{scanAtMs});
+      counts,homeBefore,homeAfter,{scanAtMs,observationId:observation?.id||null});
     return {...counts,...(observation?{observation_id:observation.id,observation_boundary:"supabase_frozen_mvcc"}:{}),quality_agent_scan_at:null,quality_agent_parity_note:"Quality Agent comparison is deferred; no second full source scan ran in this request.",home_snapshot_comparison};
   });
   if(observation)return respond(request,env,{...data,census_cache_status:"not_written_frozen_observation"});
