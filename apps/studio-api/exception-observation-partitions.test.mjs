@@ -43,3 +43,39 @@ test("a genuine Home difference is not treated as parity",()=>{
  const c=mergeFrozenCensusPartitions([{...a,home_snapshot:h},{...b,home_snapshot:h}],opts);
  assert.equal(c.home_snapshot_comparison.status,"mismatch");
 });
+
+test("inconsistent aggregate counters cannot yield a complete census",()=>{
+ const a=part(0),b=part(SIZE);
+ a.by_platform.YouTube.outputs--;
+ assert.throws(()=>mergeFrozenCensusPartitions([a,b],opts),/grouped total mismatch/);
+});
+test("equal global counts do not conceal missing category IDs",()=>{
+ const a=part(0),b=part(SIZE),profile=a.coverage[0].profile_id;
+ a.totals.approved_past_due=1;
+ a.by_profile[profile].approved_past_due=1;
+ a.by_platform.YouTube.approved_past_due=1;
+ assert.throws(()=>mergeFrozenCensusPartitions([a,b],opts),/case count mismatch/);
+});
+test("a case cannot claim another profile even with valid source ID",()=>{
+ const a=part(0),b=part(SIZE);
+ a.exception_items=[{record_id:a.coverage[0].record_id,profile_id:profiles[1],categories:["approved_past_due"]}];
+ a.exception_items_count=1;
+ assert.throws(()=>mergeFrozenCensusPartitions([a,b],opts),/case profile identity mismatch/);
+});
+test("remote identity evidence cannot silently disappear",()=>{
+ const a=part(0),b=part(SIZE);
+ a.unverified_remote_ids=1;
+ assert.throws(()=>mergeFrozenCensusPartitions([a,b],opts),/remote evidence count mismatch/);
+});
+test("valid overdue case preserves exact ID and profile across partitions",()=>{
+ const a=part(0),b=part(SIZE),{record_id,profile_id}=a.coverage[0];
+ a.totals.approved_past_due=1;
+ a.by_profile[profile_id].approved_past_due=1;
+ a.by_platform.YouTube.approved_past_due=1;
+ a.exception_items=[{record_id,profile_id,categories:["approved_past_due"]}];
+ a.exception_items_count=1;
+ const c=mergeFrozenCensusPartitions([a,b],opts);
+ assert.equal(c.totals.approved_past_due,1);
+ assert.deepEqual(c.exception_items,a.exception_items);
+ assert.equal(c.home_snapshot_comparison.status,"mismatch");
+});
