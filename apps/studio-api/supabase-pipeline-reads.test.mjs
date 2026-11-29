@@ -6876,3 +6876,37 @@ test("independent production watchdog has a gated minute owner and does not dupl
   assert.match(produce, /enqueueStudioProductionJob\(env, requestId, \{ resume: isBlocked \}\)/);
   assert.match(worker, /studio_produce_watchdog_independent_enabled:/);
 });
+
+
+test("immutable observation pages bind exact ID, separate candidate scopes and full cardinality", async () => {
+  const {listExceptionObservationPage}=await import("./supabase-pipeline-reads.mjs");
+  const env={STUDIO_WRITE_SOURCE:"supabase",SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"test"};
+  const id="5cc2f50e-6b39-4d1a-aed1-d47028088772";
+  const meta={id,observed_at:new Date().toISOString(),expires_at:new Date(Date.now()+60000).toISOString(),source_count:2,home_count:1,failure_count:0,due_count:1};
+  const rid="recAAAAAAAAAAAAAA";
+  const raw={airtable_record_id:rid,output_number:1,platform:"Instagram",review_status:"Approved",error_messages:{},content_profiles:{airtable_record_id:"recBBBBBBBBBBBBBB"},content_items:{airtable_record_id:"recCCCCCCCCCCCCCC"}};
+  const urls=[];
+  const originalFetch=globalThis.fetch;
+  try {
+    globalThis.fetch=async(url,opts)=>{
+      const u=new URL(String(url));urls.push(u);
+      assert.equal(opts.method,"GET");
+      assert.equal(u.pathname,"/rest/v1/studio_exception_observation_rows");
+      assert.equal(u.searchParams.get("observation_id"),"eq."+id);
+      return new Response(JSON.stringify([{record_id:rid,row_data:raw}]),{status:200});
+    };
+    const home=await listExceptionObservationPage(env,meta,"home");
+    assert.equal(home.records[0].id,rid);
+    assert.deepEqual(home.records[0].fields.Content_Profile,["recBBBBBBBBBBBBBB"]);
+    assert.equal(home.offset,null);
+    assert.equal(urls.at(-1).searchParams.get("home_candidate"),"eq.true");
+    await listExceptionObservationPage(env,meta,"due");
+    assert.equal(urls.at(-1).searchParams.get("due_candidate"),"eq.true");
+    const before=urls.length;
+    assert.deepEqual(await listExceptionObservationPage(env,meta,"failure"),{records:[],offset:null});
+    assert.equal(urls.length,before);
+    await assert.rejects(()=>listExceptionObservationPage(env,meta,"source"),/page incomplete/);
+    await assert.rejects(()=>listExceptionObservationPage(env,{...meta,expires_at:"2020-01-01T00:00:00Z"},"home"),/expired/);
+    await assert.rejects(()=>listExceptionObservationPage(env,meta,"unexpected"),/Unknown/);
+  } finally {globalThis.fetch=originalFetch;resetSupabaseCircuitForTests();}
+});

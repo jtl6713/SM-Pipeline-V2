@@ -3088,7 +3088,10 @@ export default {
       }
       if (isAdminExceptionCountsRoute) {
         requirePermission(authorization, "tenant_admin");
-        if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
+        if (request.method === "POST") {
+          assertWriteRequest(request, env);
+          if (!["capture","release"].includes(url.searchParams.get("observation_action"))) throw new HttpError(400, "Invalid audit observation action");
+        } else if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
         return getStudioExceptionRecoveryCounts(request, env);
       }
       if (isAdminExceptionActionRoute) {
