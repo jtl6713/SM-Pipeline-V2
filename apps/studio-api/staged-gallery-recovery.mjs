@@ -197,6 +197,31 @@ export function exactGalleryFinalizationReadback(before,after,receipt){
     v.scheduled_post_date===r.scheduled_post_date&&v.studio_scheduled_at===r.studio_scheduled_at;
 }
 
+// The next gallery may enter only after a prior exact public receipt is
+// durably verified AND still agrees with canonical output/owner/package state.
+export function galleryCanaryCanAdvance(canary,marker,verified,entry){
+  const r=entry?.row,record=entry?.record;
+  if(!canary||canary.version!==1||!idOk(canary.id)||!marker||marker.version!=="3159-gallery-v1"||
+    marker.output_record_id!==canary.id||marker.account!==canary.account||
+    !verified||verified.id!==canary.id||!r||record?.id!==canary.id||
+    r.airtable_record_id!==canary.id||entry.profileId!==marker.profile_id||
+    marker.due_ms!==ms(r.scheduled_post_date)||marker.asset_revision!==(r.asset_set_revision??null)||
+    !Number.isFinite(marker.started_ms)||!Number.isFinite(verified.checked_at)||verified.checked_at<marker.started_ms||
+    Number(verified.output)!==Number(r.output_number)||ms(verified.published_at)!==ms(r.published_at)||
+    !present(r.platform_post_url)||!present(verified.remote))return false;
+  if(r.platform==="Facebook"&&!String(verified.remote).startsWith(canary.account+"_"))return false;
+  if(r.platform==="Instagram"&&!/^\d{6,35}$/.test(String(verified.remote)))return false;
+  return exactGalleryFinalizationReadback(entry,entry,{remote_id:verified.remote,permalink:r.platform_post_url,published_at:verified.published_at});
+}
+export async function advanceVerifiedGalleryCanary(bucket,key,previousObject,previous,next){
+  if(!previousObject?.etag||!previous||previous.id===next?.id||next?.version!==1||!idOk(next?.id))return false;
+  // Replacing only the active pointer retains ALL immutable attempt/receipt
+  // fences, and an ETag makes a concurrent admission fail closed.
+  const written=await bucket.put(key,JSON.stringify(next),{
+    onlyIf:{etagMatches:previousObject.etag},httpMetadata:{contentType:"application/json"}});
+  return !!written&&same(await getMarker(bucket,key),next);
+}
+
 export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts)=>supabaseRest(env,path,opts),
   read=async id=>(await factorySupabaseApprovalRows(env,[id])).get(id),
   lock=(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
@@ -211,8 +236,8 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
   const at=now();
   if(!Number.isFinite(at)||at<=GALLERY_STAGE_CUTOFF)return {status:"skipped",reason:"cutoff"};
   const bucket=env.STUDIO_MEDIA;
-  const canary=await getMarker(bucket,canaryKey);
-  // One output for this entire activation; never silently expand to another.
+  const canaryObject=await bucket.get(canaryKey);
+  const canary=canaryObject?JSON.parse(await canaryObject.text()):null;
   if(canary && (!idOk(canary.id)||canary.version!==1))return {status:"blocked",reason:"canary_identity_unverified"};
   // Only indexed recent due slots, never the historic backlog or blank slots.
   const from=new Date(Math.max(at-HOUR,GALLERY_STAGE_CUTOFF)).toISOString(),to=new Date(at).toISOString();
@@ -226,7 +251,18 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
     entry.row.fb_resolved_publish_mode=route[0].fb_resolved_publish_mode;
     return entry;
   };
-  for(const candidate of (canary?[{airtable_record_id:canary.id}]:list)) {
+  let previousVerified=false;
+  if(canary){
+    const verified=await getMarker(bucket,prefix+"verified/"+canary.id+".json");
+    if(verified){
+      const previous=await load(canary.id);
+      const previousMarker=await getMarker(bucket,markerKey(canary.id));
+      previousVerified=galleryCanaryCanAdvance(canary,previousMarker,verified,previous);
+      if(!previousVerified)return {status:"blocked",reason:"previous_gallery_receipt_unverified"};
+    }
+  }
+  const continuing=canary&&!previousVerified;
+  for(const candidate of (continuing?[{airtable_record_id:canary.id}]:list)) {
     const id=candidate.airtable_record_id;
     if(!idOk(id))continue;
     let outcome;
@@ -249,7 +285,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
           return {status:"skipped",reason:"saved_child_evidence"};
         const evidence=await owner(entry,decision);
         if(!evidence?.account||marker&&marker.account!==evidence.account)return {status:"skipped",reason:"owner_or_destination_unverified"};
-        if(canary&&canary.account!==evidence.account)return {status:"blocked",reason:"canary_destination_changed"};
+        if(continuing&&canary.account!==evidence.account)return {status:"blocked",reason:"canary_destination_changed"};
         const latestBefore=await load(id);
         if(!latestBefore||!same(latestBefore.row,r)||await fingerprint(latestBefore)!==hash||
            !committedGalleryReservation(latestBefore,await reservation(latestBefore)))return {status:"blocked",reason:"authority_changed_before_stage"};
@@ -259,7 +295,11 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
         // Atomic global one-stage budget across isolates. No releasing on timeout.
         if(!await claim(bucket,prefix+"tick/"+slot+".json",{id,stage:decision.stage,slot}))return {status:"budget_used"};
         if(decision.initial){
-          if(canary||!await claim(bucket,canaryKey,{version:1,id,account:evidence.account,at:now()}))return {status:"blocked",reason:"single_canary_already_reserved"};
+          const next={version:1,id,account:evidence.account,at:now()};
+          const admitted=canary
+            ? previousVerified&&await advanceVerifiedGalleryCanary(bucket,canaryKey,canaryObject,canary,next)
+            : await claim(bucket,canaryKey,next);
+          if(!admitted)return {status:"blocked",reason:"single_canary_already_reserved"};
           const proof={version:"3159-gallery-v1",output_record_id:id,profile_id:entry.profileId,due_ms:decision.due,
             asset_revision:r.asset_set_revision??null,package_sha256:hash,started_ms:now(),account:evidence.account,
             state:"dispatch_entered",requires_provider_reconciliation_before_reentry:true};
