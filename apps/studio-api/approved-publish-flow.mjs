@@ -14,11 +14,30 @@ const time = v => {
   return Number.isFinite(ms) ? ms : null;
 };
 
-export function assessFreshSupabasePublish(row, { nowMs = Date.now() } = {}) {
-  return assess(row, nowMs, false);
+// Positive evidence of the historical November 17 approval-time hold path.
+// Source 596fda00 returns before provider planning after recording this exact
+// note. Never infer this from a missing note, a counter or a clock alone.
+export function exactOriginalScheduledHold(row) {
+  const read=(name,snake)=>field(row,name,snake);
+  const note=str(read("Studio_Publish_Dispatch_Note","studio_publish_dispatch_note"));
+  const stamp=time(read("Studio_Publish_Dispatch_At","studio_publish_dispatch_at"));
+  const due=time(read("Scheduled_Post_Date","scheduled_post_date"));
+  const match=/^held until (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/.exec(note);
+  return !!match&&stamp!==null&&due!==null&&time(match[1])===due&&stamp<due&&
+    stamp>=Date.parse("2026-11-17T00:00:00Z")&&stamp<Date.parse("2026-11-18T00:00:00Z")&&
+    Number(read("Studio_Publish_Dispatch_Count","studio_publish_dispatch_count"))===1&&
+    Number(read("Publish_Attempt_Count","publish_attempt_count")||0)===0&&
+    !present(read("Publish_Hold_Set_At","publish_hold_set_at"))&&
+    !present(read("Publish_Hold_Released_At","publish_hold_released_at"))&&
+    read("SM_Factory_Supabase_Approval_Receipt","sm_factory_supabase_approval_receipt")==null&&
+    read("SM_3159_Outage_MAE_Receipt","sm_3159_outage_mae_receipt")==null&&
+    read("Studio_Overdue_MAE_Recovery_Receipt","studio_overdue_mae_recovery_receipt")==null;
+}
+export function assessFreshSupabasePublish(row, { nowMs = Date.now(), originalFutureHoldCutoff = null } = {}) {
+  return assess(row, nowMs, false, originalFutureHoldCutoff);
 }
 
-function assess(row, nowMs, planningOriginalHold) {
+function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null) {
   const read = (name, snake) => field(row, name, snake);
   const block = reason => ({ eligible: false, reason });
   if (!/^rec[A-Za-z0-9]{14}$/.test(str(row?.id))) return block("invalid_record_id");
@@ -85,7 +104,11 @@ function assess(row, nowMs, planningOriginalHold) {
       typeof outageReceipt.time_zone!=="string"||outageReceipt.time_zone!==maeNormalizeTimeZone(outageReceipt.time_zone)||
       maeIsBlackoutLocalTime(slotAt,outageReceipt.time_zone))return block("outage_mae_commit_unverified");
   }
-  const auditedEarlyHold = originalProof && (receiptValid || originalSlot === slotAt);
+  // Only the bounded staged admission may recognize an original slot that
+  // is still fresh and was never missed during the outage.
+  const originalFutureHold=Number.isFinite(originalFutureHoldCutoff)&&slotAt!==null&&
+    slotAt>originalFutureHoldCutoff&&slotAt<=nowMs&&nowMs-slotAt<300000&&exactOriginalScheduledHold(row);
+  const auditedEarlyHold = originalFutureHold || originalProof && (receiptValid || originalSlot === slotAt);
   if (!Number.isFinite(dispatchCount) || !Number.isFinite(providerAttempts) ||
       providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))
     return block("previous_attempt_requires_provider_reconciliation");
@@ -156,8 +179,8 @@ function assess(row, nowMs, planningOriginalHold) {
     return block("media_not_ready");
   if (!photo && !final) return block("media_not_ready");
   if (!present(read("Output_Caption", "output_caption"))) return block("caption_not_ready");
-  if (auditedEarlyHold && !receiptValid && !planningOriginalHold) return block("overdue_recovery_requires_mae_reschedule");
-  return { eligible: true, reason: auditedEarlyHold
+  if (auditedEarlyHold && !receiptValid && !planningOriginalHold && !originalFutureHold) return block("overdue_recovery_requires_mae_reschedule");
+  return { eligible: true, reason: originalFutureHold?"original_scheduled_hold_first_publish":auditedEarlyHold
     ? "audited_pre_schedule_hold_first_publish" : "fresh_approved_due_unattempted" };
 }
 

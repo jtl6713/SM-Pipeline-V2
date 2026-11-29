@@ -1,5 +1,5 @@
 // #3159 fresh, already-approved video admission. Never a backlog drain.
-import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
@@ -9,7 +9,7 @@ export function freshVideoTickKey(slot,index=0){
   if(!Number.isInteger(slot)||!Number.isInteger(index)||index<0||index>=FRESH_VIDEO_MAX_PER_TICK)throw Error("invalid_fresh_video_budget");
   return FRESH_VIDEO_TICK_PREFIX+slot+(index===0?"":"-video-"+index)+".json";
 }
-const routes=new Map([["Facebook Reel",["Facebook","FBS3",["AP0","FBS1","FBS3"]]],["Instagram Reel",["Instagram","AP1-IG",["AP0","AP1_IG"]]],["Instagram Story",["Instagram","AP1-IGS",["AP0","AP1_IGS"]]],["YouTube Short",["YouTube","YT0",["AP0","YT0"]]],["TikTok Video",["TikTok","TTD0",["AP0","TTD0"]]]]);
+const routes=new Map([["Facebook Reel",["Facebook","FBS3",["AP0","FBS1","FBS3"]]],["Facebook Story",["Facebook","FB-STORY-GRAPH",[]]],["Instagram Reel",["Instagram","AP1-IG",["AP0","AP1_IG"]]],["Instagram Story",["Instagram","AP1-IGS",["AP0","AP1_IGS"]]],["YouTube Short",["YouTube","YT0",["AP0","YT0"]]],["TikTok Video",["TikTok","TTD0",["AP0","TTD0"]]]]);
 // Original canonical receipts created before actor provenance was recorded.
 // The last observed such scheduled approval was Nov 22 21:11 UTC. Never
 // synthesize an actor or ignore an invalid receipt on a modern approval.
@@ -26,8 +26,11 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     f.Auto_Publish_Enabled!==true||f.Do_Not_Publish!==false||!has(f.Final_File_URL)||
     renderingReviewHoldPresent(key=>f[key])||f.SM_2618_Creative_QA_Hold?.publishing_permitted===false)
     return no("fresh_approved_video_required");
+  const originalHold=exactOriginalScheduledHold(record);
+  if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
+    return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    due>nowMs||nowMs-due>=300000||due!==ms(f.Studio_Scheduled_At))
+    due>nowMs||nowMs-due>=300000||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const profile=Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1?f.Content_Profile[0]:null;
@@ -53,9 +56,9 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   }
   if(has(f.Publish_Locked_By)||has(f.Publish_Locked_At)||has(f.Publish_Error_Stage)||has(f.Publish_Error_Message))
     return no("saved_attempt_or_error_evidence");
-  const gate=assessFreshSupabasePublish(record,{nowMs});
-  if(!gate.eligible||gate.reason!=="fresh_approved_due_unattempted")return no(gate.reason);
-  return {ok:true,due,target:route[1],backends:route[2],profile};
+  const gate=assessFreshSupabasePublish(record,{nowMs,originalFutureHoldCutoff:FRESH_VIDEO_CUTOFF});
+  if(!gate.eligible||!["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason))return no(gate.reason);
+  return {ok:true,due,target:route[1],backends:route[2],profile,originalHold:gate.reason==="original_scheduled_hold_first_publish"};
 }
 export function freshVideoEntryGate(entry,nowMs=Date.now()){
   const r=entry?.row,record=entry?.record,g=freshVideoRecordGate(record,nowMs);
@@ -66,13 +69,42 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
     r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
     r.published_at||r.platform_post_url||r.publish_hold_reason||
     r.platform_publish_response&&Object.keys(r.platform_publish_response).length||
-    ms(r.scheduled_post_date)!==g.due||ms(r.studio_scheduled_at)!==g.due||
+    ms(r.scheduled_post_date)!==g.due||(ms(r.studio_scheduled_at)!==g.due&&!(g.originalHold&&!has(r.studio_scheduled_at)))||
     (r.platform==="YouTube"&&ms(r.youtube_scheduled_publish_at)!==g.due)||
     r.final_file_url!==record.fields.Final_File_URL||
+    (g.target==="FB-STORY-GRAPH"&&String(r.publish_asset_url||r.studio_preview_url||"")!==String(record.fields.Publish_Asset_URL||record.fields.Studio_Preview_URL||""))||
     (record.fields.SM_Factory_Supabase_Approval_Receipt!=null&&Number(record.fields.SM_Factory_Supabase_Approval_Receipt.output_number)!==Number(r.output_number))||
     (record.fields.SM_Factory_Supabase_Approval_Receipt==null&&(r.publish_hold_set_at||r.publish_hold_released_at)))
     return no("canonical_video_state_changed");
   return g;
+}
+// The canonical legacy schedule predates the newer reservation ledger on
+// some lanes. Accept only a real, exact older Factory receipt or the explicit
+// original held-until proof; never synthesize a missing approval or reservation.
+export function originalLegacyScheduleAuthority(entry,lane) {
+  const r=entry?.row,f=entry?.record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt;
+  const due=ms(r?.scheduled_post_date),approved=ms(a?.approved_at);
+  if(!r||!id(r.airtable_record_id)||entry.record?.id!==r.airtable_record_id||
+    !id(entry.profileId)||!id(r.content_item_airtable_id)||!Array.isArray(f.Content_Profile)||f.Content_Profile.length!==1||f.Content_Profile[0]!==entry.profileId||
+    r.do_not_publish!==false||r.auto_publish_enabled!==true||r.review_status!=="Approved"||r.output_status!=="Approved for Publishing"||
+    r.publish_method!=="Automated"||r.publish_hold_reason||r.publish_hold_set_at||r.publish_hold_released_at||
+    r.test_run_id||r.published_at||r.platform_post_url||!Number.isFinite(due)||ms(f.Scheduled_Post_Date)!==due||
+    f.SM_3159_Outage_MAE_Receipt!=null||f.Studio_Overdue_MAE_Recovery_Receipt!=null||
+    !lane?.ok||lane.bypass||lane.quarantine||lane.lane?.content_profile_id!==entry.profileId||
+    lane.lane?.platform!==String(r.platform).toLowerCase()||lane.lock?.owner_operation_id||
+    (lane.active_reservation&&lane.active_reservation.committed!==true)||!Array.isArray(lane.recent_reservations)||
+    lane.recent_reservations.some(x=>x.platform_output_record_id===r.airtable_record_id||ms(x.scheduled_iso)===due))
+    return false;
+  const originalHold=exactOriginalScheduledHold(entry.record)&&
+    (!has(r.studio_scheduled_at)||ms(r.studio_scheduled_at)===due);
+  const legacyReceipt=a?.authority==="supabase"&&a.scheduled===true&&a.published===false&&
+    a.output_record_id===r.airtable_record_id&&a.profile_record_id===entry.profileId&&
+    Number(a.output_number)===Number(r.output_number)&&a.actor_provenance==null&&a.approval_actor_record_id==null&&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(a.request_id||""))&&
+    Number.isFinite(approved)&&approved<LEGACY_APPROVAL_CUTOFF&&approved<=due&&
+    ms(a.scheduled_for)===due&&ms(r.studio_scheduled_at)===due&&
+    (r.platform!=="YouTube"||ms(r.youtube_scheduled_publish_at)===due);
+  return originalHold||legacyReceipt;
 }
 export function freshVideoReservationMatches(entry,lane){
   const r=entry?.row;
@@ -80,6 +112,7 @@ export function freshVideoReservationMatches(entry,lane){
     lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!==String(r.platform).toLowerCase()||
     !Array.isArray(lane.recent_reservations))return false;
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
+  if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane);
   return matches.length===1&&matches[0].output_type===r.platform_output_type&&
     matches[0].content_item_id===r.content_item_airtable_id&&
     ms(matches[0].scheduled_iso)===ms(r.scheduled_post_date)&&
@@ -91,5 +124,6 @@ export function freshVideoMarker(entry,gate,at,budgetIndex=0){
     due_ms:gate.due,asset_revision:entry.row.asset_set_revision??null,
     revision:entry.row.updated_at,target:gate.target,started_ms:at,state:"dispatch_entered",
     ...(budgetIndex===0?{}:{budget_index:budgetIndex}),
+    ...(gate.originalHold?{original_scheduled_hold:true}:{}),
     requires_provider_reconciliation_before_reentry:true};
 }
