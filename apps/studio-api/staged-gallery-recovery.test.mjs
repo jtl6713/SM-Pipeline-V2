@@ -115,3 +115,21 @@ test("#3159 exact original future gallery hold is distinct from a prior provider
  assert.equal(stagedGalleryCandidate(missing,now).ok,false,"typed date still required for gallery continuation");
  assert.equal(stagedGalleryCandidate(e,now+300000).ok,false,"no missed-slot replay");
 });
+
+test("#3096 exact committed gallery recovery receipt preserves earlier audit and rejects ambiguous history",()=>{
+  const e=fresh(),f=e.record.fields,dispatch="2026-11-17T09:00:00Z",original="2026-11-26T20:00:00Z";
+  Object.assign(f,{Studio_Publish_Dispatch_Count:1,Studio_Publish_Dispatch_At:dispatch,
+    Studio_Early_Hold_Recovery_Proof:"issue-2340-scheduled-hold-v1",Studio_Early_Hold_Original_Dispatch_At:dispatch,
+    Studio_Early_Hold_Original_Scheduled_At:original,Studio_Overdue_MAE_Recovery_Receipt:{
+      version:"issue-3096-mae-v1",state:"committed",output_record_id:id,platform:f.Platform,output_type:f.Platform_Output_Type,
+      original_dispatch_at:dispatch,original_scheduled_at:original,planned_at:"2026-11-27T18:00:00Z",
+      scheduled_for:f.Scheduled_Post_Date,time_zone:"America/Chicago"}});
+  assert.equal(stagedGalleryCandidate(e,now).auditedRebook,true);
+  for(const mutate of [x=>x.Studio_Overdue_MAE_Recovery_Receipt.state="pending_commit",
+    x=>x.Studio_Overdue_MAE_Recovery_Receipt.output_record_id="rec00000000000000",
+    x=>x.Studio_Early_Hold_Recovery_Proof="",x=>x.Publish_Attempt_Count=1,
+    x=>x.IG_Carousel_Parent_Container_ID="123456789",x=>x.Studio_Publish_Dispatch_Count=2]){
+    const copy=structuredClone(e);mutate(copy.record.fields);assert.equal(stagedGalleryCandidate(copy,now).ok,false);
+  }
+  assert.equal(stagedGalleryCandidate(e,now+300000).ok,false);
+});
