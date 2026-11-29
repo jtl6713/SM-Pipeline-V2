@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import sys
+import subprocess
+import tempfile
 
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
 BASE=Path.cwd()/"Services"/"pipeline-runner"/"service"
@@ -79,7 +81,24 @@ def main():
         require(m["id"]==file_id and m["name"]==NAME and m["parents"]==[folder] and m["mimeType"]=="video/mp4" and not m["trashed"],"drive_metadata_mismatch")
         saved,mime=drive.download_file(file_id)
         require(str(mime).startswith("video/") and digest(saved)==CANDIDATE,"drive_readback_hash")
+        with tempfile.TemporaryDirectory(prefix="issue3096-review-contract-") as td:
+            media=Path(td)/"candidate.mp4";media.write_bytes(saved)
+            meta=json.loads(subprocess.run(["ffprobe","-v","error","-show_streams","-of","json",str(media)],capture_output=True,check=True,timeout=30).stdout)
+            video=[v for v in meta["streams"] if v["codec_type"]=="video"]
+            audio=[v for v in meta["streams"] if v["codec_type"]=="audio"]
+            require(len(video)==len(audio)==1 and video[0]["codec_name"]=="h264" and audio[0]["codec_name"]=="aac","stream_contract")
+            v=video[0]
+            require(v["width"]==1080 and v["height"]==1920 and int(v["nb_frames"])==900 and abs(float(v["duration"])-30)<.04 and abs(float(audio[0]["duration"])-30)<.15,"duration_geometry_contract")
+            probe=subprocess.run(["ffmpeg","-nostdin","-hide_banner","-i",str(media),"-map","0:a:0","-af","volumedetect","-f","null","-"],capture_output=True,check=True,timeout=60)
+            log=probe.stderr.decode(errors="replace")
+            peak=re.search(r"max_volume: (-?\d+(?:\.\d+)?) dB",log)
+            mean=re.search(r"mean_volume: (-?\d+(?:\.\d+)?) dB",log)
+            require(peak and mean,"audio_levels_missing")
+            peak=float(peak.group(1));mean=float(mean.group(1))
+            require(-35<peak<0 and -50<mean<0,"audio_level_contract")
+            subprocess.run(["ffmpeg","-nostdin","-v","error","-xerror","-i",str(media),"-f","null","-"],capture_output=True,check=True,timeout=120)
+            encoded={"duration_seconds":float(v["duration"]),"encoded_frames":int(v["nb_frames"]),"width":v["width"],"height":v["height"],"audio_streams":len(audio),"peak_db":peak,"mean_db":mean}
         require(read()==before,"canonical_revision_changed_after_stage")
-        print("ISSUE3096_REVIEW_FILE="+json.dumps({"verified":True,"output":11195,"candidate_sha256":CANDIDATE,"original_sha256":ORIGINAL_HASH,"drive_file_id":file_id,"drive_url":"https://drive.google.com/file/d/"+file_id+"/view","preview_url":URL,"canonical_revision":before["updated_at"],"production_writes":0,"provider_writes":0,"release_authorized":False}),flush=True)
+        print("ISSUE3096_REVIEW_FILE="+json.dumps({"verified":True,"output":11195,"candidate_sha256":CANDIDATE,"original_sha256":ORIGINAL_HASH,"drive_file_id":file_id,"drive_url":"https://drive.google.com/file/d/"+file_id+"/view","preview_url":URL,"canonical_revision":before["updated_at"],"size_bytes":len(saved),"encoded":encoded,"production_writes":0,"provider_writes":0,"release_authorized":False}),flush=True)
 
 if __name__=="__main__":main()
