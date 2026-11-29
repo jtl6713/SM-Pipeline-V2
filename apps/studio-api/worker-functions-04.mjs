@@ -66,6 +66,7 @@ import {
   patchProfilesOverviewRefreshState,
   publicProfilesOverviewRefreshState,
   readProfilesOverviewRefreshStateRecord,
+  publishProfilesOverviewGeneration,
 } from "./profiles-overview-refresh.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { reconcileCreativeMasterAtFactoryApproval } from "./creative-master-factory-guard.mjs";
@@ -5674,6 +5675,8 @@ async function listStudioOverviewUnpromotedIdeas(env, profiles, options = {}) {
 }
 
 export async function buildStudioProfilesOverviewRows(env, profiles, options = {}) {
+  const evaluationAtMs = options.observation ? Date.parse(options.observation.observed_at) : (options.atMs ?? Date.now());
+  if (!Number.isFinite(evaluationAtMs)) throw new Error("Invalid Home output evaluation timestamp");
   let outputRows = null;
   let supabaseIdeaRows = [];
   let supabaseIdeasUsable = false;
@@ -5774,9 +5777,10 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
 
   return profileList.map((profile) => {
     const profileOutputs = (outputRows || []).filter((row) => studioOverviewRowMatchesProfile(row, profile));
+    // Skip produce-job hydration — overview only needs studio_state + schedule fields.
     const mappedOutputs = profileOutputs.map((row) => mappedById.get(row.id) || mapOutput(row, null));
-    const metrics = studioOverviewOperationalMetrics(mappedOutputs, [], options.observation ? Date.parse(options.observation.observed_at) : Date.now());
-    const calendar = homeApprovedCalendarCounts(mappedOutputs, options.observation ? Date.parse(options.observation.observed_at) : Date.now());
+    const metrics = studioOverviewOperationalMetrics(mappedOutputs, [], evaluationAtMs);
+    const calendar = homeApprovedCalendarCounts(mappedOutputs, evaluationAtMs);
     let ideasCount = 0;
     let ideasSource = "snapshot";
     if (airtableIdeaRows) {
@@ -6014,13 +6018,9 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
   };
 
   if (extra.durableRequired === true) {
-    if (!env?.STUDIO_MEDIA?.put) throw new Error("STUDIO_MEDIA binding is not configured");
-    await env.STUDIO_MEDIA.put(
-      STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY,
-      JSON.stringify(rawSnapshot),
-      { httpMetadata: { contentType: "application/json" } },
-    );
-    return rememberProfilesOverviewSnapshot(rawSnapshot);
+    const result = await publishProfilesOverviewGeneration(env, STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY, rawSnapshot);
+    if (result.status !== "published") throw new Error("Forced Home observation was superseded before publication");
+    return rememberProfilesOverviewSnapshot(result.snapshot);
   }
 
   // Fence ordinary/background writes while a manual rebuild owns the durable
@@ -6038,18 +6038,19 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
     return profilesOverviewSnapshotView();
   }
 
-  const snapshot = rememberProfilesOverviewSnapshot(rawSnapshot);
-  if (!snapshot || !env?.STUDIO_MEDIA?.put) return snapshot;
+  // Cross-isolate monotonic write: do not stamp a slow build as newer merely
+  // because it finished later, or expose rows that lost the durable CAS.
+  if (!env?.STUDIO_MEDIA?.get || !env?.STUDIO_MEDIA?.put) return rememberProfilesOverviewSnapshot(rawSnapshot);
   try {
-    await env.STUDIO_MEDIA.put(
-      STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY,
-      JSON.stringify(rawSnapshot),
-      { httpMetadata: { contentType: "application/json" } },
-    );
+    const result = await publishProfilesOverviewGeneration(env, STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY, rawSnapshot);
+    return rememberProfilesOverviewSnapshot(result.snapshot);
   } catch (error) {
     console.warn("profiles overview snapshot write failed", error);
+    const durable = await readStudioProfilesOverviewSnapshotFromR2(env).catch(() => null);
+    if (durable?.complete) return rememberProfilesOverviewSnapshot(durable);
+    if (studioProfilesOverviewCache.complete) return profilesOverviewSnapshotView();
+    throw error;
   }
-  return snapshot;
 }
 /*__STUDIO_WORKER_END:writeStudioProfilesOverviewSnapshot__*/
 
@@ -6077,12 +6078,14 @@ export async function refreshStudioProfilesOverviewSnapshot(env, authorization, 
       ? await resolveAuthorizedContentProfiles(env, authorization)
       : (await listContentProfileRecords(env)).filter((record) => Boolean(f(record, "Active")));
     if (!profiles?.length) return cache.rows || [];
-    const rows = await buildStudioProfilesOverviewRows(env, profiles, { forceIdeas });
-    await writeStudioProfilesOverviewSnapshot(env, rows, studioProfilesOverviewAuthKey(profiles), {
+    const observedAt = Date.now();
+    const rows = await buildStudioProfilesOverviewRows(env, profiles, { forceIdeas, atMs: observedAt });
+    const saved = await writeStudioProfilesOverviewSnapshot(env, rows, studioProfilesOverviewAuthKey(profiles), {
+      at: observedAt,
       readSource: rows[0]?.read_source || "",
       ideasAt: studioProfilesOverviewCache.ideasAt || 0,
     });
-    return rows;
+    return saved?.rows || [];
   })().finally(() => {
     if (cache.inflight === run) cache.inflight = null;
   });
@@ -6150,6 +6153,8 @@ export async function refreshStudioProfilesOverviewIdeas(env, authorization) {
     if (Array.isArray(cache.rows) && cache.rows.length) {
       await writeStudioProfilesOverviewSnapshot(env, cache.rows, cache.authKey || studioProfilesOverviewAuthKey(profiles), {
         at: cache.at || Date.now(),
+        generation: cache.generation,
+        observation_id: cache.observation_id || null,
         ideasAt: cache.ideasAt,
         readSource: cache.readSource || cache.rows[0]?.read_source || "",
       });
@@ -6318,11 +6323,14 @@ export async function profilesOverview(request, env, authorization, ctx) {
       "overview-resolve",
     );
     cache.authKey = studioProfilesOverviewAuthKey(profiles);
-    const build = buildStudioProfilesOverviewRows(env, profiles)
-      .then((rows) => writeStudioProfilesOverviewSnapshot(env, rows, cache.authKey, {
+    const observedAt = Date.now();
+    const authKey = cache.authKey;
+    const build = buildStudioProfilesOverviewRows(env, profiles, { atMs: observedAt })
+      .then((rows) => writeStudioProfilesOverviewSnapshot(env, rows, authKey, {
+        at: observedAt,
         readSource: rows[0]?.read_source || "",
         ideasAt: studioProfilesOverviewCache.ideasAt || 0,
-      }).then(() => rows));
+      }).then((saved) => saved?.rows || []));
     cache.inflight = build;
     build.finally(() => {
       if (cache.inflight === build) cache.inflight = null;
@@ -6431,6 +6439,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
     );
     if (!profiles?.length) throw new Error("Profiles overview refresh resolved no authorized profiles");
     let observation=null;
+    const manualObservedAt = Date.now();
     const build = (async()=>{
       if(auditObservation){
         if(env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true" || profiles.length!==4)
@@ -6439,7 +6448,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       }
       return observation
         ? buildStudioProfilesOverviewRows(env, profiles, {forceIdeas:true,commitIdeas:false,preferSupabase:true,observation})
-        : buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true });
+        : buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt });
     })();
     const trackedBuild = build.finally(() => {
       if (cache.inflight === trackedBuild) cache.inflight = null;
@@ -6448,9 +6457,11 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
     const rows = await raceStudioOverviewBudget(trackedBuild, 26_000, "overview-force-build");
     validateStudioProfilesOverviewRows(rows, profiles);
     const snapshotAt = observation ? Date.parse(observation.observed_at)
-      : Math.max(Date.now(), Number(refreshState?.baseline_snapshot_at || 0) + 1);
-    if(observation && snapshotAt<=Number(refreshState?.baseline_snapshot_at||0))
+      : manualObservedAt;
+    if(snapshotAt<=Number(refreshState?.baseline_snapshot_at||0))
       throw new Error("Frozen observation is not newer than previous Home generation");
+    const owner = await readProfilesOverviewRefreshStateRecord(env);
+    if (owner?.state?.operation_id !== operationId || owner.state.status !== "refreshing") throw new Error("Forced Home refresh ownership superseded");
     const generation = `manual-${operationId}`;
     const snapshot = await writeStudioProfilesOverviewSnapshot(
       env,
@@ -6493,7 +6504,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       snapshot_generation: generation,
       profiles: rows.length,
       read_source: rows[0]?.read_source || "",
-      home_parity_status: "disabled_supabase_authoritative",
+      home_parity_status: observation ? "frozen_supabase_observation_bound" : "not_requested",
     });
 
     return verified;
@@ -7207,6 +7218,7 @@ export async function repairPulseP1TestSelector(env, lease, input, action) {
     if (failure || !restored) {
       try { await repairCloseLease(env, lease, "failed", { reason: "p1-test-selector-pulse-failed", scenario_stopped: stop?.inactive === true, selector_restored: restored, error: failure || "restore verification failed" }); } catch {}
     } else {
+      // Reuse last-good Ideas counts only when no complete fresh idea pack is available.
       try { await repairCloseLease(env, lease, "released", { reason: "p1-test-selector-one-run-complete", scenario_stopped: true, selector_restored: true, exact_content_item_record_id: recordId, operations_used: lease.operations_used, runs_used: lease.runs_used }); } catch {}
     }
   }
