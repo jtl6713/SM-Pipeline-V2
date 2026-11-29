@@ -118,17 +118,17 @@ test("independent QA partition scan matches exact source revision coverage",asyn
  const c=mergeFrozenCensusPartitions([a,b],opts);
  const qaA=await buildFrozenQaPartition({observation,partitionStart:0,pageOutputs,mapOutput});
  const qaB=await buildFrozenQaPartition({observation,partitionStart:SIZE,pageOutputs,mapOutput});
- const q=mergeFrozenQaPartitions([qaA,qaB],c);
+ const q=mergeFrozenQaPartitions([a,b],[qaA,qaB],opts);
  assert.equal(q.metrics.failed.observed,0);
  assert.equal(q.metrics.approved_past_due.observed,0);
  assert.equal(q.observation_id,c.observation_id);
- assert.throws(()=>mergeFrozenQaPartitions([qaA],c),/QA source coverage incomplete/);
+ assert.throws(()=>mergeFrozenQaPartitions([a,b],[qaA],opts),/incomplete independent QA partition set/);
  const altered=structuredClone(qaB);
  altered.coverage[0].updated_at=new Date(at+1000).toISOString();
- assert.throws(()=>mergeFrozenQaPartitions([qaA,altered],c),/QA source revision mismatch/);
+ assert.throws(()=>mergeFrozenQaPartitions([a,b],[qaA,altered],opts),/independent QA source coverage mismatch/);
  altered.coverage[0].updated_at=qaB.coverage[0].updated_at;
  altered.coverage[0].profile_id=profiles[1];
- assert.throws(()=>mergeFrozenQaPartitions([qaA,altered],c),/QA source revision mismatch/);
+ assert.throws(()=>mergeFrozenQaPartitions([a,b],[qaA,altered],opts),/independent QA source coverage mismatch/);
 });
 test("QA classifications are independently derived and preserve mismatch IDs",async()=>{
  const pageOutputs=async opts=>fakePage(opts);
@@ -138,7 +138,7 @@ test("QA classifications are independently derived and preserve mismatch IDs",as
  const qaMap=row=>row.id===id(1)?{id:row.id,platform:"YouTube",output_status:"Failed",studio_state:"Failed"}:mapOutput(row);
  const qaA=await buildFrozenQaPartition({observation,partitionStart:0,pageOutputs,mapOutput:qaMap});
  const qaB=await buildFrozenQaPartition({observation,partitionStart:SIZE,pageOutputs,mapOutput:qaMap});
- const q=mergeFrozenQaPartitions([qaA,qaB],c);
+ const q=mergeFrozenQaPartitions([a,b],[qaA,qaB],opts);
  assert.equal(q.metrics.failed.observed,1);
  assert.equal(q.items[0].record_id,id(1));
  assert.equal(c.totals.failed,0);
