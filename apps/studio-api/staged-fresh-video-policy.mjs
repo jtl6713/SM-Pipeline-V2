@@ -58,10 +58,11 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   if(has(f.Publish_Locked_By)||has(f.Publish_Locked_At)||has(f.Publish_Error_Stage)||has(f.Publish_Error_Message))
     return no("saved_attempt_or_error_evidence");
   const gate=assessFreshSupabasePublish(record,{nowMs,originalFutureHoldCutoff:FRESH_VIDEO_CUTOFF});
-  const auditedRebook=historical?.state==="committed"&&gate.reason==="audited_pre_schedule_hold_first_publish";
+  const auditedYt0=historical?.state==="committed"&&gate.reason==="audited_yt0_preparation_first_publish";
+  const auditedRebook=historical?.state==="committed"&&(gate.reason==="audited_pre_schedule_hold_first_publish"||auditedYt0);
   if(!gate.eligible||!(["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason)||auditedRebook))return no(gate.reason);
   if(historical!=null&&!auditedRebook)return no("historical_mae_commit_unverified");
-  return {ok:true,due,target:route[1],backends:route[2],profile,originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{})};
+  return {ok:true,due,target:route[1],backends:route[2],profile,originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{})};
 }
 export function freshVideoEntryGate(entry,nowMs=Date.now()){
   const r=entry?.row,record=entry?.record,g=freshVideoRecordGate(record,nowMs);
@@ -74,6 +75,7 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
     r.platform_publish_response&&Object.keys(r.platform_publish_response).length||
     ms(r.scheduled_post_date)!==g.due||(ms(r.studio_scheduled_at)!==g.due&&!(g.originalHold&&!has(r.studio_scheduled_at)))||
     (r.platform==="YouTube"&&ms(r.youtube_scheduled_publish_at)!==g.due)||
+    (g.auditedYt0&&(r.youtube_stage!=="YT1"||r.publish_asset_url!==record.fields.Publish_Asset_URL||r.studio_preview_url!==record.fields.Studio_Preview_URL||r.output_caption!==record.fields.Output_Caption||r.output_title!==record.fields.Output_Title||r.platform_publish_response_text))||
     r.final_file_url!==record.fields.Final_File_URL||
     (g.target==="FB-STORY-GRAPH"&&String(r.publish_asset_url||r.studio_preview_url||"")!==String(record.fields.Publish_Asset_URL||record.fields.Studio_Preview_URL||""))||
     (record.fields.SM_Factory_Supabase_Approval_Receipt!=null&&Number(record.fields.SM_Factory_Supabase_Approval_Receipt.output_number)!==Number(r.output_number))||
@@ -129,5 +131,6 @@ export function freshVideoMarker(entry,gate,at,budgetIndex=0){
     ...(budgetIndex===0?{}:{budget_index:budgetIndex}),
     ...(gate.originalHold?{original_scheduled_hold:true}:{}),
     ...(gate.auditedRebook?{audited_mae_rebook:true}:{}),
+    ...(gate.auditedYt0?{audited_yt0_preparation:true}:{}),
     requires_provider_reconciliation_before_reentry:true};
 }

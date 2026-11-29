@@ -3,6 +3,7 @@
  * This is deliberately NOT the backlog recovery gate: any ambiguous historical
  * dispatch must be verified against its provider before it can be retried.
  */
+import {YT0_ARCHIVE_EVIDENCE,yt0ArchiveRecordEvidence} from "./yt0-archive-mae.mjs";
 import { STORY_2915_ID, story2915DispatchFence } from "./story-expired-generation-2915.mjs";
 import { maeScheduleNextSlot, maeNormalizeHorizonDays, maeNormalizeTimeZone, maeIsBlackoutLocalTime, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
 const field = (r, name, snake) => r?.fields?.[name] ?? r?.[snake] ?? r?.error_messages?.[name] ?? null;
@@ -80,6 +81,10 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   // A new MAE reservation is distinct from the immutable original audit.
   // Neither a changed date nor a v1 proof alone authorizes a new provider call.
   const receipt = read("Studio_Overdue_MAE_Recovery_Receipt", "studio_overdue_mae_recovery_receipt");
+  const yt0Marker=read(YT0_ARCHIVE_EVIDENCE,"studio_yt0_preparation_evidence_3096");
+  const yt0=yt0Marker!=null?yt0ArchiveRecordEvidence(row,nowMs,{planning:planningOriginalHold}):null;
+  if(yt0&&!yt0.ok)return block(yt0.reason);
+  const auditedYt0=yt0?.ok===true;
   const plannedAt = time(receipt?.planned_at);
   const receiptValid = originalProof && receipt?.version === "issue-3096-mae-v1" && receipt.state === "committed"
     && receipt.output_record_id === row.id
@@ -118,7 +123,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
     slotAt>originalFutureHoldCutoff&&slotAt<=nowMs&&nowMs-slotAt<300000&&exactOriginalScheduledHold(row);
   const auditedEarlyHold = originalFutureHold || originalProof && (receiptValid || originalSlot === slotAt);
   if (!Number.isFinite(dispatchCount) || !Number.isFinite(providerAttempts) ||
-      providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))
+      (!auditedYt0 && (providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))))
     return block("previous_attempt_requires_provider_reconciliation");
   // #3096: provider-specific attempts and receipts can outlive the general
   // dispatch count (or an old schedule revision). These are continuation/
@@ -138,7 +143,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
     || responsePresent(read("Platform_Publish_Response_JSON","platform_publish_response_json"))
     || ["FB_Slideshow_Response_JSON","IG_Story_Response_JSON","IG_Carousel_Parent_Response_JSON",
       "IG_Carousel_Publish_Response_JSON","TikTok_Draft_Response_JSON","YouTube_Response_JSON"]
-      .some(name=>responsePresent(read(name,name.toLowerCase()))))
+      .some(name=>!(auditedYt0&&name==="YouTube_Response_JSON")&&responsePresent(read(name,name.toLowerCase()))))
     return block("prior_provider_or_dispatch_identity");
   for (const name of [
     "Studio_Publish_Dispatch_At", "Publish_Started_At", "Last_Publish_Attempt_At",
@@ -149,6 +154,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
     "FB_Slideshow_Meta_Video_ID", "TikTok_Draft_Publish_ID",
   ]) {
     if (name === "Studio_Publish_Dispatch_At" && auditedEarlyHold) continue;
+    if (auditedYt0 && ["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At"].includes(name)) continue;
     if (present(read(name, name.toLowerCase()))) return block("prior_provider_or_dispatch_identity");
   }
   // Publish_Retry_Eligible=false forbids another attempt, not the first-ever
@@ -203,7 +209,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   if (!photo && !final) return block("media_not_ready");
   if (!present(read("Output_Caption", "output_caption"))) return block("caption_not_ready");
   if (auditedEarlyHold && !receiptValid && !planningOriginalHold && !originalFutureHold) return block("overdue_recovery_requires_mae_reschedule");
-  return { eligible: true, reason: originalFutureHold?"original_scheduled_hold_first_publish":auditedEarlyHold
+  return { eligible: true, reason: auditedYt0?"audited_yt0_preparation_first_publish":originalFutureHold?"original_scheduled_hold_first_publish":auditedEarlyHold
     ? "audited_pre_schedule_hold_first_publish" : "fresh_approved_due_unattempted" };
 }
 
@@ -218,12 +224,14 @@ export function planAuditedEarlyHoldMaeReschedule(row, { nowMs, timeZone, horizo
       || [...laneOccupiedMs, ...platformOccupiedMs].some(ms => !Number.isFinite(ms))
       || typeof timeZone !== "string" || !timeZone || timeZone !== maeNormalizeTimeZone(timeZone)
       || !Number.isInteger(horizonDays) || horizonDays !== maeNormalizeHorizonDays(horizonDays)) return reject("verified_schedule_context_required");
-  const originalSlot = time(read("Studio_Early_Hold_Original_Scheduled_At", "studio_early_hold_original_scheduled_at"));
-  const originalDispatch = time(read("Studio_Early_Hold_Original_Dispatch_At", "studio_early_hold_original_dispatch_at"));
+  const yt0=read(YT0_ARCHIVE_EVIDENCE,"studio_yt0_preparation_evidence_3096")!=null?yt0ArchiveRecordEvidence(row,nowMs,{planning:true}):null;
+  if(yt0&&!yt0.ok)return reject(yt0.reason);
+  const originalSlot = yt0?.ok?time(yt0.proof.slot):time(read("Studio_Early_Hold_Original_Scheduled_At", "studio_early_hold_original_scheduled_at"));
+  const originalDispatch = yt0?.ok?time(yt0.proof.dispatch):time(read("Studio_Early_Hold_Original_Dispatch_At", "studio_early_hold_original_dispatch_at"));
   if (originalSlot === null || originalSlot >= nowMs || originalSlot !== time(read("Scheduled_Post_Date", "scheduled_post_date"))
       || originalDispatch === null || read("Studio_Overdue_MAE_Recovery_Receipt", "studio_overdue_mae_recovery_receipt") != null) return reject("original_overdue_slot_required");
   const gate = assess(row, nowMs, true);
-  if (!gate.eligible || gate.reason !== "audited_pre_schedule_hold_first_publish") return reject(gate.reason);
+  if (!gate.eligible || gate.reason !== (yt0?.ok?"audited_yt0_preparation_first_publish":"audited_pre_schedule_hold_first_publish")) return reject(gate.reason);
   const platform = str(read("Platform", "platform"));
   const outputType = str(read("Platform_Output_Type", "platform_output_type"));
   const slot = maeScheduleNextSlot({ timeZone, now: new Date(nowMs), horizonDays, laneOccupiedMs, platformOccupiedMs,
@@ -232,5 +240,5 @@ export function planAuditedEarlyHoldMaeReschedule(row, { nowMs, timeZone, horizo
   return { ok: true, scheduled_for: slot.iso, receipt: { version: "issue-3096-mae-v1", output_record_id: row.id,
     platform, output_type: outputType, original_dispatch_at: new Date(originalDispatch).toISOString(),
     original_scheduled_at: new Date(originalSlot).toISOString(), planned_at: new Date(nowMs).toISOString(),
-    scheduled_for: slot.iso, time_zone: timeZone } };
+    scheduled_for: slot.iso, time_zone: timeZone, ...(yt0?.ok?{preparation_kind:"yt0"}:{}) } };
 }
