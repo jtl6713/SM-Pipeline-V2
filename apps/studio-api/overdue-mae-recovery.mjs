@@ -6,7 +6,7 @@ import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { factoryBatchLock, factoryBatchUnlock } from "./factory-approval-queue.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
-import { scheduleReservationLaneEnabled, readScheduleReservationLane, scheduleReservationId } from "./schedule-reservation-authority.mjs";
+import { scheduleReservationLaneEnabled, readScheduleReservationLane, scheduleReservationId, reconcileScheduleReservation, SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS } from "./schedule-reservation-authority.mjs";
 import { supabaseRest, studioWriteSource, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 import { WINDOWS_OUTAGE_STARTED_AT } from "./windows-outage-control.mjs";
 import { MAE_SCHEDULE_GAP_MS, maeScheduleLaneKey } from "./mae-schedule.mjs";
@@ -273,9 +273,91 @@ export function outageMaeLaneObservation(entry, status) {
   return {...observation,reason:"reservation_lane_available"};
 }
 
+// Only an exact, unchanged #3159 missed-slot transaction may be observed as
+// not committed. The durable authority itself requires two stable observations
+// after the ambiguity settle window. No schedule write or provider call here.
+export function outageMaeNotCommittedProbe(entry,status,nowMs) {
+  const evidence=outageUnattemptedEvidence(entry,nowMs);
+  if(!evidence.ok)return {ok:false,reason:evidence.reason};
+  const r=entry.row,lock=status?.lock,a=status?.active_reservation,q=status?.quarantine;
+  const originalOp="outage-mae-3159:"+r.airtable_record_id+":"+String(r.scheduled_post_date);
+  const reservationId=scheduleReservationId(r.airtable_record_id,originalOp);
+  const recoveryId="outage-mae-reconcile-3159:"+r.airtable_record_id+":"+new Date(evidence.original).toISOString();
+  const g=lock?.fencing_generation;
+  if(status?.ok!==true||status.bypass||status.schema!=="studio.schedule-reservation-lane.1"||
+     status.lane?.content_profile_id!==entry.profileId||status.lane?.platform!==r.platform.toLowerCase()||
+     lock?.state!=="Recovery Required"||a?.state!=="Recovery Required"||!q||
+     !Number.isSafeInteger(g)||g<=0||a.fencing_generation!==g||q.fencing_generation!==g||
+     lock.reservation_id!==reservationId||a.reservation_id!==reservationId||q.reservation_id!==reservationId||
+     lock.platform_output_record_id!==r.airtable_record_id||a.platform_output_record_id!==r.airtable_record_id||
+     a.content_profile_id!==entry.profileId||a.platform!==r.platform.toLowerCase()||
+     a.output_type!==r.platform_output_type||a.content_item_id!==r.content_item_airtable_id||
+     a.action!=="move"||a.committed!==false||lock.external_commit_possible!==true||
+     !sameTime(a.previous_iso,r.scheduled_post_date)||!Number.isFinite(ms(a.selected_iso))||
+     sameTime(a.selected_iso,a.previous_iso)||!Number.isFinite(ms(a.commit_started_timestamp))||
+     nowMs-ms(a.commit_started_timestamp)<SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS||
+     ![originalOp,recoveryId].includes(lock.owner_operation_id)||
+     (lock.owner_operation_id!==recoveryId&&lock.lease_expired!==true))
+    return {ok:false,reason:"exact_quarantine_evidence_unverified"};
+  return {ok:true,args:{content_profile_id:entry.profileId,platform:r.platform,
+    recovery_operation_id:recoveryId,observation:"not_committed",
+    authoritative_iso:new Date(evidence.original).toISOString(),
+    expected_reservation_id:reservationId,expected_fencing_generation:g,
+    expected_platform_output_record_id:r.airtable_record_id}};
+}
+
+export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now}={},deps={}) {
+  const bucket=env.STUDIO_MEDIA;
+  const read=deps.read|| (async()=> (await factorySupabaseApprovalRows(env,[id])).get(id));
+  const readLane=deps.readLane||(args=>readScheduleReservationLane(env,args));
+  const reconcile=deps.reconcile||(args=>reconcileScheduleReservation(env,args));
+  const claim=deps.claim||((profile,owner,at)=>factoryBatchLock(bucket,profile,owner,at));
+  const release=deps.release||((profile,owner)=>factoryBatchUnlock(bucket,profile,owner));
+  const lock=deps.lock||(fn=>withOutputApprovalLock(bucket,id,fn,{owner:"outage-mae-reconcile-"+crypto.randomUUID()}));
+  const fenceExists=deps.fenceExists||(key=>bucket.get(key));
+  const before=await read();
+  if(!RECORD_ID.test(id)||before?.row?.airtable_record_id!==id||!RECORD_ID.test(before.profileId))
+    return {status:"reconciliation_deferred",reason:"canonical_output_identity_required"};
+  const owner="outage-mae-reconcile-"+crypto.randomUUID();
+  if(!await claim(before.profileId,owner,now()))return {status:"reconciliation_deferred",reason:"overdue_mae_factory_profile_busy"};
+  try{return await lock(async()=>{
+    const entry=await read();
+    if(!entry||entry.profileId!==before.profileId||entry.row.id!==before.row.id||
+       entry.row.updated_at!==before.row.updated_at)
+      return {status:"reconciliation_deferred",reason:"overdue_mae_original_state_changed"};
+    const status=await readLane({content_profile_id:entry.profileId,platform:entry.row.platform});
+    const probe=outageMaeNotCommittedProbe(entry,status,now());
+    if(!probe.ok)return {status:"reconciliation_deferred",reason:probe.reason};
+    const fence="studio/state/initial-publish-fence/v1/"+id+".json";
+    if(await fenceExists(fence))return {status:"reconciliation_deferred",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
+    // Re-read the canonical row immediately before fencing the reservation.
+    const latest=await read();
+    if(!latest||latest.profileId!==entry.profileId||latest.row.id!==entry.row.id||
+      latest.row.updated_at!==entry.row.updated_at||
+      JSON.stringify(latest.row.error_messages)!==JSON.stringify(entry.row.error_messages)||
+      !outageMaeNotCommittedProbe(latest,status,now()).ok||await fenceExists(fence))
+      return {status:"reconciliation_deferred",reason:"overdue_mae_original_state_changed"};
+    let result;
+    try{result=await reconcile(probe.args);}
+    catch(error){
+      if(error?.code==="recovery_still_ambiguous")return {status:"reconciliation_probe_recorded",reason:"awaiting_second_stable_observation"};
+      return {status:"reconciliation_deferred",reason:"exact_reservation_reconciliation_unverified"};
+    }
+    const readback=await readLane({content_profile_id:entry.profileId,platform:entry.row.platform});
+    const after=await read();
+    if(result?.reconciled!==true||result.committed!==false||
+       result.reservation?.reservation_id!==probe.args.expected_reservation_id||
+       readback?.ok!==true||readback.quarantine||readback.lock?.owner_operation_id||
+       !after||after.row.id!==entry.row.id||after.row.updated_at!==entry.row.updated_at||
+       !outageUnattemptedEvidence(after,now()).ok)
+      return {status:"reconciliation_deferred",reason:"exact_reservation_reconciliation_unverified"};
+    return {status:"reservation_reconciled_not_committed",reason:"two_stable_canonical_observations"};
+  });}finally{await release(before.profileId,owner);}
+}
+
 // One new reservation per five-minute window, no provider calls. The exact
 // original authenticated approval is retained; pending commits are never replayed.
-export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseApprovalRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args)}={}) {
+export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseApprovalRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts)}={}) {
   if(env.STUDIO_3159_OUTAGE_MAE_DISABLED==="true"||!sourceOk()||!env.STUDIO_MEDIA)return {status:"unavailable",reason:"canonical_source_required"};
   const at=now(),bucket=env.STUDIO_MEDIA,prefix="studio/state/3159-outage-mae/v1/";
   if(!Number.isFinite(at)||!Number.isInteger(horizonDays)||horizonDays<1||horizonDays>90)return {status:"unavailable",reason:"verified_schedule_context_required"};
@@ -296,7 +378,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     if(Number.isSafeInteger(entry?.row?.output_number)&&entry.row.output_number>0)
       candidate_diagnostics.push({output:entry.row.output_number,reason,...extra});
   };
-  let selected=null;
+  let selected=null, selectedRecovery=null;
   const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
   for(let offset=0;offset<ids.length;offset+=20){
     const entries=await read(ids.slice(offset,offset+20));
@@ -317,7 +399,11 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       const {reason:laneReason,...laneDetails}=observation;
       const checked=Boolean(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"));
       if(laneReason!=="reservation_lane_available"){
-        recordDiagnostic(entry,laneReason,{checked_this_hour:checked,...laneDetails});continue;
+        recordDiagnostic(entry,laneReason,{checked_this_hour:checked,...laneDetails});
+        if(!selectedRecovery&&laneReason==="reservation_lane_quarantined"&&observation.exact_active&&
+           outageMaeNotCommittedProbe(entry,laneCache.get(laneKey),at).ok)
+          selectedRecovery={id,entry};
+        continue;
       }
       if(checked){recordDiagnostic(entry,"checked_this_hour",laneDetails);continue;}
       if(await bucket.get("studio/state/initial-publish-fence/v1/"+id+".json")){
@@ -328,6 +414,16 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     }
   }
   const diagnostics={inspected:ids.length,blocked,candidate_diagnostics};
+  if(!selected&&selectedRecovery){
+    const {id,entry}=selectedRecovery;
+    if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used",...diagnostics};
+    // Do not mark the candidate checked for an entire hour: this is a read/
+    // fence reconciliation probe, not an external schedule attempt.
+    try{
+      const result=await reconcileQuarantine(id,{now});
+      return {...result,output:entry.row.output_number,...diagnostics};
+    }catch{return {status:"reconciliation_deferred",reason:"exact_reservation_reconciliation_unverified",output:entry.row.output_number,...diagnostics};}
+  }
   if(!selected)return {status:"no_eligible_missed_video",...diagnostics};
   const {id,entry}=selected;
   if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used",...diagnostics};
