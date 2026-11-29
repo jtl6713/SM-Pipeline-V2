@@ -127,7 +127,6 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     phaseMs[phase] = (phaseMs[phase] || 0) + Math.max(0, at-phaseStarted);
     phaseStarted = at;
   };
-  const enterPhase = next => { recordPhase(); phase = next; };
   const timing = status => {
     recordPhase();
     const result = { status, elapsed_ms: Math.round(Math.max(0,performance.now()-timingStarted)),
@@ -194,7 +193,8 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     heartbeatTimer = setInterval(() => { void heartbeatTick(); }, heartbeatIntervalMs);
     if (typeof heartbeatTimer?.unref === "function") heartbeatTimer.unref();
 
-    enterPhase("plan");
+    recordPhase();
+    phase = "plan";
     const plan = await callbacks.plan({
       token,
       fencing_generation: token.fencing_generation,
@@ -207,7 +207,8 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     const selectedIso = action === "vacate" ? "" : clean(plan?.selectedIso || plan?.selected_iso, 128);
     const previousIso = clean(plan?.previousIso || plan?.previous_iso || args.previous_iso, 128);
 
-    enterPhase("reserve");
+    recordPhase();
+    phase = "reserve";
     await stageScheduleReservation(env, {
       ...token,
       action,
@@ -217,14 +218,17 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
 
     // Refresh the lease immediately before declaring that an external write
     // may be in flight. This maximizes the legitimate write/verify window.
-    enterPhase("heartbeat");
+    recordPhase();
+    phase = "heartbeat";
     await heartbeatScheduleReservation(env, token);
 
-    enterPhase("begin_verify");
+    recordPhase();
+    phase = "begin_verify";
     await beginScheduleReservationVerification(env, token);
     externalCommitPossible = true;
 
-    enterPhase("write");
+    recordPhase();
+    phase = "write";
     const controller = new AbortController();
     activeWriteAbort = controller;
     const writeTimeout = setTimeout(() => {
@@ -258,7 +262,8 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     // between PATCH completion and verification.
     await heartbeatScheduleReservation(env, token);
 
-    enterPhase("verify");
+    recordPhase();
+    phase = "verify";
     const authoritativeIsoRaw = await callbacks.verify(writeResult, plan, {
       token,
       action,
@@ -272,7 +277,8 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
       128,
     );
 
-    enterPhase("commit");
+    recordPhase();
+    phase = "commit";
     const commit = await commitScheduleReservation(env, {
       ...token,
       authoritative_iso: authoritativeIso,
@@ -281,10 +287,12 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
 
     // Lock release happens only after the Durable Object has accepted a
     // verified authoritative commit.
-    enterPhase("release");
+    recordPhase();
+    phase = "release";
     const release = await safeRelease(env, token);
 
-    enterPhase("after_commit");
+    recordPhase();
+    phase = "after_commit";
     if (typeof callbacks.afterCommit === "function") {
       await callbacks.afterCommit(writeResult, plan, {
         token,
