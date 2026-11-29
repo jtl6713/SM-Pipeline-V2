@@ -463,6 +463,7 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
         # attempt instead of silently accepting it or paying for another.
         raise StoryVoiceoverError("Story narration provenance unavailable; reconcile exact existing audio")
     from p2.elevenlabs_client import resolve_content_voice_id,synthesize_voiceover_by_id
+    from studio_produce.story_generation_claim import StoryGenerationClaim, verified_cached_provenance
     from p2.normalizer_client import normalize_voiceover
     from p2.constants import PIPELINE_SETTING_NORMALIZER_URL
     from item4.settings import pipeline_settings
@@ -474,6 +475,8 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
     voice_id=resolve_content_voice_id(parent, client=client)
     text=story_text_for_output(output,parent)
     digest=fingerprint(parent["id"],voice_id,text,cap)
+    if receipt and receipt.get("fingerprint") != digest:
+        raise StoryVoiceoverError("Story narration receipt belongs to a different voice or source revision; reconcile before synthesis")
     key=f"studio/previews/story-voiceover/{parent['id']}/{digest}.mp3"
     url="https://media.chicagoshining.com/"+key
     snapshot=exact_story_snapshot(output,parent["id"])
@@ -571,8 +574,10 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     storage = R2UploadClient(pipeline_settings(client))
                     data = storage.read_story_audio(key, next(iter(known)))
                     measured = verified_cached_voice(data, claims, cap)
+                    provenance=verified_cached_provenance(client,live_parent,claims,voice_id=voice_id,text=text,
+                        frames=round(cap*30),fingerprint=digest,audio_sha256=hashlib.sha256(data).hexdigest())
                     if history and any(c.get("history_original_sha256")==history["sha256"] for c in claims):
-                        provenance={"history_original_sha256":history["sha256"],
+                        provenance={**provenance,"history_original_sha256":history["sha256"],
                                     "history_created_at":history["created_at"]}
                 except (OSError, RuntimeError, ValueError, requests.RequestException) as exc:
                     raise StoryVoiceoverError("Story narration cache unavailable; refuse duplicate paid attempt") from exc
@@ -586,13 +591,18 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     raise StoryVoiceoverError("Story audio already exists without a verified receipt")
             except (OSError, RuntimeError, ValueError, requests.RequestException) as exc:
                 raise StoryVoiceoverError("Story narration storage existence not safely resolved") from exc
-            claim={"fingerprint":digest,"state":"generating","url":url}
-            client.update_record(PLATFORM_OUTPUTS_TABLE,current["id"],{RECEIPT:json.dumps(claim)},typecast=True)
-            persisted=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
-            if (parse_json_field(field(persisted,RECEIPT))!=claim
-                    or exact_story_snapshot(persisted,parent["id"])!=snapshot):
-                raise StoryVoiceoverError("Story narration claim not durably recorded")
             try:
+                durable=StoryGenerationClaim.begin(client,live_parent,current,voice_id,text,round(cap*30),digest)
+            except Exception as exc:
+                raise StoryVoiceoverError("Story narration atomic generation claim unavailable; reconcile before paid synthesis") from exc
+            claim={"fingerprint":digest,"state":"generating","url":url,
+                   "claim_token":durable.identity["claim_token"]}
+            try:
+                client.update_record(PLATFORM_OUTPUTS_TABLE,current["id"],{RECEIPT:json.dumps(claim)},typecast=True)
+                persisted=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
+                if (parse_json_field(field(persisted,RECEIPT))!=claim
+                        or exact_story_snapshot(persisted,parent["id"])!=snapshot):
+                    raise StoryVoiceoverError("Story narration claim not durably recorded")
                 paid_parent=client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
                 paid_output=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
                 if (exact_story_snapshot(paid_output,parent["id"])!=snapshot
@@ -601,22 +611,40 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                             story_text_for_output(paid_output,paid_parent),cap)!=digest
                         or parse_json_field(field(paid_output,RECEIPT))!=claim):
                     raise StoryVoiceoverError("Story voice or claim changed before paid synthesis")
-                raw=synthesize_voiceover_by_id(text,voice_id=voice_id)
+                raw=synthesize_voiceover_by_id(text,voice_id=voice_id,on_provider_receipt=durable.record_provider)
                 settings=pipeline_settings(client)
                 _,data=normalize_voiceover(raw,filename="story-"+digest[:16]+".mp3",
                     normalizer_base_url=settings.get(PIPELINE_SETTING_NORMALIZER_URL))
                 measured=checked_voice(data,cap)
-                claim={**claim,"state":"prepared","sha256":hashlib.sha256(data).hexdigest()}
+                durable.prepare(raw,data)
+                provenance=durable.provenance()
+                claim={**claim,"state":"prepared","sha256":hashlib.sha256(data).hexdigest(),**provenance}
                 client.update_record(PLATFORM_OUTPUTS_TABLE,current["id"],{RECEIPT:json.dumps(claim)},typecast=True)
                 persisted=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
                 if parse_json_field(field(persisted,RECEIPT))!=claim:
                     raise StoryVoiceoverError("Story narration checksum receipt not durably recorded")
                 storage.put_object(key,data,"audio/mpeg")
-                if storage.read_story_audio(key,claim["sha256"]) != data:
+                readback=storage.read_story_audio(key,claim["sha256"])
+                if readback!=data:
                     raise StoryVoiceoverError("Story narration upload readback not confirmed")
+                durable.verify(readback)
             except Exception as exc:
-                client.update_record(PLATFORM_OUTPUTS_TABLE,current["id"],{
-                    RECEIPT:json.dumps({**claim,"state":"failed"})},typecast=True)
+                # An ambiguous receipt or transport failure cannot release the
+                # atomic claim. Only the still-owned exact output may be annotated.
+                try:
+                    durable.fail()
+                except Exception:
+                    logger.warning("Story durable claim failure transition unverified")
+                try:
+                    latest=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
+                    latest_claim=parse_json_field(field(latest,RECEIPT)) or {}
+                    if (isinstance(latest_claim,dict) and latest_claim.get("claim_token")==claim["claim_token"]
+                            and latest_claim.get("fingerprint")==digest
+                            and exact_story_snapshot(latest,parent["id"])==snapshot):
+                        client.update_record(PLATFORM_OUTPUTS_TABLE,current["id"],{
+                            RECEIPT:json.dumps({**claim,"state":"failed"})},typecast=True)
+                except Exception:
+                    logger.warning("Story output failure receipt readback unavailable")
                 raise StoryVoiceoverError("Story narration preparation failed; reconcile its exact attempt") from exc
         fresh=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
         live_parent=client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
