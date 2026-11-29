@@ -52,6 +52,14 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
       present(read("Platform_Post_URL", "platform_post_url")) ||
       present(read("Manual_Published_URL", "manual_published_url"))) return block("existing_publication_receipt");
 
+  // A verified partial Facebook operation is not a first-time publication.
+  // The original photo/story side-effect record survives later approval and
+  // rescheduling. Do not allow a reset counter or hold note to override it.
+  const partialFacebook = read("SM_FB_Original_Photo_Stories_20261122", "sm_fb_original_photo_stories_20261122");
+  if (partialFacebook != null && partialFacebook !== false &&
+      (typeof partialFacebook === "object" ? Object.keys(partialFacebook).length > 0 : present(partialFacebook)))
+    return block("prior_provider_or_dispatch_identity");
+
   if(row.id===STORY_2915_ID){try{story2915DispatchFence(row)}catch{return block("expired_story_replacement_generation_unverified")}}
   // An old approval-time "scheduled-hold" was incorrectly counted as
   // dispatch #1 before the due time. Do not erase that historical marker.

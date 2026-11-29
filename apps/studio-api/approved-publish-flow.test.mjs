@@ -294,3 +294,12 @@ test("#3096 recovery never replays a prior dispatch or an ambiguous schedule tra
   assert.equal(conflict.writes.length,1);
   assert.equal(conflict.entry().row.error_messages.Studio_Overdue_MAE_Recovery_Receipt,undefined);
 });
+
+test("#3159 original Facebook partial Page side-effects survive new approval and zero counters", () => {
+  for (const row of [fresh(), reconciledEarlyHold()]) {
+    row.fields.Platform="Facebook";
+    row.fields.Platform_Output_Type="Facebook Photo Set";
+    row.fields.SM_FB_Original_Photo_Stories_20261122={verified_page_story_ids:["123_456"],combined_album_post_verified:false,do_not_duplicate_parent:true};
+    assert.equal(check(row).reason,"prior_provider_or_dispatch_identity");
+  }
+});
