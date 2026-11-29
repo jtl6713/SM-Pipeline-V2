@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { windowsOutageState, windowsOutagePublishBlock, windowsOutageProductionPaused, windowsOutageCronInventoryAllowed, WINDOWS_OUTAGE_STARTED_AT } from "./windows-outage-control.mjs";
+import { windowsOutageState, windowsOutagePublishBlock, windowsOutageProductionPaused, windowsOutageCronInventoryAllowed, WINDOWS_OUTAGE_STARTED_AT, windowsOutageMaintenancePlan, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
 
 const start = Date.parse(WINDOWS_OUTAGE_STARTED_AT);
 const resume = "2026-11-26T15:00:00.000Z";
@@ -79,4 +79,39 @@ test("stage two restores staggered render and read-only Quality work without pub
   assert.equal(windowsOutagePublishBlock(resumed+1,resumed,null),"windows_outage_paused");
   assert.equal(windowsOutageCronInventoryAllowed(["* * * * *"],resumed,null,true),true);
   assert.equal(windowsOutageCronInventoryAllowed(["*/5 * * * *"],resumed,null,true),false);
+});
+
+
+test("stage four restores exact original cron inventory only, without lifting publishing fence", () => {
+  const saved = ["* * * * *", "*/5 * * * *", "0 6 * * *"];
+  assert.equal(windowsOutageCronInventoryAllowed(saved, resumed, null, true, true), true);
+  assert.equal(windowsOutageCronInventoryAllowed([...saved].reverse(), resumed, null, true, true), true);
+  assert.equal(windowsOutageCronInventoryAllowed(saved, resumed, null, true, false), false);
+  assert.equal(windowsOutageCronInventoryAllowed(saved, resumed, null, false, true), false);
+  assert.equal(windowsOutageCronInventoryAllowed([saved[0],saved[1]], resumed, null, true, true), false);
+  assert.equal(windowsOutageCronInventoryAllowed([saved[0],saved[1],saved[1]], resumed, null, true, true), false);
+  assert.equal(windowsOutagePublishBlock(resumed+1,resumed,null),"windows_outage_paused");
+  const at=minute=>Date.parse("2026-11-28T06:"+String(minute).padStart(2,"0")+":00Z");
+  assert.equal(windowsOutageMaintenancePlan(saved[0],at(0)),null);
+  assert.equal(windowsOutageMaintenancePlan(saved[1],at(0)),"hourly");
+  assert.equal(windowsOutageMaintenancePlan(saved[1],at(5)),"receipts");
+  assert.equal(windowsOutageMaintenancePlan(saved[1],at(10)),"assets");
+  assert.equal(windowsOutageMaintenancePlan(saved[1],at(11)),null);
+  assert.equal(windowsOutageMaintenancePlan(saved[2],at(0)),"daily");
+  assert.equal(windowsOutageMaintenancePlan(saved[2],at(5)),null);
+  assert.equal(windowsOutageMaintenancePlan(saved[1],at(0),false),null);
+  assert.equal(windowsOutageMaintenancePlan(saved[1],NaN),null);
+  const worker=readFileSync(new URL("worker.js",import.meta.url),"utf8");
+  const block=worker.split("const maintenance = windowsOutageMaintenancePlan")[1].split("// #2853: verified independent")[0];
+  for(const fn of ["runStudioDailyIdeas","runStudioAutonomousProduce","item4DrainAllPendingWork","runWaitingIdeaPhotoMatches","studioReconcileTiktokProcessing","studioReconcileYoutubeUploadProcessing"])assert.ok(block.includes(fn));
+  assert.doesNotMatch(block,/studioDispatchApprovedPublish|studioReconcileApprovedPublishes|studioReconcileTiktokDrafts|studioReconcileInstagramCarousels/);
+  assert.match(block,/studioWriteSource\(env\) === "supabase"/);
+  assert.match(block,/return;/);
+});
+
+test("exact retired incident requests cannot reenter producer enqueue", () => {
+  for(const id of ["rec2yYRS9aVFeK1r3","recCvbE76r6zKUV1l","recp4apT5iDDfphbh","recvvIEptTyAi39IF","recWz4cmYNpDuxbsy","recrGxlPy9WgeIGGu"]) assert.equal(windowsOutageRetiredRequest(id),true);
+  assert.equal(windowsOutageRetiredRequest("recAAAAAAAAAAAAAA"),false);
+  const source=readFileSync(new URL("worker-functions-01.mjs",import.meta.url),"utf8").split("export async function enqueueStudioProductionJob")[1];
+  assert.ok(source.indexOf("windowsOutageRetiredRequest")<source.indexOf("options.force"));
 });

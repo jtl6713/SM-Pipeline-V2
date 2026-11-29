@@ -7,15 +7,34 @@ export const WINDOWS_OUTAGE_STARTED_AT = "2026-11-26T09:00:00.000Z";
 export const WINDOWS_OUTAGE_RESUMED_AT = null;
 // Stage 1: restore bounded nonpublishing work independently of the publication fence.
 export const WINDOWS_OUTAGE_PRODUCTION_ENABLED = true;
+// Stage 4: restore original scheduler inventory, but only explicit bounded
+// maintenance lanes execute while the publication outage fence is active.
+export const WINDOWS_OUTAGE_MAINTENANCE_ENABLED = true;
+const originalCrons = Object.freeze(["* * * * *", "*/5 * * * *", "0 6 * * *"]);
+const retiredRequests = new Set(["rec2yYRS9aVFeK1r3","recCvbE76r6zKUV1l","recp4apT5iDDfphbh","recvvIEptTyAi39IF","recWz4cmYNpDuxbsy","recrGxlPy9WgeIGGu"]);
+// Exact incident retirement: the owner discontinued this creative recovery.
+// This is independent of the scheduling watermark and also protects explicit resumes.
+export const windowsOutageRetiredRequest = id => retiredRequests.has(id);
+
+export function windowsOutageMaintenancePlan(cron, scheduledMs, enabled = WINDOWS_OUTAGE_MAINTENANCE_ENABLED) {
+  if (enabled !== true || !Number.isFinite(scheduledMs) || scheduledMs < Date.parse(WINDOWS_OUTAGE_STARTED_AT)) return null;
+  const date = new Date(scheduledMs);
+  const minute = date.getUTCMinutes();
+  if (cron === "0 6 * * *") return date.getUTCHours() === 6 && minute === 0 ? "daily" : null;
+  if (cron !== "*/5 * * * *" || minute % 5 !== 0) return null;
+  if (minute === 0) return "hourly";
+  return minute % 10 === 0 ? "assets" : "receipts";
+}
 
 export function windowsOutageProductionPaused(nowMs = Date.now(), resumedAt = WINDOWS_OUTAGE_RESUMED_AT, enabled = WINDOWS_OUTAGE_PRODUCTION_ENABLED) {
   return windowsOutageState(nowMs, resumedAt).active && enabled !== true;
 }
 
-export function windowsOutageCronInventoryAllowed(crons, nowMs = Date.now(), resumedAt = WINDOWS_OUTAGE_RESUMED_AT, enabled = WINDOWS_OUTAGE_PRODUCTION_ENABLED) {
+export function windowsOutageCronInventoryAllowed(crons, nowMs = Date.now(), resumedAt = WINDOWS_OUTAGE_RESUMED_AT, enabled = WINDOWS_OUTAGE_PRODUCTION_ENABLED, maintenance = WINDOWS_OUTAGE_MAINTENANCE_ENABLED) {
   if (!Array.isArray(crons)) return false;
   if (!windowsOutageState(nowMs, resumedAt).active) return true;
-  return crons.length === 0 || (enabled === true && crons.length === 1 && crons[0] === "* * * * *");
+  return crons.length === 0 || (enabled === true && (crons.length === 1 && crons[0] === "* * * * *" ||
+    maintenance === true && crons.length === originalCrons.length && new Set(crons).size === originalCrons.length && originalCrons.every(c => crons.includes(c))));
 }
 
 export function windowsOutageState(nowMs = Date.now(), resumedAt = WINDOWS_OUTAGE_RESUMED_AT) {

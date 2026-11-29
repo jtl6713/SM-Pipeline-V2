@@ -1,4 +1,4 @@
-import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
+import { windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
 import { newIdeaProductionCapture } from "./production-mode-capture.mjs";
 import { verifiedVibeRequest, vibeRequestOperationAllowed } from "./vibe-dedicated-intake.mjs";
 import { automaticPhotoWaitCreateFields } from "./automatic-photo-wait-create.mjs";
@@ -12006,6 +12006,7 @@ export async function enqueueStudioProductionJob(env, requestId, options = {}) {
   if (!requestId) return null;
   const record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   const existing = parseStudioProductionJob(record);
+  if (windowsOutageRetiredRequest(requestId) || f(record, "Request_Status") === "Cancelled") return { skipped: "owner_retired_request", request_id: requestId, job: existing };
   if (windowsOutageProductionPaused()) return { skipped: "windows_outage_paused", request_id: requestId, job: existing };
   if (!options.force && (jobIsOpsPaused(existing) || isProducePaused(await readOpsQueueControls(env), requestId))) {
     return { skipped: "ops_paused", request_id: requestId, job: existing };
