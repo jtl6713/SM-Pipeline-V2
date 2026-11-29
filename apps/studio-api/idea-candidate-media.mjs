@@ -227,3 +227,12 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   }
   return {scanned,errors};
 }
+
+/** The existing asset-maintenance cadence owns the guarded scanner; normal
+ * scheduling uses only the existing five-minute trigger. No new cron or
+ * publishing permissions. The two paths are mutually exclusive. */
+export function shouldRunCandidateMediaWatchCron({cron,minute,guarded,maintenance,paused,source,phase6,configured,circuitOpen,disabled}={}) {
+  if (paused || circuitOpen || disabled || !configured || source!=="supabase" || phase6!=="supabase") return false;
+  if (cron!=="*/5 * * * *" || !Number.isInteger(minute) || minute<0 || minute>59 || minute%5!==0) return false;
+  return guarded===true ? maintenance==="assets" : guarded===false;
+}
