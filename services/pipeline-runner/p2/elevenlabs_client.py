@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 import requests
 
@@ -10,25 +11,51 @@ from config import load_settings
 from p2.constants import (
     ELEVENLABS_MODEL_ID,
     ELEVENLABS_OUTPUT_FORMAT,
-    VOICE_ID_DEFAULT,
-    VOICE_ID_GEORGE,
 )
-from render.fields import field_str
+
+
+class NarrationVoiceConfigurationError(RuntimeError):
+    """Canonical profile identity or configured voice cannot be proven."""
 
 
 def voice_id_for_name(voice_name: str) -> str:
-    if voice_name.strip().lower() == "george":
-        return VOICE_ID_GEORGE
-    return VOICE_ID_DEFAULT
+    # Name-only callers cannot prove an exact profile or owner authorization.
+    raise NarrationVoiceConfigurationError(
+        "Narration requires an exact linked Supabase profile; name-only TTS is unsupported"
+    )
 
 
-def resolve_content_voice_id(item: dict[str, Any] | None) -> str:
-    """Prefer Content Item Voice_ID; fall back to legacy Voice / Voice_Name → Kate/George map."""
-    voice_id = field_str(item or {}, "Voice_ID").strip()
-    if voice_id:
-        return voice_id
-    legacy_name = field_str(item or {}, "Voice_Name") or field_str(item or {}, "Voice")
-    return voice_id_for_name(legacy_name)
+def resolve_content_voice_id(item: dict[str, Any] | None, *, client: Any) -> str:
+    """Read the current typed content/profile relationship, bypassing reference caches.
+
+    Content Voice_ID/Voice_Name are legacy snapshots, not evidence of an
+    authorized override. No override writer is introduced by this change.
+    """
+    from supabase_pipeline import _rest, studio_write_source, supabase_configured
+
+    settings = getattr(client, "_settings", {}) or {}
+    content_id = str((item or {}).get("id") or "").strip()
+    if not content_id or studio_write_source(settings) != "supabase" or not supabase_configured(settings):
+        raise NarrationVoiceConfigurationError("Canonical Supabase narration authority unavailable")
+
+    def exact_row(table: str, column: str, identity: str, select: str) -> dict:
+        rows = _rest(settings, f"{table}?{column}=eq.{quote(identity, safe='')}&select={select}&limit=2", "GET")
+        if (not isinstance(rows, list) or len(rows) != 1
+                or not isinstance(rows[0], dict) or str(rows[0].get(column) or "") != identity):
+            raise NarrationVoiceConfigurationError(f"Exact narration {table} identity unavailable")
+        return rows[0]
+
+    content = exact_row("content_items", "airtable_record_id", content_id,
+                        "airtable_record_id,content_profile_id")
+    profile_id = str(content.get("content_profile_id") or "").strip()
+    if not profile_id:
+        raise NarrationVoiceConfigurationError(f"Content {content_id} has no linked narration profile")
+    profile = exact_row("content_profiles", "id", profile_id, "id,platform_setup")
+    setup = profile.get("platform_setup")
+    voice_id = str(setup.get("Default_Narration_Voice_ID") or "").strip() if isinstance(setup, dict) else ""
+    if not voice_id:
+        raise NarrationVoiceConfigurationError(f"Profile {profile_id} has no configured default narration voice ID")
+    return voice_id
 
 
 def _clean_api_key(raw: str) -> str:
