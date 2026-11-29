@@ -150,17 +150,19 @@ test("refuses a uniqueness conflict and never hides provider failure details",as
   },e=>e.status===409&&!String(e).includes("confidential"));
 });
 
-// Cloudflare Web API methods can require their native global receiver.
-test("default QA transport preserves the native global fetch receiver",async()=>{
+// Exercise the actual shared REST client rather than an injected ledger requester.
+test("default QA transport uses the shared REST client with exact bounded GET",async()=>{
   const original=globalThis.fetch;
   let requests=0;
   try {
     globalThis.fetch=async function(url,options){
-      assert.equal(this,globalThis);
       assert.equal(new URL(url).pathname,"/rest/v1/studio_qa_runs");
       assert.equal(options.method,"GET");
       assert.equal(options.redirect,"manual");
       assert.equal(options.headers.Prefer,"return=representation");
+      assert.equal(options.headers.apikey,ENV.SUPABASE_SERVICE_ROLE_KEY);
+      assert.equal(new URL(url).searchParams.get("limit"),"2");
+      assert.ok(options.signal instanceof AbortSignal);
       requests++;
       return json([sampleRun("bound")]);
     };
