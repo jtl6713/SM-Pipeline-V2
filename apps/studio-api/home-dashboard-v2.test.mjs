@@ -24,8 +24,8 @@ const fixture={source:'supabase',ideas:[idea(1,{production_mode:'automatic',prod
 ]};
 function build(filters={}){return buildDashboardSnapshot(fixture,profiles,{now,generation:'g',...filters});}
 const panel=(snap,name)=>snap.panels.find(p=>p.id===name);
-test('all seven panels share exact membership and disjoint donut counts',()=>{
- const snap=build();assert.equal(snap.panels.length,7);
+test('all twelve panels share exact membership and disjoint donut counts',()=>{
+ const snap=build();assert.equal(snap.panels.length,12);
  for(const p of snap.panels){
   const points=[p.total,...(p.segments||[]),...(p.points||[]),...(p.extras||[]),...(p.days||[]).flatMap(d=>[d.total,...d.segments])].filter(Boolean);
   for(const point of points){
@@ -171,4 +171,46 @@ test('cached profile work drawer cannot cross a selected profile, with exact fil
  assert.equal(result.status,200);assert.deepEqual(result.body.records.map(r=>r.id),[id(13)]);
  route.searchParams.set('metric','work_by_profile.output.'+miami);
  assert.equal((await dashboardV2Request(env,route,profiles,deps)).status,400);
+});
+
+test('additional panels distinguish unavailable evidence from verified empty observations',()=>{
+ const snap=build();
+ for(const id of ['publishing_performance','production_performance','agents','recovery_performance']){
+  const p=panel(snap,id);assert.equal(p.total.count,null);assert.equal(p.total.drilldown,null);
+  assert.ok(p.points.every(x=>x.count===null&&x.drilldown===null));
+ }
+ assert.match(panel(snap,'infrastructure_health').note,/additional infrastructure observation unavailable/);
+ const empty={...fixture,analytics:{from:now-604800000,to:now,publication:[],production:[],recovery:{records:[],events:[]}}};
+ const observed=buildDashboardSnapshot(empty,profiles,{now,generation:'g'});
+ assert.equal(panel(observed,'publishing_performance').total.count,0);
+ assert.equal(panel(observed,'recovery_performance').total.count,0);
+});
+test('history evidence stays separate from current inventory and retains exact cached profile scope',async()=>{
+ const publicRow=output(101,{profileId:miami,platform:'Instagram',output_status:'Published',publicationEvidence:'recorded_public',production_mode:'manual'});
+ const incomplete=output(102,{publicationEvidence:'stamp_only'});
+ const history={...fixture,analytics:{from:now-604800000,to:now,publication:[publicRow,incomplete],production:[publicRow,fixture.outputs[0]],recovery:{records:[publicRow,fixture.outputs[0]],events:[{outputId:publicRow.id,actor:'quality_agent',outcome:'Corrected'},{outputId:publicRow.id,actor:'automated-publication-reconciler',outcome:'Corrected'},{outputId:fixture.outputs[0].id,actor:'desk_agent',outcome:'Blocked'}]},infrastructure:{observedAt:now,runner:'healthy',outageActive:false,productionPaused:false,guardedScheduler:true}}};
+ const observed=buildDashboardSnapshot(history,profiles,{now,generation:'g'});
+ assert.equal(panel(observed,'production').total.count,2);
+ assert.equal(panel(observed,'publishing_performance').total.count,1);
+ assert.equal(panel(observed,'publishing_performance').extras[0].count,1);
+ assert.equal(panel(observed,'production_performance').total.count,2);
+ assert.equal(panel(observed,'agents').total.count,2);
+ assert.deepEqual(panel(observed,'agents').points.map(x=>x.count),[1,1,0]);
+ assert.deepEqual(panel(observed,'recovery_performance').points.map(x=>x.count),[1,1,0,0,0]);
+ assert.match(panel(observed,'infrastructure_health').note,/Runner health: healthy/);
+ const index=makeDashboardIndex(history,profiles,now,String(now)+'-00000000-0000-4000-8000-000000000000');
+ const filters={profileId:miami,platform:'Instagram',outputType:'Reel',mode:'manual',days:7};
+ const projected=projectDashboardIndex(index,filters);
+ const direct=buildDashboardSnapshot(history,profiles,{now,generation:'g',...filters});
+ const counts=s=>s.panels.flatMap(p=>[p.total,...(p.points||[]),...(p.extras||[])].filter(Boolean).map(x=>[x.drilldown?.metricId||x.label,x.count]));
+ assert.deepEqual(counts(projected),counts(direct));
+ assert.equal(panel(projected,'agents').total.count,1);
+ const env={STUDIO_MEDIA:bucketFixture()};
+ await refreshDashboardCache(env,profiles,{clock:()=>now,readSource:async()=>history});
+ const deps={clock:()=>now};
+ const agg=await dashboardV2Request(env,new URL('https://example.test/api/profiles/overview/v2?profile='+miami+'&platform=Instagram&mode=manual'),profiles,deps);
+ const route=new URL('https://example.test/api/profiles/overview/v2/records');
+ route.search=new URLSearchParams({generation:agg.body.generation,metric:'performance.recovery.corrected'});
+ const page=await dashboardV2Request(env,route,profiles,deps);
+ assert.equal(page.status,200);assert.equal(page.body.total,1);assert.deepEqual(page.body.records.map(r=>r.id),[publicRow.id]);
 });
