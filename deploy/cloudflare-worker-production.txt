@@ -1756,3 +1756,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-11-29 UTC — #3096 Worker 0.10.1069-archived-hold-mae-3096: independently recovered exact retired archive held-until evidence and original approval/media identities; proof-admitted rows join the existing single-owner bounded atomic MAE recovery tick. Full canonical reread, hold/response/identity guards, exact archived latest schedule, original and current clocks, prior fence checks, per-lane lease and immutable committed receipt. No runtime Airtable call, no new provider path, no old-slot replay, no counter reset. Protected owner/fence/media audit required before any proof admission.
 
 2026-11-29 UTC — #3096 Worker 0.10.1070: separate read-only discovery from the existing 30-second serial MAE transaction budget; preserve five-minute immutable tick, distinct lanes, exact evidence, circuit and no-replay guards. Emit committed count and discovery duration.
+
+2026-11-29 UTC — #3096 Worker 0.10.1071: exact archived Facebook Reel local Video Ready eligibility requires restored verified media, original hold proof, and committed future MAE receipt before first publish.
