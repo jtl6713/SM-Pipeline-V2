@@ -56,7 +56,10 @@ test("staged production never unblocks publishing or other cron inventory", () =
   const worker=readFileSync(new URL("worker.js",import.meta.url),"utf8");
   const block=worker.split('console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");')[1].split("// #2853: verified independent")[0];
   assert.match(block,/collectorCron === "\* \* \* \* \*"/);
-  assert.match(block,/maxCandidates: 2/);
+  assert.match(block,/maxCandidates: 4/);
+  assert.match(block,/!recoverySupabaseCircuitOpen\(\)/);
+  assert.match(block,/ctx\.waitUntil\(resumeStaleStudioProductionJobs/);
+  assert.match(block,/ctx\.waitUntil\(studioReadyProductionCronResume/);
   assert.match(block,/studioReadyProductionCronResume/);
   assert.match(block,/factoryBatchCronResume/);
   assert.doesNotMatch(block,/studioReconcileApprovedPublishes|studioDispatchApprovedPublish/);
@@ -114,4 +117,19 @@ test("exact retired incident requests cannot reenter producer enqueue", () => {
   assert.equal(windowsOutageRetiredRequest("recAAAAAAAAAAAAAA"),false);
   const source=readFileSync(new URL("worker-functions-01.mjs",import.meta.url),"utf8").split("export async function enqueueStudioProductionJob")[1];
   assert.ok(source.indexOf("windowsOutageRetiredRequest")<source.indexOf("options.force"));
+});
+
+ test("fresh-video minute scan preserves one shared provider budget and avoids duplicate five-minute scan", () => {
+  const source=readFileSync(new URL("worker.js",import.meta.url),"utf8");
+  const block=source.split('console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");')[1].split("// #2853: verified independent")[0];
+  const [minute,maintenance]=block.split("const maintenance = windowsOutageMaintenancePlan");
+  assert.match(minute,/collectorCron === "\* \* \* \* \*"/);
+  assert.match(minute,/WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen\(\)/);
+  assert.match(minute,/runStagedFreshVideoPublish\(env\)/);
+  assert.doesNotMatch(maintenance,/runStagedFreshVideoPublish/);
+  const provider=readFileSync(new URL("staged-fresh-video-publish.mjs",import.meta.url),"utf8");
+  assert.match(provider,/FRESH_VIDEO_TICK_PREFIX\+slot/);
+  assert.match(provider,/await claim\(bucket,tick,/);
+  assert.match(provider,/await claim\(bucket,key,marker\)/);
+  assert.match(provider,/Math\.floor\(enteredAt\/300000\)!==slot/);
 });

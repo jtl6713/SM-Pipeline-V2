@@ -14,7 +14,7 @@ import { dedicatedProductionRoute, dedicatedProductionRoutesEnabled, dedicatedRo
 import { dedicatedVibeIntakeEnabled } from "./vibe-dedicated-intake.mjs";
 import {readFactoryReviewResolve,readFactoryReviewResolveReceipt} from "./factory-review-resolve.mjs";
 import { handleAdminPublishingHolds } from "./admin-publishing-holds.mjs";
-import { supabaseRest as adminHoldSupabaseRest } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest as adminHoldSupabaseRest, supabaseCircuitOpen as recoverySupabaseCircuitOpen } from "./supabase-pipeline-reads.mjs";
 import {
   shouldRunQualityFactoryHandoffCron,
   runQualityFactoryHandoffCron,
@@ -1465,7 +1465,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1064-serial-mae-throughput-3159",
+          version: "0.10.1065-independent-recovery-cadence-3159",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 6, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4762,14 +4762,23 @@ export default {
       // existing authenticated Factory approvals. All other scheduled paths,
       // including publisher reconciliation and provider continuations, stay off.
       if (!windowsOutageProductionPaused() && collectorCron === "* * * * *" && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
-        ctx.waitUntil((async () => {
-          try {
-            if (collectorMinute % 5 === 2 && env.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false") {
-              await resumeStaleStudioProductionJobs(env, { maxCandidates: 2, scheduledTime: scheduledAt || Date.now() });
-            }
-            await studioReadyProductionCronResume(env, ctx);
-          } catch (error) { console.warn("3159 staged production recovery deferred", String(error?.message || error)); }
-        })());
+        // Restore the ordinary four-candidate watchdog scan, independently of
+        // ready-to-produce dispatch. The Runner governor still owns the same
+        // producer concurrency, queue leases and retry limits.
+        if (collectorMinute % 5 === 2 && env.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false" && !recoverySupabaseCircuitOpen()) {
+          ctx.waitUntil(resumeStaleStudioProductionJobs(env, { maxCandidates: 4, scheduledTime: scheduledAt || Date.now() })
+            .catch(error => console.warn("3159 staged production watchdog deferred", String(error?.message || error))));
+        }
+        ctx.waitUntil(studioReadyProductionCronResume(env, ctx)
+          .catch(error => console.warn("3159 staged production recovery deferred", String(error?.message || error))));
+        // Scan fresh due slots on the minute trigger instead of only once per
+        // five-minute window. The existing shared immutable provider tick and
+        // initial-dispatch fence still permit at most one initial provider call.
+        if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
+          ctx.waitUntil(runStagedFreshVideoPublish(env)
+            .then(result=>console.info("3159 staged fresh video",JSON.stringify(result)))
+            .catch(()=>console.warn("3159 staged fresh video unavailable; no replay")));
+        }
         ctx.waitUntil(factoryBatchCronResume(env, ctx).catch(error => console.warn("3159 staged Factory recovery deferred", String(error?.message || error))));
         // Stage 3B: one independently fenced native-gallery active at a time.
         // The next output is admitted only after exact prior public receipt proof.
@@ -4828,9 +4837,6 @@ export default {
       // branch below remains unreachable while the incident watermark is null.
       const maintenance = windowsOutageMaintenancePlan(collectorCron, scheduledAt);
       if (maintenance && !windowsOutageProductionPaused() && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
-        if (maintenance !== "daily") ctx.waitUntil(runStagedFreshVideoPublish(env)
-          .then(result=>console.info("3159 staged fresh video",JSON.stringify(result)))
-          .catch(()=>console.warn("3159 staged fresh video unavailable; no replay")));
         ctx.waitUntil((async () => {
           const summary = { cadence: maintenance, tasks: {} };
           const task = async (name, fn) => {
