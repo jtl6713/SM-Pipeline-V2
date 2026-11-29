@@ -5796,6 +5796,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       metrics.ideas = counted.total;
       if (commitIdeas) rememberOverviewIdeaCount(profile.id, ideasCount, "supabase");
     } else if (ideaCounts.has(String(profile.id))) {
+      // Reuse last-good Ideas counts only when no complete fresh idea pack is available.
       ideasCount = ideaCounts.get(String(profile.id));
       ideasSource = studioProfilesOverviewCache.ideasSource || "snapshot";
     }
@@ -7218,7 +7219,6 @@ export async function repairPulseP1TestSelector(env, lease, input, action) {
     if (failure || !restored) {
       try { await repairCloseLease(env, lease, "failed", { reason: "p1-test-selector-pulse-failed", scenario_stopped: stop?.inactive === true, selector_restored: restored, error: failure || "restore verification failed" }); } catch {}
     } else {
-      // Reuse last-good Ideas counts only when no complete fresh idea pack is available.
       try { await repairCloseLease(env, lease, "released", { reason: "p1-test-selector-one-run-complete", scenario_stopped: true, selector_restored: true, exact_content_item_record_id: recordId, operations_used: lease.operations_used, runs_used: lease.runs_used }); } catch {}
     }
   }
