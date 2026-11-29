@@ -992,3 +992,5 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-11-29 UTC — #3289 UI 0.6.1115-home-chart-legends: explicit matching swatches for donut, horizontal bar, and upcoming MAE chart legends; distinct shades for repeated status tones. Preserve chart clicks and original comparison grid; no Worker or operational changes.
 
 2026-11-29 UTC — #3289 UI 0.6.1116: release merged #3318 fast cached Home dashboard after protected Worker deployment 46279735597 attempt 2 success. Preserve Table View and exact drilldowns; no production lifecycle or publication changes. Require protected Pages version and custom-domain verification. Dashboard cache readback and timing acceptance tracked separately in #3289.
+
+2026-11-29 UTC — #3334 UI 0.6.1117-candidate-media-3334, merged #3339 (30/30 CI). Protected Worker deployment 46293141612 completed successfully, with live source/binding/authentication verification. Release candidate-only media selection, new photo upload, image search and listening controls. Preserve #3094 routing, acquisition holds and all publishing authority; require protected custom-domain BUILD_ID verification.
