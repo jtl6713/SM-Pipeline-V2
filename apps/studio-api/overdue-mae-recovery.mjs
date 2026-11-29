@@ -6,7 +6,7 @@ import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { factoryBatchLock, factoryBatchUnlock } from "./factory-approval-queue.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
-import { scheduleReservationLaneEnabled } from "./schedule-reservation-authority.mjs";
+import { scheduleReservationLaneEnabled, readScheduleReservationLane, scheduleReservationId } from "./schedule-reservation-authority.mjs";
 import { supabaseRest, studioWriteSource, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 import { WINDOWS_OUTAGE_STARTED_AT } from "./windows-outage-control.mjs";
 import { MAE_SCHEDULE_GAP_MS, maeScheduleLaneKey } from "./mae-schedule.mjs";
@@ -246,9 +246,36 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
 }
 
 
+// Read-only classification before consuming the scarce recovery tick or checked
+// marker. The atomic transaction remains the only authority to acquire a lane.
+export function outageMaeLaneObservation(entry, status) {
+  if (!status || status.ok!==true || status.bypass===true || status.schema!=="studio.schedule-reservation-lane.1")
+    return {reason:"reservation_status_unavailable"};
+  const lane=status.lane;
+  if (lane && (lane.content_profile_id!==entry.profileId || lane.platform!==String(entry.row.platform).toLowerCase()))
+    return {reason:"reservation_lane_identity_mismatch"};
+  const lock=status.lock, active=status.active_reservation;
+  const op="outage-mae-3159:"+entry.row.airtable_record_id+":"+String(entry.row.scheduled_post_date);
+  const exact=scheduleReservationId(entry.row.airtable_record_id,op);
+  const recent=(status.recent_reservations||[]).some(r=>r.reservation_id===exact);
+  const observation={
+    lane_state:typeof lock?.state==="string"?lock.state:"Unoccupied",
+    generation:Number.isSafeInteger(status.generation)?status.generation:0,
+    exact_active:active?.reservation_id===exact,
+    exact_committed:recent,
+    quarantined:Boolean(status.quarantine)||lock?.state==="Recovery Required"||
+      (lock?.state==="Verifying"&&lock?.lease_expired===true),
+  };
+  if (observation.quarantined) return {...observation,reason:"reservation_lane_quarantined"};
+  if (recent) return {...observation,reason:"exact_reservation_already_committed"};
+  if (lock?.owner_operation_id && lock.lease_expired!==true)
+    return {...observation,reason:"reservation_lane_busy"};
+  return {...observation,reason:"reservation_lane_available"};
+}
+
 // One new reservation per five-minute window, no provider calls. The exact
 // original authenticated approval is retained; pending commits are never replayed.
-export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseApprovalRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)}={}) {
+export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseApprovalRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args)}={}) {
   if(env.STUDIO_3159_OUTAGE_MAE_DISABLED==="true"||!sourceOk()||!env.STUDIO_MEDIA)return {status:"unavailable",reason:"canonical_source_required"};
   const at=now(),bucket=env.STUDIO_MEDIA,prefix="studio/state/3159-outage-mae/v1/";
   if(!Number.isFinite(at)||!Number.isInteger(horizonDays)||horizonDays<1||horizonDays>90)return {status:"unavailable",reason:"verified_schedule_context_required"};
@@ -263,23 +290,50 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     const found=await bucket.get(key);
     return !!found&&JSON.stringify(JSON.parse(await found.text()))===JSON.stringify(receipt);
   };
-  const blocked={};
+  const blocked={}, candidate_diagnostics=[], laneCache=new Map();
+  const recordDiagnostic=(entry,reason,extra={})=>{
+    blocked[reason]=(blocked[reason]||0)+1;
+    if(Number.isSafeInteger(entry?.row?.output_number)&&entry.row.output_number>0)
+      candidate_diagnostics.push({output:entry.row.output_number,reason,...extra});
+  };
+  let selected=null;
+  const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
   for(let offset=0;offset<ids.length;offset+=20){
     const entries=await read(ids.slice(offset,offset+20));
     for(const id of ids.slice(offset,offset+20)){
       const entry=entries.get(id),evidence=outageUnattemptedEvidence(entry,at);
-      if(!evidence.ok)continue;
+      if(!evidence.ok){recordDiagnostic(entry,evidence.reason);continue;}
       const selector=outageMaeSelectorPreflight(entry.row,{bodyCas:env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"});
-      if(!selector.ok){blocked[selector.reason]=(blocked[selector.reason]||0)+1;continue;}
-      const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
-      if(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"))continue;
-      if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used"};
-      if(!await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour}))return {status:"budget_used"};
-      try{
-        const result=await recover(id,{horizonDays,now,outageUnattempted:true});
-        return {status:result.rescheduled===true?"rescheduled":"deferred",id,output:entry.row.output_number,reason:result.skipped||null,scheduled_for:result.scheduled_for||null,blocked};
-      }catch(error){return {status:"transaction_unconfirmed_no_replay",id,output:entry.row.output_number,...outageMaeSafeFailure(error),blocked};}
+      if(!selector.ok){recordDiagnostic(entry,selector.reason);continue;}
+      if(!laneEnabled(entry.profileId,entry.row.platform)){
+        recordDiagnostic(entry,"atomic_lane_not_enabled");continue;
+      }
+      const laneKey=entry.profileId+"::"+entry.row.platform;
+      if(!laneCache.has(laneKey)){
+        try{laneCache.set(laneKey,await readLane({content_profile_id:entry.profileId,platform:entry.row.platform}));}
+        catch{laneCache.set(laneKey,null);}
+      }
+      const observation=outageMaeLaneObservation(entry,laneCache.get(laneKey));
+      const {reason:laneReason,...laneDetails}=observation;
+      const checked=Boolean(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"));
+      if(laneReason!=="reservation_lane_available"){
+        recordDiagnostic(entry,laneReason,{checked_this_hour:checked,...laneDetails});continue;
+      }
+      if(checked){recordDiagnostic(entry,"checked_this_hour",laneDetails);continue;}
+      if(await bucket.get("studio/state/initial-publish-fence/v1/"+id+".json")){
+        recordDiagnostic(entry,"prior_fenced_dispatch_requires_provider_reconciliation",laneDetails);continue;
+      }
+      if(!selected){selected={id,entry};recordDiagnostic(entry,"selected_for_atomic_recovery",laneDetails);}
+      else recordDiagnostic(entry,"eligible_next_tick",laneDetails);
     }
   }
-  return {status:"no_eligible_missed_video",inspected:ids.length,blocked};
+  const diagnostics={inspected:ids.length,blocked,candidate_diagnostics};
+  if(!selected)return {status:"no_eligible_missed_video",...diagnostics};
+  const {id,entry}=selected;
+  if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used",...diagnostics};
+  if(!await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour}))return {status:"budget_used",...diagnostics};
+  try{
+    const result=await recover(id,{horizonDays,now,outageUnattempted:true});
+    return {status:result.rescheduled===true?"rescheduled":"deferred",id,output:entry.row.output_number,reason:result.skipped||null,scheduled_for:result.scheduled_for||null,...diagnostics};
+  }catch(error){return {status:"transaction_unconfirmed_no_replay",id,output:entry.row.output_number,...outageMaeSafeFailure(error),...diagnostics};}
 }
