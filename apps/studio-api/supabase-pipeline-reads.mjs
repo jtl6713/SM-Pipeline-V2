@@ -4246,7 +4246,12 @@ export function validateExceptionObservation(receipt,id,now=Date.now()) {
   const observed=Date.parse(receipt?.observed_at),expires=Date.parse(receipt?.expires_at);
   if (receipt?.id!==id || !Number.isInteger(receipt.row_count) || receipt.row_count<1
       || receipt.row_count>12000 || !Number.isFinite(observed) || observed>now+5000
-      || !Number.isFinite(expires) || expires<=now || expires-observed!==900000)
+      || !Number.isFinite(expires) || expires<=now || expires-observed!==900000
+      || !receipt.scope_counts || !Number.isInteger(receipt.scope_counts.failed) || !Number.isInteger(receipt.scope_counts.due)
+      || receipt.scope_counts.failed<0 || receipt.scope_counts.due<0 || receipt.scope_counts.failed>receipt.row_count || receipt.scope_counts.due>receipt.row_count
+      || !receipt.scope_counts.home || typeof receipt.scope_counts.home!=="object" || Array.isArray(receipt.scope_counts.home)
+      || Object.entries(receipt.scope_counts.home).some(([id,n])=>!/^rec[A-Za-z0-9]{14}$/.test(id)||!Number.isInteger(n)||n<0||n>receipt.row_count)
+      || Object.values(receipt.scope_counts.home).reduce((n,v)=>n+v,0)>receipt.row_count)
     throw new Error("Incomplete or expired frozen output observation");
   return receipt;
 }
@@ -4255,7 +4260,7 @@ export async function readSupabaseExceptionObservation(env,id) {
       || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
     throw new Error("Invalid observation identity or authority");
   const rows=await supabaseRest(env,"studio_exception_observations?id=eq."+id
-    +"&select=id,observed_at,expires_at,row_count,home_snapshot&limit=2");
+    +"&select=id,observed_at,expires_at,row_count,scope_counts,home_snapshot&limit=2");
   if (!Array.isArray(rows) || rows.length!==1) throw new Error("Exact observation unavailable");
   return validateExceptionObservation(rows[0],id);
 }
@@ -4276,7 +4281,7 @@ export async function listSupabaseExceptionObservationPage(env,observation,{limi
   if (!Number.isInteger(start)||start<0||start>12000) throw new Error("Invalid observation page cursor");
   const filters={all:"",home:"&home_open=eq.true",failed:"&qa_failed_candidate=eq.true",due:"&qa_due_candidate=eq.true"};
   if (!Object.hasOwn(filters,scope)) throw new Error("Invalid observation scope");
-  if (profileId!==null && (scope!=="home"||!/^rec[A-Za-z0-9]{14}$/.test(profileId)))
+  if ((scope==="home" && !profileId) || (profileId!==null && (scope!=="home"||!/^rec[A-Za-z0-9]{14}$/.test(profileId))))
     throw new Error("Invalid observation profile scope");
   const query="studio_exception_observation_rows?observation_id=eq."+observation.id+filters[scope]
     +(profileId?"&profile_record_id=eq."+encodeURIComponent(profileId):"")
@@ -4293,11 +4298,11 @@ export async function listSupabaseExceptionObservationPage(env,observation,{limi
   });
   if (scope==="all" && rows.some((row,i)=>row.ordinal!==start+i+1))
     throw new Error("Incomplete frozen observation page");
-  if (scope==="all" && records.length!==Math.min(size,Math.max(0,observation.row_count-start)))
+  const expected=scope==="all"?observation.row_count:scope==="home"?(observation.scope_counts.home[profileId]||0):observation.scope_counts[scope];
+  if (records.length!==Math.min(size,Math.max(0,expected-start)))
     throw new Error("Frozen observation row count mismatch");
   const shaped=scope==="failed"?records.filter(row=>supabaseOutputMatchesHomeFailure(row.fields)):records;
-  return {records:shaped,offset:rows.length===size&&start+size<12000&&
-    (scope!=="all"||start+size<observation.row_count)?String(start+size):null};
+  return {records:shaped,offset:start+size<expected?String(start+size):null};
 }
 /** One page of a Platform Output census. Offset is a raw row count. */
 export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 0, filterFormula = "" } = {}) {
