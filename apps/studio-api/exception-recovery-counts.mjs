@@ -5,6 +5,7 @@
  */
 import {homeApprovedExceptionKind,homeIsUnpublishedFailure,homeOutputContribution} from "./profile-summary-classification.mjs";
 import {classifyOverdueProviderEvidence} from "./overdue-provider-evidence.mjs";
+import {deletedOutputAuthority} from "./supabase-pipeline-reads.mjs";
 const bool=v=>v===true;
 const mappedProfile=row=>Array.isArray(row?.fields?.Content_Profile) ? String(row.fields.Content_Profile[0]||"") : "";
 const blank=()=>({outputs:0,approved_past_due:0,approved_missing_date:0,failed:0,manual_action_required:0,held_deferred:0});
@@ -15,6 +16,7 @@ export function reconcileExceptionCensus(rawRows,mapOutput,{atMs=Date.now(),qaFa
   const homeFailed=new Set(),homeDue=new Set();
   const byPlatform={};
   const exceptionItems=[];
+  const retiredSourceRows=[];
   let unverifiedRemoteIds=0;
   const overdueRecoveryLanes={};
   const overdueProviderEvidenceLanes={};
@@ -33,6 +35,15 @@ export function reconcileExceptionCensus(rawRows,mapOutput,{atMs=Date.now(),qaFa
     const p=byProfile.get(profile)||blank();
     const platform=String(mapped.platform||"Unknown");
     const plat=byPlatform[platform]||blank();
+    const retirement=deletedOutputAuthority(row);
+    if(retirement){
+      // Count the physical row for source coverage, but never turn an explicitly
+      // deleted output into an actionable exception or provider retry candidate.
+      for(const counter of [totals,p,plat]) counter.outputs++;
+      byProfile.set(profile,p);byPlatform[platform]=plat;
+      retiredSourceRows.push({record_id:row.id,profile_id:profile,reason:retirement});
+      continue;
+    }
     const kind=homeApprovedExceptionKind(mapped,atMs);
     const failed=homeIsUnpublishedFailure(mapped);
     const manual=homeOutputContribution(mapped,atMs).manual_action_required>0;
@@ -141,6 +152,7 @@ export function reconcileExceptionCensus(rawRows,mapOutput,{atMs=Date.now(),qaFa
     status:"complete_census",source:["supabase","airtable"].includes(source)?source:"unknown",scan_completed_at:new Date(atMs).toISOString(),
     semantics:"home-pipeline-canonical-predicates",source_row_count:seen.size,
     totals,by_profile:Object.fromEntries(byProfile),by_platform:byPlatform,
+    retired_source_rows:retiredSourceRows,retired_source_count:retiredSourceRows.length,
     comparisons:{failed:compare(homeFailed,qaFailed),approved_past_due:compare(homeDue,qaPastDue)},
     exception_items:exceptionItems.sort((a,b)=>{
       const priority=x=>x.categories.includes("failed")?4:x.categories.includes("approved_past_due")?3:x.categories.includes("remote_identity_unverified")?2:1;

@@ -7902,15 +7902,20 @@ export function collapseSupersededSiblingOutputs(records) {
   return records.filter((_, index) => !drop.has(index));
 }
 
+// Explicit historical deletion authority only. Never infer retirement from
+// a sibling rank, status, title, missing receipt, or current publishing error.
+export function deletedOutputAuthority(row) {
+  if (deletedDuplicateOutputIdSet.has(String(row?.id || ""))) return "deleted_output_record_id";
+  const outputNumber = recordOutputNumber(row);
+  if (outputNumber && deletedDuplicateOutputNumberSet.has(outputNumber)) return "deleted_output_number";
+  const contentId = recordContentId(row);
+  if (deletedDuplicateContentIdSet.has(contentId)) return "deleted_parent_record_id";
+  return null;
+}
+
 export function stripDeletedDuplicateOutputRecords(records) {
   if (!Array.isArray(records) || !records.length) return records;
-  const filtered = records.filter((row) => {
-    if (deletedDuplicateOutputIdSet.has(String(row?.id || ""))) return false;
-    const outputNumber = recordOutputNumber(row);
-    if (outputNumber && deletedDuplicateOutputNumberSet.has(outputNumber)) return false;
-    const contentId = recordContentId(row);
-    return !deletedDuplicateContentIdSet.has(contentId);
-  });
+  const filtered = records.filter((row) => !deletedOutputAuthority(row));
   const next = collapseSupersededSiblingOutputs(filtered);
   return next.length === records.length ? records : next;
 }

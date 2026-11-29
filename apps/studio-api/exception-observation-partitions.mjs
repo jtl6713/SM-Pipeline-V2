@@ -4,7 +4,7 @@ import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
 import { classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
 export const FROZEN_OBSERVATION_SCHEMA_VERSION = "studio-exception-observation-v1";
 export const FROZEN_CENSUS_PARTITION_ROWS = 500;
-export const FROZEN_CENSUS_CLASSIFICATION_VERSION = "home-pipeline-canonical-v1";
+export const FROZEN_CENSUS_CLASSIFICATION_VERSION = "home-pipeline-canonical-v2";
 const validId = v => /^rec[A-Za-z0-9]{14}$/.test(String(v||""));
 const counterKeys = ["outputs","approved_past_due","approved_missing_date","failed","manual_action_required","held_deferred"];
 const fail = reason => { throw new Error("Frozen census partition: "+reason); };
@@ -28,7 +28,7 @@ export function mergeFrozenCensusPartitions(parts,{observationId,observedAt,rowC
   const at=Date.parse(observedAt);
   if(!Number.isFinite(at)) fail("invalid observation clock");
   const totals={},by_profile=Object.create(null),by_platform=Object.create(null);
-  const exception_items=[],overdue_provider_evidence_cases=[],overdue_recovery_lanes=Object.create(null),overdue_provider_evidence_lanes=Object.create(null);
+  const retired_source_rows=[],exception_items=[],overdue_provider_evidence_cases=[],overdue_recovery_lanes=Object.create(null),overdue_provider_evidence_lanes=Object.create(null);
   let start=0,unverified_remote_ids=0,home=null;
   const seen=new Set(),coverage=[];
   for(const p of parts){
@@ -51,6 +51,12 @@ export function mergeFrozenCensusPartitions(parts,{observationId,observedAt,rowC
       coveredProfiles[x.profile_id]=(coveredProfiles[x.profile_id]||0)+1;
       profileById.set(x.record_id,x.profile_id);
     }
+    if(!Array.isArray(p.retired_source_rows)||p.retired_source_rows.length!==p.retired_source_count||
+      new Set(p.retired_source_rows.map(x=>x.record_id)).size!==p.retired_source_rows.length||
+      p.retired_source_rows.some(x=>!ids.has(x.record_id)||x.profile_id!==profileById.get(x.record_id)||
+        !["deleted_output_record_id","deleted_output_number","deleted_parent_record_id"].includes(x.reason)||
+        p.exception_items.some(y=>y.record_id===x.record_id)||p.overdue_provider_evidence_cases.some(y=>y.record_id===x.record_id))) fail("invalid retired source evidence");
+    retired_source_rows.push(...p.retired_source_rows);
     for(const item of [...p.exception_items,...p.overdue_provider_evidence_cases]){
       if(item.profile_id!==profileById.get(item.record_id)) fail("case profile identity mismatch");
     }
@@ -91,7 +97,7 @@ export function mergeFrozenCensusPartitions(parts,{observationId,observedAt,rowC
   if(!Array.isArray(home?.rows)||home.rows.length!==4||new Set(home.rows.map(x=>x.id)).size!==4||home.rows.some(x=>!Object.hasOwn(by_profile,x.id))) fail("Home profile membership mismatch");
   const census={status:"complete_census",source:"supabase",scan_completed_at:new Date(at).toISOString(),source_row_count:rowCount,
     observation_id:observationId,observation_boundary:"supabase_frozen_mvcc",schema_version:FROZEN_OBSERVATION_SCHEMA_VERSION,classification_version:FROZEN_CENSUS_CLASSIFICATION_VERSION,
-    totals,by_profile,by_platform,exception_items,exception_items_count:exception_items.length,exception_items_truncated:false,
+    totals,by_profile,by_platform,retired_source_rows,retired_source_count:retired_source_rows.length,exception_items,exception_items_count:exception_items.length,exception_items_truncated:false,
     overdue_provider_evidence_cases,overdue_provider_evidence_count:overdue_provider_evidence_cases.length,overdue_provider_evidence_cases_truncated:false,
     unverified_remote_ids,overdue_recovery_lanes,overdue_provider_evidence_lanes,read_only:true,
     census_cache_status:"not_written_frozen_observation",partitions:parts.length,coverage};
@@ -135,7 +141,7 @@ async function readFrozenPartition({observation,partitionStart,pageOutputs,mapOu
 /** Canonical census evaluates only one bounded page at a time. */
 export async function buildFrozenCensusPartition(options) {
   const totals={},by_profile=Object.create(null),by_platform=Object.create(null);
-  const exception_items=[],overdue_provider_evidence_cases=[],overdue_recovery_lanes=Object.create(null),overdue_provider_evidence_lanes=Object.create(null);
+  const retired_source_rows=[],exception_items=[],overdue_provider_evidence_cases=[],overdue_recovery_lanes=Object.create(null),overdue_provider_evidence_lanes=Object.create(null);
   let unverified_remote_ids=0;
   const manifest=await readFrozenPartition(options,(records,at)=>{
     const c=reconcileExceptionCensus(records,options.mapOutput,{atMs:at,source:"supabase"});
@@ -143,10 +149,11 @@ export async function buildFrozenCensusPartition(options) {
       c.overdue_provider_evidence_cases_truncated!==false) fail("incomplete partition classification");
     addCounters(totals,c.totals,counterKeys);addGroup(by_profile,c.by_profile);addGroup(by_platform,c.by_platform);
     addCounters(overdue_recovery_lanes,c.overdue_recovery_lanes);addCounters(overdue_provider_evidence_lanes,c.overdue_provider_evidence_lanes);
+    retired_source_rows.push(...c.retired_source_rows);
     exception_items.push(...c.exception_items);overdue_provider_evidence_cases.push(...c.overdue_provider_evidence_cases);
     unverified_remote_ids+=c.unverified_remote_ids;
   });
-  return {...manifest,status:"complete_partition",totals,by_profile,by_platform,
+  return {...manifest,status:"complete_partition",totals,by_profile,by_platform,retired_source_rows,retired_source_count:retired_source_rows.length,
     exception_items,exception_items_count:exception_items.length,exception_items_truncated:false,
     overdue_provider_evidence_cases,overdue_provider_evidence_count:overdue_provider_evidence_cases.length,
     overdue_provider_evidence_cases_truncated:false,overdue_provider_evidence_lanes,overdue_recovery_lanes,unverified_remote_ids};
