@@ -93,3 +93,25 @@ test("rolling pointer uses compare and swap and rejects replay or lost ownership
  assert.equal(await advanceVerifiedGalleryCanary(bucket,"active",{etag:"e1"},first,second),false);
  assert.equal(writes,1);assert.deepEqual(stored,second);
 });
+
+test("#3159 exact original future gallery hold is distinct from a prior provider attempt",()=>{
+ const e=fresh();
+ const f=e.record.fields;
+ f.Studio_Publish_Dispatch_Count=1;
+ f.Studio_Publish_Dispatch_At="2026-11-17T03:00:00.000Z";
+ f.Studio_Publish_Dispatch_Note="held until "+e.row.scheduled_post_date;
+ assert.equal(stagedGalleryCandidate(e,now).originalHold,true);
+ for(const [key,value] of [
+   ["Studio_Publish_Dispatch_Note",""],
+   ["Studio_Publish_Dispatch_Note","held until 2026-11-29T20:00:00.000Z"],
+   ["Studio_Publish_Dispatch_Count",2],["Publish_Attempt_Count",1],
+   ["Last_Publish_Attempt_At","2026-11-17T03:01:00Z"],
+   ["SM_FB_Original_Photo_Stories_20261122",{verified_page_story_ids:["123_456"]}]
+ ]){
+   const copy=structuredClone(e);copy.record.fields[key]=value;
+   assert.equal(stagedGalleryCandidate(copy,now).ok,false,key);
+ }
+ const missing=structuredClone(e);missing.row.studio_scheduled_at=null;
+ assert.equal(stagedGalleryCandidate(missing,now).ok,false,"typed date still required for gallery continuation");
+ assert.equal(stagedGalleryCandidate(e,now+300000).ok,false,"no missed-slot replay");
+});

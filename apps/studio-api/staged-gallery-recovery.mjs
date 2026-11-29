@@ -1,6 +1,6 @@
 // #3159: temporary, narrow future-slot native gallery recovery. The general outage
 // fence and the normal broad provider reconciler remain unchanged.
-import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
@@ -48,12 +48,17 @@ export function stagedGalleryCandidate(entry, now, marker=null) {
   // No lock age guessing, automatic retry/reset or old attempt reopening.
   if (present(val(record,"Publish_Locked_By")) || present(val(record,"Publish_Locked_At"))) return reject("publish_lock_present");
   if (!marker) {
+    // The exact Nov17 scheduled-hold stamp is positive evidence that the
+    // original approval returned before provider planning. A missing note,
+    // moved date, prior provider side effect or stale slot is never equivalent.
+    const gate=assessFreshSupabasePublish(record,{nowMs:now,originalFutureHoldCutoff:GALLERY_STAGE_CUTOFF});
+    const originalHold=gate.eligible&&gate.reason==="original_scheduled_hold_first_publish"&&exactOriginalScheduledHold(record);
     if (now-due>FIVE || r.platform_post_url || r.platform_publish_response && Object.keys(r.platform_publish_response).length ||
-        Number(val(record,"Studio_Publish_Dispatch_Count")||0)!==0 ||
         Number(val(record,"Publish_Attempt_Count")||0)!==0 ||
-        assessFreshSupabasePublish(record,{nowMs:now}).reason!=="fresh_approved_due_unattempted")
+        !gate.eligible || !(gate.reason==="fresh_approved_due_unattempted" || originalHold) ||
+        (Number(val(record,"Studio_Publish_Dispatch_Count")||0)!==0&&!originalHold))
       return reject("not_fresh_first_dispatch");
-    return {ok:true,stage:ig?"ap0c":"fb0",due,initial:true};
+    return {ok:true,stage:ig?"ap0c":"fb0",due,initial:true,...(originalHold?{originalHold:true}:{})};
   }
   if (marker.version!=="3159-gallery-v1" || marker.output_record_id!==record.id ||
       marker.profile_id!==entry.profileId || marker.due_ms!==due ||
@@ -304,7 +309,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
           if(!admitted)return {status:"blocked",reason:"single_canary_already_reserved"};
           const proof={version:"3159-gallery-v1",output_record_id:id,profile_id:entry.profileId,due_ms:decision.due,
             asset_revision:r.asset_set_revision??null,package_sha256:hash,started_ms:now(),account:evidence.account,
-            state:"dispatch_entered",requires_provider_reconciliation_before_reentry:true};
+            state:"dispatch_entered",...(decision.originalHold?{original_scheduled_hold:true}:{}),requires_provider_reconciliation_before_reentry:true};
           if(!await claim(bucket,markerKey(id),proof))return {status:"blocked",reason:"initial_fence_unverified"};
           if(r.publish_status!=="Ready to Publish")await promote(entry.record);
           const latest=await load(id);
