@@ -155,7 +155,7 @@ function mount(){
  }
  function open(d,label){
   if(!d)return;
-  selected={descriptor:d,label};drawerTitle.textContent=label;drawerBody.replaceChildren(node('p','Loading exact records…'));
+  selected={descriptor:d,label,observedAt:snapshot?.observedAt};drawerTitle.textContent=label;drawerBody.replaceChildren(node('p','Loading exact records…'));
   if(!drawer.open)drawer.showModal();
   page(0);
  }
@@ -183,7 +183,7 @@ function mount(){
       if(selector.value!==record.profileId){selector.value=record.profileId;selector.dispatchEvent(new Event('change',{bubbles:true}));}
       if(selector.value!==record.profileId)throw Error('Profile switch was cancelled');
       if(productionDetail){
-       openDashboardProductionRecord(record,p?.name||record.profileId,snapshot?.observedAt,drawer);
+       openDashboardProductionRecord(record,p?.name||record.profileId,selection.observedAt,drawer);
        return;
       }
       const fn=record.entity==='idea'?window.StudioOpenIdeaById:window.StudioOpenPipelineOutputById;
