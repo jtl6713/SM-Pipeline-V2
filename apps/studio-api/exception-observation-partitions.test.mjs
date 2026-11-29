@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {FROZEN_CENSUS_PARTITION_ROWS as SIZE,FROZEN_CENSUS_CLASSIFICATION_VERSION as VERSION,mergeFrozenCensusPartitions} from "./exception-observation-partitions.mjs";
+import {FROZEN_CENSUS_PARTITION_ROWS as SIZE,FROZEN_CENSUS_CLASSIFICATION_VERSION as VERSION,mergeFrozenCensusPartitions,buildFrozenCensusPartition} from "./exception-observation-partitions.mjs";
 const at=Date.parse("2026-11-29T19:00:00Z"), observedAt=new Date(at).toISOString(), observationId="fixture-observation",rowCount=SIZE+4;
 const id=n=>"rec"+String(n).padStart(14,"0");
 const profiles=Array.from({length:4},(_,i)=>id(9000+i));
@@ -78,4 +78,35 @@ test("valid overdue case preserves exact ID and profile across partitions",()=>{
  assert.equal(c.totals.approved_past_due,1);
  assert.deepEqual(c.exception_items,a.exception_items);
  assert.equal(c.home_snapshot_comparison.status,"mismatch");
+});
+
+const observation={id:observationId,observed_at:observedAt,row_count:rowCount,home_snapshot};
+const mapOutput=row=>({id:row.id,platform:"YouTube",studio_state:"Published",output_status:"Published",published_at:observedAt});
+function fakePage({offset,limit}){
+ const coverage=Array.from({length:limit},(_,i)=>({ordinal:offset+i+1,record_id:id(offset+i+1),profile_id:profiles[(offset+i)%4],updated_at:observedAt}));
+ return {coverage,records:coverage.map(x=>({id:x.record_id,fields:{Content_Profile:[x.profile_id],Platform:"YouTube",Output_Status:"Published",Published_At:observedAt}})),offset:offset+limit<rowCount?String(offset+limit):null};
+}
+test("partition producer never requests more than 100 records or crosses its interval",async()=>{
+ const calls=[];
+ const pageOutputs=async opts=>{calls.push(opts);return fakePage(opts);};
+ const a=await buildFrozenCensusPartition({observation,partitionStart:0,pageOutputs,mapOutput});
+ assert.equal(a.coverage.length,SIZE);
+ assert.deepEqual(calls.map(x=>x.offset),[0,100,200,300,400]);
+ assert.ok(calls.every(x=>x.limit<=100&&x.scope==="all"));
+ const b=await buildFrozenCensusPartition({observation,partitionStart:SIZE,pageOutputs,mapOutput});
+ assert.equal(b.coverage.length,4);
+ assert.equal(mergeFrozenCensusPartitions([a,b],opts).source_row_count,rowCount);
+});
+test("partition producer fails closed on a truncated page, bad cursor or wrong profile",async()=>{
+ for(const mutate of [
+  p=>p.coverage.pop(),
+  p=>{p.offset="999";},
+  p=>{p.records[0].fields.Content_Profile=[profiles[1]];},
+  p=>{p.coverage[0].updated_at=null;},
+ ]){
+  await assert.rejects(buildFrozenCensusPartition({observation,partitionStart:0,mapOutput,pageOutputs:async opts=>{const p=fakePage(opts);mutate(p);return p;}}),/Frozen census partition/);
+ }
+});
+test("partition producer does not substitute live rows on database timeout",async()=>{
+ await assert.rejects(buildFrozenCensusPartition({observation,partitionStart:0,mapOutput,pageOutputs:async()=>{throw new Error("database timeout");}}),/database timeout/);
 });
