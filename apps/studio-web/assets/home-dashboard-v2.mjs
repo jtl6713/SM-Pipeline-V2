@@ -1,4 +1,4 @@
-import {donutModel,barModel,renderDonut,renderHorizontalBars,metricPoint} from './home-dashboard-charts.mjs';
+import {donutModel,barModel,renderDonut,renderHorizontalBars,metricPoint} from './home-dashboard-charts.mjs?v=0.6.1113-home-dashboard-v2';
 const root=document.getElementById('homeDashboardV2');
 const legacy=document.getElementById('allProfilesOverview');
 if(root&&legacy)mount();
