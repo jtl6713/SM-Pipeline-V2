@@ -679,7 +679,29 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     or not held_storage_identity(confirmed,live_parent)):
                 raise StoryVoiceoverError("Market Story caption and narration receipt not durably bound")
             return confirmed
-        return {**fresh,"fields":{**fresh["fields"],**patch}}
+        expected = {**fresh,"fields":{**fresh["fields"],**patch}}
+        if provenance.get("provenance_version") == 1:
+            return confirm_new_story_binding(client, expected, live_parent, digest, cap)
+        return expected
+
+
+def confirm_new_story_binding(client, expected, parent, digest, cap):
+    """New narration must be persisted and still match current voice before render."""
+    from p2.elevenlabs_client import resolve_content_voice_id
+    confirmed = client.get_record(PLATFORM_OUTPUTS_TABLE, expected["id"])
+    live_parent = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
+    if (confirmed.get("id") != expected["id"]
+            or live_parent.get("id") != parent["id"]
+            or exact_story_snapshot(confirmed, parent["id"]) != exact_story_snapshot(expected, parent["id"])
+            or story_seconds(confirmed) != cap
+            or parse_json_field(field(confirmed, RECEIPT)) != parse_json_field(field(expected, RECEIPT))
+            or field_str(confirmed, "Review_Status").strip().lower() == "approved"
+            or field_str(confirmed, "Output_Status").strip().lower() in {"approved for publishing", "published", "cancelled"}
+            or field_str(confirmed, "Published_At") or field_str(confirmed, "Platform_Post_URL")
+            or fingerprint(parent["id"], resolve_content_voice_id(live_parent, client=client),
+                           story_text_for_output(confirmed, live_parent), cap) != digest):
+        raise StoryVoiceoverError("New Story narration binding readback or canonical voice changed")
+    return confirmed
 
 
 def private_story_render_url(output, parent):
