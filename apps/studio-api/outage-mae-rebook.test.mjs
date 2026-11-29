@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { outageUnattemptedEvidence,planOutageUnattemptedMaeReschedule,OUTAGE_MAE_RECEIPT } from "./outage-mae-rebook.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
-import { overdueMaeSchedulePatch } from "./overdue-mae-recovery.mjs";
+import { overdueMaeSchedulePatch, overdueMaeSelectorPreflight, runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
 const nowMs=Date.parse("2026-11-29T01:20:00Z");
 const profile="recBBBBBBBBBBBBBB", output="recAAAAAAAAAAAAAA";
 const slot="2026-11-27T03:01:00.000Z";
@@ -46,4 +46,24 @@ test("reject held, attempted, mismatched, stale and incomplete candidates",()=>{
   ];
   for(const mutate of mutations){const e=fixture();mutate(e);assert.equal(outageUnattemptedEvidence(e,nowMs).ok,false);}
   assert.equal(planOutageUnattemptedMaeReschedule(fixture(),{...context,occupancyComplete:false}).ok,false);
+});
+
+
+test("oversized full CAS is blocked before reservation and pending receipt cannot exceed bound",()=>{
+ const small=fixture();small.row.id="uuid-small";
+ assert.equal(overdueMaeSelectorPreflight(small.row).ok,true);
+ const big=structuredClone(small);big.row.error_messages.large="!".repeat(18000);
+ assert.equal(overdueMaeSelectorPreflight(big.row).reason,"overdue_mae_exact_selector_too_large");
+ const plan=planOutageUnattemptedMaeReschedule(small,context);
+ assert.equal(overdueMaeSelectorPreflight(small.row,plan,nowMs).ok,true);
+});
+test("cron skips oversized first candidate and does not spend tick on it",async()=>{
+ const first=fixture(),second=fixture();first.row.error_messages.large="x".repeat(18000);
+ const secondId="recEEEEEEEEEEEEEE";second.row.airtable_record_id=second.record.id=secondId;
+ second.row.error_messages.SM_Factory_Supabase_Approval_Receipt.output_record_id=secondId;
+ second.record.fields.SM_Factory_Supabase_Approval_Receipt.output_record_id=secondId;
+ const store=new Map(),seen=[];
+ const env={STUDIO_MEDIA:{get:async k=>store.has(k)?{text:async()=>store.get(k)}:null,put:async(k,v)=>{if(store.has(k))return null;store.set(k,v);return {key:k}}}};
+ const result=await runOutageMaeRebookCron(env,{horizonDays:30,now:()=>nowMs,sourceOk:()=>true,rest:async()=>[first,second].map(e=>({airtable_record_id:e.record.id})),read:async()=>new Map([[first.record.id,first],[secondId,second]]),recover:async(id)=>{seen.push(id);return {rescheduled:true,scheduled_for:"2026-11-30T12:00:00Z"}}});
+ assert.equal(result.status,"rescheduled");assert.deepEqual(seen,[secondId]);
 });
