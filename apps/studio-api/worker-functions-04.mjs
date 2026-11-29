@@ -5781,7 +5781,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     // Skip produce-job hydration — overview only needs studio_state + schedule fields.
     const mappedOutputs = profileOutputs.map((row) => mappedById.get(row.id) || mapOutput(row, null));
     const metrics = studioOverviewOperationalMetrics(mappedOutputs, [], evaluationAtMs);
-    const calendar = homeApprovedCalendarCounts(mappedOutputs, evaluationAtMs);
+    const calendar = homeApprovedCalendarCounts(mappedOutputs, evaluationAtMs, { includeExceptionIds: Boolean(options.observation) });
     let ideasCount = 0;
     let ideasSource = "snapshot";
     if (airtableIdeaRows) {
@@ -5823,6 +5823,10 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       approved_past_due: calendar.past_due,
       approved_missing_date: calendar.missing_date,
       approved_calendar_slots: calendar.slots,
+      ...(options.observation ? { exception_ids: {
+        ...calendar.exception_ids,
+        failed: mappedOutputs.filter(row => homeOutputContribution(row, evaluationAtMs).failed_outputs === 1).map(row => row.id),
+      } } : {}),
       ideas: ideasCount,
       ideas_source: ideasSource,
       metrics,
