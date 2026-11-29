@@ -2,7 +2,7 @@
 // the same arrays. Unsupported evidence is explicit, not a synthetic zero.
 import {homeIdeaContribution,homeOutputContribution,homeApprovedExceptionKind,homeApprovedUpcomingAt,homeApprovedUnpublished,homeOwnerManualActionReason,homeIsUnpublishedFailure,homeOutputInProduction,homeAwaitingApprovalVisible,homeManualPublishHold,HOME_PLATFORMS} from './profile-summary-classification.mjs';
 import {productionRouting} from './production-mode-policy.mjs';
-import {MAE_PRIORITY_SCHEDULE_WINDOWS,maeTimeZoneFromTheme,maeZonedDateTimeParts,maeCivilKey,maeAddCivilDays} from './mae-schedule.mjs';
+import {MAE_PRIORITY_SCHEDULE_WINDOWS,maeTimeZoneFromTheme,maeNormalizeTimeZone,maeZonedDateTimeParts,maeCivilKey,maeAddCivilDays} from './mae-schedule.mjs';
 const lower=v=>String(v??'').trim().toLowerCase();
 const date=v=>Date.parse(String(v??''));
 const modeOf=r=>productionRouting({source:r.production_source,persistedMode:r.production_mode}).mode||'unknown';
@@ -82,7 +82,7 @@ export function buildDashboardSnapshot(source,profiles,{now=Date.now(),generatio
  const windows=['Morning','Afternoon','Evening','Overflow / other'];
  const calendar=new Map();
  for(const p of profiles.filter(p=>!profileId||p.id===profileId)){
-  const zone=maeTimeZoneFromTheme(p.theme);
+  const zone=maeNormalizeTimeZone(p.timezone||maeTimeZoneFromTheme(p.theme));
   const local=maeZonedDateTimeParts(new Date(now),zone);
   const dates=new Set();
   for(let i=0;i<days;i++){
@@ -106,7 +106,7 @@ export function buildDashboardSnapshot(source,profiles,{now=Date.now(),generatio
   {id:'production',title:'Production',kind:'donut',note:'Active unfinished platform outputs, excluding failed and held records. Mode and live producer/lease evidence are unavailable in this projection.',total:point('production.total','Active outputs',active,'output'),segments:partition('production',active,productionLabels,productionStage,'output',{'Blocked':'red','Recovery indicated':'amber','Other / stage unverified':'gray','In production (stage unverified)':'gray'}),extras:[point('production.failures','Unpublished failures (all stages)',failed,'output','red')]},
   {id:'factory',title:'Approval Factory',kind:'bars',note:'Existing Factory-visible approval predicate. Quality, repair and blocked sublanes need separate authoritative evidence.',points:[point('factory.approval','Awaiting approval / Needs Eyes',approval,'output','amber'),missing('Awaiting quality validation'),missing('Awaiting repair'),missing('Blocked')]},
   {id:'publishing',title:'Publishing status',kind:'donut',note:'Final-approved unpublished outputs, including holds and failures. Legacy approved inventory is a separate count; ambiguous states are labeled.',total:point('publishing.total','Approved unpublished (expanded scope)',approved,'output'),segments:partition('publishing',approved,pubLabels,r=>publishStage(r,now),'output',{'Approved past due':'red','Approved no date':'amber','Failed (approved output)':'red','Publishing hold':'purple','Other / confirmation required':'gray'}),extras:[point('publishing.legacy','Existing Home approved inventory',legacyApproved,'output')]},
-  {id:'upcoming',title:'Upcoming publications',kind:'stacked',note:'Future approved calendar dates in each profile’s scheduling timezone; overflow is separate. Available opportunities / capacity not yet verified.',days:upcoming},
+  {id:'upcoming',title:'Upcoming publications',kind:'stacked',note:'Future approved calendar dates in each profile’s scheduling timezone; overflow is separate. Select one profile and platform to check observed standard MAE opportunities.',days:upcoming},
   {id:'attention',title:'Needs Attention',kind:'bars',note:'Categories can overlap. Distinct total counts each output once; uninstrumented categories are unavailable.',total:point('attention.total','Distinct legacy exceptions',attentionRows,'output','red'),points:[...attention.map(([id,label,f,tone])=>point('attention.'+id,label,outputs.filter(f),'output',tone)),missing('Stalled jobs'),missing('Missing media'),missing('Quality validation failed'),missing('Infrastructure issues')]}
  ];
  return {generation,observedAt:now,profiles,panels,groups,filters:{profileId,platform,outputType,mode,days},outputTypes:[...new Set(source.outputs.map(typeOf))].sort()};

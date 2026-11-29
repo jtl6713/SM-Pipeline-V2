@@ -38,7 +38,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
   const scope='content_profile_id=eq.'+p.id;
   const [out,idea]=await Promise.all([
    strictDashboardScan(get,'platform_outputs?'+scope+'&test_run_id=is.null&or=(output_status.is.null,output_status.neq.Published)&or=(publish_status.is.null,publish_status.neq.Published)&select='+outputSelect,{profileUuid:p.id}),
-   strictDashboardScan(get,'idea_candidates?'+scope+'&or=(status.is.null,status.neq.Promoted)&or=(payload-%3E%3EPromoted_Content_Record_ID.is.null,payload->>Promoted_Content_Record_ID.eq.)&select='+ideaSelect+ideaProductionModeSelect(env),{profileUuid:p.id})
+   strictDashboardScan(get,'idea_candidates?'+scope+'&or=(status.is.null,status.neq.Promoted)&or=(payload-%3E%3EPromoted_Content_Record_ID.is.null,payload-%3E%3EPromoted_Content_Record_ID.eq.)&select='+ideaSelect+ideaProductionModeSelect(env),{profileUuid:p.id})
   ]);
   for(const row of out){
    outputRows.push(airtableShapedOutputFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id,content_item_airtable_id:row.content_items?.airtable_record_id||null,content_number:row.content_items?.content_number??null,content_title:row.content_items?.content_title||null}));

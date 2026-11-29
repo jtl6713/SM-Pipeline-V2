@@ -1,3 +1,4 @@
+import {readDashboardMaeCapacity} from './home-dashboard-mae-capacity.mjs';
 import {readDashboardSource} from './home-dashboard-source.mjs';
 import {buildDashboardSnapshot,dashboardPage} from './home-dashboard-v2-projection.mjs';
 const sources=new Map(),snapshots=new Map(),inflight=new Map();
@@ -5,9 +6,15 @@ const TTL=90000,MAX=8;
 function prune(map,now){for(const [key,x] of map)if(now-x.at>TTL)map.delete(key);while(map.size>=MAX)map.delete(map.keys().next().value);}
 function reply(body,status=200){return {body,status};}
 function keyFor(profiles){return profiles.map(p=>p.id).sort().join(',');}
-export async function dashboardV2Request(env,url,profiles,{readSource=readDashboardSource,clock=Date.now,makeGeneration=()=>crypto.randomUUID()}={}){
+export async function dashboardV2Request(env,url,profiles,{readSource=readDashboardSource,readCapacity=readDashboardMaeCapacity,clock=Date.now,makeGeneration=()=>crypto.randomUUID()}={}){
  if(!Array.isArray(profiles)||!profiles.length||profiles.some(p=>!p.id)||new Set(profiles.map(p=>p.id)).size!==profiles.length)return reply({ok:false,error:'No authorized dashboard profiles'},403);
  const scope=keyFor(profiles),now=clock(),q=url.searchParams;
+ if(url.pathname.endsWith('/capacity')){
+  const profile=profiles.find(p=>p.id===q.get('profile')),platform=q.get('platform'),days=Number(q.get('days')||7);
+  if(!profile)return reply({ok:false,error:'Select one authorized profile'},403);
+  if(!['Facebook','Instagram','TikTok','YouTube'].includes(platform)||![7,14,30].includes(days))return reply({ok:false,error:'Select a platform and valid range'},400);
+  return reply({ok:true,...await readCapacity(env,profile,platform,days)});
+ }
  if(url.pathname.endsWith('/records')){
   const generation=q.get('generation')||'',metric=q.get('metric')||'';
   const stored=snapshots.get(generation);

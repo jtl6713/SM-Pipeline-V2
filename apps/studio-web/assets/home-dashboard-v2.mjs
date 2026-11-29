@@ -91,12 +91,30 @@ function mount(){
    else if(panel.kind==='bars'){
     if(panel.total)card.append(pointControl(panel.total));
     card.append(renderHorizontalBars(document,barModel(panel.points),onOpen));
-   }else if(panel.kind==='stacked')card.append(stacked(panel.days));
+   }else if(panel.kind==='stacked'){card.append(stacked(panel.days));card.append(capacityControl(data.filters));}
    else throw Error('Unknown dashboard visualization');
    for(const extra of panel.extras||[])card.append(pointControl(extra));
    card.append(node('p',panel.note,'home-v2-note'));fragment.append(card);
   }
   return fragment;
+ }
+ function capacityControl(scope){
+  const wrap=node('div',undefined,'home-v2-capacity');
+  const message=node('p','Select one profile and platform for a read-only capacity check.','home-v2-note');
+  const check=button('Check MAE opportunities',async()=>{
+   check.disabled=true;message.textContent='Checking current reservation and calendar evidence…';
+   try{
+    const data=await get('/api/profiles/overview/v2/capacity',{profile:scope.profileId,platform:scope.platform,days:String(scope.days)});
+    if(!data.available){message.textContent=data.reason||'Capacity unavailable';return;}
+    message.textContent=data.total+' observed open standard MAE opportunities · '+data.timeZone+' · '+new Date(data.observedAt).toLocaleString()+' · not reserved';
+    const details=node('details');details.append(node('summary','View available dates and windows'));
+    const list=node('ul');
+    for(const slot of data.slots)list.append(node('li',slot.day+' · '+slot.window+' · '+slot.localTime));
+    details.append(list);wrap.querySelector('details')?.remove();wrap.append(details);
+   }catch(error){message.textContent=String(error.message||error);}
+   finally{check.disabled=!scope.profileId||!scope.platform;}
+  },'home-v2-count');
+  check.disabled=!scope.profileId||!scope.platform;wrap.append(check,message);return wrap;
  }
  function stacked(days){
   const out=node('div',undefined,'home-v2-upcoming');

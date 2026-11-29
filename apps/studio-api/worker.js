@@ -4019,7 +4019,7 @@ export default {
         return respond(request, env, await studioProfileSummaryStatus(env));
       }
 
-      if (url.pathname === "/api/profiles/overview/v2" || url.pathname === "/api/profiles/overview/v2/records") {
+      if (url.pathname === "/api/profiles/overview/v2" || url.pathname === "/api/profiles/overview/v2/records" || url.pathname === "/api/profiles/overview/v2/capacity") {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
         requireAnyPermission(authorization, ["tenant_admin", "publishing_control", "production_configure", "outputs_review"]);
         const scoped = await resolveFactoryReviewResolveAuthorization(env, authorization);
