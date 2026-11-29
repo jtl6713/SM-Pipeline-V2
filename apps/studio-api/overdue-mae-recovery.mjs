@@ -1,5 +1,8 @@
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { archivedHoldMaeEvidence, ARCHIVED_HOLD_EVIDENCE } from "./archived-hold-mae.mjs";
+import { explicitGalleryHoldMaeEvidence, verifyExplicitGalleryPackage, EXPLICIT_GALLERY_HOLD_EVIDENCE } from "./explicit-gallery-hold-mae.mjs";
+const historicalEvidencePresent=e=>Boolean(e?.row?.error_messages?.[ARCHIVED_HOLD_EVIDENCE]||e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]);
+const historicalEvidence=(e,at)=>e?.row?.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]?explicitGalleryHoldMaeEvidence(e,at):archivedHoldMaeEvidence(e,at);
 import { STORY_2915_ID } from "./story-expired-generation-2915.mjs";
 import { planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
 import { OUTAGE_MAE_RECEIPT, outageUnattemptedEvidence, planOutageUnattemptedMaeReschedule, outageMaeBodyCasSupported } from "./outage-mae-rebook.mjs";
@@ -152,8 +155,8 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
   const bodyCas=bodyCasEnabled&&outageMaeBodyCasSupported(before?.row);
   if (!before?.row || !RECORD_ID.test(before.profileId) || !before.profileUuid ||
       !enabled(before.profileId,before.row.platform)) return skip(id,"overdue_mae_atomic_lane_unavailable");
-  if(before.row.error_messages?.[ARCHIVED_HOLD_EVIDENCE]){
-    const evidence=archivedHoldMaeEvidence(before,now());if(!evidence.ok)return skip(id,evidence.reason);
+  if(historicalEvidencePresent(before)){
+    const evidence=historicalEvidence(before,now());if(!evidence.ok)return skip(id,evidence.reason);
     const selector=outageMaeSelectorPreflight(before.row,{bodyCas:false});if(!selector.ok)return skip(id,selector.reason);
   }
   if(outageUnattempted===true){
@@ -170,8 +173,8 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
           || row.platform !== before.row.platform || row.publish_method !== "Automated"
           || (row.error_messages?.[RECEIPT] || row.error_messages?.[OUTAGE_MAE_RECEIPT]) || row.platform_publish_response && Object.keys(row.platform_publish_response).length)
         return skip(id,"overdue_mae_original_state_changed");
-      if(before.row.error_messages?.[ARCHIVED_HOLD_EVIDENCE]){
-        const evidence=archivedHoldMaeEvidence(current,now());if(!evidence.ok)return skip(id,evidence.reason);
+      if(historicalEvidencePresent(before)){
+        const evidence=historicalEvidence(current,now());if(!evidence.ok)return skip(id,evidence.reason);
         const selector=outageMaeSelectorPreflight(row,{bodyCas:false});if(!selector.ok)return skip(id,selector.reason);
       }
       if(outageUnattempted===true){
@@ -196,9 +199,10 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
               || entry.profileId!==current.profileId || entry.profileUuid!==current.profileUuid
               || original.platform_publish_response && Object.keys(original.platform_publish_response).length)
             throw Error("overdue_mae_source_changed_under_lane");
-          if(before.row.error_messages?.[ARCHIVED_HOLD_EVIDENCE]){
-            if(!archivedHoldMaeEvidence(entry,now()).ok||!outageMaeSelectorPreflight(original,{bodyCas:false}).ok)
+          if(historicalEvidencePresent(before)){
+            if(!historicalEvidence(entry,now()).ok||!outageMaeSelectorPreflight(original,{bodyCas:false}).ok)
               throw Error("overdue_mae_archive_evidence_changed_under_lane");
+            if(original.error_messages?.[EXPLICIT_GALLERY_HOLD_EVIDENCE]&&!await verifyExplicitGalleryPackage(entry,rest))throw Error("overdue_mae_gallery_package_changed_under_lane");
           }
           if(outageUnattempted===true){
             const selector=outageMaeSelectorPreflight(original,{bodyCas});
@@ -388,7 +392,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   // monopolizing the first page, and never add another dispatch owner.
   let archived=[],archiveInventoryAvailable=true;
   if(env.STUDIO_3096_ARCHIVE_MAE_DISABLED!=="true"){
-    const aq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(upper)+"&error_messages->"+ARCHIVED_HOLD_EVIDENCE+"=not.is.null&error_messages->"+RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=401";
+    const aq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(upper)+"&or=(error_messages->"+ARCHIVED_HOLD_EVIDENCE+".not.is.null,error_messages->"+EXPLICIT_GALLERY_HOLD_EVIDENCE+".not.is.null)&error_messages->"+RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=401";
     try{
       const found=await rest(aq);
       if(!Array.isArray(found)||found.length>400)throw Error("archive_inventory_unverified");
@@ -397,8 +401,8 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     }catch{archiveInventoryAvailable=false;}
   }
   const ids=[...new Set([...list.slice(0,40),...archived,...list].map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))].slice(0,scanLimit);
-  const evidenceFor=(entry,at)=>entry?.row?.error_messages?.[ARCHIVED_HOLD_EVIDENCE]?archivedHoldMaeEvidence(entry,at):outageUnattemptedEvidence(entry,at);
-  const historicalFor=entry=>Boolean(entry?.row?.error_messages?.[ARCHIVED_HOLD_EVIDENCE]);
+  const evidenceFor=(entry,at)=>historicalEvidencePresent(entry)?historicalEvidence(entry,at):outageUnattemptedEvidence(entry,at);
+  const historicalFor=historicalEvidencePresent;
   const selectorFor=entry=>outageMaeSelectorPreflight(entry.row,{bodyCas:!historicalFor(entry)&&bodyCasFor(entry.row)});
   const claim=async(key,receipt)=>{
     const wrote=await bucket.put(key,JSON.stringify(receipt),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
