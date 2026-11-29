@@ -52,6 +52,7 @@ jobs:
           assert "$script:httpGets -gt 4" in s
           assert "$targets.Count -ne 103" in s
           assert "exact_YT1_source_changed_" in s
+          assert "idempotencyKey -ceq $legacyKey" in s and "legacy_key_matching=$true" in s
           assert "}[$city]" not in s, "PowerShell literal hashtable indexing may be parsed as array indexing"
           for bad in ["-Method Post","-Method Patch","-Method Put","-Method Delete",
                       "Invoke-Sqlcmd","/media_publish","Write-Host $key",
@@ -139,7 +140,7 @@ jobs:
                 | grep '^ISSUE3096_YT103_OWNER_AUDIT=' | tail -1 \
                 | sed 's/^ISSUE3096_YT103_OWNER_AUDIT=//' > /tmp/issue3096-youtube-103-owner-evidence.json
               jq -e '.read_only==true and .provider_media_writes==0 and .output_writes==0 and .publish_calls==0 and .airtable_operations==0 and .retry_authorized==false and .nonpublication_proved==false and .targets==103 and .youtube_targets==103 and .tiktok_targets==0 and .http_get_calls<=4 and (.all_output_dispositions|length)==103 and .version=="issue3096_youtube_103_owner_exact_v1"' /tmp/issue3096-youtube-103-owner-evidence.json >/dev/null
-              jq -c '{version,targets,youtube_targets,tiktok_targets,http_get_calls,counts,provider_owner_coverage,provider_media_writes,output_writes,candidates:([.all_output_dispositions[]|select((.matching_original_job_count//0)>0 or (.same_owner_title_candidates//[]|length)>0 or .saved_video_id_present==true)|{output,state,matching_job_video_ids,saved_video_id,same_owner_title_candidates,original_jobs}])}' /tmp/issue3096-youtube-103-owner-evidence.json
+              jq -c '{version,targets,youtube_targets,tiktok_targets,http_get_calls,counts,provider_owner_coverage,provider_media_writes,output_writes,jobstores_seen,jobstores_readable,jobstore_rows,legacy_key_matching,candidates:([.all_output_dispositions[]|select((.matching_original_job_count//0)>0 or (.same_owner_title_candidates//[]|length)>0 or .saved_video_id_present==true)|{output,state,matching_job_video_ids,saved_video_id,same_owner_title_candidates,original_jobs,legacy_key_job_count}])}' /tmp/issue3096-youtube-103-owner-evidence.json
               exit 0
             elif [[ "$state" == failed ]]; then
               echo 'Owner-scoped read-only batch failed. No retry/publish/status operation authorized.'
