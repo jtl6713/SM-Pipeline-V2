@@ -1,6 +1,6 @@
-// #3159 one fresh approved video per shared five-minute provider budget.
+// #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
-import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,FRESH_VIDEO_CUTOFF } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,FRESH_VIDEO_MAX_PER_TICK,FRESH_VIDEO_CUTOFF } from "./staged-fresh-video-policy.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
@@ -29,9 +29,25 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
   if(!Number.isFinite(at)||at<=FRESH_VIDEO_CUTOFF)return {status:"skipped",reason:"cutoff"};
   const bucket=env.STUDIO_MEDIA,slot=Math.floor(at/300000);
   const from=new Date(Math.max(FRESH_VIDEO_CUTOFF,at-300000)).toISOString(),to=new Date(at).toISOString();
-  const tick=FRESH_VIDEO_TICK_PREFIX+slot+".json";
-  if(await bucket.get(tick))return {status:"budget_used"};
-  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Instagram%20Reel,YouTube%20Short,TikTok%20Video)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+  // Primary slot remains shared with gallery work; supplemental slots may
+  // use only a distinct profile/platform. Immutable existing slot owners
+  // must be readable before any additional claim. One new dispatch per call.
+  const usedLanes=new Set();
+  let budgetIndex=0;
+  for(;budgetIndex<FRESH_VIDEO_MAX_PER_TICK;budgetIndex++){
+    const existing=await bucket.get(freshVideoTickKey(slot,budgetIndex));
+    if(!existing)break;
+    let prior;
+    try{prior=JSON.parse(await existing.text());}catch{return {status:"budget_used"};}
+    if(prior?.slot!==slot||!validId(prior.id)||typeof prior.stage!=="string")return {status:"budget_used"};
+    const owner=await read(prior.id);
+    if(owner?.row?.airtable_record_id!==prior.id||!validId(owner.profileId)||!owner.row.platform)
+      return {status:"budget_used"};
+    usedLanes.add(owner.profileId+"|"+owner.row.platform);
+  }
+  if(budgetIndex>=FRESH_VIDEO_MAX_PER_TICK)return {status:"budget_used"};
+  const tick=freshVideoTickKey(slot,budgetIndex);
+  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
   if(!Array.isArray(list)||list.length>20)return {status:"unavailable",reason:"inventory_unverified"};
   for(const item of list){
     const id=item.airtable_record_id;
@@ -41,6 +57,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
       outcome=await lock(id,async()=>{
         const entry=await read(id),gate=freshVideoEntryGate(entry,now());
         if(!gate.ok)return {status:"skipped",reason:gate.reason};
+        if(usedLanes.has(entry.profileId+"|"+entry.row.platform))return {status:"skipped",reason:"lane_budget_used"};
         if(target(entry)!==gate.target||!gate.backends.every(backend))return {status:"skipped",reason:"native_python_route_unverified"};
         if(!freshVideoReservationMatches(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
@@ -52,7 +69,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
         const enteredAt=now();
         if(Math.floor(enteredAt/300000)!==slot)return {status:"deferred",reason:"tick_changed"};
         if(!await claim(bucket,tick,{id,stage:"fresh-video-initial",slot}))return {status:"budget_used"};
-        const marker=freshVideoMarker(latest,latestGate,enteredAt);
+        const marker=freshVideoMarker(latest,latestGate,enteredAt,budgetIndex);
         if(!await claim(bucket,key,marker))return {status:"blocked",reason:"initial_fence_unverified"};
         // Never erase the marker, even if the remote response or stamp is lost.
         const result=await dispatch(latest,marker);
@@ -63,5 +80,5 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
     }catch{return {status:"dispatch_unconfirmed_no_replay"};}
     if(outcome.status!=="skipped")return outcome;
   }
-  return {status:"no_eligible_fresh_video",inspected:list.length};
+  return {status:usedLanes.size?"budget_used":"no_eligible_fresh_video",inspected:list.length};
 }

@@ -128,7 +128,8 @@ test("exact retired incident requests cannot reenter producer enqueue", () => {
   assert.match(minute,/runStagedFreshVideoPublish\(env\)/);
   assert.doesNotMatch(maintenance,/runStagedFreshVideoPublish/);
   const provider=readFileSync(new URL("staged-fresh-video-publish.mjs",import.meta.url),"utf8");
-  assert.match(provider,/FRESH_VIDEO_TICK_PREFIX\+slot/);
+  assert.match(provider,/freshVideoTickKey\(slot,budgetIndex\)/);
+  assert.match(provider,/usedLanes\.has\(entry\.profileId\+"\|"\+entry\.row\.platform\)/);
   assert.match(provider,/await claim\(bucket,tick,/);
   assert.match(provider,/await claim\(bucket,key,marker\)/);
   assert.match(provider,/Math\.floor\(enteredAt\/300000\)!==slot/);
