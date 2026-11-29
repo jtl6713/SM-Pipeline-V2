@@ -69,3 +69,32 @@ export function windowsOutagePublishBlock(dueMs, nowMs = Date.now(), resumedAt =
   if (dueMs <= Date.parse(state.resumed_at)) return "outage_overdue_requires_mae_reschedule";
   return null;
 }
+
+
+// Confirmed provider draft delivery is not a public post. Allow the TTD3
+// notification only for the exact canonical draft, with no upload permission.
+export function guardedTiktokEmailEligible(entry, nowMs = Date.now()) {
+  const row = entry?.row, record = entry?.record, f = record?.fields || {};
+  if (!row || !record || row.airtable_record_id !== record.id ||
+      row.platform !== "TikTok" || f.Platform !== "TikTok" ||
+      !["TikTok Video", "TikTok Slideshow"].includes(row.platform_output_type) ||
+      row.platform_output_type !== f.Platform_Output_Type ||
+      !/^rec[A-Za-z0-9]{14}$/.test(String(entry.profileId || "")) ||
+      !Array.isArray(f.Content_Profile) || f.Content_Profile.length !== 1 ||
+      f.Content_Profile[0] !== entry.profileId || row.test_run_id ||
+      row.do_not_publish !== false || f.Do_Not_Publish !== false ||
+      row.publish_hold_reason || f.Publish_Hold_Reason ||
+      f.SM_2618_Creative_QA_Hold?.publishing_permitted === false ||
+      f.Studio_Render_Review_Hold_ID || row.published_at || row.platform_post_url ||
+      row.output_status !== "Approved for Publishing" || row.review_status !== "Approved" ||
+      f.Manual_Completion_Status !== "Required" ||
+      !String(f.TikTok_Draft_Publish_ID || "").trim() ||
+      f.TikTok_Draft_Email_Sent_At || f.Operational_Email_Sent_At) return false;
+  const status = String(row.tiktok_draft_status || f.TikTok_Draft_Status || "");
+  if (!["Draft Delivered — Manual Action Required", "Manual Completion Received"].includes(status) &&
+      !(status === "Retry Pending" && /TTD3/i.test(String(f.Publish_Error_Stage || "")))) return false;
+  const delivered = Date.parse(String(f.TikTok_Draft_Delivered_At || ""));
+  const retry = Date.parse(String(row.publish_next_retry_at || f.Publish_Next_Retry_At || ""));
+  return Number.isFinite(nowMs) && Number.isFinite(delivered) && delivered <= nowMs &&
+    (!Number.isFinite(retry) || retry <= nowMs);
+}
