@@ -25,3 +25,10 @@ test("incomplete census or unavailable Home generation can never compare",()=>{
  assert.equal(compare({status:"partial"},snap(),snap(),{scanAtMs:at}).status,"incomplete_census");
  assert.equal(compare(census,null,snap(),{scanAtMs:at}).status,"unavailable");
 });
+
+test("frozen observation rejects different identity or clock even with equal counts",()=>{
+ const frozen={...snap("manual-x"),observation_id:"obs-x",at};
+ assert.equal(compare(census,frozen,frozen,{scanAtMs:at,observationId:"obs-x"}).status,"counts_match_stable_generation");
+ assert.equal(compare(census,frozen,{...frozen,observation_id:"obs-y"},{scanAtMs:at,observationId:"obs-x"}).status,"observation_mismatch");
+ assert.equal(compare(census,frozen,frozen,{scanAtMs:at+1,observationId:"obs-x"}).status,"observation_mismatch");
+});
