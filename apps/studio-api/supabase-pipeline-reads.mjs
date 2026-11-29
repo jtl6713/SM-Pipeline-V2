@@ -4285,7 +4285,7 @@ export async function listSupabaseExceptionObservationPage(env,observation,{limi
     throw new Error("Invalid observation profile scope");
   const query="studio_exception_observation_rows?observation_id=eq."+observation.id+filters[scope]
     +(profileId?"&profile_record_id=eq."+encodeURIComponent(profileId):"")
-    +"&select=ordinal,output_record_id,payload&order=ordinal.asc&limit="+size+"&offset="+start;
+    +"&select=ordinal,output_record_id,profile_record_id,payload&order=ordinal.asc&limit="+size+"&offset="+start;
   const rows=await supabaseRest(env,query,{signal});
   if (!Array.isArray(rows)||rows.length>size) throw new Error("Invalid frozen observation page");
   let last=0;
@@ -4302,7 +4302,8 @@ export async function listSupabaseExceptionObservationPage(env,observation,{limi
   if (records.length!==Math.min(size,Math.max(0,expected-start)))
     throw new Error("Frozen observation row count mismatch");
   const shaped=scope==="failed"?records.filter(row=>supabaseOutputMatchesHomeFailure(row.fields)):records;
-  return {records:shaped,offset:start+size<expected?String(start+size):null};
+  const coverage=scope==="all"?rows.map(row=>({ordinal:row.ordinal,record_id:row.output_record_id,profile_id:row.profile_record_id,updated_at:row.payload?.updated_at})):undefined;
+  return {records:shaped,offset:start+size<expected?String(start+size):null,...(coverage?{coverage}: {})};
 }
 /** One page of a Platform Output census. Offset is a raw row count. */
 export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 0, filterFormula = "" } = {}) {
