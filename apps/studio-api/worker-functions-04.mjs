@@ -10909,9 +10909,12 @@ export async function getStudioExceptionRecoveryCenter(request, env) {
     const url = new URL(request.url);
     // Production Stage 3 ID parity must bypass the normal 60-second QA cache.
     // Ordinary Center polling remains coalesced and read-only.
+    const observationId=url.searchParams.get("observation_id");
+    if(observationId!==null&&url.searchParams.get("fresh")!=="1")throw new HttpError(400,"Pinned Quality Agent census requires fresh=1");
+    const observation=observationId!==null?await readExceptionObservation(env,observationId):null;
     const snapshot = await loadStudioFailedOutputSnapshot(env, {
       fresh: url.searchParams.get("fresh") === "1",
-      exceptionObservation: url.searchParams.has("observation_id") ? await readExceptionObservation(env,url.searchParams.get("observation_id")) : null,
+      exceptionObservation: observation,
     });
     const view = buildExceptionRecoveryCenter(snapshot, {
       profile_id: url.searchParams.get("profile_id"),
@@ -10923,7 +10926,7 @@ export async function getStudioExceptionRecoveryCenter(request, env) {
       ...item,recovery_worker:index<100?await readRecoveryState(env.STUDIO_MEDIA,recoveryStateKey(item.record_id)).catch(()=>null):null,
     })));
     return respond(request, env, {...view,items,automation,
-      ...(url.searchParams.has("observation_id")?{observation_id:url.searchParams.get("observation_id")} : {}),
+      ...(observation?{observation_id:observation.id,observation_at:observation.observed_at,source_of_truth:"supabase"} : {}),
       automation_items_truncated:(view.items||[]).length>100}, view.status === "unavailable" ? 503 : 200);
   } catch (error) {
     console.warn("Exception Recovery Center read-only census unavailable", String(error?.message || error));
