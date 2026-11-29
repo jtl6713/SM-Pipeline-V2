@@ -1,4 +1,4 @@
-import { commitCandidateMedia, scanCandidateMediaWatches } from "./idea-candidate-media.mjs";
+import { commitCandidateMedia, scanCandidateMediaWatches, candidateUploadEligible } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
 import { freshVideoEntryGate, freshVideoRecordGate, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
@@ -1254,9 +1254,9 @@ export async function linkIdeaUploadedAssets(request, env, url, authorization) {
   if (body.candidate_only === true) {
     const profileId = String(body.content_profile_id || "");
     if (!profileId || firstLinkedRecordId(f(idea,"Content_Profile")) !== profileId) throw new HttpError(403,"Idea profile mismatch");
-    const saved = await commitCandidateMedia(env,{ideaId:id,profileId,selected:assetIds,uploaded:true,validateAsset:async mid=>{
+    const saved = await commitCandidateMedia(env,{ideaId:id,profileId,selected:assetIds,uploaded:true,validateAsset:async (mid,fields)=>{
       const photo=await candidateMediaCanonicalRead(env,env.AIRTABLE_MEDIA_TABLE_ID,mid);
-      if (!photo || firstLinkedRecordId(f(photo,"Content_Profile"))!==profileId || String(f(photo,"Media_Class")||"")!=="Image" || !googleDriveFileId(photo) || f(photo,"Active")===false || Boolean(f(photo,"Do_Not_Use")) || String(f(photo,"Rights_Status")||"")!=="Owned") throw new HttpError(403,"Photo must be owned, stored in Drive and assigned to the exact Idea profile");
+      if (!photo || photo.id!==mid || !candidateUploadEligible(fields,photo,profileId)) throw new HttpError(403,"Photo must be a newly received owned Studio library upload for this exact Idea profile; use existing for older eligible assets.");
     }});
     return respond(request,env,{ok:true,candidate_media_only:true,idea_id:saved.id,saved:assetIds.length,complete:body.complete===true,message:"Photos linked to Idea; lifecycle and production mode unchanged."});
   }

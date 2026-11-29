@@ -3851,10 +3851,13 @@
       hint.hidden = !blocked && !idea?.is_on_hold && !idea?.candidate_media_requires_new;
       hint.textContent = idea?.production_mode === "automatic" && idea?.production_source === "idea"
         ? "Automatic Production: Studio prepares eligible content for Approval Factory. No intermediate Production approval is required."
-        : "This Idea is not verified for the ordinary Production editor. Use its dedicated workflow or check its saved routing.";
+        : idea?.production_mode === "manual" && idea?.production_source === "idea"
+          ? "Manual Production: use the Production editor when the Idea is eligible. Media can be curated here without starting Production."
+          : "This Idea is not verified for the ordinary Production editor. Use its dedicated workflow or check its saved routing.";
     }
     if (hint && idea?.is_on_hold) hint.textContent += " Lifecycle hold is independent of Production mode; media curation does not release it.";
     if (hint && idea?.candidate_media_requires_new) hint.textContent += " This brief requires newly acquired media.";
+    if (hint && candidateMediaUiAllowed(idea) && idea.candidate_media_watch?.enabled) { const watch=idea.candidate_media_watch; hint.hidden=false; hint.textContent += watch.status==="error" ? " Photo listening could not complete its last scan. Find images now or reopen Manage to retry." : ` Photo listening is on (${watch.match_ids?.length || 0} strong matches). Use Find images now to review suggestions.`; }
     if (!blocked) return;
     for (const id of ["configureProductionButton", "openIdeaProductionButton", "createIdeaTimelineButton",
       ...(!candidateMediaUiAllowed(idea) ? ["useExistingLibraryButton", "ideaLibraryContinueButton"] : [])]) {
@@ -3939,7 +3942,7 @@
         || String(idea?.photo_wait_status || "") === "Ready";
       configureButton.textContent = promoted
         ? "Production locked"
-        : (hasDraftOrStory ? "Open Production" : "Add new media");
+        : (hasDraftOrStory || candidateMediaUiAllowed(idea) ? "Open Production" : "Add new media");
     }
     const libraryContinue = $("ideaLibraryContinueButton");
     if (libraryContinue) libraryContinue.hidden = false;
@@ -4212,7 +4215,7 @@
   }
 
   async function closeIdeaDrawer({ save = true, resumePhotoListening = true } = {}) {
-    if (ideaDirectUploadBusy) { setManageMessage("Photos are still uploading. Keep this panel open until upload confirmation.", ""); return false; }
+    if (ideaDirectUploadBusy || candidateMediaBusy) { setManageMessage("Media changes are still saving. Keep this panel open until confirmation.", ""); return false; }
     if (save && activeIdea?.id && ideaCanModify(activeIdea) && (managedIdeaDraftDirty() || managedIdeaProductionDirty())) {
       try {
         await saveManagedIdeaIdentity({ quiet: true, reloadList: true });
@@ -4626,7 +4629,7 @@
   $("matchIdeaPhotosButton")?.addEventListener("click", async () => {
     if (!activeIdea?.id) return;
     const button = $("matchIdeaPhotosButton");
-    if (candidateMediaUiAllowed(activeIdea)) { button.disabled=true; try { await openIdeaLibraryPicker(); } finally { if (candidateMediaUiAllowed(activeIdea)) button.disabled=false; } return; }
+    if (candidateMediaUiAllowed(activeIdea)) { button.disabled=true; button.textContent="Finding…"; try { if ($("ideaLibrarySearch")) $("ideaLibrarySearch").value=""; await openIdeaLibraryPicker(); } finally { if (candidateMediaUiAllowed(activeIdea)) { button.disabled=false; button.textContent="Find images now"; } } return; }
     button.disabled = true;
     button.textContent = "Finding…";
     try {
@@ -16182,7 +16185,7 @@ function timedScriptAssetLabel(asset, index) {
     if (button) {
       const candidate = candidateMediaUiAllowed(activeIdea);
       button.textContent = candidate ? "Save selection to Idea" : "Continue to Production";
-      button.disabled = candidate ? candidateMediaBusy || !samePlatformList([...ideaLibrarySelected], ideaLibraryIdsFromIdea(activeIdea)) && ideaLibrarySelected.size > 50 || samePlatformList([...ideaLibrarySelected], ideaLibraryIdsFromIdea(activeIdea)) : ideaLibrarySelected.size < 1;
+      button.disabled = candidate ? candidateMediaBusy || ideaLibrarySelected.size > 50 || samePlatformList([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
     }
     const selectNone = $("ideaLibrarySelectNone");
     if (selectNone) selectNone.checked = ideaLibrarySelected.size === 0;

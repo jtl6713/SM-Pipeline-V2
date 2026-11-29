@@ -31,12 +31,20 @@ export function candidateMediaIds(fields = {}) {
 
 export function candidateAssetIsNew(fields, asset) {
   if (!candidateRequiresNewMedia(fields)) return true;
-  if (ids(fields.Studio_Candidate_Upload_Ids).includes(asset?.id)) return true;
+  // Do not treat a user-submitted receipt or prior association as proof of new intake.
   // New intake must have a timestamp strictly later than the Idea, not an
   // assumed date or an undated existing asset. The owner still selects it.
   const acquired = Date.parse(asset?.fields?.Intake_Date || asset?.fields?.Added_At || "");
   const created = Date.parse(fields.Create_Date || "");
   return Number.isFinite(acquired) && Number.isFinite(created) && acquired > created;
+}
+
+export function candidateUploadEligible(fields, asset, profileId) {
+  const a=asset?.fields || {};
+  const intake=Date.parse(a.Intake_Date || "");
+  const created=Date.parse(fields.Create_Date || "");
+  const exclusions=arr(a.Exclusion_Reasons).length || (!Array.isArray(a.Exclusion_Reasons) && str(a.Exclusion_Reasons));
+  return Boolean(asset?.id && arr(a.Content_Profile).length===1 && arr(a.Content_Profile)[0]===profileId && a.Media_Class==="Image" && str(a["Google Drive File ID"]) && a.Active!==false && !a.Do_Not_Use && a.Rights_Status==="Owned" && a.Asset_Status==="Available" && a.Raw_Source_Eligibility!=="Ineligible" && !exclusions && !/__\\d+x\\d+__|fill-crop-v\\d+/i.test(str(a["Asset Name"])) && /^LIB-[A-Za-z0-9]+$/.test(str(a.Studio_Transfer_ID)) && a.Intake_Status==="Created" && Number.isFinite(intake) && Number.isFinite(created) && intake>created);
 }
 
 export function validateCandidateSelection(value) {
@@ -96,7 +104,7 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
   if (requests.length || arr(fields["Production Requests"]).length)
     throw fail(409, "This Idea already has a Production request. Candidate media is locked while that request owns the media.");
   for (const id of selectedIds) {
-    if (!uploaded && current.includes(id)) continue; // retained, not newly attached
+    if (current.includes(id)) continue; // retained association, idempotent receipt, not newly attached
     await validateAsset(id, fields, profileId, uploaded);
   }
   const patch = candidateMediaPatch(fields, selectedIds, {uploaded});
