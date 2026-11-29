@@ -112,6 +112,12 @@ def test_story_sibling_failed_generation_fences_second_paid_call(monkeypatch):
     monkeypatch.setattr(elevenlabs_client, "resolve_content_voice_id", lambda _, **kwargs: "voice-1")
     synthesize = Mock(side_effect=RuntimeError("ambiguous provider timeout"))
     monkeypatch.setattr(elevenlabs_client, "synthesize_voiceover_by_id", synthesize)
+    from studio_produce.story_generation_claim import StoryGenerationClaim
+    durable=Mock()
+    durable.assert_current_source=Mock()
+    durable.identity={"claim_token":"00000000-0000-4000-8000-000000000002"}
+    monkeypatch.setattr(StoryGenerationClaim,"begin",lambda *a,**k:durable)
+
     from integrations.r2_upload import R2UploadClient
     from item4 import settings as item_settings
     monkeypatch.setattr(item_settings,"pipeline_settings",lambda *_:{})
@@ -122,6 +128,7 @@ def test_story_sibling_failed_generation_fences_second_paid_call(monkeypatch):
     with pytest.raises(story.StoryVoiceoverError, match="already recorded on a sibling"):
         story.ensure_story_voiceover(client, b, p)
     assert synthesize.call_count == 1
+    durable.assert_current_source.assert_called_once_with(client,p)
 
 
 def test_story_cache_requires_one_exact_prepared_or_verified_checksum(monkeypatch):
@@ -820,6 +827,13 @@ def test_market_story_binding_is_output_only_and_shared_paid_claim_once(monkeypa
     monkeypatch.setattr(workload_governor,"enabled",lambda:True)
     monkeypatch.setattr(workload_governor,"resource_slot",lambda *a,**k:nullcontext())
     monkeypatch.setattr(elevenlabs_client,"resolve_content_voice_id",lambda _, **kwargs:"xVQH621DS3eyBYrseRt5")
+    from studio_produce import story_generation_claim
+    durable=Mock()
+    durable.assert_current_source=Mock()
+    durable.identity={"claim_token":"00000000-0000-4000-8000-000000000003"}
+    durable.provenance.return_value={"provenance_version":1,"claim_token":durable.identity["claim_token"]}
+    monkeypatch.setattr(story_generation_claim.StoryGenerationClaim,"begin",lambda *a,**k:durable)
+    monkeypatch.setattr(story_generation_claim,"verified_cached_provenance",lambda *a,**k:durable.provenance.return_value)
     paid=Mock(return_value=b"raw")
     monkeypatch.setattr(elevenlabs_client,"synthesize_voiceover_by_id",paid)
     monkeypatch.setattr(normalizer_client,"normalize_voiceover",lambda *a,**k:(None,b"normalized"))
@@ -837,6 +851,9 @@ def test_market_story_binding_is_output_only_and_shared_paid_claim_once(monkeypa
         assert rec["creative_revision"]=="3159-market-story-v1"
         assert rec["previous_fingerprint"]==spec["previous_fingerprint"]
         assert rec["state"]=="verified" and rec["text"]==spec["text"]
-    paid.assert_called_once_with(spec["text"],voice_id="xVQH621DS3eyBYrseRt5")
+    paid.assert_called_once_with(spec["text"],voice_id="xVQH621DS3eyBYrseRt5",on_provider_receipt=durable.record_provider)
+    durable.assert_current_source.assert_called_once_with(client,p)
+    durable.prepare.assert_called_once_with(b"raw",b"normalized")
+    durable.verify.assert_called_once_with(b"normalized")
     assert p==original and all(row["fields"]["Do_Not_Publish"] for row in rows.values())
     assert sum("Output_Caption" in w for w in writes)==2
