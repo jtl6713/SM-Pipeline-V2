@@ -45,11 +45,11 @@ test("workspace authorized profile OR translates narrowly", async()=>{
   };
   try {
     const params=new URLSearchParams({filterByFormula:'OR({Profile_Record_ID}="'+profile+'",{Profile_Record_ID}="'+profile2+'")',pageSize:"30"});
-    const result=await studioSideTableRead(env,RENDER_REVIEW_TABLES.sessions,params);
+    const result=await studioSideTableRead(env,RENDER_REVIEW_TABLES.sessions,'?'+params.toString());
     assert.deepEqual(result,{records:[]});
     assert.equal(calls,1);
     const bad=new URLSearchParams({filterByFormula:'OR({Profile_Record_ID}="'+profile+'",{Job_State}="Queued")'});
-    await assert.rejects(()=>studioSideTableRead(env,RENDER_REVIEW_TABLES.sessions,bad),/rendering_review_filter_not_allowlisted/);
+    await assert.rejects(()=>studioSideTableRead(env,RENDER_REVIEW_TABLES.sessions,'?'+bad.toString()),/rendering_review_filter_not_allowlisted/);
     assert.equal(calls,1);
   } finally {globalThis.fetch=original;}
 });
