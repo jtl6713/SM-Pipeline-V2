@@ -185,6 +185,10 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
               || entry.profileId!==current.profileId || entry.profileUuid!==current.profileUuid
               || original.platform_publish_response && Object.keys(original.platform_publish_response).length)
             throw Error("overdue_mae_source_changed_under_lane");
+          if(outageUnattempted===true){
+            const selector=outageMaeSelectorPreflight(original,{bodyCas});
+            if(!selector.ok)throw Error("overdue_mae_selector_changed_under_lane");
+          }
           const at = now(), occupied=[], lane=[];
           const laneKey = maeScheduleLaneKey(original.platform,original.platform_output_type);
           let complete=false;
