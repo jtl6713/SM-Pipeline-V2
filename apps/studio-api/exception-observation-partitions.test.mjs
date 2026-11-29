@@ -170,5 +170,5 @@ test("independent QA classification returns the exact overdue ID at the frozen t
  const mapper=row=>row.id===id(1)?{id:row.id,platform:"YouTube",studio_state:"Scheduled",review_status:"Approved",output_status:"Approved for Publishing",publish_status:"Ready to Schedule",scheduled_post_date:observedAt,auto_publish_enabled:true}:mapOutput(row);
  const pageOutputs=async opts=>fakePage(opts);
  const p=await buildFrozenQaPartition({observation,partitionStart:0,mapOutput:mapper,pageOutputs});
- assert.deepEqual(p.items,[{record_id:id(1),profile_id:profiles[0],categories:["approved_past_due"]}]);
+ assert.deepEqual(p.items,[{record_id:id(1),profile_id:profiles[0],output_id:null,platform:"YouTube",categories:["approved_past_due"],actions_enabled:false}]);
 });
