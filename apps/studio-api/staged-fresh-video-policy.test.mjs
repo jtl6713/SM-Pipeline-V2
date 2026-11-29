@@ -147,3 +147,26 @@ test("missed pre-cutover slot cannot claim an initial provider fence after opera
  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"no_eligible_fresh_video");
  assert.equal(h.calls(),0);assert.equal(h.storage.size,0);
 });
+
+test("#3096 exact audited historical rebook enters only on the new committed slot",()=>{
+  const e=fixture(),f=e.record.fields;
+  delete f.SM_Factory_Supabase_Approval_Receipt;
+  const dispatch="2026-11-17T09:00:00Z",original="2026-11-26T20:00:00Z",planned="2026-11-28T17:00:00Z";
+  Object.assign(f,{Studio_Publish_Dispatch_Count:1,Studio_Publish_Dispatch_At:dispatch,
+    Studio_Early_Hold_Recovery_Proof:"issue-2340-scheduled-hold-v1",
+    Studio_Early_Hold_Original_Dispatch_At:dispatch,Studio_Early_Hold_Original_Scheduled_At:original,
+    Studio_Overdue_MAE_Recovery_Receipt:{version:"issue-3096-mae-v1",state:"committed",output_record_id:id,
+      platform:f.Platform,output_type:f.Platform_Output_Type,original_dispatch_at:dispatch,original_scheduled_at:original,
+      planned_at:planned,scheduled_for:due,time_zone:"America/New_York"}});
+  assert.equal(freshVideoEntryGate(e,at).auditedRebook,true);
+  assert.equal(freshVideoReservationMatches(e,lane()),true);
+  assert.equal(freshVideoReservationMatches(e,{...lane(),recent_reservations:[]}),false);
+  for(const mutate of [x=>x.Studio_Overdue_MAE_Recovery_Receipt.state="pending_commit",
+    x=>x.Studio_Overdue_MAE_Recovery_Receipt.output_record_id="rec00000000000000",
+    x=>x.Studio_Overdue_MAE_Recovery_Receipt.scheduled_for="2026-11-29T08:32:00Z",
+    x=>x.Studio_Early_Hold_Recovery_Proof="",x=>x.Publish_Attempt_Count=1,
+    x=>x.Studio_Publish_Dispatch_Count=2,x=>x.Publish_Hold_Set_At=original]){
+    const copy=structuredClone(e);mutate(copy.record.fields);assert.equal(freshVideoEntryGate(copy,at).ok,false);
+  }
+  assert.equal(freshVideoEntryGate(e,at+300000).ok,false);
+});

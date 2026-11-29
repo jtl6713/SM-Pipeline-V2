@@ -1,7 +1,7 @@
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { STORY_2915_ID } from "./story-expired-generation-2915.mjs";
 import { planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
-import { OUTAGE_MAE_RECEIPT, outageUnattemptedEvidence, planOutageUnattemptedMaeReschedule } from "./outage-mae-rebook.mjs";
+import { OUTAGE_MAE_RECEIPT, outageUnattemptedEvidence, planOutageUnattemptedMaeReschedule, outageMaeBodyCasSupported } from "./outage-mae-rebook.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { factoryBatchLock, factoryBatchUnlock } from "./factory-approval-queue.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -35,7 +35,8 @@ export function overdueMaeExactSelector(row) {
   // Full observed bag equality prevents losing a concurrent provider stamp even
   // if its writer did not advance updated_at. Refuse oversized requests.
   assertExactIdentity(row);
-  const query = "platform_outputs?" + EXACT_KEYS.map(k=>filter(k,row[k])).join("&") + "&select=id";
+  const keys=[...BODY_KEYS,...["studio_preview_url","platform_publish_response_text"].filter(k=>Object.hasOwn(row,k))];
+  const query = "platform_outputs?" + keys.map(k=>filter(k,row[k])).join("&") + "&select=id";
   if (query.length > 16000) throw Error("overdue_mae_exact_selector_too_large");
   return query;
 }
@@ -135,7 +136,7 @@ function verify(entry, original, plan, state, receiptKey=RECEIPT) {
  */
 export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.now, outageUnattempted=false} = {}, deps = {}) {
   const receiptKey=outageUnattempted===true?OUTAGE_MAE_RECEIPT:RECEIPT;
-  const bodyCas=outageUnattempted===true&&env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true";
+  const bodyCasEnabled=outageUnattempted===true&&env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true";
   if (!RECORD_ID.test(id) || id === STORY_2915_ID) return skip(id,"invalid_or_special_generation_record");
   if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 90) return skip(id,"verified_schedule_horizon_required");
   const read = deps.read || (async()=> (await factorySupabaseApprovalRows(env,[id])).get(id));
@@ -147,6 +148,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
   const enabled = deps.enabled || ((profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform));
   const atomic = deps.atomic || ((args,callbacks)=>runAtomicScheduleTransaction(env,args,callbacks,{maxWaitMs:2000}));
   const before = await read();
+  const bodyCas=bodyCasEnabled&&outageMaeBodyCasSupported(before?.row);
   if (!before?.row || !RECORD_ID.test(before.profileId) || !before.profileUuid ||
       !enabled(before.profileId,before.row.platform)) return skip(id,"overdue_mae_atomic_lane_unavailable");
   if(outageUnattempted===true){
@@ -358,13 +360,16 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now}={},deps
 // Up to two sequential distinct-lane reservations per five-minute window, no provider calls. The exact
 // original authenticated approval is retained; pending commits are never replayed.
 export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseApprovalRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now())}={}) {
+  const maxBatch=env.STUDIO_3159_MAE_SINGLE_TRANSACTION==="true"?1:env.STUDIO_3096_MAE_BATCH_DISABLED==="true"?2:8;
+  const scanLimit=120;
+  const bodyCasFor=row=>env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"&&outageMaeBodyCasSupported(row);
   if(env.STUDIO_3159_OUTAGE_MAE_DISABLED==="true"||!sourceOk()||!env.STUDIO_MEDIA)return {status:"unavailable",reason:"canonical_source_required"};
   const at=now(),bucket=env.STUDIO_MEDIA,prefix="studio/state/3159-outage-mae/v1/";
   if(!Number.isFinite(at)||!Number.isInteger(horizonDays)||horizonDays<1||horizonDays>90)return {status:"unavailable",reason:"verified_schedule_context_required"};
   const upper=new Date(at-20*60000).toISOString();
-  const query="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&studio_scheduled_at=not.is.null&scheduled_post_date=gte."+encodeURIComponent(WINDOWS_OUTAGE_STARTED_AT)+"&scheduled_post_date=lte."+encodeURIComponent(upper)+"&platform_output_type=in.(Facebook%20Reel,Instagram%20Reel,YouTube%20Short,TikTok%20Video)&error_messages->SM_Factory_Supabase_Approval_Receipt=not.is.null&error_messages->"+OUTAGE_MAE_RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=40";
+  const query="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&studio_scheduled_at=not.is.null&scheduled_post_date=gte."+encodeURIComponent(WINDOWS_OUTAGE_STARTED_AT)+"&scheduled_post_date=lte."+encodeURIComponent(upper)+"&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video)&error_messages->SM_Factory_Supabase_Approval_Receipt=not.is.null&error_messages->"+OUTAGE_MAE_RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit="+scanLimit;
   const list=await rest(query);
-  if(!Array.isArray(list)||list.length>40)return {status:"unavailable",reason:"inventory_unverified"};
+  if(!Array.isArray(list)||list.length>scanLimit)return {status:"unavailable",reason:"inventory_unverified"};
   const ids=[...new Set(list.map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))];
   const claim=async(key,receipt)=>{
     const wrote=await bucket.put(key,JSON.stringify(receipt),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
@@ -378,14 +383,15 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     if(Number.isSafeInteger(entry?.row?.output_number)&&entry.row.output_number>0)
       candidate_diagnostics.push({output:entry.row.output_number,reason,...extra});
   };
-  let selected=null, second=null, selectedRecovery=null;
+  const selectedBatch=[],selectedLanes=new Set();
+  let selectedRecovery=null;
   const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
   for(let offset=0;offset<ids.length;offset+=20){
     const entries=await read(ids.slice(offset,offset+20));
     for(const id of ids.slice(offset,offset+20)){
       const entry=entries.get(id),evidence=outageUnattemptedEvidence(entry,at);
       if(!evidence.ok){recordDiagnostic(entry,evidence.reason);continue;}
-      const selector=outageMaeSelectorPreflight(entry.row,{bodyCas:env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"});
+      const selector=outageMaeSelectorPreflight(entry.row,{bodyCas:bodyCasFor(entry.row)});
       if(!selector.ok){recordDiagnostic(entry,selector.reason);continue;}
       if(!laneEnabled(entry.profileId,entry.row.platform)){
         recordDiagnostic(entry,"atomic_lane_not_enabled");continue;
@@ -409,14 +415,14 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       if(await bucket.get("studio/state/initial-publish-fence/v1/"+id+".json")){
         recordDiagnostic(entry,"prior_fenced_dispatch_requires_provider_reconciliation",laneDetails);continue;
       }
-      if(!selected){selected={id,entry,laneKey};recordDiagnostic(entry,"selected_for_atomic_recovery",laneDetails);}
-      else {
-        if(!second&&laneKey!==selected.laneKey&&env.STUDIO_3159_MAE_SINGLE_TRANSACTION!=="true")
-          second={id,entry,laneKey};
-        recordDiagnostic(entry,"eligible_next_tick",laneDetails);
+      const first=selectedBatch.length===0;
+      if(selectedBatch.length<maxBatch&&!selectedLanes.has(laneKey)){
+        selectedBatch.push({id,entry,laneKey});selectedLanes.add(laneKey);
       }
+      recordDiagnostic(entry,first?"selected_for_atomic_recovery":"eligible_next_tick",laneDetails);
     }
   }
+  const selected=selectedBatch[0];
   const diagnostics={inspected:ids.length,blocked,candidate_diagnostics};
   if(!selected&&selectedRecovery){
     const {id,entry}=selectedRecovery;
@@ -440,27 +446,38 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   };
   const first=await attempt(selected);
   const response={...first,...diagnostics};
-  // One global immutable tick owner; never run concurrent writes. A second lane
-  // is eligible only after a fully verified first commit, within the same tick,
-  // on a healthy circuit. An ambiguous or deferred first attempt stops the batch.
-  if(first.status!=="rescheduled"||!second||env.STUDIO_3159_MAE_SINGLE_TRANSACTION==="true")return response;
+  // One immutable global tick owner, serial transactions on distinct lanes.
+  // Stop immediately on an ambiguous/deferred result, changed row, unsafe
+  // lane or circuit, or elapsed budget. No provider calls or attempt resets.
+  if(first.status!=="rescheduled"||selectedBatch.length<2)return response;
   const withinBudget=()=>Math.floor(now()/300000)===slot&&now()-at<30000&&now()>=at&&healthy()&&sourceOk();
-  if(!withinBudget())return response;
-  try{
-    const fresh=(await read([second.id])).get(second.id);
-    if(!fresh||fresh.profileId!==second.entry.profileId||fresh.row.platform!==second.entry.row.platform||
-       fresh.row.id!==second.entry.row.id||fresh.row.updated_at!==second.entry.row.updated_at||
-       !outageUnattemptedEvidence(fresh,now()).ok||
-       !outageMaeSelectorPreflight(fresh.row,{bodyCas:env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"}).ok||
-       !laneEnabled(fresh.profileId,fresh.row.platform)||
-       outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform})).reason!=="reservation_lane_available"||
-       await bucket.get("studio/state/initial-publish-fence/v1/"+second.id+".json")||
-       !withinBudget())return response;
-    if(!await claim(prefix+"checked/"+second.id+"/"+hour+".json",{id:second.id,hour}))return response;
-    if(!withinBudget())return response;
-    response.additional_attempt=await attempt({...second,entry:fresh});
-  }catch{
-    response.additional_attempt={status:"deferred",output:second.entry.row.output_number,reason:"second_lane_revalidation_unavailable"};
+  const batchAttempts=[first];
+  for(const candidate of selectedBatch.slice(1)){
+    if(!withinBudget())break;
+    try{
+      const fresh=(await read([candidate.id])).get(candidate.id);
+      if(!fresh||fresh.profileId!==candidate.entry.profileId||fresh.row.platform!==candidate.entry.row.platform||
+         fresh.row.id!==candidate.entry.row.id||fresh.row.updated_at!==candidate.entry.row.updated_at||
+         !outageUnattemptedEvidence(fresh,now()).ok||
+         !outageMaeSelectorPreflight(fresh.row,{bodyCas:bodyCasFor(fresh.row)}).ok||
+         !laneEnabled(fresh.profileId,fresh.row.platform)||
+         outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform})).reason!=="reservation_lane_available"||
+         await bucket.get("studio/state/initial-publish-fence/v1/"+candidate.id+".json")||
+         !withinBudget())break;
+      if(!await claim(prefix+"checked/"+candidate.id+"/"+hour+".json",{id:candidate.id,hour}))break;
+      if(!withinBudget())break;
+      const result=await attempt({...candidate,entry:fresh});
+      batchAttempts.push(result);
+      if(result.status!=="rescheduled")break;
+    }catch{
+      batchAttempts.push({status:"deferred",output:candidate.entry.row.output_number,reason:"second_lane_revalidation_unavailable"});
+      break;
+    }
+  }
+  if(batchAttempts.length>1){
+    response.additional_attempt=batchAttempts[1];
+    response.batch_attempts=batchAttempts;
+    response.committed_count=batchAttempts.filter(x=>x.status==="rescheduled").length;
   }
   return response;
 }

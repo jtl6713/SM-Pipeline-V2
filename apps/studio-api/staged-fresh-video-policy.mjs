@@ -33,6 +33,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     due>nowMs||nowMs-due>=300000||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
+  const historical=f.Studio_Overdue_MAE_Recovery_Receipt;
   const profile=Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1?f.Content_Profile[0]:null;
 
   if(!id(profile))return no("exact_factory_approval_required");
@@ -42,7 +43,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     // output lease by the caller) is sufficient for an untouched legacy row.
     // No fallback from an existing malformed receipt, rebook or released hold.
     if(rebook!=null||has(f.Publish_Hold_Released_At)||has(f.Publish_Hold_Set_At)||
-      f.Studio_Overdue_MAE_Recovery_Receipt!=null)return no("exact_factory_approval_required");
+      (historical!=null&&historical.state!=="committed"))return no("exact_factory_approval_required");
   }else{
     const approved=ms(a.approved_at);
     const actorVerified=a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id);
@@ -57,8 +58,10 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   if(has(f.Publish_Locked_By)||has(f.Publish_Locked_At)||has(f.Publish_Error_Stage)||has(f.Publish_Error_Message))
     return no("saved_attempt_or_error_evidence");
   const gate=assessFreshSupabasePublish(record,{nowMs,originalFutureHoldCutoff:FRESH_VIDEO_CUTOFF});
-  if(!gate.eligible||!["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason))return no(gate.reason);
-  return {ok:true,due,target:route[1],backends:route[2],profile,originalHold:gate.reason==="original_scheduled_hold_first_publish"};
+  const auditedRebook=historical?.state==="committed"&&gate.reason==="audited_pre_schedule_hold_first_publish";
+  if(!gate.eligible||!(["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason)||auditedRebook))return no(gate.reason);
+  if(historical!=null&&!auditedRebook)return no("historical_mae_commit_unverified");
+  return {ok:true,due,target:route[1],backends:route[2],profile,originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{})};
 }
 export function freshVideoEntryGate(entry,nowMs=Date.now()){
   const r=entry?.row,record=entry?.record,g=freshVideoRecordGate(record,nowMs);
@@ -125,5 +128,6 @@ export function freshVideoMarker(entry,gate,at,budgetIndex=0){
     revision:entry.row.updated_at,target:gate.target,started_ms:at,state:"dispatch_entered",
     ...(budgetIndex===0?{}:{budget_index:budgetIndex}),
     ...(gate.originalHold?{original_scheduled_hold:true}:{}),
+    ...(gate.auditedRebook?{audited_mae_rebook:true}:{}),
     requires_provider_reconciliation_before_reentry:true};
 }
