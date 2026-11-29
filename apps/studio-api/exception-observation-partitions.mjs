@@ -3,7 +3,6 @@ import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
 import { classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
 export const FROZEN_OBSERVATION_SCHEMA_VERSION = "studio-exception-observation-v1";
-import { classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
 export const FROZEN_CENSUS_PARTITION_ROWS = 500;
 export const FROZEN_CENSUS_CLASSIFICATION_VERSION = "home-pipeline-canonical-v1";
 const validId = v => /^rec[A-Za-z0-9]{14}$/.test(String(v||""));
@@ -129,7 +128,7 @@ async function readFrozenPartition({observation,partitionStart,pageOutputs,mapOu
     consume(page.records,at);
     start=next;
   }
-  return {observation_id:observationId,classification_version:FROZEN_CENSUS_CLASSIFICATION_VERSION,
+  return {observation_id:observationId,schema_version:FROZEN_OBSERVATION_SCHEMA_VERSION,classification_version:FROZEN_CENSUS_CLASSIFICATION_VERSION,
     partition_start:partitionStart,observation_row_count:rowCount,coverage,source_row_count:coverage.length,
     scan_completed_at:new Date(at).toISOString(),source:"supabase",read_only:true,home_snapshot:home};
 }
@@ -161,13 +160,13 @@ export async function buildFrozenQaPartition(options) {
     const byId=new Map();
     for(const category of ["failed","approved_past_due"]){
       for(const row of buckets[category]){
-        const existing=byId.get(row.id)||{record_id:row.id,profile_id:row.fields.Content_Profile[0],categories:[]};
+        const existing=byId.get(row.id)||{record_id:row.id,profile_id:row.fields.Content_Profile[0],output_id:row.fields.Output_ID??null,platform:row.fields.Platform??null,categories:[],actions_enabled:false};
         existing.categories.push(category);byId.set(row.id,existing);
       }
     }
     items.push(...byId.values());
   });
-  return {...manifest,status:"complete_qa_partition",items};
+  return {...manifest,status:"complete_qa_partition",items,counts:Object.fromEntries(["failed","approved_past_due"].map(c=>[c,items.filter(x=>x.categories.includes(c)).length]))};
 }
 /** Compare every independent QA source ordinal, revision and profile to its
  * matching canonical partition before constructing the existing QA parity view. */
@@ -180,7 +179,7 @@ export function mergeFrozenQaPartitions(sourceParts,qaParts,{observationId,obser
     const p=sourceParts[n],q=qaParts[n],size=Math.min(FROZEN_CENSUS_PARTITION_ROWS,rowCount-start);
     if(p?.status!=="complete_partition"||q?.status!=="complete_qa_partition"||q.source!=="supabase"||q.read_only!==true||
       p.partition_start!==start||q.partition_start!==start||q.observation_id!==observationId||q.observation_row_count!==rowCount||
-      Date.parse(q.scan_completed_at)!==Date.parse(observedAt)||q.classification_version!==FROZEN_CENSUS_CLASSIFICATION_VERSION||
+      Date.parse(q.scan_completed_at)!==Date.parse(observedAt)||q.schema_version!==FROZEN_OBSERVATION_SCHEMA_VERSION||p.schema_version!==q.schema_version||q.classification_version!==FROZEN_CENSUS_CLASSIFICATION_VERSION||p.classification_version!==q.classification_version||
       !Array.isArray(p.coverage)||!Array.isArray(q.coverage)||p.coverage.length!==size||q.coverage.length!==size||
       q.source_row_count!==size||!Array.isArray(q.items)) fail("invalid independent QA manifest");
     const profiles=new Map();
@@ -194,10 +193,11 @@ export function mergeFrozenQaPartitions(sourceParts,qaParts,{observationId,obser
     const ids=new Set();
     for(const item of q.items){
       if(!profiles.has(item.record_id)||profiles.get(item.record_id)!==item.profile_id||ids.has(item.record_id)||
-        !Array.isArray(item.categories)||!item.categories.length||new Set(item.categories).size!==item.categories.length||
+        item.actions_enabled!==false||!Array.isArray(item.categories)||!item.categories.length||new Set(item.categories).size!==item.categories.length||
         item.categories.some(c=>!["failed","approved_past_due"].includes(c))) fail("invalid independent QA case");
       ids.add(item.record_id);items.push(item);
     }
+    for(const c of ["failed","approved_past_due"]) if(q.counts?.[c]!==q.items.filter(x=>x.categories.includes(c)).length) fail("independent QA category count mismatch");
     start+=size;
   }
   if(start!==rowCount||seen.size!==rowCount) fail("incomplete independent QA coverage");
@@ -206,68 +206,3 @@ export function mergeFrozenQaPartitions(sourceParts,qaParts,{observationId,obser
     items,metrics,source_row_count:seen.size,read_only:true};
 }
 
-/** QA executes a separate source read and classifier, never consumes census
- * classifications, live recovery actions, or live recovery ledger rows. The
- * exhaustive interval is a strict superset of either QA candidate formula. */
-export async function buildFrozenQaPartition(options) {
-  const {raw,coverage,at,rowCount,observationId}=await readFrozenPartition(options);
-  const result=classifyQualityAgentHomeBuckets(raw,raw,options.mapOutput,at);
-  const byId=new Map();
-  for(const category of ["failed","approved_past_due"]){
-    for(const row of result[category]){
-      const existing=byId.get(row.id);
-      if(existing) existing.categories.push(category);
-      else byId.set(row.id,{record_id:row.id,profile_id:row.fields.Content_Profile[0],
-        output_id:row.fields.Output_ID??null,platform:row.fields.Platform??null,
-        categories:[category],actions_enabled:false});
-    }
-  }
-  return {status:"complete_qa_partition",source:"supabase",read_only:true,
-    schema_version:FROZEN_OBSERVATION_SCHEMA_VERSION,classification_version:FROZEN_CENSUS_CLASSIFICATION_VERSION,
-    observation_id:observationId,as_of:new Date(at).toISOString(),observation_row_count:rowCount,
-    partition_start:options.partitionStart,coverage,items:[...byId.values()],
-    counts:{failed:result.failed.length,approved_past_due:result.approved_past_due.length}};
-}
-
-/** Reconcile exact row identity, ordinal, revision and profile before accepting
- * QA exception IDs. Equal counts alone cannot substitute for source coverage. */
-export function mergeFrozenQaPartitions(parts,census) {
-  if(census?.status!=="complete_census"||!Array.isArray(census.coverage)||!Array.isArray(parts)||
-    census.schema_version!==FROZEN_OBSERVATION_SCHEMA_VERSION||census.classification_version!==FROZEN_CENSUS_CLASSIFICATION_VERSION||
-    census.coverage.length!==census.source_row_count) fail("QA source manifest unavailable");
-  const items=[],seen=new Set(),counts={failed:0,approved_past_due:0};
-  let start=0;
-  for(const p of parts){
-    const expected=Math.min(FROZEN_CENSUS_PARTITION_ROWS,census.source_row_count-start);
-    if(expected<1||p?.status!=="complete_qa_partition"||p.source!=="supabase"||p.read_only!==true||
-      p.schema_version!==census.schema_version||p.classification_version!==census.classification_version||
-      p.observation_id!==census.observation_id||Date.parse(p.as_of)!==Date.parse(census.scan_completed_at)||
-      p.observation_row_count!==census.source_row_count||p.partition_start!==start||
-      !Array.isArray(p.coverage)||p.coverage.length!==expected||!Array.isArray(p.items)) fail("incomplete QA partition");
-    const ids=new Map();
-    for(let i=0;i<expected;i++){
-      const x=p.coverage[i],y=census.coverage[start+i];
-      if(!x||!y||x.ordinal!==y.ordinal||x.record_id!==y.record_id||x.profile_id!==y.profile_id||
-        x.updated_at!==y.updated_at||seen.has(x.record_id)) fail("QA source revision mismatch");
-      seen.add(x.record_id);ids.set(x.record_id,x.profile_id);
-    }
-    const local=new Set(),observed={failed:0,approved_past_due:0};
-    for(const item of p.items){
-      if(!item||!ids.has(item.record_id)||ids.get(item.record_id)!==item.profile_id||local.has(item.record_id)||
-        item.actions_enabled!==false||!Array.isArray(item.categories)||!item.categories.length||
-        new Set(item.categories).size!==item.categories.length||item.categories.some(k=>!Object.hasOwn(counts,k))) fail("invalid QA case identity");
-      local.add(item.record_id);items.push(item);
-      for(const k of item.categories) observed[k]++;
-    }
-    for(const k of Object.keys(counts)){
-      if(p.counts?.[k]!==observed[k]) fail("QA category count mismatch");
-      counts[k]+=observed[k];
-    }
-    start+=expected;
-  }
-  if(start!==census.source_row_count||seen.size!==census.source_row_count) fail("QA source coverage incomplete");
-  return {status:"provisional",source_of_truth:"supabase",read_only:true,
-    observation_id:census.observation_id,as_of:census.scan_completed_at,
-    schema_version:census.schema_version,classification_version:census.classification_version,
-    items,metrics:Object.fromEntries(Object.entries(counts).map(([k,v])=>[k,{status:"provisional",observed:v}]))};
-}
