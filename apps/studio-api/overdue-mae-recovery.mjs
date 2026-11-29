@@ -18,27 +18,57 @@ const sameTime = (a,b) => Number.isFinite(ms(a)) && ms(a) === ms(b);
 const skip = (id,reason) => ({id, skipped:reason});
 const filter = (key,value) => key + "=" + (value == null ? "is.null" : "eq." + encodeURIComponent(typeof value === "object" ? JSON.stringify(value) : String(value)));
 
-export function overdueMaeExactSelector(row) {
-  // Full observed bag equality prevents losing a concurrent provider stamp even
-  // if its writer did not advance updated_at. Refuse oversized requests.
+const EXACT_KEYS = ["id","airtable_record_id","content_profile_id","content_item_id","platform",
+  "platform_output_type","updated_at","output_status","review_status","publish_status",
+  "publish_method","do_not_publish","auto_publish_enabled","test_run_id","scheduled_post_date",
+  "studio_scheduled_at","youtube_scheduled_publish_at","published_at","platform_post_url",
+  "platform_publish_response","publish_next_retry_at","asset_set_revision","error_messages"];
+const BODY_KEYS = [...EXACT_KEYS,"render_status","final_file_url","publish_asset_url",
+  "publish_hold_reason","publish_hold_released_at","publish_hold_set_at","output_number"];
+const BODY_LIMIT = 256 * 1024;
+function assertExactIdentity(row) {
   if (!row?.id || !row.updated_at || !RECORD_ID.test(row.airtable_record_id) ||
       !row.error_messages || typeof row.error_messages !== "object" ||
       Array.isArray(row.error_messages)) throw Error("overdue_mae_exact_identity_missing");
-  const keys = ["id","airtable_record_id","content_profile_id","content_item_id","platform",
-    "platform_output_type","updated_at","output_status","review_status","publish_status",
-    "publish_method","do_not_publish","auto_publish_enabled","test_run_id","scheduled_post_date",
-    "studio_scheduled_at","youtube_scheduled_publish_at","published_at","platform_post_url",
-    "platform_publish_response","publish_next_retry_at","asset_set_revision","error_messages"];
-  const query = "platform_outputs?" + keys.map(k=>filter(k,row[k])).join("&") + "&select=id";
+}
+export function overdueMaeExactSelector(row) {
+  // Full observed bag equality prevents losing a concurrent provider stamp even
+  // if its writer did not advance updated_at. Refuse oversized requests.
+  assertExactIdentity(row);
+  const query = "platform_outputs?" + EXACT_KEYS.map(k=>filter(k,row[k])).join("&") + "&select=id";
   if (query.length > 16000) throw Error("overdue_mae_exact_selector_too_large");
   return query;
 }
 
+// The body RPC is restricted to the outage recovery receipt and compares every
+// observed selector value in PostgreSQL. It never accepts a generic output patch.
+export function outageMaeBodyCasRequest(row, patch) {
+  assertExactIdentity(row);
+  if (BODY_KEYS.some(k=>!Object.hasOwn(row,k))) throw Error("overdue_mae_body_cas_incomplete_projection");
+  if (!patch || !["pending_commit","committed"].includes(patch.error_messages?.[OUTAGE_MAE_RECEIPT]?.state))
+    throw Error("overdue_mae_body_cas_invalid_receipt");
+  const body = {p_expected:Object.fromEntries(BODY_KEYS.map(k=>[k,row[k]??null])),p_patch:patch};
+  if(new TextEncoder().encode(JSON.stringify(body)).length>BODY_LIMIT)
+    throw Error("overdue_mae_body_cas_payload_too_large");
+  return body;
+}
+export async function writeExactMaeSchedule(rest,row,patch,{signal,bodyCas=false}={}) {
+  let query;
+  try { query=overdueMaeExactSelector(row); }
+  catch(error) {
+    if(!bodyCas||error?.message!=="overdue_mae_exact_selector_too_large")throw error;
+    const body=outageMaeBodyCasRequest(row,patch);
+    try { return await rest("rpc/studio_3159_outage_mae_body_cas",{method:"POST",body,headers:{Prefer:"return=representation"},signal}); }
+    catch { throw Error("overdue_mae_body_cas_unconfirmed"); }
+  }
+  return rest(query,{method:"PATCH",body:patch,headers:{Prefer:"return=representation"},signal});
+}
+
 // Check BOTH the current exact selector and a conservative upper-bound
 // estimate for the pending receipt selector before taking a durable lane.
-export function outageMaeSelectorPreflight(row){
+export function outageMaeSelectorPreflight(row,{bodyCas=false}={}){
   try {
-    overdueMaeExactSelector(row);
+    assertExactIdentity(row);
     const preview={...row,error_messages:{...row.error_messages,[OUTAGE_MAE_RECEIPT]:{
       version:"3159-outage-mae-v1",output_record_id:row.airtable_record_id,
       profile_record_id:"rec00000000000000",platform:row.platform,output_type:row.platform_output_type,
@@ -46,10 +76,20 @@ export function outageMaeSelectorPreflight(row){
       original_approved_at:"2026-11-28T00:00:00.000Z",planned_at:"2026-11-29T00:00:00.000Z",
       scheduled_for:"2027-01-01T00:00:00.000Z",time_zone:"America/Los_Angeles",state:"pending_commit"
     }}};
-    overdueMaeExactSelector(preview);
+    try { overdueMaeExactSelector(row); overdueMaeExactSelector(preview); }
+    catch(error) {
+      if(!bodyCas||error?.message!=="overdue_mae_exact_selector_too_large")throw error;
+      const pending=preview.error_messages[OUTAGE_MAE_RECEIPT];
+      const patch={scheduled_post_date:pending.scheduled_for,studio_scheduled_at:pending.scheduled_for,
+        youtube_scheduled_publish_at:row.platform==="YouTube"?pending.scheduled_for:null,updated_at:pending.planned_at,
+        error_messages:preview.error_messages};
+      outageMaeBodyCasRequest(row,patch);
+      outageMaeBodyCasRequest(preview,{...patch,error_messages:{...preview.error_messages,[OUTAGE_MAE_RECEIPT]:{...pending,state:"committed"}}});
+    }
     return {ok:true};
   } catch(error) {
-    return {ok:false,reason:error?.message==="overdue_mae_exact_selector_too_large"?"exact_bag_requires_body_cas":"exact_selector_unverified"};
+    return {ok:false,reason:error?.message==="overdue_mae_exact_selector_too_large"?"exact_bag_requires_body_cas":
+      error?.message==="overdue_mae_body_cas_payload_too_large"?"body_cas_payload_too_large":"exact_selector_unverified"};
   }
 }
 const safeMaePhases=new Set(["acquire","plan","reserve","heartbeat","begin_verify","write","verify","commit","release","after_commit"]);
@@ -95,6 +135,7 @@ function verify(entry, original, plan, state, receiptKey=RECEIPT) {
  */
 export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.now, outageUnattempted=false} = {}, deps = {}) {
   const receiptKey=outageUnattempted===true?OUTAGE_MAE_RECEIPT:RECEIPT;
+  const bodyCas=outageUnattempted===true&&env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true";
   if (!RECORD_ID.test(id) || id === STORY_2915_ID) return skip(id,"invalid_or_special_generation_record");
   if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 90) return skip(id,"verified_schedule_horizon_required");
   const read = deps.read || (async()=> (await factorySupabaseApprovalRows(env,[id])).get(id));
@@ -110,7 +151,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
       !enabled(before.profileId,before.row.platform)) return skip(id,"overdue_mae_atomic_lane_unavailable");
   if(outageUnattempted===true){
     const evidence=outageUnattemptedEvidence(before,now());if(!evidence.ok)return skip(id,evidence.reason);
-    const selector=outageMaeSelectorPreflight(before.row);if(!selector.ok)return skip(id,selector.reason);
+    const selector=outageMaeSelectorPreflight(before.row,{bodyCas});if(!selector.ok)return skip(id,selector.reason);
   }
   const owner = "overdue-mae-"+crypto.randomUUID();
   if (!await claim(before.profileId,owner,now())) return skip(id,"overdue_mae_factory_profile_busy");
@@ -124,7 +165,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
         return skip(id,"overdue_mae_original_state_changed");
       if(outageUnattempted===true){
         const evidence=outageUnattemptedEvidence(current,now());if(!evidence.ok)return skip(id,evidence.reason);
-        const selector=outageMaeSelectorPreflight(row);if(!selector.ok)return skip(id,selector.reason);
+        const selector=outageMaeSelectorPreflight(row,{bodyCas});if(!selector.ok)return skip(id,selector.reason);
       }
       const fenceKey = "studio/state/initial-publish-fence/v1/"+id+".json";
       if (await (deps.fenceExists || (key=>bucket.get(key)))(fenceKey))
@@ -144,6 +185,10 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
               || entry.profileId!==current.profileId || entry.profileUuid!==current.profileUuid
               || original.platform_publish_response && Object.keys(original.platform_publish_response).length)
             throw Error("overdue_mae_source_changed_under_lane");
+          if(outageUnattempted===true){
+            const selector=outageMaeSelectorPreflight(original,{bodyCas});
+            if(!selector.ok)throw Error("overdue_mae_selector_changed_under_lane");
+          }
           const at = now(), occupied=[], lane=[];
           const laneKey = maeScheduleLaneKey(original.platform,original.platform_output_type);
           let complete=false;
@@ -179,10 +224,8 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
         },
         write:async(_plan,{signal})=>{
           if(await (deps.fenceExists || (key=>bucket.get(key)))(fenceKey))throw Error("overdue_mae_provider_fence_appeared");
-          const rows=await rest(overdueMaeExactSelector(original),{
-            method:"PATCH",body:overdueMaeSchedulePatch(original,planned,"pending_commit",now(),receiptKey),
-            headers:{Prefer:"return=representation"},signal,
-          });
+          const rows=await writeExactMaeSchedule(rest,original,
+            overdueMaeSchedulePatch(original,planned,"pending_commit",now(),receiptKey),{signal,bodyCas});
           if(!Array.isArray(rows)||rows.length!==1||rows[0].id!==original.id)throw Error("overdue_mae_schedule_cas_not_verified");
           return rows[0];
         },
@@ -193,10 +236,8 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
       if (!result?.atomic_schedule || result.already_committed || !planned || !original || !result.commit)
         throw Error("overdue_mae_reservation_commit_unverified");
       const pending = verify(await read(),original,planned,"pending_commit",receiptKey);
-      const updated = await rest(overdueMaeExactSelector(pending),{
-        method:"PATCH",body:overdueMaeSchedulePatch(pending,planned,"committed",now(),receiptKey),
-        headers:{Prefer:"return=representation"},
-      });
+      const updated = await writeExactMaeSchedule(rest,pending,
+        overdueMaeSchedulePatch(pending,planned,"committed",now(),receiptKey),{bodyCas});
       if(!Array.isArray(updated)||updated.length!==1||updated[0].id!==pending.id)throw Error("overdue_mae_commit_receipt_cas_not_verified");
       verify(await read(),original,planned,"committed",receiptKey);
       return {id,rescheduled:true,scheduled_for:planned.scheduled_for};
@@ -228,7 +269,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     for(const id of ids.slice(offset,offset+20)){
       const entry=entries.get(id),evidence=outageUnattemptedEvidence(entry,at);
       if(!evidence.ok)continue;
-      const selector=outageMaeSelectorPreflight(entry.row);
+      const selector=outageMaeSelectorPreflight(entry.row,{bodyCas:env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"});
       if(!selector.ok){blocked[selector.reason]=(blocked[selector.reason]||0)+1;continue;}
       const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
       if(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"))continue;
