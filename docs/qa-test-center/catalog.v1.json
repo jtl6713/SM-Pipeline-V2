@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "source": "QA Test Center comprehensive Studio regression plan expanded from 2026-10-31 baseline",
-  "catalogVersion": "2026-11-22.1",
+  "catalogVersion": "2026-11-29.1",
   "tests": [
     {
       "id": "QA-AUTH-001",
@@ -1378,6 +1378,43 @@
         "public_publish",
         "production_delete",
         "unbounded_mutation"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-PROD-009",
+      "title": "Canonical profile narration and exact audio provenance",
+      "category": "PROD",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator and explicitly approved isolated non-publishing fixtures for all four profiles",
+        "Record the actual live profile default IDs, deployment versions, and canonical content ownership; never change production profile settings"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Generate isolated manual and automatic Script a Short, Vibe Cut, standard video, Story, and per-slide timed narration; capture actual provider request/history IDs, script and timeline hashes, normalized audio checksum and render input evidence."
+        },
+        {
+          "order": 2,
+          "instruction": "Exercise stale Kate and other voice IDs, missing IDs/names, changed default on a synthetic profile, ambiguous links, concurrent attempts, interrupted generation and cache tampering; verify no global fallback or duplicate paid attempt."
+        },
+        {
+          "order": 3,
+          "instruction": "Verify approved/published and uploaded finished media are preserved, silent outputs stay silent, authorized override behavior is proven independently, and render audio matches the verified narration revision. Record Pass, Fail or Blocked with evidence; do not publish."
+        }
+      ],
+      "expectedResults": [
+        "Exact current linked profile default is used unless durable owner authorization proves an override",
+        "No paid call without exact claim ownership; stale receipts cannot be reused",
+        "Final render inputs and audio evidence agree; normal throughput and protected media remain intact"
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold"
       ],
       "version": 1
     },
