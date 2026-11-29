@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey,originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
-const at=Date.parse("2026-11-29T03:03:00Z"),due="2026-11-29T03:01:00Z",id="recAAAAAAAAAAAAAA",profile="recBBBBBBBBBBBBBB",parent="recDDDDDDDDDDDDDD";
+const at=Date.parse("2026-11-29T08:33:00Z"),due="2026-11-29T08:31:00Z",id="recAAAAAAAAAAAAAA",profile="recBBBBBBBBBBBBBB",parent="recDDDDDDDDDDDDDD";
 function fixture(){
   const approval={authority:"supabase",scheduled:true,published:false,output_record_id:id,profile_record_id:profile,output_number:9,request_id:"original",approved_at:"2026-11-28T14:00:00Z",scheduled_for:due,actor_provenance:"authenticated_factory_submission",approval_actor_record_id:"recCCCCCCCCCCCCCC"};
   const row={airtable_record_id:id,output_number:9,content_item_airtable_id:parent,platform:"YouTube",platform_output_type:"YouTube Short",render_status:"Rendered",final_file_url:"https://media.example/video.mp4",publish_method:"Automated",do_not_publish:false,auto_publish_enabled:true,review_status:"Approved",output_status:"Approved for Publishing",publish_status:"Ready to Schedule",scheduled_post_date:due,studio_scheduled_at:due,youtube_scheduled_publish_at:due,updated_at:"2026-11-28T15:00:00Z",asset_set_revision:4};
@@ -17,7 +17,7 @@ test("fresh exact approved video and committed reservation only",()=>{
   assert.equal(freshVideoEntryGate(fixture(),at+300000).ok,false);
   assert.equal(freshVideoEntryGate(fixture(),at-300000).ok,false);
   for(const modify of [
-    e=>e.row.do_not_publish=true,e=>e.row.published_at=due,e=>e.row.studio_scheduled_at="2026-11-29T03:02:00Z",
+    e=>e.row.do_not_publish=true,e=>e.row.published_at=due,e=>e.row.studio_scheduled_at="2026-11-29T08:32:00Z",
     e=>e.record.fields.Platform_Post_ID="123456789",e=>e.record.fields.Studio_Render_Review_Hold_ID="hold",
     e=>e.record.fields.Studio_Publish_Dispatch_Count=1,e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.actor_provenance="legacy_batch_actor_not_captured",
     e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.scheduled_for="2026-11-28T03:01:00Z",
@@ -114,12 +114,12 @@ test("explicit original held-until note survives absent legacy mirror; missing n
   delete f.SM_Factory_Supabase_Approval_Receipt;
   e.row.platform="Instagram";e.row.platform_output_type="Instagram Story";e.row.studio_scheduled_at=null;
   f.Platform="Instagram";f.Platform_Output_Type="Instagram Story";delete f.Studio_Scheduled_At;
-  f.Studio_Publish_Dispatch_Count=1;f.Studio_Publish_Dispatch_At="2026-11-17T03:33:40.676Z";f.Studio_Publish_Dispatch_Note="held until 2026-11-29T03:01:00.000Z";
+  f.Studio_Publish_Dispatch_Count=1;f.Studio_Publish_Dispatch_At="2026-11-17T03:33:40.676Z";f.Studio_Publish_Dispatch_Note="held until 2026-11-29T08:31:00.000Z";
   const l=lane();l.lane.platform="instagram";l.recent_reservations=[];
   assert.equal(freshVideoEntryGate(e,at).ok,true);
   assert.equal(originalLegacyScheduleAuthority(e,l),true);
   assert.equal(freshVideoEntryGate(e,at+300000).ok,false);
-  for(const [k,v] of [["Studio_Publish_Dispatch_Note",""],["Studio_Publish_Dispatch_Note","held until 2026-11-29T03:02:00.000Z"],["Publish_Attempt_Count",1],["IG_Story_Container_ID","123456789"],["Last_Publish_Attempt_At",due],["Studio_Scheduled_At","2026-11-29T03:02:00Z"]]){
+  for(const [k,v] of [["Studio_Publish_Dispatch_Note",""],["Studio_Publish_Dispatch_Note","held until 2026-11-29T08:32:00.000Z"],["Publish_Attempt_Count",1],["IG_Story_Container_ID","123456789"],["Last_Publish_Attempt_At",due],["Studio_Scheduled_At","2026-11-29T08:32:00Z"]]){
     const x=structuredClone(e);x.record.fields[k]=v;assert.equal(freshVideoEntryGate(x,at).ok,false,k);
   }
 });
@@ -135,4 +135,15 @@ test("Facebook Story requires matching owned public preview and verified destina
   assert.equal(h.calls(),0);assert.equal(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"),false);
   h.deps.owner=async()=>true;
   assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+});
+
+test("missed pre-cutover slot cannot claim an initial provider fence after operational resume",async()=>{
+ const h=harness(),e=fixture(),old="2026-11-29T05:57:00Z";
+ e.row.scheduled_post_date=e.row.studio_scheduled_at=e.row.youtube_scheduled_publish_at=old;
+ e.record.fields.Scheduled_Post_Date=e.record.fields.Studio_Scheduled_At=old;
+ e.record.fields.SM_Factory_Supabase_Approval_Receipt.scheduled_for=old;
+ h.deps.now=()=>Date.parse("2026-11-29T05:59:00Z");h.deps.read=async()=>e;
+ assert.equal(freshVideoEntryGate(e,h.deps.now()).ok,true);
+ assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"no_eligible_fresh_video");
+ assert.equal(h.calls(),0);assert.equal(h.storage.size,0);
 });

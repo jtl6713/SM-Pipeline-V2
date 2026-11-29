@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { windowsOutageState, windowsOutagePublishBlock, windowsOutageProductionPaused, windowsOutageCronInventoryAllowed, WINDOWS_OUTAGE_STARTED_AT, windowsOutageMaintenancePlan, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
+import { windowsOutageState, windowsOutagePublishBlock, windowsOutageProductionPaused, windowsOutageCronInventoryAllowed, WINDOWS_OUTAGE_STARTED_AT, windowsOutageMaintenancePlan, windowsOutageRetiredRequest, windowsOutageGuardedScheduler, windowsOutageFreshCutoff, WINDOWS_OUTAGE_RESUMED_AT } from "./windows-outage-control.mjs";
 
 const start = Date.parse(WINDOWS_OUTAGE_STARTED_AT);
 const resume = "2026-11-26T15:00:00.000Z";
@@ -133,4 +133,22 @@ test("exact retired incident requests cannot reenter producer enqueue", () => {
   assert.match(provider,/await claim\(bucket,tick,/);
   assert.match(provider,/await claim\(bucket,key,marker\)/);
   assert.match(provider,/Math\.floor\(enteredAt\/300000\)!==slot/);
+});
+
+ test("operational recovery ends emergency pause but keeps a single guarded scheduler and immutable missed-slot cutoff", () => {
+  const verified=Date.parse(WINDOWS_OUTAGE_RESUMED_AT);
+  assert.ok(Number.isFinite(verified));
+  assert.equal(windowsOutageState(verified+1).active,false);
+  assert.equal(windowsOutageProductionPaused(verified+1),false);
+  assert.equal(windowsOutageGuardedScheduler(verified+1),true);
+  assert.equal(windowsOutageGuardedScheduler(verified+1,null,false),true);
+  assert.equal(windowsOutagePublishBlock(verified,verified+1),"outage_overdue_requires_mae_reschedule");
+  assert.equal(windowsOutagePublishBlock(verified+1,verified+1),null);
+  assert.equal(windowsOutageFreshCutoff(start),verified);
+  assert.equal(windowsOutageFreshCutoff(verified+1000),verified+1000);
+  const read=name=>readFileSync(new URL(name,import.meta.url),"utf8");
+  assert.match(read("worker.js"),/if \(windowsOutageGuardedScheduler\(\)\) \{/);
+  assert.match(read("worker-functions-04.mjs"),/if \(windowsOutageGuardedScheduler\(\)\) return \[\]/);
+  assert.match(read("staged-fresh-video-publish.mjs"),/gate\.due<=cutoff/);
+  assert.match(read("staged-gallery-recovery.mjs"),/decision\.initial&&decision\.due<=cutoff/);
 });
