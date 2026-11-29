@@ -153,6 +153,62 @@ export async function factorySupabaseApprovalRows(env, ids) {
   return result;
 }
 
+// #3096: already-approved reservations need the current exact output and
+// ownership, not a second creative/audio approval. Read all three in one
+// canonical PostgreSQL snapshot, retaining the complete exact CAS projection.
+// Explicit FK hints are intentional; an ambiguous or missing relationship
+// fails closed. No occupancy/result caching and no fallback after mutation.
+export async function factorySupabaseReservationRows(env, ids, { rest = (query) => supabaseRest(env,query) } = {}) {
+  if (env.STUDIO_3096_MAE_JOINED_READ_DISABLED === "true")
+    return factorySupabaseApprovalRows(env, ids);
+  const unique = validIds(ids);
+  const profileFields = "id,airtable_record_id,market_name,platform_setup";
+  const select = FACTORY_APPROVAL_SELECT
+    + ",reservation_content:content_items!platform_outputs_content_item_id_fkey(id,airtable_record_id,content_profile_id,reservation_profile:content_profiles!content_items_content_profile_id_fkey("+profileFields+"))"
+    + ",reservation_direct_profile:content_profiles!platform_outputs_content_profile_id_fkey("+profileFields+")";
+  const rows = await rest("platform_outputs?airtable_record_id="+listFilter(unique)+"&select="+select+"&limit=21");
+  if (!Array.isArray(rows) || rows.length !== unique.length)
+    throw Error("MAE canonical output selection missing or ambiguous");
+  const result = new Map();
+  const object = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  const zoneOf = profile => maeNormalizeTimeZone(
+    profile.platform_setup?.Timezone || profile.platform_setup?.timezone || maeTimeZoneFromTheme(profile.market_name));
+  for (const joined of rows) {
+    if (!object(joined)) throw Error("MAE canonical output projection invalid");
+    const {reservation_content:content,reservation_direct_profile:directProfile,...row} = joined;
+    const id = row.airtable_record_id;
+    if (!unique.includes(id) || result.has(id)) throw Error("MAE canonical output identity ambiguous");
+    if (row.content_item_id
+        ? !object(content) || content.id !== row.content_item_id
+        : content != null)
+      throw Error("MAE canonical Content Item identity missing or mismatched");
+    const direct = row.content_profile_id, linked = content?.content_profile_id;
+    if (direct && linked && direct !== linked)
+      throw Error("MAE canonical output and Content Item profile mismatch");
+    const linkedProfile = content?.reservation_profile;
+    if (direct ? !object(directProfile) || directProfile.id !== direct : directProfile != null)
+      throw Error("MAE canonical direct profile identity missing or mismatched");
+    if (linked ? !object(linkedProfile) || linkedProfile.id !== linked : linkedProfile != null)
+      throw Error("MAE canonical linked profile identity missing or mismatched");
+    if (direct && linked && (directProfile.airtable_record_id !== linkedProfile.airtable_record_id || zoneOf(directProfile) !== zoneOf(linkedProfile)))
+      throw Error("MAE canonical profile projection disagrees");
+    const profileUuid = direct || linked, profile = directProfile || linkedProfile;
+    if (!UUID.test(String(profileUuid || "")) || !RECORD_ID.test(String(profile?.airtable_record_id || "")))
+      throw Error("MAE canonical profile ownership unverified");
+    if (row.content_item_airtable_id && content?.airtable_record_id && row.content_item_airtable_id !== content.airtable_record_id)
+      throw Error("MAE canonical Content Item external identity mismatch");
+    const profileId = profile.airtable_record_id;
+    const record = airtableShapedOutputFromSupabase({
+      ...row, content_profile_airtable_id:profileId,
+      content_item_airtable_id:row.content_item_airtable_id || content?.airtable_record_id || null,
+    });
+    if (row.selected_assets != null)
+      record.fields.Selected_Assets_JSON = typeof row.selected_assets === "string" ? row.selected_assets : JSON.stringify(row.selected_assets);
+    result.set(id,{row,record,profileId,profileUuid,profileTimeZone:zoneOf(profile)});
+  }
+  return result;
+}
+
 export function encodedMediaReviewIssue(row, { allowPlannedDurationDifference = false } = {}) {
   const type = String(row?.studio_output_type || row?.format || "").toLowerCase();
   const expected = Number(row?.selected_assets?.target_total_frames);

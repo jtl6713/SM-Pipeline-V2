@@ -3,7 +3,7 @@ import { archivedHoldMaeEvidence, ARCHIVED_HOLD_EVIDENCE } from "./archived-hold
 import { STORY_2915_ID } from "./story-expired-generation-2915.mjs";
 import { planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
 import { OUTAGE_MAE_RECEIPT, outageUnattemptedEvidence, planOutageUnattemptedMaeReschedule, outageMaeBodyCasSupported } from "./outage-mae-rebook.mjs";
-import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
+import { factorySupabaseReservationRows } from "./factory-supabase-approval.mjs";
 import { factoryBatchLock, factoryBatchUnlock } from "./factory-approval-queue.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
@@ -140,7 +140,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
   const bodyCasEnabled=outageUnattempted===true&&env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true";
   if (!RECORD_ID.test(id) || id === STORY_2915_ID) return skip(id,"invalid_or_special_generation_record");
   if (!Number.isInteger(horizonDays) || horizonDays < 1 || horizonDays > 90) return skip(id,"verified_schedule_horizon_required");
-  const read = deps.read || (async()=> (await factorySupabaseApprovalRows(env,[id])).get(id));
+  const read = deps.read || (async()=> (await factorySupabaseReservationRows(env,[id])).get(id));
   const rest = deps.rest || ((query,options)=>supabaseRest(env,query,options));
   const bucket = env.STUDIO_MEDIA;
   const claim = deps.claim || ((profile,owner,at)=>factoryBatchLock(bucket,profile,owner,at));
@@ -323,7 +323,7 @@ export function outageMaeNotCommittedProbe(entry,status,nowMs) {
 
 export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now}={},deps={}) {
   const bucket=env.STUDIO_MEDIA;
-  const read=deps.read|| (async()=> (await factorySupabaseApprovalRows(env,[id])).get(id));
+  const read=deps.read|| (async()=> (await factorySupabaseReservationRows(env,[id])).get(id));
   const readLane=deps.readLane||(args=>readScheduleReservationLane(env,args));
   const reconcile=deps.reconcile||(args=>reconcileScheduleReservation(env,args));
   const claim=deps.claim||((profile,owner,at)=>factoryBatchLock(bucket,profile,owner,at));
@@ -372,7 +372,7 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now}={},deps
 
 // Up to two sequential distinct-lane reservations per five-minute window, no provider calls. The exact
 // original authenticated approval is retained; pending commits are never replayed.
-export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseApprovalRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now())}={}) {
+export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now())}={}) {
   const maxBatch=env.STUDIO_3159_MAE_SINGLE_TRANSACTION==="true"?1:env.STUDIO_3096_MAE_BATCH_DISABLED==="true"?2:8;
   const scanLimit=120;
   const bodyCasFor=row=>env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"&&outageMaeBodyCasSupported(row);

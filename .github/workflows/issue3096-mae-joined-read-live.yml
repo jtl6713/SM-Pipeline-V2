@@ -1,0 +1,66 @@
+name: Issue 3096 MAE joined canonical read parity
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3096-mae-joined-read-live.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3096-mae-joined-read-live.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3096-mae-joined-read-only
+  cancel-in-progress: false
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify fixed read-only scope
+        run: |
+          node --check apps/studio-api/factory-supabase-approval.mjs
+          node --test apps/studio-api/factory-supabase-approval.test.mjs
+      - name: Compare exact stable approved outputs in all four profiles
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          import {isDeepStrictEqual} from "node:util";
+          import {factorySupabaseApprovalRows,factorySupabaseReservationRows} from "./apps/studio-api/factory-supabase-approval.mjs";
+          const env=process.env;
+          const ids=["rec7pQznSBuQk9hix","recK9VVASfl2NWV2K","recnPTtpFNCg1EU4f","recIDkAcV500jbUPV"];
+          try {
+            const base=new URL(env.SUPABASE_URL);
+            if(base.origin!=="https://vkwvscgisqsbuwagdvtb.supabase.co"||!env.SUPABASE_SERVICE_ROLE_KEY)throw Error("target_unverified");
+            const realFetch=globalThis.fetch;
+            const calls=[];
+            globalThis.fetch=(url,init={})=>{
+              const u=new URL(url);
+              if(u.origin!==base.origin||!["/rest/v1/platform_outputs","/rest/v1/content_items","/rest/v1/content_profiles","/rest/v1/production_request_outputs"].includes(u.pathname)||(init.method||"GET")!=="GET"||init.body!=null)
+                throw Error("readonly_scope_violation");
+              calls.push(u.pathname);
+              return realFetch(url,{...init,redirect:"error"});
+            };
+            const samples=[];
+            for(const group of [ids.slice(0,1),ids.slice(1,2),ids.slice(2,3),ids.slice(3),ids]){
+              let start=performance.now(),offset=calls.length;
+              const old=await factorySupabaseApprovalRows(env,group);
+              const oldMs=performance.now()-start,oldGets=calls.length-offset;
+              start=performance.now();offset=calls.length;
+              const joined=await factorySupabaseReservationRows(env,group);
+              const joinedMs=performance.now()-start,joinedGets=calls.length-offset;
+              if(joinedGets!==1||old.size!==group.length||joined.size!==group.length)throw Error("projection_count_unverified");
+              for(const id of group){
+                const a=old.get(id),b=joined.get(id);
+                if(a.row.review_status!=="Approved"||a.row.output_status!=="Approved for Publishing"||
+                  !["row","record","profileId","profileUuid","profileTimeZone"].every(k=>isDeepStrictEqual(a[k],b[k])))throw Error("canonical_projection_parity_failed");
+              }
+              samples.push({batch_size:group.length,legacy_gets:oldGets,joined_gets:joinedGets,legacy_ms:Math.round(oldMs),joined_ms:Math.round(joinedMs)});
+            }
+            console.log("MAE_JOINED_READ_PARITY="+JSON.stringify({ok:true,read_only:true,samples,provider_writes:0,output_writes:0}));
+          }catch{console.error("MAE_JOINED_READ_PARITY=UNVERIFIED_NO_WRITES");process.exitCode=1;}
+          JS
