@@ -93,7 +93,6 @@ def short_voice_joint_evidence(mix,voice,music,music_ev):
     if not music_ev["proven"] or len(voice)<3*RATE:
         return {"proven":False,"windows":[],"lag_samples":0}
     mlag=music_ev["lag_samples"]
-    start=RATE//2
     step=RATE//2
     # Search bounded delay with the first 1.5 s of voice, leaving later
     # speech entirely independent. Common render delay is often 42 ms.
@@ -119,7 +118,14 @@ def short_voice_joint_evidence(mix,voice,music,music_ev):
         # Fixed discovery gains; no adaptive fit on held-out window.
         x=[voice[i-lag] for i in range(i0,i1)]
         y=[mix[i]-b*music[i-mlag] for i in range(i0,i1)]
-        c,g,r=score(y,x,0,len(x),0)
+        # The general score() requires a full second; this explicitly
+        # bounded half-second held-out test uses the same centered metric.
+        n=len(x)
+        mx=sum(x)/n;my=sum(y)/n
+        xx=sum((v-mx)**2 for v in x); yy=sum((v-my)**2 for v in y)
+        xy=sum((u-mx)*(v-my) for u,v in zip(x,y))
+        if min(xx,yy)<=1e-12: continue
+        c=xy/math.sqrt(xx*yy);g=xy/xx;r=abs(g)*math.sqrt(xx/n)
         if c>=.45 and g>=.04 and r>=.002 and .25*a<=g<=4*a:
             windows.append({"seconds":offset/RATE,"gain":g,"validation_correlation":c})
     return {"proven":len(windows)>=2,"windows":windows,"lag_samples":lag,"discovery_voice_gain":a,"discovery_music_gain":b,"discovery_fit":fit_score}
@@ -152,7 +158,6 @@ def source_separation_synthetic():
     assert not stem_evidence(voice[:2*RATE]+other[2*RATE:],voice)["proven"]
     assert short_voice_evidence(mix[:3*RATE],voice[:3*RATE])["proven"]
     assert not short_voice_evidence(mix[:3*RATE],other[:3*RATE])["proven"]
-    m=stem_evidence(mix,music)
     # Independent synthetic music alignment: a known, verified music lag.
     m={"proven":True,"lag_samples":lag}
     assert short_voice_joint_evidence(mix,voice[:3*RATE],music,m)["proven"]
