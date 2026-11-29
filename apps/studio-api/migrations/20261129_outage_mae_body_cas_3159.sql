@@ -118,13 +118,24 @@ BEGIN
      OR locked_row.review_status IS DISTINCT FROM 'Approved'
      OR locked_row.output_status IS DISTINCT FROM 'Approved for Publishing'
      OR locked_row.publish_method IS DISTINCT FROM 'Automated'
+     OR (locked_row.publish_status IN ('Ready to Schedule','Ready to Publish')) IS DISTINCT FROM true
+     OR locked_row.publish_next_retry_at>now()
+     OR locked_row.error_messages->'SM_2618_Creative_QA_Hold'->>'publishing_permitted'='false'
+     OR lower(btrim(coalesce(locked_row.error_messages->>'Studio_Render_Review_Hold_Active',''))) IN ('true','1')
+     OR EXISTS (SELECT 1 FROM unnest(ARRAY['Studio_Render_Review_Hold_ID','Studio_Review_Hold_ID',
+        'Studio_Render_Review_Hold_Owner','Studio_Render_Review_Session_ID','Studio_Review_Hold_Owner',
+        'Manual_Published_URL','Studio_Publish_Dispatch_At','Publish_Started_At','Last_Publish_Attempt_At',
+        'IG_Story_Last_Attempt_At','YouTube_Upload_Job_ID','Platform_Post_ID','Platform_Media_ID','YouTube_Video_ID',
+        'IG_Story_Container_ID','IG_Story_Post_ID','Instagram_Reel_Container_ID','IG_Carousel_Parent_Container_ID',
+        'IG_Carousel_Published_Media_ID','FB_Slideshow_Meta_Video_ID','TikTok_Draft_Publish_ID']) AS keys(k)
+        WHERE nullif(btrim(locked_row.error_messages->>k),'') IS NOT NULL)
      OR locked_row.render_status IS DISTINCT FROM 'Rendered'
      OR nullif(btrim(locked_row.final_file_url),'') IS NULL
      OR locked_row.published_at IS NOT NULL OR nullif(locked_row.platform_post_url,'') IS NOT NULL
      OR locked_row.publish_hold_reason IS NOT NULL AND locked_row.publish_hold_reason<>''
      OR locked_row.platform_publish_response IS NOT NULL AND locked_row.platform_publish_response<>'{}'::jsonb
-     OR NOT (ROW(locked_row.platform,locked_row.platform_output_type) IN
-       (ROW('Facebook','Facebook Reel'),ROW('Instagram','Instagram Reel'),ROW('YouTube','YouTube Short'),ROW('TikTok','TikTok Video'))) IS TRUE
+     OR (ROW(locked_row.platform,locked_row.platform_output_type) IN
+       (ROW('Facebook','Facebook Reel'),ROW('Instagram','Instagram Reel'),ROW('YouTube','YouTube Short'),ROW('TikTok','TikTok Video'))) IS DISTINCT FROM true
      OR locked_row.error_messages ? 'Studio_Overdue_MAE_Recovery_Receipt'
      OR coalesce(locked_row.error_messages->>'Publish_Locked_By','')<>''
      OR coalesce(locked_row.error_messages->>'Publish_Locked_At','')<>''
@@ -148,6 +159,56 @@ BEGIN
      OR approval->>'output_record_id' IS DISTINCT FROM locked_row.airtable_record_id
      OR approval->>'output_number' IS DISTINCT FROM locked_row.output_number::text
      OR nullif(approval->>'request_id','') IS NULL
+     OR coalesce(approval->>'approval_actor_record_id','') !~ '^rec[A-Za-z0-9]{14}
+     OR NOT EXISTS (SELECT 1 FROM public.content_profiles cp
+        WHERE cp.id=locked_row.content_profile_id AND cp.airtable_record_id=approval->>'profile_record_id')
+     OR proposed.scheduled_post_date IS NULL
+     OR proposed.studio_scheduled_at IS DISTINCT FROM proposed.scheduled_post_date
+     OR (next_receipt->>'scheduled_for')::timestamptz IS DISTINCT FROM proposed.scheduled_post_date
+     OR proposed.youtube_scheduled_publish_at IS DISTINCT FROM
+        CASE WHEN locked_row.platform='YouTube' THEN proposed.scheduled_post_date ELSE NULL END
+     OR proposed.updated_at IS NULL OR proposed.updated_at<locked_row.updated_at
+  THEN RETURN; END IF;
+
+  IF next_state='pending_commit' THEN
+    IF locked_row.error_messages ? receipt_key
+       OR locked_row.scheduled_post_date IS NULL
+       OR locked_row.scheduled_post_date<'2026-11-26 09:00:00+00'::timestamptz
+       OR locked_row.scheduled_post_date>=now()
+       OR locked_row.studio_scheduled_at IS DISTINCT FROM locked_row.scheduled_post_date
+       OR (locked_row.platform='YouTube' AND locked_row.youtube_scheduled_publish_at IS DISTINCT FROM locked_row.scheduled_post_date)
+       OR (approval->>'scheduled_for')::timestamptz IS DISTINCT FROM locked_row.scheduled_post_date
+       OR (next_receipt->>'original_scheduled_at')::timestamptz IS DISTINCT FROM locked_row.scheduled_post_date
+       OR proposed.scheduled_post_date<=now()
+    THEN RETURN; END IF;
+  ELSIF next_state='committed' THEN
+    IF prior_receipt->>'state' IS DISTINCT FROM 'pending_commit'
+       OR (prior_receipt-'state') IS DISTINCT FROM (next_receipt-'state')
+       OR proposed.scheduled_post_date IS DISTINCT FROM locked_row.scheduled_post_date
+       OR proposed.studio_scheduled_at IS DISTINCT FROM locked_row.studio_scheduled_at
+       OR proposed.youtube_scheduled_publish_at IS DISTINCT FROM locked_row.youtube_scheduled_publish_at
+    THEN RETURN; END IF;
+  ELSE RETURN;
+  END IF;
+
+  RETURN QUERY UPDATE public.platform_outputs o SET
+    scheduled_post_date=proposed.scheduled_post_date,
+    studio_scheduled_at=proposed.studio_scheduled_at,
+    youtube_scheduled_publish_at=proposed.youtube_scheduled_publish_at,
+    updated_at=proposed.updated_at,
+    error_messages=proposed.error_messages
+  WHERE o.id=locked_row.id
+  RETURNING o.id;
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION public.studio_3159_outage_mae_body_cas(jsonb,jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_3159_outage_mae_body_cas(jsonb,jsonb) TO service_role;
+NOTIFY pgrst, 'reload schema';
+
+     OR (approval->>'approved_at')::timestamptz IS NULL
+     OR (approval->>'approved_at')::timestamptz>(next_receipt->>'original_scheduled_at')::timestamptz
+     OR (locked_row.publish_hold_released_at IS NOT NULL AND (approval->>'approved_at')::timestamptz<locked_row.publish_hold_released_at)
      OR NOT EXISTS (SELECT 1 FROM public.content_profiles cp
         WHERE cp.id=locked_row.content_profile_id AND cp.airtable_record_id=approval->>'profile_record_id')
      OR proposed.scheduled_post_date IS NULL
