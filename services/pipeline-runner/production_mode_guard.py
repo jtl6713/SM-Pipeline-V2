@@ -6,7 +6,6 @@ retain their existing approval semantics. No provider/scheduling authority.
 """
 from __future__ import annotations
 
-import os
 import re
 
 from config import load_settings, production_mode_capture_enabled
