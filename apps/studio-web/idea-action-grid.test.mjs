@@ -1,0 +1,34 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import vm from "node:vm";
+const app=readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"utf8");
+const css=readFileSync(new URL("./assets/idea-inline-watch.css",import.meta.url),"utf8");
+const mode=app.slice(app.indexOf("  function ideaInlineModeHtml("),app.indexOf("  async function changeIdeaModeFromRow("));
+const row=app.slice(app.indexOf("  function ideaRowHtml("),app.indexOf("  function upsertIdeaInCache("));
+test("mode is in Status, not in the actions card; lifecycle badge remains",()=>{
+ assert.match(row,/<td class="idea-row-status">\$\{ideaInlineModeHtml\(r\)\}/);
+ assert.match(row,/idea-lifecycle-status.*badge\(ideaStatusLabel\(r\)\)/);
+ const actions=row.slice(row.indexOf('class="idea-action-grid"')>=0?row.indexOf('class="idea-action-grid"'):row.indexOf("idea-row-action-stack idea-action-grid"));
+ assert.doesNotMatch(actions,/ideaInlineModeHtml/);
+ assert.match(actions,/Manage.*ideaInlineWatchHtml.*findImages.*deleteAction.*promote.*timeline/);
+});
+test("mode controls preserve eligibility, selected value and lifecycle hold note",()=>{
+ const c=vm.createContext({ideaInlineModeAllowed:()=>true,ideaModeInFlight:new Set(),escapeHtml:String});
+ vm.runInContext(mode,c);
+ const idea={id:"abc",production_mode:"manual",production_mode_manual_eligible:true,production_mode_auto_eligible:false,is_on_hold:true};
+ const h=c.ideaInlineModeHtml(idea);
+ assert.match(h,/value="manual"[^>]* checked/);
+ assert.match(h,/value="automatic"[^>]* disabled/);
+ assert.match(h,/Lifecycle hold is separate and remains in place/);
+ assert.match(h,/idea-mode-segments/);
+ c.ideaModeInFlight.add("abc");
+ assert.match(c.ideaInlineModeHtml(idea),/Saving…/);
+});
+test("two-column action grid has responsive tap targets and visible selection",()=>{
+ assert.match(css,/idea-row-action-stack\.idea-action-grid\{display:grid;grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+ assert.match(css,/input\[value=manual\]:checked/);
+ assert.match(css,/input\[value=automatic\]:checked/);
+ assert.match(css,/input:focus-visible/);
+ assert.match(css,/min-height:44px/);
+});

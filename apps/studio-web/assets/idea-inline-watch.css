@@ -33,3 +33,38 @@
  #ideasList .idea-row-actions,#ideasList .idea-row-action-stack{width:100%;min-width:0}
  .idea-inline-mode .idea-mode-choice{min-height:44px}
 }
+
+/* Compact Ideas action cards: native radio controls retain all mode eligibility and save handlers. */
+#ideasList .idea-table tr[data-idea-row] > td{padding:9px 8px}
+#ideasList .idea-table{border-spacing:0 8px}
+#ideasList .idea-row-status{min-width:118px}
+#ideasList .idea-inline-mode{border:0;margin:0;padding:0;width:100%;min-width:0}
+#ideasList .idea-mode-legend{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#ideasList .idea-mode-segments{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid #c8d5e5;border-radius:9px;overflow:hidden;background:#fff}
+#ideasList .idea-inline-mode .idea-mode-choice{position:relative;display:flex;justify-content:center;align-items:center;min-height:34px;padding:4px 8px;cursor:pointer;font-weight:700;gap:0;color:#183457}
+#ideasList .idea-mode-choice + .idea-mode-choice{border-left:1px solid #c8d5e5}
+#ideasList .idea-mode-choice input[type=radio]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit}
+#ideasList .idea-mode-choice:has(input[value=manual]:checked){background:#ffcf70;color:#543200}
+#ideasList .idea-mode-choice:has(input[value=automatic]:checked){background:#075eb8;color:#fff}
+#ideasList .idea-mode-choice:has(input:disabled){opacity:.55;cursor:not-allowed}
+#ideasList .idea-mode-choice:has(input:focus-visible){outline:2px solid #125fa9;outline-offset:-3px}
+#ideasList .idea-inline-mode .subtle{font-size:.72rem;margin-top:4px;white-space:normal;overflow-wrap:anywhere}
+#ideasList .idea-lifecycle-status{margin-top:5px}
+#ideasList .idea-row-action-stack.idea-action-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:6px;min-width:205px;padding:7px;border:1px solid #d7e1ed;border-radius:12px;background:#fff;box-shadow:0 2px 6px #18345712}
+#ideasList .idea-action-grid > .manage-button,#ideasList .idea-action-grid .idea-watch-switch{width:100%;min-width:0;min-height:38px;white-space:normal;overflow-wrap:anywhere;text-align:center;line-height:1.2;font-weight:700;border-radius:8px;padding:5px 7px}
+#ideasList .idea-action-grid .idea-action-manage{background:#e4efff;color:#164d91;border-color:#adcdf5}
+#ideasList .idea-action-grid .idea-watch-switch{background:#eee7ff;color:#52328b;border-color:#d7c8f9}
+#ideasList .idea-action-grid .idea-watch-switch[aria-checked=true]{background:#d9cafa;box-shadow:inset 3px 0 #6b40b3}
+#ideasList .idea-action-grid [data-idea-find-images]{background:#ddf5e9;color:#145d3a;border-color:#a6dec5}
+#ideasList .idea-action-grid [data-idea-delete]{background:#ffe7e7;color:#a32222;border-color:#f2b9b9}
+#ideasList .idea-action-grid .idea-inline-watch{gap:3px}
+#ideasList .idea-action-grid .idea-inline-watch .subtle{font-size:.68rem;line-height:1.15;text-align:center}
+#ideasList .idea-action-grid > [data-idea-action=promote],#ideasList .idea-action-grid > [data-idea-timeline]{grid-column:1/-1}
+#ideasList .idea-action-grid button:disabled{opacity:.55;cursor:not-allowed}
+#ideasList .idea-action-grid button:focus-visible{outline:2px solid #125fa9;outline-offset:2px}
+@media(max-width:900px){
+ #ideasList .idea-row-status{min-width:0}
+ #ideasList .idea-row-action-stack.idea-action-grid{min-width:0}
+ #ideasList .idea-table tr[data-idea-row] > td{padding:5px 0}
+ #ideasList .idea-action-grid button,#ideasList .idea-inline-mode .idea-mode-choice{min-height:44px}
+}
