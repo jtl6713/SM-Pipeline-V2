@@ -3,3 +3,4 @@
 2026-11-30 #3096: run bounded all-platform rolling overdue qualification under existing exact media and provider guards.
 2026-11-30 #3096: second all-platform bounded recovery batch following 46 verified MAE commits; newly overdue inventory only.
 2026-11-30 #3096: third protected all-platform recovery batch; prior 50 evaluated, 19 qualified, next rotated inventory includes untested overdue outputs.
+2026-11-30 #3096: drain remaining rotated candidate inventory after 22 verified second/third batch reservations; unchanged protected guards.
