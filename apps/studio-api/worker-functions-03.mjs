@@ -6,7 +6,7 @@ import {factorySupabaseApprovalRows} from "./factory-supabase-approval.mjs";
 import { commitCandidateMedia, candidateUploadEligible } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
-import { freshVideoEntryGate, freshVideoRecordGate, freshVideoReservationMatches, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate, freshVideoRecordGate, freshVideoReservationMatches, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, ordinaryTikTokTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
 import {
   airtableAiClassification,
@@ -14596,15 +14596,15 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
   // reservation-bound package, Python route and both durable claims.
   const gate=freshVideoEntryGate(entry,Date.now());
   const budgetIndex=marker?.budget_index??0;
-  if(!Number.isInteger(budgetIndex)||budgetIndex<0||budgetIndex>=FRESH_VIDEO_MAX_PER_TICK||!gate.ok||!env.STUDIO_MEDIA||env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true"||
+  if(!Number.isInteger(budgetIndex)||budgetIndex<0||budgetIndex>=FRESH_VIDEO_MAX_PER_TICK||!gate.ok||!env.STUDIO_MEDIA||(!gate.ordinaryTiktok&&env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true")||
       !marker||JSON.stringify(marker)!==JSON.stringify(freshVideoMarker(entry,gate,marker.started_ms,budgetIndex))||
-      !Number.isFinite(marker.started_ms)||Math.floor(marker.started_ms/300000)!==Math.floor(Date.now()/300000)||
+      !Number.isFinite(marker.started_ms)||(!gate.ordinaryTiktok&&Math.floor(marker.started_ms/300000)!==Math.floor(Date.now()/300000))||
       studioPublishDispatchTarget(entry.record)?.target!==gate.target||
       !gate.backends.every(name=>pipelineStageBackend(env,name).mode==="python"))
     return {ok:false,skipped:"fresh_video_capability_unverified"};
   const found=await env.STUDIO_MEDIA.get(FRESH_VIDEO_FENCE_PREFIX+entry.record.id+".json");
   const slot=Math.floor(marker.started_ms/300000);
-  const tick=await env.STUDIO_MEDIA.get(freshVideoTickKey(slot,budgetIndex));
+  const tick=await env.STUDIO_MEDIA.get(gate.ordinaryTiktok?ordinaryTikTokTickKey(slot,entry.profileId,entry.row.platform_output_type):freshVideoTickKey(slot,budgetIndex));
   if(!found||!tick||JSON.stringify(JSON.parse(await found.text()))!==JSON.stringify(marker)||
       JSON.stringify(JSON.parse(await tick.text()))!==JSON.stringify({id:entry.record.id,stage:"fresh-video-initial",slot}))
     return {ok:false,skipped:"fresh_video_capability_unverified"};
@@ -14628,7 +14628,7 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
           return {ok:false,skipped:"restored_native_provider_owner_unverified"};
         return stages[stage](env,record);
       },
-      tickCurrent:()=>Math.floor(Date.now()/300000)===slot});
+      tickCurrent:()=>gate.ordinaryTiktok||Math.floor(Date.now()/300000)===slot});
   }
   // #3466: arm the ordinary TikTok video only under the existing immutable
   // first-send fence, exact committed reservation and unchanged canonical row.
@@ -14640,7 +14640,7 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
     const read=async id=>(await factorySupabaseApprovalRows(env,[id])).get(id);
     const current=await read(entry.record.id);
     if(!current||current.profileId!==entry.profileId||JSON.stringify(current.row)!==JSON.stringify(entry.row)||
-       !freshVideoEntryGate(current,Date.now()).ok||Math.floor(Date.now()/300000)!==slot)
+       !freshVideoEntryGate(current,Date.now()).ok||(!gate.ordinaryTiktok&&Math.floor(Date.now()/300000)!==slot))
       return {ok:false,skipped:"fresh_tiktok_video_authority_changed"};
     const row=current.row;
     if(!["","Waiting for Schedule","Not Selected","Ready for Assets"].includes(String(row.tiktok_draft_status||"")))
@@ -14663,8 +14663,9 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
     const omitArm=r=>Object.fromEntries(Object.entries(r||{}).filter(([k])=>!["updated_at","publish_status","tiktok_draft_status"].includes(k)));
     if(!armed||armed.profileId!==entry.profileId||!freshVideoEntryGate(armed,Date.now()).ok||
        armed.row.tiktok_draft_status!=="Ready for Assets"||armed.row.publish_status!=="Ready to Publish"||
-       JSON.stringify(omitArm(row))!==JSON.stringify(omitArm(armed.row))||Math.floor(Date.now()/300000)!==slot)
+       JSON.stringify(omitArm(row))!==JSON.stringify(omitArm(armed.row))||(!gate.ordinaryTiktok&&Math.floor(Date.now()/300000)!==slot))
       return {ok:false,skipped:"fresh_tiktok_video_arm_changed"};
+    if(gate.ordinaryTiktok&&!await verifyOrdinaryTikTokOwner(armed,{rest:(q,o)=>supabaseRest(env,q,o)}))return {ok:false,skipped:"ordinary_tiktok_provider_owner_unverified"};
     return studioDispatchApprovedPublishNow(env,armed.record,OUTAGE_FRESH_VIDEO_PERMIT);
   }
   // A historical prepared YT1 already has exact approved bytes and YT0 package.
