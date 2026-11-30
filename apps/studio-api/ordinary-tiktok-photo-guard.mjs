@@ -105,6 +105,6 @@ export async function verifyOrdinaryTikTokOwner(entry,{rest,fetchImpl=fetch}={})
    const response=await fetchImpl(base+"/tiktok/status",{method:"GET",redirect:"manual",signal:AbortSignal.timeout(15000),headers:{Accept:"application/json"}});
    if(response.status!==200)return false;
    const status=await response.json();
-   return status?.ok===true&&status.authorized===true&&status.required_scopes_granted===true&&norm(status.creator_username)===expected;
+   return status?.ok===true&&status.authorized===true&&(status.posting_scopes_granted??status.required_scopes_granted)===true&&norm(status.creator_username)===expected;
  }catch{return false;}
 }
