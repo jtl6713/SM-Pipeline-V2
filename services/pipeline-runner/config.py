@@ -18,6 +18,12 @@ StageStatus = Literal["ok", "skipped", "deferred", "not_implemented", "error"]
 PIPELINE_RUNNER_CODE_VERSION = "2026-11-24-2965-smv1-restart-safety-v1"
 
 
+def production_mode_capture_enabled(supabase_url: str | None = None) -> bool:
+    """Capture only new Ideas on the reviewed canonical production target."""
+    target = supabase_url if supabase_url is not None else os.environ.get("SUPABASE_URL", "")
+    return os.environ.get("STUDIO_PRODUCTION_MODE_CAPTURE") == "true" or str(target).strip().rstrip("/") == "https://vkwvscgisqsbuwagdvtb.supabase.co"
+
+
 def _resolve_service_version() -> str:
     env = (os.environ.get("SERVICE_VERSION") or "").strip()
     code = PIPELINE_RUNNER_CODE_VERSION
