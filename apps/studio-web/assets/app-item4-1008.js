@@ -353,7 +353,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1117-candidate-media-3334";
+  const BUILD_ID = "item4-0.6.1118-inline-photo-listening-3334";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -17015,7 +17015,7 @@ function timedScriptAssetLabel(asset, index) {
   });
 
   async function saveCandidateMediaChange(idea,fields,message) {
-    if (candidateMediaBusy || !candidateMediaUiAllowed(idea)) return;
+    if (candidateMediaBusy || ideaRowWatchInFlight.has(idea?.id) || !candidateMediaUiAllowed(idea)) return;
     const profile=selectedProfileId, profileId=idea.content_profile_links?.[0];
     candidateMediaBusy=true;
     syncIdeaLibraryContinue();
@@ -17953,14 +17953,61 @@ function timedScriptAssetLabel(asset, index) {
     return Boolean(idea?.id) && ideaCanModify(idea) && !ideaHasProductionRequest(idea);
   }
 
+  const ideaRowWatchInFlight = new Set();
+  function ideaInlineWatchAllowed(idea) {
+    return candidateMediaUiAllowed(idea) && idea?.candidate_photo_watch_eligible === true &&
+      Array.isArray(idea.content_profile_links) && idea.content_profile_links.length === 1;
+  }
+  function ideaInlineWatchHtml(idea) {
+    if (!ideaInlineWatchAllowed(idea)) return "";
+    const watch = idea.candidate_media_watch || {};
+    const enabled = watch.enabled === true;
+    const busy = ideaRowWatchInFlight.has(idea.id);
+    const count = Array.isArray(watch.match_ids) ? watch.match_ids.length : 0;
+    const status = watch.status === "error" ? "Last scan failed" : watch.last_scan_at
+      ? "Last scan " + dateValue(watch.last_scan_at) : "Not scanned yet";
+    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button><div class="subtle">${count} matching photo${count === 1 ? "" : "s"} · ${status}</div></div>`;
+  }
+  async function toggleIdeaWatchFromRow(ideaId, button) {
+    const idea = ideaFromCache(ideaId);
+    if (!ideaInlineWatchAllowed(idea) || ideaRowWatchInFlight.has(ideaId) || candidateMediaBusy || button.disabled) return;
+    const profile = selectedProfileId, profileId = idea.content_profile_links[0];
+    const enabled = idea.candidate_media_watch?.enabled !== true;
+    ideaRowWatchInFlight.add(ideaId);
+    button.disabled = true; button.textContent = "Saving…";
+    try {
+      const result = await api(`/api/ideas/${encodeURIComponent(ideaId)}`, {
+        method:"PATCH",body:JSON.stringify({content_profile_id:profileId,candidate_media_watch:enabled}),retries:0
+      });
+      const record = result?.record;
+      if (result?.candidate_media_only !== true || record?.id !== ideaId ||
+          record?.content_profile_links?.length !== 1 || record.content_profile_links[0] !== profileId ||
+          record?.candidate_media_watch?.enabled !== enabled) throw Error("Photo listening save not verified; refresh Ideas.");
+      if (selectedProfileId !== profile) return;
+      if (activeIdea?.id === ideaId) updateIdeaDrawer(record);
+      refreshIdeaListRow(record);
+      setIdeasAutonomousMessage(enabled ? "Photo listening enabled. Production unchanged." : "Photo listening stopped.", "success");
+    } catch (error) {
+      if (selectedProfileId === profile) setIdeasAutonomousMessage(error.message || "Could not save photo listening; refresh Ideas to verify.", "error-text");
+    } finally {
+      ideaRowWatchInFlight.delete(ideaId);
+      if (selectedProfileId === profile) {
+        const current=ideaFromCache(ideaId);
+        if (current) refreshIdeaListRow(current);
+        button.disabled=false;
+        button.textContent=idea.candidate_media_watch?.enabled ? "Listen for photos: On" : "Listen for photos: Off";
+      }
+    }
+  }
+
   function ideaRowHtml(r) {
     const promote = ideaShowPromoteAction(r)
       ? `<button type="button" class="manage-button promote-row-button" data-idea-id="${escapeHtml(r.id)}" data-idea-action="promote">Promote</button>`
       : "";
     const videoRow = ["Vertical Short Video", "Longform Video"].includes(String(r?.content_type || "").trim())
       || /ez-input=vibe-cut/i.test(String(r?.summary || "") + "\n" + String(r?.production_notes_user || ""));
-    const listeningForPhotos = !videoRow && String(r?.photo_wait_status || "").trim() === "Waiting";
-    const findImages = listeningForPhotos
+    const listeningForPhotos = !candidateMediaUiAllowed(r) && !videoRow && String(r?.photo_wait_status || "").trim() === "Waiting";
+    const findImages = (candidateMediaUiAllowed(r) || listeningForPhotos)
       ? `<button type="button" class="manage-button find-images-row-button" data-idea-find-images="${escapeHtml(r.id)}">Find images now</button>`
       : "";
     const timeline = !r.is_on_hold && (!ideaIsPromoted(r) || ideaDraftNeedsTimeline(r))
@@ -17977,7 +18024,7 @@ function timedScriptAssetLabel(asset, index) {
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div><div class="subtle">${value(r.summary, "")}${r.created_at ? `${r.summary ? " · " : ""}Created ${dateValue(r.created_at)}` : ""}</div>${assetPlan}</td><td>${badge(ideaStatusLabel(r))}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions">${promote}<div class="idea-row-action-stack"><button type="button" class="manage-button" data-idea-id="${escapeHtml(r.id)}">Manage</button>${findImages}${timeline}${deleteAction}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div><div class="subtle">${value(r.summary, "")}${r.created_at ? `${r.summary ? " · " : ""}Created ${dateValue(r.created_at)}` : ""}</div>${assetPlan}</td><td>${badge(ideaStatusLabel(r))}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions">${promote}<div class="idea-row-action-stack"><button type="button" class="manage-button" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${timeline}${deleteAction}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
@@ -18078,6 +18125,12 @@ function timedScriptAssetLabel(asset, index) {
 
   function bindIdeaRowButtons(scope) {
     if (!scope) return;
+    scope.querySelectorAll("[data-idea-watch]").forEach(button => {
+      button.addEventListener("click", event => {
+        event.preventDefault(); event.stopPropagation();
+        void toggleIdeaWatchFromRow(button.dataset.ideaWatch,button);
+      });
+    });
     scope.querySelectorAll("[data-idea-delete]").forEach((button) => {
       button.addEventListener("click", (event) => {
         event.preventDefault();
@@ -18090,6 +18143,16 @@ function timedScriptAssetLabel(asset, index) {
         event.stopPropagation();
         const idea = ideaFromCache(button.dataset.ideaFindImages);
         if (!idea?.id) return;
+        if (candidateMediaUiAllowed(idea)) {
+          button.disabled=true;
+          const profile=selectedProfileId;
+          try {
+            await openIdeaDrawer(idea);
+            if (selectedProfileId === profile && activeIdea?.id === idea.id) await openIdeaLibraryPicker();
+          } catch(error) { if(selectedProfileId === profile) setIdeasAutonomousMessage(error.message || "Image search failed.", "error-text"); }
+          finally { button.disabled=false; }
+          return;
+        }
         button.disabled = true;
         button.textContent = "Finding…";
         try {

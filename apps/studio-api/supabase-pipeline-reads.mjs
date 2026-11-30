@@ -1,3 +1,4 @@
+import { newCandidatePhotoWatch } from "./candidate-photo-watch-default.mjs";
 /**
  * Phase 3–4: Studio list reads from Supabase.
  * Airtable remains write SoR. Default source is airtable until
@@ -10669,6 +10670,15 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
     if (capturing && (!Array.isArray(existingRows) || existing)) throw new Error("New Idea mode identity is not unique");
     const prior = isPlainObject(existing?.payload) ? existing.payload : {};
     const payload = { ...prior, ...fields };
+    // The watch is owned by the scoped candidate API, not generic snapshots.
+    delete payload.Studio_Candidate_Photo_Watch;
+    if (Object.hasOwn(prior,"Studio_Candidate_Photo_Watch"))
+      payload.Studio_Candidate_Photo_Watch = prior.Studio_Candidate_Photo_Watch;
+    const watch = newCandidatePhotoWatch(fields,{
+      creating:creating && Array.isArray(existingRows) && existingRows.length===0,
+      existing:Boolean(existing),source:typed.production_source || record.fields?.Studio_Production_Source,
+    });
+    if (watch) payload.Studio_Candidate_Photo_Watch=watch;
     // Remove old JSON markers: the typed columns are the only mode authority.
     delete payload.Studio_Production_Mode;
     delete payload.Studio_Production_Source;
@@ -10703,6 +10713,9 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
       const row = Array.isArray(inserted) && inserted.length === 1 ? inserted[0] : null;
       if (row?.airtable_record_id === record.id && row.production_mode === typed.production_mode && row.production_source === typed.production_source) modeRow = row;
       else console.warn("New Idea Production mode receipt unverified", record.id);
+    } else if (watch) {
+      // No merge-upsert may resurrect a stopped watch on identity replay.
+      await supabaseRest(env,"idea_candidates",{method:"POST",body:[body],headers:{Prefer:"return=minimal"}});
     } else {
       await upsertChunk(env, "idea_candidates", [body]);
     }

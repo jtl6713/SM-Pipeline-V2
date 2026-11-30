@@ -17,7 +17,7 @@ function fixture({profile="recChicago",mode="manual",held=true,reply}={}) {
     library_asset_ids:["recOld"],candidate_media_watch:{enabled:false}};
   const calls=[],messages=[],updates=[],rows=[];
   const watch={disabled:false};
-  const ctx={activeIdea:idea,selectedProfileId:profile,candidateMediaBusy:false,
+  const ctx={activeIdea:idea,selectedProfileId:profile,candidateMediaBusy:false,ideaRowWatchInFlight:new Set(),
     candidateMediaUiAllowed:i=>i?.candidate_media_editable===true,
     syncIdeaLibraryContinue:()=>{},
     samePlatformList:(a,b)=>a.length===b.length && a.every(x=>b.includes(x)),
