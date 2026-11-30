@@ -353,7 +353,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1120-idea-mode-3094";
+  const BUILD_ID = "item4-0.6.1121-idea-cards-3334";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18187,8 +18187,8 @@ function timedScriptAssetLabel(asset, index) {
   function ideaInlineModeHtml(idea) {
     if(!ideaInlineModeAllowed(idea)) return "";
     const busy=ideaModeInFlight.has(idea.id), name="idea-mode-"+escapeHtml(idea.id);
-    const choice=(mode,label,enabled)=>`<label><input type="radio" name="${name}" value="${mode}" data-idea-mode="${escapeHtml(idea.id)}"${idea.production_mode===mode?" checked":""}${busy||!enabled?" disabled":""}> ${label}</label>`;
-    return `<fieldset class="idea-inline-watch"><legend>Production mode</legend>${choice("manual","On Hold / Manual",idea.production_mode_manual_eligible===true)} ${choice("automatic","Auto",idea.production_mode_auto_eligible===true)}<div class="subtle">${busy?"Saving…":idea.is_on_hold?"Lifecycle hold is separate and remains in place.":!idea.production_mode?"Mode not yet reconciled.":""}</div></fieldset>`;
+    const choice=(mode,label,enabled)=>`<label class="idea-mode-choice"><span>${label}</span><input type="radio" name="${name}" value="${mode}" data-idea-mode="${escapeHtml(idea.id)}"${idea.production_mode===mode?" checked":""}${busy||!enabled?" disabled":""}></label>`;
+    return `<fieldset class="idea-inline-watch idea-inline-mode"><legend>Production mode</legend>${choice("manual","On Hold / Manual",idea.production_mode_manual_eligible===true)} ${choice("automatic","Auto",idea.production_mode_auto_eligible===true)}<div class="subtle">${busy?"Saving…":idea.is_on_hold?"Lifecycle hold is separate and remains in place.":!idea.production_mode?"Mode not yet reconciled.":""}</div></fieldset>`;
   }
   async function changeIdeaModeFromRow(ideaId,mode) {
     const idea=ideaFromCache(ideaId);

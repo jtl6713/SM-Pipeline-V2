@@ -1,1 +1,35 @@
 .idea-inline-watch{display:flex;flex-direction:column;gap:4px;align-items:stretch;min-width:0;max-width:100%}.idea-watch-switch{white-space:normal;min-height:34px;text-align:left}.idea-watch-switch[aria-checked=true]{border-color:#16834d;box-shadow:inset 3px 0 #16834d}.idea-inline-watch .subtle{font-size:.75rem;overflow-wrap:anywhere;white-space:normal}.idea-watch-switch:focus-visible{outline:2px solid currentColor;outline-offset:2px}@media(max-width:700px){.idea-watch-switch{min-height:44px}.idea-inline-watch{width:100%}}
+
+/* #3334: keep each Idea and all its controls within one unmistakable card. */
+#ideasList .idea-table{border-collapse:separate;border-spacing:0 12px;width:100%}
+#ideasList .idea-table tr[data-idea-row] > td{vertical-align:top;background:#fff;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:12px 10px}
+#ideasList .idea-table tr[data-idea-row] > td:first-child{border-left:1px solid var(--line);border-radius:12px 0 0 12px}
+#ideasList .idea-table tr[data-idea-row] > td:last-child{border-right:1px solid var(--line);border-radius:0 12px 12px 0}
+#ideasList .idea-table tr.idea-row-held > td{background:#fffdf4}
+#ideasList .idea-row-action-stack{min-width:170px;width:100%}
+#ideasList .idea-row-actions{align-items:stretch}
+.idea-inline-mode{border:1px solid var(--line);border-radius:9px;padding:8px 10px;margin:0;width:100%}
+.idea-inline-mode legend{padding:0 4px;font-weight:700;font-size:.8rem}
+.idea-inline-mode .idea-mode-choice{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:34px;text-align:left;font-size:.85rem;line-height:1.3}
+.idea-inline-mode .idea-mode-choice input[type=radio]{flex:0 0 auto;width:18px;height:18px;margin:0 0 0 auto;accent-color:var(--teal)}
+.idea-inline-mode .idea-mode-choice:has(input:disabled){opacity:.6}
+@media(max-width:900px){
+ #ideasList .idea-window-body{overflow:visible}
+ #ideasList .idea-table,#ideasList .idea-table tbody{display:block;width:100%;min-width:0;max-width:100%}
+ #ideasList .idea-table thead,#ideasList .idea-table thead tr{display:flex;flex-wrap:wrap;gap:3px;max-width:100%}
+ #ideasList .idea-table thead th{padding:0 2px;white-space:normal}
+ #ideasList .idea-table thead th:empty{display:none}
+ #ideasList .idea-table tr[data-idea-row]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px;border:1px solid var(--line);border-radius:12px;background:#fff;margin:0 0 12px;padding:12px;min-width:0}
+ #ideasList .idea-table tr.idea-row-held{background:#fffdf4}
+ #ideasList .idea-table tr[data-idea-row] > td{display:block;min-width:0;max-width:100%;padding:6px 0;border:0;background:transparent;border-radius:0;overflow-wrap:anywhere;white-space:normal}
+ #ideasList .idea-table tr[data-idea-row] > td:first-child,#ideasList .idea-table tr[data-idea-row] > td:last-child{grid-column:1/-1;border:0;border-radius:0}
+ #ideasList .idea-table tr[data-idea-row] > td:last-child{border-top:1px solid var(--line);margin-top:8px;padding-top:10px}
+ #ideasList .idea-table tr[data-idea-row] > td:nth-child(2)::before{content:"Status"}
+ #ideasList .idea-table tr[data-idea-row] > td:nth-child(3)::before{content:"Type"}
+ #ideasList .idea-table tr[data-idea-row] > td:nth-child(4)::before{content:"Platforms"}
+ #ideasList .idea-table tr[data-idea-row] > td:nth-child(5)::before{content:"Structure"}
+ #ideasList .idea-table tr[data-idea-row] > td:nth-child(6)::before{content:"Production"}
+ #ideasList .idea-table tr[data-idea-row] > td:nth-child(n+2):nth-child(-n+6)::before{display:block;font-size:.72rem;font-weight:700;color:var(--muted);margin-bottom:4px}
+ #ideasList .idea-row-actions,#ideasList .idea-row-action-stack{width:100%;min-width:0}
+ .idea-inline-mode .idea-mode-choice{min-height:44px}
+}
