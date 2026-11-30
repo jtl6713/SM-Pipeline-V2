@@ -4456,7 +4456,7 @@ export async function stampLibraryAssetsClassifying(env, recordIds) {
         typecast: true,
         records: chunk.map((id) => ({
           id,
-          fields: { Classification_Status: "Processing" },
+          fields: { Classification_Status: "Needs Classification" },
         })),
       }),
     });
@@ -4797,7 +4797,7 @@ export async function renameAssetLibraryItem(request, env, url, ctx) {
     body: JSON.stringify({
       fields: {
         "Asset Name": sanitized.name,
-        Classification_Status: "Processing",
+        Classification_Status: "Needs Classification",
       },
       typecast: true,
     }),
@@ -15347,7 +15347,7 @@ export async function storyFirstSceneMediaRoute(request, env, url, authorization
             MIME_Type: "video/mp4", File_Extension: "mp4",
             File_Size_Bytes: Number(drive.file_size_bytes || bytes.byteLength || 0) || null,
             Intake_Status: "Created", Intake_Date: new Date().toISOString(),
-            Drive_Access_Status: "Public", Classification_Status: "Processing",
+            Drive_Access_Status: "Public", Classification_Status: "Needs Classification",
             Asset_Status: "Available", Active: true, Do_Not_Use: false,
             // Original AI MP4 is a source video for Production; provenance stays AI Generated.
             Capture_Source: "AI Generated", Rights_Status: "Licensed", Asset_Role: "Raw Footage",
@@ -15492,7 +15492,7 @@ export async function storyFirstSceneMediaRoute(request, env, url, authorization
       Intake_Status: "Created",
       Intake_Date: new Date().toISOString(),
       Drive_Access_Status: "Public",
-      Classification_Status: "Processing",
+      Classification_Status: "Needs Classification",
       Asset_Status: "Available", Active: true, Do_Not_Use: false,
       Capture_Source: "AI Generated", Rights_Status: "Owned", Asset_Role: "Other",
       Raw_Source_Eligibility: "Not Applicable",
