@@ -535,6 +535,13 @@ def _predicate_filter(table_id: str, pred: str) -> str | None:
         if zero:
             return f"fields->>{zero.group(1)}.eq.0"
 
+    # A2 intake dedupe compares the canonical bigint file size, not a checkbox.
+    # Keep numeric equality narrowly allowlisted; never drop the size predicate.
+    if table_id == MEDIA_ASSETS_TABLE:
+        size = re.fullmatch(r"\{File_Size_Bytes\}=([0-9]+)", text)
+        if size and int(size.group(1)) <= 9223372036854775807:
+            return f"file_size_bytes.eq.{int(size.group(1))}"
+
     match = _EQ.match(text)
     if match:
         ref = _field_ref(table_id, match.group(1))
