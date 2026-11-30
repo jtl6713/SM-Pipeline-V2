@@ -1,5 +1,9 @@
 name: Issue 3466 direct due TikTok draft and email recovery
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue3466-direct-due-draft-recovery.yml'
+      - 'repair/scripts/issue3466-direct-due-draft-recovery.ps1'
   push:
     branches: [main]
     paths:
@@ -10,22 +14,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: issue3466-direct-due-tiktok-draft
+  group: ${{ github.event_name == 'pull_request' && format('issue3466-direct-ci-{0}', github.event.pull_request.number) || 'issue3466-direct-due-tiktok-draft' }}
   cancel-in-progress: false
 
 jobs:
-  due-drafts:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 50
-    env:
-      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
-      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
-      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+  validate:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Validate recovery script syntax
-        shell: pwsh
+        shell: powershell
         run: |
           $tokens=$null; $errors=$null
           $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'repair/scripts/issue3466-direct-due-draft-recovery.ps1'),[ref]$tokens,[ref]$errors)
@@ -40,6 +38,17 @@ jobs:
             if($rows.Count -ne $shape.count){throw 'row_normalization_failed'}
             foreach($row in $rows){if($row.output_number -isnot [int]){throw 'nested_row_not_normalized'}}
           }
+  due-drafts:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
       - name: Authenticate existing Ops control
         shell: bash
         run: |
