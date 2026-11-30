@@ -68,3 +68,17 @@
  #ideasList .idea-table tr[data-idea-row] > td{padding:5px 0}
  #ideasList .idea-action-grid button,#ideasList .idea-inline-mode .idea-mode-choice{min-height:44px}
 }
+
+/* Strong sliding selection, with a neutral state for unresolved legacy routing. */
+#ideasList .idea-mode-slider{position:relative;isolation:isolate;grid-template-columns:repeat(2,minmax(0,1fr));padding:3px;gap:0;border:1px solid #a5b5c9;border-radius:999px;background:#e9eef5;min-width:116px}
+#ideasList .idea-mode-slider .idea-mode-thumb{position:absolute;z-index:-1;top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:999px;background:#9a5700;box-shadow:0 1px 4px #12254035;transition:transform .16s ease,background .16s ease;pointer-events:none}
+#ideasList .idea-mode-slider[data-mode=automatic] .idea-mode-thumb{transform:translateX(100%);background:#08734b}
+#ideasList .idea-mode-slider[data-mode=unset] .idea-mode-thumb{visibility:hidden}
+#ideasList .idea-mode-slider .idea-mode-choice{z-index:1;min-height:33px;border:0;border-radius:999px;background:transparent;color:#34475e;font-weight:600;padding:4px 8px}
+#ideasList .idea-mode-slider .idea-mode-choice:has(input[value=manual]:checked),#ideasList .idea-mode-slider .idea-mode-choice:has(input[value=automatic]:checked){background:transparent}
+#ideasList .idea-mode-slider[data-mode=manual] .idea-mode-choice:has(input[value=manual]),#ideasList .idea-mode-slider[data-mode=automatic] .idea-mode-choice:has(input[value=automatic]){color:#fff;font-weight:800;opacity:1}
+#ideasList .idea-mode-slider .idea-mode-choice:has(input:disabled):not(:has(input:checked)){cursor:not-allowed}
+#ideasList .idea-mode-slider .idea-mode-choice:has(input:focus-visible){outline:2px solid #125fa9;outline-offset:-2px}
+#ideasList .idea-inline-mode .idea-mode-note{font-size:.72rem;color:#4b5b6d;line-height:1.3;margin-top:5px}
+@media(max-width:900px){#ideasList .idea-mode-slider .idea-mode-choice{min-height:44px}}
+@media(prefers-reduced-motion:reduce){#ideasList .idea-mode-slider .idea-mode-thumb{transition:none}}
