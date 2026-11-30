@@ -654,6 +654,8 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Google Drive URL"] = meta.get("google_drive_url")
         if meta.get("classification_status") is not None and "Classification_Status" not in shaped["fields"]:
             shaped["fields"]["Classification_Status"] = meta.get("classification_status")
+        if meta.get("classification_execution_state") is not None:
+            shaped["fields"]["Classification_Execution_State"] = meta["classification_execution_state"]
         if meta.get("drive_access_status") is not None and "Drive_Access_Status" not in shaped["fields"]:
             shaped["fields"]["Drive_Access_Status"] = meta.get("drive_access_status")
         if meta.get("raw_source_eligibility") is not None and "Raw_Source_Eligibility" not in shaped["fields"]:
