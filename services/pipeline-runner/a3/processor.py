@@ -130,7 +130,7 @@ def _commit_classification(client, record, fields):
     if attempt:
         attempt_ledger.persist_receipt(fields)
         latest = client.get_record(MEDIA_ASSETS_TABLE, record["id"])
-        if _held(latest) or attempt_ledger.identity(latest) != attempt["fingerprint"]:
+        if _held(latest) or attempt_ledger.identity(latest) != attempt["fingerprint"] or (fresh_recovery.in_progress(record) and not fresh_recovery.in_progress(latest)):
             raise RuntimeError("A3 asset identity or screening changed before commit")
     final = dict(fields)
     final["Classification_Execution_State"] = (
@@ -150,6 +150,8 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
     start_fresh = fresh_recovery.eligible(fresh)
     resume_fresh = fresh_recovery.in_progress(fresh)
     recovery = start_fresh or resume_fresh
+    if field_str(fresh, "Classification_Recovery_Attempt") == fresh_recovery.MARKER and field_str(fresh, "Classification_Status") != "Classified" and not resume_fresh:
+        return {"id": rid, "status": "review", "error": "Fresh recovery already attempted or source changed"}
     if recovery and (not workload_governor.enabled() or workload_governor.recovery_read_only_active()):
         return {"id": rid, "status": "review", "error": "Fresh classification requires normal durable mode"}
     if field_str(fresh, "Classification_Execution_State") == "review" and not start_fresh:
@@ -182,7 +184,7 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
         try:
             if attempt["action"] == "replay":
                 latest = client.get_record(MEDIA_ASSETS_TABLE, rid)
-                if _held(latest) or attempt_ledger.identity(latest) != attempt["fingerprint"]:
+                if _held(latest) or attempt_ledger.identity(latest) != attempt["fingerprint"] or (recovery and not fresh_recovery.in_progress(latest)):
                     return {"id": rid, "status": "skipped_changed"}
                 fields = dict(attempt["receipt"])
                 fields["Classification_Execution_State"] = "completed" if fields.get("Classification_Status") == "Classified" else "failed"
@@ -193,6 +195,8 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
             if start_fresh:
                 active_fields["Classification_Recovery_Attempt"] = fresh_recovery.MARKER
             client.update_record(MEDIA_ASSETS_TABLE, rid, active_fields, typecast=True)
+            if recovery and not fresh_recovery.in_progress(client.get_record(MEDIA_ASSETS_TABLE, rid)):
+                raise RuntimeError("Fresh recovery marker not confirmed")
             return _classify_one_body(client, fresh)
         except Exception:
             current = attempt_ledger.phase(attempt)
@@ -230,6 +234,8 @@ def _classify_without_ledger(client, record):
 def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[str, Any]:
     fresh = attach_content_profile(client, client.get_record(MEDIA_ASSETS_TABLE, record["id"]))
     recovery = fresh_recovery.in_progress(fresh)
+    if field_str(fresh, "Classification_Recovery_Attempt") == fresh_recovery.MARKER and not recovery:
+        raise RuntimeError("Fresh recovery source or screening changed")
     if not content_profile_id(fresh) and not recovery:
         return {
             "id": fresh["id"],
