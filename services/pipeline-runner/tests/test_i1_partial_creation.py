@@ -70,6 +70,7 @@ def test_full_idea_snapshot_preserves_canonical_photo_watch(monkeypatch):
             if method == "GET":
                 return [{"airtable_record_id": "recIdea", "updated_at": "2026-11-29T00:00:00Z",
                          "payload": {"Studio_Candidate_Photo_Watch": prior_watch,
+                                     "Studio_Vibe_Intake_Receipt": {"fingerprint": "original"},
                                      "Old_Snapshot_Field": "replace me"}}]
             assert method == "PATCH"
             assert "updated_at=eq." in path
@@ -80,11 +81,13 @@ def test_full_idea_snapshot_preserves_canonical_photo_watch(monkeypatch):
             "Candidate_Title": "Updated photo idea",
             "Candidate_Status": "Generated",
             "Studio_Candidate_Photo_Watch": {"enabled": not enabled},
+            "Studio_Vibe_Intake_Receipt": {"fingerprint": "untrusted"},
         }}], partial=False)
         assert result["ok"] is True
         assert [method for method, _ in calls] == ["GET", "PATCH"]
         payload = calls[1][1]["payload"]
         assert payload["Studio_Candidate_Photo_Watch"] == prior_watch
+        assert payload["Studio_Vibe_Intake_Receipt"] == {"fingerprint": "original"}
         assert "Old_Snapshot_Field" not in payload
         assert payload["Candidate_Title"] == "Updated photo idea"
 
