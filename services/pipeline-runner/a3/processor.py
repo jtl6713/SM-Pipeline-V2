@@ -146,12 +146,11 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
     if _held(fresh):
         return {"id": rid, "status": "skipped_held"}
     if not content_profile_id(fresh):
-        client.update_record(MEDIA_ASSETS_TABLE, rid, {
-            "Classification_Status": "Needs Classification",
-            "Classification_Execution_State": "unassigned",
-            "Potential_Match_Notes": "A3 skipped: Content_Profile is required before classification.",
-        }, typecast=True)
-        return {"id": rid, "status": "skipped_no_profile", "error": "Content_Profile is required before A3"}
+        from a3.intake_profile import assign_if_unambiguous
+        fresh = assign_if_unambiguous(client, fresh)
+        if not content_profile_id(fresh):
+            # Preserve screening evidence and any ambiguous branding receipt.
+            return {"id": rid, "status": "skipped_no_profile", "error": "Content_Profile is required before A3"}
     if field_str(fresh, "Classification_Status") == "Classified":
         return {"id": rid, "status": "already_classified"}
     # All production A3 entrypoints share this cross-process durable governor.
