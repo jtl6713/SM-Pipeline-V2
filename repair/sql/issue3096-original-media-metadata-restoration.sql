@@ -28,7 +28,7 @@ BEGIN
       SELECT count(*) INTO live_count FROM public.carousel_slides s
        WHERE (s.fields->'PO_Output_ID' @> jsonb_build_array(old.output_number)
          OR s.fields->'Platform Output' @> jsonb_build_array(old.airtable_record_id));
-      IF live_count<>CASE WHEN item->>'mode'='missing' THEN 0 ELSE jsonb_array_length(item->'slides') END
+      IF live_count<>(CASE WHEN item->>'mode'='missing' THEN 0 ELSE jsonb_array_length(item->'slides') END)
       THEN RAISE EXCEPTION '3096 slide inventory changed: %',old.output_number; END IF;
       ids:='[]'::jsonb;
       FOR slide IN SELECT value FROM jsonb_array_elements(item->'slides') LOOP
