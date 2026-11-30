@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { newIdeaProductionCapture, splitIdeaProductionCapture, projectIdeaProductionMode, ideaProductionModeSelect } from "./production-mode-capture.mjs";
-import { studioSideTableCommit, airtableShapedIdeaFromSupabase } from "./supabase-pipeline-reads.mjs";
+import { studioSideTableCommit, airtableShapedIdeaFromSupabase, appendIdeaProductionRequestLink } from "./supabase-pipeline-reads.mjs";
 
 const enabled={STUDIO_PRODUCTION_MODE_CAPTURE:"true",SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"sb_secret_test"};
 const id="rec12345678901234";
@@ -116,6 +116,26 @@ test("candidate snapshot revision conflict cannot overwrite a racing listening c
       return response([]);
     };
     await assert.rejects(()=>studioSideTableCommit(enabled,"Idea Candidates","PATCH",id,JSON.stringify({fields:{Candidate_Title:"Edited"}})),/revision changed or write unverified/);
+    assert.equal(writes,1);
+  } finally {globalThis.fetch=original;}
+});
+
+test("reciprocal request link never overwrites a newer candidate revision",async()=>{
+  const original=globalThis.fetch, requestId="rec12345678901235";
+  let writes=0;
+  try {
+    globalThis.fetch=async(url,init)=>{
+      const href=String(url),method=String(init?.method||"GET").toUpperCase();
+      if(method==="GET") return response([{airtable_record_id:id,updated_at:"2026-11-29T00:00:00Z",payload:{Studio_Candidate_Photo_Watch:{enabled:false}}}]);
+      assert.equal(method,"PATCH");
+      assert.match(href,/updated_at=eq\./);
+      const body=JSON.parse(init.body);
+      assert.equal(body.payload.Studio_Candidate_Photo_Watch.enabled,false);
+      assert.deepEqual(body.payload["Production Requests"],[requestId]);
+      writes++;
+      return response([]);
+    };
+    await assert.rejects(()=>appendIdeaProductionRequestLink(enabled,id,requestId),/revision changed or write unverified/);
     assert.equal(writes,1);
   } finally {globalThis.fetch=original;}
 });
