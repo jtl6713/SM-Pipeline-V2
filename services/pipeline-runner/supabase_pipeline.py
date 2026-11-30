@@ -1194,6 +1194,10 @@ def _media_row(record: dict) -> dict:
             meta["manual_classification_audit"] = raw
         else:
             meta["manual_classification_audit"] = _queue_text(raw)
+    if "Intake_Source_Drive_ID" in fields:
+        source_drive_id = _queue_text(fields.get("Intake_Source_Drive_ID"))
+        if source_drive_id:
+            meta["intake_source_drive_id"] = source_drive_id
     if "Intake_Batch_ID" in fields:
         meta["intake_batch_id"] = _queue_text(fields.get("Intake_Batch_ID"))
     if "Intake_Date" in fields:
