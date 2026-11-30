@@ -1,0 +1,121 @@
+"""Durable single-host A3 execution receipts, using the existing governor DB.
+
+Only a proven dead owner or an explicitly released attempt can be reclaimed.
+Once an AI call may have been sent, an uncertain result is never retried
+automatically. A stored classification receipt is replayable without AI.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+from studio_produce import workload_governor as governor
+
+_current = ContextVar("a3_attempt", default=None)
+
+
+def identity(record):
+    fields = record.get("fields") or {}
+    return hashlib.sha256(json.dumps([
+        record["id"], fields.get("Content_Profile"), fields.get("Asset Name"),
+        fields.get("Google Drive File ID"), fields.get("MIME_Type"),
+        fields.get("File_Size_Bytes"),
+    ], sort_keys=True, default=str).encode()).hexdigest()
+
+
+@contextmanager
+def _db():
+    with governor._connect() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS a3_attempts (
+            asset_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, token TEXT NOT NULL,
+            owner_pid INTEGER NOT NULL, phase TEXT NOT NULL,
+            updated_at REAL NOT NULL, receipt TEXT
+        )""")
+        yield db
+
+
+def claim(record):
+    rid, fingerprint = record["id"], identity(record)
+    with _db() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT fingerprint, token, owner_pid, phase, receipt FROM a3_attempts WHERE asset_id=?", (rid,)).fetchone()
+        phase, receipt = "preparing", None
+        if row:
+            old_fp, old_token, pid, old_phase, old_receipt = row
+            # A lease age or a slow provider is not evidence of abandonment.
+            if pid and not governor._process_definitely_exited(pid):
+                db.rollback()
+                return {"action": "busy"}
+            if old_phase in {"provider_pending", "review"}:
+                db.execute("UPDATE a3_attempts SET phase='review', owner_pid=0, updated_at=? WHERE asset_id=?", (time.time(), rid))
+                db.commit()
+                return {"action": "review"}
+            if old_fp == fingerprint and old_phase in {"receipt", "completed"}:
+                phase, receipt = "receipt", old_receipt
+        token = uuid.uuid4().hex
+        db.execute("""INSERT INTO a3_attempts VALUES (?,?,?,?,?,?,?)
+            ON CONFLICT(asset_id) DO UPDATE SET fingerprint=excluded.fingerprint,
+            token=excluded.token,owner_pid=excluded.owner_pid,phase=excluded.phase,
+            updated_at=excluded.updated_at,receipt=excluded.receipt""",
+            (rid, fingerprint, token, os.getpid(), phase, time.time(), receipt))
+        db.commit()
+    return {"action": "replay" if phase == "receipt" else "run", "id": rid,
+            "fingerprint": fingerprint, "token": token,
+            "receipt": json.loads(receipt) if receipt else None}
+
+
+def phase(attempt):
+    with _db() as db:
+        row = db.execute("SELECT phase FROM a3_attempts WHERE asset_id=? AND token=?", (attempt["id"], attempt["token"])).fetchone()
+    if not row:
+        raise RuntimeError("A3 attempt ownership lost")
+    return row[0]
+
+
+def transition(attempt, expected, target, receipt=None):
+    with _db() as db:
+        count = db.execute("""UPDATE a3_attempts SET phase=?,updated_at=?,
+            receipt=COALESCE(?,receipt) WHERE asset_id=? AND token=? AND owner_pid=? AND phase=?""",
+            (target,time.time(),json.dumps(receipt) if receipt is not None else None,
+             attempt["id"],attempt["token"],os.getpid(),expected)).rowcount
+        if count != 1:
+            db.rollback()
+            raise RuntimeError("A3 attempt transition rejected")
+        db.commit()
+
+
+@contextmanager
+def bind(attempt):
+    marker = _current.set(attempt)
+    try:
+        yield
+    finally:
+        _current.reset(marker)
+        with _db() as db:
+            db.execute("UPDATE a3_attempts SET owner_pid=0,updated_at=? WHERE asset_id=? AND token=? AND owner_pid=?",
+                       (time.time(),attempt["id"],attempt["token"],os.getpid()))
+            db.commit()
+
+
+def before_provider():
+    attempt = _current.get()
+    if attempt:
+        transition(attempt, "preparing", "provider_pending")
+
+
+def persist_receipt(fields):
+    attempt = _current.get()
+    if attempt:
+        prior = phase(attempt)
+        if prior not in {"preparing","provider_pending"}:
+            raise RuntimeError("A3 unexpected receipt phase")
+        transition(attempt, prior, "receipt", fields)
+
+
+def current_attempt():
+    return _current.get()
