@@ -53,7 +53,7 @@ def extract_frames(record: dict[str, Any]) -> dict[str, Any]:
     return data if isinstance(data, dict) else {"raw": payload, "frames_analyzed_count": 0}
 
 
-def image_metadata(record: dict[str, Any]) -> dict[str, Any]:
+def image_metadata(record: dict[str, Any], *, timeout: int = 120) -> dict[str, Any]:
     url = _base_url()
     file_id = field_str(record, "Google Drive File ID")
     body = {
@@ -64,7 +64,7 @@ def image_metadata(record: dict[str, Any]) -> dict[str, Any]:
         "mime_type": field_str(record, "MIME_Type"),
         "file_size_mb": field(record, "File_Size_MB"),
     }
-    response = requests.post(f"{url}/image-metadata", json=body, timeout=120)
+    response = requests.post(f"{url}/image-metadata", json=body, timeout=timeout)
     payload = response.json() if response.content else {}
     data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
     return data if isinstance(data, dict) else {"raw": payload}
