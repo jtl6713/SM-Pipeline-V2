@@ -1,6 +1,6 @@
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import {dispatchRestoredNativeTikTok} from "./restored-tiktok-native-dispatch.mjs";
-import {verifyRestoredTikTokPhotoPackage} from "./native-tiktok-restored-guard.mjs";
+import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
 import {factorySupabaseApprovalRows} from "./factory-supabase-approval.mjs";
 import { commitCandidateMedia, candidateUploadEligible } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
@@ -14606,7 +14606,11 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
         +"&tiktok_draft_status="+(row.tiktok_draft_status==null?"is.null":"eq."+encodeURIComponent(row.tiktok_draft_status))
         +"&select=id",{method:"PATCH",body:{tiktok_draft_status:"Ready for Assets",publish_status:"Ready to Publish",updated_at:new Date().toISOString()},
           headers:{Prefer:"return=representation"}}),
-      pulse:(stage,record)=>stages[stage](env,record),
+      pulse:async(stage,record)=>{
+        if(stage==="ttd1"&&!await verifyRestoredTikTokOwner(entry,{rest:(q,o)=>supabaseRest(env,q,o)}))
+          return {ok:false,skipped:"restored_native_provider_owner_unverified"};
+        return stages[stage](env,record);
+      },
       tickCurrent:()=>Math.floor(Date.now()/300000)===slot});
   }
   // A historical prepared YT1 already has exact approved bytes and YT0 package.

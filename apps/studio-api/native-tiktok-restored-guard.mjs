@@ -94,3 +94,31 @@ export async function verifyRestoredTikTokPhotoPackage(entry,{rest,fetchImpl=fet
  return same(after,slides)&&Array.isArray(afterClaims)&&afterClaims.length===0;
  }catch{return false;}
 }
+
+// Exact connected-account readback. Only public handle and fixed base URL
+// configuration are read; never retrieve the provider secret or refresh OAuth.
+export async function verifyRestoredTikTokOwner(entry,{rest,fetchImpl=fetch}={}){
+ try{
+  const scope=scopes.get(entry?.record?.id);
+  if(!scope||scope.profile!==entry.profileId||scope.number!==entry.row?.output_number)return false;
+  const owner=scope.profile==="recgtK8Z7eNADNtVy"?{prefix:"NYC_",base:"https://auth-nyc.chicagoshining.com"}:
+   scope.profile==="recpNlNn6U6eq0M9r"?{prefix:"MIAMI_",base:"https://auth-miami.chicagoshining.com"}:null;
+  if(!owner)return false;
+  const names=[owner.prefix+"TIKTOK_HANDLE",owner.prefix+"TIKTOK_WORKER_BASE_URL"];
+  const rows=await rest("engagement_settings?select=payload&payload->>Setting_Name=in.("+names.join(",")+")&payload->>source=eq.pipeline&limit=5");
+  if(!Array.isArray(rows)||rows.length!==2)return false;
+  const vals=new Map();
+  for(const row of rows){
+   const p=row?.payload;
+   if(!p||!names.includes(p.Setting_Name)||vals.has(p.Setting_Name)||p.source!=="pipeline"||String(p.Active).toLowerCase()!=="true")return false;
+   vals.set(p.Setting_Name,String(p.Setting_Value||"").trim());
+  }
+  const handle=v=>String(v||"").trim().replace(/^@/,"").toLowerCase();
+  const expected=handle(vals.get(names[0]));
+  if(!/^[a-z0-9_.]{1,24}$/.test(expected)||vals.get(names[1])!==owner.base)return false;
+  const response=await fetchImpl(owner.base+"/tiktok/status",{method:"GET",redirect:"manual",signal:AbortSignal.timeout(15000),headers:{Accept:"application/json"}});
+  if(response.status!==200)return false;
+  const status=await response.json();
+  return status?.ok===true&&status.authorized===true&&status.required_scopes_granted===true&&handle(status.creator_username)===expected;
+ }catch{return false;}
+}
