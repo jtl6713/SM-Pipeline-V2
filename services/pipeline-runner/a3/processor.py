@@ -8,7 +8,9 @@ from a3.constants import MAKE_SCENARIO_ID, MAKE_SCENARIO_NAME, VIDEO_NO_FRAMES_N
 from a3.frames import extract_frames, image_metadata
 from a3.images import classification_image_url
 from a3.metadata_merge import merge_photo_metadata_fields
-from a3.openai_classify import classify_asset
+from a3.openai_classify import classify_asset as _provider_classify_asset
+from a3 import attempt_ledger
+from studio_produce import workload_governor
 from a3.prompt import audio_prompt, image_prompt, video_frames_prompt, video_metadata_prompt
 from airtable.client import AirtableClient
 from airtable.constants import CONTENT_PROFILES_TABLE, MEDIA_ASSETS_TABLE
@@ -112,40 +114,101 @@ def attach_content_profile(client: AirtableClient, record: dict[str, Any]) -> di
     return enriched
 
 
+def classify_asset(*args, **kwargs):
+    attempt_ledger.before_provider()
+    return _provider_classify_asset(*args, **kwargs)
+
+
+def _held(record):
+    return field(record, "Do_Not_Use") is True or field(record, "Active") is False
+
+
+def _commit_classification(client, record, fields):
+    attempt = attempt_ledger.current_attempt()
+    if attempt:
+        attempt_ledger.persist_receipt(fields)
+        latest = client.get_record(MEDIA_ASSETS_TABLE, record["id"])
+        if _held(latest) or attempt_ledger.identity(latest) != attempt["fingerprint"]:
+            raise RuntimeError("A3 asset identity or screening changed before commit")
+    final = dict(fields)
+    final["Classification_Execution_State"] = (
+        "completed" if final.get("Classification_Status") == "Classified" else "failed"
+    )
+    client.update_record(MEDIA_ASSETS_TABLE, record["id"], final, typecast=True)
+    if attempt:
+        attempt_ledger.transition(attempt, "receipt", "completed")
+
+
 def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, Any]:
-    if not content_profile_id(record):
-        # Upload stamps Processing before A3 runs. Leaving that status parks the
-        # Asset Manager "Classifying" badge forever when the profile is missing.
+    # Read current canonical state, not a potentially stale queue snapshot.
+    fresh = client.get_record(MEDIA_ASSETS_TABLE, record["id"])
+    rid = fresh["id"]
+    if _held(fresh):
+        return {"id": rid, "status": "skipped_held"}
+    if not content_profile_id(fresh):
+        client.update_record(MEDIA_ASSETS_TABLE, rid, {
+            "Classification_Status": "Needs Classification",
+            "Classification_Execution_State": "unassigned",
+            "Potential_Match_Notes": "A3 skipped: Content_Profile is required before classification.",
+        }, typecast=True)
+        return {"id": rid, "status": "skipped_no_profile", "error": "Content_Profile is required before A3"}
+    if field_str(fresh, "Classification_Status") == "Classified":
+        return {"id": rid, "status": "already_classified"}
+    # All production A3 entrypoints share this cross-process durable governor.
+    if not workload_governor.enabled():
+        return _classify_without_ledger(client, fresh)
+    attempt = attempt_ledger.claim(fresh)
+    if attempt["action"] == "busy":
+        return {"id": rid, "status": "already_running"}
+    if attempt["action"] == "review":
+        client.update_record(MEDIA_ASSETS_TABLE, rid, {
+            "Classification_Status": "Classification Error",
+            "Classification_Execution_State": "review",
+        }, typecast=True)
+        return {"id": rid, "status": "review", "error": "Prior provider outcome unconfirmed; no automatic paid retry"}
+    with attempt_ledger.bind(attempt):
         try:
-            client.update_record(
-                MEDIA_ASSETS_TABLE,
-                record["id"],
-                {
-                    "Classification_Status": "Needs Classification",
-                    "Potential_Match_Notes": "A3 skipped: Content_Profile is required before classification.",
-                },
-                typecast=True,
-            )
+            if attempt["action"] == "replay":
+                latest = client.get_record(MEDIA_ASSETS_TABLE, rid)
+                if _held(latest) or attempt_ledger.identity(latest) != attempt["fingerprint"]:
+                    return {"id": rid, "status": "skipped_changed"}
+                fields = dict(attempt["receipt"])
+                fields["Classification_Execution_State"] = "completed" if fields.get("Classification_Status") == "Classified" else "failed"
+                client.update_record(MEDIA_ASSETS_TABLE, rid, fields, typecast=True)
+                attempt_ledger.transition(attempt, "receipt", "completed")
+                return {"id": rid, "status": "classified" if fields["Classification_Execution_State"] == "completed" else "unsupported", "replayed": True}
+            client.update_record(MEDIA_ASSETS_TABLE, rid, {
+                "Classification_Status": "Processing",
+                "Classification_Execution_State": "active",
+            }, typecast=True)
+            return _classify_one_body(client, fresh)
         except Exception:
-            pass
-        return {
-            "id": record["id"],
-            "status": "skipped_no_profile",
-            "error": "Content_Profile is required before A3",
-        }
-    client.update_record(MEDIA_ASSETS_TABLE, record["id"], {"Classification_Status": "Processing"})
+            current = attempt_ledger.phase(attempt)
+            if current == "provider_pending":
+                attempt_ledger.transition(attempt, current, "review")
+                client.update_record(MEDIA_ASSETS_TABLE, rid, {
+                    "Classification_Status": "Classification Error",
+                    "Classification_Execution_State": "review",
+                }, typecast=True)
+            elif current == "preparing":
+                client.update_record(MEDIA_ASSETS_TABLE, rid, {
+                    "Classification_Status": "Needs Classification",
+                    "Classification_Execution_State": "queued",
+                }, typecast=True)
+            # A stored receipt survives failure to commit; next sweep replays it.
+            return {"id": rid, "status": "error", "error": "A3 attempt interrupted; durable outcome retained"}
+
+
+def _classify_without_ledger(client, record):
+    client.update_record(MEDIA_ASSETS_TABLE, record["id"], {
+        "Classification_Status": "Processing", "Classification_Execution_State": "active",
+    })
     try:
         return _classify_one_body(client, record)
     except Exception as exc:
-        client.update_record(
-            MEDIA_ASSETS_TABLE,
-            record["id"],
-            {
-                "Classification_Status": "Classification Error",
-                "Potential_Match_Notes": f"A3 failed: {exc}"[:1500],
-            },
-            typecast=True,
-        )
+        client.update_record(MEDIA_ASSETS_TABLE, record["id"], {
+            "Classification_Status": "Classification Error", "Classification_Execution_State": "failed",
+        }, typecast=True)
         return {"id": record["id"], "status": "error", "error": str(exc)}
 
 
@@ -157,6 +220,11 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
             "status": "skipped_no_profile",
             "error": "Content_Profile is required before A3",
         }
+    if _held(fresh):
+        return {"id": fresh["id"], "status": "skipped_held"}
+    attempt = attempt_ledger.current_attempt()
+    if attempt and attempt_ledger.identity(fresh) != attempt["fingerprint"]:
+        return {"id": fresh["id"], "status": "skipped_changed"}
     route = a3_mime_route(field_str(fresh, "MIME_Type"))
     if route == "audio":
         result = classify_asset(audio_prompt(fresh), max_output_tokens=4000)
@@ -173,12 +241,12 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
                 "Classification_Status": "Classified",
             },
         )
-        client.update_record(MEDIA_ASSETS_TABLE, fresh["id"], fields, typecast=True)
+        _commit_classification(client, fresh, fields)
         return {"id": fresh["id"], "route": route, "status": "classified"}
     if route == "unsupported":
-        client.update_record(
-            MEDIA_ASSETS_TABLE,
-            fresh["id"],
+        _commit_classification(
+            client,
+            fresh,
             {
                 "Media_Class": "Other",
                 "Asset_Role": "Other",
@@ -191,7 +259,6 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
                     "Check MIME type, Media_Class, Asset_Role, and Google Drive metadata."
                 ),
             },
-            typecast=True,
         )
         return {"id": fresh["id"], "route": route, "status": "unsupported"}
     if route == "image":
@@ -212,7 +279,7 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
             overrides={"Frame_Images_Used": True, "Frames_Analyzed_Count": 1, "Classification_Status": "Classified"},
         )
         fields = merge_photo_metadata_fields(fields, meta, field_str(fresh, "Asset Name"))
-        client.update_record(MEDIA_ASSETS_TABLE, fresh["id"], fields, typecast=True)
+        _commit_classification(client, fresh, fields)
         return {"id": fresh["id"], "route": route, "status": "classified"}
 
     extractor: dict[str, Any] = {}
@@ -231,7 +298,7 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
             result["parsed"],
             overrides={"Frame_Images_Used": True, "Classification_Status": "Classified"},
         )
-        client.update_record(MEDIA_ASSETS_TABLE, fresh["id"], fields, typecast=True)
+        _commit_classification(client, fresh, fields)
         return {"id": fresh["id"], "route": "video_frames", "status": "classified", "frames": count}
     result = classify_asset(video_metadata_prompt(fresh, extractor_payload=extractor), max_output_tokens=4000)
     fields = _classification_fields(
@@ -243,7 +310,7 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
             "Potential_Match_Notes": VIDEO_NO_FRAMES_NOTES,
         },
     )
-    client.update_record(MEDIA_ASSETS_TABLE, fresh["id"], fields, typecast=True)
+    _commit_classification(client, fresh, fields)
     return {"id": fresh["id"], "route": "video_metadata", "status": "classified", "frames": 0}
 
 
@@ -316,7 +383,7 @@ def process_request(
         classified_ok = [
             item
             for item in classified
-            if item.get("status") not in {"missing", "unsupported", "skipped_no_profile"}
+            if item.get("status") in {"classified", "already_classified"}
         ]
         if not classified_ok:
             if any(item.get("status") == "skipped_no_profile" for item in classified) and not any(
@@ -328,7 +395,7 @@ def process_request(
                     "classified_count": 0,
                     **preview,
                 }
-            if not any(item.get("status") == "unsupported" for item in classified):
+            if all(item.get("status") == "missing" for item in classified):
                 return {
                     "processed": False,
                     "reason": "record_not_found",
