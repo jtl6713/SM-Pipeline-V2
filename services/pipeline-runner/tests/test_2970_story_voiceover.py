@@ -857,3 +857,38 @@ def test_market_story_binding_is_output_only_and_shared_paid_claim_once(monkeypa
     durable.verify.assert_called_once_with(b"normalized")
     assert p==original and all(row["fields"]["Do_Not_Publish"] for row in rows.values())
     assert sum("Output_Caption" in w for w in writes)==2
+
+
+@pytest.mark.parametrize("voice_id", ["kate-chicago", "briony-la", "briony-miami", "briony-nyc"])
+@pytest.mark.parametrize("drift", [None, "receipt", "url", "profile_voice", "script", "approved", "render_owner"])
+def test_new_story_binding_requires_exact_durable_current_voice(monkeypatch, voice_id, drift):
+    from copy import deepcopy
+    from p2 import elevenlabs_client
+    p = parent()
+    text = story.story_text_for_output(output(), p)
+    digest = story.fingerprint(p["id"], voice_id, text, 10)
+    expected = output(Content_Item=[p["id"]], Voiceover_URL="https://example.test/new.mp3")
+    expected["fields"][story.RECEIPT] = json.dumps({
+        "state": "verified", "fingerprint": digest, "provenance_version": 1, "voice_id": voice_id
+    })
+    saved, live = deepcopy(expected), deepcopy(p)
+    if drift == "receipt":
+        saved["fields"][story.RECEIPT] = "{}"
+    elif drift == "url":
+        saved["fields"]["Voiceover_URL"] = "https://example.test/old.mp3"
+    elif drift == "script":
+        live["fields"]["Voiceover_Script"] = "A different sentence."
+    elif drift == "approved":
+        saved["fields"]["Review_Status"] = "Approved"
+    elif drift == "render_owner":
+        saved["fields"]["Remotion_Job_ID"] = "another-job"
+    monkeypatch.setattr(elevenlabs_client, "resolve_content_voice_id",
+                        lambda *_args, **_kwargs: "changed-voice" if drift == "profile_voice" else voice_id)
+    client = Mock()
+    client.get_record.side_effect = [saved, live]
+    if drift is None:
+        assert story.confirm_new_story_binding(client, expected, p, digest, 10) == saved
+    else:
+        with pytest.raises(story.StoryVoiceoverError):
+            story.confirm_new_story_binding(client, expected, p, digest, 10)
+    client.update_record.assert_not_called()
