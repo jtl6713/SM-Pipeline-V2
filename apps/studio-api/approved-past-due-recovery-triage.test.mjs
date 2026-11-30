@@ -204,3 +204,21 @@ test("#3096 missing-note research must not override hold, disabled auto, or cool
   assert.equal(got.can_repost,false);
  }
 });
+
+test("#3096 retained and independent review holds outrank historical recovery hints",()=>{
+ for(const [fields,group] of [
+  [{Publish_Hold_Reason:"Music duration not verified"},"A2."],
+  [{Studio_Render_Review_Hold_Active:true},"A1."],
+  [{Studio_Render_Review_Hold_ID:"review-session"},"A1."],
+  [{SM_2618_Creative_QA_Hold:{publishing_permitted:false}},"A1."],
+  [{Do_Not_Publish:true,Publish_Hold_Reason:"owner hold"},"A."],
+ ]){
+   const row=historicalHold();Object.assign(row.fields,fields);
+   const got=call(row);assert.ok(got.action_group.startsWith(group),JSON.stringify(fields));
+   assert.equal(got.hold_active,true);assert.equal(got.can_repost,false);assert.equal(got.public_publish_authorized,false);
+ }
+ const raw={...historicalHold(),publish_hold_reason:"retained"};
+ assert.match(call(raw).action_group,/^A2\./);
+ const released=historicalHold();released.fields.Publish_Hold_Reason=null;
+ assert.match(call(released).action_group,/^S\./);
+});
