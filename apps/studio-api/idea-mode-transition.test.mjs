@@ -82,3 +82,16 @@ test("four profile identities remain separate; wrong profile or receipt cannot s
   await assert.rejects(transitionIdeaMode(wrong),/receipt/);
  }
 });
+
+test("unsupported Factory revision cannot send an automatic Idea into manual Production",()=>{
+ const js=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+ const start=js.indexOf("export async function factorySendBackContent(");
+ const end=js.indexOf("/*__STUDIO_WORKER_END:factorySendBackContent__*/",start);
+ const block=js.slice(start,end);
+ const guard=block.indexOf("if (productionModeRoutingEnabled(env) && !producer?.automatic)");
+ const firstWrite=block.indexOf("await airtableBatchUpdate");
+ assert.ok(guard>=0&&firstWrite>guard);
+ assert.match(block.slice(guard,firstWrite),/!isExplicitManualIdea\(ownerIdea\)/);
+ assert.match(block.slice(guard,firstWrite),/owners\.length !== 1/);
+ assert.match(block.slice(guard,firstWrite),/no outputs changed/);
+});
