@@ -1560,6 +1560,7 @@ export function airtableShapedIdeaFromSupabase(row) {
   fields.Production_Config_Notes = bag.Production_Config_Notes || null;
   return {
     id: row.airtable_record_id,
+    revision: row.updated_at || null,
     createdTime: bag.Create_Date || row.created_at || undefined,
     fields,
   };
@@ -8502,7 +8503,7 @@ function shapeSetting(row) {
 async function readIdeaRow(env, id) {
   const rows = await supabaseRest(
     env,
-    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(id)}&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at${ideaProductionModeSelect(env)}&limit=1`,
+    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(id)}&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at${ideaProductionModeSelect(env)}&limit=1`,
   );
   const row = Array.isArray(rows) ? rows[0] : null;
   if (!row?.airtable_record_id) return null;
@@ -8834,7 +8835,7 @@ async function readIdeasForProfiles(env, profileIds, openOnly, limit) {
   if (!uuids.length) return [];
   const rows = await supabaseRest(
     env,
-    `idea_candidates?content_profile_id=in.(${uuids.map(encodeURIComponent).join(",")})&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at${ideaProductionModeSelect(env)}&order=created_at.desc&limit=${limit}`,
+    `idea_candidates?content_profile_id=in.(${uuids.map(encodeURIComponent).join(",")})&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at${ideaProductionModeSelect(env)}&order=created_at.desc&limit=${limit}`,
   );
   return (Array.isArray(rows) ? rows : [])
     .filter((row) => row?.airtable_record_id)
@@ -8857,7 +8858,7 @@ export async function listSupabaseIdeasForProfile(env, profileAirtableId, limit 
   });
   if (!uuid) return [];
   const unpromotedOnly = options.unpromotedOnly === true;
-  const select = "airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at" + ideaProductionModeSelect(env);
+  const select = "airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at" + ideaProductionModeSelect(env);
   const profileFilter = `idea_candidates?content_profile_id=eq.${encodeURIComponent(uuid)}`;
   if (!unpromotedOnly) {
     const rows = await supabaseRest(
