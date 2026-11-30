@@ -4640,7 +4640,21 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
     + "&metadata->>potential_match_notes=like.QA-ASSET-THIRD-PARTY-OVERLAY%3A%20CLEAN*"
     + "&select=airtable_record_id,metadata&order=updated_at.asc,airtable_record_id.asc&limit=10");
   const auto = Array.isArray(unassigned) ? unassigned : [];
-  const candidates = [...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2)];
+  // Exact owner-approved legacy video cohort. Runner revalidates source ID,
+  // rights, hold and screen before branding. Admit at most one video per tick;
+  // normal image intake remains independent. Never run videos in recovery-only mode.
+  const legacyIds = ["recKez7RmnzwSK328", "rec4gmOPkgjFjl0wp", "recBgbg1on3e8SmxS", "recWE7CSZJmdno9Qi", "recXr5VFfakrWyHsD", "recpbFOrvoZZMIQ7G"];
+  const legacyRows = health.recovery_read_only === true ? [] : await supabaseRest(env,
+    "media_assets?airtable_record_id=in.(" + legacyIds.join(",") + ")"
+    + "&active=eq.true&do_not_use=eq.false&asset_status=eq.Available&media_class=eq.Video"
+    + "&or=(metadata->>classification_status.eq.Needs%20Classification,and(metadata->>classification_status.eq.Processing,metadata->>classification_execution_state.eq.active))"
+    + "&select=airtable_record_id,metadata&order=updated_at.asc,airtable_record_id.asc&limit=6");
+  const legacy = (Array.isArray(legacyRows) ? legacyRows : []).filter(row => {
+    const m = row.metadata || {};
+    return legacyIds.includes(row.airtable_record_id) && m.classification_execution_state !== "review"
+      && (!m.content_profile_airtable_id || m.content_profile_airtable_id === "recT2rbKX3MF7cVFU");
+  }).slice(0, 1);
+  const candidates = [...legacy, ...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2)];
   const results = [];
   for (const row of candidates) {
     if (results.length >= cap) break;
@@ -4648,7 +4662,7 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
     const meta = row.metadata || {};
     if (!/^rec[A-Za-z0-9]+$/.test(id || "") || meta.classification_execution_state === "review" || String(meta.studio_transfer_id || "").startsWith("ITEM4-VARIANT-")) continue;
     const eligibleIntake = !meta.content_profile_airtable_id && health.recovery_read_only !== true
-      && String(meta.intake_batch_id || "").endsWith("-AssetIntake");
+      && (String(meta.intake_batch_id || "").endsWith("-AssetIntake") || legacyIds.includes(id));
     if (!eligibleIntake && !active.has(meta.content_profile_airtable_id)) continue;
     try {
       const { response: admitted, payload } = await item4PulsePipelineStage(env, "a3", {
