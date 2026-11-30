@@ -21,11 +21,12 @@ ALTER TABLE public.platform_outputs ADD COLUMN tiktok_draft_status text;
 ALTER TABLE public.platform_outputs ADD COLUMN youtube_stage text;
 ALTER TABLE public.platform_outputs ADD COLUMN assets_ready_count integer;
 \ir ../migrations/20261130_historical_mae_body_cas_3096.sql
+\ir ../migrations/20261130_rolling_historical_mae_3096.sql
 UPDATE public.content_profiles SET airtable_record_id='recT2rbKX3MF7cVFU';
-UPDATE public.platform_outputs SET scheduled_post_date='2026-11-20T12:00:00Z',studio_scheduled_at='2026-11-20T12:00:00Z',
-youtube_scheduled_publish_at='2026-11-20T12:00:00Z',updated_at=now()-interval '1 hour',
+UPDATE public.platform_outputs SET scheduled_post_date=now()-interval '2 hours',studio_scheduled_at=now()-interval '2 hours',
+youtube_scheduled_publish_at=now()-interval '2 hours',updated_at=now()-interval '1 hour',
 output_caption='Approved original caption',content_item_airtable_id='recCCCCCCCCCCCCCC',
-error_messages=jsonb_build_object('Review_Decision_At','2026-11-19T12:00:00Z','Review_Notes','Studio Factory Batch Approval',
+error_messages=jsonb_build_object('Review_Decision_At',now()-interval '3 hours','Review_Notes','Studio Factory Batch Approval',
 'Studio_Publish_Dispatch_Count',3,'Publish_Attempt_Count',2);
 DO $$ BEGIN
  IF has_function_privilege('anon','public.studio_3096_historical_qualify(jsonb,jsonb)','EXECUTE')
@@ -41,12 +42,18 @@ BEGIN
  SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
  proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
  'output_record_id','recAAAAAAAAAAAAAA','profile_record_id','recT2rbKX3MF7cVFU','checked_at',now(),
- 'original_scheduled_at',expected->>'scheduled_post_date','original_approval_at','2026-11-19T12:00:00Z',
+ 'original_scheduled_at',expected->>'scheduled_post_date','original_approval_at',expected->'error_messages'->>'Review_Decision_At',
  'source_commit',repeat('a',40),'workflow_run','123456789','historical_nonpublication_proved',false,
  'provider_disposition','no_known_success_or_active_operation',
  'technical',jsonb_build_object('original_approved_revision',true,'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',jsonb_build_array(repeat('b',64))),
  'original_history',expected->'error_messages',
  'media',(SELECT jsonb_object_agg(x,expected->x) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) x));
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,jsonb_set(proof,'{checked_at}',to_jsonb(now()-interval '2 hours')));
+ IF n<>0 THEN RAISE EXCEPTION 'slot not overdue at observation admitted'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,jsonb_set(proof,'{checked_at}',to_jsonb(now()+interval '1 hour')));
+ IF n<>0 THEN RAISE EXCEPTION 'future observation admitted'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,jsonb_set(proof,'{checked_at}','null'));
+ IF n<>0 THEN RAISE EXCEPTION 'null observation admitted'; END IF;
  SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,jsonb_set(proof,'{technical,full_decode}','false'));
  IF n<>0 THEN RAISE EXCEPTION 'unverified media admitted'; END IF;
  SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected-'selected_assets',proof);
