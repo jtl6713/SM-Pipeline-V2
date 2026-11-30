@@ -73,3 +73,23 @@ export function projectIdeaProductionMode(row, fields={}) {
 export function isExplicitManualIdea(idea) {
   return idea?.fields?.[SOURCE_FIELD]==="idea" && idea.fields[MODE_FIELD]==="manual";
 }
+
+/** Coordinated #3094 runtime cutover, no additional Cloudflare bindings.
+ * Only the reviewed production target receives this capability bundle.
+ * Legacy rows remain unchanged and existing operational queues are not filtered.
+ */
+export const GLOBAL_PRODUCTION_MODE_RELEASE = true;
+export function productionModeReleaseEnv(env) {
+  if (!GLOBAL_PRODUCTION_MODE_RELEASE ||
+      !/^https:\/\/vkwvscgisqsbuwagdvtb\.supabase\.co\/?$/.test(String(env?.SUPABASE_URL || ""))) return env;
+  return {...env,
+    STUDIO_PRODUCTION_MODE_CAPTURE:"true",
+    STUDIO_PRODUCTION_MODE_ROUTING:"true",
+    STUDIO_PRODUCTION_EDITOR_GUARD:"true",
+    STUDIO_MANUAL_IDEA_CREATE:"true",
+    STUDIO_DEDICATED_PRODUCTION_ROUTES:"true",
+    STUDIO_AUTOMATIC_EZ_INTAKE:"true",
+    STUDIO_STORYBOARD_AUTO_HANDOFF:"true",
+    STUDIO_DEDICATED_VIBE_INTAKE:"true",
+  };
+}
