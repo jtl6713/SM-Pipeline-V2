@@ -52,7 +52,32 @@ def qualification_clock():
       "canonical_observation_time_unverified")
     return observed
 
+
+REVIEW_KEY="Studio_3096_Owner_Reviewed_Media_v1"
+REVIEW_SCOPE=json.loads('{"approval_comment":"7268839157","review_provenance":"owner_chat_acceptance_not_authenticated_factory_submission","candidate_run":"46352486505","targets":{"recIFzIuWSMYa0PpM":{"output":4669,"platform":"Facebook","type":"Facebook Reel","sha256":["a25a7fc7efe1860acd9678e3ac697f4c50ae58cac530dc66a77205fb14e97a6f"],"urls":["https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-duration/a25a7fc7efe1860acd9678e3ac697f4c50ae58cac530dc66a77205fb14e97a6f.mp4"],"seconds":30,"count":null},"rec75nNjbFn830TjM":{"output":4671,"platform":"YouTube","type":"YouTube Short","sha256":["a25a7fc7efe1860acd9678e3ac697f4c50ae58cac530dc66a77205fb14e97a6f"],"urls":["https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-duration/a25a7fc7efe1860acd9678e3ac697f4c50ae58cac530dc66a77205fb14e97a6f.mp4"],"seconds":30,"count":null},"recrGdGNZ9rVJbLOW":{"output":5197,"platform":"Facebook","type":"Facebook Story","sha256":["d7186411dab161a075de8d99d515ab4a3f0c6ab3161e85e188ea98d2c9508318"],"urls":["https://media.chicagoshining.com/studio/previews/recrGdGNZ9rVJbLOW/current.mp4"],"seconds":10,"count":null},"recxkDg70lshRpi4Z":{"output":6083,"platform":"TikTok","type":"TikTok Video","sha256":["424c381b9b7df3a12c67453ece021ffaa71c03d6fc0e0e0be283f23c231fac92"],"urls":["https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-duration/424c381b9b7df3a12c67453ece021ffaa71c03d6fc0e0e0be283f23c231fac92.mp4"],"seconds":30,"count":null},"recRVepu5OMSOxdOu":{"output":6095,"platform":"TikTok","type":"TikTok Video","sha256":["d70b8a753dd3ab9e99d2b0d28141a9a4e191b11b2674c0feb1bb3d5602433155"],"urls":["https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-duration/d70b8a753dd3ab9e99d2b0d28141a9a4e191b11b2674c0feb1bb3d5602433155.mp4"],"seconds":30,"count":null},"recqtFaNF31vpwVDg":{"output":6096,"platform":"YouTube","type":"YouTube Short","sha256":["d70b8a753dd3ab9e99d2b0d28141a9a4e191b11b2674c0feb1bb3d5602433155"],"urls":["https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-duration/d70b8a753dd3ab9e99d2b0d28141a9a4e191b11b2674c0feb1bb3d5602433155.mp4"],"seconds":30,"count":null},"recNuAx5D4vF5Df88":{"output":10573,"platform":"Facebook","type":"Facebook Photo Set","sha256":["1408abddc91e6db4574c2f5c591484ae2bc550bb960dc90a50fb56e44f2c0527","8153f13768cda04819078cb51d278a4391ffe4f6b8ef063792754735b7b0076c","b3983810bc85d50a7aee3cca0e83e9d6078ef47cafc784739558110a8782854f","2775f78dd58e77dbaf44073375c4eb59abdf00e79deddd680dc22d67576790f7","0c75900e3986995bed700923cb0d591d3bcde165a94ff519119475d0fbd74b14","1edf31b74367873ebfc23a29aa68b1d103d8978b2edf85740af4ded42d519279","23953021c7a4c506d891c36cbd06e7532465f238ab76db408eca9a39d545fc13","8a4aceca55020599549226c9672350d3d554e3dcd53d1bcfdb8494295a4f7056","b3983810bc85d50a7aee3cca0e83e9d6078ef47cafc784739558110a8782854f","b66461b0b680100701fd533fd776ae706b1640d0fe3cc0a4f962836b84cbc7d1"],"urls":["https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-1-1408abddc91e6db4574c2f5c591484ae2bc550bb960dc90a50fb56e44f2c0527.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-2-8153f13768cda04819078cb51d278a4391ffe4f6b8ef063792754735b7b0076c.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-3-b3983810bc85d50a7aee3cca0e83e9d6078ef47cafc784739558110a8782854f.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-4-2775f78dd58e77dbaf44073375c4eb59abdf00e79deddd680dc22d67576790f7.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-5-0c75900e3986995bed700923cb0d591d3bcde165a94ff519119475d0fbd74b14.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-6-1edf31b74367873ebfc23a29aa68b1d103d8978b2edf85740af4ded42d519279.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-7-23953021c7a4c506d891c36cbd06e7532465f238ab76db408eca9a39d545fc13.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-8-8a4aceca55020599549226c9672350d3d554e3dcd53d1bcfdb8494295a4f7056.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-9-b3983810bc85d50a7aee3cca0e83e9d6078ef47cafc784739558110a8782854f.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/recNuAx5D4vF5Df88/slide-10-b66461b0b680100701fd533fd776ae706b1640d0fe3cc0a4f962836b84cbc7d1.jpg"],"seconds":null,"count":10},"rec4mFjnWYzj1rLI0":{"output":10574,"platform":"Instagram","type":"Instagram Carousel","sha256":["1408abddc91e6db4574c2f5c591484ae2bc550bb960dc90a50fb56e44f2c0527","8153f13768cda04819078cb51d278a4391ffe4f6b8ef063792754735b7b0076c","b3983810bc85d50a7aee3cca0e83e9d6078ef47cafc784739558110a8782854f","2775f78dd58e77dbaf44073375c4eb59abdf00e79deddd680dc22d67576790f7","0c75900e3986995bed700923cb0d591d3bcde165a94ff519119475d0fbd74b14","1edf31b74367873ebfc23a29aa68b1d103d8978b2edf85740af4ded42d519279","23953021c7a4c506d891c36cbd06e7532465f238ab76db408eca9a39d545fc13","8a4aceca55020599549226c9672350d3d554e3dcd53d1bcfdb8494295a4f7056","b3983810bc85d50a7aee3cca0e83e9d6078ef47cafc784739558110a8782854f","b66461b0b680100701fd533fd776ae706b1640d0fe3cc0a4f962836b84cbc7d1"],"urls":["https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-1-1408abddc91e6db4574c2f5c591484ae2bc550bb960dc90a50fb56e44f2c0527.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-2-8153f13768cda04819078cb51d278a4391ffe4f6b8ef063792754735b7b0076c.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-3-b3983810bc85d50a7aee3cca0e83e9d6078ef47cafc784739558110a8782854f.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-4-2775f78dd58e77dbaf44073375c4eb59abdf00e79deddd680dc22d67576790f7.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-5-0c75900e3986995bed700923cb0d591d3bcde165a94ff519119475d0fbd74b14.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-6-1edf31b74367873ebfc23a29aa68b1d103d8978b2edf85740af4ded42d519279.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-7-23953021c7a4c506d891c36cbd06e7532465f238ab76db408eca9a39d545fc13.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-8-8a4aceca55020599549226c9672350d3d554e3dcd53d1bcfdb8494295a4f7056.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-9-b3983810bc85d50a7aee3cca0e83e9d6078ef47cafc784739558110a8782854f.jpg","https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec4mFjnWYzj1rLI0/slide-10-b66461b0b680100701fd533fd776ae706b1640d0fe3cc0a4f962836b84cbc7d1.jpg"],"seconds":null,"count":10}}}')
+def reviewed_media(r):
+    a=(r.get("error_messages") or {}).get(REVIEW_KEY)
+    if a is None:return None
+    s=REVIEW_SCOPE["targets"].get(r["airtable_record_id"])
+    require(s and r["output_number"]==s["output"] and r["platform"]==s["platform"] and r["platform_output_type"]==s["type"],"reviewed_media_identity_changed")
+    require(a.get("version")=="3096-owner-reviewed-media-v1" and a.get("approval_comment")==REVIEW_SCOPE["approval_comment"] and
+      a.get("review_provenance")==REVIEW_SCOPE["review_provenance"] and a.get("candidate_bound") is True and
+      a.get("output_record_id")==r["airtable_record_id"] and a.get("media_sha256")==s["sha256"],"owner_review_acceptance_unverified")
+    require(stamp(a["owner_accepted_at"])<=stamp(a["source_verified_at"]),"reviewed_archive_predates_acceptance")
+    if s["count"]:
+        require(r["selected_clip_count"]==r["image_count"]==s["count"] and
+          [c.get("url") or c.get("src") for c in r["selected_assets"]["selected_clips"]]==s["urls"] and
+          [c.get("url") or c.get("src") for c in r["render_clip_list"]]==s["urls"] and
+          [x["sha256"] for x in a["archives"]]==s["sha256"],"reviewed_gallery_binding_changed")
+    else:
+        require((r.get("publish_asset_url") or r.get("studio_preview_url"))==s["urls"][0],"reviewed_video_binding_changed")
+        if s["output"]==5197:require(r["final_file_url"]==a["original_final_file_url"] and a["archives"]==[],"reviewed_story_changed")
+        else:require(len(a["archives"])==1 and r["final_file_url"]==a["archives"][0]["drive_url"] and a["archives"][0]["sha256"]==s["sha256"][0],"reviewed_drive_archive_changed")
+    return a
+
 def planned_seconds(r,parent,fps):
+    review=reviewed_media(r)
+    if review and REVIEW_SCOPE["targets"][r["airtable_record_id"]]["seconds"] is not None:return REVIEW_SCOPE["targets"][r["airtable_record_id"]]["seconds"]
     frames=r.get("render_total_frames") or (r.get("selected_assets") or {}).get("target_total_frames")
     if frames:
         require(fps>0 and math.isfinite(float(frames)) and float(frames)>0,"approved_target_duration_invalid")
@@ -75,7 +100,8 @@ def original_variant(c,a,profile):
       isinstance(source,str) and re.fullmatch(r"[a-f0-9]{18}",source) and transfer.startswith("ITEM4-VARIANT-") and transfer.endswith("-"+source+"-4x5"))
 
 def video(r,parent,g,approved):
-    fid=drive_id(r["final_file_url"]);owner(g,fid,approved)
+    review=reviewed_media(r)
+    fid=drive_id(r["final_file_url"]);owner(g,fid,review["source_verified_at"] if review else approved)
     public=r.get("publish_asset_url") or r.get("studio_preview_url");data=cdn(public)
     raw,mime=g.download_file(fid,timeout=90)
     require(str(mime).startswith("video/") and sha(raw)==sha(data),"original_drive_public_bytes_differ")
@@ -281,12 +307,14 @@ def main(args):
                 parent=one("content_items",{"id":"eq."+r["content_item_id"]},"id,airtable_record_id,extras")
                 require(r.get("content_item_airtable_id")==parent["airtable_record_id"],"original_parent_identity_changed")
                 hashes=gallery(r,g,p["airtable_record_id"]) if r["render_status"]=="Native Photo Route" else video(r,parent,g,approved)
+                review=reviewed_media(r)
+                if review:require(hashes==review["media_sha256"],"owner_reviewed_media_bytes_changed")
                 proof={"version":"3096-historical-qualification-v1","authorization_comment":"7264651050",
                   "output_record_id":r["airtable_record_id"],"profile_record_id":p["airtable_record_id"],
                   "historical_nonpublication_proved":False,"provider_disposition":"no_known_success_or_active_operation",
                   "source_commit":args.commit,"workflow_run":args.run,"checked_at":qualification_clock(),"original_scheduled_at":r["scheduled_post_date"],
                   "original_approval_at":approved,"media":{k:r[k] for k in MEDIA},"original_history":r["error_messages"],
-                  "technical":{"original_approved_revision":True,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
+                  "technical":{"original_approved_revision":review is None,"owner_reviewed_repair":review,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
                 latest=one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
                 require(all(latest.get(k)==r.get(k) for k in CAS),"canonical_revision_changed")
                 if args.qualify:
@@ -314,3 +342,5 @@ if __name__=="__main__":
     else:
         require(bool(re.fullmatch(r"[a-f0-9]{40}",a.commit or "")) and bool(re.fullmatch(r"[0-9]+",a.run or "")),"immutable_main_identity_required")
         main(a)
+
+
