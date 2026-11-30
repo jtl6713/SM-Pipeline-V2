@@ -10,6 +10,7 @@ from a3.images import classification_image_url
 from a3.metadata_merge import merge_photo_metadata_fields
 from a3.openai_classify import classify_asset as _provider_classify_asset
 from a3 import attempt_ledger, fresh_recovery
+from quality_agent.signatures import detect_a3_historical_classification
 from studio_produce import workload_governor
 from a3.prompt import audio_prompt, image_prompt, video_frames_prompt, video_metadata_prompt
 from airtable.client import AirtableClient
@@ -147,7 +148,7 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
     rid = fresh["id"]
     if _held(fresh):
         return {"id": rid, "status": "skipped_held"}
-    start_fresh = fresh_recovery.eligible(fresh)
+    start_fresh = detect_a3_historical_classification(fresh) is not None
     resume_fresh = fresh_recovery.in_progress(fresh)
     recovery = start_fresh or resume_fresh
     if field_str(fresh, "Classification_Recovery_Attempt") == fresh_recovery.MARKER and field_str(fresh, "Classification_Status") != "Classified" and not resume_fresh:
