@@ -112,7 +112,7 @@ BEGIN
  OR proof->>'historical_nonpublication_proved' IS DISTINCT FROM 'false'
  OR proof->>'provider_disposition' IS DISTINCT FROM 'no_known_success_or_active_operation'
  OR proof->>'source_commit' !~ '^[a-f0-9]{40}$' OR proof->>'workflow_run' !~ '^[0-9]+$'
- OR (proof->>'checked_at')::timestamptz>now() OR (proof->>'checked_at')::timestamptz<now()-interval '24 hours'
+ OR (proof->>'checked_at')::timestamptz>now() OR ((proof->>'checked_at')::timestamptz<now()-interval '24 hours' AND p_patch->'error_messages'->'Studio_3096_Historical_MAE_Receipt'->>'state' IS DISTINCT FROM 'committed')
  OR (proof->>'original_scheduled_at')::timestamptz>='2026-11-29T23:00:00Z'::timestamptz
  OR (proof->>'original_approval_at')::timestamptz>(proof->>'original_scheduled_at')::timestamptz
  OR proof->'technical'->>'original_approved_revision' IS DISTINCT FROM 'true'

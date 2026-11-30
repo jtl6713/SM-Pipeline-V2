@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -155,4 +155,14 @@ test("pending finalizer only completes an independently verified durable commit;
  await assert.rejects(recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true},ambiguous.deps));
  const blocked=await finalizeHistoricalPendingMae({},id,{now:()=>at},ambiguous.deps);
  assert.ok(blocked.skipped);assert.equal(ambiguous.writes,1);
+});
+
+test("both complete receipt payloads fit before any durable reservation is acquired",async()=>{
+ const h=harness(),e=await h.read();
+ e.row.error_messages.Large_History="x".repeat(70000);
+ e.row.error_messages[HISTORICAL_PROOF].original_history.Large_History=e.row.error_messages.Large_History;
+ assert.equal(historicalEvidence(e,at).ok,true);
+ assert.equal(historicalMaeSelectorPreflight(e,at).ok,false);
+ const result=await recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true},{...h.deps,read:async()=>e});
+ assert.ok(result.skipped);assert.equal(h.claims,0);assert.equal(h.writes,0);
 });
