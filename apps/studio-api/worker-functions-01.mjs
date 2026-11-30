@@ -4530,7 +4530,7 @@ export async function updateIdea(request, env, url, authorization) {
         release:(id,token)=>runnerWorkerLease(env,"release",id,token),
         readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
         commit:({ideaId,actor,profileId,mode,revision})=>supabaseRest(env,"rpc/studio_transition_idea_mode_3094",{
-          method:"POST",body:{p_idea:ideaId,p_profile:profileId,p_actor:actor,p_mode:mode,p_revision:revision},
+          method:"POST",headers:{Prefer:"return=representation"},body:{p_idea:ideaId,p_profile:profileId,p_actor:actor,p_mode:mode,p_revision:revision},
         }),
       });
     } catch(error) {
