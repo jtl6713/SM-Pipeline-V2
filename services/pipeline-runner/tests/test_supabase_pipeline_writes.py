@@ -319,6 +319,7 @@ def test_runner_media_patch_densifies_content_profile_and_notes(monkeypatch):
             return Response([{
                 "metadata": {
                     "studio_transfer_id": "LIB-1",
+                    "intake_source_drive_id": "originalDriveMaster123",
                     "content_profile_airtable_id": "recOldProfile00001",
                 },
             }])
@@ -352,6 +353,7 @@ def test_runner_media_patch_densifies_content_profile_and_notes(monkeypatch):
     assert meta["potential_match_notes"] == "A3 stalled; re-queued"
     assert meta["search_keywords"] == "speakeasy"
     assert meta["studio_transfer_id"] == "LIB-1"
+    assert meta["intake_source_drive_id"] == "originalDriveMaster123"
 
 
 def test_media_patch_failure_cannot_fall_back_to_airtable(monkeypatch):
