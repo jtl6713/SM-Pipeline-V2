@@ -296,9 +296,15 @@ def rolling_targets(now):
         "error_messages->"+KEY:"is.null","error_messages->Studio_3096_Historical_MAE_Receipt":"is.null",
         "error_messages->SM_3159_Outage_MAE_Receipt":"is.null",
         "error_messages->Studio_Overdue_MAE_Recovery_Receipt":"is.null",
-        "order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"201"}
-    rows=request("platform_outputs?"+urlencode(filters))
+        "order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"200"}
+    # Read at most one bounded window per run, with a second read only when
+    # the rotated page is empty. No full census or mutation of the selection.
+    page=(int(now//1800)%4)*200
+    rows=request("platform_outputs?"+urlencode({**filters,"offset":str(page)}))
     require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
+    if not rows and page:
+        rows=request("platform_outputs?"+urlencode(filters))
+        require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
     candidates=[];seen=set()
     for r in rows:
         rid=r["airtable_record_id"]
