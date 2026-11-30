@@ -1833,3 +1833,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-11-30 #3466: deploy Worker 0.10.1085-tiktok-inbox-catchup-3466.
 
 2026-11-30 #3466: deploy Worker 0.10.1086-tiktok-forward-video-mae-3466, merged #3478. Ordinary video 15-minute MAE lead only. Preserve all current bindings, historic fences and flags; no backlog mutations or public posting. Verify active source and provider-confirmed draft plus actual email before declaring operational recovery.
+
+2026-11-30 #3466: protected release Worker 0.10.1087-tiktok-ordinary-inbox-3466 (merged #3482, #3484, #3485 scope readback integration). Preserve existing binding/cron/rollback contracts. Normal new approvals only; do not rearm historical outputs. Verify active source, live connected owner and explicit upload scope, real inbox and notification receipts before declaring success.
