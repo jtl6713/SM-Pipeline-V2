@@ -117,7 +117,7 @@ BEGIN
  RETURN QUERY UPDATE public.platform_outputs o SET
  error_messages=locked_row.error_messages||jsonb_build_object('Studio_3096_Historical_Qualification',proof),updated_at=now()
  WHERE o.id=locked_row.id RETURNING o.id;
-END;$function$
+END;$function$;
 
 CREATE OR REPLACE FUNCTION public.studio_3096_historical_mae_body_cas(p_expected jsonb, p_patch jsonb)
  RETURNS TABLE(id uuid)
@@ -219,7 +219,5 @@ BEGIN
  RETURN QUERY UPDATE public.platform_outputs o SET scheduled_post_date=proposed.scheduled_post_date,
  studio_scheduled_at=proposed.studio_scheduled_at,youtube_scheduled_publish_at=proposed.youtube_scheduled_publish_at,
  error_messages=proposed.error_messages,updated_at=proposed.updated_at WHERE o.id=locked_row.id RETURNING o.id;
-END;$function$
-
-
+END;$function$;
 
