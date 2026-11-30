@@ -202,3 +202,25 @@ test("#3466 ordinary video arm is status-only CAS after both fences and cannot f
   assert.match(branch,/body:\{tiktok_draft_status:"Ready for Assets",publish_status:"Ready to Publish",updated_at:new Date\(\).toISOString\(\)\}/);
   assert.match(source,/if \(prepared\.ok && prepared\.skipped && outagePermit!==OUTAGE_FRESH_VIDEO_PERMIT\)/);
 });
+
+test("#3466 ordinary TikTok video uses the normal fifteen-minute lead without historical exceptions",async()=>{
+  const e=fixture(),f=e.record.fields;
+  e.row.platform=f.Platform="TikTok";e.row.platform_output_type=f.Platform_Output_Type="TikTok Video";
+  const start=Date.parse(due)-15*60000;
+  assert.equal(freshVideoEntryGate(e,start).ok,true);
+  assert.equal(freshVideoEntryGate(e,start-1).ok,false);
+  assert.equal(freshVideoEntryGate(e,Date.parse(due)+300000).ok,false);
+  assert.equal(freshVideoEntryGate(fixture(),start).ok,false);
+  const prior=structuredClone(e);prior.record.fields.TikTok_Draft_Publish_ID="saved-provider-id";
+  assert.equal(freshVideoEntryGate(prior,start).ok,false);
+  const l=lane();l.lane.platform="tiktok";l.recent_reservations[0].output_type="TikTok Video";
+  const h=harness();h.deps.now=()=>start;h.deps.read=async()=>e;h.deps.reservation=async()=>l;h.deps.target=()=>"TTD0";
+  h.deps.rest=async query=>{
+    assert.ok(query.includes("and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(due)+")"));
+    assert.ok(query.includes("and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(new Date(start).toISOString())+")"));
+    return [{airtable_record_id:id}];
+  };
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+  assert.equal(h.calls(),1);
+  await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(h.calls(),1);
+});
