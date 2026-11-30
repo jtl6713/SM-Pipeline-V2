@@ -96,4 +96,12 @@ def main(a):
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     for flag in ("qualifier","guard","manifest"):p.add_argument("--"+flag,required=True)
-    main(p.parse_args())
+    try:
+        main(p.parse_args())
+    except Exception as e:
+        reason=str(e) if isinstance(e,ValueError) and re.fullmatch(r"[a-z_0-9]+",str(e)) else type(e).__name__
+        print("ISSUE3096_RESTORED_TIKTOK_GUARD="+json.dumps({
+            "outcomes":[{"output":n,"verified":False,"reason":reason,"dispatch_authorized":False} for n in sorted(SCOPE)],
+            "canonical_writes":0,"provider_writes":0,"schedule_writes":0,"storage_writes":0},
+            separators=(",",":")),flush=True)
+        sys.exit(1)
