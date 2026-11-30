@@ -4540,7 +4540,8 @@ export async function getScheduleRegenJobStatus(request, env, authorization, ctx
     });
     const orphanProcessing = combos.some((row) => scheduleRegenComboIsOrphanProcessing(row));
     const stale = scheduleRegenJobIsStale(job);
-    // GET kicks idle/stale/pending work; never await a full lane or interrupt a live lease.
+    // Never await a full combination on the status GET; kick idle/stale work.
+    // A stale lease froze Instagram Reel at 45/95; preserve healthy leasedProcessing.
     if (!leasedProcessing || stale || orphanProcessing) {
       if (stale && leasedProcessing) {
         job = reclaimStaleScheduleRegenJob(job);

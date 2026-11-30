@@ -52,7 +52,7 @@ begin
     or exists (select 1 from public.production_requests where idea_candidate_id=v.id)
   then raise exception 'Idea changed, ownership unresolved or production already linked'; end if;
   v_notes := concat_ws(E'\n',v.idea_summary,v.payload->>'Idea_Summary',v.payload->>'Production_Config_Notes',v.payload->>'Production_Notes');
-  if v_notes ~* '\\[story-first|\\[vibe-cut\\]|\\[automatic-ez-|(?:origin|ez-input)[[:space:]]*=[[:space:]]*(az-finished-video|finished-video|scripted-short|story-first|vibe-cut)'
+  if v_notes ~* '[[]story-first|[[]vibe-cut[]]|[[]automatic-ez-|(?:origin|ez-input)[[:space:]]*=[[:space:]]*(az-finished-video|finished-video|scripted-short|story-first|vibe-cut)'
     or (coalesce(v.payload->>'Production_Content_Type','') not in ('Carousel','Photo Set','Feed Post','Vertical Short Video','Longform Video')
       and not (p_mode='manual' and v.status='On Hold' and coalesce(v.payload->>'Asset_Readiness','')='Needs new media'))
     or (p_mode='automatic' and (v.status='On Hold' or coalesce(v.payload->>'Studio_Hold_At','') <> ''
