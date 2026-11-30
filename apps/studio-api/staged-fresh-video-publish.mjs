@@ -4,7 +4,7 @@ import {verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner} from "./ordi
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
 import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
-import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,FRESH_VIDEO_MAX_PER_TICK,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,FRESH_VIDEO_MAX_PER_TICK,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS } from "./staged-fresh-video-policy.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
@@ -19,18 +19,18 @@ async function claim(bucket,key,receipt){
   const found=await bucket.get(key);
   return !!found&&same(JSON.parse(await found.text()),receipt);
 }
-export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),
+export async function runStagedFreshVideoPublish(env,{ordinaryOnly=false,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),
   read=async id=>(await factorySupabaseApprovalRows(env,[id])).get(id),
   reservation=entry=>readScheduleReservationLane(env,{content_profile_id:entry.profileId,platform:entry.row.platform}),
   lock=(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
   target=entry=>studioPublishDispatchTarget(entry.record)?.target,
   backend=name=>pipelineStageBackend(env,name).mode==="python",
-  owner=(entry,gate)=>gate.ordinaryPhoto?verifyOrdinaryTikTokOwner(entry,{rest}):gate.photoCount?verifyRestoredTikTokOwner(entry,{rest}):gate.target!=="FB-STORY-GRAPH"||verifyStagedFacebookStoryOwner(env,entry.record),
+  owner=(entry,gate)=>gate.ordinaryTiktok||gate.ordinaryPhoto?verifyOrdinaryTikTokOwner(entry,{rest}):gate.photoCount?verifyRestoredTikTokOwner(entry,{rest}):gate.target!=="FB-STORY-GRAPH"||verifyStagedFacebookStoryOwner(env,entry.record),
   photoReady=(entry,gate)=>gate?.ordinaryPhoto?verifyOrdinaryTikTokPhotoPackage(entry,{rest}):verifyRestoredTikTokPhotoPackage(entry,{rest}),
   dispatch=(entry,marker)=>studioDispatchOutageFreshVideo(env,entry,marker),
   stamp=(entry,result)=>studioStampPublishDispatch(env,entry.record,studioPublishDispatchNote(result)),
   sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)}={}){
-  if(env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true"||!sourceOk()||!env.STUDIO_MEDIA)return {status:"unavailable",reason:"canonical_source_required"};
+  if((!ordinaryOnly&&env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true")||!sourceOk()||!env.STUDIO_MEDIA)return {status:"unavailable",reason:"canonical_source_required"};
   const at=now();
   if(!Number.isFinite(at)||at<=FRESH_VIDEO_CUTOFF)return {status:"skipped",reason:"cutoff"};
   const bucket=env.STUDIO_MEDIA,slot=Math.floor(at/300000);
@@ -42,7 +42,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
   // must be readable before any additional claim. One new dispatch per call.
   const usedLanes=new Set();
   let budgetIndex=0;
-  for(;budgetIndex<FRESH_VIDEO_MAX_PER_TICK;budgetIndex++){
+  for(;!ordinaryOnly&&budgetIndex<FRESH_VIDEO_MAX_PER_TICK;budgetIndex++){
     const existing=await bucket.get(freshVideoTickKey(slot,budgetIndex));
     if(!existing)break;
     let prior;
@@ -54,14 +54,15 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
     usedLanes.add(owner.profileId+"|"+owner.row.platform);
   }
   if(budgetIndex>=FRESH_VIDEO_MAX_PER_TICK)return {status:"budget_used"};
-  const tick=freshVideoTickKey(slot,budgetIndex);
-  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video,TikTok%20Slideshow)&scheduled_post_date=gt."+encodeURIComponent(from)+""+"&or=(and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+"and(platform_output_type.eq.TikTok%20Slideshow,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+(nativeEnabled?"and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),":"")+"and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))"+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
-  if(!Array.isArray(list)||list.length>20)return {status:"unavailable",reason:"inventory_unverified"};
+  const tick=ordinaryOnly?null:freshVideoTickKey(slot,budgetIndex);
+  const ordinaryQuery="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&published_at=is.null&platform=eq.TikTok&platform_output_type=in.(TikTok%20Video,TikTok%20Slideshow)&render_status=in.(Rendered,Native%20Photo%20Route)&scheduled_post_date=gt."+encodeURIComponent(new Date(cutoff).toISOString())+"&scheduled_post_date=lte."+encodeURIComponent(inboxTo)+"&studio_scheduled_at=not.is.null&or=(error_messages->SM_Factory_Supabase_Approval_Receipt->>tiktok_forward_schedule.eq.ordinary-tiktok-v1,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1)&or=(tiktok_draft_status.is.null,tiktok_draft_status.eq.,tiktok_draft_status.eq.Waiting%20for%20Schedule,tiktok_draft_status.eq.Not%20Selected,tiktok_draft_status.eq.Ready%20for%20Assets)&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=80";
+  const list=await rest(ordinaryOnly?ordinaryQuery:"platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video,TikTok%20Slideshow)&scheduled_post_date=gt."+encodeURIComponent(from)+""+"&or=(and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+"and(platform_output_type.eq.TikTok%20Slideshow,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+(nativeEnabled?"and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),":"")+"and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))"+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+  if(!Array.isArray(list)||list.length>(ordinaryOnly?80:20))return {status:"unavailable",reason:"inventory_unverified"};
   // Exact recovery candidates are already canonical, re-read and fenced
   // below. No date/approval writes and no broad future inventory scan.
-  const catchupIds=historicalTikTokCatchupIds(at);
+  const catchupIds=ordinaryOnly?[]:historicalTikTokCatchupIds(at);
   const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list];
-  const seen=new Set();
+  const seen=new Set(),ordinaryResults=[];
   for(const item of candidates){
     if(seen.has(item.airtable_record_id))continue;
     seen.add(item.airtable_record_id);
@@ -72,9 +73,13 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
       outcome=await lock(id,async()=>{
         const entry=await read(id),gate=freshVideoEntryGate(entry,now());
         if(!gate.ok)return {status:"skipped",reason:gate.reason};
+        if(Boolean(gate.ordinaryTiktok)!==ordinaryOnly)return {status:"skipped",reason:"separate_ordinary_tiktok_lane"};
         if(gate.photoCount&&!gate.ordinaryPhoto&&!nativeEnabled)return {status:"skipped",reason:"restored_native_photo_disabled"};
         if(gate.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
-        if(usedLanes.has(entry.profileId+"|"+entry.row.platform))return {status:"skipped",reason:"lane_budget_used"};
+        const lane=entry.profileId+"|"+(ordinaryOnly?entry.row.platform_output_type:entry.row.platform);
+        if(usedLanes.has(lane))return {status:"skipped",reason:"lane_budget_used"};
+        const laneTick=ordinaryOnly?ordinaryTikTokTickKey(slot,entry.profileId,entry.row.platform_output_type):tick;
+        if(ordinaryOnly&&await bucket.get(laneTick))return {status:"skipped",reason:"ordinary_lane_busy"};
         if(target(entry)!==gate.target||!gate.backends.every(backend))return {status:"skipped",reason:"native_python_route_unverified"};
         if(!freshVideoReservationMatches(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
@@ -86,8 +91,11 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
           !latestGate.backends.every(backend))return {status:"skipped",reason:"authority_changed_before_dispatch"};
         if(latestGate.photoCount&&((!latestGate.ordinaryPhoto&&!nativeEnabled)||!await photoReady(latest,latestGate)))return {status:"skipped",reason:"exact_native_photo_bytes_or_claim_unverified"};
         const enteredAt=now();
-        if(Math.floor(enteredAt/300000)!==slot)return {status:"deferred",reason:"tick_changed"};
-        if(!await claim(bucket,tick,{id,stage:"fresh-video-initial",slot}))return {status:"budget_used"};
+        if(!ordinaryOnly&&Math.floor(enteredAt/300000)!==slot)return {status:"deferred",reason:"tick_changed"};
+        const claimSlot=ordinaryOnly?Math.floor(enteredAt/300000):slot;
+        const claimKey=ordinaryOnly?ordinaryTikTokTickKey(claimSlot,entry.profileId,entry.row.platform_output_type):laneTick;
+        if(!await claim(bucket,claimKey,{id,stage:"fresh-video-initial",slot:claimSlot}))return {status:ordinaryOnly?"skipped":"budget_used"};
+        if(ordinaryOnly)usedLanes.add(lane);
         const marker=freshVideoMarker(latest,latestGate,enteredAt,budgetIndex);
         if(!await claim(bucket,key,marker))return {status:"blocked",reason:"initial_fence_unverified"};
         // Never erase the marker, even if the remote response or stamp is lost.
@@ -97,7 +105,9 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
           output:latest.row.output_number,target:latestGate.target,skipped:result?.skipped||null};
       });
     }catch{return {status:"dispatch_unconfirmed_no_replay"};}
+    if(ordinaryOnly){if(outcome.status!=="skipped")ordinaryResults.push(outcome);continue;}
     if(outcome.status!=="skipped")return outcome;
   }
+  if(ordinaryOnly)return {status:"ordinary_tiktok_scan",inspected:list.length,results:ordinaryResults};
   return {status:usedLanes.size?"budget_used":"no_eligible_fresh_video",inspected:list.length};
 }
