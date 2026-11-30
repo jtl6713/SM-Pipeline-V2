@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import {HISTORICAL_MEDIA_KEYS,historicalSnapshot,HISTORICAL_PROOF,HISTORICAL_RECEIPT} from "./historical-backlog-mae.mjs";
 import {freshVideoEntryGate,freshVideoMarker} from "./staged-fresh-video-policy.mjs";
-import {restoredTikTokPhotoCount,verifyRestoredTikTokPhotoPackage} from "./native-tiktok-restored-guard.mjs";
+import {restoredTikTokPhotoCount,verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
 import {dispatchRestoredNativeTikTok,exactPreparedRestoredPhotos} from "./restored-tiktok-native-dispatch.mjs";
 const id="recx8BrHMemXATmYc",profile="recgtK8Z7eNADNtVy",n=10916;
 const approval="2026-11-22T03:02:05.977Z",original="2026-11-28T08:31:00.000Z",due="2026-11-30T12:30:00.000Z",at=Date.parse(due)-10*60000;
@@ -69,4 +69,22 @@ test("only exact prepared manifest progresses to init poll email; skip/conflict 
   const x=harness(opts);await dispatchRestoredNativeTikTok(x.e,freshVideoEntryGate(x.e,at),x.deps);
   assert.equal(x.calls.includes("ttd1"),false);
  }
+});
+
+test("connected-owner check reads only exact profile handle and known status host",async()=>{
+ const {entry}=fixture(),base="https://auth-nyc.chicagoshining.com",names=["NYC_TIKTOK_HANDLE","NYC_TIKTOK_WORKER_BASE_URL"];
+ const settings=()=>names.map((name,i)=>({payload:{Setting_Name:name,Setting_Value:i?base:"@test_city",source:"pipeline",Active:true}}));
+ let reads=0;
+ const deps={rest:async q=>{assert.match(q,/NYC_TIKTOK_HANDLE,NYC_TIKTOK_WORKER_BASE_URL/);assert.doesNotMatch(q,/SECRET/);return settings();},
+  fetchImpl:async(url,o)=>{reads++;assert.equal(url,base+"/tiktok/status");assert.equal(o.method,"GET");assert.equal(o.redirect,"manual");
+    return Response.json({ok:true,authorized:true,required_scopes_granted:true,creator_username:"test_city"});}};
+ assert.equal(await verifyRestoredTikTokOwner(entry,deps),true);assert.equal(reads,1);
+ for(const status of [{ok:true,authorized:true,required_scopes_granted:true,creator_username:"another_city"},
+  {ok:true,authorized:true,required_scopes_granted:false,creator_username:"test_city"},
+  {ok:true,authorized:false,required_scopes_granted:true,creator_username:"test_city"}]){
+  assert.equal(await verifyRestoredTikTokOwner(entry,{...deps,fetchImpl:async()=>Response.json(status)}),false);
+ }
+ assert.equal(await verifyRestoredTikTokOwner(entry,{...deps,fetchImpl:async()=>new Response("",{status:302})}),false);
+ assert.equal(await verifyRestoredTikTokOwner(entry,{...deps,rest:async()=>[...settings(),settings()[0]]}),false);
+ assert.equal(await verifyRestoredTikTokOwner({...entry,profileId:"recAAAAAAAAAAAAAA"},deps),false);
 });
