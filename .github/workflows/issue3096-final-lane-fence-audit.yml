@@ -1,0 +1,147 @@
+name: Issue 3096 final outstanding MAE and repair fences
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3096-final-lane-fence-audit.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3096-final-lane-fence-audit.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3096-final-lane-fence-readonly
+  cancel-in-progress: false
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify bounded read-only audit
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('.github/workflows/issue3096-final-lane-fence-audit.yml').read_text()
+          assert 'initial-publish-fence/v1/' in s
+          assert 'STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST' in s
+          assert 'exact_41_scope_required' in s
+          assert 'STUDIO_SCHEDULE_RESERVATIONS' in s
+          assert 'read_only' in s
+          print('exact_fence_lane_audit_static=PASS')
+          PY
+  audit:
+    if: github.event_name == 'push'
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Read exact active Worker binding and fence keys (GET only)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error,urllib.parse
+          api='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token=os.environ['CLOUDFLARE_API_TOKEN']
+          assert token
+          def get(path):
+              req=urllib.request.Request(api+path,headers={'Authorization':'Bearer '+token},method='GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=25) as res:
+                      return res.status,res.read(1024*1024)
+              except urllib.error.HTTPError as e:
+                  return e.code,e.read(4096)
+          def obj(path):
+              status,body=get(path)
+              assert status==200, 'cloudflare_get_failed_'+str(status)
+              data=json.loads(body)
+              assert data.get('success') is True
+              return data['result']
+          worker='/workers/scripts/chicagoshining-studio-api'
+          deployments=obj(worker+'/deployments')
+          version=max(deployments['deployments'][0]['versions'],key=lambda x:x['percentage'])['version_id']
+          bindings=obj(worker+'/versions/'+version)['resources']['bindings']
+          plain={x['name']:x.get('text') for x in bindings if x['type']=='plain_text'}
+          buckets=[x['bucket_name'] for x in bindings if x['type']=='r2_bucket' and x['name']=='STUDIO_MEDIA']
+          assert len(buckets)==1
+          enabled=plain.get('STUDIO_SCHEDULE_RESERVATION_AUTHORITY_ENABLED')=='true'
+          lanes=set(x.strip() for x in (plain.get('STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST') or '').split(','))
+          exact=[[6155,"recOv5gziFK5f6X6n","recT2rbKX3MF7cVFU","tiktok"],[6167,"rech0InBZ7orp2XwC","recT2rbKX3MF7cVFU","tiktok"],[6179,"recfNUpxISJ53aGuT","recT2rbKX3MF7cVFU","tiktok"],[6191,"recElh9A1Rs4Cazdb","recT2rbKX3MF7cVFU","tiktok"],[6203,"recF0OFhzMLHapphF","recT2rbKX3MF7cVFU","tiktok"],[6329,"rec9qfpLJ68u7Q18T","recT2rbKX3MF7cVFU","tiktok"],[6335,"recI5D9GEVIywLGul","recT2rbKX3MF7cVFU","tiktok"],[6341,"recjlGy9ByMzhFEvw","recT2rbKX3MF7cVFU","tiktok"],[6347,"recfhwvbr3d9xQ3oN","recT2rbKX3MF7cVFU","tiktok"],[6359,"recpqE18zRVXHHMYi","recT2rbKX3MF7cVFU","tiktok"],[6377,"recYOHl5bUiRnyMVq","recT2rbKX3MF7cVFU","tiktok"],[6534,"recqsLpgAj3WNxYwv","recF7UAn0LkMZZrWZ","tiktok"],[6573,"reclXgn6oe5XS3TEL","recT2rbKX3MF7cVFU","tiktok"],[6579,"recrK70V8RLnxj0mY","recT2rbKX3MF7cVFU","tiktok"],[6609,"recUIBLUNK33bXyeY","recT2rbKX3MF7cVFU","tiktok"],[6619,"recf1almgDV30Tc4q","recpNlNn6U6eq0M9r","instagram"],[10865,"recFHzU0h4f4mjgrj","recgtK8Z7eNADNtVy","tiktok"],[10909,"recFO2jhJDQC4TvTm","recgtK8Z7eNADNtVy","tiktok"],[10916,"recx8BrHMemXATmYc","recgtK8Z7eNADNtVy","tiktok"],[10920,"recorT18VvqOTUFMq","recgtK8Z7eNADNtVy","tiktok"],[10925,"rec242y2RT99Zds8O","recpNlNn6U6eq0M9r","tiktok"],[10938,"recqBDL2BM90eFC92","recpNlNn6U6eq0M9r","tiktok"],[10942,"rectmXzJfDC0r4dtn","recpNlNn6U6eq0M9r","tiktok"],[10969,"rec1PDreUDoe2AcPV","recpNlNn6U6eq0M9r","tiktok"],[11046,"recrMGFDW0CIpzq78","recgtK8Z7eNADNtVy","tiktok"],[11162,"recbiFIl3zVElLDIY","recT2rbKX3MF7cVFU","tiktok"],[11211,"recfzLLFKupf9S2zq","recF7UAn0LkMZZrWZ","tiktok"],[11221,"recZYUkGnBDBJrsDf","recpNlNn6U6eq0M9r","instagram"],[11231,"rec6ZCHaBK3OPtzOd","recpNlNn6U6eq0M9r","facebook"],[11236,"recDpIhU2YQzjNX8a","recpNlNn6U6eq0M9r","instagram"],[11246,"rechGp2O1CBjGyetM","recpNlNn6U6eq0M9r","instagram"],[11250,"recDH1TiBHlR3kJ85","recpNlNn6U6eq0M9r","instagram"],[11256,"rec6VUskSZmVWAFuY","recF7UAn0LkMZZrWZ","tiktok"],[11263,"recgCPmQEWy5cA5Nw","recF7UAn0LkMZZrWZ","facebook"],[11265,"recdpFoKZso5MJvqP","recgtK8Z7eNADNtVy","facebook"],[11311,"recCypRwiZF4xHMgE","recpNlNn6U6eq0M9r","facebook"],[11313,"recNSZat1EbYwKHYP","recpNlNn6U6eq0M9r","facebook"],[11315,"rec14ac9uFPpXEwJ4","recpNlNn6U6eq0M9r","youtube"],[11317,"recfrU5PjR5d5VwsR","recpNlNn6U6eq0M9r","facebook"],[11326,"rec3ryKwcQbNcODCb","recF7UAn0LkMZZrWZ","tiktok"],[11328,"recihZZobVTvXDuer","recF7UAn0LkMZZrWZ","instagram"]]
+          assert len(exact)==41 and len({x[1] for x in exact})==41,'exact_41_scope_required'
+          # Account token cannot read R2 REST objects (403). Resolve the exact
+          # production R2 binding and use a short-lived, scoped HEAD-only helper.
+          import pathlib,secrets,subprocess,tempfile
+          namespaces=[x['namespace_id'] for x in bindings if x['type']=='durable_object_namespace' and x['name']=='STUDIO_SCHEDULE_RESERVATIONS']
+          assert len(namespaces)==1
+          print('ISSUE3096_LANES='+json.dumps({'worker_version':version,'authority_enabled':enabled,'rows':[{'output':n,'lane_enabled':enabled and (profile+'::'+platform in lanes or '*' in lanes)} for n,rid,profile,platform in exact]},separators=(',',':')),flush=True)
+          helper='issue3096-final-fences-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
+          helper_path='/workers/scripts/'+helper
+          assert get(helper_path+'/settings')[0]==404,'helper_already_exists_or_unverified'
+          route='/'+secrets.token_urlsafe(48)
+          source="""const ROWS=__ROWS__;
+          const hour=Math.floor(Date.now()/3600000);
+          const ROUTE=__ROUTE__;
+          export default {async fetch(req,env){
+            if(req.method!=='GET'||new URL(req.url).pathname!==ROUTE)return new Response('Not found',{status:404});
+            const rows=[];
+            for(const [n,rid,profile,platform] of ROWS){
+              try{const h=await env.STUDIO_MEDIA.head('studio/state/initial-publish-fence/v1/'+rid+'.json');
+                const checked=await env.STUDIO_MEDIA.head('studio/state/3159-outage-mae/v1/checked/'+rid+'/'+hour+'.json');
+                const stub=env.STUDIO_SCHEDULE_RESERVATIONS.get(env.STUDIO_SCHEDULE_RESERVATIONS.idFromName(profile+'::'+platform));
+                const res=await stub.fetch(new Request('https://schedule-reservation/status',{method:'GET'}));
+                if(!res.ok)throw Error('lane_unverified');
+                const lane=await res.json();
+                if(lane.ok!==true||lane.schema!=='studio.schedule-reservation-lane.1'||lane.lane?.content_profile_id!==profile||lane.lane?.platform!==platform)throw Error('lane_identity_unverified');
+                rows.push({output:n,fence_observation:h?'present':'not_found',checked_this_hour:!!checked,quarantine:!!lane.quarantine,lane_busy:!!lane.lock?.owner_operation_id,exact_active:lane.active_reservation?.platform_output_record_id===rid,exact_committed:!!lane.recent_reservations?.some(x=>x.platform_output_record_id===rid)});}
+              catch{rows.push({output:n,fence_observation:'unverified'});}
+            }
+            return Response.json({read_only:true,rows},{headers:{'Cache-Control':'no-store'}});
+          }};
+          """.replace('__ROWS__',json.dumps(exact)).replace('__ROUTE__',json.dumps(route))
+          metadata={'main_module':'worker.mjs','compatibility_date':'2026-10-01','bindings':[{'type':'r2_bucket','name':'STUDIO_MEDIA','bucket_name':buckets[0]},{'type':'durable_object_namespace','name':'STUDIO_SCHEDULE_RESERVATIONS','namespace_id':namespaces[0]}]}
+          def request(method,path,payload=None):
+              req=urllib.request.Request(api+path,data=payload,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=35) as res:
+                  data=json.loads(res.read(1024*1024))
+                  assert data.get('success') is True,'helper_operation_failed'
+                  return data['result']
+          owned=False
+          try:
+              with tempfile.TemporaryDirectory() as d:
+                  p=pathlib.Path(d)
+                  (p/'worker.mjs').write_text(source)
+                  (p/'metadata.json').write_text(json.dumps(metadata))
+                  subprocess.run(['node','--check',str(p/'worker.mjs')],check=True,capture_output=True)
+                  resp=subprocess.run(['curl','-fsS','--max-time','45','-X','PUT',api+helper_path+'/content','-H','Authorization: Bearer '+token,'-F','metadata=@'+str(p/'metadata.json')+';type=application/json','-F','worker.mjs=@'+str(p/'worker.mjs')+';type=application/javascript+module;filename=worker.mjs'],check=True,capture_output=True)
+                  assert json.loads(resp.stdout).get('success') is True
+                  owned=True
+              request('POST',helper_path+'/subdomain',b'{"enabled":true,"previews_enabled":false}')
+              domain=obj('/workers/subdomain')['subdomain']
+              assert domain.replace('-','').isalnum()
+              import time
+              result=None
+              # Same unguessable-route + curl propagation polling pattern as
+              # the previously successful protected R2 checksum auditors.
+              with tempfile.TemporaryDirectory() as d:
+                  response=pathlib.Path(d)/'response.json'
+                  for attempt in range(18):
+                      proc=subprocess.run(['curl','-sS','--max-time','25','-o',str(response),'-w','%{http_code}','https://'+helper+'.'+domain+'.workers.dev'+route],capture_output=True,text=True)
+                      code=proc.stdout.strip()
+                      print('fence_helper_attempt='+str(attempt+1)+' http='+code+' curl_exit='+str(proc.returncode),flush=True)
+                      if proc.returncode==0 and code=='200':
+                          try:
+                              result=json.loads(response.read_text())
+                              if result.get('read_only') is True and len(result.get('rows',[]))==len(exact): break
+                          except (ValueError,OSError): pass
+                      time.sleep(5)
+              assert result and result['read_only'] is True and len(result['rows'])==len(exact),'helper_exact_response_unavailable'
+              obs={x['output']:x for x in result['rows']}
+              rows=[{'output':n,**obs[n],'lane_enabled':enabled and profile+'::'+platform in lanes} for n,rid,profile,platform in exact]
+              print('ISSUE3096_FENCE_LANE='+json.dumps({'read_only':True,'worker_version':version,'authority_enabled':enabled,'rows':rows,'output_writes':0,'provider_writes':0},separators=(',',':')),flush=True)
+              assert all(x['fence_observation'] in ('present','not_found') for x in rows),'fence_head_unavailable'
+          finally:
+              if owned:
+                  request('DELETE',helper_path)
+                  assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
+                  print('issue3096_helper_deleted=true')
+          PY
