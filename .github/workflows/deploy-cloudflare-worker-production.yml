@@ -835,15 +835,17 @@ jobs:
               const qualityFacebookPreview = url.pathname === "/$TOKEN/quality-facebook-preview";
               const previewOutputId = String(url.searchParams.get("output_id") || "");
               if (qualityFacebookPreview && !/^rec[A-Za-z0-9]+$/.test(previewOutputId)) return new Response("Invalid output", {status:400});
+              const ideaModeCapability = url.pathname === "/$TOKEN/idea-mode-capability" && request.method === "GET";
               const overview = url.pathname === "/$TOKEN/overview";
               const overviewRefresh = url.pathname === "/$TOKEN/overview-refresh";
               const overviewStatus = url.pathname === "/$TOKEN/overview-status";
               const readyProductionDiagnostic = url.pathname === "/$TOKEN/ready-production-diagnostic";
               const summary = url.pathname === "/$TOKEN/summary";
               const summaryReconcile = url.pathname === "/$TOKEN/summary-reconcile";
-              if (url.pathname !== "/$TOKEN" && !factoryStatus && !factoryDesk && !pilsenPreview && !chicagoCanary && !globalCanary && !failedOutputCensus && !qualityFacebookPreview && !overview && !overviewRefresh && !overviewStatus && !readyProductionDiagnostic && !summary && !summaryReconcile && !reviewSessions && !reviewQueue && !scriptedFeedbackProbe && !qaCatalog && !qaRuns && !qaUnauthenticated && !qaNativeRun && !qaWorkload) return new Response("Not found", {status:404});
+              if (url.pathname !== "/$TOKEN" && !ideaModeCapability && !factoryStatus && !factoryDesk && !pilsenPreview && !chicagoCanary && !globalCanary && !failedOutputCensus && !qualityFacebookPreview && !overview && !overviewRefresh && !overviewStatus && !readyProductionDiagnostic && !summary && !summaryReconcile && !reviewSessions && !reviewQueue && !scriptedFeedbackProbe && !qaCatalog && !qaRuns && !qaUnauthenticated && !qaNativeRun && !qaWorkload) return new Response("Not found", {status:404});
               const generation = String(url.searchParams.get("generation") || "");
-              const path = qaWorkload ? "/api/admin/qa/workload"
+              const path = ideaModeCapability ? "/api/production-mode/capabilities"
+                : qaWorkload ? "/api/admin/qa/workload"
                 : qaNativeRun ? "/api/admin/qa/quality-native-repair/run"
                 : qaCatalog || qaUnauthenticated ? "/api/admin/qa/catalog"
                 : qaRuns ? "/api/admin/qa/runs?limit=1"
@@ -954,6 +956,12 @@ jobs:
           test "$SESSION_CODE" = "200"
           jq -e '.ok==true and .authenticated==true and .authorized==true and .email=="joseph.t.logan@gmail.com"' /tmp/session.json >/dev/null
           echo "functional_session_check=PASS"
+          # One bounded read, using the existing authenticated protected bridge.
+          if jq -e '.enabled==true' deploy/idea-mode-transition-3334.json >/dev/null; then
+            curl -fsS --max-time 60 "$URL/idea-mode-capability" -o /tmp/idea-mode-capability.json
+            jq -e '.ok==true and .existing_idea_mode_transition_enabled==true' /tmp/idea-mode-capability.json >/dev/null
+            echo "existing_idea_mode_live_capability=PASS"
+          fi
 
       - name: Verify exact live Pilsen TikTok Creative photo package through authenticated service binding
         if: github.event_name == 'push'
