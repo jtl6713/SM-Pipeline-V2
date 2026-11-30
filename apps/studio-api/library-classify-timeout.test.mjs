@@ -13,10 +13,14 @@ test("A3 OpenAI classify timeout is under one minute", () => {
   assert.doesNotMatch(source, /timeout=300/);
 });
 
-test("Worker heals stale library Processing and classifies small uploads inline", () => {
+test("Worker recovers only through durable A3 and classifies small uploads inline", () => {
   const funcs = read("apps/studio-api/worker-functions-03.mjs");
   const worker = read("apps/studio-api/worker.js");
-  assert.match(funcs, /LIBRARY_CLASSIFY_STALE_MS = 60_000/);
+  const heal = funcs.slice(funcs.indexOf("export async function studioHealStaleLibraryClassification("), funcs.indexOf("/*__STUDIO_WORKER_END:studioHealStaleLibraryClassification__*/"));
+  assert.match(heal, /a3_durable_attempts !== true/);
+  assert.match(heal, /classification_execution_state.eq.active/);
+  assert.doesNotMatch(heal, /Date\.parse\(|stamped =|method: "PATCH"/);
+  assert.match(heal, /intake_batch_id=like/);
   assert.match(funcs, /studioHealStaleLibraryClassification/);
   assert.match(funcs, /background: uploadedIds\.length > 3/);
   assert.match(worker, /studioHealStaleLibraryClassification\(env/);
@@ -25,10 +29,13 @@ test("Worker heals stale library Processing and classifies small uploads inline"
   assert.match(worker, /0\.10\.995-produce-job-persist/);
 });
 
-test("Asset Manager Classifying watch expires at 60 seconds", () => {
+test("Asset Manager tracks full batch outcomes without a false 60-second failure", () => {
   const ui = read("apps/studio-web/assets/app-item4-1008.js");
-  assert.match(ui, /LIBRARY_CLASSIFY_WATCH_MAX_AGE_MS = 60 \* 1000/);
-  assert.match(ui, /Classification is taking too long/);
+  assert.match(ui, /LIBRARY_CLASSIFY_WATCH_MAX_AGE_MS = 2 \* 60 \* 60 \* 1000/);
+  assert.match(ui, /counts\.queued \+ counts\.active \+ counts\.unverified/);
+  assert.match(ui, /counts\.completed/);
+  assert.match(ui, /counts\.failed/);
+  assert.doesNotMatch(ui, /Classification is taking too long/);
 });
 
 test("Recovery Classify all uses bounded single-image A3 admissions without unpausing publication", () => {
@@ -42,8 +49,7 @@ test("Recovery Classify all uses bounded single-image A3 admissions without unpa
   assert.match(source, /record_ids: \[id\], trigger_a4: false, wait_for_next: false/);
   assert.match(source, /drain: false, background: true/);
   assert.match(source, /if \(recovery\) \{/);
-  assert.match(source, /stampLibraryAssetsClassifying/);
-  assert.ok(source.indexOf("if (recovery) {") < source.indexOf("stampLibraryAssetsClassifying("),
-    "Recovery branch returns before legacy bulk mutation and A3 dispatch");
+  assert.doesNotMatch(source, /await stampLibraryAssetsClassifying\(/);
+  assert.match(source, /A3 owns Processing/);
   assert.match(source, /A3 recovery rejected/);
 });

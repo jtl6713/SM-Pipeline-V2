@@ -1137,6 +1137,8 @@ def _media_row(record: dict) -> dict:
         meta["classification_status"] = _select(fields.get("Classification_Status")) or _queue_text(
             fields.get("Classification_Status")
         )
+    if "Classification_Execution_State" in fields:
+        meta["classification_execution_state"] = _queue_text(fields.get("Classification_Execution_State"))
     if "Drive_Access_Status" in fields:
         meta["drive_access_status"] = _select(fields.get("Drive_Access_Status")) or _queue_text(
             fields.get("Drive_Access_Status")
@@ -1192,6 +1194,8 @@ def _media_row(record: dict) -> dict:
             meta["manual_classification_audit"] = raw
         else:
             meta["manual_classification_audit"] = _queue_text(raw)
+    if "Intake_Batch_ID" in fields:
+        meta["intake_batch_id"] = _queue_text(fields.get("Intake_Batch_ID"))
     if "Intake_Date" in fields:
         intake = _queue_text(fields.get("Intake_Date"))
         meta["intake_date"] = intake if intake is not None else fields.get("Intake_Date")

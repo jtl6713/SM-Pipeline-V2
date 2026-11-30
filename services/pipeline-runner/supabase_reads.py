@@ -654,6 +654,8 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Google Drive URL"] = meta.get("google_drive_url")
         if meta.get("classification_status") is not None and "Classification_Status" not in shaped["fields"]:
             shaped["fields"]["Classification_Status"] = meta.get("classification_status")
+        if meta.get("classification_execution_state") is not None:
+            shaped["fields"]["Classification_Execution_State"] = meta["classification_execution_state"]
         if meta.get("drive_access_status") is not None and "Drive_Access_Status" not in shaped["fields"]:
             shaped["fields"]["Drive_Access_Status"] = meta.get("drive_access_status")
         if meta.get("raw_source_eligibility") is not None and "Raw_Source_Eligibility" not in shaped["fields"]:
@@ -684,6 +686,8 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Manual_Classification_JSON"] = meta.get("manual_classification_json")
         if meta.get("manual_classification_audit") is not None and "Manual_Classification_Audit" not in shaped["fields"]:
             shaped["fields"]["Manual_Classification_Audit"] = meta.get("manual_classification_audit")
+        if meta.get("intake_batch_id") is not None:
+            shaped["fields"]["Intake_Batch_ID"] = meta["intake_batch_id"]
         if meta.get("intake_date") is not None and "Intake_Date" not in shaped["fields"]:
             shaped["fields"]["Intake_Date"] = meta.get("intake_date")
     elif table_id == SOURCE_CANDIDATES_TABLE:

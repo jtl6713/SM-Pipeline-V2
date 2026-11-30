@@ -353,7 +353,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1122-classification-scope-3437";
+  const BUILD_ID = "item4-0.6.1123-classification-progress-3437";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -26048,7 +26048,7 @@ function timedScriptAssetLabel(asset, index) {
 
   const LIBRARY_CLASSIFY_WATCH_KEY = "studioLibraryClassifyWatch";
   // Soft SLA: a single photo should never sit on Classifying longer than a minute.
-  const LIBRARY_CLASSIFY_WATCH_MAX_AGE_MS = 60 * 1000;
+  const LIBRARY_CLASSIFY_WATCH_MAX_AGE_MS = 2 * 60 * 60 * 1000;
   const libraryClassifyWatch = { ids: new Set(), total: 0, startedAt: 0 };
 
   function libraryClassifyWatchIsFresh(startedAt = libraryClassifyWatch.startedAt) {
@@ -26123,7 +26123,7 @@ function timedScriptAssetLabel(asset, index) {
     libraryClassifyWatch.total = Math.max(libraryClassifyWatch.total, libraryClassifyWatch.ids.size);
     libraryClassifyWatch.startedAt = Date.now();
     persistLibraryClassifyWatch();
-    syncLibraryClassifyStatusMessage(libraryClassifyWatch.ids.size);
+    if (!libraryUploadMessageBusy() && !["failed", "partial"].includes($("libraryUploadProgress")?.dataset?.state)) setLibraryUploadMessage(`Tracking ${libraryClassifyWatch.ids.size} assets — checking actual classification states…`, "");
     scheduleLibraryClassifyPoll(true);
   }
 
@@ -26134,32 +26134,33 @@ function timedScriptAssetLabel(asset, index) {
     persistLibraryClassifyWatch();
   }
 
-  function syncLibraryClassifyStatusMessage(remaining) {
-    if (libraryUploadMessageBusy()) return;
-    // Background classification must not erase an unresolved upload error.
-    if (["failed", "partial"].includes($("libraryUploadProgress")?.dataset?.state)) return;
-    const left = Math.max(0, Number(remaining) || 0);
-    const total = Math.max(libraryClassifyWatch.total || 0, left);
-    if (left > 0) {
-      if (!libraryClassifyWatchIsFresh()) {
-        setLibraryUploadMessage(
-          "Classification is taking too long. Use Classify all or Edit classification — do not wait on Classifying.",
-          "partial",
-        );
-        clearLibraryClassificationWatch();
-        return;
-      }
-      setLibraryUploadMessage(
-        total
-          ? `Classifying ${left} of ${total} remaining.`
-          : `Classifying ${left} remaining.`,
-        "",
-      );
-      return;
+  function libraryClassificationCounts(ids, records) {
+    const byId = new Map((records || []).map(record => [record.id, record]));
+    const counts = { queued: 0, active: 0, completed: 0, failed: 0, held: 0, unverified: 0 };
+    for (const id of new Set(ids)) {
+      const row = byId.get(id);
+      if (!row) { counts.unverified++; continue; }
+      const status = String(row.classification_status || "");
+      const execution = String(row.classification_execution_state || "");
+      if (row.do_not_use) counts.held++;
+      else if (status === "Classified") counts.completed++;
+      else if (status === "Classification Error" || execution === "review") counts.failed++;
+      else if (status === "Processing" && execution === "active") counts.active++;
+      else if (status === "Needs Classification" && row.content_profile_id) counts.queued++;
+      else counts.unverified++;
     }
-    const current = String($("libraryUploadMessage")?.textContent || "");
-    if (/classifying|still waiting/i.test(current)) setLibraryUploadMessage("Status: ready");
-    clearLibraryClassificationWatch();
+    return counts;
+  }
+
+  function syncLibraryClassifyStatusMessage(counts, scope = "Batch") {
+    if (libraryUploadMessageBusy()) return;
+    if (["failed", "partial"].includes($("libraryUploadProgress")?.dataset?.state)) return;
+    const total = Object.values(counts).reduce((sum, value) => sum + value, 0);
+    const extras = [counts.held ? `${counts.held} held` : "", counts.unverified ? `${counts.unverified} unverified` : ""].filter(Boolean);
+    setLibraryUploadMessage(
+      `${scope} (${total}): ${counts.queued} queued · ${counts.active} active · ${counts.completed} completed · ${counts.failed} failed${extras.length ? " · " + extras.join(" · ") : ""}`,
+      "",
+    );
   }
 
   function libraryPreviewUrl(record) {
@@ -26659,7 +26660,9 @@ function timedScriptAssetLabel(asset, index) {
   function libraryClassificationBadge(r) {
     const status = String(r.classification_status || "").trim();
     if (status === "Classified") return `<span class="badge published" data-library-classification>Classified</span>`;
-    if (status === "Processing") return `<span class="badge ready-for-review" data-library-classification>Classifying</span>`;
+    if (r.do_not_use) return `<span class="badge failed" data-library-classification>Screening hold</span>`;
+    if (r.classification_execution_state === "review") return `<span class="badge failed" data-library-classification>Review required</span>`;
+    if (status === "Processing") return `<span class="badge ready-for-review" data-library-classification>${r.classification_execution_state === "active" ? "Classifying" : "Execution unverified"}</span>`;
     if (status === "Classification Error") return `<span class="badge failed" data-library-classification>Classify error</span>`;
     if (!r.content_profile_id) return `<span class="badge ready-for-review" data-library-classification>Needs profile</span>`;
     return `<span class="badge ready-for-review" data-library-classification>Needs classification</span>`;
@@ -26784,54 +26787,41 @@ function timedScriptAssetLabel(asset, index) {
         ? { records: await fetchLibraryClassificationRecords(watchIds) }
         : await api(`/api/library?${query.params.toString()}`);
       const records = data.records || [];
-      let still = 0;
       for (const record of records) {
         if (String(record.record_type || "") === "platform_output") continue;
         patchLibraryClassificationCard(record);
         updateLibraryBatchClassification(record);
-        if (libraryClassificationInProgress(record.classification_status)) still += 1;
       }
       if (watchIds.length) {
-        const activeIds = records
-          .filter((record) => watchIds.includes(record.id) && libraryClassificationInProgress(record.classification_status))
-          .map((record) => record.id);
-        // Finished, failed, re-queued, or deleted rows must leave the watch immediately.
-        // Missing rows used to count forever, which is how "1 of 2 remaining" became stale.
-        libraryClassifyWatch.ids.clear();
-        activeIds.forEach((id) => libraryClassifyWatch.ids.add(id));
-        persistLibraryClassifyWatch();
-        still = activeIds.length;
-        syncLibraryClassifyStatusMessage(still);
+        const counts = libraryClassificationCounts(watchIds, records);
+        syncLibraryClassifyStatusMessage(counts);
+        // Retain every accepted ID until the entire batch settles. Missing
+        // rows and legacy Processing rows are not success or active evidence.
+        const pending = counts.queued + counts.active + counts.unverified;
+        if (!pending) clearLibraryClassificationWatch();
+        else if (!libraryClassifyWatchIsFresh()) {
+          if (!libraryUploadMessageBusy() && !["failed", "partial"].includes($("libraryUploadProgress")?.dataset?.state)) setLibraryUploadMessage("Classification monitoring ended; outstanding status remains unverified. Refresh Asset Manager to check again.", "");
+          clearLibraryClassificationWatch();
+        } else {
+          persistLibraryClassifyWatch();
+          scheduleLibraryClassifyPoll(true);
+        }
       } else {
-        const visible = [...document.querySelectorAll("#libraryList [data-library-classification]")]
-          .filter((node) => /Classifying/i.test(node.textContent || "")).length;
-        const left = Math.max(still, visible);
-        if (left) syncLibraryClassifyStatusMessage(left);
-        else syncLibraryClassifyStatusMessage(0);
+        const assets = records.filter(row => row.record_type === "media_asset");
+        const counts = libraryClassificationCounts(assets.map(row => row.id), assets);
+        if (counts.active) {
+          syncLibraryClassifyStatusMessage(counts, "Visible page");
+          scheduleLibraryClassifyPoll(true);
+        }
       }
-      if (still || libraryVisibleClassifying() || libraryClassifyWatchActive()) scheduleLibraryClassifyPoll(true);
     } finally {
       libraryClassifyPollInFlight = false;
     }
   }
 
   function markLibraryCardsClassifying(ids) {
-    const wanted = new Set((Array.isArray(ids) ? ids : []).filter(Boolean));
-    document.querySelectorAll('#libraryList article[data-library-record-type="media_asset"]').forEach((card) => {
-      const id = card.getAttribute("data-library-id") || "";
-      if (wanted.size && !wanted.has(id)) return;
-      if (!wanted.size) {
-        const select = card.querySelector("[data-library-profile-select]");
-        if (!card.querySelector("[data-library-classify]")) return;
-        if (select && !String(select.value || "").trim()) return;
-      }
-      card.querySelector(".library-classify")?.remove();
-      const html = `<span class="badge ready-for-review" data-library-classification>Classifying</span>`;
-      const badge = card.querySelector("[data-library-classification]");
-      if (badge) badge.outerHTML = html;
-      else card.querySelector(".music-actions")?.insertAdjacentHTML("beforeend", html);
-    });
-    scheduleLibraryClassifyPoll(true);
+    // Admission isn't execution; canonical polling alone may change badges.
+    if (Array.isArray(ids) && ids.length) scheduleLibraryClassifyPoll(true);
   }
 
   function libraryNeedsManualClassify(r) {
@@ -27072,12 +27062,14 @@ function timedScriptAssetLabel(asset, index) {
     const statuses = [...state.statuses.values()];
     const classified = statuses.filter((status) => status === "Classified").length;
     const failed = statuses.filter((status) => status === "Classification Error").length;
-    const attention = statuses.filter((status) => status && !["Classified", "Classification Error", "Processing", "Queued"].includes(status)).length;
-    const working = statuses.filter((status) => status === "Processing" || status === "Queued").length;
-    const labelParts = [`${classified} of ${state.total} classified`];
-    if (working) labelParts.push(`${working} classifying`);
-    if (failed) labelParts.push(`${failed} failed`);
-    if (attention) labelParts.push(`${attention} needs attention`);
+    const queued = statuses.filter((status) => status === "Queued").length;
+    const active = statuses.filter((status) => status === "Active").length;
+    const held = statuses.filter((status) => status === "Held").length;
+    const unverified = statuses.filter((status) => status === "Unverified").length;
+    const attention = held + unverified;
+    const labelParts = [`${classified} of ${state.total} classified`, `${queued} queued`, `${active} active`, `${failed} failed`];
+    if (held) labelParts.push(`${held} held`);
+    if (unverified) labelParts.push(`${unverified} unverified`);
     if (state.uploadFinished && state.saved < state.total) labelParts.push(`${state.total - state.saved} not uploaded`);
     if (state.saved > state.statuses.size) labelParts.push(`${state.saved - state.statuses.size} awaiting status`);
     const label = labelParts.join(" · ");
@@ -27101,6 +27093,18 @@ function timedScriptAssetLabel(asset, index) {
     libraryBatchClassification.uploadFinished = false;
     renderLibraryBatchClassification();
   }
+  function libraryUploadClassificationState(record, fallback = "Queued") {
+    if (!record) return fallback === "Queued" ? "Queued" : "Unverified";
+    if (record.do_not_use) return "Held";
+    const status = String(record.classification_status || fallback || "").trim();
+    const execution = String(record.classification_execution_state || "");
+    if (status === "Classified") return "Classified";
+    if (status === "Classification Error" || execution === "review") return "Classification Error";
+    if (status === "Processing" && execution === "active") return "Active";
+    if (status === "Needs Classification" && record.content_profile_id) return "Queued";
+    if (status === "Queued") return "Queued";
+    return "Unverified";
+  }
   function registerLibrarySavedClassification(result, savedCount) {
     const state = libraryBatchClassification;
     if (!state.total) return;
@@ -27108,15 +27112,14 @@ function timedScriptAssetLabel(asset, index) {
     const records = Array.isArray(result?.records) ? result.records : [];
     for (const id of collectLibraryClassifyIds(result)) {
       const record = records.find((row) => row?.id === id);
-      const status = String(record?.classification_status || result?.classification_status || "Queued").trim();
+      const status = libraryUploadClassificationState(record, result?.classification_status || "Queued");
       if (!state.statuses.has(id) || status !== "Queued") state.statuses.set(id, status);
     }
     renderLibraryBatchClassification();
   }
   function updateLibraryBatchClassification(record) {
     if (!record?.id || !libraryBatchClassification.statuses.has(record.id)) return;
-    const status = String(record.classification_status || "").trim();
-    if (!status) return;
+    const status = libraryUploadClassificationState(record, "Unverified");
     libraryBatchClassification.statuses.set(record.id, status);
     renderLibraryBatchClassification();
   }
