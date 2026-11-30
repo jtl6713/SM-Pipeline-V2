@@ -219,7 +219,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   const imageCount = Number(read("Image_Count", "image_count") || 0);
   const readyCount = Number(read("Assets_Ready_Count", "assets_ready_count") || 0);
   // Restored native TikTok packages must carry the exact historical media and committed MAE evidence.
-  const restoredPhoto = platform==="TikTok"&&outputType==="TikTok Slideshow";
+  const restoredPhoto = platform==="TikTok"&&outputType==="TikTok Slideshow"&&read("Studio_3096_TikTok_Original_Links_v1")!=null;
   if(restoredPhoto&&(!historicalRecovered||!restoredTikTokPhotoCount(row)))return block("tiktok_restored_package_not_ready");
   const photo = restoredPhoto||/(?:Photo Set|Carousel|Photo|Image)/i.test(outputType);
   if (photo && !restoredPhoto && !(readyCount > 0 && imageCount > 0 && readyCount >= imageCount) && !final)
