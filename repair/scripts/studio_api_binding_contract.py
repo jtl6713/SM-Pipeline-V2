@@ -87,7 +87,6 @@ OPTIONAL_BINDINGS = {
     # Historical MAE remains governed by the reviewed release manifest; this
     # allows only the exact binding type, not activation or arbitrary flags.
     "STUDIO_3096_HISTORICAL_MAE_ENABLED": "plain_text",
-    "STUDIO_3096_NATIVE_TIKTOK_RESTORED_ENABLED": "plain_text",
     # Exact, disabled-by-default Chicago review pilot bindings deployed as
     # Cloudflare secret_text; no arbitrary new binding names or types allowed.
     "RENDERING_REVIEW_ATTEMPT_COMMIT_ENABLED": "secret_text",
@@ -384,15 +383,7 @@ def historical_mae_manifest_values(manifest):
             or manifest.get("authorization_comment") != "7264651050"
             or type(manifest.get("enabled")) is not bool):
         raise SystemExit("Historical MAE release manifest invalid")
-    values = {"STUDIO_3096_HISTORICAL_MAE_ENABLED": "true" if manifest["enabled"] else "false"}
-    native = manifest.get("native_tiktok_restored")
-    if native is not None:
-        if native != {"schema": "3096-exact-restored-native-v1", "enabled": True,
-                      "outputs": [10916, 10920, 10942], "proof_run": "46372148759",
-                      "owner_get_required": True, "no_immediate_publish": True} or not manifest["enabled"]:
-            raise SystemExit("Restored native TikTok release manifest invalid")
-        values["STUDIO_3096_NATIVE_TIKTOK_RESTORED_ENABLED"] = "true"
-    return values
+    return {"STUDIO_3096_HISTORICAL_MAE_ENABLED": "true" if manifest["enabled"] else "false"}
 
 
 def validate_idea_mode_release(manifest, source):
