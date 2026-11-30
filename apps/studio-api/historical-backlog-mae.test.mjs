@@ -168,3 +168,20 @@ test("both complete receipt payloads fit before any durable reservation is acqui
  const result=await recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true},{...h.deps,read:async()=>e});
  assert.ok(result.skipped);assert.equal(h.claims,0);assert.equal(h.writes,0);
 });
+
+test("rolling qualification accepts missed slots after the old fixed cutoff, not a future or unaudited slot",()=>{
+ const row=fixture(),p=row.error_messages[HISTORICAL_PROOF];
+ const slot="2026-11-30T00:00:00Z";
+ row.scheduled_post_date=row.studio_scheduled_at=row.youtube_scheduled_publish_at=p.original_scheduled_at=slot;
+ assert.equal(historicalEvidence(entry(row),at).ok,true);
+ assert.equal(planHistoricalMae(entry(row),context).ok,true);
+ for(const bad of [p.checked_at,"2026-11-30T03:00:00Z"]){
+  const r=structuredClone(row);r.scheduled_post_date=r.studio_scheduled_at=r.youtube_scheduled_publish_at=r.error_messages[HISTORICAL_PROOF].original_scheduled_at=bad;
+  assert.equal(historicalEvidence(entry(r),at).ok,false);
+ }
+ for(const key of ["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"]){
+  const r=structuredClone(row),stamp=new Date(at-300000).toISOString();
+  r.error_messages[key]=r.error_messages[HISTORICAL_PROOF].original_history[key]=stamp;
+  assert.equal(historicalEvidence(entry(r),at).ok,false);
+ }
+});
