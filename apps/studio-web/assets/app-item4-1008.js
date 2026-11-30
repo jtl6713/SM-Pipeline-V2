@@ -353,7 +353,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1121-idea-cards-3334";
+  const BUILD_ID = "item4-0.6.1122-classification-scope-3437";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -26328,32 +26328,42 @@ function timedScriptAssetLabel(asset, index) {
     });
   }
 
-  async function classifyAllLibraryAssets() {
-    const button = $("libraryClassifyAll");
-    if (button) button.disabled = true;
-    setLibraryUploadMessage("Collecting assets that are waiting for classification…", "");
-    markLibraryCardsClassifying();
+  async function classifyAllLibraryAssets(scope = "profile") {
+    const buttons = [$("libraryClassifyAll"), $("libraryClassifySearch")].filter(Boolean);
+    const profileId = String(selectedProfileId || "").trim();
+    const profileName = studioProfiles.find((p) => p.id === profileId)?.name || "selected profile";
+    const { params, published, needsProfile, query, addedFrom, addedTo } = libraryListQueryParams();
+    const kind = String(params.get("kind") || "");
+    if (!profileId || published || needsProfile) {
+      setLibraryUploadMessage("Choose a content profile and photo/clip view before classification.", "error-text");
+      return;
+    }
+    if (scope === "search" && !query && !addedFrom && !addedTo && !["photo", "image", "video"].includes(kind)) {
+      setLibraryUploadMessage("Enter a search or filter first, or choose Classify all in profile.", "error-text");
+      return;
+    }
+    if (scope === "profile" && !window.confirm("Classify all outstanding eligible assets in " + profileName + "? This ignores your search and date filters and may incur AI charges.")) return;
+    buttons.forEach((button) => { button.disabled = true; });
+    setLibraryUploadMessage(scope === "search" ? "Collecting eligible search results…" : "Collecting outstanding assets in " + profileName + "…", "");
     try {
       const result = await api("/api/library/classify-all", {
         method: "POST",
-        body: JSON.stringify({}),
+        body: JSON.stringify({
+          scope, profile_id: profileId, confirm_all: scope === "profile",
+          query, kind, added_from: addedFrom, added_to: addedTo,
+        }),
         timeoutMs: 60000,
         retries: 0,
       });
-      setLibraryUploadMessage(result.message || "Classifying in the background.", result.count ? "" : "");
+      setLibraryUploadMessage(result.message || "Classification request accepted.", "");
       if (result.count) {
         watchLibraryClassification(result.record_ids);
-        markLibraryCardsClassifying(result.record_ids);
         await loadLibrary();
-        markLibraryCardsClassifying(result.record_ids);
-        syncLibraryClassifyStatusMessage(libraryClassifyWatch.ids.size);
-      } else {
-        clearLibraryClassificationWatch();
       }
     } catch (error) {
       setLibraryUploadMessage(error.message, "error-text");
     } finally {
-      if (button) button.disabled = false;
+      buttons.forEach((button) => { button.disabled = false; });
     }
   }
 
@@ -27487,7 +27497,10 @@ function timedScriptAssetLabel(asset, index) {
       reloadLibraryFromDates();
     });
     $("libraryClassifyAll")?.addEventListener("click", () => {
-      classifyAllLibraryAssets();
+      classifyAllLibraryAssets("profile");
+    });
+    $("libraryClassifySearch")?.addEventListener("click", () => {
+      classifyAllLibraryAssets("search");
     });
     $("libraryPageSize")?.addEventListener("change", () => {
       resetLibraryPage();

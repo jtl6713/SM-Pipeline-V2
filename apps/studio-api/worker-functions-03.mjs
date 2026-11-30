@@ -4470,6 +4470,22 @@ export async function stampLibraryAssetsClassifying(env, recordIds) {
 
 export async function classifyAllLibraryAssets(request, env, url, authorization, ctx) {
   if (!env.AIRTABLE_MEDIA_TABLE_ID) throw new HttpError(503, "Media Assets table is not configured");
+  let selection;
+  try { selection = await request.json(); } catch { throw new HttpError(400, "Choose a classification scope."); }
+  const scope = String(selection?.scope || "");
+  if (!["search", "profile"].includes(scope)) throw new HttpError(400, "Choose Classify search results or Classify all outstanding in this profile.");
+  const profileId = String(selection?.profile_id || "").trim();
+  if (!/^rec[A-Za-z0-9]+$/.test(profileId)) throw new HttpError(400, "Choose a content profile.");
+  const profile = await resolveWorkingContentProfile(env, authorization, profileId);
+  if (profile?.id !== profileId) throw new HttpError(403, "Classification profile is not authorized.");
+  const query = scope === "search" ? String(selection?.query || "").trim() : "";
+  const kind = scope === "search" ? String(selection?.kind || "").trim() : "";
+  const addedFrom = scope === "search" ? parseLibraryDateParam(selection?.added_from) : null;
+  const addedTo = scope === "search" ? parseLibraryDateParam(selection?.added_to) : null;
+  if (scope === "search" && !query && !addedFrom && !addedTo && !["photo", "image", "video"].includes(kind)) throw new HttpError(400, "Enter a search or filter first.");
+  if (scope === "search" && kind && !["photo", "image", "video"].includes(kind)) throw new HttpError(400, "Select photos or clips.");
+  if (scope === "profile" && selection?.confirm_all !== true) throw new HttpError(400, "Confirm classification of all outstanding assets in this profile.");
+  if (studioAssetsReadSource(env) !== "supabase") throw new HttpError(503, "Canonical asset classification is unavailable.");
   // During incident #2670 the runner allows only ONE profiled image per
   // classified request. Detect that state before any Processing writes.
   const { runnerUrl } = pipelineStageBackend(env, "A3");
@@ -4489,21 +4505,20 @@ export async function classifyAllLibraryAssets(request, env, url, authorization,
     throw new HttpError(503, "Recovery classification remains paused");
   }
   const recoveryLimit = 5;
-  const recoveryFilter = `AND(OR(${LIBRARY_CLASSIFY_PENDING_FORMULA},AND(${ASSET_LIBRARY_LIST_FORMULA},{Content_Profile}!=BLANK(),{Classification_Status}='Processing')),OR({Media_Class}='Image',{Media_Class}='Graphic'))`;
-  const rows = await listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID, {
+  const page = await listSupabaseAssetLibraryRecords(env, {
     limit: recovery ? 20 : LIBRARY_CLASSIFY_ALL_LIMIT,
-    sortField: "Added_At",
-    sortDirection: "desc",
-    filterFormula: recovery ? recoveryFilter : LIBRARY_CLASSIFY_PENDING_FORMULA,
-    fields: ["Asset Name", "Classification_Status", "Content_Profile", "Media_Class", "MIME_Type"],
+    profileId, query, kind, addedFrom, addedTo, classificationPending: true,
   });
-  const eligible = recovery
-    ? (rows || []).filter((row) => {
-        const category = String(f(row, "Media_Class") || "").toLowerCase();
-        const mime = String(f(row, "MIME_Type") || "").toLowerCase();
-        return category === "image" || category === "graphic" || mime.startsWith("image/");
-      }).slice(0, recoveryLimit)
-    : (rows || []);
+  const rows = page.records || [];
+  const eligible = rows.filter((row) => {
+    const owner = f(row, "Content_Profile");
+    const status = String(f(row, "Classification_Status") || "");
+    const category = String(f(row, "Media_Class") || "").toLowerCase();
+    return Array.isArray(owner) && owner.length === 1 && owner[0] === profileId
+      && f(row, "Active") === true && !f(row, "Do_Not_Use")
+      && ["Needs Classification", "Classification Error"].includes(status)
+      && (!recovery || category === "image" || category === "graphic");
+  }).slice(0, recovery ? recoveryLimit : LIBRARY_CLASSIFY_ALL_LIMIT);
   const recordIds = eligible.map((row) => row.id).filter((id) => /^rec[A-Za-z0-9]+$/.test(id));
   if (!recordIds.length) {
     return respond(request, env, {
@@ -4558,11 +4573,13 @@ export async function classifyAllLibraryAssets(request, env, url, authorization,
     );
   }
   const alreadyRunning = Boolean(payload?.details?.already_running);
-  const truncated = recordIds.length >= LIBRARY_CLASSIFY_ALL_LIMIT;
+  const truncated = Boolean(page.has_more);
   return respond(request, env, {
     ok: true,
     classifying: true,
     already_running: alreadyRunning,
+    scope,
+    content_profile_id: profileId,
     count: recordIds.length,
     record_ids: recordIds,
     truncated,

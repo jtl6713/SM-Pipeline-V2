@@ -1073,6 +1073,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
   ids = null,
   query = "",
   searchTokens = null,
+  classificationPending = false,
   kind = "",
   needsProfile = false,
   profileId = "",
@@ -1121,6 +1122,13 @@ export async function listSupabaseAssetLibraryRecords(env, {
     // Keep explicitly retired assets available by ID, but not in ordinary browse.
     "or=(active.is.null,active.eq.true,do_not_use.is.null,do_not_use.eq.false)",
   ];
+  if (classificationPending) {
+    filters.push("active=eq.true", "do_not_use=not.is.true",
+      "asset_status=eq.Available",
+      "metadata->>classification_status=in.(Needs%20Classification,Classification%20Error)",
+      "metadata->>drive_access_status=eq.Public");
+    if (!/^rec[A-Za-z0-9]+$/.test(String(profileId || ""))) throw new Error("Classification requires a profile");
+  }
   const normalizedKind = String(kind || "").trim().toLowerCase();
   if (normalizedKind === "video") filters.push("media_class=eq.Video");
   if (normalizedKind === "photo" || normalizedKind === "image") {

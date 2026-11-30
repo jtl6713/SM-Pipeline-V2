@@ -1000,3 +1000,5 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-11-30 UTC — #3094 finish-line Pages release of merged #3409, UI 0.6.1120. Merge after Worker deployment 46343344535 succeeds. Use existing protected Pages deployment, exact version and BUILD_ID checks. Preserve live feature settings and all acquisition holds, approval, scheduling and publishing authority; no activation or production record changes by this marker.
 
 2026-11-30 UTC — #3334 owner-requested separate Idea cards and right-aligned production-mode radio buttons. UI 0.6.1121-idea-cards-3334; #3423 merged dce1da41390d094da602a8ebef1ff06dac17ccf7 after 18/18 CI checks passed. Existing controls and production authorization unchanged. Verify exact live custom-domain UI build and cache identity.
+
+2026-11-30 UTC — #3437 Asset Manager scoped classification controls, UI 0.6.1122-classification-scope-3437. Preserve version and exact deployment gates; paired Worker scope validation; no publish or production changes.
