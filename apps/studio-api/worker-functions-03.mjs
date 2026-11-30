@@ -4661,13 +4661,15 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
     "media_assets?active=eq.true&do_not_use=eq.false&asset_status=eq.Available&media_class=in.(Image,Graphic,Video)"
     + "&metadata->>rights_status=in.(Owned,Licensed)"
     + "&metadata->classification_reconciliation_audit->>reason=in.(legacy_attempt_outcome_unverified,provider_timeout_outcome_unverified,canonical_commit_unverified)"
-    + "&or=(and(metadata->>classification_status.in.(Classification%20Error,Needs%20Classification),metadata->>classification_execution_state.eq.review,metadata->>classification_recovery_attempt.is.null),and(metadata->>classification_status.eq.Processing,metadata->>classification_execution_state.eq.active,metadata->>classification_recovery_attempt.eq.fresh_visual_v1))"
+    + "&or=(and(metadata->>classification_status.in.(Classification%20Error,Needs%20Classification),metadata->>classification_execution_state.eq.review,metadata->>classification_recovery_attempt.is.null),and(metadata->>classification_status.eq.Processing,metadata->>classification_execution_state.eq.active,metadata->>classification_recovery_attempt.in.(fresh_visual_v1,fresh_visual_v2_local_frames)),and(airtable_record_id.in.(rec0BFVvmdJvMkGVk,rec1HiWDlTlgLwHC5,rec1vBebDFCZOyo9g,rec3pjs7W61d98sJK,rec4VsR9DHKnJioUI,recLR0WTa8dwgWj7s,recqkz326emWEJEFu,recTAloGG8UoOK7xo,rectV8GEI98zzoXdk,recUndjKN4gM5aKYR,recZzxTA8HyIVMMs3),media_class.eq.Video,metadata->>classification_status.eq.Classification%20Error,metadata->>classification_execution_state.eq.review,metadata->>classification_recovery_attempt.eq.fresh_visual_v1))"
     + "&select=airtable_record_id,metadata&order=updated_at.asc,airtable_record_id.asc&limit=25");
+  const videoRepairIds = new Set(["rec0BFVvmdJvMkGVk","rec1HiWDlTlgLwHC5","rec1vBebDFCZOyo9g","rec3pjs7W61d98sJK","rec4VsR9DHKnJioUI","recLR0WTa8dwgWj7s","recqkz326emWEJEFu","recTAloGG8UoOK7xo","rectV8GEI98zzoXdk","recUndjKN4gM5aKYR","recZzxTA8HyIVMMs3"]);
   const historical = (Array.isArray(freshRows) ? freshRows : []).filter(row => {
     const m = row.metadata || {};
     return ["legacy_attempt_outcome_unverified", "provider_timeout_outcome_unverified", "canonical_commit_unverified"].includes(m.classification_reconciliation_audit?.reason)
       && ((!m.classification_recovery_attempt && ["Classification Error", "Needs Classification"].includes(m.classification_status) && m.classification_execution_state === "review")
-        || (m.classification_recovery_attempt === "fresh_visual_v1" && m.classification_status === "Processing" && m.classification_execution_state === "active"));
+        || (["fresh_visual_v1", "fresh_visual_v2_local_frames"].includes(m.classification_recovery_attempt) && m.classification_status === "Processing" && m.classification_execution_state === "active")
+        || (videoRepairIds.has(row.airtable_record_id) && m.classification_recovery_attempt === "fresh_visual_v1" && m.classification_status === "Classification Error" && m.classification_execution_state === "review"));
   });
   const historicalIds = new Set(historical.map(row => row.airtable_record_id));
   const candidates = [...legacy, ...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2)].filter(row => !historicalIds.has(row.airtable_record_id));
