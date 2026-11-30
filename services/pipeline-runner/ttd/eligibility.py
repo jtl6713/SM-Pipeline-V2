@@ -125,6 +125,8 @@ def _catchup_inbox_due(record: dict[str, Any], now: int) -> bool:
         or field_str(record, "Platform_Output_Type") != "TikTok Video"
         or field_str(record, "Review_Status") != "Approved"
         or field_str(record, "Output_Status") != "Approved for Publishing"
+        or field_str(record, "TikTok_Draft_Status") not in {"Ready for Assets", "Ready for Delivery", "Processing"}
+        or field_str(record, "Publish_Status") not in {"Ready to Publish", "Publishing"}
         or not as_bool(fields.get("Auto_Publish_Enabled"), False)
         or as_bool(fields.get("Do_Not_Publish"), False)
         or any(field_str(record, k) for k in ("Publish_Hold_Reason", "Published_At", "Platform_Post_URL", "Platform_Post_ID", "Test_Run_ID", "Manual_Published_URL", "TikTok_Draft_Delivered_At", "TikTok_Draft_Email_Sent_At"))):
