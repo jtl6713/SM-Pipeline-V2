@@ -4,9 +4,10 @@ set local lock_timeout='2s';
 set local statement_timeout='15s';
 create table if not exists public.studio_idea_mode_audit (
   id uuid primary key default gen_random_uuid(),
-  idea_id uuid not null references public.idea_candidates(id),
+  -- Preserve audit history without preventing the existing authorized Idea delete.
+  idea_id uuid not null,
   idea_record_id text not null,
-  profile_id uuid not null references public.content_profiles(id),
+  profile_id uuid not null,
   actor_record_id text not null check(actor_record_id ~ '^rec[A-Za-z0-9]{14}$'),
   previous_mode text,
   next_mode text not null check(next_mode in ('manual','automatic')),
