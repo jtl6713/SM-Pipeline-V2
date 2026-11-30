@@ -181,3 +181,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-11-26 UTC — #3096 controlled redeploy of current main after #3145 obsolete-commit protective abort. Includes exact audited #10313/#10373 legacy gallery compatibility, no capacity or publication setting changes. Preserve all deployment guards and require exact deployed commit receipt and live Supabase-only health.
 
 2026-11-26 UTC — #3096 controlled current-main Runner release including merged #3148 after concurrent #3141 caused obsolete-cutover protective abort. Preserve exact deploy receipt, all existing safety gates, scheduling lanes and capacity. Follow-up source-byte audit is strictly read-only.
+
+2026-11-30 UTC — #3373/#3334 protected retry of current-main Runner deployment including merged #3430 (1f4c5a8) after run 46351634626 refused changed main during preflight; no cutover submitted. Preserve existing health, source identity, serialization, workload and publishing guards. Release code only; no recovery drain, hold release, approval, scheduling or publication authorized by marker. Verify deployed commit before separate exact A2 recovery.
