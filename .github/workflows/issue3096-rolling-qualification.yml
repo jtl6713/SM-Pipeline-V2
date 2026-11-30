@@ -12,6 +12,12 @@ on:
   schedule:
     - cron: '7,37 * * * *'
   workflow_dispatch:
+    inputs:
+      tiktok_only:
+        description: "Prioritize the overdue TikTok candidate qualification (evidence only)"
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -61,6 +67,7 @@ jobs:
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
       QUALIFICATION_OFFSET: ${{ matrix.offset }}
+      QUALIFICATION_TIKTOK_ONLY: ${{ github.event_name == 'push' || inputs.tiktok_only == true }}
     steps:
       - uses: actions/checkout@v4
       - name: Authenticate existing Ops runner
@@ -95,7 +102,8 @@ jobs:
               url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
               cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
               cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
-          cmd+=f"try{{& python -u $qualificationScript --manifest $qualificationManifest --offset {offset} --rolling --commit '{commit}' --run '{run}' --qualify;"
+          scope=' --tiktok-only' if os.environ['QUALIFICATION_TIKTOK_ONLY']=='true' else ''
+          cmd+=f"try{{& python -u $qualificationScript --manifest $qualificationManifest --offset {offset} --rolling{scope} --commit '{commit}' --run '{run}' --qualify;"
           cmd+="if($LASTEXITCODE -ne 0){throw 'qualification_execution_failed'}}"
           cmd+="finally{Remove-Item -LiteralPath $qualificationScript,$qualificationManifest -Force -ErrorAction SilentlyContinue}"
           pathlib.Path('/tmp/qualification-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
