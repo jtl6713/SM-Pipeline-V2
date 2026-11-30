@@ -84,3 +84,22 @@ BEGIN
 END $test$;
 RESET ROLE;
 SELECT 'historical MAE qualification, CAS, generation and privilege contracts passed' AS result;
+
+\ir ../migrations/20261130_historical_observation_time_3096.sql
+DO $clock$
+BEGIN
+ IF has_function_privilege('anon','public.studio_3096_historical_observation_time()','EXECUTE')
+ OR has_function_privilege('authenticated','public.studio_3096_historical_observation_time()','EXECUTE')
+ OR NOT has_function_privilege('service_role','public.studio_3096_historical_observation_time()','EXECUTE')
+ OR (SELECT provolatile FROM pg_proc WHERE oid='public.studio_3096_historical_observation_time()'::regprocedure)<>'s'
+ THEN RAISE EXCEPTION 'historical observation clock privilege or read-only contract failed'; END IF;
+END $clock$;
+SET ROLE service_role;
+DO $clock$
+DECLARE observed timestamptz:=public.studio_3096_historical_observation_time();
+BEGIN
+ IF observed IS NULL OR observed>clock_timestamp() OR observed<clock_timestamp()-interval '1 minute'
+ THEN RAISE EXCEPTION 'canonical observation clock missing, future or stale'; END IF;
+END $clock$;
+RESET ROLE;
+SELECT 'canonical historical observation clock contract passed' AS result;
