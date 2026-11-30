@@ -170,3 +170,35 @@ test("#3096 exact audited historical rebook enters only on the new committed slo
   }
   assert.equal(freshVideoEntryGate(e,at+300000).ok,false);
 });
+
+test("#3466 fenced ordinary TikTok video retains approval, exact reservation and no replay",async()=>{
+  const e=fixture(),f=e.record.fields;
+  e.row.platform=f.Platform="TikTok";e.row.platform_output_type=f.Platform_Output_Type="TikTok Video";
+  const l=lane();l.lane.platform="tiktok";l.recent_reservations[0].output_type="TikTok Video";
+  assert.equal(freshVideoEntryGate(e,at).target,"TTD0");
+  assert.equal(freshVideoReservationMatches(e,l),true);
+  const h=harness();h.deps.read=async()=>e;h.deps.target=()=>"TTD0";h.deps.reservation=async()=>l;
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+  assert.equal(h.calls(),1);
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"budget_used");
+  for(const mutate of [x=>x.record.fields.TikTok_Draft_Publish_ID="existing",
+    x=>x.record.fields.Publish_Attempt_Count=1,x=>x.row.publish_hold_reason="media hold",
+    x=>x.row.do_not_publish=true,x=>x.row.studio_scheduled_at=null]){
+    const blocked=structuredClone(e);mutate(blocked);
+    assert.equal(freshVideoEntryGate(blocked,at).ok,false);
+  }
+  assert.equal(freshVideoEntryGate(e,at+300000).ok,false);
+});
+test("#3466 ordinary video arm is status-only CAS after both fences and cannot fall back after a skipped prepare",async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const source=await readFile(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+  const section=source.split('export async function studioDispatchOutageFreshVideo(')[1].split("/*__STUDIO_WORKER_END:studioDispatchOutageFreshVideo__*/")[0];
+  const branch=section.split('if(gate.target==="TTD0"&&!gate.photoCount){')[1].split("// A historical prepared YT1")[0];
+  assert.ok(section.indexOf("const tick=await env.STUDIO_MEDIA.get")<section.indexOf('if(gate.target==="TTD0"&&!gate.photoCount)'));
+  for(const marker of ["freshVideoReservationMatches","freshVideoEntryGate(current","updated_at=eq.","review_status=eq.Approved",
+    "test_run_id=is.null","published_at=is.null","publish_hold_reason=is.null","studio_scheduled_at=",
+    "tiktok_draft_status=","fresh_tiktok_video_arm_unconfirmed","freshVideoEntryGate(armed","omitArm(row)","OUTAGE_FRESH_VIDEO_PERMIT"])
+    assert.ok(branch.includes(marker),marker);
+  assert.match(branch,/body:\{tiktok_draft_status:"Ready for Assets",publish_status:"Ready to Publish",updated_at:new Date\(\).toISOString\(\)\}/);
+  assert.match(source,/if \(prepared\.ok && prepared\.skipped && outagePermit!==OUTAGE_FRESH_VIDEO_PERMIT\)/);
+});
