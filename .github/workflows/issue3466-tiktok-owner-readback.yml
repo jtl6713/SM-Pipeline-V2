@@ -25,13 +25,13 @@ jobs:
             body=$(mktemp)
             if code=$(curl --silent --show-error --max-time 20 --retry 1 --request GET --output "$body" --write-out '%{http_code}' "https://$host.chicagoshining.com/tiktok/status") && [[ "$code" == 200 ]]; then
               username=$(jq -r '.creator_username // ""' "$body" | tr '[:upper:]' '[:lower:]' | sed 's/^@//')
-              if [[ "$username" == "$expected" ]] && jq -e '.ok == true and .authorized == true and .required_scopes_granted == true' "$body" >/dev/null; then
-                echo "$profile expected=@$expected connected=@$username scopes=PASS"
+              if [[ "$username" == "$expected" ]] && jq -e '.ok == true and .authorized == true and (if has("posting_scopes_granted") then .posting_scopes_granted else .required_scopes_granted end) == true' "$body" >/dev/null; then
+                echo "$profile expected=@$expected connected=@$username posting_scopes=PASS"
               else
                 authorized=$(jq -r '.authorized // false' "$body")
-                scopes=$(jq -r '.required_scopes_granted // false' "$body")
+                scopes=$(jq -r 'if has("posting_scopes_granted") then .posting_scopes_granted else .required_scopes_granted end' "$body")
                 if [[ "$username" =~ ^[a-z0-9_.]{1,24}$ ]]; then creator="$username"; else creator="missing"; fi
-                echo "$profile expected=@$expected connected=@$creator authorized=$authorized required_scopes_granted=$scopes creator_or_scope_match=FAIL"
+                echo "$profile expected=@$expected connected=@$creator authorized=$authorized posting_scopes_granted=$scopes creator_or_scope_match=FAIL"
                 failures=$((failures+1))
               fi
             else
