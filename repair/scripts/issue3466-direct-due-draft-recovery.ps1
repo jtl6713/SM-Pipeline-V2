@@ -1,5 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Ops shell has a fixed 300-second timeout. Finish continuation first, stop starting work early.
+$deadline=[DateTime]::UtcNow.AddSeconds(220)
 # Temporary owner-authorized due-only drain, never a public-post operation.
 if ([DateTime]::UtcNow -gt [DateTime]::Parse('2026-12-01T06:00:00Z').ToUniversalTime()) { throw 'temporary_window_expired' }
 $health = Invoke-RestMethod -Uri 'http://127.0.0.1:3350/health' -TimeoutSec 20
@@ -51,8 +53,10 @@ function Safe([object]$row) {
 }
 function StageCall([string]$record,[string]$name,[bool]$dry) {
   if($name -notin @('ap0','ttd0','ttd1','ttd2','ttd3')) { throw 'stage_not_allowed' }
+  $remaining=[int][Math]::Floor(($deadline-[DateTime]::UtcNow).TotalSeconds)
+  if($remaining -lt 15){throw 'batch_deadline'}
   $b=@{output_record_id=$record;extra=@{dry_run=$dry}} | ConvertTo-Json -Depth 5 -Compress
-  return Invoke-RestMethod -Uri ('http://127.0.0.1:3350/stages/'+$name) -Method POST -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec 230
+  return Invoke-RestMethod -Uri ('http://127.0.0.1:3350/stages/'+$name) -Method POST -Headers $h -Body $b -ContentType 'application/json' -TimeoutSec ([Math]::Min(90,$remaining))
 }
 function ResultLine([int]$n,[string]$stage,[object]$result) {
   $why=[string]$result.details.run.reason
@@ -83,8 +87,32 @@ $response=Invoke-RestMethod -Uri $query -Headers $dbheaders -TimeoutSec 25
 $rows=@(NormalizeRows $response)
 Write-Output ('exact_tt3466_candidates='+$rows.Count)
 $started=0;$delivered=0;$emailed=0;$seen=0;$pending=@()
+$pending=@($rows | Where-Object { $_.error_messages.TikTok_Draft_Publish_ID -and -not $_.error_messages.TikTok_Draft_Email_Sent_At } | Sort-Object -Property @{Expression={if($_.error_messages.TikTok_Draft_Delivered_At){0}else{1}}} | ForEach-Object { [string]$_.airtable_record_id })
+foreach($record in ($pending | Select-Object -Unique)) {
+  if([DateTime]::UtcNow -ge $deadline) { break }
+  try {
+    $row=ReadOne $record
+    $n=[int]$row.output_number
+    if(-not (Safe $row) -or -not $row.error_messages.TikTok_Draft_Publish_ID -or $row.error_messages.TikTok_Draft_Email_Sent_At) { continue }
+    if(-not $row.error_messages.TikTok_Draft_Delivered_At) {
+      $poll=StageCall $record 'ttd2' $false
+      ResultLine $n 'ttd2' $poll
+      $row=ReadOne $record
+    }
+    if($row.error_messages.TikTok_Draft_Delivered_At) {
+      $delivered++
+      if(-not $row.error_messages.TikTok_Draft_Email_Sent_At) {
+        $email=StageCall $record 'ttd3' $false
+        ResultLine $n 'ttd3' $email
+        $row=ReadOne $record
+      }
+      if($row.error_messages.TikTok_Draft_Email_Sent_At) { $emailed++ }
+    }
+  } catch { Write-Output ('exact_tt3466_record='+$record+' reason=continuation_exception type='+$_.Exception.GetType().Name+' line='+$_.InvocationInfo.ScriptLineNumber) }
+}
+$pending=@()
 foreach($candidate in $rows) {
-  if($seen -ge 30 -or [DateTime]::UtcNow -gt [DateTime]::Parse('2026-12-01T06:00:00Z').ToUniversalTime()) { break }
+  if($seen -ge 8 -or [DateTime]::UtcNow -ge $deadline -or [DateTime]::UtcNow -gt [DateTime]::Parse('2026-12-01T06:00:00Z').ToUniversalTime()) { break }
   $n=0
   try {
     $record=[string]$candidate.airtable_record_id
@@ -93,8 +121,9 @@ foreach($candidate in $rows) {
     if(-not (Safe $row)) { continue }
     if($row.error_messages.TikTok_Draft_Email_Sent_At) { continue }
     $seen++
-    if($row.error_messages.TikTok_Draft_Publish_ID) { $pending+=@($record); continue }
+    if($row.error_messages.TikTok_Draft_Publish_ID) { continue }
     if($row.error_messages.TikTok_Draft_Delivered_At) { Write-Output ('exact_tt3466_output='+$n+' reason=delivery_receipt_without_id'); continue }
+    if($row.error_messages.Publish_Error_Stage -eq 'TTD0_ROUTE') { continue }
     if($row.platform_output_type -eq 'TikTok Video' -and $row.render_status -ne 'Rendered') { continue }
     if($row.platform_output_type -eq 'TikTok Slideshow' -and $row.render_status -ne 'Native Photo Route') { continue }
     if($row.tiktok_draft_status -ne 'Ready for Delivery') {
@@ -118,10 +147,11 @@ foreach($candidate in $rows) {
   }
 }
 foreach($record in ($pending | Select-Object -Unique)) {
+  if([DateTime]::UtcNow -ge $deadline) { break }
   try {
     $row=ReadOne $record
     $n=[int]$row.output_number
-    if(-not (Safe $row) -or -not $row.error_messages.TikTok_Draft_Publish_ID) { continue }
+    if(-not (Safe $row) -or -not $row.error_messages.TikTok_Draft_Publish_ID -or $row.error_messages.TikTok_Draft_Email_Sent_At) { continue }
     if(-not $row.error_messages.TikTok_Draft_Delivered_At) {
       $poll=StageCall $record 'ttd2' $false
       ResultLine $n 'ttd2' $poll
