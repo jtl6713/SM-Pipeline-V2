@@ -1,4 +1,4 @@
-import {verifyRestoredTikTokPhotoPackage} from "./native-tiktok-restored-guard.mjs";
+import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
 import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
@@ -23,7 +23,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
   lock=(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
   target=entry=>studioPublishDispatchTarget(entry.record)?.target,
   backend=name=>pipelineStageBackend(env,name).mode==="python",
-  owner=(entry,gate)=>gate.target!=="FB-STORY-GRAPH"||verifyStagedFacebookStoryOwner(env,entry.record),
+  owner=(entry,gate)=>gate.photoCount?verifyRestoredTikTokOwner(entry,{rest}):gate.target!=="FB-STORY-GRAPH"||verifyStagedFacebookStoryOwner(env,entry.record),
   photoReady=(entry)=>verifyRestoredTikTokPhotoPackage(entry,{rest}),
   dispatch=(entry,marker)=>studioDispatchOutageFreshVideo(env,entry,marker),
   stamp=(entry,result)=>studioStampPublishDispatch(env,entry.record,studioPublishDispatchNote(result)),
