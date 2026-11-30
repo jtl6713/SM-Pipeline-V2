@@ -482,7 +482,7 @@ function newStoryFixture(voice="Briony") {
   const receipt={state:"verified",provenance_version:1,profile_id:profile.id,voice_id:voice,
     claim_token:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",sha256:"b".repeat(64),
     fingerprint:"c".repeat(64),script_sha256:"d".repeat(64),timeline_frames:300,
-    url:"https://example.test/story.mp3",text:"New production narration.",provider_receipt:provider};
+    url:"https://media.chicagoshining.com/studio/previews/story-voiceover/"+parent.airtable_record_id+"/"+"c".repeat(64)+".mp3",text:"New production narration.",provider_receipt:provider};
   const row={...video(),content_item_id:parent.id,content_profile_id:profile.id,studio_output_type:"Story",
     platform_output_type:"Facebook Story",platform:"Facebook",created_at:"2026-11-30T01:00:00Z",
     output_filename:"studio-story.mp4",studio_effective_voiceover_mode:"Yes",
