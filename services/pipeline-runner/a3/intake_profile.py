@@ -65,6 +65,7 @@ def assign_if_unambiguous(client, record):
         return record
     profile = resolve_profile(field_str(record, "Asset Name"), profiles)
     if not profile:
+        client.update_record(MEDIA_ASSETS_TABLE, record["id"], {"Classification_Execution_State": "unassigned"}, typecast=True)
         return record
     rid = record["id"]
     attempt = attempt_ledger.claim(record, purpose="profile")
