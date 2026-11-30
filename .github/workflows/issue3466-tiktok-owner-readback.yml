@@ -28,7 +28,10 @@ jobs:
               if [[ "$username" == "$expected" ]] && jq -e '.ok == true and .authorized == true and .required_scopes_granted == true' "$body" >/dev/null; then
                 echo "$profile expected=@$expected connected=@$username scopes=PASS"
               else
-                echo "$profile expected=@$expected creator_or_scope_match=FAIL"
+                authorized=$(jq -r '.authorized // false' "$body")
+                scopes=$(jq -r '.required_scopes_granted // false' "$body")
+                if [[ "$username" =~ ^[a-z0-9_.]{1,24}$ ]]; then creator="$username"; else creator="missing"; fi
+                echo "$profile expected=@$expected connected=@$creator authorized=$authorized required_scopes_granted=$scopes creator_or_scope_match=FAIL"
                 failures=$((failures+1))
               fi
             else
