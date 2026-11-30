@@ -1,8 +1,9 @@
 """Durable single-host A3 execution receipts, using the existing governor DB.
 
 Only a proven dead owner or an explicitly released attempt can be reclaimed.
-Once an AI call may have been sent, an uncertain result is never retried
-automatically. A stored classification receipt is replayable without AI.
+A new paid classification is allowed only for an explicitly audited historical
+missing-receipt signature with no prior durable attempt. A stored classification
+receipt is replayable without AI; a new ambiguous result is never retried.
 """
 from __future__ import annotations
 
@@ -39,7 +40,7 @@ def _db():
         yield db
 
 
-def claim(record, *, purpose="classification"):
+def claim(record, *, purpose="classification", fresh_recovery=False):
     rid = record["id"] if purpose == "classification" else purpose + ":" + record["id"]
     fingerprint = identity(record)
     with _db() as db:
@@ -48,7 +49,12 @@ def claim(record, *, purpose="classification"):
         phase, receipt = "preparing", None
         # A pre-upgrade Processing flag is not evidence that no provider call
         # occurred. Without the durable owner/receipt, fence it for review.
-        if purpose == "classification" and not row and ((record.get("fields") or {}).get("Classification_Status") == "Processing" or (record.get("fields") or {}).get("Classification_Execution_State") == "review"):
+        if fresh_recovery:
+            from a3.fresh_recovery import eligible
+            if purpose != "classification" or not eligible(record):
+                db.rollback()
+                return {"action": "review"}
+        if purpose == "classification" and not fresh_recovery and not row and ((record.get("fields") or {}).get("Classification_Status") == "Processing" or (record.get("fields") or {}).get("Classification_Execution_State") == "review"):
             db.execute("INSERT INTO a3_attempts VALUES (?,?,?,?,?,?,?)",
                        (rid, fingerprint, uuid.uuid4().hex, 0, "review", time.time(), None))
             db.commit()
@@ -59,6 +65,9 @@ def claim(record, *, purpose="classification"):
             if pid and not governor._process_definitely_exited(pid):
                 db.rollback()
                 return {"action": "busy"}
+            if fresh_recovery and (old_phase != "preparing" or old_fp != fingerprint):
+                db.rollback()
+                return {"action": "review"}
             if old_phase in {"provider_pending", "review"}:
                 db.execute("UPDATE a3_attempts SET phase='review', owner_pid=0, updated_at=? WHERE asset_id=?", (time.time(), rid))
                 db.commit()

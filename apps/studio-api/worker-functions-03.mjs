@@ -4654,21 +4654,37 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
     return legacyIds.includes(row.airtable_record_id) && m.classification_execution_state !== "review"
       && (!m.content_profile_airtable_id || m.content_profile_airtable_id === "recT2rbKX3MF7cVFU");
   }).slice(0, 1);
-  const candidates = [...legacy, ...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2)];
+  // Quality Agent #3462: one new durable visual classification for audited historical ambiguity.
+  // Never retry provider-policy rejections or an already attempted review. No profile assignment.
+  const freshRows = health.recovery_read_only === true ? [] : await supabaseRest(env,
+    "media_assets?active=eq.true&do_not_use=eq.false&asset_status=eq.Available&media_class=in.(Image,Graphic,Video)"
+    + "&metadata->>rights_status=in.(Owned,Licensed)"
+    + "&metadata->classification_reconciliation_audit->>reason=in.(legacy_attempt_outcome_unverified,provider_timeout_outcome_unverified,canonical_commit_unverified)"
+    + "&or=(and(metadata->>classification_status.in.(Classification%20Error,Needs%20Classification),metadata->>classification_execution_state.eq.review,metadata->>classification_recovery_attempt.is.null),and(metadata->>classification_status.eq.Processing,metadata->>classification_execution_state.eq.active,metadata->>classification_recovery_attempt.eq.fresh_visual_v1))"
+    + "&select=airtable_record_id,metadata&order=updated_at.asc,airtable_record_id.asc&limit=25");
+  const historical = (Array.isArray(freshRows) ? freshRows : []).filter(row => {
+    const m = row.metadata || {};
+    return ["legacy_attempt_outcome_unverified", "provider_timeout_outcome_unverified", "canonical_commit_unverified"].includes(m.classification_reconciliation_audit?.reason)
+      && ((!m.classification_recovery_attempt && ["Classification Error", "Needs Classification"].includes(m.classification_status) && m.classification_execution_state === "review")
+        || (m.classification_recovery_attempt === "fresh_visual_v1" && m.classification_status === "Processing" && m.classification_execution_state === "active"));
+  });
+  const historicalIds = new Set(historical.map(row => row.airtable_record_id));
+  const candidates = [...legacy, ...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2), ...historical];
   const results = [];
   for (const row of candidates) {
     if (results.length >= cap) break;
     const id = row.airtable_record_id;
     const meta = row.metadata || {};
-    if (!/^rec[A-Za-z0-9]+$/.test(id || "") || meta.classification_execution_state === "review" || String(meta.studio_transfer_id || "").startsWith("ITEM4-VARIANT-")) continue;
+    const freshRecovery = historicalIds.has(id);
+    if (!/^rec[A-Za-z0-9]+$/.test(id || "") || (!freshRecovery && meta.classification_execution_state === "review") || String(meta.studio_transfer_id || "").startsWith("ITEM4-VARIANT-")) continue;
     const eligibleIntake = !meta.content_profile_airtable_id && health.recovery_read_only !== true
       && (String(meta.intake_batch_id || "").endsWith("-AssetIntake") || legacyIds.includes(id));
-    if (!eligibleIntake && !active.has(meta.content_profile_airtable_id)) continue;
+    if (!eligibleIntake && !(freshRecovery && !meta.content_profile_airtable_id) && !active.has(meta.content_profile_airtable_id)) continue;
     try {
       const { response: admitted, payload } = await item4PulsePipelineStage(env, "a3", {
         extra: { record_ids: [id], trigger_a4: false, wait_for_next: false, drain: false, background: true },
       }, "A3");
-      results.push({ id, key: "A3_DURABLE_ADMISSION", accepted: admitted.ok && payload?.status !== "error" });
+      results.push({ id, key: freshRecovery ? "QA_A3_FRESH_VISUAL_3462" : "A3_DURABLE_ADMISSION", accepted: admitted.ok && payload?.status !== "error" });
     } catch {
       results.push({ id, key: "A3_DURABLE_ADMISSION", accepted: false });
     }

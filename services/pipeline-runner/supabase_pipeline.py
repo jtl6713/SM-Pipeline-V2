@@ -1137,6 +1137,20 @@ def _media_row(record: dict) -> dict:
         meta["classification_status"] = _select(fields.get("Classification_Status")) or _queue_text(
             fields.get("Classification_Status")
         )
+    if "Classification_Recovery_Attempt" in fields:
+        meta["classification_recovery_attempt"] = _queue_text(fields.get("Classification_Recovery_Attempt"))
+        # The fresh result's visual evidence and optional descriptors must
+        # survive the compatibility write. Do not touch unrelated metadata.
+        if fields.get("Classification_Status") == "Classified":
+            for key in (
+                "Orientation", "Aspect_Ratio", "Mood", "Season", "Movement",
+                "Quality_Score", "Usefulness_Score", "Metadata_Used",
+                "Frame_Images_Used", "Frames_Analyzed_Count",
+                "Evidence_From_Metadata", "Evidence_From_Frames",
+                "Visual_Details_Not_In_Metadata",
+            ):
+                if key in fields:
+                    meta[key.lower()] = fields[key]
     if "Classification_Execution_State" in fields:
         meta["classification_execution_state"] = _queue_text(fields.get("Classification_Execution_State"))
     if "Drive_Access_Status" in fields:

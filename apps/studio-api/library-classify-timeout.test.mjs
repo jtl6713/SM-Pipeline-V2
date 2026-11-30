@@ -72,3 +72,14 @@ test("legacy Drifter recovery is exact, bounded, and normal-mode only", () => {
   assert.match(heal, /legacyIds\.includes\(row\.airtable_record_id\)/);
   assert.match(heal, /\}\)\.slice\(0, 1\);/);
 });
+
+test("Quality Agent historical A3 recovery is bounded, normal-mode and one-shot", () => {
+  const source = read("apps/studio-api/worker-functions-03.mjs");
+  const heal = source.slice(source.indexOf("export async function studioHealStaleLibraryClassification("), source.indexOf("/*__STUDIO_WORKER_END:studioHealStaleLibraryClassification__*/"));
+  assert.match(heal, /const freshRows = health\.recovery_read_only === true \? \[\]/);
+  assert.match(heal, /classification_recovery_attempt\.is\.null/);
+  assert.match(heal, /legacy_attempt_outcome_unverified,provider_timeout_outcome_unverified,canonical_commit_unverified/);
+  assert.doesNotMatch(heal, /provider_policy_rejection/);
+  assert.match(heal, /results\.length >= cap/);
+  assert.match(heal, /QA_A3_FRESH_VISUAL_3462/);
+});

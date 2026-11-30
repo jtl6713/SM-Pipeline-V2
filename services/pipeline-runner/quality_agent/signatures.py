@@ -386,3 +386,28 @@ def creative_image_advisory(*, evidence: list[str] | None) -> dict[str, Any] | N
         "blocks_approval": False,
         "action": "return_to_production_for_refinement",
     }
+
+
+A3_HISTORICAL_FRESH_VISUAL = "QA_A3_FRESH_VISUAL_3462"
+
+
+def detect_a3_historical_classification(record: dict[str, Any]) -> dict[str, Any] | None:
+    """Owner policy: replace stale AI classification with one fresh visual result.
+
+    Detection does not grant provider-call authority. The A3 durable ledger must
+    prove no active/ambiguous new attempt and persist the one-shot intent before
+    any provider call. Policy rejections and screening holds never qualify.
+    No source/profile reassignment, eligibility promotion or publication.
+    """
+    from a3.fresh_recovery import eligible
+    if not eligible(record):
+        return None
+    return {
+        "id": A3_HISTORICAL_FRESH_VISUAL,
+        "stage": "A3",
+        "record_id": record.get("id"),
+        "action": "fresh_visual_classification_replace_ai_descriptors",
+        "requires": ["fresh_canonical_identity", "normal_mode", "durable_one_shot_claim",
+                     "actual_visual_evidence", "durable_result", "canonical_readback"],
+        "auto_repair_safe": False,
+    }
