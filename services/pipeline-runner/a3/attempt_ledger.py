@@ -48,7 +48,7 @@ def claim(record, *, purpose="classification"):
         phase, receipt = "preparing", None
         # A pre-upgrade Processing flag is not evidence that no provider call
         # occurred. Without the durable owner/receipt, fence it for review.
-        if purpose == "classification" and not row and (record.get("fields") or {}).get("Classification_Status") == "Processing":
+        if purpose == "classification" and not row and ((record.get("fields") or {}).get("Classification_Status") == "Processing" or (record.get("fields") or {}).get("Classification_Execution_State") == "review"):
             db.execute("INSERT INTO a3_attempts VALUES (?,?,?,?,?,?,?)",
                        (rid, fingerprint, uuid.uuid4().hex, 0, "review", time.time(), None))
             db.commit()
