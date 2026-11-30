@@ -1583,6 +1583,10 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         merged = {**prior, **patch_fields} if partial or creating else dict(patch_fields)
         merged.pop("Studio_Production_Mode", None)
         merged.pop("Studio_Production_Source", None)
+        # The dedicated Vibe insert receipt is immutable even across full snapshots.
+        merged.pop("Studio_Vibe_Intake_Receipt", None)
+        if "Studio_Vibe_Intake_Receipt" in prior:
+            merged["Studio_Vibe_Intake_Receipt"] = prior["Studio_Vibe_Intake_Receipt"]
         merged.pop("Studio_Candidate_Photo_Watch", None)
         if "Studio_Candidate_Photo_Watch" in prior:
             merged["Studio_Candidate_Photo_Watch"] = prior["Studio_Candidate_Photo_Watch"]
