@@ -961,6 +961,10 @@ jobs:
             curl -fsS --max-time 60 "$URL/idea-mode-capability" -o /tmp/idea-mode-capability.json
             jq -e '.ok==true and .existing_idea_mode_transition_enabled==true' /tmp/idea-mode-capability.json >/dev/null
             echo "existing_idea_mode_live_capability=PASS"
+            if grep -Fxq 'export const GLOBAL_PRODUCTION_MODE_RELEASE = true;' apps/studio-api/production-mode-capture.mjs; then
+              jq -e '.manual_idea_choice_enabled==true and .finished_video_transport_enabled==true and .automatic_photo_wait_create_enabled==true and .automatic_photo_wait_existing_enabled==true and .automatic_ez_idea_create_enabled==true and .automatic_ez_draft_create_enabled==true and .automatic_ez_media_enabled==true and .automatic_ez_accept_enabled==true and .dedicated_vibe_intake_enabled==true and .storyboard_auto_handoff_enabled==true and .ordinary_editor_boundary_enabled==true' /tmp/idea-mode-capability.json >/dev/null
+              echo "global_production_mode_live_capabilities=PASS"
+            fi
           fi
 
       - name: Verify exact live Pilsen TikTok Creative photo package through authenticated service binding
