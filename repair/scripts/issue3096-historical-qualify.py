@@ -278,7 +278,7 @@ def selftest():
     print("HISTORICAL_QUALIFICATION_SELFTEST=PASS")
 PROFILES={"recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"}
 
-def rolling_targets(now):
+def rolling_targets(now,tiktok_only=False):
     # Discovery is read-only and intentionally a conservative canonical subset,
     # not a claimed Home count. Each candidate receives a fresh exact-row CAS
     # and the existing full media/approval/provider/local-job checks.
@@ -305,9 +305,10 @@ def rolling_targets(now):
         "error_messages->SM_3159_Outage_MAE_Receipt":"is.null",
         "error_messages->Studio_Overdue_MAE_Recovery_Receipt":"is.null",
         "order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"200"}
+    if tiktok_only:filters["platform"]="eq.TikTok"
     # Read at most one bounded window per run, with a second read only when
     # the rotated page is empty. No full census or mutation of the selection.
-    page=(int(now//1800)%4)*200
+    page=0 if tiktok_only else (int(now//1800)%4)*200
     rows=request("platform_outputs?"+urlencode({**filters,"offset":str(page)}))
     require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
     if not rows and page:
@@ -320,7 +321,7 @@ def rolling_targets(now):
         seen.add(rid)
         candidates.append({"record_id":rid,"output":r["output_number"],"platform":r["platform"],"profile_id":by_uuid[r["content_profile_id"]],"slot":r["scheduled_post_date"]})
     # Rotate the bounded worklist so an irreparable early row cannot starve later ones.
-    offset=(int(now//1800)*50)%len(candidates) if candidates else 0
+    offset=(int(now//1800)*50)%len(candidates) if candidates and not tiktok_only else 0
     return (candidates[offset:]+candidates[:offset])[:50],at
 
 def rolling_preflight(r):
@@ -357,11 +358,12 @@ def main(args):
     require(h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_runner_output_read_source")=="supabase","canonical_runner_unverified")
     manifest=json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     require(manifest["schema"]=="3096-historical-backlog-inventory-v1" and manifest["owner_authorization_comment"]==7264651050,"owner_scope_invalid")
+    require(not args.tiktok_only or args.rolling,"tiktok_only_requires_rolling_scope")
     scope=manifest["targets"]
     observed_at=None
     if args.rolling:
         require(args.offset==0 and not args.outputs,"rolling_scope_cannot_be_overridden")
-        scope,observed_at=rolling_targets(stamp(qualification_clock()))
+        scope,observed_at=rolling_targets(stamp(qualification_clock()),args.tiktok_only)
     if args.outputs:
         require(args.offset==0 and re.fullmatch(r"[0-9]+(?:,[0-9]+)*",args.outputs) is not None,"invalid_exact_output_scope")
         requested=[int(v) for v in args.outputs.split(",")]
@@ -428,7 +430,7 @@ def main(args):
       "schedule_writes":0,"provider_publish_writes":0},separators=(",",":")))
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--manifest");p.add_argument("--offset",type=int,choices=list(range(0,1000,50)),default=0)
-    p.add_argument("--commit");p.add_argument("--run");p.add_argument("--outputs");p.add_argument("--rolling",action="store_true");p.add_argument("--qualify",action="store_true");a=p.parse_args()
+    p.add_argument("--commit");p.add_argument("--run");p.add_argument("--outputs");p.add_argument("--rolling",action="store_true");p.add_argument("--tiktok-only",action="store_true");p.add_argument("--qualify",action="store_true");a=p.parse_args()
     if a.self_test:selftest()
     else:
         require(bool(re.fullmatch(r"[a-f0-9]{40}",a.commit or "")) and bool(re.fullmatch(r"[0-9]+",a.run or "")),"immutable_main_identity_required")
