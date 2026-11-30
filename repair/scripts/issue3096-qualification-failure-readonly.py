@@ -8,11 +8,21 @@ BASE = "https://ops.chicagoshining.com"
 AUDIT_COMMAND = r"""$ErrorActionPreference='Stop';$audit=Join-Path (Get-Location) 'Deployment Logs\Local Services\ops-shell-audit.log';$found=@(Get-Content -LiteralPath $audit -Tail 4000 | ForEach-Object {if($_ -match '^\[[^\]]+\] (\{.*\})$'){try{$entry=$Matches[1] | ConvertFrom-Json;if($entry.event -eq 'start' -and $entry.command.Contains('--run ''46340457347''') -and $entry.command.Contains('--offset 0 ')){$entry.jobId}}catch{}}});if($found.Count -ne 1){throw 'exact_prior_qualification_job_not_unique'};Write-Output ('ISSUE3096_PRIOR_JOB='+$found[0])"""
 
 def api(path, body=None):
-    req = Request(BASE + path, data=None if body is None else json.dumps(body).encode(),
-                  headers={"Authorization": "Bearer " + os.environ["QUALIFICATION_OPS_TOKEN"],
-                           "Content-Type": "application/json"}, method="GET" if body is None else "POST")
-    with urlopen(req, timeout=35) as response:
-        return json.load(response)
+    import subprocess
+    # Use the same curl transport as the established protected Ops workflows.
+    # Never log headers, request bodies, commands, or an arbitrary server response.
+    command = ["curl", "--silent", "--show-error", "--max-time", "35", "--request",
+               "GET" if body is None else "POST", BASE + path, "--header",
+               "Authorization: Bearer " + os.environ["QUALIFICATION_OPS_TOKEN"],
+               "--header", "Content-Type: application/json", "--write-out", "\\n%{http_code}"]
+    if body is not None:
+        command += ["--data-binary", "@-"]
+    result = subprocess.run(command, input=None if body is None else json.dumps(body),
+                            capture_output=True, text=True, timeout=40)
+    assert result.returncode == 0, "ops_transport_unconfirmed_no_replay"
+    payload, code = result.stdout.rsplit(chr(10), 1)
+    assert code in ("200", "202"), "ops_http_" + code
+    return json.loads(payload)
 
 def summarize(job):
     log = job.get("log", "")
@@ -40,6 +50,17 @@ def selftest():
         {"class": "RuntimeError", "reason": "redacted_message"}]
     assert "secret" not in json.dumps(result)
     assert ORIGINAL_RUN in AUDIT_COMMAND and "--qualify" not in AUDIT_COMMAND
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    with patch.dict(os.environ, {"QUALIFICATION_OPS_TOKEN": "fixture-token"}):
+        with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout='{"ok":true}'+chr(10)+'200')) as run:
+            assert api("/api/catalog") == {"ok": True}
+            assert run.call_count == 1
+        with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout='{}'+chr(10)+'403')) as run:
+            try: api("/api/shell", {"command": AUDIT_COMMAND, "confirm": True})
+            except AssertionError as exc: assert str(exc) == "ops_http_403"
+            else: raise AssertionError("nonaccepted_diagnostic_admitted")
+            assert run.call_count == 1
     print("QUALIFICATION_FAILURE_READONLY_SELFTEST=PASS")
 
 def main():
