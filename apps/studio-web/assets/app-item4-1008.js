@@ -353,7 +353,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1123-classification-progress-3437";
+  const BUILD_ID = "item4-0.6.1124-ideas-action-grid";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18188,7 +18188,7 @@ function timedScriptAssetLabel(asset, index) {
     if(!ideaInlineModeAllowed(idea)) return "";
     const busy=ideaModeInFlight.has(idea.id), name="idea-mode-"+escapeHtml(idea.id);
     const choice=(mode,label,enabled)=>`<label class="idea-mode-choice"><span>${label}</span><input type="radio" name="${name}" value="${mode}" data-idea-mode="${escapeHtml(idea.id)}"${idea.production_mode===mode?" checked":""}${busy||!enabled?" disabled":""}></label>`;
-    return `<fieldset class="idea-inline-watch idea-inline-mode"><legend>Production mode</legend>${choice("manual","On Hold / Manual",idea.production_mode_manual_eligible===true)} ${choice("automatic","Auto",idea.production_mode_auto_eligible===true)}<div class="subtle">${busy?"Saving…":idea.is_on_hold?"Lifecycle hold is separate and remains in place.":!idea.production_mode?"Mode not yet reconciled.":""}</div></fieldset>`;
+    return `<fieldset class="idea-inline-mode"><legend class="idea-mode-legend">Production mode</legend><div class="idea-mode-segments">${choice("manual","Hold",idea.production_mode_manual_eligible===true)} ${choice("automatic","Auto",idea.production_mode_auto_eligible===true)}</div><div class="subtle">${busy?"Saving…":idea.is_on_hold?"Lifecycle hold is separate and remains in place.":!idea.production_mode?"Mode not yet reconciled.":""}</div></fieldset>`;
   }
   async function changeIdeaModeFromRow(ideaId,mode) {
     const idea=ideaFromCache(ideaId);
@@ -18294,7 +18294,7 @@ function timedScriptAssetLabel(asset, index) {
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div><div class="subtle">${value(r.summary, "")}${r.created_at ? `${r.summary ? " · " : ""}Created ${dateValue(r.created_at)}` : ""}</div>${assetPlan}</td><td>${badge(ideaStatusLabel(r))}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions">${promote}<div class="idea-row-action-stack"><button type="button" class="manage-button" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineModeHtml(r)}${ideaInlineWatchHtml(r)}${findImages}${timeline}${deleteAction}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div><div class="subtle">${value(r.summary, "")}${r.created_at ? `${r.summary ? " · " : ""}Created ${dateValue(r.created_at)}` : ""}</div>${assetPlan}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div></td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
