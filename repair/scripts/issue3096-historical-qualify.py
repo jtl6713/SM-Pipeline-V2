@@ -52,6 +52,28 @@ def qualification_clock():
       "canonical_observation_time_unverified")
     return observed
 
+def planned_seconds(r,parent,fps):
+    frames=r.get("render_total_frames") or (r.get("selected_assets") or {}).get("target_total_frames")
+    if frames:
+        require(fps>0 and math.isfinite(float(frames)) and float(frames)>0,"approved_target_duration_invalid")
+        return float(frames)/fps
+    # Legacy companion Stories have their own explicit plan; the parent's
+    # narration length belongs to the main video. Do not infer intent from
+    # measured bytes or a generic renderer handoff note mentioning Stories.
+    notes=(r.get("error_messages") or {}).get("Output_Notes","")
+    if r.get("platform_output_type") in {"Instagram Story","Facebook Story"} and "Companion 10-second Story teaser from the first photo" in notes:
+        return 10.0
+    return (parent.get("extras") or {}).get("Content_Duration")
+
+def owned_asset(a,profile):
+    return a.get("active") is True and a.get("do_not_use") is False and (a.get("metadata") or {}).get("rights_status")=="Owned" and (a.get("metadata") or {}).get("content_profile_airtable_id")==profile
+
+def original_variant(c,a,profile):
+    source=c.get("source_asset_id")
+    transfer=(a.get("metadata") or {}).get("studio_transfer_id","")
+    return bool(owned_asset(a,profile) and c.get("source")=="studio_platform_variant" and c.get("aspect_ratio")=="4:5" and
+      isinstance(source,str) and re.fullmatch(r"[a-f0-9]{18}",source) and transfer.startswith("ITEM4-VARIANT-") and transfer.endswith("-"+source+"-4x5"))
+
 def video(r,parent,g,approved):
     fid=drive_id(r["final_file_url"]);owner(g,fid,approved)
     public=r.get("publish_asset_url") or r.get("studio_preview_url");data=cdn(public)
@@ -71,11 +93,9 @@ def video(r,parent,g,approved):
           [r.get("studio_effective_voiceover_mode"),r.get("studio_effective_background_music_mode"),ex.get("Include_Voiceover"),ex.get("Include_Background_Music")])
         require(not required or len(au)==1,"required_audio_missing")
         rate=vs[0].get("avg_frame_rate","0/1").split("/");fps=float(rate[0])/float(rate[1])
-        target=ex.get("Content_Duration")
+        target=planned_seconds(r,parent,fps)
         if target is not None:
             require(math.isfinite(float(target)) and float(target)>0 and abs(float(target)-duration)<=.5,"approved_target_duration_mismatch")
-        frames=r.get("render_total_frames") or (r.get("selected_assets") or {}).get("target_total_frames")
-        if frames:require(fps>0 and abs(float(frames)/fps-duration)<=.5,"approved_target_duration_mismatch")
         cmd=["ffmpeg","-v","info","-xerror","-nostdin","-i",str(path),"-map","0:v:0","-map","0:a?"]
         if au:cmd+=["-af","volumedetect"]
         decoded=subprocess.run(cmd+["-f","null","-"],capture_output=True,check=True,timeout=120)
@@ -106,8 +126,10 @@ def gallery(r,g,profile):
           (f.get("Approved For Final") is True or f.get("Review Status")=="Final Approved"),"gallery_approval_identity_order_changed")
         require(not any(f.get(k) not in (None,False,"","null","{}","[]",{},[]) for k in ["IG_Child_Container_ID","FB_Photo_ID","IG_Child_Container_Response_JSON","FB_Photo_Response_JSON"]),"gallery_saved_provider_operation")
         a=one("media_assets",{"airtable_record_id":"eq."+family},"airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata")
-        require(a.get("active") is True and a.get("do_not_use") is False and a.get("google_drive_file_id")==fid and
-          a.get("metadata",{}).get("rights_status")=="Owned" and a.get("metadata",{}).get("content_profile_airtable_id")==profile,"gallery_source_ownership_unverified")
+        require(owned_asset(a,profile),"gallery_source_ownership_unverified")
+        if a.get("google_drive_file_id")!=fid:
+            variant=one("media_assets",{"google_drive_file_id":"eq."+str(fid)},"airtable_record_id,active,do_not_use,google_drive_file_id,metadata")
+            require(original_variant(c,variant,profile),"gallery_owned_variant_lineage_unverified")
         owner(g,fid);data=cdn(url)
         with Image.open(io.BytesIO(data)) as im:im.verify()
         with Image.open(io.BytesIO(data)) as im:
@@ -146,6 +168,18 @@ def preflight(r,t,profile,now):
     require(approved and stamp(approved)<=stamp(r["scheduled_post_date"]),"original_approval_timestamp_required")
     return approved
 def selftest():
+    parent={"extras":{"Content_Duration":30}}
+    notes={"Output_Notes":"Companion 10-second Story teaser from the first photo"}
+    assert planned_seconds({"platform_output_type":"Facebook Story","error_messages":notes},parent,30)==10
+    assert planned_seconds({"platform_output_type":"YouTube Short","error_messages":notes},parent,30)==30
+    assert planned_seconds({"platform_output_type":"Facebook Story","error_messages":{"Output_Notes":"render the 15-second Story teaser"}},parent,30)==30
+    assert planned_seconds({"selected_assets":{"target_total_frames":1812}},parent,30)==60.4
+    variant={"active":True,"do_not_use":False,"metadata":{"rights_status":"Owned","content_profile_airtable_id":"profile","studio_transfer_id":"ITEM4-VARIANT-fill-crop-v2-recAAAAAAAAAAAAAA-c09b4ceb003b481aa5-4x5"}}
+    source={"source":"studio_platform_variant","aspect_ratio":"4:5","source_asset_id":"c09b4ceb003b481aa5"}
+    assert original_variant(source,variant,"profile")
+    assert not original_variant({**source,"source_asset_id":"d09b4ceb003b481aa5"},variant,"profile")
+    assert not original_variant(source,variant,"other_profile")
+    assert not original_variant(source,{**variant,"do_not_use":True},"profile")
     require(drive_id("https://drive.google.com/file/d/12345678901234567890/view")=="12345678901234567890","drive_parser")
     for url in ["http://drive.google.com/file/d/12345678901234567890/view","https://evil.example/file/d/12345678901234567890/view"]:
         try:drive_id(url)
@@ -214,7 +248,13 @@ def main(args):
     require(h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_runner_output_read_source")=="supabase","canonical_runner_unverified")
     manifest=json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     require(manifest["schema"]=="3096-historical-backlog-inventory-v1" and manifest["owner_authorization_comment"]==7264651050,"owner_scope_invalid")
-    targets=manifest["targets"][args.offset:args.offset+50];require(0<len(targets)<=50,"bounded_batch_required")
+    scope=manifest["targets"]
+    if args.outputs:
+        require(args.offset==0 and re.fullmatch(r"[0-9]+(?:,[0-9]+)*",args.outputs) is not None,"invalid_exact_output_scope")
+        requested=[int(v) for v in args.outputs.split(",")]
+        require(0<len(requested)<=50 and len(set(requested))==len(requested) and set(requested)<={t["output"] for t in scope},"output_scope_not_in_frozen_inventory")
+        scope=[t for t in scope if t["output"] in requested]
+    targets=scope[args.offset:args.offset+50];require(0<len(targets)<=50,"bounded_batch_required")
     # Retained local ledgers are loaded ONCE. Missing historical rows are inconclusive;
     # any positive match is excluded rather than retried, even if an old job failed.
     jobs=[]
@@ -269,7 +309,7 @@ def main(args):
       "schedule_writes":0,"provider_publish_writes":0},separators=(",",":")))
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--manifest");p.add_argument("--offset",type=int,choices=list(range(0,1000,50)),default=0)
-    p.add_argument("--commit");p.add_argument("--run");p.add_argument("--qualify",action="store_true");a=p.parse_args()
+    p.add_argument("--commit");p.add_argument("--run");p.add_argument("--outputs");p.add_argument("--qualify",action="store_true");a=p.parse_args()
     if a.self_test:selftest()
     else:
         require(bool(re.fullmatch(r"[a-f0-9]{40}",a.commit or "")) and bool(re.fullmatch(r"[0-9]+",a.run or "")),"immutable_main_identity_required")
