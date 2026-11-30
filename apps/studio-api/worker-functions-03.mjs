@@ -4670,13 +4670,13 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
         || (m.classification_recovery_attempt === "fresh_visual_v1" && m.classification_status === "Processing" && m.classification_execution_state === "active"));
   });
   const historicalIds = new Set(historical.map(row => row.airtable_record_id));
-  const candidates = [...legacy, ...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2), ...historical];
+  const candidates = [...legacy, ...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2)].filter(row => !historicalIds.has(row.airtable_record_id));
   const results = [];
   for (const row of candidates) {
     if (results.length >= cap) break;
     const id = row.airtable_record_id;
     const meta = row.metadata || {};
-    const freshRecovery = historicalIds.has(id);
+    const freshRecovery = false;
     if (!/^rec[A-Za-z0-9]+$/.test(id || "") || (!freshRecovery && meta.classification_execution_state === "review") || String(meta.studio_transfer_id || "").startsWith("ITEM4-VARIANT-")) continue;
     const eligibleIntake = !meta.content_profile_airtable_id && health.recovery_read_only !== true
       && (String(meta.intake_batch_id || "").endsWith("-AssetIntake") || legacyIds.includes(id));
@@ -4688,6 +4688,25 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
       results.push({ id, key: freshRecovery ? "QA_A3_FRESH_VISUAL_3462" : "A3_DURABLE_ADMISSION", accepted: admitted.ok && payload?.status !== "error" });
     } catch {
       results.push({ id, key: "A3_DURABLE_ADMISSION", accepted: false });
+    }
+  }
+  // One request queues up to 24 historical IDs rather than 5 individual requests per 5 minutes.
+  // Normal intake is admitted first and retains its original cap. Runner independently
+  // revalidates the signature, durable ledger, owner, source and holds for every asset.
+  const historicalBatch = [...new Set(historical.filter(row => {
+    const m = row.metadata || {};
+    return /^rec[A-Za-z0-9]+$/.test(row.airtable_record_id || "")
+      && !String(m.studio_transfer_id || "").startsWith("ITEM4-VARIANT-")
+      && (!m.content_profile_airtable_id || active.has(m.content_profile_airtable_id));
+  }).map(row => row.airtable_record_id))].slice(0, 24);
+  if (historicalBatch.length) {
+    try {
+      const { response: admitted, payload } = await item4PulsePipelineStage(env, "a3", {
+        extra: { record_ids: historicalBatch, trigger_a4: false, wait_for_next: false, drain: false, background: true },
+      }, "A3");
+      results.push({ key: "QA_A3_FRESH_VISUAL_3462", ids: historicalBatch, accepted: admitted.ok && payload?.status !== "error" });
+    } catch {
+      results.push({ key: "QA_A3_FRESH_VISUAL_3462", ids: historicalBatch, accepted: false });
     }
   }
   return results;
