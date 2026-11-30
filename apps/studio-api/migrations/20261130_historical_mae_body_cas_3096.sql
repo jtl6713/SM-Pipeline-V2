@@ -69,7 +69,7 @@ RETURNS TABLE(id uuid) LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET 
 DECLARE expected_keys constant text[]:=ARRAY['id','airtable_record_id','content_profile_id','content_item_id','platform','platform_output_type','updated_at','output_status','review_status','publish_status','publish_method','do_not_publish','auto_publish_enabled','test_run_id','scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','published_at','platform_post_url','platform_publish_response','publish_next_retry_at','asset_set_revision','error_messages','render_status','final_file_url','publish_asset_url','publish_hold_reason','publish_hold_released_at','publish_hold_set_at','output_number','content_item_airtable_id','studio_output_type','aspect_ratio','output_title','output_caption','studio_preview_url','selected_assets','render_clip_list','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode','platform_publish_response_text','publish_retry_eligible','ig_carousel_status','fb_publish_status','tiktok_draft_status','youtube_stage','assets_ready_count'];
  patch_keys constant text[]:=ARRAY['scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','updated_at','error_messages'];
  observed public.platform_outputs%ROWTYPE; locked_row public.platform_outputs%ROWTYPE; proposed public.platform_outputs%ROWTYPE;
- proof jsonb; receipt jsonb; prior jsonb; k constant text:='Studio_3096_Historical_MAE_Receipt';
+ proof jsonb; receipt jsonb; prior jsonb; receipt_key constant text:='Studio_3096_Historical_MAE_Receipt';
 BEGIN
  IF jsonb_typeof(p_expected) IS DISTINCT FROM 'object' OR NOT(p_expected ?& expected_keys)
  OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_expected) k WHERE NOT(k=ANY(expected_keys)))
@@ -78,7 +78,7 @@ BEGIN
  IF observed.id IS NULL THEN RETURN; END IF;
  SELECT o.* INTO locked_row FROM public.platform_outputs o WHERE o.id=observed.id FOR UPDATE;
  IF NOT FOUND OR EXISTS(SELECT 1 FROM unnest(expected_keys) k
-   WHERE to_jsonb(locked_row)->k IS DISTINCT FROM to_jsonb(observed)->k) THEN RETURN; END IF;
+   WHERE to_jsonb(locked_row)->receipt_key IS DISTINCT FROM to_jsonb(observed)->receipt_key) THEN RETURN; END IF;
  IF locked_row.review_status IS DISTINCT FROM 'Approved' OR locked_row.output_status IS DISTINCT FROM 'Approved for Publishing'
  OR locked_row.do_not_publish IS DISTINCT FROM false OR locked_row.auto_publish_enabled IS DISTINCT FROM true
  OR locked_row.publish_retry_eligible IS FALSE OR locked_row.publish_method IS DISTINCT FROM 'Automated'
@@ -121,14 +121,14 @@ BEGIN
  OR proof->'technical'->>'source_ownership' IS DISTINCT FROM 'true'
  OR jsonb_typeof(proof->'technical'->'sha256') IS DISTINCT FROM 'array'
  OR jsonb_array_length(proof->'technical'->'sha256')<1
- OR proof->'media' IS DISTINCT FROM (SELECT jsonb_object_agg(k,to_jsonb(locked_row)->k) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) k)
+ OR proof->'media' IS DISTINCT FROM (SELECT jsonb_object_agg(k,to_jsonb(locked_row)->receipt_key) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) k)
  OR NOT EXISTS(SELECT 1 FROM public.content_profiles p WHERE p.id=locked_row.content_profile_id
  AND p.airtable_record_id=proof->>'profile_record_id'
  AND p.airtable_record_id IN ('recT2rbKX3MF7cVFU','recF7UAn0LkMZZrWZ','recgtK8Z7eNADNtVy','recpNlNn6U6eq0M9r'))
  THEN RETURN; END IF;
- receipt:=proposed.error_messages->k;prior:=locked_row.error_messages->k;
- IF (locked_row.error_messages-'Studio_3096_Historical_Qualification'-k) IS DISTINCT FROM proof->'original_history'
- OR (proposed.error_messages-k) IS DISTINCT FROM (locked_row.error_messages-k)
+ receipt:=proposed.error_messages->receipt_key;prior:=locked_row.error_messages->receipt_key;
+ IF (locked_row.error_messages-'Studio_3096_Historical_Qualification'-receipt_key) IS DISTINCT FROM proof->'original_history'
+ OR (proposed.error_messages-receipt_key) IS DISTINCT FROM (locked_row.error_messages-receipt_key)
  OR receipt->>'version' IS DISTINCT FROM '3096-historical-mae-v1'
  OR receipt->>'authorization_comment' IS DISTINCT FROM '7264651050'
  OR receipt->>'output_record_id' IS DISTINCT FROM locked_row.airtable_record_id

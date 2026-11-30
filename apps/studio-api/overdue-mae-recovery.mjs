@@ -330,6 +330,39 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
 }
 
 
+// Finish only a proven durable commit. This never reserves another slot or
+// retries an ambiguous write. Canonical row, immutable history and ledger agree.
+export async function finalizeHistoricalPendingMae(env,id,{now=Date.now}={},deps={}){
+ const bucket=env.STUDIO_MEDIA,read=deps.read||(async()=>(await factorySupabaseReservationRows(env,[id])).get(id));
+ const rest=deps.rest||((q,o)=>supabaseRest(env,q,o));
+ const lane=deps.readLane||(args=>readScheduleReservationLane(env,args));
+ const claim=deps.claim||((p,o)=>factoryBatchLock(bucket,p,o,now()));
+ const release=deps.release||((p,o)=>factoryBatchUnlock(bucket,p,o));
+ const lock=deps.lock||(fn=>withOutputApprovalLock(bucket,id,fn));
+ const before=await read(),owner="historical-mae-finalize-"+crypto.randomUUID();
+ if(!RECORD_ID.test(id)||!before?.profileId)return skip(id,"historical_pending_identity_required");
+ if(!await claim(before.profileId,owner))return skip(id,"overdue_mae_factory_profile_busy");
+ try{return await lock(async()=>{
+   const entry=await read(),r=entry?.row,receipt=r?.error_messages?.[HISTORICAL_RECEIPT];
+   if(receipt?.state!=="pending_commit")return skip(id,"historical_pending_receipt_required");
+   const proposed={...receipt,state:"committed"},check={...entry,row:{...r,error_messages:{...r.error_messages,[HISTORICAL_RECEIPT]:proposed}}};
+   const ledger=await lane({content_profile_id:entry.profileId,platform:r.platform});
+   if(!generalizedHistoricalEvidence(check,now(),{committed:true}).ok||!historicalLedgerMatches(entry,ledger,receipt)||
+      await (deps.fenceExists||(key=>bucket.get(key)))("studio/state/initial-publish-fence/v1/"+id+".json"))
+     return skip(id,"historical_pending_requires_reconciliation");
+   const latest=await read();
+   if(!historicalSame(latest?.row,r))return skip(id,"historical_pending_state_changed");
+   const rows=await writeHistoricalMaeSchedule(rest,r,{scheduled_post_date:r.scheduled_post_date,
+     studio_scheduled_at:r.studio_scheduled_at,youtube_scheduled_publish_at:r.youtube_scheduled_publish_at,
+     updated_at:new Date(now()).toISOString(),error_messages:{...r.error_messages,[HISTORICAL_RECEIPT]:proposed}});
+   if(!Array.isArray(rows)||rows.length!==1||rows[0].id!==r.id)throw Error("overdue_mae_historical_pending_cas_unverified");
+   const after=await read(),afterLane=await lane({content_profile_id:entry.profileId,platform:r.platform});
+   if(!generalizedHistoricalEvidence(after,now(),{committed:true}).ok||!historicalLedgerMatches(after,afterLane,proposed))
+     throw Error("overdue_mae_historical_pending_readback_failed");
+   return {id,rescheduled:true,receipt_finalized:true,scheduled_for:r.scheduled_post_date};
+ });}finally{await release(before.profileId,owner);}
+}
+
 // Read-only classification before consuming the scarce recovery tick or checked
 // marker. The atomic transaction remains the only authority to acquire a lane.
 export function outageMaeLaneObservation(entry, status, historical=false) {
@@ -441,7 +474,7 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now}={},deps
 
 // Up to two sequential distinct-lane reservations per five-minute window, no provider calls. The exact
 // original authenticated approval is retained; pending commits are never replayed.
-export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now())}={}) {
+export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now()),finalizePending=(id,opts)=>finalizeHistoricalPendingMae(env,id,opts)}={}) {
   const maxBatch=env.STUDIO_3159_MAE_SINGLE_TRANSACTION==="true"?1:env.STUDIO_3096_MAE_BATCH_DISABLED==="true"?2:8;
   const scanLimit=120;
   const bodyCasFor=row=>env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"&&outageMaeBodyCasSupported(row);
@@ -450,6 +483,22 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   if(!Number.isFinite(at)||!Number.isInteger(horizonDays)||horizonDays<1||horizonDays>90)return {status:"unavailable",reason:"verified_schedule_context_required"};
   const upper=new Date(at-20*60000).toISOString();
   const query="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&studio_scheduled_at=not.is.null&scheduled_post_date=gte."+encodeURIComponent(WINDOWS_OUTAGE_STARTED_AT)+"&scheduled_post_date=lte."+encodeURIComponent(upper)+"&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video)&error_messages->SM_Factory_Supabase_Approval_Receipt=not.is.null&error_messages->"+OUTAGE_MAE_RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit="+scanLimit;
+  // Pending future reservations need receipt finalization, not another rebook.
+  if(env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"){
+    const pending=await rest("platform_outputs?error_messages->"+HISTORICAL_RECEIPT+"->>state=eq.pending_commit&select=airtable_record_id&order=updated_at.asc&limit=20");
+    if(!Array.isArray(pending))return {status:"unavailable",reason:"historical_pending_inventory_unavailable"};
+    for(const target of pending){
+      if(!RECORD_ID.test(target.airtable_record_id))continue;
+      const entry=(await read([target.airtable_record_id])).get(target.airtable_record_id);
+      const receipt=entry?.row?.error_messages?.[HISTORICAL_RECEIPT];
+      if(!receipt||!historicalLedgerMatches(entry,await readLane({content_profile_id:entry.profileId,platform:entry.row.platform}),receipt))continue;
+      const tick=Math.floor(at/300000),key=prefix+"tick/"+tick+".json";
+      const result=await bucket.put(key,JSON.stringify({id:target.airtable_record_id,slot:tick}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
+      if(!result)return {status:"budget_used"};
+      try{return await finalizePending(target.airtable_record_id,{now});}
+      catch(error){return {status:"transaction_unconfirmed_no_replay",...outageMaeSafeFailure(error)};}
+    }
+  }
   const list=await rest(query);
   if(!Array.isArray(list)||list.length>scanLimit)return {status:"unavailable",reason:"inventory_unverified"};
   // A finite archived cohort shares this same immutable recovery tick. Read

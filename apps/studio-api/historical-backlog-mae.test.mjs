@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -62,14 +62,14 @@ test("preserve public receipts, positive remote identities, active locks, disabl
   r=>r.error_messages[HISTORICAL_PROOF].original_scheduled_at="2026-11-30T01:00:00Z"];
  for(const mutate of mutations){const r=fixture();mutate(r);assert.equal(historicalEvidence(entry(r),at).ok,false);}
 });
-function harness({failCommit=false,wrongGeneration=false,staleCas=false,alreadyCommitted=false}={}){
+function harness({failCommit=false,wrongGeneration=false,staleCas=false,alreadyCommitted=false,finalReceiptConflict=false}={}){
  let row=fixture(),ledger=null,writes=0,claims=0;
  const read=async()=>entry(row);
  const deps={read,enabled:()=>true,claim:async()=>{claims++;return true;},release:async()=>{},lock:fn=>fn(),fenceExists:async()=>false,
   readLane:async()=>({ok:true,lane:{content_profile_id:profile,platform:"youtube"},recent_reservations:ledger?[ledger]:[]}),
   rest:async(q,opts)=>{if(!opts)return [];
     assert.equal(q,"rpc/studio_3096_historical_mae_body_cas");assert.equal(opts.method,"POST");
-    writes++;if(staleCas)return [];
+    writes++;if(staleCas||(finalReceiptConflict&&writes===2))return [];
     for(const k of HISTORICAL_CAS_KEYS)assert.deepEqual(opts.body.p_expected[k],row[k]);
     row={...row,...structuredClone(opts.body.p_patch)};return [{id:row.id}];},
   atomic:async(args,cb)=>{
@@ -141,4 +141,18 @@ test("shared recovery cron selects qualified historical rows only when explicitl
   assert.equal(attempts.length,enabled?1:0);
   if(enabled){assert.equal(attempts[0].opts.historicalBacklog,true);assert.equal(result.status,"rescheduled");}
  }
+});
+
+test("pending finalizer only completes an independently verified durable commit; never reserves again",async()=>{
+ const h=harness({finalReceiptConflict:true});
+ await assert.rejects(recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true},h.deps));
+ assert.equal(h.row.error_messages[HISTORICAL_RECEIPT].state,"pending_commit");
+ const originalSlot=h.row.scheduled_post_date,originalLedger=structuredClone(h.ledger);
+ const result=await finalizeHistoricalPendingMae({},id,{now:()=>at},h.deps);
+ assert.equal(result.receipt_finalized,true);assert.equal(h.row.scheduled_post_date,originalSlot);
+ assert.deepEqual(h.ledger,originalLedger);assert.equal(h.row.error_messages[HISTORICAL_RECEIPT].state,"committed");
+ const ambiguous=harness({failCommit:true});
+ await assert.rejects(recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true},ambiguous.deps));
+ const blocked=await finalizeHistoricalPendingMae({},id,{now:()=>at},ambiguous.deps);
+ assert.ok(blocked.skipped);assert.equal(ambiguous.writes,1);
 });
