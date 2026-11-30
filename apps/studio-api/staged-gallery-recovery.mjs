@@ -1,3 +1,4 @@
+import {HISTORICAL_RECEIPT,historicalEvidence,historicalLedgerMatches} from "./historical-backlog-mae.mjs";
 // #3159: temporary, narrow future-slot native gallery recovery. The general outage
 // fence and the normal broad provider reconciler remain unchanged.
 import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
@@ -53,14 +54,15 @@ export function stagedGalleryCandidate(entry, now, marker=null) {
     // original approval returned before provider planning. A missing note,
     // moved date, prior provider side effect or stale slot is never equivalent.
     const gate=assessFreshSupabasePublish(record,{nowMs:now,originalFutureHoldCutoff:GALLERY_STAGE_CUTOFF});
+    const generalized=gate.eligible&&gate.reason==="qualified_historical_mae_recovery"&&historicalEvidence(entry,now,{committed:true}).ok;
     const originalHold=gate.eligible&&gate.reason==="original_scheduled_hold_first_publish"&&exactOriginalScheduledHold(record);
     const auditedRebook=gate.eligible&&gate.reason==="audited_pre_schedule_hold_first_publish"&&val(record,"Studio_Overdue_MAE_Recovery_Receipt")?.state==="committed";
     if (now-due>FIVE || r.platform_post_url || r.platform_publish_response && Object.keys(r.platform_publish_response).length ||
-        Number(val(record,"Publish_Attempt_Count")||0)!==0 ||
-        !gate.eligible || !(gate.reason==="fresh_approved_due_unattempted" || originalHold || auditedRebook) ||
-        (Number(val(record,"Studio_Publish_Dispatch_Count")||0)!==0&&!originalHold&&!auditedRebook))
+        (!generalized&&Number(val(record,"Publish_Attempt_Count")||0)!==0) ||
+        !gate.eligible || !(gate.reason==="fresh_approved_due_unattempted" || originalHold || auditedRebook || generalized) ||
+        (Number(val(record,"Studio_Publish_Dispatch_Count")||0)!==0&&!originalHold&&!auditedRebook&&!generalized))
       return reject("not_fresh_first_dispatch");
-    return {ok:true,stage:ig?"ap0c":"fb0",due,initial:true,...(originalHold?{originalHold:true}:{}),...(auditedRebook?{auditedRebook:true}:{})};
+    return {ok:true,stage:ig?"ap0c":"fb0",due,initial:true,...(originalHold?{originalHold:true}:{}),...(auditedRebook?{auditedRebook:true}:{}),...(generalized?{historicalRecovery:true}:{})};
   }
   if (marker.version!=="3159-gallery-v1" || marker.output_record_id!==record.id ||
       marker.profile_id!==entry.profileId || marker.due_ms!==due ||
@@ -112,6 +114,7 @@ export function committedGalleryReservation(entry,lane){
   if(!r||lane?.ok!==true||lane.bypass||lane.quarantine||
      lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!==String(r.platform).toLowerCase()||
      !Array.isArray(lane.recent_reservations))return false;
+  if(r.error_messages?.[HISTORICAL_RECEIPT])return historicalLedgerMatches(entry,lane,r.error_messages[HISTORICAL_RECEIPT]);
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
   if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane);
   return matches.length===1&&matches[0].output_type===r.platform_output_type&&

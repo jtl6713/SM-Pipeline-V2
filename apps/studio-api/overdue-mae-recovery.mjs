@@ -1,4 +1,4 @@
-import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame } from "./historical-backlog-mae.mjs";
+import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame } from "./historical-backlog-mae.mjs";
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
 import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -106,7 +106,8 @@ export function outageMaeSelectorPreflight(row,{bodyCas=false}={}){
       profile_record_id:"rec00000000000000",platform:row.platform,output_type:row.platform_output_type,
       original_scheduled_at:"2026-11-28T00:00:00.000Z",original_approval_request_id:"00000000-0000-0000-0000-000000000000",
       original_approved_at:"2026-11-28T00:00:00.000Z",planned_at:"2026-11-29T00:00:00.000Z",
-      scheduled_for:"2027-01-01T00:00:00.000Z",time_zone:"America/Los_Angeles",state:"pending_commit"
+      scheduled_for:"2027-01-01T00:00:00.000Z",time_zone:"America/Los_Angeles",state:"pending_commit",
+      reservation_id:"x".repeat(220),owner_operation_id:"x".repeat(180),fencing_generation:Number.MAX_SAFE_INTEGER
     }}};
     try { overdueMaeExactSelector(row); overdueMaeExactSelector(preview); }
     catch(error) {
@@ -182,7 +183,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
   const enabled = deps.enabled || ((profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform));
   const atomic = deps.atomic || ((args,callbacks)=>runAtomicScheduleTransaction(env,args,callbacks,{maxWaitMs:2000}));
   const before = await read();
-  const checkHistorical=entry=>historicalEvidence(entry,now());
+  const checkHistorical=entry=>generalizedHistoricalEvidence(entry,now());
   const exactHistorical=(left,right)=>historicalSame(
     Object.fromEntries(HISTORICAL_CAS_KEYS.map(k=>[k,left?.[k]])),
     Object.fromEntries(HISTORICAL_CAS_KEYS.map(k=>[k,right?.[k]])));
@@ -321,7 +322,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
         overdueMaeSchedulePatch(pending,planned,"committed",now(),receiptKey),{bodyCas});
       if(!Array.isArray(updated)||updated.length!==1||updated[0].id!==pending.id)throw Error("overdue_mae_commit_receipt_cas_not_verified");
       verify(await read(),original,planned,"committed",receiptKey);
-      if(historicalBacklog&&!historicalEvidence(await read(),now(),{committed:true}).ok)
+      if(historicalBacklog&&!generalizedHistoricalEvidence(await read(),now(),{committed:true}).ok)
         throw Error("overdue_mae_historical_final_readback_failed");
       return {id,rescheduled:true,scheduled_for:planned.scheduled_for};
     });
@@ -475,7 +476,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   }
   const ids=[...new Set([...list.slice(0,20),...qualified,...archived,...list].map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))].slice(0,scanLimit);
   const generalizedFor=e=>env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&!!e?.row?.error_messages?.[HISTORICAL_PROOF];
-  const evidenceFor=(entry,at)=>generalizedFor(entry)?historicalEvidence(entry,at):historicalEvidencePresent(entry)?historicalEvidence(entry,at):outageUnattemptedEvidence(entry,at);
+  const evidenceFor=(entry,at)=>generalizedFor(entry)?generalizedHistoricalEvidence(entry,at):historicalEvidencePresent(entry)?historicalEvidence(entry,at):outageUnattemptedEvidence(entry,at);
   const historicalFor=e=>generalizedFor(e)||historicalEvidencePresent(e);
   const selectorFor=entry=>{
     if(generalizedFor(entry)){try{

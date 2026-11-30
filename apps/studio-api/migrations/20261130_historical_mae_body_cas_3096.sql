@@ -30,7 +30,11 @@ BEGIN
  'Studio_Render_Review_Hold_ID','Studio_Review_Hold_ID','Studio_Render_Review_Hold_Owner','Studio_Render_Review_Session_ID',
  'Studio_Review_Hold_Owner']) k WHERE nullif(btrim(locked_row.error_messages->>k),'') IS NOT NULL)
  THEN RETURN; END IF;
- IF proof->>'version' IS DISTINCT FROM '3096-historical-qualification-v1'
+ IF NOT(proof ?& ARRAY['version','authorization_comment','output_record_id','profile_record_id','checked_at','original_scheduled_at',
+ 'original_approval_at','source_commit','workflow_run','historical_nonpublication_proved','provider_disposition','technical','media','original_history'])
+ OR proof->>'original_approval_at' IS DISTINCT FROM coalesce(
+ locked_row.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'approved_at',locked_row.error_messages->>'Review_Decision_At')
+ OR proof->>'version' IS DISTINCT FROM '3096-historical-qualification-v1'
  OR proof->>'authorization_comment' IS DISTINCT FROM '7264651050'
  OR proof->>'output_record_id' IS DISTINCT FROM locked_row.airtable_record_id
  OR proof->>'historical_nonpublication_proved' IS DISTINCT FROM 'false'
@@ -98,7 +102,11 @@ BEGIN
  OR octet_length(p_expected::text)+octet_length(p_patch::text)>262144 THEN RETURN; END IF;
  proposed:=jsonb_populate_record(NULL::public.platform_outputs,p_patch);
  proof:=locked_row.error_messages->'Studio_3096_Historical_Qualification';
- IF proof->>'version' IS DISTINCT FROM '3096-historical-qualification-v1'
+ IF NOT(proof ?& ARRAY['version','authorization_comment','output_record_id','profile_record_id','checked_at','original_scheduled_at',
+ 'original_approval_at','source_commit','workflow_run','historical_nonpublication_proved','provider_disposition','technical','media','original_history'])
+ OR proof->>'original_approval_at' IS DISTINCT FROM coalesce(
+ locked_row.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'approved_at',locked_row.error_messages->>'Review_Decision_At')
+ OR proof->>'version' IS DISTINCT FROM '3096-historical-qualification-v1'
  OR proof->>'authorization_comment' IS DISTINCT FROM '7264651050'
  OR proof->>'output_record_id' IS DISTINCT FROM locked_row.airtable_record_id
  OR proof->>'historical_nonpublication_proved' IS DISTINCT FROM 'false'

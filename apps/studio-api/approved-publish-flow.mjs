@@ -209,7 +209,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
     archive.approved_caption===read("Output_Caption","output_caption") &&
     asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url")) &&
     /^https:\/\/media\.chicagoshining\.com\/studio\/previews\/rec[A-Za-z0-9]{14}\/(?:current\.mp4|jobs\/job-[A-Za-z0-9-]+\.mp4)$/.test(asset);
-  if (fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide) && !archivedReelReady) return block("facebook_slideshow_stage_not_fresh");
+  if (fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide) && !archivedReelReady && !(historicalRecovered&&fbSlide==="Video Ready"&&platform==="Facebook"&&asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url")))) return block("facebook_slideshow_stage_not_fresh");
 
   // A fresh record can still be incomplete. Never start a provider upload
   // merely because it is marked Ready to Publish.
