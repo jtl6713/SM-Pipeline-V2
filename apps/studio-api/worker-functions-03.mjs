@@ -4660,12 +4660,12 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
     "media_assets?active=eq.true&do_not_use=eq.false&asset_status=eq.Available&media_class=in.(Image,Graphic,Video)"
     + "&metadata->>rights_status=in.(Owned,Licensed)"
     + "&metadata->classification_reconciliation_audit->>reason=in.(legacy_attempt_outcome_unverified,provider_timeout_outcome_unverified,canonical_commit_unverified)"
-    + "&or=(and(metadata->>classification_status.eq.Classification%20Error,metadata->>classification_execution_state.eq.review,metadata->>classification_recovery_attempt.is.null),and(metadata->>classification_status.eq.Processing,metadata->>classification_execution_state.eq.active,metadata->>classification_recovery_attempt.eq.fresh_visual_v1))"
+    + "&or=(and(metadata->>classification_status.in.(Classification%20Error,Needs%20Classification),metadata->>classification_execution_state.eq.review,metadata->>classification_recovery_attempt.is.null),and(metadata->>classification_status.eq.Processing,metadata->>classification_execution_state.eq.active,metadata->>classification_recovery_attempt.eq.fresh_visual_v1))"
     + "&select=airtable_record_id,metadata&order=updated_at.asc,airtable_record_id.asc&limit=25");
   const historical = (Array.isArray(freshRows) ? freshRows : []).filter(row => {
     const m = row.metadata || {};
     return ["legacy_attempt_outcome_unverified", "provider_timeout_outcome_unverified", "canonical_commit_unverified"].includes(m.classification_reconciliation_audit?.reason)
-      && ((!m.classification_recovery_attempt && m.classification_status === "Classification Error" && m.classification_execution_state === "review")
+      && ((!m.classification_recovery_attempt && ["Classification Error", "Needs Classification"].includes(m.classification_status) && m.classification_execution_state === "review")
         || (m.classification_recovery_attempt === "fresh_visual_v1" && m.classification_status === "Processing" && m.classification_execution_state === "active"));
   });
   const historicalIds = new Set(historical.map(row => row.airtable_record_id));
