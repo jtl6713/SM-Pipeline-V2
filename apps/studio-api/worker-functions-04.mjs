@@ -12887,6 +12887,18 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
       producer = { automatic: false, reason: "Precise timing and media revisions require completed video renders on every output." };
     }
   }
+  // #3094: an unsupported Producer instruction must not silently move an
+  // automatic or unclassified Idea into the ordinary, manual-only editor.
+  // Check after interpretation/validation but before the first output mutation.
+  if (productionModeRoutingEnabled(env) && !producer?.automatic) {
+    assertManualListSchemaReady(env);
+    const owners = arrayOrEmpty(f(requestRecord, "Idea_Candidate"));
+    if (owners.length !== 1) throw new HttpError(409,"Factory revision needs an exact Idea owner; no outputs changed");
+    const ownerIdea = await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,owners[0]);
+    if (ownerIdea?.id !== owners[0] || !isExplicitManualIdea(ownerIdea)) {
+      throw new HttpError(409,"Automatic content requires a supported Factory Producer revision. Refine the revision instruction in Factory; no outputs changed.");
+    }
+  }
   const priorFeedback = factoryLatestReviewFeedback(f(requestRecord, "Production_Notes"));
   // Duplicate POSTs must not create another render after the request has entered
   // the persisted revision lifecycle. This is an exact replay check, not a
