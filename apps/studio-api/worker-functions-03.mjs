@@ -14629,6 +14629,43 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
       },
       tickCurrent:()=>Math.floor(Date.now()/300000)===slot});
   }
+  // #3466: arm the ordinary TikTok video only under the existing immutable
+  // first-send fence, exact committed reservation and unchanged canonical row.
+  // Never use this path to reset or replay an historical attempt.
+  if(gate.target==="TTD0"&&!gate.photoCount){
+    if(entry.row.platform!=="TikTok"||entry.row.platform_output_type!=="TikTok Video"||
+       !freshVideoReservationMatches(entry,await readScheduleReservationLane(env,{content_profile_id:entry.profileId,platform:"TikTok"})))
+      return {ok:false,skipped:"fresh_tiktok_video_reservation_unverified"};
+    const read=async id=>(await factorySupabaseApprovalRows(env,[id])).get(id);
+    const current=await read(entry.record.id);
+    if(!current||current.profileId!==entry.profileId||JSON.stringify(current.row)!==JSON.stringify(entry.row)||
+       !freshVideoEntryGate(current,Date.now()).ok||Math.floor(Date.now()/300000)!==slot)
+      return {ok:false,skipped:"fresh_tiktok_video_authority_changed"};
+    const row=current.row;
+    if(!["","Waiting for Schedule","Not Selected","Ready for Assets"].includes(String(row.tiktok_draft_status||"")))
+      return {ok:false,skipped:"fresh_tiktok_video_stage_not_initial"};
+    if(row.tiktok_draft_status!=="Ready for Assets"||row.publish_status!=="Ready to Publish"){
+      const result=await supabaseRest(env,"platform_outputs?id=eq."+encodeURIComponent(row.id)
+        +"&updated_at=eq."+encodeURIComponent(row.updated_at)
+        +"&platform=eq.TikTok&platform_output_type=eq.TikTok%20Video&render_status=eq.Rendered"
+        +"&publish_status=eq."+encodeURIComponent(row.publish_status)
+        +"&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&auto_publish_enabled=eq.true&do_not_publish=eq.false&test_run_id=is.null&published_at=is.null&publish_hold_reason=is.null"
+        +"&scheduled_post_date=eq."+encodeURIComponent(row.scheduled_post_date)
+        +"&studio_scheduled_at="+(row.studio_scheduled_at==null?"is.null":"eq."+encodeURIComponent(row.studio_scheduled_at))
+        +"&tiktok_draft_status="+(row.tiktok_draft_status==null?"is.null":"eq."+encodeURIComponent(row.tiktok_draft_status))
+        +"&select=id",{method:"PATCH",body:{tiktok_draft_status:"Ready for Assets",publish_status:"Ready to Publish",updated_at:new Date().toISOString()},
+          headers:{Prefer:"return=representation"}});
+      if(!Array.isArray(result)||result.length!==1||result[0].id!==row.id)
+        return {ok:false,skipped:"fresh_tiktok_video_arm_unconfirmed"};
+    }
+    const armed=await read(entry.record.id);
+    const omitArm=r=>Object.fromEntries(Object.entries(r||{}).filter(([k])=>!["updated_at","publish_status","tiktok_draft_status"].includes(k)));
+    if(!armed||armed.profileId!==entry.profileId||!freshVideoEntryGate(armed,Date.now()).ok||
+       armed.row.tiktok_draft_status!=="Ready for Assets"||armed.row.publish_status!=="Ready to Publish"||
+       JSON.stringify(omitArm(row))!==JSON.stringify(omitArm(armed.row))||Math.floor(Date.now()/300000)!==slot)
+      return {ok:false,skipped:"fresh_tiktok_video_arm_changed"};
+    return studioDispatchApprovedPublishNow(env,armed.record,OUTAGE_FRESH_VIDEO_PERMIT);
+  }
   // A historical prepared YT1 already has exact approved bytes and YT0 package.
   // Never run AP0/YT0 again or regenerate the caption; start only under both
   // verified immutable claims, the exact committed reservation, and the due window.
@@ -14710,7 +14747,7 @@ export async function studioDispatchApprovedPublishNow(env, record, outagePermit
   if (plan.target === "TTD0" && pipelineStageBackend(env, "TTD0").mode === "python") {
     const prepared = await studioPulseTtd0(env, record);
     if (!prepared.ok || prepared.skipped || !prepared.needs_init) {
-      if (prepared.ok && prepared.skipped) {
+      if (prepared.ok && prepared.skipped && outagePermit!==OUTAGE_FRESH_VIDEO_PERMIT) {
         const next = await studioEnsureTiktokDraft(env, record);
         return { ...next, prepare: prepared, ap0, armed: [], plan, record };
       }
