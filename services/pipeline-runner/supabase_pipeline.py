@@ -1567,13 +1567,13 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         prior: dict[str, Any] = {}
         existing = _rest(
             cfg,
-            f"idea_candidates?airtable_record_id=eq.{record_id}&select=payload&limit=1",
+            f"idea_candidates?airtable_record_id=eq.{record_id}&select=airtable_record_id,payload,updated_at&limit=2",
             "GET",
             prefer="return=representation",
         )
         if capturing and (not isinstance(existing, list) or existing):
             raise RuntimeError("I1 mode capture requires a new Idea identity")
-        if not isinstance(existing, list):
+        if not isinstance(existing, list) or len(existing) > 1:
             raise RuntimeError("I1 Idea identity/watch inventory unavailable")
         row0 = existing[0] if existing else None
         if isinstance(row0, dict) and isinstance(row0.get("payload"), dict):
@@ -1611,16 +1611,26 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
             if not isinstance(row, dict) or row.get("airtable_record_id") != record_id or row.get("production_mode") != mode or row.get("production_source") != source:
                 # Never retry the insert on an ambiguous receipt.
                 raise RuntimeError(f"I1 Production mode receipt unverified for {record_id}")
-        elif watch:
-            _rest(cfg, "idea_candidates", "POST", [body], prefer="return=minimal")
-        else:
-            _rest(
-                cfg,
-                "idea_candidates?on_conflict=airtable_record_id",
-                "POST",
-                [body],
-                prefer="resolution=merge-duplicates,return=minimal",
+        elif row0:
+            # The candidate watch/scanner owns the same JSONB payload. Never
+            # overwrite its newer revision with this earlier snapshot.
+            from urllib.parse import quote
+            revision = row0.get("updated_at")
+            if row0.get("airtable_record_id") != record_id or not revision:
+                raise RuntimeError("I1 Idea revision unavailable; reload")
+            receipt = _rest(
+                cfg, f"idea_candidates?airtable_record_id=eq.{quote(record_id, safe='')}"
+                f"&updated_at=eq.{quote(str(revision), safe='')}&select=airtable_record_id,updated_at",
+                "PATCH", body, prefer="return=representation",
             )
+            if (not isinstance(receipt, list) or len(receipt) != 1 or
+                    receipt[0].get("airtable_record_id") != record_id or
+                    not receipt[0].get("updated_at")):
+                raise RuntimeError("I1 Idea revision changed or write unverified; reload")
+        else:
+            # Even a concurrent insert of a previously missing row must not
+            # merge-overwrite a watch set by the winning writer.
+            _rest(cfg, "idea_candidates", "POST", [body], prefer="return=minimal")
         batch_id = _first_record_link(merged.get("Idea_Batch"))
         if batch_id:
             _append_idea_to_batch(cfg, batch_id, record_id)
