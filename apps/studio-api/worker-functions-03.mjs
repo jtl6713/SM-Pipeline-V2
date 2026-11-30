@@ -1,6 +1,7 @@
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import {dispatchRestoredNativeTikTok} from "./restored-tiktok-native-dispatch.mjs";
 import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
+import {ordinaryTikTokPhotoMatches,verifyOrdinaryTikTokOwner} from "./ordinary-tiktok-photo-guard.mjs";
 import {factorySupabaseApprovalRows} from "./factory-supabase-approval.mjs";
 import { commitCandidateMedia, candidateUploadEligible } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
@@ -14608,12 +14609,12 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
       JSON.stringify(JSON.parse(await tick.text()))!==JSON.stringify({id:entry.record.id,stage:"fresh-video-initial",slot}))
     return {ok:false,skipped:"fresh_video_capability_unverified"};
   if(gate.photoCount){
-    if(env.STUDIO_3096_NATIVE_TIKTOK_RESTORED_ENABLED!=="true")return {ok:false,skipped:"restored_native_photo_disabled"};
+    if(!gate.ordinaryPhoto&&env.STUDIO_3096_NATIVE_TIKTOK_RESTORED_ENABLED!=="true")return {ok:false,skipped:"restored_native_photo_disabled"};
     if(!freshVideoReservationMatches(entry,await readScheduleReservationLane(env,{content_profile_id:entry.profileId,platform:"TikTok"})))return {ok:false,skipped:"exact_committed_reservation_unverified"};
     const read=async id=>(await factorySupabaseApprovalRows(env,[id])).get(id);
     const stages={ttd0:studioPulseTtd0,ttd1:studioPulseTtd1,ttd2:studioPulseTtd2,ttd3:studioPulseTtd3};
     return dispatchRestoredNativeTikTok(entry,gate,{read,validate:freshVideoEntryGate,
-      photoReady:current=>verifyRestoredTikTokPhotoPackage(current,{rest:(q,o)=>supabaseRest(env,q,o)}),
+      photoReady:current=>gate.ordinaryPhoto?ordinaryTikTokPhotoMatches(current):verifyRestoredTikTokPhotoPackage(current,{rest:(q,o)=>supabaseRest(env,q,o)}),
       arm:row=>supabaseRest(env,"platform_outputs?id=eq."+encodeURIComponent(row.id)
         +"&updated_at=eq."+encodeURIComponent(row.updated_at)
         +"&publish_status=eq."+encodeURIComponent(row.publish_status)
@@ -14623,7 +14624,7 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
         +"&select=id",{method:"PATCH",body:{tiktok_draft_status:"Ready for Assets",publish_status:"Ready to Publish",updated_at:new Date().toISOString()},
           headers:{Prefer:"return=representation"}}),
       pulse:async(stage,record)=>{
-        if(stage==="ttd1"&&!await verifyRestoredTikTokOwner(entry,{rest:(q,o)=>supabaseRest(env,q,o)}))
+        if(stage==="ttd1"&&!await (gate.ordinaryPhoto?verifyOrdinaryTikTokOwner:verifyRestoredTikTokOwner)(entry,{rest:(q,o)=>supabaseRest(env,q,o)}))
           return {ok:false,skipped:"restored_native_provider_owner_unverified"};
         return stages[stage](env,record);
       },
