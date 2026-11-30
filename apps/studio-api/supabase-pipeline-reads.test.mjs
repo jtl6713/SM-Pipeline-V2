@@ -6906,3 +6906,20 @@ test("immutable observation validates expiry, row counts, and exact page identit
    await assert.rejects(listSupabaseExceptionObservationPage(env,o,{scope:"all"}),/Invalid frozen observation row/);
  }finally{globalThis.fetch=original;}
 });
+
+test("#3096 overdue triage reads authoritative typed hold reason, including explicit null",async()=>{
+ const saved=globalThis.fetch,calls=[];
+ globalThis.fetch=async url=>{
+  calls.push(String(url));
+  return {ok:true,async text(){return JSON.stringify([
+   {airtable_record_id:"recAAAAAAAAAAAAAA",output_number:101,publish_hold_reason:"Retained quality reason",error_messages:{Publish_Hold_Reason:"stale"}},
+   {airtable_record_id:"recBBBBBBBBBBBBBB",output_number:102,publish_hold_reason:null,error_messages:{Publish_Hold_Reason:"stale released reason"}},
+  ]);}};
+ };
+ try{
+  const p=await listSupabaseDeskHealPage({SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"fixture-only"},{kind:"approved_past_due_all",cutoffIso:"2026-11-29T22:00:00Z"});
+  assert.match(calls[0],/select=[^&]*publish_hold_reason/);
+  assert.equal(p.records[0].fields.Publish_Hold_Reason,"Retained quality reason");
+  assert.equal(p.records[1].fields.Publish_Hold_Reason,null);
+ }finally{globalThis.fetch=saved;}
+});
