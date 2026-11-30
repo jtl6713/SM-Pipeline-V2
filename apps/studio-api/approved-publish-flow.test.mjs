@@ -219,7 +219,7 @@ test("#3096 MAE plan fails closed on incomplete occupancy, receipt or prior prov
   assert.equal(planAuditedEarlyHoldMaeReschedule(row,options).ok,false);
 });
 
-function recoveryHarness({existingFence=false,failCommit=false,changed=false,profileBusy=false}={}) {
+function recoveryHarness({existingFence=false,failCommit=false,changed=false,profileBusy=false,missingIdentity=false,wrongGeneration=false}={}) {
   const original=reconciledEarlyHold();
   delete original.fields.Studio_Overdue_MAE_Recovery_Receipt;
   original.fields.Scheduled_Post_Date=original.fields.Studio_Early_Hold_Original_Scheduled_At;
@@ -251,14 +251,19 @@ function recoveryHarness({existingFence=false,failCommit=false,changed=false,pro
     atomic:async (args,cb)=>{
       events.push("atomic_reserve");
       assert.equal(args.content_profile_id,profileId);
-      const plan=await cb.plan({occupied_reservations:[]});
+      const reservation_id=id+"::"+args.owner_operation_id, fencing_generation=7;
+      const plan=await cb.plan(missingIdentity?{occupied_reservations:[]}:{
+        occupied_reservations:[],reservation_id,fencing_generation,
+        token:{...args,reservation_id,fencing_generation}});
+
       await cb.write(plan,{});
       const pending=entry().record;
       assert.equal(assessFreshSupabasePublish(pending,{nowMs:Date.parse(plan.selectedIso)}).eligible,false);
       assert.equal(Date.parse(await cb.verify()),Date.parse(plan.selectedIso));
       if(failCommit)throw Error("test_commit_failed");
       events.push("atomic_commit");
-      return {atomic_schedule:true,commit:{committed:true}};
+      return {atomic_schedule:true,commit:{committed:true},reservation_id,
+        fencing_generation:wrongGeneration?fencing_generation+1:fencing_generation};
     },
   };
   return {id,events,writes,entry,deps};
@@ -279,6 +284,24 @@ test("#3096 exact atomic recovery reserves then independently confirms committed
   for(const patch of h.writes)for(const field of ["review_status","output_status","publish_status","auto_publish_enabled","do_not_publish","published_at","platform_post_url"])
     assert.ok(!(field in patch),field);
 });
+test("#3096 receipts bind the exact reservation and reject missing or mismatched generations",async()=>{
+  const good=recoveryHarness();
+  await recoverAuditedOverdueMae({},good.id,{horizonDays:30,now:()=>nowMs},good.deps);
+  const [pending,committed]=good.writes.map(p=>p.error_messages.Studio_Overdue_MAE_Recovery_Receipt);
+  assert.equal(pending.reservation_id,committed.reservation_id);
+  assert.equal(pending.fencing_generation,7);
+  assert.equal(committed.fencing_generation,7);
+  assert.equal(pending.owner_operation_id,committed.owner_operation_id);
+  assert.ok(pending.reservation_id.endsWith(pending.owner_operation_id));
+  const missing=recoveryHarness({missingIdentity:true});
+  await assert.rejects(recoverAuditedOverdueMae({},missing.id,{horizonDays:30,now:()=>nowMs},missing.deps),/reservation_identity_required/);
+  assert.equal(missing.writes.length,0);
+  const wrong=recoveryHarness({wrongGeneration:true});
+  await assert.rejects(recoverAuditedOverdueMae({},wrong.id,{horizonDays:30,now:()=>nowMs},wrong.deps),/reservation_commit_unverified/);
+  assert.equal(wrong.writes.length,1);
+  assert.equal(wrong.entry().row.error_messages.Studio_Overdue_MAE_Recovery_Receipt.state,"pending_commit");
+});
+
 test("#3096 recovery never replays a prior dispatch or an ambiguous schedule transaction",async()=>{
   for(const flags of [{existingFence:true},{profileBusy:true}]){
     const h=recoveryHarness(flags);const result=await recoverAuditedOverdueMae({},h.id,{horizonDays:30,now:()=>nowMs},h.deps);
