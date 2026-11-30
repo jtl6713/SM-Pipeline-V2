@@ -216,7 +216,7 @@ test("#3466 ordinary TikTok video uses the normal fifteen-minute lead without hi
   const l=lane();l.lane.platform="tiktok";l.recent_reservations[0].output_type="TikTok Video";
   const h=harness();h.deps.now=()=>start;h.deps.read=async()=>e;h.deps.reservation=async()=>l;h.deps.target=()=>"TTD0";
   h.deps.rest=async query=>{
-    assert.ok(query.includes("and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(due)+")"));
+    assert.ok(query.includes("and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(new Date(due).toISOString())+")"));
     assert.ok(query.includes("and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(new Date(start).toISOString())+")"));
     return [{airtable_record_id:id}];
   };
