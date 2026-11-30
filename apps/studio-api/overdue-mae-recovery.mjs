@@ -202,7 +202,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
         owner_operation_id:(outageUnattempted===true?"outage-mae-3159:":"overdue-mae-3096:")+id+":"+String(row.scheduled_post_date),
       },{
         legacy:async()=>{throw Error("overdue_mae_atomic_lane_required");},
-        plan:async({occupied_reservations=[]})=>{
+        plan:async({occupied_reservations=[],token,reservation_id,fencing_generation})=>{
           const entry = await read();
           original = entry?.row;
           if (!original || original.id !== row.id || original.updated_at !== row.updated_at
@@ -249,6 +249,13 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
           const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete};
           planned=outageUnattempted===true?planOutageUnattemptedMaeReschedule(entry,planningContext):planAuditedEarlyHoldMaeReschedule(entry.record,planningContext);
           if(!planned.ok)throw Error(planned.reason);
+          // Bind pending and committed evidence to the same durable operation.
+          // Missing identity is a pre-write failure; never infer it from a date.
+          if(!reservation_id||!Number.isSafeInteger(fencing_generation)||fencing_generation<1||
+             token?.platform_output_record_id!==id||!token.owner_operation_id)
+            throw Error("overdue_mae_reservation_identity_required");
+          planned.receipt={...planned.receipt,reservation_id,fencing_generation,
+            owner_operation_id:token.owner_operation_id};
           return {action:"move",previousIso:original.scheduled_post_date,selectedIso:planned.scheduled_for};
         },
         write:async(_plan,{signal})=>{
@@ -262,7 +269,9 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
       });
       // Never finalize an unobserved, previously committed operation here:
       // an ambiguous earlier transaction requires explicit reconciliation.
-      if (!result?.atomic_schedule || result.already_committed || !planned || !original || !result.commit)
+      if (!result?.atomic_schedule || result.already_committed || !planned || !original || !result.commit ||
+          result.reservation_id!==planned.receipt.reservation_id ||
+          result.fencing_generation!==planned.receipt.fencing_generation)
         throw Error("overdue_mae_reservation_commit_unverified");
       const pending = verify(await read(),original,planned,"pending_commit",receiptKey);
       const updated = await writeExactMaeSchedule(rest,pending,
