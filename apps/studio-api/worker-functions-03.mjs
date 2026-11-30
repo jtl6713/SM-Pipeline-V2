@@ -4623,13 +4623,27 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
   if (!Array.isArray(rows)) return [];
   const profiles = await listContentProfileRecords(env);
   const active = new Set((profiles || []).filter(p => f(p, "Active") === true).map(p => p.id));
+  // Shared Drive intake can acquire a profile only in the normal admission mode.
+  // A3 validates exact provenance, screening, and one matching active market.
+  const unassigned = health.recovery_read_only === true ? [] : await supabaseRest(env,
+    "media_assets?active=eq.true&do_not_use=not.is.true&asset_status=eq.Available&media_class=eq.Image"
+    + "&metadata->>drive_access_status=eq.Public&metadata->>classification_status=eq.Needs%20Classification"
+    + "&metadata->>intake_batch_id=like.*-AssetIntake"
+    + "&or=(metadata->>content_profile_airtable_id.is.null,metadata->>content_profile_airtable_id.eq.)"
+    + "&or=(metadata->>classification_execution_state.is.null,metadata->>classification_execution_state.eq.queued)"
+    + "&metadata->>potential_match_notes=like.QA-ASSET-THIRD-PARTY-OVERLAY%3A%20CLEAN*"
+    + "&select=airtable_record_id,metadata&order=updated_at.asc,airtable_record_id.asc&limit=10");
+  const auto = Array.isArray(unassigned) ? unassigned : [];
+  const candidates = [...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2)];
   const results = [];
-  for (const row of rows) {
+  for (const row of candidates) {
     if (results.length >= cap) break;
     const id = row.airtable_record_id;
     const meta = row.metadata || {};
-    if (!/^rec[A-Za-z0-9]+$/.test(id || "") || !active.has(meta.content_profile_airtable_id)
-        || meta.classification_execution_state === "review") continue;
+    if (!/^rec[A-Za-z0-9]+$/.test(id || "") || meta.classification_execution_state === "review") continue;
+    const eligibleIntake = !meta.content_profile_airtable_id && health.recovery_read_only !== true
+      && String(meta.intake_batch_id || "").endsWith("-AssetIntake");
+    if (!eligibleIntake && !active.has(meta.content_profile_airtable_id)) continue;
     try {
       const { response: admitted, payload } = await item4PulsePipelineStage(env, "a3", {
         extra: { record_ids: [id], trigger_a4: false, wait_for_next: false, drain: false, background: true },
