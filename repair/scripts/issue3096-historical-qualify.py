@@ -267,6 +267,14 @@ def selftest():
         try:rolling_preflight(bad)
         except ValueError:pass
         else:raise AssertionError("rolling unsafe row accepted")
+    for status in ("Waiting for Schedule","Ready for Assets",""):
+        tt=copy.deepcopy(post);tt["platform"]="TikTok";tt["tiktok_draft_status"]=status;tt["error_messages"]["TikTok_Draft_Status"]=status
+        rolling_preflight(tt)
+        for field,value in (("TikTok_Draft_Delivered_At","2026-11-29T12:00:00Z"),("TikTok_Draft_Email_Sent_At","2026-11-29T12:00:00Z"),("TikTok_Draft_Publish_ID","existing"),("TikTok_Draft_Response_JSON",{"status":"SEND_TO_USER_INBOX"}),("TikTok_Draft_Last_Checked_At","2026-11-29T12:00:00Z"),("TikTok_Draft_Poll_Attempt_Count",1),("TikTok_Draft_Status","Initializing")):
+            unsafe=copy.deepcopy(tt);unsafe["error_messages"][field]=value
+            try:rolling_preflight(unsafe)
+            except ValueError:pass
+            else:raise AssertionError("existing TikTok handoff admitted")
     print("HISTORICAL_QUALIFICATION_SELFTEST=PASS")
 PROFILES={"recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"}
 
@@ -322,7 +330,13 @@ def rolling_preflight(r):
     require(not re.search(r"image_url is required|slide-set mismatch|skipped:",detail,re.I) and stage not in {"RESCUE_SKIP","FACEBOOK_STORY_RATE_LIMIT_368","FBS3_RATE_LIMIT","FB_GRAPH_RATE_LIMIT"},"rolling_existing_error_or_cooldown")
     require(str(b.get("Manual_Completion_Status") or "").lower() not in {"required","published","posted","completed"} and not b.get("Manual_Published_URL"),"rolling_manual_completion")
     require(not any(b.get(k) for k in ("Studio_3096_Historical_MAE_Receipt","SM_3159_Outage_MAE_Receipt","Studio_Overdue_MAE_Recovery_Receipt")),"rolling_prior_reservation")
-    require(not r.get("tiktok_draft_status") or str(r["tiktok_draft_status"]).lower() in {"not started","ready","ready to schedule","not ready"},"rolling_tiktok_handoff_requires_reconciliation")
+    # Waiting for Schedule and Ready for Assets are ordinary pre-initialization
+    # states, not evidence of a sent draft. Keep all positive handoff evidence
+    # excluded independently of status and never infer non-delivery from a blank ID.
+    if r.get("platform")=="TikTok":
+        initial={"","waiting for schedule","ready for assets","not started","ready","ready to schedule","not ready"}
+        require(all(str(v or "").strip().lower() in initial for v in (r.get("tiktok_draft_status"),b.get("TikTok_Draft_Status"))),"rolling_tiktok_handoff_requires_reconciliation")
+        require(not any(b.get(k) for k in ("TikTok_Draft_Publish_ID","TikTok_Draft_Response_JSON","TikTok_Draft_Delivered_At","TikTok_Draft_Email_Sent_At","TikTok_Draft_Last_Checked_At","TikTok_Draft_Poll_Attempt_Count")),"rolling_tiktok_existing_handoff_requires_reconciliation")
 
 def bootstrap_port():
     # Ops deliberately clears its own PORT. A present-but-empty value must not
