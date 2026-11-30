@@ -140,3 +140,70 @@ def test_legacy_drifter_exact_identity_and_holds():
                        ("Classification_Execution_State", "review"),
                        ("Content_Profile", ["recOtherProfile"])]:
         assert not eligible(dict(asset, fields=dict(asset["fields"], **{key: value})))
+
+def historical_record(reason="legacy_attempt_outcome_unverified"):
+    asset = record()
+    asset["fields"].update({
+        "Classification_Status": "Classification Error",
+        "Classification_Execution_State": "review",
+        "Classification_Reconciliation_Audit": {"reason": reason},
+        "Rights_Status": "Owned",
+        "Content_Profile": [],
+        "AI_Tags": "old tags",
+    })
+    return asset
+
+
+def test_historical_fresh_policy_is_one_shot_and_never_policy_bypass():
+    from a3 import fresh_recovery as fresh
+    asset = historical_record()
+    assert fresh.eligible(asset)
+    assert not fresh.eligible(historical_record("provider_policy_rejection"))
+    assert ledger.claim(historical_record("provider_policy_rejection"), fresh_recovery=True)["action"] == "review"
+    first = ledger.claim(asset, fresh_recovery=True)
+    assert first["action"] == "run"
+    with ledger.bind(first):
+        assert ledger.claim(asset, fresh_recovery=True)["action"] == "busy"
+        ledger.before_provider()
+    assert ledger.claim(asset, fresh_recovery=True)["action"] == "review"
+    asset["fields"].update({"Classification_Recovery_Attempt": fresh.MARKER,
+                            "Classification_Status": "Processing",
+                            "Classification_Execution_State": "active"})
+    assert not fresh.eligible(asset)
+    assert fresh.in_progress(asset)
+    assert ledger.claim(asset)["action"] == "review"
+
+
+def test_historical_new_receipt_replays_without_new_paid_attempt():
+    from a3 import fresh_recovery as fresh
+    asset = historical_record("canonical_commit_unverified")
+    first = ledger.claim(asset, fresh_recovery=True)
+    with ledger.bind(first):
+        ledger.before_provider()
+        ledger.persist_receipt({"Classification_Status": "Classified", "AI_Tags": "new"})
+    asset["fields"].update({"Classification_Recovery_Attempt": fresh.MARKER,
+                            "Classification_Status": "Processing",
+                            "Classification_Execution_State": "active"})
+    assert ledger.claim(asset)["action"] == "replay"
+
+
+def test_fresh_recovery_replaces_ai_only_and_requires_visual_evidence():
+    from a3 import fresh_recovery as fresh
+    asset = historical_record()
+    assert "AI_Tags" not in fresh.prompt_record(asset)["fields"]
+    assert fresh.prompt_record(asset)["fields"]["Google Drive File ID"] == "master123"
+    for key, value in (("Do_Not_Use", True), ("Rights_Status", "Unknown"),
+                       ("Classification_Recovery_Attempt", fresh.MARKER),
+                       ("Potential_Match_Notes", "QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW")):
+        altered = dict(asset, fields=dict(asset["fields"], **{key: value}))
+        assert not fresh.eligible(altered)
+    result = {"Classification_Status": "Classified", "Frame_Images_Used": True,
+              "AI_Tags": "new", "Search_Keywords": "new", "Asset_Description": "verified",
+              "Content_Profile": ["recWrong"], "Raw_Source_Eligibility": "Eligible",
+              "Do_Not_Use": False, "Manual_Classification_JSON": "overwrite attempt"}
+    patched = fresh.replacement_fields(result)
+    assert patched["AI_Tags"] == "new"
+    assert patched["Topic"] is None
+    assert not set(patched) & {"Content_Profile", "Raw_Source_Eligibility", "Do_Not_Use", "Manual_Classification_JSON"}
+    with pytest.raises(RuntimeError):
+        fresh.replacement_fields(dict(result, Frame_Images_Used=False))
