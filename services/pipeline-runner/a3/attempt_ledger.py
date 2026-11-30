@@ -46,6 +46,13 @@ def claim(record, *, purpose="classification"):
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT fingerprint, token, owner_pid, phase, receipt FROM a3_attempts WHERE asset_id=?", (rid,)).fetchone()
         phase, receipt = "preparing", None
+        # A pre-upgrade Processing flag is not evidence that no provider call
+        # occurred. Without the durable owner/receipt, fence it for review.
+        if purpose == "classification" and not row and (record.get("fields") or {}).get("Classification_Status") == "Processing":
+            db.execute("INSERT INTO a3_attempts VALUES (?,?,?,?,?,?,?)",
+                       (rid, fingerprint, uuid.uuid4().hex, 0, "review", time.time(), None))
+            db.commit()
+            return {"action": "review"}
         if row:
             old_fp, old_token, pid, old_phase, old_receipt = row
             # A lease age or a slow provider is not evidence of abandonment.
