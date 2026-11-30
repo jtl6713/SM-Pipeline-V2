@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -14,8 +15,25 @@ _FILENAME_STOPWORDS = {
 }
 
 
+def sanitize_classification_fields(value: Any) -> Any:
+    """Remove PostgreSQL-incompatible NULs, preserving all other evidence."""
+    def clean(item: Any) -> Any:
+        if isinstance(item, str):
+            return item.replace("\x00", "")
+        if isinstance(item, list):
+            return [clean(child) for child in item]
+        if isinstance(item, dict):
+            return {key: clean(child) for key, child in item.items()}
+        return item
+
+    result = clean(value)
+    if result != value:
+        logging.getLogger(__name__).warning("QA_A3_EMBEDDED_NUL_RECEIPT_3462 normalized classification evidence")
+    return result
+
+
 def parse_filename_metadata(name: str) -> dict[str, Any]:
-    raw = str(name or "").strip()
+    raw = str(name or "").replace("\x00", "").strip()
     stem = Path(raw).stem if raw else ""
     phrase = re.sub(r"[_\-]+", " ", stem).strip()
     phrase = re.sub(r"\s+", " ", phrase)
@@ -46,7 +64,7 @@ def unique_preserve_order(items: list[str]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
     for item in items:
-        cleaned = re.sub(r"\s+", " ", str(item or "")).strip()
+        cleaned = re.sub(r"\s+", " ", str(item or "").replace("\x00", "")).strip()
         if not cleaned:
             continue
         key = cleaned.casefold()
@@ -58,7 +76,7 @@ def unique_preserve_order(items: list[str]) -> list[str]:
 
 
 def authoritative_metadata_terms(meta: dict[str, Any] | None, asset_name: str) -> tuple[list[str], list[str], str]:
-    payload = meta if isinstance(meta, dict) else {}
+    payload = sanitize_classification_fields(meta) if isinstance(meta, dict) else {}
     filename = parse_filename_metadata(str(payload.get("filename") or asset_name or ""))
     phrase = str(payload.get("filename_phrase") or filename.get("filename_phrase") or "").strip()
     filename_tokens = [
@@ -94,7 +112,8 @@ def merge_photo_metadata_fields(
     meta: dict[str, Any] | None,
     asset_name: str,
 ) -> dict[str, Any]:
-    merged = dict(fields)
+    merged = sanitize_classification_fields(dict(fields))
+    meta = sanitize_classification_fields(meta)
     search_authority, ai_authority, embedded_description = authoritative_metadata_terms(meta, asset_name)
 
     merged["Search_Keywords"] = join_list(

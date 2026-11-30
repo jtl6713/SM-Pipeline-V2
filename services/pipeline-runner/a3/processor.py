@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from a3.constants import MAKE_SCENARIO_ID, MAKE_SCENARIO_NAME, VIDEO_NO_FRAMES_NOTES
 from a3.frames import extract_frames, image_metadata, extract_authenticated_frames
 from a3.images import classification_image_url
-from a3.metadata_merge import merge_photo_metadata_fields
+from a3.metadata_merge import merge_photo_metadata_fields, sanitize_classification_fields
 from a3.openai_classify import classify_asset as _provider_classify_asset
 from a3 import attempt_ledger, fresh_recovery
 from quality_agent.signatures import detect_a3_historical_classification
@@ -129,6 +129,7 @@ def _commit_classification(client, record, fields):
     attempt = attempt_ledger.current_attempt()
     if fresh_recovery.in_progress(record):
         fields = fresh_recovery.replacement_fields(fields, field_str(record, "Classification_Recovery_Attempt"))
+    fields = sanitize_classification_fields(fields)
     if attempt:
         attempt_ledger.persist_receipt(fields)
         latest = client.get_record(MEDIA_ASSETS_TABLE, record["id"])
@@ -188,7 +189,7 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
                 latest = client.get_record(MEDIA_ASSETS_TABLE, rid)
                 if _held(latest) or attempt_ledger.identity(latest) != attempt["fingerprint"] or (recovery and not fresh_recovery.in_progress(latest)):
                     return {"id": rid, "status": "skipped_changed"}
-                fields = dict(attempt["receipt"])
+                fields = sanitize_classification_fields(dict(attempt["receipt"]))
                 fields["Classification_Execution_State"] = "completed" if fields.get("Classification_Status") == "Classified" else "failed"
                 client.update_record(MEDIA_ASSETS_TABLE, rid, fields, typecast=True)
                 attempt_ledger.transition(attempt, "receipt", "completed")
@@ -306,6 +307,7 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
                 meta = image_metadata(fresh, timeout=8) if recovery else image_metadata(fresh)
             except Exception as exc:
                 meta = {"error": str(exc)}
+        meta = sanitize_classification_fields(meta)
         image_url = classification_image_url(fresh)
         if recovery and not image_url:
             raise RuntimeError("Fresh recovery requires actual image evidence")

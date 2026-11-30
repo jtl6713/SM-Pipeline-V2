@@ -302,3 +302,18 @@ def test_fresh_video_uses_local_frames_not_public_extractor(monkeypatch):
     assert frame not in provider.call_args.args[0]
     assert provider.call_args.kwargs["image_urls"] == [frame]
     assert asset["fields"]["Frames_Analyzed_Count"] == 1
+
+
+def test_embedded_nul_metadata_is_clean_before_merge_and_receipt_commit():
+    from a3.metadata_merge import merge_photo_metadata_fields, sanitize_classification_fields
+    merged = merge_photo_metadata_fields(
+        {"AI_Tags": "Chicago", "Search_Keywords": "Chicago", "Asset_Description": "Skyline"},
+        {"keywords": ["C\x00h\x00i\x00c\x00a\x00g\x00o", "River"], "description": "C\x00ity", "sources": ["X\x00P"]},
+        "Chicago.jpg",
+    )
+    assert "\x00" not in repr(merged)
+    assert merged["AI_Tags"].lower().count("chicago") == 1
+    assert "City" in merged["Asset_Description"]
+    receipt = {"AI_Tags": "C\x00ity", "Frame_Images_Used": True, "nested": ["A\x00B", 1]}
+    assert sanitize_classification_fields(receipt) == {"AI_Tags": "City", "Frame_Images_Used": True, "nested": ["AB", 1]}
+    assert "\x00" in receipt["AI_Tags"]

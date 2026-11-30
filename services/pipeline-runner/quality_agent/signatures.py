@@ -411,3 +411,9 @@ def detect_a3_historical_classification(record: dict[str, Any]) -> dict[str, Any
                      "actual_visual_evidence", "durable_result", "canonical_readback"],
         "auto_repair_safe": False,
     }
+
+
+# A3 receipt commit failure: embedded image metadata may contain UTF-16 NULs.
+# The A3 processor normalizes classification evidence before saving and replaying
+# receipts; replay the existing result rather than paying for another AI call.
+A3_EMBEDDED_NUL_RECEIPT = "QA_A3_EMBEDDED_NUL_RECEIPT_3462"
