@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from typing import Any
+from concurrent.futures import ThreadPoolExecutor
 
 from a3.constants import MAKE_SCENARIO_ID, MAKE_SCENARIO_NAME, VIDEO_NO_FRAMES_NOTES
-from a3.frames import extract_frames, image_metadata
+from a3.frames import extract_frames, image_metadata, extract_authenticated_frames
 from a3.images import classification_image_url
 from a3.metadata_merge import merge_photo_metadata_fields
 from a3.openai_classify import classify_asset as _provider_classify_asset
@@ -199,8 +200,11 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
             if recovery and not fresh_recovery.in_progress(client.get_record(MEDIA_ASSETS_TABLE, rid)):
                 raise RuntimeError("Fresh recovery marker not confirmed")
             return _classify_one_body(client, fresh)
-        except Exception:
+        except Exception as exc:
             current = attempt_ledger.phase(attempt)
+            if recovery:
+                import logging
+                logging.getLogger(__name__).warning("A3_FRESH_RECOVERY_FAILURE asset=%s phase=%s error_type=%s", rid, current, type(exc).__name__)
             if current == "provider_pending":
                 attempt_ledger.transition(attempt, current, "review")
                 client.update_record(MEDIA_ASSETS_TABLE, rid, {
@@ -316,19 +320,19 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
 
     extractor: dict[str, Any] = {}
     try:
-        extractor = extract_frames(fresh)
+        extractor = extract_authenticated_frames(fresh) if recovery else extract_frames(fresh)
     except Exception as exc:
         extractor = {"error": str(exc), "frames_analyzed_count": 0}
     count, unique_urls, urls = _frame_urls(extractor)
     if count > 0 and urls:
         result = classify_asset(
-            video_frames_prompt(fresh, frames_analyzed=count, unique_frames=unique_urls, frames=urls),
+            video_frames_prompt(fresh, frames_analyzed=count, unique_frames=[f"Representative frame {i+1}" for i in range(len(unique_urls))] if recovery else unique_urls, frames=[f"Representative frame {i+1}" for i in range(len(urls))] if recovery else urls),
             image_urls=urls[:8],
             max_output_tokens=5000,
         )
         fields = _classification_fields(
             result["parsed"],
-            overrides={"Frame_Images_Used": True, "Classification_Status": "Classified"},
+            overrides={"Frame_Images_Used": True, "Frames_Analyzed_Count": min(count, len(urls), 8), "Classification_Status": "Classified"},
         )
         _commit_classification(client, fresh, fields)
         return {"id": fresh["id"], "route": "video_frames", "status": "classified", "frames": count}
@@ -410,8 +414,24 @@ def process_request(
         ]
         if dry_run:
             return {"processed": False, "dry_run": True, **preview}
+        # Ordinary interactive uploads keep priority. Only exact historical stills
+        # may use the bounded parallel lane; videos remain serial to protect FFmpeg.
+        fast_stills = []
         for row in rows:
-            classified.append(_classify_one(client, row))
+            if (workload_governor.enabled() and not workload_governor.recovery_read_only_active()
+                    and a3_mime_route(field_str(row, "MIME_Type")) == "image"
+                    and (fresh_recovery.eligible(row) or fresh_recovery.in_progress(row))):
+                fast_stills.append(row)
+            else:
+                classified.append(_classify_one(client, row))
+        if fast_stills:
+            def classify_still(row):
+                try:
+                    return _classify_one(AirtableClient(), row)
+                except Exception as exc:
+                    return {"id": row["id"], "status": "error", "error": type(exc).__name__}
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                classified.extend(pool.map(classify_still, fast_stills))
         preview["classified"] = classified
         preview["classify_passes"] = 1
         classified_ok = [
