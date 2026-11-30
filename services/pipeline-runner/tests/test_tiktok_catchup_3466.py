@@ -18,6 +18,7 @@ def test_exact_catchup_timing_only():
     record = {"id":rid,"fields":{"Output_ID":number,"Content_Profile":[profile],"Platform":"TikTok",
                "Platform_Output_Type":"TikTok Video","Review_Status":"Approved",
                "Output_Status":"Approved for Publishing","Auto_Publish_Enabled":True,
+               "TikTok_Draft_Status":"Ready for Assets","Publish_Status":"Ready to Publish",
                "Do_Not_Publish":False,"Scheduled_Post_Date":slot,"Studio_Scheduled_At":slot,
                "Studio_3096_Historical_Qualification":proof,"Studio_3096_Historical_MAE_Receipt":receipt}}
     now = _CATCHUP_START + 600000
@@ -26,6 +27,7 @@ def test_exact_catchup_timing_only():
     assert not tiktok_inbox_is_due(record,now_ms=_CATCHUP_END)
     for field,value in [("Platform","Facebook"),("Platform_Output_Type","TikTok Slideshow"),
                         ("Content_Profile",["recwrong"]),("Review_Status","Pending"),
+                        ("TikTok_Draft_Status","Waiting for Schedule"),("Publish_Status","Ready to Schedule"),
                         ("Do_Not_Publish",True),("Auto_Publish_Enabled",False),
                         ("Publish_Hold_Reason","hold"),("Published_At","2026-11-30"),
                         ("TikTok_Draft_Delivered_At","2026-11-30"),
