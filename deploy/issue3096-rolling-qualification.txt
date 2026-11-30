@@ -1,3 +1,4 @@
 2026-11-30 #3466: run bounded TikTok rolling overdue media qualification (evidence only).
 2026-11-30 #3466: qualify next TikTok backlog batch, exact pre-init skip evidence only.
 2026-11-30 #3096: run bounded all-platform rolling overdue qualification under existing exact media and provider guards.
+2026-11-30 #3096: second all-platform bounded recovery batch following 46 verified MAE commits; newly overdue inventory only.
