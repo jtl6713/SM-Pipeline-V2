@@ -53,3 +53,12 @@ test("Recovery Classify all uses bounded single-image A3 admissions without unpa
   assert.match(source, /A3 owns Processing/);
   assert.match(source, /A3 recovery rejected/);
 });
+
+test("A3 autonomous recovery has one independent owner before guarded scheduler return", () => {
+  const worker = read("apps/studio-api/worker.js");
+  const scheduled = worker.slice(worker.indexOf("async scheduled(event, env, ctx)"));
+  const owner = scheduled.indexOf("ctx.waitUntil(studioHealStaleLibraryClassification(env");
+  assert.ok(owner > 0 && owner < scheduled.indexOf("if (windowsOutageGuardedScheduler())"));
+  assert.equal((scheduled.match(/studioHealStaleLibraryClassification\(env/g) || []).length, 1);
+  assert.match(scheduled.slice(owner - 450, owner), /!recoverySupabaseCircuitOpen\(\)/);
+});

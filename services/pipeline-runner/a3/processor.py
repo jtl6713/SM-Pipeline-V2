@@ -145,6 +145,10 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
     rid = fresh["id"]
     if _held(fresh):
         return {"id": rid, "status": "skipped_held"}
+    if field_str(fresh, "Classification_Execution_State") == "review":
+        return {"id": rid, "status": "review", "error": "Prior outcome requires review; no automatic retry"}
+    if field_str(fresh, "Studio_Transfer_ID").startswith("ITEM4-VARIANT-"):
+        return {"id": rid, "status": "skipped_generated_variant"}
     if not content_profile_id(fresh):
         from a3.intake_profile import assign_if_unambiguous
         fresh = assign_if_unambiguous(client, fresh)

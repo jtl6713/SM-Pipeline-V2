@@ -1474,7 +1474,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1081-classification-progress-3437",
+          version: "0.10.1082-a3-autonomy-3437",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4810,6 +4810,16 @@ export default {
       }).then(result => console.info("CANDIDATE_MEDIA_WATCH_3334", JSON.stringify(result)))
         .catch(() => console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
     }
+    // #3437: classification is a bounded, nonpublishing owner independent of
+    // the legacy light/heavy scheduler (which guarded recovery bypasses).
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 3
+        && !windowsOutageState().active && !windowsOutageProductionPaused()
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && !recoverySupabaseCircuitOpen()) {
+      ctx.waitUntil(studioHealStaleLibraryClassification(env, { limit: 5 })
+        .then(results => console.info("A3_AUTONOMOUS_3437", JSON.stringify(results)))
+        .catch(error => console.warn("A3_AUTONOMOUS_3437 deferred", String(error?.message || error).slice(0,160))));
+    }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {
       if (windowsOutageState().active) console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");
@@ -5596,12 +5606,7 @@ export default {
       } catch (error) {
         console.warn("shared-render strand heal failed", error);
       }
-      // A3 durable execution recovery and bounded clean intake admission.
-      try {
-        await studioHealStaleLibraryClassification(env, { limit: 5 });
-      } catch (error) {
-        console.warn("stale library classification heal failed", error);
-      }
+      // A3 has its own bounded minute-trigger owner above.
       // On heavy ticks only, examine bounded canonical pre-Factory candidates.
       // Do not regenerate assets or approve: this repairs a stale In Production
       // status only after complete review deliverables and safe Airtable readback.
