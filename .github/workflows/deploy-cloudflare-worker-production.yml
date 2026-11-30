@@ -650,6 +650,10 @@ jobs:
           for name in ('QUALITY_NATIVE_MEDIA_REBUILD_ENABLED','QUALITY_NATIVE_MEDIA_REBUILD_MANUAL_RECORD_ID'):
               if after_plain.get(name)!=prior_plain.get(name):
                   raise SystemExit('Unexpected canary runtime binding change: '+name)
+          historical=json.loads(Path('deploy/historical-mae-3096.json').read_text())
+          if historical.get('schema')!='3096-historical-mae-release-v1' or historical.get('authorization_comment')!='7264651050' or not isinstance(historical.get('enabled'),bool):
+              raise SystemExit('Historical recovery release manifest invalid')
+          expected['STUDIO_3096_HISTORICAL_MAE_ENABLED']='true' if historical['enabled'] else 'false'
           expected['STUDIO_HOME_PROFILE_SUMMARY_READS']='false'
           expected['STUDIO_REFILL_PROFILE_SUMMARY_READS']='false'
           recovery=json.loads(Path('deploy/publication-reconciliation-production-rollout.json').read_text())

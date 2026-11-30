@@ -1,0 +1,1 @@
+#3096 diagnose exact terminal failed qualification job from run 46340457347 offset 0. Read existing audit and job evidence only; no qualification replay or schedule/provider mutation.

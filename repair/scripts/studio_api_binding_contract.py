@@ -84,6 +84,8 @@ OPTIONAL_BINDINGS = {
     # Scoped atomic scheduling allowlist; deployment verifies the exact value
     # against the explicitly confirmed single-lane activation input.
     "STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST": "plain_text",
+    # Exact historical recovery switch; protected deploy verifies manifest value.
+    "STUDIO_3096_HISTORICAL_MAE_ENABLED": "plain_text",
     # Exact, disabled-by-default Chicago review pilot bindings deployed as
     # Cloudflare secret_text; no arbitrary new binding names or types allowed.
     "RENDERING_REVIEW_ATTEMPT_COMMIT_ENABLED": "secret_text",

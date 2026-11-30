@@ -100,6 +100,18 @@ class StudioApiBindingContractTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             assert_live_contract(got, "wrong scheduling allowlist binding type")
 
+    def test_historical_mae_flag_requires_exact_type(self):
+        got = {**CORE_BINDINGS, **RESERVATION_BINDINGS}
+        got["STUDIO_3096_HISTORICAL_MAE_ENABLED"] = "plain_text"
+        self.assertTrue(assert_live_contract(got, "historical MAE")["ok"])
+        got["STUDIO_3096_HISTORICAL_MAE_ENABLED"] = "secret_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got, "wrong historical MAE type")
+        got["STUDIO_3096_HISTORICAL_MAE_ENABLED"] = "plain_text"
+        got["STUDIO_3096_UNREVIEWED"] = "plain_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got, "unreviewed recovery flag")
+
     def test_publication_recovery_bindings_are_exact_type_allowlisted(self):
         got = self.legacy_core()
         got.update(RESERVATION_BINDINGS)
