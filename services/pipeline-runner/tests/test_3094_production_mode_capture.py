@@ -44,16 +44,21 @@ def test_patch_and_disabled_capture_do_not_write_mode(monkeypatch):
 
     def rest(settings, path, method, body=None, *, prefer=None):
         calls.append((path, method, body))
-        return [{"payload": {"Candidate_Title": "Original"}}] if method == "GET" else []
+        if method == "GET":
+            return [{"airtable_record_id": RECORD_ID, "updated_at": "2026-11-29T00:00:00Z",
+                     "payload": {"Candidate_Title": "Original"}}]
+        assert method == "PATCH"
+        assert "updated_at=eq." in path
+        return [{"airtable_record_id": RECORD_ID, "updated_at": body["updated_at"]}]
 
     monkeypatch.setattr(pipeline, "_rest", rest)
     monkeypatch.setenv("STUDIO_PRODUCTION_MODE_CAPTURE", "true")
     assert pipeline.commit_idea_candidates(SETTINGS, [record("manual")])["ok"]
     monkeypatch.delenv("STUDIO_PRODUCTION_MODE_CAPTURE")
     assert pipeline.commit_idea_candidates(SETTINGS, [record()], creating=True)["ok"]
-    for _, _, body in [call for call in calls if call[1] == "POST"]:
-        assert "production_mode" not in body[0]
-        assert "Studio_Production_Mode" not in body[0]["payload"]
+    for _, _, body in [call for call in calls if call[1] == "PATCH"]:
+        assert "production_mode" not in body
+        assert "Studio_Production_Mode" not in body["payload"]
 
 
 @pytest.mark.parametrize("existing", [[{"payload": {}}], None])
