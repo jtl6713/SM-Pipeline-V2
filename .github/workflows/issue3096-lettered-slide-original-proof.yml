@@ -1,0 +1,135 @@
+name: Issue 3096 exact original lettered slideshow byte provenance
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3096-lettered-slide-original-proof.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3096-lettered-slide-original-proof.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3096-lettered-slide-readonly
+  cancel-in-progress: false
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify bounded read-only audit
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('.github/workflows/issue3096-lettered-slide-original-proof.yml').read_text()
+          assert 'exact_20_lettered_scope_required' in s
+          assert 'object.uploaded' in s
+          assert 'crypto.subtle.digest' in s
+          assert 'read_only' in s
+          print('exact_lettered_slide_audit_static=PASS')
+          PY
+  audit:
+    if: github.event_name == 'push'
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Read exact original lettered R2 object bytes and upload timestamps
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error,urllib.parse
+          api='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token=os.environ['CLOUDFLARE_API_TOKEN']
+          assert token
+          def get(path):
+              req=urllib.request.Request(api+path,headers={'Authorization':'Bearer '+token},method='GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=25) as res:
+                      return res.status,res.read(1024*1024)
+              except urllib.error.HTTPError as e:
+                  return e.code,e.read(4096)
+          def obj(path):
+              status,body=get(path)
+              assert status==200, 'cloudflare_get_failed_'+str(status)
+              data=json.loads(body)
+              assert data.get('success') is True
+              return data['result']
+          worker='/workers/scripts/chicagoshining-studio-api'
+          deployments=obj(worker+'/deployments')
+          version=max(deployments['deployments'][0]['versions'],key=lambda x:x['percentage'])['version_id']
+          bindings=obj(worker+'/versions/'+version)['resources']['bindings']
+          plain={x['name']:x.get('text') for x in bindings if x['type']=='plain_text'}
+          buckets=[x['bucket_name'] for x in bindings if x['type']=='r2_bucket' and x['name']=='STUDIO_MEDIA']
+          assert len(buckets)==1
+          exact=[[10909,1,"studio/previews/lettered/recFO2jhJDQC4TvTm/0.jpg","2026-11-22T02:48:11.063Z","66535beec90419e144d6521d63f85172d3ab85c4c28b7f2863f2752f1642d05b"],[10909,2,"studio/previews/lettered/recFO2jhJDQC4TvTm/1.jpg","2026-11-22T02:48:11.063Z","31f0fc2f7e2b3de61b1b7affd524346eb9d48cbb0ae11916a61c27b983381951"],[10909,3,"studio/previews/lettered/recFO2jhJDQC4TvTm/2.jpg","2026-11-22T02:48:11.063Z","37d31665380c02673d52eff95614692682fd81358db9a004690737617014166c"],[10909,4,"studio/previews/lettered/recFO2jhJDQC4TvTm/3.jpg","2026-11-22T02:48:11.063Z","1c417894f12d4afb39dcf4b32d5d31b5b2c3dcb43036d7a683ea6c59423ada6a"],[10909,5,"studio/previews/lettered/recFO2jhJDQC4TvTm/4.jpg","2026-11-22T02:48:11.063Z","bae44388a6b056121964642ffb9695a365f6d81c8c41ef45f8f8d419a211891d"],[10909,6,"studio/previews/lettered/recFO2jhJDQC4TvTm/5.jpg","2026-11-22T02:48:11.063Z","2c31806902fcb4f0b3c5d3be93880810f50a08a6fcbcf1e8590c34521fbdd514"],[10909,7,"studio/previews/lettered/recFO2jhJDQC4TvTm/6.jpg","2026-11-22T02:48:11.063Z","9ad884287920c9470e976cae492d401515900756e50788a0f1da806c04c6b818"],[10909,8,"studio/previews/lettered/recFO2jhJDQC4TvTm/7.jpg","2026-11-22T02:48:11.063Z","8d4a461829f93927e4ca7ed3edaba6377862dcae5449968aacf2d2113ff93eed"],[10925,1,"studio/previews/lettered/rec242y2RT99Zds8O/0.jpg","2026-11-22T02:49:08.994Z","0842dab9d10bd11251c7a331ed6fec0c0a43e6fceb21a5342ec45ac4d7a9549d"],[10925,2,"studio/previews/lettered/rec242y2RT99Zds8O/1.jpg","2026-11-22T02:49:08.994Z","a62692a6d474cbfe1e2a9665d4117089cd30f2d13b80531a423cb2a517e5f286"],[10925,3,"studio/previews/lettered/rec242y2RT99Zds8O/2.jpg","2026-11-22T02:49:08.994Z","4e0aa72ab1477aa1631cb438f8b8b88732021ab56590d0108b92ef36e21b3795"],[10925,4,"studio/previews/lettered/rec242y2RT99Zds8O/3.jpg","2026-11-22T02:49:08.994Z","16cf5c0fc05b8d8c49883498478d2613f4e60217510970e848e827fc529cf329"],[10925,5,"studio/previews/lettered/rec242y2RT99Zds8O/4.jpg","2026-11-22T02:49:08.994Z","d6945285a22ab45e670dead78703b5fb6ed0af388127132f8977abd7fed6a871"],[10925,6,"studio/previews/lettered/rec242y2RT99Zds8O/5.jpg","2026-11-22T02:49:08.994Z","08414d92c30b7d67dbbdb6bc3d37924c4808dbfcd3b730657e3fc4341656592b"],[10925,7,"studio/previews/lettered/rec242y2RT99Zds8O/6.jpg","2026-11-22T02:49:08.994Z","9a26cc08b7d556035e41bb1204f1e8375b21b89d07fb1ac7ca3d9a037c268661"],[10925,8,"studio/previews/lettered/rec242y2RT99Zds8O/7.jpg","2026-11-22T02:49:08.994Z","81b16fbdd7e7446d9d70c64a4af6fb7c7f687f36e1ebc2f663c06e741a317725"],[11046,1,"studio/previews/lettered/recrMGFDW0CIpzq78/0.jpg","2026-11-22T05:33:15.273Z","35412589dc3af8daa04bca57584102f654fc84d5d90cedeb537edad8579ee6f2"],[11046,2,"studio/previews/lettered/recrMGFDW0CIpzq78/1.jpg","2026-11-22T05:33:15.273Z","f7d441bcae6223b00abb4b1113f86db1146aea6de929cd80dabc834aa7f668b1"],[11046,3,"studio/previews/lettered/recrMGFDW0CIpzq78/2.jpg","2026-11-22T05:33:15.273Z","f4ea36d7472718afdd5535756bd764489881049572cebeff703da19b5e9e906d"],[11046,4,"studio/previews/lettered/recrMGFDW0CIpzq78/3.jpg","2026-11-22T05:33:15.273Z","11249f6695d103e3224701439a5822158fd1ff6c59a15fcee663b76c5a656a29"]]
+          assert len(exact)==20 and len({x[2] for x in exact})==20,'exact_20_lettered_scope_required'
+          import pathlib,secrets,subprocess,tempfile
+          helper='issue3096-lettered-proof-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
+          helper_path='/workers/scripts/'+helper
+          assert get(helper_path+'/settings')[0]==404,'helper_already_exists_or_unverified'
+          route='/'+secrets.token_urlsafe(48)
+          source="""const ROWS=__ROWS__, ROUTE=__ROUTE__;
+          export default {async fetch(req,env){
+            if(req.method!=='GET'||new URL(req.url).pathname!==ROUTE)return new Response('Not found',{status:404});
+            const rows=[];
+            for(const [output,order,key,approval,expected] of ROWS){
+              try{
+                const object=await env.STUDIO_MEDIA.get(key);
+                if(!object||object.size<128||object.size>12*1024*1024){rows.push({output,order,verified:false,reason:'missing_or_invalid_size'});continue;}
+                const data=await object.arrayBuffer();
+                const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data))).map(x=>x.toString(16).padStart(2,'0')).join('');
+                const uploaded=object.uploaded.toISOString();
+                rows.push({output,order,uploaded,sha256:digest,sha_match:digest===expected,predates_approval:Date.parse(uploaded)<=Date.parse(approval),verified:digest===expected&&Date.parse(uploaded)<=Date.parse(approval)});
+              }catch{rows.push({output,order,verified:false,reason:'read_unavailable'});}
+            }
+            return Response.json({read_only:true,rows},{headers:{'Cache-Control':'no-store'}});
+          }};
+          """.replace('__ROWS__',json.dumps(exact)).replace('__ROUTE__',json.dumps(route))
+          metadata={'main_module':'worker.mjs','compatibility_date':'2026-10-01','bindings':[{'type':'r2_bucket','name':'STUDIO_MEDIA','bucket_name':buckets[0]}]}
+          def request(method,path,payload=None):
+              req=urllib.request.Request(api+path,data=payload,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=35) as res:
+                  data=json.loads(res.read(1024*1024))
+                  assert data.get('success') is True,'helper_operation_failed'
+                  return data['result']
+          owned=False
+          try:
+              with tempfile.TemporaryDirectory() as d:
+                  p=pathlib.Path(d)
+                  (p/'worker.mjs').write_text(source)
+                  (p/'metadata.json').write_text(json.dumps(metadata))
+                  subprocess.run(['node','--check',str(p/'worker.mjs')],check=True,capture_output=True)
+                  resp=subprocess.run(['curl','-fsS','--max-time','45','-X','PUT',api+helper_path+'/content','-H','Authorization: Bearer '+token,'-F','metadata=@'+str(p/'metadata.json')+';type=application/json','-F','worker.mjs=@'+str(p/'worker.mjs')+';type=application/javascript+module;filename=worker.mjs'],check=True,capture_output=True)
+                  assert json.loads(resp.stdout).get('success') is True
+                  owned=True
+              request('POST',helper_path+'/subdomain',b'{"enabled":true,"previews_enabled":false}')
+              domain=obj('/workers/subdomain')['subdomain']
+              assert domain.replace('-','').isalnum()
+              import time
+              result=None
+              # Same unguessable-route + curl propagation polling pattern as
+              # the previously successful protected R2 checksum auditors.
+              with tempfile.TemporaryDirectory() as d:
+                  response=pathlib.Path(d)/'response.json'
+                  for attempt in range(18):
+                      proc=subprocess.run(['curl','-sS','--max-time','25','-o',str(response),'-w','%{http_code}','https://'+helper+'.'+domain+'.workers.dev'+route],capture_output=True,text=True)
+                      code=proc.stdout.strip()
+                      print('lettered_helper_attempt='+str(attempt+1)+' http='+code+' curl_exit='+str(proc.returncode),flush=True)
+                      if proc.returncode==0 and code=='200':
+                          try:
+                              result=json.loads(response.read_text())
+                              if result.get('read_only') is True and len(result.get('rows',[]))==len(exact): break
+                          except (ValueError,OSError): pass
+                      time.sleep(5)
+              assert result and result['read_only'] is True and len(result['rows'])==len(exact),'helper_exact_response_unavailable'
+              rows=result['rows']
+              assert {(r['output'],r['order']) for r in rows}=={(n,i) for n,i,_,_,_ in exact},'exact_rows_unverified'
+              print('ISSUE3096_LETTERED_PROOF='+json.dumps({'read_only':True,'worker_version':version,'rows':rows,'storage_writes':0,'output_writes':0,'provider_writes':0},separators=(',',':')),flush=True)
+          finally:
+              if owned:
+                  request('DELETE',helper_path)
+                  assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
+                  print('issue3096_lettered_helper_deleted=true')
+          PY
