@@ -18,23 +18,28 @@ jobs:
   static-safety:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      offsets: ${{ steps.scope.outputs.offsets }}
     steps:
       - uses: actions/checkout@v4
       - name: Compile and test qualification boundaries without production access
+        id: scope
         run: |
           python3 -m py_compile repair/scripts/issue3096-historical-qualify.py
           python3 repair/scripts/issue3096-historical-qualify.py --self-test
           python3 - <<'PY'
-          import ast,json,pathlib
+          import ast,json,pathlib,os
           s=pathlib.Path('repair/scripts/issue3096-historical-qualify.py').read_text()
           ast.parse(s)
           m=json.loads(pathlib.Path('repair/manifests/issue3096-historical-backlog-inventory.json').read_text())
-          assert m['owner_authorization_comment']==7264651050 and 0<len(m['targets'])<=250
+          assert m['owner_authorization_comment']==7264651050 and 0<len(m['targets'])<=1000
           assert len({t['record_id'] for t in m['targets']})==len(m['targets'])
           for forbidden in ('requests.patch','requests.put','requests.delete','media_publish','Publish Now'):
               assert forbidden not in s
           for required in ('studio_3096_historical_qualify','resource_slot','full_decode','modifiedTime','ownedByMe','mutation_entered','provider_publish_writes'):
               assert required in s
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              print('offsets='+json.dumps(list(range(0,len(m['targets']),50))),file=f)
           calls=[n for n in ast.walk(ast.parse(s)) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='request' and len(n.args)>1]
           assert len(calls)==1 and ast.literal_eval(calls[0].args[0])=='rpc/studio_3096_historical_qualify'
           PY
@@ -45,7 +50,7 @@ jobs:
       fail-fast: true
       max-parallel: 1
       matrix:
-        offset: [0, 50, 100, 150, 200]
+        offset: ${{ fromJSON(needs.static-safety.outputs.offsets) }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -76,7 +81,7 @@ jobs:
           import hashlib,json,os,pathlib
           commit=os.environ['GITHUB_SHA'];run=os.environ['GITHUB_RUN_ID'];offset=int(os.environ['QUALIFICATION_OFFSET'])
           assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit) and run.isdecimal()
-          assert offset in [0,50,100,150,200]
+          assert offset in range(0,1000,50)
           paths=['repair/scripts/issue3096-historical-qualify.py','repair/manifests/issue3096-historical-backlog-inventory.json']
           cmd="$ErrorActionPreference='Stop';"
           names=['$qualificationScript','$qualificationManifest']

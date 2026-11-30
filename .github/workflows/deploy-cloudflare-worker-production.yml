@@ -372,6 +372,10 @@ jobs:
           # Worker versions instead of the currently active deployment.
           active_vars=json.loads(Path('/tmp/active-plain-vars.json').read_text())
           module.assert_global_factory_binding_tuple(active_vars,'Predeploy Worker',allow_absent=True)
+          historical=json.loads(Path('deploy/historical-mae-3096.json').read_text())
+          if historical.get('schema')!='3096-historical-mae-release-v1' or historical.get('authorization_comment')!='7264651050' or not isinstance(historical.get('enabled'),bool):
+              raise SystemExit('Historical MAE release manifest invalid')
+          active_vars['STUDIO_3096_HISTORICAL_MAE_ENABLED']='true' if historical['enabled'] else 'false'
           active_vars.update(factory_vars)
           active_vars.update(visual_vars)
           qa=json.loads(Path('deploy/quality-native-rebuild-canary.json').read_text())

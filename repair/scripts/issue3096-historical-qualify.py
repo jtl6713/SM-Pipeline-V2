@@ -95,7 +95,7 @@ def gallery(r,g,profile):
           family==f.get("Asset_Family_Key") and fid==f.get("Google Drive File ID") and family not in families and url not in urls and
           f.get("Shared_Asset_Approved") is True and f.get("Asset_4x5_Public_Status")=="Ready" and
           (f.get("Approved For Final") is True or f.get("Review Status")=="Final Approved"),"gallery_approval_identity_order_changed")
-        require(not any(f.get(k) for k in ["IG_Child_Container_ID","FB_Photo_ID","IG_Child_Container_Response_JSON","FB_Photo_Response_JSON"]),"gallery_saved_provider_operation")
+        require(not any(f.get(k) not in (None,False,"","null","{}","[]",{},[]) for k in ["IG_Child_Container_ID","FB_Photo_ID","IG_Child_Container_Response_JSON","FB_Photo_Response_JSON"]),"gallery_saved_provider_operation")
         a=one("media_assets",{"airtable_record_id":"eq."+family},"airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata")
         require(a.get("active") is True and a.get("do_not_use") is False and a.get("google_drive_file_id")==fid and
           a.get("metadata",{}).get("rights_status")=="Owned" and a.get("metadata",{}).get("content_profile_airtable_id")==profile,"gallery_source_ownership_unverified")
@@ -225,7 +225,7 @@ def main(args):
     print("ISSUE3096_HISTORICAL_QUALIFICATION="+json.dumps({"checked_at":iso(),"offset":args.offset,"outcomes":outcomes,
       "schedule_writes":0,"provider_publish_writes":0},separators=(",",":")))
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--manifest");p.add_argument("--offset",type=int,choices=[0,50,100,150,200],default=0)
+    p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--manifest");p.add_argument("--offset",type=int,choices=list(range(0,1000,50)),default=0)
     p.add_argument("--commit");p.add_argument("--run");p.add_argument("--qualify",action="store_true");a=p.parse_args()
     if a.self_test:selftest()
     else:

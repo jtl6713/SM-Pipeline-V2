@@ -88,6 +88,21 @@ export function historicalMaeBodyCasRequest(row,patch,preflight=false){
   if(new TextEncoder().encode(JSON.stringify(body)).length>BODY_LIMIT)throw Error("overdue_mae_historical_payload_too_large");
   return body;
 }
+export function historicalMaeSelectorPreflight(entry,nowMs){
+ try{
+  const row=entry.row,p=row.error_messages[HISTORICAL_PROOF],iso=new Date(nowMs+86400000).toISOString();
+  const plan={ok:true,scheduled_for:iso,receipt:{version:"3096-historical-mae-v1",authorization_comment:"7264651050",
+   output_record_id:row.airtable_record_id,profile_record_id:entry.profileId,platform:row.platform,output_type:row.platform_output_type,
+   original_scheduled_at:p.original_scheduled_at,original_approval_at:p.original_approval_at,qualification_run:p.workflow_run,
+   qualification_commit:p.source_commit,planned_at:new Date(nowMs).toISOString(),scheduled_for:iso,time_zone:"x".repeat(128),
+   historical_nonpublication_proved:false,reservation_id:"x".repeat(220),owner_operation_id:"x".repeat(180),fencing_generation:Number.MAX_SAFE_INTEGER}};
+  const patch=overdueMaeSchedulePatch(row,plan,"pending_commit",nowMs,HISTORICAL_RECEIPT);
+  historicalMaeBodyCasRequest(row,patch);
+  const pending={...row,...patch};
+  historicalMaeBodyCasRequest(pending,overdueMaeSchedulePatch(pending,plan,"committed",nowMs,HISTORICAL_RECEIPT));
+  return {ok:true};
+ }catch{return {ok:false,reason:"historical_exact_projection_or_payload_required"};}
+}
 export async function writeHistoricalMaeSchedule(rest,row,patch,{signal}={}){
   const body=historicalMaeBodyCasRequest(row,patch);
   try{return await rest("rpc/studio_3096_historical_mae_body_cas",
@@ -191,10 +206,8 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
     writeHistoricalMaeSchedule(rest,row,patch,opts):writeExactMaeSchedule(rest,row,patch,opts);
   if(historicalBacklog){
     const evidence=checkHistorical(before);if(!evidence.ok)return skip(id,evidence.reason);
-    try{historicalMaeBodyCasRequest(before.row,overdueMaeSchedulePatch(before.row,
-      {ok:true,scheduled_for:new Date(now()+86400000).toISOString(),receipt:{}},
-      "pending_commit",now(),HISTORICAL_RECEIPT),true);}
-    catch{return skip(id,"historical_exact_projection_or_payload_required");}
+    const selector=historicalMaeSelectorPreflight(before,now());
+    if(!selector.ok)return skip(id,selector.reason);
   }
   const bodyCas=bodyCasEnabled&&outageMaeBodyCasSupported(before?.row);
   if (!before?.row || !RECORD_ID.test(before.profileId) || !before.profileUuid ||
@@ -528,10 +541,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   const evidenceFor=(entry,at)=>generalizedFor(entry)?generalizedHistoricalEvidence(entry,at):historicalEvidencePresent(entry)?historicalEvidence(entry,at):outageUnattemptedEvidence(entry,at);
   const historicalFor=e=>generalizedFor(e)||historicalEvidencePresent(e);
   const selectorFor=entry=>{
-    if(generalizedFor(entry)){try{
-      historicalMaeBodyCasRequest(entry.row,{error_messages:{[HISTORICAL_RECEIPT]:{state:"pending_commit"}}});
-      return {ok:true};}catch{return {ok:false,reason:"historical_exact_projection_or_payload_required"};}
-    }
+    if(generalizedFor(entry))return historicalMaeSelectorPreflight(entry,now());
     return outageMaeSelectorPreflight(entry.row,{bodyCas:!historicalFor(entry)&&bodyCasFor(entry.row)});
   };
   const claim=async(key,receipt)=>{
