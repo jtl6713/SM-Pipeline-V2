@@ -1523,6 +1523,27 @@ def _append_idea_to_batch(settings: dict, batch_id: str, idea_id: str) -> None:
     commit_idea_batches(settings, [{"id": batch_id, "fields": fields}], partial=True)
 
 
+def _new_candidate_photo_watch(fields: dict, *, source=None, creating=False, existing=None):
+    """Match Worker suggestion-only defaults; never initialize from an edit or replay."""
+    if not creating or existing != [] or fields.get("Test_Run_ID") or "Studio_Candidate_Photo_Watch" in fields:
+        return None
+    if source not in (None, "", "idea") or fields.get("Candidate_Status") not in ("Generated", "Sent for Review", "Tune Requested", "On Hold"):
+        return None
+    if any(fields.get(k) for k in ("Promoted_Content_Record_ID", "Content Items", "Production Requests", "Production_Request")):
+        return None
+    import re
+    notes = "\n".join(str(fields.get(k) or "") for k in ("Candidate_Title", "Idea_Summary", "Required_Assets", "Production_Config_Notes", "Required_Asset_Checklist"))
+    if re.search(r"\[story-first|\[automatic-ez-|origin\s*=\s*(?:az-finished-video|scripted-short|vibe-cut)|ez-input\s*=\s*vibe-cut", notes, re.I):
+        return None
+    kind = fields.get("Production_Content_Type") or ""
+    eligible = kind in ("Carousel", "Photo Set", "Feed Post") or (kind == "Vertical Short Video" and fields.get("Studio_Photo_Wait_Status") in ("Waiting", "Needs new media"))
+    if not kind:
+        eligible = fields.get("Asset_Readiness") == "Needs new media" or bool(re.search(r"shining beyond downtown|no (?:pre)?existing[- ]library (?:dependencies|assets|photos)|new (?:original|authentic) (?:photos|images) only", notes, re.I))
+    if not eligible:
+        return None
+    return {"enabled": True, "started_at": datetime.now(timezone.utc).isoformat(), "last_scan_at": None, "status": "waiting", "match_ids": []}
+
+
 def commit_idea_candidates(settings: dict | None, records: list[dict], *, partial: bool = True, creating: bool = False) -> dict:
     """Commit Idea Candidates to Supabase and link them on their batch."""
     if not side_table_export_enabled(settings, SOURCE_CANDIDATES_TABLE):
@@ -1542,7 +1563,8 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         if capturing and (mode != "automatic" or source != "idea"):
             raise RuntimeError("Invalid I1 Production mode capture")
         prior: dict[str, Any] = {}
-        if partial or capturing:
+        existing = None
+        if partial or creating:
             existing = _rest(
                 cfg,
                 f"idea_candidates?airtable_record_id=eq.{record_id}&select=payload&limit=1",
@@ -1557,6 +1579,12 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         merged = {**prior, **patch_fields}
         merged.pop("Studio_Production_Mode", None)
         merged.pop("Studio_Production_Source", None)
+        merged.pop("Studio_Candidate_Photo_Watch", None)
+        if "Studio_Candidate_Photo_Watch" in prior:
+            merged["Studio_Candidate_Photo_Watch"] = prior["Studio_Candidate_Photo_Watch"]
+        watch = _new_candidate_photo_watch(patch_fields, source=source, creating=creating, existing=existing)
+        if watch:
+            merged["Studio_Candidate_Photo_Watch"] = watch
         profile_id = _first_record_link(merged.get("Content_Profile"))
         body = {
             "airtable_record_id": record_id,
@@ -1579,6 +1607,8 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
             if not isinstance(row, dict) or row.get("airtable_record_id") != record_id or row.get("production_mode") != mode or row.get("production_source") != source:
                 # Never retry the insert on an ambiguous receipt.
                 raise RuntimeError(f"I1 Production mode receipt unverified for {record_id}")
+        elif watch:
+            _rest(cfg, "idea_candidates", "POST", [body], prefer="return=minimal")
         else:
             _rest(
                 cfg,
