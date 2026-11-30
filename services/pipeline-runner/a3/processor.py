@@ -209,11 +209,16 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
             elif current == "preparing":
                 if recovery:
                     attempt_ledger.transition(attempt, current, "review")
-                client.update_record(MEDIA_ASSETS_TABLE, rid, {
-                    "Classification_Status": "Classification Error" if recovery else "Needs Classification",
-                    "Classification_Execution_State": "review" if recovery else "queued",
-                    **({"Classification_Recovery_Attempt": fresh_recovery.MARKER} if recovery else {}),
-                }, typecast=True)
+                    client.update_record(MEDIA_ASSETS_TABLE, rid, {
+                        "Classification_Status": "Classification Error",
+                        "Classification_Execution_State": "review",
+                        "Classification_Recovery_Attempt": fresh_recovery.MARKER,
+                    }, typecast=True)
+                else:
+                    client.update_record(MEDIA_ASSETS_TABLE, rid, {
+                        "Classification_Status": "Needs Classification",
+                        "Classification_Execution_State": "queued",
+                    }, typecast=True)
             # A stored receipt survives failure to commit; next sweep replays it.
             return {"id": rid, "status": "error", "error": "A3 attempt interrupted; durable outcome retained"}
 
