@@ -1,3 +1,4 @@
+import { scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
 const id = value => /^rec[A-Za-z0-9]{14}$/.test(String(value || ""));
 const revision = value => typeof value === "string" && value.length <= 64 && Number.isFinite(Date.parse(value));
 const ordinaryTypes = new Set(["Carousel", "Photo Set", "Feed Post", "Vertical Short Video", "Longform Video"]);
@@ -5,7 +6,7 @@ const editable = new Set(["Generated", "Sent for Review", "Tune Requested", "On 
 const active = new Set(["queued","retry_wait","running","awaiting_review"]);
 export function ideaModeTransitionEnabled(env, auth) {
   // Existing, unlinked Ideas are independent of the global Production editor cutover.
-  return env?.STUDIO_IDEA_MODE_TRANSITION === "true" &&
+  return scopedIdeaModeTransitionEnabled(env) &&
     auth?.permissions?.ideas_edit === true && auth?.permissions?.production_configure === true;
 }
 export function modeTransitionInput(body) {

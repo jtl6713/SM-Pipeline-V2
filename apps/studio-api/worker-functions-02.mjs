@@ -1,6 +1,6 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
-import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
+import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
 import { verifiedAutomaticEzDraftInput, verifiedAutomaticEzDraftReceipt, automaticEzExistingDraftId, automaticEzMediaContext, automaticEzAiTarget, queueAcceptedAutomaticEz } from "./automatic-ez-intake.mjs";
@@ -3941,7 +3941,7 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
     method: "POST",
     body: JSON.stringify({ fields, typecast: true }),
   });
-  if (!directModeLease || env?.STUDIO_IDEA_MODE_TRANSITION !== "true") return save();
+  if (!directModeLease || !scopedIdeaModeTransitionEnabled(env)) return save();
   const token = crypto.randomUUID();
   if (!(await runnerWorkerLease(env,"claim",idea.id,token)).admitted)
     throw new HttpError(409,"Idea production admission is busy; refresh and retry");
