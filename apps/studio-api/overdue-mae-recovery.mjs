@@ -338,7 +338,7 @@ export function outageMaeLaneObservation(entry, status, historical=false) {
   if (lane && (lane.content_profile_id!==entry.profileId || lane.platform!==String(entry.row.platform).toLowerCase()))
     return {reason:"reservation_lane_identity_mismatch"};
   const lock=status.lock, active=status.active_reservation;
-  const op=(historical?"overdue-mae-3096:":"outage-mae-3159:")+entry.row.airtable_record_id+":"+String(entry.row.scheduled_post_date);
+  const op=(historical==="generalized"?"historical-mae-3096:":historical?"overdue-mae-3096:":"outage-mae-3159:")+entry.row.airtable_record_id+":"+String(entry.row.scheduled_post_date);
   const exact=scheduleReservationId(entry.row.airtable_record_id,op);
   const recent=(status.recent_reservations||[]).some(r=>r.reservation_id===exact);
   const observation={
@@ -464,10 +464,26 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       archived=found.slice(start).concat(found.slice(0,start)).slice(0,80);
     }catch{archiveInventoryAvailable=false;}
   }
-  const ids=[...new Set([...list.slice(0,40),...archived,...list].map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))].slice(0,scanLimit);
-  const evidenceFor=(entry,at)=>historicalEvidencePresent(entry)?historicalEvidence(entry,at):outageUnattemptedEvidence(entry,at);
-  const historicalFor=historicalEvidencePresent;
-  const selectorFor=entry=>outageMaeSelectorPreflight(entry.row,{bodyCas:!historicalFor(entry)&&bodyCasFor(entry.row)});
+  let qualified=[];
+  if(env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"){
+    const hq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(upper)+
+      "&error_messages->"+HISTORICAL_PROOF+"=not.is.null&error_messages->"+HISTORICAL_RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=401";
+    try{const found=await rest(hq);if(!Array.isArray(found)||found.length>400)throw Error("historical_inventory_unverified");
+      const start=found.length?Math.floor(at/300000)*40%found.length:0;
+      qualified=found.slice(start).concat(found.slice(0,start)).slice(0,80);
+    }catch{archiveInventoryAvailable=false;}
+  }
+  const ids=[...new Set([...list.slice(0,20),...qualified,...archived,...list].map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))].slice(0,scanLimit);
+  const generalizedFor=e=>env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&!!e?.row?.error_messages?.[HISTORICAL_PROOF];
+  const evidenceFor=(entry,at)=>generalizedFor(entry)?historicalEvidence(entry,at):historicalEvidencePresent(entry)?historicalEvidence(entry,at):outageUnattemptedEvidence(entry,at);
+  const historicalFor=e=>generalizedFor(e)||historicalEvidencePresent(e);
+  const selectorFor=entry=>{
+    if(generalizedFor(entry)){try{
+      historicalMaeBodyCasRequest(entry.row,{error_messages:{[HISTORICAL_RECEIPT]:{state:"pending_commit"}}});
+      return {ok:true};}catch{return {ok:false,reason:"historical_exact_projection_or_payload_required"};}
+    }
+    return outageMaeSelectorPreflight(entry.row,{bodyCas:!historicalFor(entry)&&bodyCasFor(entry.row)});
+  };
   const claim=async(key,receipt)=>{
     const wrote=await bucket.put(key,JSON.stringify(receipt),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
     if(!wrote)return false;
@@ -532,7 +548,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
         try{laneCache.set(laneKey,await readLane({content_profile_id:entry.profileId,platform:entry.row.platform}));}
         catch{laneCache.set(laneKey,null);}
       }
-      const observation=outageMaeLaneObservation(entry,laneCache.get(laneKey),historical);
+      const observation=outageMaeLaneObservation(entry,laneCache.get(laneKey),generalizedFor(entry)?"generalized":historical);
       const {reason:laneReason,...laneDetails}=observation;
       const checked=Boolean(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"));
       if(laneReason!=="reservation_lane_available"){
@@ -576,7 +592,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   if(!await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour}))return {status:"budget_used",...diagnostics};
   const attempt=async (candidate)=>{
     try{
-      const result=await recover(candidate.id,{horizonDays,now,outageUnattempted:!candidate.historical});
+      const result=await recover(candidate.id,{horizonDays,now,outageUnattempted:!candidate.historical,historicalBacklog:generalizedFor(candidate.entry)});
       return {status:result.rescheduled===true?"rescheduled":"deferred",id:candidate.id,output:candidate.entry.row.output_number,reason:result.skipped||null,scheduled_for:result.scheduled_for||null};
     }catch(error){return {status:"transaction_unconfirmed_no_replay",id:candidate.id,output:candidate.entry.row.output_number,...outageMaeSafeFailure(error)};}
   };
@@ -616,7 +632,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
          historicalFor(fresh)!==candidate.historical||!evidenceFor(fresh,now()).ok||
          !selectorFor(fresh).ok||
          !laneEnabled(fresh.profileId,fresh.row.platform)||
-         outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform}),candidate.historical).reason!=="reservation_lane_available"||
+         outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform}),generalizedFor(fresh)?"generalized":candidate.historical).reason!=="reservation_lane_available"||
          await bucket.get("studio/state/initial-publish-fence/v1/"+candidate.id+".json")||
          !withinBudget()){
         if(!isolateDeferrals||!withinBudget())break;

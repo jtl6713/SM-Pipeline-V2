@@ -118,3 +118,28 @@ export function historicalLedgerMatches(entry,lane,receipt){
    hits[0].output_type===entry.row.platform_output_type&&hits[0].content_item_id===entry.row.content_item_airtable_id&&
    ms(hits[0].scheduled_iso)===ms(receipt.scheduled_for)&&Number.isFinite(ms(hits[0].committed_timestamp));
 }
+
+export function historicalRecordEvidence(record,nowMs){
+ const f=record?.fields||{},p=f[HISTORICAL_PROOF];
+ if(!p?.media||!p.original_history)return deny("historical_qualification_required");
+ const mapping={platform:"Platform",platform_output_type:"Platform_Output_Type",studio_output_type:"Studio_Output_Type",
+  aspect_ratio:"Aspect_Ratio",output_title:"Output_Title",output_caption:"Output_Caption",render_status:"Render_Status",
+  final_file_url:"Final_File_URL",publish_asset_url:"Publish_Asset_URL",studio_preview_url:"Studio_Preview_URL",
+  asset_set_revision:"Asset_Set_Revision",selected_clip_count:"Selected_Clip_Count",image_count:"Image_Count"};
+ const row={...p.media,error_messages:{...p.original_history,[HISTORICAL_PROOF]:p,[HISTORICAL_RECEIPT]:f[HISTORICAL_RECEIPT]}};
+ for(const [k,name] of Object.entries(mapping))if(Object.hasOwn(f,name))row[k]=f[name];
+ for(const k of Object.keys(p.original_history))row.error_messages[k]=f[k];
+ for(const k of ["Studio_Publish_Dispatch_Count","Studio_Publish_Dispatch_At","Publish_Attempt_Count",
+  "Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Attempt_Count","FB_Slideshow_Attempt_Count",
+  "IG_Carousel_Publish_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count","TikTok_Draft_Poll_Attempt_Count"])
+  if(Object.hasOwn(f,k))row.error_messages[k]=f[k];
+ Object.assign(row,{airtable_record_id:record.id,review_status:f.Review_Status,output_status:f.Output_Status,publish_status:f.Publish_Status,
+  publish_method:f.Publish_Method,do_not_publish:f.Do_Not_Publish,auto_publish_enabled:f.Auto_Publish_Enabled,
+  publish_retry_eligible:f.Publish_Retry_Eligible,test_run_id:f.Test_Run_ID,publish_hold_reason:f.Publish_Hold_Reason,
+  published_at:f.Published_At,platform_post_url:f.Platform_Post_URL,publish_next_retry_at:f.Publish_Next_Retry_At,
+  scheduled_post_date:f.Scheduled_Post_Date,studio_scheduled_at:f.Studio_Scheduled_At,
+  youtube_scheduled_publish_at:f.YouTube_Scheduled_Publish_At,platform_publish_response:f.Platform_Publish_Response,
+  platform_publish_response_text:f.Platform_Publish_Response_JSON});
+ const profile=Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1?f.Content_Profile[0]:null;
+ return historicalEvidence({row,record,profileId:profile,profileUuid:row.content_profile_id},nowMs,{committed:true});
+}
