@@ -209,7 +209,7 @@ test("#3466 exact committed original TikTok video can enter inbox early only wit
   original_approval_at:approved,qualification_run:run,qualification_commit:source,planned_at:"2026-11-30T16:05:00Z",
   scheduled_for:slot,time_zone:"America/New_York",reservation_id:rid+"::op",owner_operation_id:"op",fencing_generation:4};
  row.error_messages[HISTORICAL_RECEIPT]=receipt;
- function makeEntry(){const e=entry(row);e.record.id=rid;e.profileId=pr;e.record.fields.Content_Profile=[pr];e.record.fields.Output_ID=5656;return e;}
+ function makeEntry(){const e=entry(structuredClone(row));e.record.id=rid;e.profileId=pr;e.record.fields.Content_Profile=[pr];e.record.fields.Output_ID=5656;return e;}
  const e=makeEntry(),lane={ok:true,lane:{content_profile_id:pr,platform:"tiktok"},recent_reservations:[{
   reservation_id:receipt.reservation_id,platform_output_record_id:rid,output_type:"TikTok Video",
   content_item_id:row.content_item_airtable_id,scheduled_iso:slot,fencing_generation:4,committed_timestamp:receipt.planned_at}]};
