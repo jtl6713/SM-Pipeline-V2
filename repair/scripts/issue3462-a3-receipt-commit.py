@@ -86,27 +86,12 @@ def main():
             complete = all(meta.get(k) == v for k,v in patch.items())
             require(complete or (attempt[2] == "receipt" and meta.get("classification_status") == "Processing" and meta.get("classification_execution_state") == "active"),"unexpected_canonical_state")
             records[rid] = (row,patch,hashlib.sha256(attempt[3].encode()).hexdigest(),complete)
-    # All three exact receipts validated before any metadata-only CAS.
+    # Export only the three already-validated classification patches; no source
+    # data or credentials. Atomic JSONB merge is performed by the canonical DB
+    # operator rather than a fragile PostgREST JSON equality query.
     for rid,(row,patch,digest,complete) in records.items():
-        if not complete:
-            prior = row["metadata"]
-            next_meta = {**prior,**patch,"classification_receipt_recovery_audit":{
-                "issue":3462,"at":datetime.now(timezone.utc).isoformat(),"receipt_sha256":digest,"provider_recalled":False}}
-            rows = rest("PATCH",headers,{"id":"eq."+row["id"],"airtable_record_id":"eq."+rid,
-                "google_drive_file_id":"eq."+row["google_drive_file_id"],"active":"eq.true","do_not_use":"eq.false",
-                "asset_status":"eq.Available","metadata":"eq."+json.dumps(prior,separators=(",",":"))},
-                {"metadata":next_meta})
-            if len(rows) != 1:
-                # An independent normal receipt replay may have won the CAS.
-                current = get(headers,rid)
-                require(all(current["metadata"].get(k)==v for k,v in patch.items()),"metadata_cas_conflict")
-        final = get(headers,rid)
-        identity_guard(final,rid)
-        require(all(final["metadata"].get(k)==v for k,v in patch.items()),"canonical_readback_failed")
-        require(all(final[k]==row[k] for k in row if k!="metadata"),"non_metadata_changed")
-        require(all(final["metadata"].get(k)==v for k,v in row["metadata"].items() if k not in patch and k!="classification_receipt_recovery_audit"),"unrelated_metadata_changed")
-        emit("COMMITTED",{"id":rid,"visual":True,"provider_called":False,"receipt_preserved":True})
-    emit("PASS",{"classified":len(TARGETS),"provider_calls":0,"source_changes":0})
+        emit("RECEIPT",{"id":rid,"receipt_sha256":digest,"patch":patch,"complete":complete})
+    emit("PASS",{"validated":len(TARGETS),"provider_calls":0,"read_only":True})
 
 if __name__ == "__main__":
     try:
