@@ -1,4 +1,5 @@
 import {restoredTikTokPhotoCount} from "./native-tiktok-restored-guard.mjs";
+import {ordinaryTikTokPhotoCount} from "./ordinary-tiktok-photo-guard.mjs";
 import {HISTORICAL_RECEIPT,historicalRecordEvidence,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 /**
  * Supabase SoR publishing admission for the independent five-minute flow.
@@ -221,8 +222,9 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   // Restored native TikTok packages must carry the exact historical media and committed MAE evidence.
   const restoredPhoto = platform==="TikTok"&&outputType==="TikTok Slideshow"&&read("Studio_3096_TikTok_Original_Links_v1")!=null;
   if(restoredPhoto&&(!historicalRecovered||!restoredTikTokPhotoCount(row)))return block("tiktok_restored_package_not_ready");
-  const photo = restoredPhoto||/(?:Photo Set|Carousel|Photo|Image)/i.test(outputType);
-  if (photo && !restoredPhoto && !(readyCount > 0 && imageCount > 0 && readyCount >= imageCount) && !final)
+  const ordinaryPhoto = platform==="TikTok"&&outputType==="TikTok Slideshow"&&!restoredPhoto&&ordinaryTikTokPhotoCount(row)>0;
+  const photo = restoredPhoto||ordinaryPhoto||/(?:Photo Set|Carousel|Photo|Image)/i.test(outputType);
+  if (photo && !restoredPhoto && !ordinaryPhoto && !(readyCount > 0 && imageCount > 0 && readyCount >= imageCount) && !final)
     return block("media_not_ready");
   if (!photo && !final) return block("media_not_ready");
   if (!present(read("Output_Caption", "output_caption"))) return block("caption_not_ready");

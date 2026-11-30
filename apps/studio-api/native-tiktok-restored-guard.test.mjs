@@ -88,3 +88,64 @@ test("connected-owner check reads only exact profile handle and known status hos
  assert.equal(await verifyRestoredTikTokOwner(entry,{...deps,rest:async()=>[...settings(),settings()[0]]}),false);
  assert.equal(await verifyRestoredTikTokOwner({...entry,profileId:"recAAAAAAAAAAAAAA"},deps),false);
 });
+
+import {ordinaryTikTokPhotoSnapshot,ordinaryTikTokPhotoCount,verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner,jpegPortrait} from "./ordinary-tiktok-photo-guard.mjs";
+import {exactPreparedOrdinaryPhotos} from "./restored-tiktok-native-dispatch.mjs";
+import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
+function ordinaryFixture(count=4,owner=profile){
+ const e=fixture().entry,r=e.row,f=e.record.fields;
+ const freshId="recZZZZZZZZZZZZZZ";
+ const clips=Array.from({length:count},(_,i)=>({order:i+1,url:"https://media.chicagoshining.com/studio/previews/lettered/"+freshId+"/"+i+".jpg",media_asset_record_id:"rec"+String(i+1).padStart(14,"0"),google_drive_file_id:"drive"+String(i+1).padStart(20,"0")}));
+ Object.assign(r,{airtable_record_id:freshId,output_number:12345,selected_assets:{selected_clips:clips},render_clip_list:structuredClone(clips),selected_clip_count:count,image_count:count,tiktok_9x16_ready_count:null,tiktok_draft_type:count===1?"Single Photo":"Photo Carousel",error_messages:{Image_Publish_Mode:"TikTok Draft"}});
+ e.record.id=freshId;e.profileId=owner;
+ for(const key of [restoreKey,HISTORICAL_PROOF,HISTORICAL_RECEIPT,"Carousel Slides"])delete f[key];
+ Object.assign(f,{Output_ID:r.output_number,Content_Profile:[owner],Selected_Clip_Count:count,Image_Count:count,TikTok_9x16_Ready_Count:null,TikTok_Draft_Type:r.tiktok_draft_type});
+ const proof=ordinaryTikTokPhotoSnapshot(e);assert.ok(proof);
+ const approval={request_id:"fresh-approval",output_record_id:freshId,output_number:r.output_number,profile_record_id:owner,approved_at:"2026-11-30T02:00:00Z",authority:"supabase",scheduled:true,approval_actor_record_id:"recCCCCCCCCCCCCCC",actor_provenance:"authenticated_factory_submission",scheduled_for:due,published:false,tiktok_photo_package:proof};
+ r.error_messages.SM_Factory_Supabase_Approval_Receipt=approval;f.SM_Factory_Supabase_Approval_Receipt=structuredClone(approval);
+ return e;
+}
+const jpeg=(w,h)=>new Uint8Array([255,216,255,192,0,11,8,h>>8,h&255,w>>8,w&255,1,1,17,0,255,217]);
+test("#3466 ordinary slideshow uses Factory-bound exact manifest without historical flag, including one and nineteen photos",async()=>{
+ for(const count of [1,4,19,34]){
+   const e=ordinaryFixture(count),g=freshVideoEntryGate(e,at);
+   assert.equal(ordinaryTikTokPhotoCount(e.record),count);
+   assert.equal(g.ok,true,g.reason);assert.equal(g.ordinaryPhoto,true);assert.equal(g.photoCount,count);
+   assert.equal(freshVideoEntryGate(e,Date.parse(due)-900001).ok,false);
+   assert.equal(freshVideoMarker(e,g,at).ordinary_tiktok_photo,true);
+   assert.equal(await verifyOrdinaryTikTokPhotoPackage(e,{rest:async()=>[],fetchImpl:async()=>new Response(jpeg(1080,1920),{status:206,headers:{"content-type":"image/jpeg"}})}),true);
+ }
+ for(const mutate of [e=>e.row.selected_assets.selected_clips.reverse(),e=>e.row.render_clip_list[0].url="https://media.chicagoshining.com/studio/previews/wrong.jpg",e=>e.row.asset_set_revision=99,e=>e.record.fields.TikTok_Draft_Publish_ID="existing",e=>e.record.fields[HISTORICAL_RECEIPT]={state:"committed"},e=>delete e.record.fields.SM_Factory_Supabase_Approval_Receipt.tiktok_photo_package]){
+   const e=ordinaryFixture();mutate(e);assert.equal(freshVideoEntryGate(e,at).ok,false);
+ }
+ const e=ordinaryFixture();
+ assert.equal(jpegPortrait(jpeg(1080,1920)),true);assert.equal(jpegPortrait(jpeg(1080,1080)),false);
+ assert.equal(await verifyOrdinaryTikTokPhotoPackage(e,{rest:async()=>[],fetchImpl:async()=>new Response(jpeg(1080,1080),{status:206,headers:{"content-type":"image/jpeg"}})}),false);
+ assert.equal(await verifyOrdinaryTikTokPhotoPackage(e,{rest:async()=>[{output_record_id:e.record.id}]}),false);
+});
+test("#3466 normal photo route is discoverable with restored-native flag absent and no provider replay",async()=>{
+ const e=ordinaryFixture(),storage=new Map();let calls=0;
+ const env={STUDIO_MEDIA:{get:async k=>storage.has(k)?{text:async()=>storage.get(k)}:null,put:async(k,v)=>{if(storage.has(k))return null;storage.set(k,v);return {key:k};}}};
+ const deps={now:()=>at,sourceOk:()=>true,rest:async q=>{assert.match(q,/ordinary-tiktok-photo-v1/);assert.doesNotMatch(q,/recx8BrHMemXATmYc/);return [{airtable_record_id:e.record.id}];},read:async()=>e,reservation:async()=>({ok:true,lane:{content_profile_id:e.profileId,platform:"tiktok"},recent_reservations:[{platform_output_record_id:e.record.id,output_type:"TikTok Slideshow",content_item_id:e.row.content_item_airtable_id,scheduled_iso:due,reservation_id:"r1",fencing_generation:1,committed_timestamp:"2026-11-30T02:01:00Z"}]}),lock:async(_,fn)=>fn(),target:()=>"TTD0",backend:()=>true,owner:async()=>true,photoReady:async()=>true,dispatch:async(_,marker)=>{assert.equal(marker.ordinary_tiktok_photo,true);calls++;return {ok:true};},stamp:async()=>{}};
+ assert.equal((await runStagedFreshVideoPublish(env,deps)).status,"dispatch_returned");
+ await runStagedFreshVideoPublish(env,deps);assert.equal(calls,1);
+});
+test("#3466 prepared normal carousel must retain exact approved order and cover; all four owner destinations independently verified",async()=>{
+ for(const count of [1,4]){
+   const e=ordinaryFixture(count),a=structuredClone(e),urls=e.row.selected_assets.selected_clips.map(c=>c.url),cover="https://media.chicagoshining.com/publish/platform-output-12345/cover.jpg";
+   a.row.tiktok_draft_status=a.record.fields.TikTok_Draft_Status="Ready for Delivery";a.row.publish_status=a.record.fields.Publish_Status="Ready to Publish";
+   if(count>1)a.row.thumbnail_url=a.record.fields.Thumbnail_URL=cover;
+   a.record.fields.TikTok_Draft_Assets_JSON=JSON.stringify(count===1?urls:[cover,...urls]);
+   assert.equal(exactPreparedOrdinaryPhotos(e,a),true);
+   a.record.fields.TikTok_Draft_Assets_JSON=JSON.stringify(["https://media.chicagoshining.com/wrong.jpg"]);
+   assert.equal(exactPreparedOrdinaryPhotos(e,a),false);
+ }
+ for(const [id,prefix,host] of [["recT2rbKX3MF7cVFU","","auth"],["recF7UAn0LkMZZrWZ","LA_","auth-la"],["recgtK8Z7eNADNtVy","NYC_","auth-nyc"],["recpNlNn6U6eq0M9r","MIAMI_","auth-miami"]]){
+   const e=ordinaryFixture(4,id),base="https://"+host+".chicagoshining.com",names=[prefix+"TIKTOK_HANDLE",prefix+"TIKTOK_WORKER_BASE_URL"];
+   const rest=async q=>{assert.ok(q.includes(names.join(",")));return names.map((n,i)=>({payload:{Setting_Name:n,Setting_Value:i?base:"example_owner",source:"pipeline",Active:true}}));};
+   const fetchImpl=async url=>{assert.equal(url,base+"/tiktok/status");return Response.json({ok:true,authorized:true,required_scopes_granted:true,creator_username:"example_owner"});};
+   assert.equal(await verifyOrdinaryTikTokOwner(e,{rest,fetchImpl}),true);
+   assert.equal(await verifyOrdinaryTikTokOwner(e,{rest,fetchImpl:async()=>Response.json({ok:true,authorized:true,required_scopes_granted:true,creator_username:"wrong"})}),false);
+   assert.equal(await verifyOrdinaryTikTokOwner(e,{rest:async()=>[],fetchImpl}),false);
+ }
+});

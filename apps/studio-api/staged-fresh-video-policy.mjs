@@ -1,4 +1,5 @@
 import {restoredTikTokPhotoCount} from "./native-tiktok-restored-guard.mjs";
+import {ordinaryTikTokPhotoCount,ordinaryTikTokPhotoMatches} from "./ordinary-tiktok-photo-guard.mjs";
 import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 // #3159 fresh, already-approved video admission. Never a backlog drain.
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -24,7 +25,8 @@ const no=reason=>({ok:false,reason});
 export const TIKTOK_INBOX_LEAD_MS=15*60000;
 export function freshVideoRecordGate(record,nowMs=Date.now()){
   const f=record?.fields||{},route=routes.get(f.Platform_Output_Type),due=ms(f.Scheduled_Post_Date);
-  const nativePhoto=f.Platform_Output_Type==="TikTok Slideshow",photoCount=nativePhoto?restoredTikTokPhotoCount(record):0;
+  const nativePhoto=f.Platform_Output_Type==="TikTok Slideshow",ordinaryPhoto=nativePhoto?ordinaryTikTokPhotoCount(record):0;
+  const photoCount=nativePhoto?(ordinaryPhoto||restoredTikTokPhotoCount(record)):0;
   if(!id(record?.id)||!route||f.Platform!==route[0]||
     f.Output_Status!=="Approved for Publishing"||f.Review_Status!=="Approved"||
     (nativePhoto?!photoCount:f.Render_Status!=="Rendered"||!has(f.Final_File_URL))||f.Publish_Method!=="Automated"||
@@ -74,7 +76,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const auditedRebook=historical?.state==="committed"&&(gate.reason==="audited_pre_schedule_hold_first_publish"||auditedYt0);
   if(!gate.eligible||!(["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason)||auditedRebook||generalized))return no(gate.reason);
   if(historical!=null&&!auditedRebook)return no("historical_mae_commit_unverified");
-  return {ok:true,due,target:route[1],backends:route[2],profile,...(tikTokCatchup?{tikTokCatchup:true}:{}),...(photoCount?{photoCount}:{}),originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{}),...(generalized?{historicalRecovery:true}:{})};
+  return {ok:true,due,target:route[1],backends:route[2],profile,...(tikTokCatchup?{tikTokCatchup:true}:{}),...(photoCount?{photoCount}:{}),...(ordinaryPhoto?{ordinaryPhoto:true}:{}),originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{}),...(generalized?{historicalRecovery:true}:{})};
 }
 export function freshVideoEntryGate(entry,nowMs=Date.now()){
   const r=entry?.row,record=entry?.record,g=freshVideoRecordGate(record,nowMs);
@@ -90,7 +92,8 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
     (r.platform==="YouTube"&&ms(r.youtube_scheduled_publish_at)!==g.due)||
     (g.auditedYt0&&(r.youtube_stage!=="YT1"||r.publish_asset_url!==record.fields.Publish_Asset_URL||r.studio_preview_url!==record.fields.Studio_Preview_URL||r.output_caption!==record.fields.Output_Caption||r.output_title!==record.fields.Output_Title||r.platform_publish_response_text))||
     (!g.photoCount&&r.final_file_url!==record.fields.Final_File_URL)||
-    (g.photoCount&&(r.image_count!==g.photoCount||r.selected_clip_count!==g.photoCount||r.tiktok_9x16_ready_count!==g.photoCount||r.image_output_selected!==true||r.asset_aspect_family!=="9:16"||r.tiktok_draft_type!=="Photo Carousel"))||
+    (g.photoCount&&(r.image_count!==g.photoCount||r.selected_clip_count!==g.photoCount||(!g.ordinaryPhoto&&r.tiktok_9x16_ready_count!==g.photoCount)||r.image_output_selected!==true||r.asset_aspect_family!=="9:16"||r.tiktok_draft_type!==(g.ordinaryPhoto&&g.photoCount===1?"Single Photo":"Photo Carousel")))||
+    (g.ordinaryPhoto&&!ordinaryTikTokPhotoMatches(entry))||
     (g.target==="FB-STORY-GRAPH"&&String(r.publish_asset_url||r.studio_preview_url||"")!==String(record.fields.Publish_Asset_URL||record.fields.Studio_Preview_URL||""))||
     (record.fields.SM_Factory_Supabase_Approval_Receipt!=null&&Number(record.fields.SM_Factory_Supabase_Approval_Receipt.output_number)!==Number(r.output_number))||
     (record.fields.SM_Factory_Supabase_Approval_Receipt==null&&record.id!==REVIEWED_REPAIR_ID&&(r.publish_hold_set_at||r.publish_hold_released_at)))
@@ -150,6 +153,7 @@ export function freshVideoMarker(entry,gate,at,budgetIndex=0){
     ...(budgetIndex===0?{}:{budget_index:budgetIndex}),
     ...(gate.originalHold?{original_scheduled_hold:true}:{}),
     ...(gate.photoCount?{native_photo_count:gate.photoCount}:{}),
+    ...(gate.ordinaryPhoto?{ordinary_tiktok_photo:true}:{}),
     ...(gate.auditedRebook?{audited_mae_rebook:true}:{}),
     ...(gate.auditedYt0?{audited_yt0_preparation:true}:{}),
     ...(gate.tikTokCatchup?{tiktok_inbox_catchup_3466:true}:{}),
