@@ -68,14 +68,14 @@ jobs:
           assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
           paths=['repair/scripts/issue3096-restored-tiktok-qualification-readonly.py','repair/scripts/issue3096-historical-qualify.py','repair/manifests/issue3096-historical-backlog-inventory.json','repair/scripts/issue3096-tiktok-restored-package-guard.py']
           names=['$mediaScript','$mediaQualifier','$mediaManifest','$mediaGuard']
-          cmd="$ErrorActionPreference='Stop';"
+          cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
           for path,name in zip(paths,names):
               digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
               cmd+=f"{name}=Join-Path $env:TEMP '{pathlib.Path(path).name}';"
               url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
               cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
               cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
-          cmd+="try{& python $mediaScript --qualifier $mediaQualifier --manifest $mediaManifest --guard $mediaGuard;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
+          cmd+="try{& python -u $mediaScript --qualifier $mediaQualifier --manifest $mediaManifest --guard $mediaGuard;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
           cmd+="finally{Remove-Item -LiteralPath $mediaScript,$mediaQualifier,$mediaManifest,$mediaGuard -Force -ErrorAction SilentlyContinue}"
           pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
           PY
