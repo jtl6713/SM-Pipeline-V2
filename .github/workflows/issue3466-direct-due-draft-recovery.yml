@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/issue3466-direct-due-draft-recovery.yml'
+      - 'repair/scripts/issue3466-direct-due-draft-recovery.ps1'
 
 permissions:
   contents: read
@@ -27,8 +28,18 @@ jobs:
         shell: pwsh
         run: |
           $tokens=$null; $errors=$null
-          [System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'repair/scripts/issue3466-direct-due-draft-recovery.ps1'),[ref]$tokens,[ref]$errors) | Out-Null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'repair/scripts/issue3466-direct-due-draft-recovery.ps1'),[ref]$tokens,[ref]$errors)
           if($errors.Count){$errors | ForEach-Object { Write-Error $_.Message }; exit 1}
+          $fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'NormalizeRows'},$true)
+          if(-not $fn){throw 'normalizer_missing'}
+          . ([scriptblock]::Create($fn.Extent.Text))
+          $a=[pscustomobject]@{output_number=1};$b=[pscustomobject]@{output_number=2}
+          $nested=,@($a,$b)
+          foreach($shape in @(@{input=@($a,$b);count=2},@{input=$nested;count=2},@{input=,@($a);count=1},@{input=$null;count=0})){
+            $rows=@(NormalizeRows $shape.input)
+            if($rows.Count -ne $shape.count){throw 'row_normalization_failed'}
+            foreach($row in $rows){if($row.output_number -isnot [int]){throw 'nested_row_not_normalized'}}
+          }
       - name: Authenticate existing Ops control
         shell: bash
         run: |

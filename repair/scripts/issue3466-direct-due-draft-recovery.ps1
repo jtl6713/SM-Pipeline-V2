@@ -32,8 +32,17 @@ foreach ($key in $owners.Keys) {
   } catch { $verified[$key]=$false }
   Write-Output ('exact_tt3466_owner='+$owners[$key][1]+' verified='+$verified[$key])
 }
+# Windows PowerShell 5.1 Invoke-RestMethod emits a JSON array as one pipeline object.
+# Assignment first, then @() on the variable, normalizes both PS5.1 and PS7.
+function NormalizeRows([object]$response) {
+  foreach($item in $response) {
+    if($item -is [array]) { foreach($nested in $item) { if($null -ne $nested) { $nested } } }
+    elseif($null -ne $item) { $item }
+  }
+}
 function ReadOne([string]$record) {
-  $rows=@(Invoke-RestMethod -Uri ($root+'?airtable_record_id=eq.'+$record+'&select='+$fields) -Headers $dbheaders -TimeoutSec 25)
+  $response=Invoke-RestMethod -Uri ($root+'?airtable_record_id=eq.'+$record+'&select='+$fields) -Headers $dbheaders -TimeoutSec 25
+  $rows=@(NormalizeRows $response)
   if($rows.Count -ne 1) { throw 'canonical_read_ambiguous' }
   return $rows[0]
 }
@@ -64,19 +73,73 @@ function Arm([object]$row) {
   $body=@{tiktok_draft_status='Ready for Assets';publish_status='Ready to Publish';publish_next_retry_at=$null;error_messages=$bag;updated_at=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 100 -Compress
   $headers=@{apikey=$dbkey;Authorization=('Bearer '+$dbkey);Prefer='return=representation'}
   $url=$root+'?id=eq.'+$row.id+'&updated_at=eq.'+[Uri]::EscapeDataString([string]$row.updated_at)+'&platform=eq.TikTok&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&auto_publish_enabled=eq.true&do_not_publish=eq.false&test_run_id=is.null&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null&select=id'
-  $res=@(Invoke-RestMethod -Uri $url -Method PATCH -Headers $headers -Body $body -ContentType 'application/json' -TimeoutSec 25)
+  $response=Invoke-RestMethod -Uri $url -Method PATCH -Headers $headers -Body $body -ContentType 'application/json' -TimeoutSec 25
+  $res=@(NormalizeRows $response)
   if($res.Count -ne 1 -or $res[0].id -ne $row.id) { throw 'arm_cas_not_committed' }
 }
 $cut=[Uri]::EscapeDataString([DateTime]::UtcNow.AddMinutes(15).ToString('o'))
 $query=$root+'?select='+$fields+'&platform=eq.TikTok&output_status=eq.Approved%20for%20Publishing&review_status=eq.Approved&auto_publish_enabled=eq.true&do_not_publish=eq.false&test_run_id=is.null&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null&scheduled_post_date=lte.'+$cut+'&order=scheduled_post_date.desc&limit=60'
-$rows=@(Invoke-RestMethod -Uri $query -Headers $dbheaders -TimeoutSec 25)
+$response=Invoke-RestMethod -Uri $query -Headers $dbheaders -TimeoutSec 25
+$rows=@(NormalizeRows $response)
+Write-Output ('exact_tt3466_candidates='+$rows.Count)
 $started=0;$delivered=0;$emailed=0;$seen=0;$pending=@()
 foreach($candidate in $rows) {
   if($seen -ge 30 -or [DateTime]::UtcNow -gt [DateTime]::Parse('2026-12-01T06:00:00Z').ToUniversalTime()) { break }
-  $record=[string]$candidate.airtable_record_id
-  $n=[int]$candidate.output_number
-  if($record -notmatch '^rec[A-Za-z0-9]{14}$') { continue }
+  $n=0
   try {
+    $record=[string]$candidate.airtable_record_id
+    if(-not [int]::TryParse([string]$candidate.output_number,[ref]$n) -or $record -notmatch '^rec[A-Za-z0-9]{14}
+    $row=ReadOne $record
+    if(-not (Safe $row)) { continue }
+    if($row.error_messages.TikTok_Draft_Email_Sent_At) { continue }
+    $seen++
+    if($row.error_messages.TikTok_Draft_Publish_ID) { $pending+=@($record); continue }
+    if($row.error_messages.TikTok_Draft_Delivered_At) { Write-Output ('exact_tt3466_output='+$n+' reason=delivery_receipt_without_id'); continue }
+    if($row.platform_output_type -eq 'TikTok Video' -and $row.render_status -ne 'Rendered') { continue }
+    if($row.platform_output_type -eq 'TikTok Slideshow' -and $row.render_status -ne 'Native Photo Route') { continue }
+    if($row.tiktok_draft_status -ne 'Ready for Delivery') {
+      Arm $row
+      if($row.platform_output_type -eq 'TikTok Video') {
+        $prep=StageCall $record 'ap0' $false
+        ResultLine $n 'ap0' $prep
+      }
+      $prep=StageCall $record 'ttd0' $false
+      ResultLine $n 'ttd0' $prep
+    }
+    $row=ReadOne $record
+    if(-not (Safe $row) -or $row.tiktok_draft_status -ne 'Ready for Delivery' -or $row.error_messages.TikTok_Draft_Publish_ID) { Write-Output ('exact_tt3466_output='+$n+' reason=not_prepared'); continue }
+    $init=StageCall $record 'ttd1' $false
+    ResultLine $n 'ttd1' $init
+    $row=ReadOne $record
+    if($row.error_messages.TikTok_Draft_Publish_ID) { $started++; $pending+=@($record) }
+    # Do not retry a provider init within the same pass.
+  } catch {
+    Write-Output ('exact_tt3466_output='+$n+' reason=stage_or_transport_exception type='+$_.Exception.GetType().Name+' line='+$_.InvocationInfo.ScriptLineNumber)
+  }
+}
+foreach($record in ($pending | Select-Object -Unique)) {
+  try {
+    $row=ReadOne $record
+    $n=[int]$row.output_number
+    if(-not (Safe $row) -or -not $row.error_messages.TikTok_Draft_Publish_ID) { continue }
+    if(-not $row.error_messages.TikTok_Draft_Delivered_At) {
+      $poll=StageCall $record 'ttd2' $false
+      ResultLine $n 'ttd2' $poll
+      $row=ReadOne $record
+    }
+    if($row.error_messages.TikTok_Draft_Delivered_At) {
+      $delivered++
+      if(-not $row.error_messages.TikTok_Draft_Email_Sent_At) {
+        $email=StageCall $record 'ttd3' $false
+        ResultLine $n 'ttd3' $email
+        $row=ReadOne $record
+      }
+      if($row.error_messages.TikTok_Draft_Email_Sent_At) { $emailed++ }
+    }
+  } catch { Write-Output ('exact_tt3466_record='+$record+' reason=continuation_exception type='+$_.Exception.GetType().Name+' line='+$_.InvocationInfo.ScriptLineNumber) }
+}
+Write-Output ('exact_tt3466_summary scanned='+$seen+' initialized='+$started+' delivered='+$delivered+' emailed='+$emailed)
+) { Write-Output 'exact_tt3466_candidate_invalid'; continue }
     $row=ReadOne $record
     if(-not (Safe $row)) { continue }
     if($row.error_messages.TikTok_Draft_Email_Sent_At) { continue }
