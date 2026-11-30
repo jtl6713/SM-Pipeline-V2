@@ -88,7 +88,7 @@ foreach($candidate in $rows) {
   $n=0
   try {
     $record=[string]$candidate.airtable_record_id
-    if(-not [int]::TryParse([string]$candidate.output_number,[ref]$n) -or $record -notmatch '^rec[A-Za-z0-9]{14}
+    if(-not [int]::TryParse([string]$candidate.output_number,[ref]$n) -or $record -notmatch '^rec[A-Za-z0-9]{14}$') { Write-Output 'exact_tt3466_candidate_invalid'; continue }
     $row=ReadOne $record
     if(-not (Safe $row)) { continue }
     if($row.error_messages.TikTok_Draft_Email_Sent_At) { continue }
@@ -137,56 +137,5 @@ foreach($record in ($pending | Select-Object -Unique)) {
       if($row.error_messages.TikTok_Draft_Email_Sent_At) { $emailed++ }
     }
   } catch { Write-Output ('exact_tt3466_record='+$record+' reason=continuation_exception type='+$_.Exception.GetType().Name+' line='+$_.InvocationInfo.ScriptLineNumber) }
-}
-Write-Output ('exact_tt3466_summary scanned='+$seen+' initialized='+$started+' delivered='+$delivered+' emailed='+$emailed)
-) { Write-Output 'exact_tt3466_candidate_invalid'; continue }
-    $row=ReadOne $record
-    if(-not (Safe $row)) { continue }
-    if($row.error_messages.TikTok_Draft_Email_Sent_At) { continue }
-    $seen++
-    if($row.error_messages.TikTok_Draft_Publish_ID) { $pending+=@($record); continue }
-    if($row.error_messages.TikTok_Draft_Delivered_At) { Write-Output ('exact_tt3466_output='+$n+' reason=delivery_receipt_without_id'); continue }
-    if($row.platform_output_type -eq 'TikTok Video' -and $row.render_status -ne 'Rendered') { continue }
-    if($row.platform_output_type -eq 'TikTok Slideshow' -and $row.render_status -ne 'Native Photo Route') { continue }
-    if($row.tiktok_draft_status -ne 'Ready for Delivery') {
-      Arm $row
-      if($row.platform_output_type -eq 'TikTok Video') {
-        $prep=StageCall $record 'ap0' $false
-        ResultLine $n 'ap0' $prep
-      }
-      $prep=StageCall $record 'ttd0' $false
-      ResultLine $n 'ttd0' $prep
-    }
-    $row=ReadOne $record
-    if(-not (Safe $row) -or $row.tiktok_draft_status -ne 'Ready for Delivery' -or $row.error_messages.TikTok_Draft_Publish_ID) { Write-Output ('exact_tt3466_output='+$n+' reason=not_prepared'); continue }
-    $init=StageCall $record 'ttd1' $false
-    ResultLine $n 'ttd1' $init
-    $row=ReadOne $record
-    if($row.error_messages.TikTok_Draft_Publish_ID) { $started++; $pending+=@($record) }
-    # Do not retry a provider init within the same pass.
-  } catch {
-    Write-Output ('exact_tt3466_output='+$n+' reason=stage_or_transport_exception')
-  }
-}
-foreach($record in ($pending | Select-Object -Unique)) {
-  try {
-    $row=ReadOne $record
-    $n=[int]$row.output_number
-    if(-not (Safe $row) -or -not $row.error_messages.TikTok_Draft_Publish_ID) { continue }
-    if(-not $row.error_messages.TikTok_Draft_Delivered_At) {
-      $poll=StageCall $record 'ttd2' $false
-      ResultLine $n 'ttd2' $poll
-      $row=ReadOne $record
-    }
-    if($row.error_messages.TikTok_Draft_Delivered_At) {
-      $delivered++
-      if(-not $row.error_messages.TikTok_Draft_Email_Sent_At) {
-        $email=StageCall $record 'ttd3' $false
-        ResultLine $n 'ttd3' $email
-        $row=ReadOne $record
-      }
-      if($row.error_messages.TikTok_Draft_Email_Sent_At) { $emailed++ }
-    }
-  } catch { Write-Output ('exact_tt3466_record='+$record+' reason=continuation_exception') }
 }
 Write-Output ('exact_tt3466_summary scanned='+$seen+' initialized='+$started+' delivered='+$delivered+' emailed='+$emailed)
