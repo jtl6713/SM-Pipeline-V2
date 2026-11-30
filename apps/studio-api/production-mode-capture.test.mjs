@@ -150,3 +150,21 @@ test("reviewed production target captures new automatic ideas without a new bind
  assert.deepEqual(newIdeaProductionCapture({SUPABASE_URL:env.SUPABASE_URL+".other.test"},"idea"),{});
  assert.throws(()=>newIdeaProductionCapture(env,"idea",{requestedMode:"manual",humanChoice:true}),/not yet enabled/);
 });
+
+import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
+import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
+import { editorGuardEnabled, manualIdeaCreateEnabled } from "./production-editor-boundary.mjs";
+import { dedicatedProductionRoutesEnabled } from "./dedicated-production-routes.mjs";
+import { automaticEzIntakeEnabled } from "./automatic-ez-intake.mjs";
+import { storyFirstAutomaticHandoffEnabled } from "./story-first-automatic-handoff.mjs";
+import { dedicatedVibeIntakeEnabled } from "./vibe-dedicated-intake.mjs";
+test("coordinated production cutover enables all existing workflow routes together, without changing binding or publishing authority",()=>{
+ const original={SUPABASE_URL:"https://vkwvscgisqsbuwagdvtb.supabase.co",STUDIO_MEDIA:{},STUDIO_3096_HISTORICAL_MAE_ENABLED:"false"};
+ const env=productionModeReleaseEnv(original);
+ for(const enabled of [productionModeRoutingEnabled,editorGuardEnabled,manualIdeaCreateEnabled,dedicatedProductionRoutesEnabled,automaticEzIntakeEnabled,storyFirstAutomaticHandoffEnabled,dedicatedVibeIntakeEnabled]) assert.equal(enabled(env),true);
+ assert.equal(original.STUDIO_PRODUCTION_MODE_ROUTING,undefined);
+ assert.equal(env.STUDIO_MEDIA,original.STUDIO_MEDIA);
+ assert.equal(env.STUDIO_3096_HISTORICAL_MAE_ENABLED,"false");
+ const other={SUPABASE_URL:"https://example.supabase.co"};
+ assert.equal(productionModeReleaseEnv(other),other);
+});

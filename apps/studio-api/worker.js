@@ -1,3 +1,4 @@
+import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache } from "./home-dashboard-cache.mjs";
@@ -1021,6 +1022,7 @@ const STUDIO_DEFAULT_DUCKED_MUSIC_VOLUME = 0.0504;
 
 export default {
   async fetch(request, env, ctx) {
+    env = productionModeReleaseEnv(env);
     try {
       const url = new URL(request.url);
 
@@ -4762,6 +4764,7 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
+    env = productionModeReleaseEnv(env);
     // Airtable-retirement evidence: the existing every-minute cron writes
     // one positive durable heartbeat at five-minute cadence. This is
     // independent of GitHub's best-effort hourly schedule and never invokes
