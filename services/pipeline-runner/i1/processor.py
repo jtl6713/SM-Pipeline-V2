@@ -5,8 +5,6 @@ from __future__ import annotations
 from typing import Any
 import json
 import re
-import os
-
 from config import production_mode_capture_enabled
 
 from airtable.client import AirtableClient
