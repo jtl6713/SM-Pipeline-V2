@@ -4375,6 +4375,10 @@ export async function createIdea(request, env, authorization, ctx = null) {
   if (input.primary_location) fields.Primary_Location = input.primary_location;
   else if (inferredLocation.name) fields.Primary_Location = inferredLocation.name;
 
+  // The canonical writer consumes this trusted opt-out marker; dedicated inputs
+  // never inherit photo discovery even when typed mode capture is disabled.
+  if (modeSource !== "idea" || atomicEzIntakeFields || atomicPhotoWaitFields) fields.Studio_Candidate_Photo_Watch = {enabled:false};
+
   const created = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, "", {
     method: "POST",
     body: JSON.stringify({ fields, typecast: false }),
