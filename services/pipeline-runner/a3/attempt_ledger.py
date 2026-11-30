@@ -39,8 +39,9 @@ def _db():
         yield db
 
 
-def claim(record):
-    rid, fingerprint = record["id"], identity(record)
+def claim(record, *, purpose="classification"):
+    rid = record["id"] if purpose == "classification" else purpose + ":" + record["id"]
+    fingerprint = identity(record)
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT fingerprint, token, owner_pid, phase, receipt FROM a3_attempts WHERE asset_id=?", (rid,)).fetchone()
