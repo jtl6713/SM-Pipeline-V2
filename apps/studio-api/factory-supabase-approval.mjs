@@ -10,6 +10,7 @@ import {
   supabaseRest, airtableShapedOutputFromSupabase,
 } from "./supabase-pipeline-reads.mjs";
 import { evaluateReviewPackage, formalFactoryApprovalReady, verifyReviewImages } from "./review-package-readiness.mjs";
+import { ordinaryTikTokPhotoSnapshot } from "./ordinary-tiktok-photo-guard.mjs";
 import {
   assertSupabaseNativeGalleryPublicationPackage,
   preflightNycOwnerGalleryApproval,
@@ -496,6 +497,13 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   if (verified?.readiness !== "READY") {
     throw Error("Cannot approve: public review media could not be verified");
   }
+  // Bind newly approved ordinary TikTok photos to the exact ordered reviewed manifest.
+  // Recovery approval intent never manufactures this forward-only proof.
+  let tiktokPhotoPackage=null;
+  if(entry.row.platform==="TikTok"&&entry.row.platform_output_type==="TikTok Slideshow"&&!originalIntentRecovery){
+    if(!RECORD_ID.test(String(approvedByUserRecordId||""))||!(tiktokPhotoPackage=ordinaryTikTokPhotoSnapshot(entry)))
+      throw Error("Cannot approve: TikTok photo draft requires authenticated exact ordered 9:16 review media");
+  }
   // Slot must be proven BEFORE the single status+schedule CAS; otherwise the
   // Factory historically committed Approved with no future plan and no auto.
   const scheduled = await factorySupabaseNextApprovedSlot(env, entry, onTiming);
@@ -526,6 +534,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     scheduled_for: scheduled.iso, scheduled_timezone: scheduled.timeZone,
     published: false,
     ...(acceptedCreativeReview ? {creative_review:acceptedCreativeReview} : {}),
+    ...(tiktokPhotoPackage ? {tiktok_photo_package:tiktokPhotoPackage} : {}),
   };
   const galleryReadiness = nativeGalleryInitialReadiness(row, galleryProof);
   const fields = {
