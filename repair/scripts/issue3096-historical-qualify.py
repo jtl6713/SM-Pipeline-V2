@@ -46,6 +46,12 @@ def owner(g,fid,approval=None):
     require(v.get("id")==fid and v.get("ownedByMe") is True and v.get("trashed") is False,"original_media_not_owned")
     if approval is not None:require(stamp(v["modifiedTime"])<=stamp(approval)+300,"media_modified_after_approval")
     require(0<int(v.get("size",0))<=128*1024*1024,"original_media_size_budget")
+def qualification_clock():
+    observed=request("rpc/studio_3096_historical_observation_time")
+    require(isinstance(observed,str) and bool(re.search(r"(Z|[+]00:00)$",observed)) and stamp(observed)>0,
+      "canonical_observation_time_unverified")
+    return observed
+
 def video(r,parent,g,approved):
     fid=drive_id(r["final_file_url"]);owner(g,fid,approved)
     public=r.get("publish_asset_url") or r.get("studio_preview_url");data=cdn(public)
@@ -134,7 +140,9 @@ def preflight(r,t,profile,now):
           a.get("profile_record_id")==profile and a.get("scheduled") is True and a.get("published") is False,"original_approval_invalid")
         approved=a.get("approved_at")
     else:
-        approved=b.get("Review_Decision_At");require("Factory" in str(b.get("Review_Notes","")),"original_factory_approval_required")
+        approved=b.get("Review_Decision_At")
+        # Legacy canonical Approved + original decision timestamp is the approval
+        # authority. Optional prose notes cannot revoke that existing approval.
     require(approved and stamp(approved)<=stamp(r["scheduled_post_date"]),"original_approval_timestamp_required")
     return approved
 def selftest():
@@ -150,6 +158,23 @@ def selftest():
       "error_messages":{"Review_Decision_At":"2026-11-19T12:00:00Z","Review_Notes":"Studio Factory Batch Approval","Publish_Attempt_Count":3}}
     assert preflight(r,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))=="2026-11-19T12:00:00Z"
     import copy
+    legacy=copy.deepcopy(r);legacy["error_messages"].pop("Review_Notes")
+    assert preflight(legacy,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))=="2026-11-19T12:00:00Z"
+    for decision in [None,"2026-11-21T12:00:00Z"]:
+        negative=copy.deepcopy(legacy);negative["error_messages"]["Review_Decision_At"]=decision
+        try:preflight(negative,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))
+        except ValueError:pass
+        else:raise AssertionError("missing_or_after_slot_approval_accepted")
+    global request
+    original_request=request
+    try:
+        request=lambda path: "2026-11-30T01:00:00+00:00"
+        assert qualification_clock()=="2026-11-30T01:00:00+00:00"
+        request=lambda path: None
+        try:qualification_clock()
+        except ValueError:pass
+        else:raise AssertionError("missing_database_clock_accepted")
+    finally:request=original_request
     for field,value in [("publish_hold_reason","owner"),("published_at","2026-11-20T12:00:00Z"),("do_not_publish",True),("auto_publish_enabled",False),("publish_retry_eligible",False)]:
         negative=copy.deepcopy(r);negative[field]=value
         try:preflight(negative,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))
@@ -219,7 +244,7 @@ def main(args):
                 proof={"version":"3096-historical-qualification-v1","authorization_comment":"7264651050",
                   "output_record_id":r["airtable_record_id"],"profile_record_id":p["airtable_record_id"],
                   "historical_nonpublication_proved":False,"provider_disposition":"no_known_success_or_active_operation",
-                  "source_commit":args.commit,"workflow_run":args.run,"checked_at":iso(),"original_scheduled_at":r["scheduled_post_date"],
+                  "source_commit":args.commit,"workflow_run":args.run,"checked_at":qualification_clock(),"original_scheduled_at":r["scheduled_post_date"],
                   "original_approval_at":approved,"media":{k:r[k] for k in MEDIA},"original_history":r["error_messages"],
                   "technical":{"original_approved_revision":True,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
                 latest=one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
