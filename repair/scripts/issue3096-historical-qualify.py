@@ -170,7 +170,7 @@ def preflight(r,t,profile,now):
       r.get("do_not_publish") is False and r.get("auto_publish_enabled") is True and r.get("publish_retry_eligible") is not False and
       not any(r.get(k) for k in ["test_run_id","published_at","platform_post_url","publish_hold_reason"]),"hold_disable_or_publication")
     require(not b.get(KEY) and not b.get("Studio_3096_Historical_MAE_Receipt"),"already_qualified_or_reserved")
-    require(stamp(r["scheduled_post_date"])<min(now,stamp("2026-11-29T23:00:00Z")),"not_historical_overdue")
+    require(stamp(r["scheduled_post_date"])<now-20*60,"not_historical_overdue")
     require(not r.get("publish_next_retry_at") or stamp(r["publish_next_retry_at"])<=now,"provider_cooldown")
     require(not b.get("Studio_Render_Review_Hold_Active") and b.get("SM_2618_Creative_QA_Hold",{}).get("publishing_permitted") is not False and
       not b.get("Manual_Fallback_Required") and not b.get("SM_FB_Original_Photo_Stories_20261122"),"independent_quality_or_provider_hold")
@@ -181,7 +181,7 @@ def preflight(r,t,profile,now):
     responses=[r.get("platform_publish_response"),r.get("platform_publish_response_text")]+[v for k,v in b.items() if k.endswith("Response_JSON")]
     require(all(v in (None,False,"","null","{}","[]",{},[]) for v in responses),"saved_response_requires_reconciliation")
     for k in ["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"]:
-        if b.get(k):require(stamp(b[k])<min(now-3600,stamp("2026-11-29T23:00:00Z")),"recent_operation_requires_reconciliation")
+        if b.get(k):require(stamp(b[k])<now-3600,"recent_operation_requires_reconciliation")
     a=b.get("SM_Factory_Supabase_Approval_Receipt")
     if a is not None:
         require(a.get("authority")=="supabase" and a.get("output_record_id")==t["record_id"] and
@@ -254,7 +254,76 @@ def selftest():
     finally:
         if original_port is None: os.environ.pop("PORT", None)
         else: os.environ["PORT"] = original_port
+    post=copy.deepcopy(r);post["scheduled_post_date"]="2026-11-30T00:00:00Z"
+    assert preflight(post,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))=="2026-11-19T12:00:00Z"
+    for slot in ("2026-11-30T00:59:00Z","2026-11-30T02:00:00Z"):
+        bad=copy.deepcopy(post);bad["scheduled_post_date"]=slot
+        try:preflight(bad,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))
+        except ValueError:pass
+        else:raise AssertionError("future or grace-period slot accepted")
+    rolling_preflight(post)
+    for key,value in (("Publish_Error_Stage","FBS3_RATE_LIMIT"),("Manual_Completion_Status","completed"),("SM_3159_Outage_MAE_Receipt",{"state":"committed"})):
+        bad=copy.deepcopy(post);bad["error_messages"][key]=value
+        try:rolling_preflight(bad)
+        except ValueError:pass
+        else:raise AssertionError("rolling unsafe row accepted")
     print("HISTORICAL_QUALIFICATION_SELFTEST=PASS")
+PROFILES={"recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"}
+
+def rolling_targets(now):
+    # Discovery is read-only and intentionally a conservative canonical subset,
+    # not a claimed Home count. Each candidate receives a fresh exact-row CAS
+    # and the existing full media/approval/provider/local-job checks.
+    from urllib.parse import urlencode
+    profiles=request("content_profiles?"+urlencode({
+        "select":"id,airtable_record_id","airtable_record_id":"in.("+",".join(sorted(PROFILES))+")",
+        "active":"eq.true","limit":"5"}))
+    require(isinstance(profiles,list) and len(profiles)==4 and {p["airtable_record_id"] for p in profiles}==PROFILES,"rolling_profile_scope_invalid")
+    by_uuid={p["id"]:p["airtable_record_id"] for p in profiles}
+    require(len(by_uuid)==4 and all(re.fullmatch(r"[a-f0-9-]{36}",v) for v in by_uuid),"rolling_profile_identity_invalid")
+    at=datetime.fromtimestamp(now,timezone.utc).isoformat()
+    filters={
+        "content_profile_id":"in.("+",".join(sorted(by_uuid))+")",
+        "select":"airtable_record_id,output_number,content_profile_id,platform,scheduled_post_date",
+        "review_status":"eq.Approved","output_status":"eq.Approved for Publishing",
+        "publish_status":"in.(Ready to Schedule,Ready to Publish)","publish_method":"eq.Automated",
+        "auto_publish_enabled":"eq.true","do_not_publish":"eq.false","published_at":"is.null",
+        "platform_post_url":"is.null","platform_publish_response":"is.null",
+        "test_run_id":"is.null","publish_hold_reason":"is.null",
+        "or":"(publish_retry_eligible.is.null,publish_retry_eligible.eq.true)",
+        "render_status":"in.(Rendered,Native Photo Route)",
+        "scheduled_post_date":"lt."+datetime.fromtimestamp(now-20*60,timezone.utc).isoformat(),
+        "error_messages->"+KEY:"is.null","error_messages->Studio_3096_Historical_MAE_Receipt":"is.null",
+        "error_messages->SM_3159_Outage_MAE_Receipt":"is.null",
+        "error_messages->Studio_Overdue_MAE_Recovery_Receipt":"is.null",
+        "order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"200"}
+    # Read at most one bounded window per run, with a second read only when
+    # the rotated page is empty. No full census or mutation of the selection.
+    page=(int(now//1800)%4)*200
+    rows=request("platform_outputs?"+urlencode({**filters,"offset":str(page)}))
+    require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
+    if not rows and page:
+        rows=request("platform_outputs?"+urlencode(filters))
+        require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
+    candidates=[];seen=set()
+    for r in rows:
+        rid=r["airtable_record_id"]
+        require(re.fullmatch(r"rec[A-Za-z0-9]{14}",rid) and rid not in seen and isinstance(r["output_number"],int) and r["output_number"]>0 and r["platform"] in {"Instagram","Facebook","YouTube","TikTok"} and r["content_profile_id"] in by_uuid and stamp(r["scheduled_post_date"])<now-20*60,"rolling_canonical_identity_invalid")
+        seen.add(rid)
+        candidates.append({"record_id":rid,"output":r["output_number"],"platform":r["platform"],"profile_id":by_uuid[r["content_profile_id"]],"slot":r["scheduled_post_date"]})
+    # Rotate the bounded worklist so an irreparable early row cannot starve later ones.
+    offset=(int(now//1800)*50)%len(candidates) if candidates else 0
+    return (candidates[offset:]+candidates[:offset])[:50],at
+
+def rolling_preflight(r):
+    b=r.get("error_messages") or {}
+    stage=str(b.get("Publish_Error_Stage") or "")
+    detail=" ".join(str(b.get(k) or "") for k in ("Publish_Error_Message","IG_Carousel_Error_Message","Studio_Publish_Dispatch_Note","Publish_Error_Stage"))
+    require(not re.search(r"image_url is required|slide-set mismatch|skipped:",detail,re.I) and stage not in {"RESCUE_SKIP","FACEBOOK_STORY_RATE_LIMIT_368","FBS3_RATE_LIMIT","FB_GRAPH_RATE_LIMIT"},"rolling_existing_error_or_cooldown")
+    require(str(b.get("Manual_Completion_Status") or "").lower() not in {"required","published","posted","completed"} and not b.get("Manual_Published_URL"),"rolling_manual_completion")
+    require(not any(b.get(k) for k in ("Studio_3096_Historical_MAE_Receipt","SM_3159_Outage_MAE_Receipt","Studio_Overdue_MAE_Recovery_Receipt")),"rolling_prior_reservation")
+    require(not r.get("tiktok_draft_status") or str(r["tiktok_draft_status"]).lower() in {"not started","ready","ready to schedule","not ready"},"rolling_tiktok_handoff_requires_reconciliation")
+
 def bootstrap_port():
     # Ops deliberately clears its own PORT. A present-but-empty value must not
     # reach config.load_settings(), which parses it as an integer.
@@ -275,12 +344,16 @@ def main(args):
     manifest=json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     require(manifest["schema"]=="3096-historical-backlog-inventory-v1" and manifest["owner_authorization_comment"]==7264651050,"owner_scope_invalid")
     scope=manifest["targets"]
+    observed_at=None
+    if args.rolling:
+        require(args.offset==0 and not args.outputs,"rolling_scope_cannot_be_overridden")
+        scope,observed_at=rolling_targets(stamp(qualification_clock()))
     if args.outputs:
         require(args.offset==0 and re.fullmatch(r"[0-9]+(?:,[0-9]+)*",args.outputs) is not None,"invalid_exact_output_scope")
         requested=[int(v) for v in args.outputs.split(",")]
         require(0<len(requested)<=50 and len(set(requested))==len(requested) and set(requested)<={t["output"] for t in scope},"output_scope_not_in_frozen_inventory")
         scope=[t for t in scope if t["output"] in requested]
-    targets=scope[args.offset:args.offset+50];require(0<len(targets)<=50,"bounded_batch_required")
+    targets=scope[args.offset:args.offset+50];require((args.rolling or len(targets)>0) and len(targets)<=50,"bounded_batch_required")
     # Retained local ledgers are loaded ONCE. Missing historical rows are inconclusive;
     # any positive match is excluded rather than retried, even if an old job failed.
     jobs=[]
@@ -302,7 +375,8 @@ def main(args):
                 require(not recovery_read_only_active() and not circuit_open(),"governor_unavailable")
                 r=one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
                 p=one("content_profiles",{"id":"eq."+r["content_profile_id"]},"id,airtable_record_id")
-                approved=preflight(r,t,p["airtable_record_id"],time.time())
+                approved=preflight(r,t,p["airtable_record_id"],stamp(qualification_clock()))
+                if args.rolling:rolling_preflight(r)
                 require(not any(matched(j,t["record_id"]) for j in jobs),"local_provider_operation_requires_reconciliation")
                 parent=one("content_items",{"id":"eq."+r["content_item_id"]},"id,airtable_record_id,extras")
                 require(r.get("content_item_airtable_id")==parent["airtable_record_id"],"original_parent_identity_changed")
@@ -315,6 +389,9 @@ def main(args):
                   "source_commit":args.commit,"workflow_run":args.run,"checked_at":qualification_clock(),"original_scheduled_at":r["scheduled_post_date"],
                   "original_approval_at":approved,"media":{k:r[k] for k in MEDIA},"original_history":r["error_messages"],
                   "technical":{"original_approved_revision":review is None,"owner_reviewed_repair":review,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
+                if args.rolling:
+                    require(stamp(r["scheduled_post_date"])<stamp(observed_at),"rolling_original_slot_changed")
+                    proof.update({"scope_source":"rolling_canonical_overdue","scope_observed_at":observed_at})
                 latest=one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
                 require(all(latest.get(k)==r.get(k) for k in CAS),"canonical_revision_changed")
                 if args.qualify:
@@ -337,7 +414,7 @@ def main(args):
       "schedule_writes":0,"provider_publish_writes":0},separators=(",",":")))
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--manifest");p.add_argument("--offset",type=int,choices=list(range(0,1000,50)),default=0)
-    p.add_argument("--commit");p.add_argument("--run");p.add_argument("--outputs");p.add_argument("--qualify",action="store_true");a=p.parse_args()
+    p.add_argument("--commit");p.add_argument("--run");p.add_argument("--outputs");p.add_argument("--rolling",action="store_true");p.add_argument("--qualify",action="store_true");a=p.parse_args()
     if a.self_test:selftest()
     else:
         require(bool(re.fullmatch(r"[a-f0-9]{40}",a.commit or "")) and bool(re.fullmatch(r"[0-9]+",a.run or "")),"immutable_main_identity_required")

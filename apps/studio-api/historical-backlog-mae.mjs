@@ -1,12 +1,12 @@
 import {ownerReviewedMediaValid} from "./owner-reviewed-media-3096.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
-// #3096: owner-authorized historical recovery; never applies to new production.
+// #3096: owner-authorized rolling recovery of previously approved missed slots; never a new approval.
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
 export const HISTORICAL_PROOF="Studio_3096_Historical_Qualification";
 export const HISTORICAL_RECEIPT="Studio_3096_Historical_MAE_Receipt";
 export const HISTORICAL_AUTHORIZATION="7264651050";
-export const HISTORICAL_CUTOFF="2026-11-29T23:00:00.000Z";
+export const HISTORICAL_RECENT_OPERATION_MS=3600000;
 const profiles=new Set(["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"]);
 const routes=new Map([["Facebook Reel","Facebook"],["Facebook Story","Facebook"],["Facebook Photo Set","Facebook"],
  ["Instagram Reel","Instagram"],["Instagram Story","Instagram"],["Instagram Carousel","Instagram"],
@@ -50,7 +50,7 @@ export function historicalSafety(entry,nowMs){
     (has(r.publish_next_retry_at)&&(!Number.isFinite(ms(r.publish_next_retry_at))||ms(r.publish_next_retry_at)>nowMs)))
    return deny("historical_operation_requires_reconciliation");
  if(["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"].some(k=>{
-   const value=f[k]??b[k];return has(value)&&(!Number.isFinite(ms(value))||ms(value)>=nowMs-3600000||ms(value)>=ms(HISTORICAL_CUTOFF));
+   const value=f[k]??b[k];return has(value)&&(!Number.isFinite(ms(value))||ms(value)>=nowMs-HISTORICAL_RECENT_OPERATION_MS);
  }))return deny("historical_recent_operation_requires_reconciliation");
  if(!["Rendered","Native Photo Route"].includes(r.render_status)||!has(r.output_caption))
    return deny("historical_media_not_ready");
@@ -64,7 +64,7 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
     p.historical_nonpublication_proved!==false||p.provider_disposition!=="no_known_success_or_active_operation"||
     !/^[a-f0-9]{40}$/.test(p.source_commit||"")||!/^\d+$/.test(p.workflow_run||"")||
     !Number.isFinite(ms(p.checked_at))||ms(p.checked_at)>nowMs||
-    !Number.isFinite(ms(p.original_scheduled_at))||ms(p.original_scheduled_at)>=ms(HISTORICAL_CUTOFF)||
+    !Number.isFinite(ms(p.original_scheduled_at))||ms(p.original_scheduled_at)>=ms(p.checked_at)||
     !Number.isFinite(ms(p.original_approval_at))||ms(p.original_approval_at)>ms(p.original_scheduled_at)||
     (p.technical?.original_approved_revision!==true&&!ownerReviewedMediaValid(r,p))||p.technical?.full_decode!==true||
     p.technical?.geometry_duration_audio!==true||p.technical?.source_ownership!==true||

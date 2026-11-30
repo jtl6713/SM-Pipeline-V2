@@ -8,6 +8,7 @@ on:
       - 'apps/studio-api/staged-*.mjs'
       - 'apps/studio-api/migrations/20261130_historical_mae_body_cas_3096.sql'
       - 'apps/studio-api/migrations/20261130_historical_observation_time_3096.sql'
+      - 'apps/studio-api/migrations/20261130_rolling_historical_mae_3096.sql'
       - 'apps/studio-api/tests/historical-mae-body-cas-3096.sql'
       - '.github/workflows/historical-backlog-atomic-mae-contract.yml'
 permissions:
