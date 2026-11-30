@@ -353,7 +353,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1119-vibe-home-3094";
+  const BUILD_ID = "item4-0.6.1120-idea-mode-3094";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18177,6 +18177,52 @@ function timedScriptAssetLabel(asset, index) {
     return Boolean(idea?.id) && ideaCanModify(idea) && !ideaHasProductionRequest(idea);
   }
 
+  let existingIdeaModeChoiceAvailable = false;
+  const ideaModeInFlight = new Set();
+  function ideaInlineModeAllowed(idea) {
+    return existingIdeaModeChoiceAvailable && ideaCanModify(idea) && !ideaHasProductionRequest(idea) &&
+      Boolean(idea?.production_mode_revision) && idea?.content_profile_links?.length===1 &&
+      (idea.production_mode_manual_eligible===true || idea.production_mode_auto_eligible===true);
+  }
+  function ideaInlineModeHtml(idea) {
+    if(!ideaInlineModeAllowed(idea)) return "";
+    const busy=ideaModeInFlight.has(idea.id), name="idea-mode-"+escapeHtml(idea.id);
+    const choice=(mode,label,enabled)=>`<label><input type="radio" name="${name}" value="${mode}" data-idea-mode="${escapeHtml(idea.id)}"${idea.production_mode===mode?" checked":""}${busy||!enabled?" disabled":""}> ${label}</label>`;
+    return `<fieldset class="idea-inline-watch"><legend>Production mode</legend>${choice("manual","On Hold / Manual",idea.production_mode_manual_eligible===true)} ${choice("automatic","Auto",idea.production_mode_auto_eligible===true)}<div class="subtle">${busy?"Saving…":idea.is_on_hold?"Lifecycle hold is separate and remains in place.":!idea.production_mode?"Mode not yet reconciled.":""}</div></fieldset>`;
+  }
+  async function changeIdeaModeFromRow(ideaId,mode) {
+    const idea=ideaFromCache(ideaId);
+    if(!ideaInlineModeAllowed(idea)||ideaModeInFlight.has(ideaId)||!["manual","automatic"].includes(mode)||
+      (mode==="manual"?idea.production_mode_manual_eligible!==true:idea.production_mode_auto_eligible!==true))return;
+    if(idea.production_mode===mode)return;
+    const profile=selectedProfileId,profileId=idea.content_profile_links[0];
+    ideaModeInFlight.add(ideaId);
+    refreshIdeaListRow(idea);
+    try{
+      const result=await api(`/api/ideas/${encodeURIComponent(ideaId)}`,{
+        method:"PATCH",retries:0,body:JSON.stringify({content_profile_id:profileId,production_mode:mode,expected_revision:idea.production_mode_revision})
+      });
+      const record=result?.record,receipt=result?.receipt;
+      if(result?.production_mode_only!==true||record?.id!==ideaId||record.production_mode!==mode||
+        record.production_source!=="idea"||record.content_profile_links?.length!==1||
+        record.content_profile_links[0]!==profileId||receipt?.idea_id!==ideaId||
+        receipt.profile_id!==profileId||receipt.production_mode!==mode||!receipt.audit_id)
+        throw Error("Mode receipt not verified. Refresh Ideas before retrying.");
+      if(profile!==selectedProfileId)return;
+      if(activeIdea?.id===ideaId)updateIdeaDrawer(record);
+      refreshIdeaListRow(record);
+      setIdeasAutonomousMessage("Production mode saved. Lifecycle and photo listening unchanged.","success");
+    }catch(error){
+      if(profile===selectedProfileId){
+        await loadIdeas();
+        if(profile===selectedProfileId)setIdeasAutonomousMessage(error.message||"Mode change not verified; refresh Ideas.","error-text");
+      }
+    }finally{
+      ideaModeInFlight.delete(ideaId);
+      if(profile===selectedProfileId){const current=ideaFromCache(ideaId);if(current)refreshIdeaListRow(current);}
+    }
+  }
+
   const ideaRowWatchInFlight = new Set();
   function ideaInlineWatchAllowed(idea) {
     return candidateMediaUiAllowed(idea) && idea?.candidate_photo_watch_eligible === true &&
@@ -18248,7 +18294,7 @@ function timedScriptAssetLabel(asset, index) {
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div><div class="subtle">${value(r.summary, "")}${r.created_at ? `${r.summary ? " · " : ""}Created ${dateValue(r.created_at)}` : ""}</div>${assetPlan}</td><td>${badge(ideaStatusLabel(r))}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions">${promote}<div class="idea-row-action-stack"><button type="button" class="manage-button" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${timeline}${deleteAction}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div><div class="subtle">${value(r.summary, "")}${r.created_at ? `${r.summary ? " · " : ""}Created ${dateValue(r.created_at)}` : ""}</div>${assetPlan}</td><td>${badge(ideaStatusLabel(r))}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions">${promote}<div class="idea-row-action-stack"><button type="button" class="manage-button" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineModeHtml(r)}${ideaInlineWatchHtml(r)}${findImages}${timeline}${deleteAction}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
@@ -18349,6 +18395,12 @@ function timedScriptAssetLabel(asset, index) {
 
   function bindIdeaRowButtons(scope) {
     if (!scope) return;
+    scope.querySelectorAll("[data-idea-mode]").forEach(input => {
+      input.addEventListener("change", event => {
+        event.stopPropagation();
+        if(input.checked)void changeIdeaModeFromRow(input.dataset.ideaMode,input.value);
+      });
+    });
     scope.querySelectorAll("[data-idea-watch]").forEach(button => {
       button.addEventListener("click", event => {
         event.preventDefault(); event.stopPropagation();
@@ -18678,13 +18730,19 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function loadIdeas() {
-    const target = $("ideasList");
+    const target = $("ideasList"), profile=selectedProfileId;
+    existingIdeaModeChoiceAvailable=false;
     target.innerHTML = '<div class="empty">Loading ideas…</div>';
     try {
       // The ordinary list route is intentionally stale-while-revalidate.
       // Intake is an administrative lifecycle screen: never classify a
       // previously promoted idea from an old R2 snapshot.
-      const result = await api("/api/ideas?limit=100&unpromoted=1&fresh=1", { timeoutMs: 20000, retries: 1 });
+      const [result,caps]=await Promise.all([
+        api("/api/ideas?limit=100&unpromoted=1&fresh=1", { timeoutMs: 20000, retries: 1 }),
+        api("/api/production-mode/capabilities",{timeoutMs:8000,retries:0}).catch(()=>null),
+      ]);
+      if(profile!==selectedProfileId)return;
+      existingIdeaModeChoiceAvailable=caps?.existing_idea_mode_transition_enabled===true;
       if (result?.live !== true || !Array.isArray(result?.records)) {
         throw new Error("Could not verify live idea statuses. Reopen Ideas to retry; no stale list was shown.");
       }
@@ -18693,6 +18751,8 @@ function timedScriptAssetLabel(asset, index) {
       populateIdeaExistingSelect(records);
       renderIdeasTable(target, records);
     } catch (e) {
+      if(profile!==selectedProfileId)return;
+      existingIdeaModeChoiceAvailable=false;
       ideasCache = [];
       populateIdeaExistingSelect([]);
       target.innerHTML = `<div class="error">${escapeHtml(e.message)}</div>`;
