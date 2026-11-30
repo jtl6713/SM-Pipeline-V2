@@ -3,10 +3,12 @@ import { initialProductionMode, productionRouting } from "./production-mode-poli
 // Capture is intentionally separate from routing/activation. Enabling this
 // flag only records mode metadata on newly created Ideas.
 export const PRODUCTION_MODE_CAPTURE_FLAG = "STUDIO_PRODUCTION_MODE_CAPTURE";
+export const NEW_IDEA_MODE_CAPTURE_RELEASE = true;
 export const MODE_FIELD = "Studio_Production_Mode";
 export const SOURCE_FIELD = "Studio_Production_Source";
 export function productionModeCaptureEnabled(env) {
-  return env?.[PRODUCTION_MODE_CAPTURE_FLAG] === "true" || scopedIdeaModeTransitionEnabled(env) && /^https:\/\/vkwvscgisqsbuwagdvtb\.supabase\.co\/?$/.test(String(env?.SUPABASE_URL || ""));
+  return env?.[PRODUCTION_MODE_CAPTURE_FLAG] === "true" ||
+    (NEW_IDEA_MODE_CAPTURE_RELEASE && /^https:\/\/vkwvscgisqsbuwagdvtb\.supabase\.co\/?$/.test(String(env?.SUPABASE_URL || "")));
 }
 // #3334 uses a reviewed source release, not an additional Cloudflare binding.
 export const EXISTING_IDEA_MODE_RELEASE = true;
