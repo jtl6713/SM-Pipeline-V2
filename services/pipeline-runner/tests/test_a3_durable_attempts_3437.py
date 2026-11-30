@@ -207,3 +207,36 @@ def test_fresh_recovery_replaces_ai_only_and_requires_visual_evidence():
     assert not set(patched) & {"Content_Profile", "Raw_Source_Eligibility", "Do_Not_Use", "Manual_Classification_JSON"}
     with pytest.raises(RuntimeError):
         fresh.replacement_fields(dict(result, Frame_Images_Used=False))
+
+
+def test_fresh_visual_classification_unassigned_asset_uses_real_processor(monkeypatch):
+    from copy import deepcopy
+    from a3 import processor, fresh_recovery as fresh
+    asset = historical_record()
+    original = deepcopy(asset)
+    client = MagicMock()
+    client.get_record.side_effect = lambda *args: deepcopy(asset)
+    def update(table, rid, fields, **kwargs):
+        assert rid == asset["id"]
+        asset["fields"].update(fields)
+        return deepcopy(asset)
+    client.update_record.side_effect = update
+    monkeypatch.setattr(processor, "image_metadata", lambda record: {})
+    monkeypatch.setattr(processor, "classification_image_url", lambda record: "data:image/jpeg;base64,dGVzdA==")
+    monkeypatch.setattr(governor, "recovery_read_only_active", lambda: False)
+    provider = MagicMock(return_value={"parsed": {
+        "AI_Tags": ["new visual tags"], "Search_Keywords": ["new visual keywords"],
+        "Asset_Description": "New visual description", "Topic": "New topic",
+    }})
+    monkeypatch.setattr(processor, "_provider_classify_asset", provider)
+    outcome = processor._classify_one(client, asset)
+    assert outcome["status"] == "classified"
+    assert provider.call_count == 1
+    assert asset["fields"]["Classification_Execution_State"] == "completed"
+    assert asset["fields"]["Classification_Recovery_Attempt"] == fresh.MARKER
+    assert "new visual tags" in asset["fields"]["AI_Tags"]
+    assert "old tags" not in asset["fields"]["AI_Tags"]
+    for key in ("Content_Profile", "Google Drive File ID", "Rights_Status", "Do_Not_Use"):
+        assert asset["fields"][key] == original["fields"][key]
+    processor._classify_one(client, asset)
+    assert provider.call_count == 1
