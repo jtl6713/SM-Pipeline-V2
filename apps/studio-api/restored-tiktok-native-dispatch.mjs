@@ -47,7 +47,7 @@ export function exactPreparedOrdinaryPhotos(before,after){
 }
 export async function dispatchRestoredNativeTikTok(entry,gate,{read,arm,validate,photoReady,pulse,now=Date.now,tickCurrent=()=>true,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}){
  const r=entry?.row;
- if(!gate?.photoCount||!r||!initial(r)||!tickCurrent())return denied("native_tiktok_capability_invalid");
+ if(!gate?.photoCount||!r||(!initial(r)&&!(gate.ordinaryPhoto&&r.tiktok_draft_status==="Not Selected"))||!tickCurrent())return denied("native_tiktok_capability_invalid");
  try{
    const latest=await read(r.airtable_record_id);
    const g=validate(latest,now());
