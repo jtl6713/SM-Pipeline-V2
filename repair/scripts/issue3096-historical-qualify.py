@@ -267,10 +267,18 @@ def selftest():
         try:rolling_preflight(bad)
         except ValueError:pass
         else:raise AssertionError("rolling unsafe row accepted")
+    for status in ("Waiting for Schedule","Ready for Assets",""):
+        tt=copy.deepcopy(post);tt["platform"]="TikTok";tt["tiktok_draft_status"]=status;tt["error_messages"]["TikTok_Draft_Status"]=status
+        rolling_preflight(tt)
+        for field,value in (("TikTok_Draft_Delivered_At","2026-11-29T12:00:00Z"),("TikTok_Draft_Email_Sent_At","2026-11-29T12:00:00Z"),("TikTok_Draft_Publish_ID","existing"),("TikTok_Draft_Response_JSON",{"status":"SEND_TO_USER_INBOX"}),("TikTok_Draft_Last_Checked_At","2026-11-29T12:00:00Z"),("TikTok_Draft_Poll_Attempt_Count",1),("TikTok_Draft_Status","Initializing")):
+            unsafe=copy.deepcopy(tt);unsafe["error_messages"][field]=value
+            try:rolling_preflight(unsafe)
+            except ValueError:pass
+            else:raise AssertionError("existing TikTok handoff admitted")
     print("HISTORICAL_QUALIFICATION_SELFTEST=PASS")
 PROFILES={"recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"}
 
-def rolling_targets(now):
+def rolling_targets(now,tiktok_only=False):
     # Discovery is read-only and intentionally a conservative canonical subset,
     # not a claimed Home count. Each candidate receives a fresh exact-row CAS
     # and the existing full media/approval/provider/local-job checks.
@@ -297,9 +305,10 @@ def rolling_targets(now):
         "error_messages->SM_3159_Outage_MAE_Receipt":"is.null",
         "error_messages->Studio_Overdue_MAE_Recovery_Receipt":"is.null",
         "order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"200"}
+    if tiktok_only:filters["platform"]="eq.TikTok"
     # Read at most one bounded window per run, with a second read only when
     # the rotated page is empty. No full census or mutation of the selection.
-    page=(int(now//1800)%4)*200
+    page=0 if tiktok_only else (int(now//1800)%4)*200
     rows=request("platform_outputs?"+urlencode({**filters,"offset":str(page)}))
     require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
     if not rows and page:
@@ -312,7 +321,7 @@ def rolling_targets(now):
         seen.add(rid)
         candidates.append({"record_id":rid,"output":r["output_number"],"platform":r["platform"],"profile_id":by_uuid[r["content_profile_id"]],"slot":r["scheduled_post_date"]})
     # Rotate the bounded worklist so an irreparable early row cannot starve later ones.
-    offset=(int(now//1800)*50)%len(candidates) if candidates else 0
+    offset=(int(now//1800)*50)%len(candidates) if candidates and not tiktok_only else 0
     return (candidates[offset:]+candidates[:offset])[:50],at
 
 def rolling_preflight(r):
@@ -322,7 +331,13 @@ def rolling_preflight(r):
     require(not re.search(r"image_url is required|slide-set mismatch|skipped:",detail,re.I) and stage not in {"RESCUE_SKIP","FACEBOOK_STORY_RATE_LIMIT_368","FBS3_RATE_LIMIT","FB_GRAPH_RATE_LIMIT"},"rolling_existing_error_or_cooldown")
     require(str(b.get("Manual_Completion_Status") or "").lower() not in {"required","published","posted","completed"} and not b.get("Manual_Published_URL"),"rolling_manual_completion")
     require(not any(b.get(k) for k in ("Studio_3096_Historical_MAE_Receipt","SM_3159_Outage_MAE_Receipt","Studio_Overdue_MAE_Recovery_Receipt")),"rolling_prior_reservation")
-    require(not r.get("tiktok_draft_status") or str(r["tiktok_draft_status"]).lower() in {"not started","ready","ready to schedule","not ready"},"rolling_tiktok_handoff_requires_reconciliation")
+    # Waiting for Schedule and Ready for Assets are ordinary pre-initialization
+    # states, not evidence of a sent draft. Keep all positive handoff evidence
+    # excluded independently of status and never infer non-delivery from a blank ID.
+    if r.get("platform")=="TikTok":
+        initial={"","waiting for schedule","ready for assets","not started","ready","ready to schedule","not ready"}
+        require(all(str(v or "").strip().lower() in initial for v in (r.get("tiktok_draft_status"),b.get("TikTok_Draft_Status"))),"rolling_tiktok_handoff_requires_reconciliation")
+        require(not any(b.get(k) for k in ("TikTok_Draft_Publish_ID","TikTok_Draft_Response_JSON","TikTok_Draft_Delivered_At","TikTok_Draft_Email_Sent_At","TikTok_Draft_Last_Checked_At","TikTok_Draft_Poll_Attempt_Count")),"rolling_tiktok_existing_handoff_requires_reconciliation")
 
 def bootstrap_port():
     # Ops deliberately clears its own PORT. A present-but-empty value must not
@@ -343,11 +358,12 @@ def main(args):
     require(h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_runner_output_read_source")=="supabase","canonical_runner_unverified")
     manifest=json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     require(manifest["schema"]=="3096-historical-backlog-inventory-v1" and manifest["owner_authorization_comment"]==7264651050,"owner_scope_invalid")
+    require(not args.tiktok_only or args.rolling,"tiktok_only_requires_rolling_scope")
     scope=manifest["targets"]
     observed_at=None
     if args.rolling:
         require(args.offset==0 and not args.outputs,"rolling_scope_cannot_be_overridden")
-        scope,observed_at=rolling_targets(stamp(qualification_clock()))
+        scope,observed_at=rolling_targets(stamp(qualification_clock()),args.tiktok_only)
     if args.outputs:
         require(args.offset==0 and re.fullmatch(r"[0-9]+(?:,[0-9]+)*",args.outputs) is not None,"invalid_exact_output_scope")
         requested=[int(v) for v in args.outputs.split(",")]
@@ -414,7 +430,7 @@ def main(args):
       "schedule_writes":0,"provider_publish_writes":0},separators=(",",":")))
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--manifest");p.add_argument("--offset",type=int,choices=list(range(0,1000,50)),default=0)
-    p.add_argument("--commit");p.add_argument("--run");p.add_argument("--outputs");p.add_argument("--rolling",action="store_true");p.add_argument("--qualify",action="store_true");a=p.parse_args()
+    p.add_argument("--commit");p.add_argument("--run");p.add_argument("--outputs");p.add_argument("--rolling",action="store_true");p.add_argument("--tiktok-only",action="store_true");p.add_argument("--qualify",action="store_true");a=p.parse_args()
     if a.self_test:selftest()
     else:
         require(bool(re.fullmatch(r"[a-f0-9]{40}",a.commit or "")) and bool(re.fullmatch(r"[0-9]+",a.run or "")),"immutable_main_identity_required")
