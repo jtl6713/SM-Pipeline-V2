@@ -1,0 +1,105 @@
+from unittest.mock import MagicMock
+
+import pytest
+
+from a3 import attempt_ledger as ledger
+from a3.intake_profile import resolve_profile, eligible
+from studio_produce import workload_governor as governor
+
+
+def record(name="Geneva Illinois 02.JPG"):
+    return {"id": "recAsset12345678", "fields": {
+        "Asset Name": name, "Google Drive File ID": "master123",
+        "MIME_Type": "image/jpeg", "File_Size_Bytes": 12345,
+        "Content_Profile": ["recChicago12345"],
+        "Active": True, "Do_Not_Use": False, "Media_Class": "Image",
+        "Asset_Status": "Available", "Drive_Access_Status": "Public",
+        "Intake_Batch_ID": "2026-11-30-05-AssetIntake",
+        "Potential_Match_Notes": "QA-ASSET-THIRD-PARTY-OVERLAY: CLEAN",
+        "Classification_Status": "Needs Classification",
+    }}
+
+
+@pytest.fixture(autouse=True)
+def durable_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("STUDIO_GOVERNOR_DB_PATH", str(tmp_path / "governor.sqlite"))
+    monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED", "1")
+
+
+def test_running_owner_cannot_be_reclaimed_by_age():
+    first = ledger.claim(record())
+    with ledger.bind(first):
+        assert ledger.claim(record())["action"] == "busy"
+        with ledger._db() as db:
+            db.execute("UPDATE a3_attempts SET updated_at=0")
+            db.commit()
+        assert ledger.claim(record())["action"] == "busy"
+
+
+def test_released_pre_provider_attempt_is_safe_to_retry():
+    first = ledger.claim(record())
+    with ledger.bind(first):
+        pass
+    second = ledger.claim(record())
+    assert second["action"] == "run"
+    assert second["token"] != first["token"]
+
+
+def test_ambiguous_provider_attempt_never_automatically_replays():
+    first = ledger.claim(record())
+    with ledger.bind(first):
+        ledger.before_provider()
+    assert ledger.claim(record())["action"] == "review"
+    assert ledger.claim(record("Renamed.jpg"))["action"] == "review"
+
+
+def test_durable_result_is_replayed_without_new_ai_call():
+    first = ledger.claim(record())
+    fields = {"Classification_Status": "Classified", "Topic": "Geneva"}
+    with ledger.bind(first):
+        ledger.before_provider()
+        ledger.persist_receipt(fields)
+    second = ledger.claim(record())
+    assert second["action"] == "replay"
+    assert second["receipt"] == fields
+    with ledger.bind(second):
+        ledger.transition(second, "receipt", "completed")
+    assert ledger.claim(record())["action"] == "replay"
+
+
+def test_proven_dead_owner_can_recover_pre_provider_but_not_unknown_provider(monkeypatch):
+    first = ledger.claim(record())
+    with ledger._db() as db:
+        db.execute("UPDATE a3_attempts SET owner_pid=99999")
+        db.commit()
+    monkeypatch.setattr(governor, "_process_definitely_exited", lambda pid: pid == 99999)
+    second = ledger.claim(record())
+    assert second["action"] == "run"
+    ledger.transition(second, "preparing", "provider_pending")
+    with ledger._db() as db:
+        db.execute("UPDATE a3_attempts SET owner_pid=99999")
+        db.commit()
+    assert ledger.claim(record())["action"] == "review"
+
+
+def test_profile_resolution_requires_unique_explicit_active_market():
+    profiles = [
+        {"id": "recChicago12345", "fields": {"Active": True, "Market_Name": "Chicago"}},
+        {"id": "recMiami1234567", "fields": {"Active": True, "Market_Name": "Miami"}},
+    ]
+    assert resolve_profile("Geneva Illinois 02.JPG", profiles) == profiles[0]
+    assert resolve_profile("Miami beach.jpg", profiles) == profiles[1]
+    assert resolve_profile("Chicago to Miami.jpg", profiles) is None
+    assert resolve_profile("IMG_0123.jpg", profiles) is None
+    assert resolve_profile("A photo in Chicago.jpg", profiles) is None
+    assert resolve_profile("Chicago.jpg", profiles + [dict(profiles[0], id="recChicagoOther")]) is None
+
+
+def test_automatic_intake_never_assigns_screening_holds_or_unknown_provenance():
+    asset = record()
+    asset["fields"]["Content_Profile"] = []
+    assert eligible(asset)
+    for key, value in [("Do_Not_Use", True), ("Potential_Match_Notes", "REVIEW"),
+                       ("Intake_Batch_ID", ""), ("Classification_Execution_State", "review")]:
+        altered = {"id": asset["id"], "fields": dict(asset["fields"], **{key: value})}
+        assert not eligible(altered)
