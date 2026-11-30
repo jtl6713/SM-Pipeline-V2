@@ -121,3 +121,22 @@ def test_canonical_review_without_local_receipt_never_runs_provider():
     asset["fields"]["Classification_Status"] = "Needs Classification"
     assert ledger.claim(asset)["action"] == "review"
 
+
+
+def test_legacy_drifter_exact_identity_and_holds():
+    from a3.intake_profile import legacy_drifter_eligible
+    asset = {"id": "rec4gmOPkgjFjl0wp", "fields": {
+        "Asset Name": "The-Drifter-Speakeasy-1.mov",
+        "Google Drive File ID": "1ZrGYHmMjvs_A1TCoHif46Gqu77aAMk8U",
+        "Active": True, "Do_Not_Use": False, "Media_Class": "Video",
+        "Asset_Role": "Raw Footage", "Rights_Status": "Owned",
+        "Asset_Status": "Available", "Classification_Status": "Needs Classification",
+    }}
+    assert legacy_drifter_eligible(asset)
+    assert eligible(asset)
+    assert not eligible(dict(asset, id="recOtherUnknown"))
+    for key, value in [("Google Drive File ID", "changed"), ("Do_Not_Use", True),
+                       ("Rights_Status", "Unknown"), ("Potential_Match_Notes", "REVIEW"),
+                       ("Classification_Execution_State", "review"),
+                       ("Content_Profile", ["recOtherProfile"])]:
+        assert not eligible(dict(asset, fields=dict(asset["fields"], **{key: value})))
