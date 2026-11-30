@@ -79,6 +79,7 @@ function harness({failCommit=false,wrongGeneration=false,staleCas=false,alreadyC
     await cb.write(plan,{});assert.equal(await cb.verify(),plan.selectedIso);
     if(failCommit)throw Error("ambiguous_commit");
     ledger={...token,scheduled_iso:plan.selectedIso,committed_timestamp:new Date(at).toISOString()};
+    delete ledger.owner_operation_id; // Real authority status indexes omit the operation field.
     return {atomic_schedule:true,commit:{committed:true},reservation_id:token.reservation_id,fencing_generation:wrongGeneration?5:4};
   }};
  return {deps,read,get writes(){return writes;},get claims(){return claims;},get row(){return row;},get ledger(){return ledger;}};
@@ -122,6 +123,7 @@ test("exact durable identity rejects another reservation, generation, lane or qu
  const h=harness();await recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true},h.deps);
  const e=await h.read(),receipt=e.row.error_messages[HISTORICAL_RECEIPT];
  const lane=await h.deps.readLane();assert.equal(historicalLedgerMatches(e,lane,receipt),true);
+ assert.equal(historicalLedgerMatches(e,lane,{...receipt,owner_operation_id:"different-operation"}),false);
  for(const mutate of [l=>l.quarantine={},l=>l.lane.platform="instagram",l=>l.recent_reservations[0].fencing_generation++,
   l=>l.recent_reservations[0].reservation_id="other",l=>l.recent_reservations.push(l.recent_reservations[0])]){
   const l=structuredClone(lane);mutate(l);assert.equal(historicalLedgerMatches(e,l,receipt),false);

@@ -1,3 +1,4 @@
+import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 // #3096: owner-authorized historical recovery; never applies to new production.
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
@@ -112,12 +113,12 @@ export function planHistoricalMae(entry,ctx){
    planned_at:new Date(nowMs).toISOString(),scheduled_for:pick.iso,time_zone:timeZone,historical_nonpublication_proved:false}};
 }
 export function historicalLedgerMatches(entry,lane,receipt){
- if(!receipt||lane?.ok!==true||lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||
+ if(!receipt||receipt.reservation_id!==scheduleReservationId(entry.row.airtable_record_id,receipt.owner_operation_id)||lane?.ok!==true||lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||
    lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!==String(entry.row.platform).toLowerCase()||
    !Array.isArray(lane.recent_reservations))return false;
  const hits=lane.recent_reservations.filter(x=>x.reservation_id===receipt.reservation_id);
  return hits.length===1&&hits[0].platform_output_record_id===entry.row.airtable_record_id&&
-   hits[0].owner_operation_id===receipt.owner_operation_id&&hits[0].fencing_generation===receipt.fencing_generation&&
+   hits[0].fencing_generation===receipt.fencing_generation&&
    hits[0].output_type===entry.row.platform_output_type&&hits[0].content_item_id===entry.row.content_item_airtable_id&&
    ms(hits[0].scheduled_iso)===ms(receipt.scheduled_for)&&Number.isFinite(ms(hits[0].committed_timestamp));
 }
