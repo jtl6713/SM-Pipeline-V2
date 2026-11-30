@@ -1,3 +1,4 @@
+import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches} from "./historical-backlog-mae.mjs";
 // #3159 fresh, already-approved video admission. Never a backlog drain.
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
@@ -40,7 +41,9 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   if(!id(profile))return no("exact_factory_approval_required");
   const release=ms(f.Publish_Hold_Released_At);
   const reviewed=record.id===REVIEWED_REPAIR_ID||f[REVIEWED_REPAIR_KEY]!=null;
-  if(reviewed){
+  if(f[HISTORICAL_RECEIPT]!=null){
+    if(!historicalRecordEvidence(record,nowMs).ok)return no("historical_mae_commit_unverified");
+  }else if(reviewed){
     if(!reviewedRepairEvidence(record,{committed:true}).ok)return no("reviewed_repair_commit_unverified");
   }else if(a==null){
     // Canonical approved row + exact committed reservation (checked under
@@ -63,14 +66,16 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     return no("saved_attempt_or_error_evidence");
   const gate=assessFreshSupabasePublish(record,{nowMs,originalFutureHoldCutoff:FRESH_VIDEO_CUTOFF});
   const auditedYt0=historical?.state==="committed"&&gate.reason==="audited_yt0_preparation_first_publish";
+  const generalized=gate.reason==="qualified_historical_mae_recovery";
   const auditedRebook=historical?.state==="committed"&&(gate.reason==="audited_pre_schedule_hold_first_publish"||auditedYt0);
-  if(!gate.eligible||!(["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason)||auditedRebook))return no(gate.reason);
+  if(!gate.eligible||!(["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason)||auditedRebook||generalized))return no(gate.reason);
   if(historical!=null&&!auditedRebook)return no("historical_mae_commit_unverified");
-  return {ok:true,due,target:route[1],backends:route[2],profile,originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{})};
+  return {ok:true,due,target:route[1],backends:route[2],profile,originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{}),...(generalized?{historicalRecovery:true}:{})};
 }
 export function freshVideoEntryGate(entry,nowMs=Date.now()){
   const r=entry?.row,record=entry?.record,g=freshVideoRecordGate(record,nowMs);
   if(!g.ok)return g;
+  if(g.historicalRecovery&&!historicalEvidence(entry,nowMs,{committed:true}).ok)return no("historical_canonical_state_changed");
   if(!r||r.airtable_record_id!==record.id||entry.profileId!==g.profile||r.do_not_publish!==false||
     r.auto_publish_enabled!==true||r.publish_method!=="Automated"||r.render_status!=="Rendered"||
     r.platform!==record.fields.Platform||r.platform_output_type!==record.fields.Platform_Output_Type||
@@ -120,6 +125,7 @@ export function freshVideoReservationMatches(entry,lane){
   if(!r||lane?.ok!==true||lane.bypass||lane.quarantine||
     lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!==String(r.platform).toLowerCase()||
     !Array.isArray(lane.recent_reservations))return false;
+  if(r.error_messages?.[HISTORICAL_RECEIPT])return historicalLedgerMatches(entry,lane,r.error_messages[HISTORICAL_RECEIPT]);
   if(r.airtable_record_id===REVIEWED_REPAIR_ID){
     const proof=reviewedRepairEvidence(entry.record,{committed:true});
     return proof.ok&&!!reviewedRepairLedgerReceipt(entry,lane,proof.receipt);

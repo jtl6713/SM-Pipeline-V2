@@ -1,3 +1,4 @@
+import {HISTORICAL_RECEIPT,historicalRecordEvidence} from "./historical-backlog-mae.mjs";
 /**
  * Supabase SoR publishing admission for the independent five-minute flow.
  * This is deliberately NOT the backlog recovery gate: any ambiguous historical
@@ -75,6 +76,10 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   // Only explicit, immutable, per-output reconciliation proof may admit that
   // *single* fake attempt to the same fenced first-publish path. The proof is
   // not a provider receipt; ambiguous/multi-dispatch rows remain blocked.
+  const historicalMarker=read(HISTORICAL_RECEIPT);
+  const generalized=historicalMarker!=null?historicalRecordEvidence(row,nowMs):null;
+  if(generalized&&!generalized.ok)return block(generalized.reason);
+  const historicalRecovered=generalized?.ok===true;
   const dispatchCount = Number(read("Studio_Publish_Dispatch_Count", "studio_publish_dispatch_count") || 0);
   const providerAttempts = Number(read("Publish_Attempt_Count", "publish_attempt_count") || 0);
   const dispatchAt = time(read("Studio_Publish_Dispatch_At", "studio_publish_dispatch_at"));
@@ -131,7 +136,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
     slotAt>originalFutureHoldCutoff&&slotAt<=nowMs&&nowMs-slotAt<300000&&exactOriginalScheduledHold(row);
   const auditedEarlyHold = originalFutureHold || originalProof && (receiptValid || originalSlot === slotAt);
   if (!Number.isFinite(dispatchCount) || !Number.isFinite(providerAttempts) ||
-      (!auditedYt0 && (providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))))
+      (!historicalRecovered && !auditedYt0 && (providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))))
     return block("previous_attempt_requires_provider_reconciliation");
   // #3096: provider-specific attempts and receipts can outlive the general
   // dispatch count (or an old schedule revision). These are continuation/
@@ -139,7 +144,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   for (const name of ["IG_Story_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count",
     "TikTok_Draft_Poll_Attempt_Count","FB_Slideshow_Attempt_Count","IG_Carousel_Publish_Attempt_Count"]) {
     const raw=read(name,name.toLowerCase());
-    if (present(raw) && (!Number.isFinite(Number(raw)) || Number(raw)!==0))
+    if (!historicalRecovered && present(raw) && (!Number.isFinite(Number(raw)) || Number(raw)!==0))
       return block("previous_attempt_requires_provider_reconciliation");
   }
   const responsePresent=v=>{
@@ -161,6 +166,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
     "IG_Carousel_Parent_Container_ID", "IG_Carousel_Published_Media_ID",
     "FB_Slideshow_Meta_Video_ID", "TikTok_Draft_Publish_ID",
   ]) {
+    if(historicalRecovered&&["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"].includes(name))continue;
     if (name === "Studio_Publish_Dispatch_At" && auditedEarlyHold) continue;
     if (auditedYt0 && ["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At"].includes(name)) continue;
     if (present(read(name, name.toLowerCase()))) return block("prior_provider_or_dispatch_identity");
@@ -203,7 +209,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
     archive.approved_caption===read("Output_Caption","output_caption") &&
     asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url")) &&
     /^https:\/\/media\.chicagoshining\.com\/studio\/previews\/rec[A-Za-z0-9]{14}\/(?:current\.mp4|jobs\/job-[A-Za-z0-9-]+\.mp4)$/.test(asset);
-  if (fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide) && !archivedReelReady) return block("facebook_slideshow_stage_not_fresh");
+  if (fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide) && !archivedReelReady && !(historicalRecovered&&fbSlide==="Video Ready"&&platform==="Facebook"&&asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url")))) return block("facebook_slideshow_stage_not_fresh");
 
   // A fresh record can still be incomplete. Never start a provider upload
   // merely because it is marked Ready to Publish.
@@ -217,7 +223,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   if (!photo && !final) return block("media_not_ready");
   if (!present(read("Output_Caption", "output_caption"))) return block("caption_not_ready");
   if (auditedEarlyHold && !receiptValid && !planningOriginalHold && !originalFutureHold) return block("overdue_recovery_requires_mae_reschedule");
-  return { eligible: true, reason: auditedYt0?"audited_yt0_preparation_first_publish":originalFutureHold?"original_scheduled_hold_first_publish":auditedEarlyHold
+  return { eligible: true, reason: historicalRecovered?"qualified_historical_mae_recovery":auditedYt0?"audited_yt0_preparation_first_publish":originalFutureHold?"original_scheduled_hold_first_publish":auditedEarlyHold
     ? "audited_pre_schedule_hold_first_publish" : "fresh_approved_due_unattempted" };
 }
 

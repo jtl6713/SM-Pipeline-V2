@@ -1,0 +1,86 @@
+\set ON_ERROR_STOP on
+\ir outage-mae-body-cas-3159.sql
+ALTER TABLE public.platform_outputs ADD COLUMN content_item_airtable_id text;
+ALTER TABLE public.platform_outputs ADD COLUMN studio_output_type text;
+ALTER TABLE public.platform_outputs ADD COLUMN aspect_ratio text;
+ALTER TABLE public.platform_outputs ADD COLUMN output_title text;
+ALTER TABLE public.platform_outputs ADD COLUMN output_caption text;
+ALTER TABLE public.platform_outputs ADD COLUMN studio_preview_url text;
+ALTER TABLE public.platform_outputs ADD COLUMN selected_assets jsonb;
+ALTER TABLE public.platform_outputs ADD COLUMN render_clip_list jsonb;
+ALTER TABLE public.platform_outputs ADD COLUMN selected_clip_count integer;
+ALTER TABLE public.platform_outputs ADD COLUMN image_count integer;
+ALTER TABLE public.platform_outputs ADD COLUMN image_output_selected boolean;
+ALTER TABLE public.platform_outputs ADD COLUMN studio_effective_voiceover_mode text;
+ALTER TABLE public.platform_outputs ADD COLUMN studio_effective_background_music_mode text;
+ALTER TABLE public.platform_outputs ADD COLUMN platform_publish_response_text text;
+ALTER TABLE public.platform_outputs ADD COLUMN publish_retry_eligible boolean;
+ALTER TABLE public.platform_outputs ADD COLUMN ig_carousel_status text;
+ALTER TABLE public.platform_outputs ADD COLUMN fb_publish_status text;
+ALTER TABLE public.platform_outputs ADD COLUMN tiktok_draft_status text;
+ALTER TABLE public.platform_outputs ADD COLUMN youtube_stage text;
+ALTER TABLE public.platform_outputs ADD COLUMN assets_ready_count integer;
+\ir ../migrations/20261130_historical_mae_body_cas_3096.sql
+UPDATE public.content_profiles SET airtable_record_id='recT2rbKX3MF7cVFU';
+UPDATE public.platform_outputs SET scheduled_post_date='2026-11-20T12:00:00Z',studio_scheduled_at='2026-11-20T12:00:00Z',
+youtube_scheduled_publish_at='2026-11-20T12:00:00Z',updated_at=now()-interval '1 hour',
+output_caption='Approved original caption',content_item_airtable_id='recCCCCCCCCCCCCCC',
+error_messages=jsonb_build_object('Review_Decision_At','2026-11-19T12:00:00Z','Review_Notes','Studio Factory Batch Approval',
+'Studio_Publish_Dispatch_Count',3,'Publish_Attempt_Count',2);
+DO $$ BEGIN
+ IF has_function_privilege('anon','public.studio_3096_historical_qualify(jsonb,jsonb)','EXECUTE')
+ OR has_function_privilege('authenticated','public.studio_3096_historical_mae_body_cas(jsonb,jsonb)','EXECUTE')
+ THEN RAISE EXCEPTION 'unexpected historical grants'; END IF;
+END $$;
+SET ROLE service_role;
+DO $test$
+DECLARE expected jsonb; proof jsonb; pending jsonb; receipt jsonb; patch jsonb; n integer;
+ keys constant text[]:=ARRAY['id','airtable_record_id','content_profile_id','content_item_id','platform','platform_output_type','updated_at','output_status','review_status','publish_status','publish_method','do_not_publish','auto_publish_enabled','test_run_id','scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','published_at','platform_post_url','platform_publish_response','publish_next_retry_at','asset_set_revision','error_messages','render_status','final_file_url','publish_asset_url','publish_hold_reason','publish_hold_released_at','publish_hold_set_at','output_number','content_item_airtable_id','studio_output_type','aspect_ratio','output_title','output_caption','studio_preview_url','selected_assets','render_clip_list','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode','platform_publish_response_text','publish_retry_eligible','ig_carousel_status','fb_publish_status','tiktok_draft_status','youtube_stage','assets_ready_count'];
+ k constant text:='Studio_3096_Historical_MAE_Receipt';
+BEGIN
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
+ 'output_record_id','recAAAAAAAAAAAAAA','profile_record_id','recT2rbKX3MF7cVFU','checked_at',now(),
+ 'original_scheduled_at',expected->>'scheduled_post_date','original_approval_at','2026-11-19T12:00:00Z',
+ 'source_commit',repeat('a',40),'workflow_run','123456789','historical_nonpublication_proved',false,
+ 'provider_disposition','no_known_success_or_active_operation',
+ 'technical',jsonb_build_object('original_approved_revision',true,'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',jsonb_build_array(repeat('b',64))),
+ 'original_history',expected->'error_messages',
+ 'media',(SELECT jsonb_object_agg(x,expected->x) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) x));
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,jsonb_set(proof,'{technical,full_decode}','false'));
+ IF n<>0 THEN RAISE EXCEPTION 'unverified media admitted'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected-'selected_assets',proof);
+ IF n<>0 THEN RAISE EXCEPTION 'incomplete media snapshot admitted'; END IF;
+ UPDATE public.platform_outputs SET error_messages=error_messages||'{"concurrent_provider_stamp":true}';
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,proof);
+ IF n<>0 THEN RAISE EXCEPTION 'stale history admitted'; END IF;
+ UPDATE public.platform_outputs SET error_messages=expected->'error_messages';
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,proof);
+ IF n<>1 THEN RAISE EXCEPTION 'qualification CAS failed'; END IF;
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ receipt:=jsonb_build_object('version','3096-historical-mae-v1','state','pending_commit','authorization_comment','7264651050',
+ 'output_record_id','recAAAAAAAAAAAAAA','profile_record_id','recT2rbKX3MF7cVFU','platform','YouTube','output_type','YouTube Short',
+ 'qualification_run','123456789','qualification_commit',repeat('a',40),'original_scheduled_at',proof->>'original_scheduled_at',
+ 'original_approval_at',proof->>'original_approval_at','reservation_id','synthetic-reservation','owner_operation_id','synthetic-operation',
+ 'fencing_generation',7,'planned_at',now(),'scheduled_for',now()+interval '2 hours','time_zone','America/Chicago');
+ patch:=jsonb_build_object('scheduled_post_date',receipt->>'scheduled_for','studio_scheduled_at',receipt->>'scheduled_for',
+ 'youtube_scheduled_publish_at',receipt->>'scheduled_for','updated_at',now(),
+ 'error_messages',(expected->'error_messages')||jsonb_build_object(k,receipt));
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,patch||'{"do_not_publish":false}');
+ IF n<>0 THEN RAISE EXCEPTION 'hold mutation admitted'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,patch);
+ IF n<>1 THEN RAISE EXCEPTION 'historical pending CAS failed'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,patch);
+ IF n<>0 THEN RAISE EXCEPTION 'stale reservation replay admitted'; END IF;
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO pending FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ patch:=jsonb_set(patch,ARRAY['error_messages',k,'state'],'"committed"');
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(pending,jsonb_set(patch,ARRAY['error_messages',k,'fencing_generation'],'8'));
+ IF n<>0 THEN RAISE EXCEPTION 'generation rewrite admitted'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(pending,patch);
+ IF n<>1 THEN RAISE EXCEPTION 'historical committed CAS failed'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.platform_outputs o WHERE o.error_messages->k->>'state'='committed'
+ AND o.error_messages->>'Publish_Attempt_Count'='2' AND o.review_status='Approved' AND o.published_at IS NULL)
+ THEN RAISE EXCEPTION 'approval/history preservation failed'; END IF;
+END $test$;
+RESET ROLE;
+SELECT 'historical MAE qualification, CAS, generation and privilege contracts passed' AS result;

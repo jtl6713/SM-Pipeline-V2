@@ -128,6 +128,12 @@ export function classifyApprovedPastDue(row, nowMs = Date.now()) {
   } else if (status === "Failed" || outputStatus === "Failed") {
     cause = "publish_failure"; recovery = "existing_healer";
     action = "Route to failed-output Quality Agent for cause-specific bounded recovery; enforce locks, retry limits and cooldowns.";
+  } else if (row?.fields?.Studio_3096_Historical_MAE_Receipt?.state==="pending_commit") {
+    cause="historical_mae_commit_receipt_pending";recovery="existing_historical_atomic_mae";
+    action="Becky and Quality Agent: independently compare the canonical pending receipt with its exact durable reservation and generation. Finalize only a proven commit through the existing receipt CAS; never reserve or dispatch again after ambiguity.";
+  } else if (row?.fields?.Studio_3096_Historical_Qualification && !row?.fields?.Studio_3096_Historical_MAE_Receipt) {
+    cause="qualified_historical_output_waiting_for_mae";recovery="existing_historical_atomic_mae";
+    action="Becky and Quality Agent: refresh original approval/media/history, current hold, provider/fence and complete occupancy checks; let the existing bounded atomic MAE recovery owner reserve a legitimate future slot. Preserve the output and attempts while blocked.";
   } else if (attempts >= 3) {
     // Production evidence: several overdue LA Facebook outputs have eight
     // dispatches with no post URL/ID. More dispatches risk duplicates and

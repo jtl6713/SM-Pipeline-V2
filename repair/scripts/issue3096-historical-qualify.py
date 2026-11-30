@@ -1,0 +1,236 @@
+"""#3096 bounded technical qualification. Writes evidence only, never schedules or posts."""
+import argparse,hashlib,json,math,os,re,subprocess,sys,tempfile,time
+from datetime import datetime,timezone
+from pathlib import Path
+from urllib.parse import urlparse,parse_qs
+KEY="Studio_3096_Historical_Qualification"
+CAS=["id","airtable_record_id","content_profile_id","content_item_id","platform","platform_output_type","updated_at","output_status","review_status","publish_status","publish_method","do_not_publish","auto_publish_enabled","test_run_id","scheduled_post_date","studio_scheduled_at","youtube_scheduled_publish_at","published_at","platform_post_url","platform_publish_response","publish_next_retry_at","asset_set_revision","error_messages","render_status","final_file_url","publish_asset_url","publish_hold_reason","publish_hold_released_at","publish_hold_set_at","output_number","content_item_airtable_id","studio_output_type","aspect_ratio","output_title","output_caption","studio_preview_url","selected_assets","render_clip_list","selected_clip_count","image_count","image_output_selected","studio_effective_voiceover_mode","studio_effective_background_music_mode","platform_publish_response_text","publish_retry_eligible","ig_carousel_status","fb_publish_status","tiktok_draft_status","youtube_stage","assets_ready_count"]
+MEDIA=["id","airtable_record_id","output_number","content_profile_id","content_item_id","content_item_airtable_id","platform","platform_output_type","studio_output_type","aspect_ratio","output_title","output_caption","render_status","final_file_url","publish_asset_url","studio_preview_url","selected_assets","render_clip_list","asset_set_revision","selected_clip_count","image_count","image_output_selected","studio_effective_voiceover_mode","studio_effective_background_music_mode"]
+PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
+BASE=Path.cwd()/"Services"/"pipeline-runner"/"service"
+def require(ok,reason):
+    if not ok: raise ValueError(reason)
+def stamp(v):
+    return datetime.fromisoformat(str(v).replace("Z","+00:00")).timestamp()
+def iso(): return datetime.now(timezone.utc).isoformat().replace("+00:00","Z")
+def sha(b): return hashlib.sha256(b).hexdigest()
+def drive_id(url):
+    u=urlparse(str(url));require(u.scheme=="https" and u.hostname in {"drive.google.com","www.googleapis.com"},"original_drive_authority_required")
+    m=re.search(r"/(?:d|files)/([A-Za-z0-9_-]+)",u.path)
+    fid=m.group(1) if m else (parse_qs(u.query).get("id") or [""])[0]
+    require(bool(re.fullmatch(r"[A-Za-z0-9_-]{15,}",fid)),"drive_identity_invalid");return fid
+def cdn(url):
+    import requests
+    u=urlparse(str(url));require(u.scheme=="https" and u.hostname=="media.chicagoshining.com" and not u.username and not u.password and not u.port,"exact_public_media_required")
+    with requests.get(url,stream=True,allow_redirects=False,timeout=(15,30)) as res:
+        require(res.status_code==200,"public_media_unavailable");data=bytearray()
+        for block in res.iter_content(262144):
+            data.extend(block);require(len(data)<=128*1024*1024,"media_size_budget")
+    require(len(data)>128,"media_empty");return bytes(data)
+def request(path,body=None):
+    import requests
+    k=os.environ["SUPABASE_SERVICE_ROLE_KEY"];headers={"apikey":k,"Authorization":"Bearer "+k,"Prefer":"return=representation"}
+    # An accepted/ambiguous POST is never replayed.
+    res=requests.get(PROJECT+"/rest/v1/"+path,headers=headers,timeout=35) if body is None else requests.post(PROJECT+"/rest/v1/"+path,headers=headers,json=body,timeout=35)
+    require(res.ok,"canonical_read_failed" if body is None else "qualification_cas_unconfirmed")
+    return res.json()
+def one(table,filters,select="*"):
+    from urllib.parse import urlencode
+    rows=request(table+"?"+urlencode({**filters,"select":select,"limit":"2"}))
+    require(isinstance(rows,list) and len(rows)==1,"canonical_identity_not_unique");return rows[0]
+def owner(g,fid,approval=None):
+    import requests
+    meta=requests.get("https://www.googleapis.com/drive/v3/files/"+fid,params={"fields":"id,ownedByMe,trashed,modifiedTime,size","supportsAllDrives":"true"},
+      headers={"Authorization":"Bearer "+g.access_token()},timeout=30)
+    require(meta.ok,"drive_owner_unverified");v=meta.json()
+    require(v.get("id")==fid and v.get("ownedByMe") is True and v.get("trashed") is False,"original_media_not_owned")
+    if approval is not None:require(stamp(v["modifiedTime"])<=stamp(approval)+300,"media_modified_after_approval")
+    require(0<int(v.get("size",0))<=128*1024*1024,"original_media_size_budget")
+def video(r,parent,g,approved):
+    fid=drive_id(r["final_file_url"]);owner(g,fid,approved)
+    public=r.get("publish_asset_url") or r.get("studio_preview_url");data=cdn(public)
+    raw,mime=g.download_file(fid,timeout=90)
+    require(str(mime).startswith("video/") and sha(raw)==sha(data),"original_drive_public_bytes_differ")
+    with tempfile.TemporaryDirectory() as td:
+        path=Path(td)/"approved.mp4";path.write_bytes(data)
+        p=json.loads(subprocess.run(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(path)],
+             capture_output=True,check=True,timeout=30).stdout)
+        vs=[s for s in p["streams"] if s["codec_type"]=="video"];au=[s for s in p["streams"] if s["codec_type"]=="audio"]
+        ratio={"9:16":(9,16),"4:5":(4,5),"1:1":(1,1),"16:9":(16,9)}.get(r.get("aspect_ratio"))
+        require(len(vs)==1 and ratio is not None and vs[0]["width"]*ratio[1]==vs[0]["height"]*ratio[0],"approved_geometry_invalid")
+        duration=float(p["format"]["duration"]);require(3<=duration<=180,"approved_duration_invalid")
+        if "Story" in r["platform_output_type"]:require(duration<=60.5,"story_duration_invalid")
+        ex=parent.get("extras") or {}
+        required=any(str(v).strip().lower() in {"yes","true","1","on","include","required"} for v in
+          [r.get("studio_effective_voiceover_mode"),r.get("studio_effective_background_music_mode"),ex.get("Include_Voiceover"),ex.get("Include_Background_Music")])
+        require(not required or len(au)==1,"required_audio_missing")
+        rate=vs[0].get("avg_frame_rate","0/1").split("/");fps=float(rate[0])/float(rate[1])
+        target=ex.get("Content_Duration")
+        if target is not None:
+            require(math.isfinite(float(target)) and float(target)>0 and abs(float(target)-duration)<=.5,"approved_target_duration_mismatch")
+        frames=r.get("render_total_frames") or (r.get("selected_assets") or {}).get("target_total_frames")
+        if frames:require(fps>0 and abs(float(frames)/fps-duration)<=.5,"approved_target_duration_mismatch")
+        cmd=["ffmpeg","-v","info","-xerror","-nostdin","-i",str(path),"-map","0:v:0","-map","0:a?"]
+        if au:cmd+=["-af","volumedetect"]
+        decoded=subprocess.run(cmd+["-f","null","-"],capture_output=True,check=True,timeout=120)
+        if required:
+            v=re.search(rb"mean_volume:\s*(-?[0-9.]+) dB",decoded.stderr)
+            require(v and float(v.group(1))>-60,"required_audio_silent_or_unverified")
+    return [sha(data)]
+def gallery(r,g,profile):
+    from PIL import Image
+    import io
+    require(r["platform_output_type"] in {"Instagram Carousel","Facebook Photo Set"},"native_tiktok_package_requires_existing_guard")
+    clips=(r.get("selected_assets") or {}).get("selected_clips");render=r.get("render_clip_list")
+    n=r.get("selected_clip_count")
+    require(isinstance(clips,list) and isinstance(render,list) and 2<=int(n or 0)<=10 and len(clips)==len(render)==n,"original_gallery_manifest_missing")
+    from urllib.parse import urlencode
+    slides=request("carousel_slides?"+urlencode({"deleted_from_carousel":"eq.false","fields->PO_Output_ID":"cs."+json.dumps([r["output_number"]]),
+      "select":"airtable_record_id,current_order,deleted_from_carousel,fields","order":"current_order.asc,airtable_record_id.asc","limit":"12"}))
+    require(len(slides)==n,"gallery_slide_count")
+    hashes=[];families=set();urls=set()
+    for index,(s,c,v) in enumerate(zip(slides,clips,render),1):
+        f=s["fields"];url=c.get("url") or c.get("src");fid=c.get("googleDriveFileId") or c.get("google_drive_file_id")
+        family=c.get("mediaAssetRecordId") or c.get("media_asset_record_id")
+        require(s["deleted_from_carousel"] is False and s["current_order"]==index and f.get("Slide Number")==index and
+          f.get("Platform Output")==[r["airtable_record_id"]] and f.get("PO_Output_ID")==[r["output_number"]] and
+          c.get("order")==v.get("order")==index and url==(v.get("url") or v.get("src"))==f.get("Final Image URL")==f.get("Asset_4x5_Public_URL") and
+          family==f.get("Asset_Family_Key") and fid==f.get("Google Drive File ID") and family not in families and url not in urls and
+          f.get("Shared_Asset_Approved") is True and f.get("Asset_4x5_Public_Status")=="Ready" and
+          (f.get("Approved For Final") is True or f.get("Review Status")=="Final Approved"),"gallery_approval_identity_order_changed")
+        require(not any(f.get(k) not in (None,False,"","null","{}","[]",{},[]) for k in ["IG_Child_Container_ID","FB_Photo_ID","IG_Child_Container_Response_JSON","FB_Photo_Response_JSON"]),"gallery_saved_provider_operation")
+        a=one("media_assets",{"airtable_record_id":"eq."+family},"airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata")
+        require(a.get("active") is True and a.get("do_not_use") is False and a.get("google_drive_file_id")==fid and
+          a.get("metadata",{}).get("rights_status")=="Owned" and a.get("metadata",{}).get("content_profile_airtable_id")==profile,"gallery_source_ownership_unverified")
+        owner(g,fid);data=cdn(url)
+        with Image.open(io.BytesIO(data)) as im:im.verify()
+        with Image.open(io.BytesIO(data)) as im:
+            im.load();require(im.width==1080 and im.height==1350,"gallery_geometry_invalid")
+        hashes.append(sha(data));families.add(family);urls.add(url)
+    return hashes
+def preflight(r,t,profile,now):
+    b=r.get("error_messages") or {}
+    require(r["airtable_record_id"]==t["record_id"] and r["output_number"]==t["output"] and profile==t["profile_id"] and r["platform"]==t["platform"],"frozen_identity_changed")
+    require(r.get("review_status")=="Approved" and r.get("output_status")=="Approved for Publishing" and
+      r.get("publish_status") in {"Ready to Schedule","Ready to Publish"} and r.get("publish_method")=="Automated" and
+      r.get("do_not_publish") is False and r.get("auto_publish_enabled") is True and r.get("publish_retry_eligible") is not False and
+      not any(r.get(k) for k in ["test_run_id","published_at","platform_post_url","publish_hold_reason"]),"hold_disable_or_publication")
+    require(not b.get(KEY) and not b.get("Studio_3096_Historical_MAE_Receipt"),"already_qualified_or_reserved")
+    require(stamp(r["scheduled_post_date"])<min(now,stamp("2026-11-29T23:00:00Z")),"not_historical_overdue")
+    require(not r.get("publish_next_retry_at") or stamp(r["publish_next_retry_at"])<=now,"provider_cooldown")
+    require(not b.get("Studio_Render_Review_Hold_Active") and b.get("SM_2618_Creative_QA_Hold",{}).get("publishing_permitted") is not False and
+      not b.get("Manual_Fallback_Required") and not b.get("SM_FB_Original_Photo_Stories_20261122"),"independent_quality_or_provider_hold")
+    remote=["Platform_Post_ID","Platform_Media_ID","Manual_Published_URL","YouTube_Video_ID","YouTube_Upload_Job_ID","IG_Story_Container_ID",
+      "IG_Story_Post_ID","Instagram_Reel_Container_ID","IG_Carousel_Parent_Container_ID","IG_Carousel_Published_Media_ID","FB_Post_ID",
+      "FB_Photo_ID","FB_Video_ID","FB_Slideshow_Meta_Video_ID","TikTok_Draft_Publish_ID","Publish_Locked_By","Publish_Locked_At"]
+    require(not any(b.get(k) for k in remote),"known_remote_or_active_operation")
+    responses=[r.get("platform_publish_response"),r.get("platform_publish_response_text")]+[v for k,v in b.items() if k.endswith("Response_JSON")]
+    require(all(v in (None,False,"","null","{}","[]",{},[]) for v in responses),"saved_response_requires_reconciliation")
+    for k in ["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"]:
+        if b.get(k):require(stamp(b[k])<min(now-3600,stamp("2026-11-29T23:00:00Z")),"recent_operation_requires_reconciliation")
+    a=b.get("SM_Factory_Supabase_Approval_Receipt")
+    if a is not None:
+        require(a.get("authority")=="supabase" and a.get("output_record_id")==t["record_id"] and
+          a.get("profile_record_id")==profile and a.get("scheduled") is True and a.get("published") is False,"original_approval_invalid")
+        approved=a.get("approved_at")
+    else:
+        approved=b.get("Review_Decision_At");require("Factory" in str(b.get("Review_Notes","")),"original_factory_approval_required")
+    require(approved and stamp(approved)<=stamp(r["scheduled_post_date"]),"original_approval_timestamp_required")
+    return approved
+def selftest():
+    require(drive_id("https://drive.google.com/file/d/12345678901234567890/view")=="12345678901234567890","drive_parser")
+    for url in ["http://drive.google.com/file/d/12345678901234567890/view","https://evil.example/file/d/12345678901234567890/view"]:
+        try:drive_id(url)
+        except ValueError:pass
+        else:raise AssertionError("untrusted_drive_origin_accepted")
+    t={"record_id":"recAAAAAAAAAAAAAA","output":9,"profile_id":"recT2rbKX3MF7cVFU","platform":"YouTube"}
+    r={"airtable_record_id":t["record_id"],"output_number":9,"platform":"YouTube","review_status":"Approved",
+      "output_status":"Approved for Publishing","publish_status":"Ready to Schedule","publish_method":"Automated",
+      "do_not_publish":False,"auto_publish_enabled":True,"scheduled_post_date":"2026-11-20T12:00:00Z",
+      "error_messages":{"Review_Decision_At":"2026-11-19T12:00:00Z","Review_Notes":"Studio Factory Batch Approval","Publish_Attempt_Count":3}}
+    assert preflight(r,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))=="2026-11-19T12:00:00Z"
+    import copy
+    for field,value in [("publish_hold_reason","owner"),("published_at","2026-11-20T12:00:00Z"),("do_not_publish",True),("auto_publish_enabled",False),("publish_retry_eligible",False)]:
+        negative=copy.deepcopy(r);negative[field]=value
+        try:preflight(negative,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))
+        except ValueError:pass
+        else:raise AssertionError("hold_or_publication_accepted")
+    for key in ["YouTube_Video_ID","Publish_Locked_By"]:
+        negative=copy.deepcopy(r);negative["error_messages"][key]="existing"
+        try:preflight(negative,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))
+        except ValueError:pass
+        else:raise AssertionError("active_operation_accepted")
+    print("HISTORICAL_QUALIFICATION_SELFTEST=PASS")
+def main(args):
+    selftest()
+    from dotenv import load_dotenv
+    load_dotenv(BASE/".env",override=False);os.environ.setdefault("PORT","3350");sys.path.insert(0,str(BASE))
+    require(os.environ["SUPABASE_URL"].rstrip("/")==PROJECT,"wrong_canonical_project")
+    from integrations.google_drive import GoogleDriveClient
+    from studio_produce.workload_governor import enabled,resource_slot,recovery_read_only_active,circuit_open
+    require(enabled() and not recovery_read_only_active() and not circuit_open(),"governor_unavailable")
+    import requests
+    h=requests.get("http://127.0.0.1:3350/health",timeout=15).json()
+    require(h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_runner_output_read_source")=="supabase","canonical_runner_unverified")
+    manifest=json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    require(manifest["schema"]=="3096-historical-backlog-inventory-v1" and manifest["owner_authorization_comment"]==7264651050,"owner_scope_invalid")
+    targets=manifest["targets"][args.offset:args.offset+50];require(0<len(targets)<=50,"bounded_batch_required")
+    # Retained local ledgers are loaded ONCE. Missing historical rows are inconclusive;
+    # any positive match is excluded rather than retried, even if an old job failed.
+    jobs=[]
+    for path in list((Path.cwd()/"Services").glob("*/service/data/*jobs*.json"))[:64]:
+        require(path.stat().st_size<=32*1024*1024,"jobstore_size_budget")
+        data=json.loads(path.read_text(encoding="utf-8-sig"));require(isinstance(data,list),"jobstore_shape_unverified");jobs.extend(data)
+    require(len(jobs)<=100000,"jobstore_row_budget")
+    def matched(value,rid):
+        if isinstance(value,str):return rid in value
+        if isinstance(value,dict):return any(matched(v,rid) for v in value.values())
+        if isinstance(value,list):return any(matched(v,rid) for v in value)
+        return False
+    outcomes=[];g=GoogleDriveClient();started=time.monotonic()
+    with resource_slot("recovery_media_stage",key="issue3096-historical-qualification",limit=1,wait_seconds=0):
+        for t in targets:
+            if time.monotonic()-started>1500:break
+            result={"output":t["output"],"record_id":t["record_id"],"qualified":False};mutation_entered=False
+            try:
+                require(not recovery_read_only_active() and not circuit_open(),"governor_unavailable")
+                r=one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
+                p=one("content_profiles",{"id":"eq."+r["content_profile_id"]},"id,airtable_record_id")
+                approved=preflight(r,t,p["airtable_record_id"],time.time())
+                require(not any(matched(j,t["record_id"]) for j in jobs),"local_provider_operation_requires_reconciliation")
+                parent=one("content_items",{"id":"eq."+r["content_item_id"]},"id,airtable_record_id,extras")
+                require(r.get("content_item_airtable_id")==parent["airtable_record_id"],"original_parent_identity_changed")
+                hashes=gallery(r,g,p["airtable_record_id"]) if r["render_status"]=="Native Photo Route" else video(r,parent,g,approved)
+                proof={"version":"3096-historical-qualification-v1","authorization_comment":"7264651050",
+                  "output_record_id":r["airtable_record_id"],"profile_record_id":p["airtable_record_id"],
+                  "historical_nonpublication_proved":False,"provider_disposition":"no_known_success_or_active_operation",
+                  "source_commit":args.commit,"workflow_run":args.run,"checked_at":iso(),"original_scheduled_at":r["scheduled_post_date"],
+                  "original_approval_at":approved,"media":{k:r[k] for k in MEDIA},"original_history":r["error_messages"],
+                  "technical":{"original_approved_revision":True,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
+                latest=one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
+                require(all(latest.get(k)==r.get(k) for k in CAS),"canonical_revision_changed")
+                if args.qualify:
+                    mutation_entered=True
+                    rows=request("rpc/studio_3096_historical_qualify",{"p_expected":{k:r[k] for k in CAS},"p_evidence":proof})
+                    require(isinstance(rows,list) and len(rows)==1 and rows[0]["id"]==r["id"],"qualification_cas_not_verified")
+                    after=one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
+                    require(after["error_messages"].get(KEY)==proof and all(after.get(k)==r.get(k) for k in CAS if k not in {"updated_at","error_messages"}),"qualification_readback_failed")
+                result.update({"qualified":True,"evidence_committed":args.qualify,"sha256":hashes,"reason":"original_approved_media_verified"})
+            except ValueError as e:
+                result["reason"]=str(e)
+                if str(e).startswith("qualification_"):outcomes.append(result);break
+            except Exception as e:
+                result["reason"]="bounded_verification_failed_"+type(e).__name__
+                # Never continue or retry an accepted/ambiguous evidence mutation.
+                if mutation_entered:
+                    outcomes.append(result);break
+            outcomes.append(result)
+    print("ISSUE3096_HISTORICAL_QUALIFICATION="+json.dumps({"checked_at":iso(),"offset":args.offset,"outcomes":outcomes,
+      "schedule_writes":0,"provider_publish_writes":0},separators=(",",":")))
+if __name__=="__main__":
+    p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--manifest");p.add_argument("--offset",type=int,choices=list(range(0,1000,50)),default=0)
+    p.add_argument("--commit");p.add_argument("--run");p.add_argument("--qualify",action="store_true");a=p.parse_args()
+    if a.self_test:selftest()
+    else:
+        require(bool(re.fullmatch(r"[a-f0-9]{40}",a.commit or "")) and bool(re.fullmatch(r"[0-9]+",a.run or "")),"immutable_main_identity_required")
+        main(a)

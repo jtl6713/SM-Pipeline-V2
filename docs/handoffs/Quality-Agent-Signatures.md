@@ -678,3 +678,17 @@ Recovery contract:
 4. Run fresh pre-Factory review handoff; verify both outputs appear in actual authenticated Needs Eyes and swipeable gallery previews are selectable. Stop before human final slide or Factory approval. No schedule or provider action. A genuine creative concern is advisory-only per owner policy; yellow header/output notes and optional Return to Production are separate from technical/rights gates.
 
 Implementation status: exact read-only diagnostic and regression fixtures in this PR. Runtime canary invocation, authenticated byte verification, caption generation, safe existing-slide reconciliation, advisory UI, actual Factory acceptance and general autonomous execution remain outstanding. Do not mark the specific repair or #2873 complete based on this detector alone.
+
+
+## QA-PUBLISH-3096 — qualified historical MAE recovery and pending receipts
+
+Scope: only historical approved outputs in the four owner-authorized profiles, policy comment 7264651050, original slots before 2026-11-29 23:00 UTC. The broader policy accepts residual historical duplicates; absence of a receipt is never proof of nonpublication. Ordinary new production retains its existing strict admission and outage recovery.
+
+Becky/Quality Agent routing:
+- Unqualified media: run the reviewed protected qualification worklist in bounded serial batches. Preserve all explicit holds, disabled automation/retry, confirmed publications, positive provider identities, active operations, native child evidence and independent quality defects. Do not regenerate solely for missing historical narrator provenance.
+- Qualified overdue outputs: the existing runOutageMaeRebookCron is the single recovery owner, sharing its immutable tick, profile/output leases, authoritative occupancy, MAE algorithm and durable lane. At most eight serial transactions; no producer concurrency increase.
+- A pending historical receipt is not permission to submit again. finalizeHistoricalPendingMae may only complete its receipt after exact canonical and durable reservation/operation/generation readback, unchanged original media/history and absence of the initial publishing fence. Unknown/ambiguous commits remain visible for reconciliation; no rebooking, counter reset or replay.
+- Committed schedules are rescheduled, not published. Existing staged publisher verifies the exact committed reservation and retains provider, due-window, media, ownership and initial publication fencing. Verify actual platform outcomes separately; TikTok inbox delivery is not public posting.
+- New missed approvals continue through the ordinary authenticated outage MAE lane. Scan retained reasons and successful/pending receipts; observe three normal MAE cycles before claiming prevention closure.
+
+Production activation is controlled by deploy/historical-mae-3096.json, initially disabled. Apply the reviewed migration and complete qualification/release/readback before enabling. Native TikTok qualification remains blocked until its existing native package guard can certify the approved ordered 9:16 package; do not substitute a 4:5 gallery assertion. No quality failure may be hidden to reach zero.
