@@ -29,7 +29,7 @@ export const TIKTOK_INBOX_LEAD_MS=15*60000;
 export function ordinaryTikTokSchedule(record){
  const f=record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt,due=ms(f.Scheduled_Post_Date),approved=ms(a?.approved_at);
  return f.Platform==="TikTok"&&["TikTok Video","TikTok Slideshow"].includes(f.Platform_Output_Type)&&
-   (a?.tiktok_forward_schedule==="ordinary-tiktok-v1"||ordinaryTikTokPhotoCount(record)>0)&&
+   (a?.tiktok_forward_schedule==="ordinary-tiktok-v1"||a?.tiktok_photo_package?.version==="ordinary-tiktok-photo-v1")&&
    a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id)&&
    a.output_record_id===record.id&&a.scheduled===true&&a.published===false&&
    Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1&&a.profile_record_id===f.Content_Profile[0]&&
