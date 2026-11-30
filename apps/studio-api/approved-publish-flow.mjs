@@ -1,5 +1,5 @@
 import {restoredTikTokPhotoCount} from "./native-tiktok-restored-guard.mjs";
-import {HISTORICAL_RECEIPT,historicalRecordEvidence} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_RECEIPT,historicalRecordEvidence,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 /**
  * Supabase SoR publishing admission for the independent five-minute flow.
  * This is deliberately NOT the backlog recovery gate: any ambiguous historical
@@ -37,11 +37,11 @@ export function exactOriginalScheduledHold(row) {
     read("SM_3159_Outage_MAE_Receipt","sm_3159_outage_mae_receipt")==null&&
     read("Studio_Overdue_MAE_Recovery_Receipt","studio_overdue_mae_recovery_receipt")==null;
 }
-export function assessFreshSupabasePublish(row, { nowMs = Date.now(), originalFutureHoldCutoff = null } = {}) {
-  return assess(row, nowMs, false, originalFutureHoldCutoff);
+export function assessFreshSupabasePublish(row, { nowMs = Date.now(), originalFutureHoldCutoff = null, allowTikTokCatchup = false } = {}) {
+  return assess(row, nowMs, false, originalFutureHoldCutoff, allowTikTokCatchup);
 }
 
-function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null) {
+function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null, allowTikTokCatchup=false) {
   const read = (name, snake) => field(row, name, snake);
   const block = reason => ({ eligible: false, reason });
   if (!/^rec[A-Za-z0-9]{14}$/.test(str(row?.id))) return block("invalid_record_id");
@@ -184,7 +184,7 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null)
   const platform = str(read("Platform", "platform"));
   const dueAt = time(read("Scheduled_Post_Date", "scheduled_post_date"));
   if (dueAt === null) return block("schedule_required");
-  if (dueAt > nowMs + (platform === "TikTok" ? 15 * 60000 : 0)) return block("future_schedule");
+  if (dueAt > nowMs + (platform === "TikTok" ? 15 * 60000 : 0) && !(allowTikTokCatchup===true&&historicalRecovered&&historicalTikTokCatchupScope(row,nowMs))) return block("future_schedule");
   // A manual fallback or a provider error is NOT an initial ready state.
   const fb = str(read("FB_Publish_Status", "fb_publish_status"));
   if (fb && fb !== "Ready for Assets") return block("facebook_stage_not_fresh");
