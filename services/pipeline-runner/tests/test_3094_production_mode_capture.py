@@ -79,3 +79,21 @@ def test_manual_mode_is_not_yet_enabled(monkeypatch):
     monkeypatch.setattr(pipeline, "_rest", lambda *a, **k: pytest.fail("Unexpected write"))
     with pytest.raises(RuntimeError, match="Invalid I1"):
         pipeline.commit_idea_candidates(SETTINGS, [record("manual")], creating=True)
+
+
+def test_reviewed_production_target_captures_without_new_flag(monkeypatch):
+    from config import production_mode_capture_enabled
+    monkeypatch.delenv("STUDIO_PRODUCTION_MODE_CAPTURE", raising=False)
+    target = "https://vkwvscgisqsbuwagdvtb.supabase.co"
+    assert production_mode_capture_enabled(target)
+    assert not production_mode_capture_enabled(target + ".other.test")
+    writes = []
+    def rest(settings, path, method, body=None, *, prefer=None):
+        if method == "GET":
+            return []
+        writes.append(body[0])
+        return [{"airtable_record_id": RECORD_ID, "production_mode": "automatic", "production_source": "idea"}]
+    monkeypatch.setattr(pipeline, "_rest", rest)
+    assert pipeline.commit_idea_candidates({**SETTINGS, "supabase_url": target}, [record()], creating=True)["ok"]
+    assert writes[0]["production_mode"] == "automatic"
+    assert writes[0]["production_source"] == "idea"

@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote
 
+from config import production_mode_capture_enabled
+
 from airtable.constants import (
     CAROUSEL_SLIDES_TABLE,
     CONTENT_ITEMS_TABLE,
@@ -1559,7 +1561,7 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         patch_fields = dict(record.get("fields") or {})
         mode = patch_fields.pop("Studio_Production_Mode", None)
         source = patch_fields.pop("Studio_Production_Source", None)
-        capturing = creating and os.environ.get("STUDIO_PRODUCTION_MODE_CAPTURE") == "true" and (mode is not None or source is not None)
+        capturing = creating and production_mode_capture_enabled(settings.get("supabase_url", "")) and (mode is not None or source is not None)
         if capturing and (mode != "automatic" or source != "idea"):
             raise RuntimeError("Invalid I1 Production mode capture")
         # Even a full snapshot must preserve the independently owned watch.

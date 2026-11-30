@@ -6,17 +6,16 @@ retain their existing approval semantics. No provider/scheduling authority.
 """
 from __future__ import annotations
 
-import os
 import re
 
-from config import load_settings
+from config import load_settings, production_mode_capture_enabled
 from supabase_pipeline import _rest
 
 REC_ID = re.compile(r"rec[A-Za-z0-9]{14}\Z")
 
 
 def mode_capture_enabled() -> bool:
-    return os.environ.get("STUDIO_PRODUCTION_MODE_CAPTURE") == "true"
+    return production_mode_capture_enabled()
 
 
 def project_typed_idea_mode(row: dict, fields: dict) -> None:

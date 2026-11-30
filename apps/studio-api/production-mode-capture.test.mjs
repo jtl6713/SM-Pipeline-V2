@@ -139,3 +139,14 @@ test("reciprocal request link never overwrites a newer candidate revision",async
     assert.equal(writes,1);
   } finally {globalThis.fetch=original;}
 });
+
+test("reviewed production target captures new automatic ideas without a new binding",()=>{
+ const env={SUPABASE_URL:"https://vkwvscgisqsbuwagdvtb.supabase.co"};
+ for(const source of ["idea","script_a_short","finished_video","vibe_cut"]) {
+  const fields=newIdeaProductionCapture(env,source);
+  assert.deepEqual(splitIdeaProductionCapture(env,fields,{creating:true}).typed,{production_mode:"automatic",production_source:source});
+  assert.deepEqual(splitIdeaProductionCapture(env,fields,{creating:false}).typed,{});
+ }
+ assert.deepEqual(newIdeaProductionCapture({SUPABASE_URL:env.SUPABASE_URL+".other.test"},"idea"),{});
+ assert.throws(()=>newIdeaProductionCapture(env,"idea",{requestedMode:"manual",humanChoice:true}),/not yet enabled/);
+});
