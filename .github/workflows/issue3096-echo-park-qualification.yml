@@ -121,7 +121,7 @@ jobs:
           assert len(frames)==1
           evidence=json.loads(frames[0]);assert evidence['schedule_writes']==evidence['provider_publish_writes']==0
           pathlib.Path('/tmp/qualification-evidence.json').write_text(json.dumps(evidence))
-          rows=evidence['outcomes']
+          rows=evidence['outcomes'];assert len(rows)==1 and rows[0]['output']==11256
           print('ISSUE3096_QUALIFICATION_OUTCOMES='+json.dumps({'offset':evidence['offset'],'outcomes':rows},separators=(',',':')))
           print(json.dumps({'checked_at':evidence['checked_at'],'offset':evidence['offset'],'inspected':len(rows),'qualified':sum(r['qualified'] for r in rows),'schedule_writes':0,'provider_publish_writes':0}))
           PY
