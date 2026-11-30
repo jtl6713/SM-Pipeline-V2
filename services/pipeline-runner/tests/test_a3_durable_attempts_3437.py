@@ -103,3 +103,11 @@ def test_automatic_intake_never_assigns_screening_holds_or_unknown_provenance():
                        ("Intake_Batch_ID", ""), ("Classification_Execution_State", "review")]:
         altered = {"id": asset["id"], "fields": dict(asset["fields"], **{key: value})}
         assert not eligible(altered)
+
+
+def test_legacy_processing_without_receipt_is_permanently_fenced():
+    asset = record()
+    asset["fields"]["Classification_Status"] = "Processing"
+    assert ledger.claim(asset)["action"] == "review"
+    asset["fields"]["Classification_Status"] = "Classification Error"
+    assert ledger.claim(asset)["action"] == "review"
