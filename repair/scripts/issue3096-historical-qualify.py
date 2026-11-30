@@ -160,11 +160,26 @@ def selftest():
         try:preflight(negative,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))
         except ValueError:pass
         else:raise AssertionError("active_operation_accepted")
+    original_port = os.environ.get("PORT")
+    try:
+        for initial, expected in [("", "3350"), (" ", "3350"), ("3351", "3351")]:
+            os.environ["PORT"] = initial
+            bootstrap_port()
+            assert os.environ["PORT"] == expected
+    finally:
+        if original_port is None: os.environ.pop("PORT", None)
+        else: os.environ["PORT"] = original_port
     print("HISTORICAL_QUALIFICATION_SELFTEST=PASS")
+def bootstrap_port():
+    # Ops deliberately clears its own PORT. A present-but-empty value must not
+    # reach config.load_settings(), which parses it as an integer.
+    if not os.getenv("PORT", "").strip():
+        os.environ["PORT"] = "3350"
+
 def main(args):
     selftest()
     from dotenv import load_dotenv
-    load_dotenv(BASE/".env",override=False);os.environ.setdefault("PORT","3350");sys.path.insert(0,str(BASE))
+    load_dotenv(BASE/".env",override=False);bootstrap_port();sys.path.insert(0,str(BASE))
     require(os.environ["SUPABASE_URL"].rstrip("/")==PROJECT,"wrong_canonical_project")
     from integrations.google_drive import GoogleDriveClient
     from studio_produce.workload_governor import enabled,resource_slot,recovery_read_only_active,circuit_open
