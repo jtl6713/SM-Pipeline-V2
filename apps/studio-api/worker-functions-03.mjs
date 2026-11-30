@@ -14670,7 +14670,7 @@ export async function studioDispatchApprovedPublishNow(env, record, outagePermit
   if (plan.target === "TTD0" && pipelineStageBackend(env, "TTD0").mode === "python") {
     const prepared = await studioPulseTtd0(env, record);
     if (!prepared.ok || prepared.skipped || !prepared.needs_init) {
-      if (prepared.ok && prepared.skipped && outagePermit!==OUTAGE_FRESH_VIDEO_PERMIT) {
+      if (prepared.ok && prepared.skipped) {
         const next = await studioEnsureTiktokDraft(env, record);
         return { ...next, prepare: prepared, ap0, armed: [], plan, record };
       }
