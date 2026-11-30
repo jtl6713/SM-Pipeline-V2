@@ -3135,21 +3135,26 @@ export async function appendIdeaProductionRequestLink(env, ideaAirtableId, reque
   }
   const rows = await supabaseRest(
     env,
-    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}&select=payload&limit=1`,
+    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}&select=airtable_record_id,payload,updated_at&limit=2`,
   ).catch(() => null);
   const existing = Array.isArray(rows) ? rows[0] : null;
   if (!existing) return { skipped: true, reason: "missing_idea" };
+  if (rows.length !== 1 || existing.airtable_record_id !== ideaId || !existing.updated_at || !isPlainObject(existing.payload)) throw new Error("Idea link revision unavailable; reload");
   const prior = isPlainObject(existing.payload) ? existing.payload : {};
   const links = Array.isArray(prior["Production Requests"])
     ? prior["Production Requests"].map((id) => String(id || "").trim()).filter(Boolean)
     : [];
   if (links.includes(requestId)) return { ok: true, unchanged: true };
   const payload = { ...prior, "Production Requests": [...new Set([...links, requestId])] };
-  await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}`, {
+  const receipt = await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}&updated_at=eq.${encodeURIComponent(existing.updated_at)}&select=airtable_record_id,updated_at,payload`, {
     method: "PATCH",
     body: { payload, updated_at: new Date().toISOString() },
-    headers: { Prefer: "return=minimal" },
+    headers: { Prefer: "return=representation" },
   });
+  if (!Array.isArray(receipt) || receipt.length !== 1 || receipt[0].airtable_record_id !== ideaId ||
+      !receipt[0].updated_at || !receipt[0].payload?.["Production Requests"]?.includes(requestId)) {
+    throw new Error("Idea link revision changed or write unverified; reconcile existing request");
+  }
   return { ok: true };
 }
 
