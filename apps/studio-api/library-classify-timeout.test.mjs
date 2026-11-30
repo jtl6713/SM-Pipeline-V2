@@ -83,3 +83,14 @@ test("Quality Agent historical A3 recovery is bounded, normal-mode and one-shot"
   assert.match(heal, /results\.length >= cap/);
   assert.match(heal, /QA_A3_FRESH_VISUAL_3462/);
 });
+
+test("historical recovery batches twenty-four ids independently of normal cap", () => {
+  const funcs = read("apps/studio-api/worker-functions-03.mjs");
+  const heal = funcs.slice(funcs.indexOf("export async function studioHealStaleLibraryClassification("), funcs.indexOf("/*__STUDIO_WORKER_END:studioHealStaleLibraryClassification__*/"));
+  assert.match(heal, /historicalBatch[\s\S]*slice\(0, 24\)/);
+  assert.match(heal, /record_ids: historicalBatch/);
+  assert.match(heal, /fresh_visual_v2_local_frames/);
+  const worker = read("apps/studio-api/worker.js");
+  const owner = worker.indexOf("ctx.waitUntil(studioHealStaleLibraryClassification(env");
+  assert.doesNotMatch(worker.slice(owner - 350, owner), /collectorMinute % 5/);
+});
