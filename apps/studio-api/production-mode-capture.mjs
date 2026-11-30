@@ -8,8 +8,14 @@ export const SOURCE_FIELD = "Studio_Production_Source";
 export function productionModeCaptureEnabled(env) {
   return env?.[PRODUCTION_MODE_CAPTURE_FLAG] === "true";
 }
+// #3334 uses a reviewed source release, not an additional Cloudflare binding.
+export const EXISTING_IDEA_MODE_RELEASE = true;
+export function scopedIdeaModeTransitionEnabled(env) {
+  return env?.STUDIO_IDEA_MODE_TRANSITION === "true" ||
+    (EXISTING_IDEA_MODE_RELEASE && /^https:\/\/vkwvscgisqsbuwagdvtb\.supabase\.co\/?$/.test(String(env?.SUPABASE_URL || "")));
+}
 export function ideaProductionModeSelect(env) {
-  return productionModeCaptureEnabled(env) || env?.STUDIO_IDEA_MODE_TRANSITION === "true" ? ",production_mode,production_source" : "";
+  return productionModeCaptureEnabled(env) || scopedIdeaModeTransitionEnabled(env) ? ",production_mode,production_source" : "";
 }
 
 // Only enable explicit human opt-in when the complete runtime boundaries
