@@ -47,3 +47,57 @@ def test_cleanup_report_skips_active(tmp_path, monkeypatch):
     report = client.get("/cleanup/report").get_json()
     assert "stale_job" in report["frames"]["skipped_active"]
     assert stale.exists()
+
+
+def test_inline_samples_never_write_public_frames(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    frames = tmp_path / "frames"
+    work = tmp_path / "work"
+    frames.mkdir()
+    work.mkdir()
+    original = tmp_path / "original.mp4"
+    original.write_bytes(b"original")
+    monkeypatch.setattr(frame_app, "FRAME_DIR", frames)
+    monkeypatch.setattr(frame_app, "WORK_DIR", work)
+    monkeypatch.setattr(frame_app, "download_file", lambda url, path: path.write_bytes(original.read_bytes()))
+    monkeypatch.setattr(frame_app, "ffprobe_duration_seconds", lambda path: 12)
+    monkeypatch.setattr(frame_app, "select_timestamps", lambda **kwargs: ([1, 3], "hybrid"))
+    calls = []
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        assert command[-1] == "pipe:1"
+        return SimpleNamespace(returncode=0, stdout=b"\xff\xd8jpeg\xff\xd9")
+    monkeypatch.setattr(frame_app.subprocess, "run", fake_run)
+    result = frame_app.app.test_client().post("/extract", json={
+        "download_url": "https://fixture.invalid/source", "record_id": "fixture",
+        "inline_frames": True, "slot_count": 8,
+    }).get_json()
+    assert result["ok"] and result["frame_delivery"] == "inline"
+    assert result["frames_analyzed_count"] == len(calls) == 2
+    assert result["frame_timestamps_seconds"] == [1, 3]
+    assert len(result["frames"]) == 8
+    assert all(v.startswith("data:image/jpeg;base64,") for v in result["frames"])
+    assert not list(frames.iterdir())
+    assert not list(work.iterdir())
+    assert original.read_bytes() == b"original"
+
+
+def test_inline_failure_leaves_no_public_frames(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    frames = tmp_path / "frames"
+    work = tmp_path / "work"
+    frames.mkdir()
+    work.mkdir()
+    monkeypatch.setattr(frame_app, "FRAME_DIR", frames)
+    monkeypatch.setattr(frame_app, "WORK_DIR", work)
+    monkeypatch.setattr(frame_app, "download_file", lambda url, path: path.write_bytes(b"fixture"))
+    monkeypatch.setattr(frame_app, "ffprobe_duration_seconds", lambda path: 12)
+    monkeypatch.setattr(frame_app, "select_timestamps", lambda **kwargs: ([1], "hybrid"))
+    monkeypatch.setattr(frame_app.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=b""))
+    result = frame_app.app.test_client().post("/extract", json={
+        "download_url": "https://fixture.invalid/source", "inline_frames": True,
+    }).get_json()
+    assert not result["ok"]
+    assert not result["frames"]
+    assert not list(frames.iterdir())
+    assert not list(work.iterdir())
