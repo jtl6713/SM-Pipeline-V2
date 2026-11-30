@@ -1,3 +1,4 @@
+import {studioTikTokInboxIsDue} from "./tiktok-inbox-schedule.mjs";
 import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-video-policy.mjs";
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
@@ -214,6 +215,9 @@ test("#3466 exact committed original TikTok video can enter inbox early only wit
   reservation_id:receipt.reservation_id,platform_output_record_id:rid,output_type:"TikTok Video",
   content_item_id:row.content_item_airtable_id,scheduled_iso:slot,fencing_generation:4,committed_timestamp:receipt.planned_at}]};
  assert.equal(assessFreshSupabasePublish(e.record,{nowMs:clock}).eligible,false);
+ assert.equal(studioTikTokInboxIsDue(e.record,clock),false);
+ assert.equal(studioTikTokInboxIsDue(e.record,clock,undefined,{allowCatchup:true}),true);
+ assert.equal(studioTikTokInboxIsDue(e.record,Date.parse("2026-12-01T06:00:00Z"),undefined,{allowCatchup:true}),false);
  const gate=freshVideoEntryGate(e,clock);assert.equal(gate.ok,true,gate.reason);assert.equal(gate.tikTokCatchup,true);
  assert.equal(freshVideoReservationMatches(e,lane),true);
  const armed=makeEntry();armed.row.tiktok_draft_status="Ready for Assets";armed.row.publish_status="Ready to Publish";
