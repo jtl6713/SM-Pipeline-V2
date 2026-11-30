@@ -36,7 +36,7 @@ const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:
 for(const [n,profile] of ["Chicago","LA","Miami","NewYork"].map((name,i)=>[name,"rec"+String(i+1).padStart(14,"0")])) {
   for(const [status,mode] of [["On Hold","manual"],["Generated","automatic"]]) test(n+" "+mode+" canonical save, reload, CAS, watch and isolation",async()=>{
     const ideaId="rec"+"a".repeat(14), uuid="profile-"+n, assetId="rec"+"b".repeat(14);
-    let row={airtable_record_id:ideaId,content_profile_id:uuid,status,production_mode:mode,production_source:"idea",updated_at:"2026-11-27T12:00:00Z",created_at:"2026-11-27T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:status,Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"brief"}};
+    let row={airtable_record_id:ideaId,content_profile_id:uuid,status,production_mode:mode,production_source:"idea",updated_at:"2026-11-27T12:00:00Z",created_at:"2026-11-27T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:status,Production_Content_Type:"Carousel",Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"brief"}};
     let writes=0, forceConflict=false, requests=[];
     const rest=async(_env,url,options={})=>{
       assert.match(url,/^idea_candidates\?/);
@@ -94,4 +94,46 @@ test("candidate listener cron respects existing guarded assets cadence, canonica
   for(const overrides of [{maintenance:"receipts"},{maintenance:"hourly"},{maintenance:null},{paused:true},{source:"airtable"},{phase6:"airtable"},{configured:false},{circuitOpen:true},{disabled:true},{cron:"* * * * *"},{minute:11},{minute:60},{minute:-5}]) assert.equal(shouldRunCandidateMediaWatchCron({...base,...overrides}),false,JSON.stringify(overrides));
   assert.equal(shouldRunCandidateMediaWatchCron({...base,guarded:false,maintenance:null,minute:5}),true);
   assert.equal(shouldRunCandidateMediaWatchCron({...base,guarded:false,cron:"0 6 * * *",minute:0}),false);
+});
+
+test("listener enable and scan reject dedicated/nonphoto and active Production requests; opt-out stays available",async()=>{
+  const ideaId="rec"+"a".repeat(14),profileId="rec"+"b".repeat(14),uuid="profile";
+  let row={airtable_record_id:ideaId,content_profile_id:uuid,status:"On Hold",production_mode:"manual",production_source:"idea",updated_at:"2026-11-29T00:00:00Z",payload:{Content_Profile:[profileId],Candidate_Status:"On Hold",Production_Content_Type:"Longform Video"}};
+  let writes=0,ranks=0,requests=[],unavailable=false;
+  const deps={
+    resolveProfile:async()=>uuid,
+    openRequests:async()=>unavailable?null:requests,
+    rest:async(_env,url,options={})=>{
+      if(options.method==="PATCH"){writes++;row={...row,...options.body};return [structuredClone(row)];}
+      return [structuredClone(row)];
+    },
+  };
+  const enable=()=>setCandidateMediaWatch(env,{ideaId,profileId,enabled:true},deps);
+  await assert.rejects(enable(),/not available/);
+  row.payload.Production_Content_Type="Carousel";
+  requests=[{id:"recRequest"}];
+  await assert.rejects(enable(),/already has a Production request/);
+  unavailable=true;
+  await assert.rejects(enable(),/Could not verify/);
+  assert.equal(writes,0);
+  unavailable=false;
+  requests=[];
+  await enable();
+  assert.equal(writes,1);
+  const scan=()=>scanCandidateMediaWatches(env,{rank:async()=>{ranks++;return [];}},deps);
+  requests=[{id:"recRequest"}];
+  assert.equal((await scan()).scanned,0);
+  requests=[];
+  unavailable=true;
+  assert.equal((await scan()).errors,1);
+  unavailable=false;
+  row.payload.Production_Content_Type="Longform Video";
+  assert.equal((await scan()).scanned,0);
+  assert.equal(ranks,0);
+  assert.equal(writes,1);
+  const stopped=await setCandidateMediaWatch(env,{ideaId,profileId,enabled:false},deps);
+  assert.equal(candidateWatchState(stopped.fields).enabled,false);
+  assert.equal(writes,2);
+  assert.equal(row.status,"On Hold");
+  assert.equal(row.production_mode,"manual");
 });
