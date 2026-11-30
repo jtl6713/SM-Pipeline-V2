@@ -2968,8 +2968,7 @@ export async function studioReconcileFacebookReels(env, options = {}) {
     && f(row, "Platform_Output_Type") === "Facebook Reel";
   let ready = [];
   let processing = [];
-  // Graph-held still allows FBS4 finalize for rows Make/public already posted.
-  // Returning [] here left 310/315/319/324 live on Facebook but stuck Publishing.
+  // Graph-held still allows FBS4 finalize of already-public rows (#310/315/319/324).
   if (!graphHeld) {
     try {
       ready = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
@@ -3371,7 +3370,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   checkpoint("approval_lease_wait_started");
   return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
   checkpoint("approval_lease_acquired");
-  // Canonical re-read under the shared per-output lease. Legacy Pipeline, single
+  // Re-read under the shared output lease. Pipeline, single
   // Approve, and Factory batch cannot concurrently commit two approvals for
   // the same record. Never trust a caller's earlier Ready for Review snapshot.
   const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
@@ -3485,9 +3484,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     requestedRaw = pickLaneIso(occupiedMs || []);
   }
 
-  // Concurrency guard: two near-simultaneous approvals must not claim the same slot.
-  // Approve All already holds a shared in-memory occupancy map for the whole job —
-  // reloading the calendar from Airtable for every row is what made 50 Approves time out.
+  // Share occupancy across batch approvals to prevent slot collisions and timeouts.
   if (
     !options.skipOccupancyRefresh
     && !publishNowImmediate
@@ -3550,7 +3547,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   });
   checkpoint("schedule_write_finished");
   if (!options.skipOccupancyRefresh) studioInvalidateOccupiedScheduleCache();
-  // Phase 3: Factory/Approve updates Airtable; Pipeline list/grid read Supabase.
+  // Keep Factory and Pipeline readback coherent.
   // Without write-through, Approved rows stay "Ready for Review" in Pipeline.
   checkpoint("supabase_sync_started");
   const writeThrough = studioSupabaseWriteThroughOutput(env, updated, "approve");
@@ -3661,8 +3658,7 @@ export async function studioReadScheduleRegenJobStoreFromR2(env) {
 /*__STUDIO_WORKER_END:studioReadScheduleRegenJobStoreFromR2__*/
 
 export async function studioLoadScheduleRegenJobStore(env) {
-  // R2 is primary. A seeded Airtable row with empty jobs{} used to win the read and
-  // make every POST look like it "started" while GET/poll immediately saw idle.
+  // Prefer R2; empty legacy jobs must not mask active work.
   const r2Store = await studioReadScheduleRegenJobStoreFromR2(env);
   let airtableStore = null;
   try {
@@ -4160,7 +4156,7 @@ export async function studioProcessScheduleRegenJobSlice(env, jobId, options = {
         await studioPutScheduleRegenJob(env, job);
       }
 
-      // Empty lane (0 eligible) used to fail planComplete and spin Processing forever
+      // Empty lanes must complete
       // (Chicago Facebook Carousel 0/0). Mark Completed and advance.
       if (scheduleRegenComboIsEmptyLane(combo) || !eligibleIds.length) {
         combo.status = SCHEDULE_REGEN_STATUS.COMPLETED;
@@ -4526,9 +4522,7 @@ export async function getScheduleRegenJobStatus(request, env, authorization, ctx
     const combos = job.combinations || [];
     const jobUpdatedMs = Date.parse(job.updated_at || job.created_at || "") || 0;
     const jobAgeMs = Math.max(0, Date.now() - jobUpdatedMs);
-    // Only a *fresh* Processing lease should block resume. Pending + partial plan used to
-    // look "healthy" and froze Instagram Reel at 45/95 while Regenerating… stayed lit.
-    // Mid-plan / mid-apply with a dead waitUntil also looked healthy (IG Story plan-complete 0/68).
+    // Only a fresh Processing lease blocks resume; dead partial plans do not.
     const softLeaseMs = Math.max(10_000, Number(SCHEDULE_REGEN_LIVE_LEASE_MS) || 20_000);
     const leasedProcessing = jobAgeMs < softLeaseMs && combos.some((row) => {
       if (String(row?.status || "") !== SCHEDULE_REGEN_STATUS.PROCESSING) return false;
@@ -4546,8 +4540,7 @@ export async function getScheduleRegenJobStatus(request, env, authorization, ctx
     });
     const orphanProcessing = combos.some((row) => scheduleRegenComboIsOrphanProcessing(row));
     const stale = scheduleRegenJobIsStale(job);
-    // Never await a full combination on the status GET. Kick drain when idle/orphan/
-    // stale / Pending work remains — but not while a healthy Processing lease is live.
+    // GET kicks idle/stale/pending work; never await a full lane or interrupt a live lease.
     if (!leasedProcessing || stale || orphanProcessing) {
       if (stale && leasedProcessing) {
         job = reclaimStaleScheduleRegenJob(job);
@@ -12887,9 +12880,7 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
       producer = { automatic: false, reason: "Precise timing and media revisions require completed video renders on every output." };
     }
   }
-  // #3094: an unsupported Producer instruction must not silently move an
-  // automatic or unclassified Idea into the ordinary, manual-only editor.
-  // Check after interpretation/validation but before the first output mutation.
+  // #3094: guard manual editor routing before mutation.
   if (productionModeRoutingEnabled(env) && !producer?.automatic) {
     assertManualListSchemaReady(env);
     const owners = arrayOrEmpty(f(requestRecord, "Idea_Candidate"));
