@@ -4513,6 +4513,8 @@ export async function classifyAllLibraryAssets(request, env, url, authorization,
     const category = String(f(row, "Media_Class") || "").toLowerCase();
     return Array.isArray(owner) && owner.length === 1 && owner[0] === profileId
       && f(row, "Active") === true && !f(row, "Do_Not_Use")
+      && String(f(row, "Classification_Execution_State") || "") !== "review"
+      && !String(f(row, "Studio_Transfer_ID") || "").startsWith("ITEM4-VARIANT-")
       && ["Needs Classification", "Classification Error"].includes(status)
       && (!recovery || category === "image" || category === "graphic");
   }).slice(0, recovery ? recoveryLimit : LIBRARY_CLASSIFY_ALL_LIMIT);
@@ -4640,7 +4642,7 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
     if (results.length >= cap) break;
     const id = row.airtable_record_id;
     const meta = row.metadata || {};
-    if (!/^rec[A-Za-z0-9]+$/.test(id || "") || meta.classification_execution_state === "review") continue;
+    if (!/^rec[A-Za-z0-9]+$/.test(id || "") || meta.classification_execution_state === "review" || String(meta.studio_transfer_id || "").startsWith("ITEM4-VARIANT-")) continue;
     const eligibleIntake = !meta.content_profile_airtable_id && health.recovery_read_only !== true
       && String(meta.intake_batch_id || "").endsWith("-AssetIntake");
     if (!eligibleIntake && !active.has(meta.content_profile_airtable_id)) continue;
