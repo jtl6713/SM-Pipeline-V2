@@ -64,6 +64,92 @@ function nativePhoto(row) {
     || /carousel|photo set|multi-photo|multi-image|single image/i.test(
       str(row.platform_output_type)+" "+str(row.studio_output_type));
 }
+// #3088: forward-only check. Do not reopen approved or historical media.
+const NARRATION_FORWARD_FROM = Date.parse("2026-11-30T00:06:51Z");
+const uuid = value => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str(value));
+const rec = value => /^rec[A-Za-z0-9]{14}$/.test(str(value));
+const sha256 = value => /^[0-9a-f]{64}$/.test(str(value));
+function jsonObject(value) {
+  try { if(typeof value==="string") value=JSON.parse(value); } catch { return null; }
+  return value && typeof value==="object" && !Array.isArray(value) ? value : null;
+}
+export function newStoryNarrationCandidate(row) {
+  return Date.parse(row?.created_at)>=NARRATION_FORWARD_FROM
+    && !terminalOutput(row) && !row.test_run_id && row.review_status!=="Approved"
+    && !row.production_approved_at && !row.scheduled_post_date && !row.studio_scheduled_at
+    && !row.youtube_scheduled_publish_at
+    && str(row.studio_output_type).toLowerCase()==="story"
+    && str(row.output_filename).startsWith("studio-")
+    && ["yes","true","1"].includes(str(row.studio_effective_voiceover_mode).toLowerCase())
+    && row.render_status==="Rendered" && row.output_status==="Ready for Review";
+}
+export function newStoryNarrationIssue(row,parent,profile,claim) {
+  if(!newStoryNarrationCandidate(row)) return null;
+  const fields=jsonObject(row.error_messages);
+  const receipt=jsonObject(fields?.Studio_Story_Voiceover_Receipt_JSON);
+  const expected=str(profile?.platform_setup?.Default_Narration_Voice_ID);
+  if(!parent || parent.id!==row.content_item_id || !rec(parent.airtable_record_id)
+      || parent.content_profile_id!==row.content_profile_id
+      || profile?.id!==row.content_profile_id || !expected)
+    return "new_story_narration_authority_unverified";
+  if(!receipt || receipt.provenance_version!==1 || receipt.state!=="verified"
+      || !uuid(receipt.claim_token) || !sha256(receipt.sha256) || !sha256(receipt.fingerprint)
+      || !sha256(receipt.script_sha256) || !receipt.text
+      || !Number.isInteger(receipt.timeline_frames) || receipt.timeline_frames<120 || receipt.timeline_frames>450
+      || receipt.url!=="https://media.chicagoshining.com/studio/previews/story-voiceover/"+parent.airtable_record_id+"/"+receipt.fingerprint+".mp3"
+      || receipt.url!==fields?.Voiceover_URL)
+    return "new_story_narration_receipt_unverified";
+  if(receipt.voice_id!==expected || receipt.profile_id!==profile.id
+      || receipt.provider_receipt?.requested_voice_id!==expected)
+    return "new_story_narration_voice_mismatch";
+  const provider=receipt.provider_receipt;
+  if(provider?.provider!=="elevenlabs" || !sha256(provider.audio_sha256)
+      || !(provider.request_id||provider.history_item_id)
+      || !claim || claim.claim_token!==receipt.claim_token || claim.state!=="verified"
+      || claim.content_record_id!==parent.airtable_record_id || claim.profile_id!==profile.id
+      || claim.voice_id!==expected || claim.fingerprint!==receipt.fingerprint
+      || claim.script_sha256!==receipt.script_sha256 || claim.timeline_frames!==receipt.timeline_frames
+      || claim.normalized_sha256!==receipt.sha256
+      || claim.provider_receipt?.provider!==provider.provider
+      || claim.provider_receipt?.requested_voice_id!==provider.requested_voice_id
+      || claim.provider_receipt?.audio_sha256!==provider.audio_sha256
+      || (claim.provider_receipt?.request_id??null)!==(provider.request_id??null)
+      || (claim.provider_receipt?.history_item_id??null)!==(provider.history_item_id??null))
+    return "new_story_narration_claim_unverified";
+  return null; // Source provenance only, not decoded final media evidence.
+}
+async function scanNewStoryNarration(read,outputs) {
+  const candidates=outputs.filter(newStoryNarrationCandidate);
+  if(!candidates.length) return {};
+  const ids=[...new Set(candidates.map(x=>x.airtable_record_id))];
+  const parents=[...new Set(candidates.map(x=>x.content_item_id))];
+  const profiles=[...new Set(candidates.map(x=>x.content_profile_id))];
+  const unavailable=()=>Object.fromEntries(candidates.map(x=>[str(x.airtable_record_id),"new_story_narration_authority_unverified"]));
+  if(ids.length>192 || !ids.every(rec) || !parents.every(uuid) || !profiles.every(uuid)) return unavailable();
+  try {
+    const [details,owners,config]=await Promise.all([
+      read("platform_outputs?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,content_item_id,content_profile_id,created_at,output_status,review_status,publish_status,render_status,output_filename,studio_output_type,studio_effective_voiceover_mode,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,test_run_id,error_messages&limit="+(ids.length+1)),
+      read("content_items?id=in.("+parents.join(",")+")&select=id,airtable_record_id,content_profile_id&limit="+(parents.length+1)),
+      read("content_profiles?id=in.("+profiles.join(",")+")&select=id,platform_setup&limit="+(profiles.length+1)),
+    ]);
+    if(!Array.isArray(details)||details.length!==ids.length
+       || !Array.isArray(owners)||owners.length!==parents.length
+       || !Array.isArray(config)||config.length!==profiles.length) return unavailable();
+    const tokens=[...new Set(details.map(x=>jsonObject(jsonObject(x.error_messages)?.Studio_Story_Voiceover_Receipt_JSON)?.claim_token).filter(uuid))];
+    const claims=tokens.length?await read("studio_story_narration_claims?claim_token=in.("+tokens.join(",")+")&select=claim_token,content_record_id,profile_id,voice_id,fingerprint,script_sha256,timeline_frames,state,normalized_sha256,provider_receipt&limit="+(tokens.length+1)):[];
+    if(!Array.isArray(claims)||claims.length>tokens.length) return unavailable();
+    const exact=(rows,key,id)=>{const found=rows.filter(x=>x[key]===id);return found.length===1?found[0]:null;};
+    return Object.fromEntries(candidates.map(row=>{
+      const detail=exact(details,"airtable_record_id",row.airtable_record_id);
+      if(!detail || detail.content_item_id!==row.content_item_id || detail.content_profile_id!==row.content_profile_id
+          || !newStoryNarrationCandidate(detail)) return [row.airtable_record_id,"new_story_narration_authority_unverified"];
+      const token=jsonObject(jsonObject(detail.error_messages)?.Studio_Story_Voiceover_Receipt_JSON)?.claim_token;
+      return [row.airtable_record_id,newStoryNarrationIssue(detail,exact(owners,"id",row.content_item_id),
+        exact(config,"id",row.content_profile_id),exact(claims,"claim_token",token))];
+    }));
+  } catch { return unavailable(); }
+}
+
 function activeJob(request) {
   return /^(queued|running|rendering|processing|producing|promoting|waiting|admitted|claimed)$/i
     .test(str(request?.production_job?.step || request?.production_job?.status));
@@ -92,6 +178,7 @@ const unique = items => new Set(items.map(x=>key(x.platform,x.type))).size===ite
 export function assessProductionFactoryHandoff({
   request,outputs,gallerySlides=null,factoryCards=null,
   activeSubmissionIds=[],verifiedMediaEvidence=null,
+  narrationFindings=null,
 }={}) {
   const at=new Date().toISOString();
   const report={
@@ -226,6 +313,12 @@ export function assessProductionFactoryHandoff({
     if(terminalOutput(row)) {
       alreadyPastFactory++;
       continue; // do not rewind approved/published siblings
+    }
+    const narrationIssue=narrationFindings?.[str(row.airtable_record_id)];
+    if(newStoryNarrationCandidate(row) && narrationIssue) {
+      report.findings.push(incident({stage:"media",kind:"production_factory_handoff",reason:narrationIssue,output:row,
+        remediation:"Verify current canonical profile, durable narration claim and exact source; route to existing guarded producer/Quality Agent reconciliation, never automatically retry an ambiguous paid attempt or change approval/publication state"}));
+      continue;
     }
     const problem=statusName(row.output_status)==="failed" || /^(failed|blocked|error)$/i.test(str(row.render_status))
       || /^(failed|error)$/i.test(str(row.publish_status));
@@ -396,14 +489,15 @@ export async function scanRecentProductionFactoryHandoffs({
     +"platform,studio_output_type,platform_output_type,output_status,"
     +"render_status,review_status,publish_status,do_not_publish,auto_publish_enabled,tiktok_draft_status,"
     +"output_caption,studio_preview_url,thumbnail_url,final_file_url,"
-    +"selected_clip_count,scheduled_post_date,studio_scheduled_at,"
+    +"selected_clip_count,scheduled_post_date,studio_scheduled_at,created_at,output_filename,studio_effective_voiceover_mode,"
     +"published_at,platform_post_url,test_run_id,youtube_scheduled_publish_at,production_approved_at"
     +"&order=output_number.desc.nullslast&limit="+outputLimit);
   if(!Array.isArray(outputs)) throw Error("handoff output inventory unavailable");
   if(outputs.length>=outputLimit)
     throw Error("handoff output inventory truncated; status unknown, not all-clear");
+  const narrationFindings=await scanNewStoryNarration(read,outputs);
   const reports=requests.map(request=>assessProductionFactoryHandoff({
-    request,outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
+    narrationFindings,request,outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
     gallerySlides:null,factoryCards:null,
   }));
   const findings=reports.flatMap(report=>report.findings.map(row=>({
