@@ -1001,6 +1001,7 @@ export function airtableShapedLibraryAssetFromSupabase(row) {
       Added_At: meta.added_at || row.created_at || null,
       Content_Profile: profileId ? [profileId] : [],
       Classification_Status: meta.classification_status || null,
+      Classification_Execution_State: meta.classification_execution_state || null,
       Drive_Access_Status: meta.drive_access_status || null,
       Raw_Source_Eligibility: meta.raw_source_eligibility || null,
       Exclusion_Reasons: meta.exclusion_reasons || null,
