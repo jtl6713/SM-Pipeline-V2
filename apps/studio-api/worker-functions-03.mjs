@@ -3792,6 +3792,7 @@ export function mapLibraryAsset(record, profilesById = {}) {
     studio_uploaded: transferId.startsWith("LIB-"),
     intake_date: ideaLibraryIntakeDate(record) || null,
     classification_status: String(f(record, "Classification_Status") || "").trim() || null,
+    classification_execution_state: String(f(record, "Classification_Execution_State") || "").trim() || null,
     content_profile_id: profileId || null,
     content_profile_name: profile ? String(f(profile, "Profile_Name") || "").trim() || null : null,
   };
@@ -4216,7 +4217,7 @@ export async function uploadAssetLibraryItems(request, env, authorization, ctx) 
             Intake_Status: "Created",
             Intake_Date: new Date().toISOString(),
             Drive_Access_Status: "Public",
-            Classification_Status: "Processing",
+            Classification_Status: "Needs Classification",
             Asset_Status: "Available",
             Active: true,
             Do_Not_Use: false,
@@ -4266,11 +4267,7 @@ export async function uploadAssetLibraryItems(request, env, authorization, ctx) 
   }
   const uploadedIds = uploaded.map((row) => row?.id).filter((id) => /^rec[A-Za-z0-9]+$/.test(id));
   if (uploadedIds.length) {
-    try {
-      await stampLibraryAssetsClassifying(env, uploadedIds);
-    } catch (error) {
-      console.warn("library upload stamp Processing failed", error?.message || String(error));
-    }
+    // Keep new uploads pending until the runner actually begins execution.
     // Single / small uploads classify inline (no background queue). A hung A3
     // background worker previously parked Studio on "Classifying" for 5+ minutes.
     const classify = (async () => {
@@ -4418,7 +4415,7 @@ export async function assignLibraryAssetProfile(request, env, url, authorization
     body: JSON.stringify({
       fields: {
         Content_Profile: [profile.id],
-        Classification_Status: shouldClassify ? "Processing" : "Needs Classification",
+        Classification_Status: "Needs Classification",
       },
       typecast: true,
     }),
@@ -4552,11 +4549,7 @@ export async function classifyAllLibraryAssets(request, env, url, authorization,
       message: `Queued ${accepted.length} image(s) for bounded recovery classification. Other images remain available for the next pass.`,
     });
   }
-  try {
-    await stampLibraryAssetsClassifying(env, recordIds);
-  } catch (error) {
-    console.warn("library classify-all stamp Processing failed", error?.message || String(error));
-  }
+  // A3 owns Processing; admission alone is not an active execution receipt.
   const { response, payload } = await item4PulsePipelineStage(env, "a3", {
     extra: {
       record_ids: recordIds,
@@ -4609,44 +4602,44 @@ export async function pulseLibraryAssetClassification(env, recordId) {
 /** Soft SLA: Asset Manager must not stay on Classifying beyond ~1 minute. */
 export const LIBRARY_CLASSIFY_STALE_MS = 60_000;
 
-export async function studioHealStaleLibraryClassification(env, { limit = 5, staleMs = LIBRARY_CLASSIFY_STALE_MS } = {}) {
-  if (!env.AIRTABLE_MEDIA_TABLE_ID) return [];
-  const cap = Math.max(1, Math.min(10, Number(limit) || 5));
-  const ageMs = Math.max(30_000, Number(staleMs) || LIBRARY_CLASSIFY_STALE_MS);
-  const rows = await listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID, {
-    limit: Math.max(cap * 4, 20),
-    sortField: "Added_At",
-    sortDirection: "desc",
-    filterFormula: "AND({Content_Profile}!=BLANK(),{Classification_Status}='Processing')",
-    fields: ["Asset Name", "Classification_Status", "Content_Profile", "Intake_Date", "Added_At", "Potential_Match_Notes"],
-  }).catch(() => []);
-  const now = Date.now();
-  const healed = [];
-  for (const record of rows || []) {
-    if (healed.length >= cap) break;
-    if (!/^rec[A-Za-z0-9]+$/.test(record?.id || "")) continue;
-    const stamped = Date.parse(String(f(record, "Intake_Date") || f(record, "Added_At") || record?.createdTime || "")) || 0;
-    if (!stamped || now - stamped < ageMs) continue;
-    const notes = String(f(record, "Potential_Match_Notes") || "").trim();
+export async function studioHealStaleLibraryClassification(env, { limit = 5 } = {}) {
+  // Never infer abandonment from Intake_Date, Added_At, or a Processing badge.
+  // The durable runner owns recovery and provider ambiguity decisions.
+  if (studioAssetsReadSource(env) !== "supabase" || !env.AIRTABLE_MEDIA_TABLE_ID) return [];
+  const { runnerUrl } = pipelineStageBackend(env, "A3");
+  if (!runnerUrl) return [];
+  const response = await fetch(`${runnerUrl}/health`).catch(() => null);
+  if (!response?.ok) return [];
+  const health = await response.json().catch(() => null);
+  if (health?.a3_durable_attempts !== true || health.workload_governor_enabled !== true) return [];
+  if (health.recovery_read_only === true &&
+      (health.recovery_image_classification_enabled !== true || health.recovery_a3_metadata_write_scoped !== true)) return [];
+  const cap = Math.max(1, Math.min(5, Number(limit) || 5));
+  const rows = await supabaseRest(env, "media_assets?active=eq.true&do_not_use=not.is.true&asset_status=eq.Available"
+    + "&media_class=in.(Image,Graphic)&metadata->>drive_access_status=eq.Public"
+    + "&metadata->>content_profile_airtable_id=not.is.null"
+    + "&or=(metadata->>classification_status.eq.Needs%20Classification,and(metadata->>classification_status.eq.Processing,metadata->>classification_execution_state.eq.active))"
+    + "&select=airtable_record_id,metadata&order=updated_at.asc,airtable_record_id.asc&limit=25");
+  if (!Array.isArray(rows)) return [];
+  const profiles = await listContentProfileRecords(env);
+  const active = new Set((profiles || []).filter(p => f(p, "Active") === true).map(p => p.id));
+  const results = [];
+  for (const row of rows) {
+    if (results.length >= cap) break;
+    const id = row.airtable_record_id;
+    const meta = row.metadata || {};
+    if (!/^rec[A-Za-z0-9]+$/.test(id || "") || !active.has(meta.content_profile_airtable_id)
+        || meta.classification_execution_state === "review") continue;
     try {
-      await airtableFetch(env, env.AIRTABLE_MEDIA_TABLE_ID, record.id, {
-        method: "PATCH",
-        body: JSON.stringify({
-          fields: {
-            Classification_Status: "Needs Classification",
-            Potential_Match_Notes: [notes, `A3 stalled in Processing >${Math.round(ageMs / 1000)}s; Worker re-queued classification.`].filter(Boolean).join("\n").slice(0, 1500),
-          },
-          typecast: true,
-        }),
-      });
-      await pulseLibraryAssetClassification(env, record.id);
-      healed.push({ id: record.id, key: "STALE_LIBRARY_CLASSIFY" });
-    } catch (error) {
-      healed.push({ id: record.id, key: "STALE_LIBRARY_CLASSIFY", error: error?.message || String(error) });
+      const { response: admitted, payload } = await item4PulsePipelineStage(env, "a3", {
+        extra: { record_ids: [id], trigger_a4: false, wait_for_next: false, drain: false, background: true },
+      }, "A3");
+      results.push({ id, key: "A3_DURABLE_ADMISSION", accepted: admitted.ok && payload?.status !== "error" });
+    } catch {
+      results.push({ id, key: "A3_DURABLE_ADMISSION", accepted: false });
     }
   }
-  if (healed.length) console.info("stale library classification heal", JSON.stringify({ healed: healed.length, ids: healed.map((row) => row.id) }));
-  return healed;
+  return results;
 }
 /*__STUDIO_WORKER_END:studioHealStaleLibraryClassification__*/
 
