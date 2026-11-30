@@ -384,3 +384,16 @@ def historical_mae_manifest_values(manifest):
             or type(manifest.get("enabled")) is not bool):
         raise SystemExit("Historical MAE release manifest invalid")
     return {"STUDIO_3096_HISTORICAL_MAE_ENABLED": "true" if manifest["enabled"] else "false"}
+
+
+def validate_idea_mode_release(manifest, source):
+    """Match the reviewed source release without allocating a Worker binding."""
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema", "enabled"}
+            or manifest.get("schema") != "3334-existing-idea-mode-v1"
+            or type(manifest.get("enabled")) is not bool):
+        raise SystemExit("Existing Idea mode release manifest invalid")
+    expected = "export const EXISTING_IDEA_MODE_RELEASE = " + ("true" if manifest["enabled"] else "false") + ";"
+    if source.splitlines().count(expected) != 1:
+        raise SystemExit("Existing Idea mode source and manifest disagree")
+    return manifest["enabled"]

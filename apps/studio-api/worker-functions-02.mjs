@@ -1,5 +1,6 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
-import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
+import { runnerWorkerLease } from "./worker-shared-admission.mjs";
+import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
 import { verifiedAutomaticEzDraftInput, verifiedAutomaticEzDraftReceipt, automaticEzExistingDraftId, automaticEzMediaContext, automaticEzAiTarget, queueAcceptedAutomaticEz } from "./automatic-ez-intake.mjs";
@@ -3874,7 +3875,7 @@ export async function maybeHealDraftNarrationVoice(env, record, idea, authorizat
 }
 /*__STUDIO_WORKER_END:maybeHealDraftNarrationVoice__*/
 
-export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null } = {}) {
+export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false } = {}) {
   const now = new Date().toISOString();
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
@@ -3936,10 +3937,24 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
     ...productionRequestFields(cleaned, now),
   };
 
-  return airtableFetch(env, PRODUCTION_REQUEST_TABLE, "", {
+  const save = () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, "", {
     method: "POST",
     body: JSON.stringify({ fields, typecast: true }),
   });
+  if (!directModeLease || !scopedIdeaModeTransitionEnabled(env)) return save();
+  const token = crypto.randomUUID();
+  if (!(await runnerWorkerLease(env,"claim",idea.id,token)).admitted)
+    throw new HttpError(409,"Idea production admission is busy; refresh and retry");
+  try {
+    const current = await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+    if (current?.id !== idea.id || isExplicitManualIdea(current) || f(current,"Candidate_Status") === "On Hold")
+      throw new HttpError(409,"Idea mode or hold changed; refresh before production");
+    if (!(await runnerWorkerLease(env,"renew",idea.id,token)).admitted)
+      throw new HttpError(409,"Idea production admission lease lost");
+    return await save();
+  } finally {
+    await runnerWorkerLease(env,"release",idea.id,token);
+  }
 }
 /*__STUDIO_WORKER_END:createDraftForIdea__*/
 

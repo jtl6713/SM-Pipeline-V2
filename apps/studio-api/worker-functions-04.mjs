@@ -13848,7 +13848,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     video_duration: payload.video_duration || f(idea, "Production_Video_Duration") || 30,
     production_notes: stampPrepareToReviewNotes(payload.production_notes || f(idea, "Production_Notes") || ""),
   };
-  let requestRecord = await createDraftForIdea(env, idea, authorization, input);
+  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true});
   await attachItem4LibraryAssetIds(env, requestRecord.id, libraryIds, authorization);
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
 

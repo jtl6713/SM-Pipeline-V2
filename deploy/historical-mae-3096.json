@@ -2,5 +2,5 @@
   "schema": "3096-historical-mae-release-v1",
   "authorization_comment": "7264651050",
   "enabled": true,
-  "description": "Owner-authorized recovery of technically qualified historical approved outputs through the existing atomic MAE owner; original approvals/history/holds/provider safeguards and eight serial transactions per tick remain authoritative."
+  "description": "Enable only after reviewed migration and protected original-media qualification; existing publisher safeguards and eight serial transaction cap remain authoritative."
 }

@@ -11,6 +11,7 @@ from studio_api_binding_contract import (
     assert_live_contract,
     evaluate_bindings,
     historical_mae_manifest_values,
+    validate_idea_mode_release,
 )
 
 
@@ -447,6 +448,22 @@ class StudioApiBindingContractTest(unittest.TestCase):
                       {"authorization_comment": "unknown"}):
             with self.subTest(patch=patch), self.assertRaises(SystemExit):
                 historical_mae_manifest_values({**manifest, **patch})
+
+    def test_scoped_existing_idea_mode_release_does_not_consume_binding(self):
+        name = "STUDIO_IDEA_MODE_TRANSITION"
+        got = self.legacy_core()
+        got.update(RESERVATION_BINDINGS)
+        self.assertTrue(assert_live_contract(got)["ok"])
+        got[name] = "plain_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got)
+        manifest = {"schema": "3334-existing-idea-mode-v1", "enabled": True}
+        source = "export const EXISTING_IDEA_MODE_RELEASE = true;"
+        self.assertTrue(validate_idea_mode_release(manifest, source))
+        with self.assertRaises(SystemExit):
+            validate_idea_mode_release({**manifest, "enabled":False}, source)
+        with self.assertRaises(SystemExit):
+            validate_idea_mode_release({**manifest,"global_routing":True}, source)
 
 
 if __name__ == "__main__":
