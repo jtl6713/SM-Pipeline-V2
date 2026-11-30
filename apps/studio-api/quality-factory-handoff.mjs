@@ -96,6 +96,7 @@ export function newStoryNarrationIssue(row,parent,profile,claim) {
       || !uuid(receipt.claim_token) || !sha256(receipt.sha256) || !sha256(receipt.fingerprint)
       || !sha256(receipt.script_sha256) || !receipt.text
       || !Number.isInteger(receipt.timeline_frames) || receipt.timeline_frames<120 || receipt.timeline_frames>450
+      || receipt.url!=="https://media.chicagoshining.com/studio/previews/story-voiceover/"+parent.airtable_record_id+"/"+receipt.fingerprint+".mp3"
       || receipt.url!==fields?.Voiceover_URL)
     return "new_story_narration_receipt_unverified";
   if(receipt.voice_id!==expected || receipt.profile_id!==profile.id
