@@ -52,3 +52,39 @@ def test_first_create_error_does_not_claim_success(monkeypatch):
     assert result["partial_failure"] is True
     assert result["created_count"] == 0
     assert result["retry_requires_reconciliation"] is True
+
+
+def test_full_idea_snapshot_preserves_canonical_photo_watch(monkeypatch):
+    import supabase_pipeline as db
+    import pytest
+
+    monkeypatch.setattr(db, "side_table_export_enabled", lambda *args: True)
+    monkeypatch.setattr(db, "_profile_uuid", lambda *args: None)
+    for enabled in (True, False):
+        prior_watch = {"enabled": enabled, "status": "waiting" if enabled else "stopped",
+                       "match_ids": [], "last_scan_at": None}
+        calls = []
+
+        def rest(cfg, path, method, body=None, **kwargs):
+            calls.append((method, body))
+            if method == "GET":
+                return [{"payload": {"Studio_Candidate_Photo_Watch": prior_watch,
+                                     "Old_Snapshot_Field": "replace me"}}]
+            return None
+
+        monkeypatch.setattr(db, "_rest", rest)
+        result = db.commit_idea_candidates({}, [{"id": "recIdea", "fields": {
+            "Candidate_Title": "Updated photo idea",
+            "Candidate_Status": "Generated",
+            "Studio_Candidate_Photo_Watch": {"enabled": not enabled},
+        }}], partial=False)
+        assert result["ok"] is True
+        assert [method for method, _ in calls] == ["GET", "POST"]
+        payload = calls[1][1][0]["payload"]
+        assert payload["Studio_Candidate_Photo_Watch"] == prior_watch
+        assert "Old_Snapshot_Field" not in payload
+        assert payload["Candidate_Title"] == "Updated photo idea"
+
+    monkeypatch.setattr(db, "_rest", lambda *args, **kwargs: None)
+    with pytest.raises(RuntimeError, match="identity/watch inventory unavailable"):
+        db.commit_idea_candidates({}, [{"id": "recIdea", "fields": {}}], partial=False)
