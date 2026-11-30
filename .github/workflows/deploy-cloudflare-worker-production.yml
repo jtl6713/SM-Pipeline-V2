@@ -958,7 +958,21 @@ jobs:
           echo "functional_session_check=PASS"
           # One bounded read, using the existing authenticated protected bridge.
           if jq -e '.enabled==true' deploy/idea-mode-transition-3334.json >/dev/null; then
-            curl -fsS --max-time 60 "$URL/idea-mode-capability" -o /tmp/idea-mode-capability.json
+            # A session success at one edge does not establish route propagation
+            # for the next request. Retry bounded transport/routing failures,
+            # never accept a non-200 or skip the exact capability assertions.
+            CAPABILITY_CODE=000
+            for i in $(seq 1 20); do
+              rm -f /tmp/idea-mode-capability.json
+              CAPABILITY_CODE=$(curl -sS --max-time 30 "$URL/idea-mode-capability" -o /tmp/idea-mode-capability.json -w '%{http_code}' || true)
+              echo "idea_mode_capability_attempt=$i http=$CAPABILITY_CODE"
+              if [[ "$CAPABILITY_CODE" == "200" ]]; then break; fi
+              case "$CAPABILITY_CODE" in
+                000|404|502|503|504) sleep 3 ;;
+                *) exit 1 ;;
+              esac
+            done
+            test "$CAPABILITY_CODE" = "200"
             jq -e '.ok==true and .existing_idea_mode_transition_enabled==true' /tmp/idea-mode-capability.json >/dev/null
             echo "existing_idea_mode_live_capability=PASS"
             if grep -Fxq 'export const GLOBAL_PRODUCTION_MODE_RELEASE = true;' apps/studio-api/production-mode-capture.mjs; then
