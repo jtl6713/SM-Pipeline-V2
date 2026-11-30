@@ -1562,21 +1562,25 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         capturing = creating and os.environ.get("STUDIO_PRODUCTION_MODE_CAPTURE") == "true" and (mode is not None or source is not None)
         if capturing and (mode != "automatic" or source != "idea"):
             raise RuntimeError("Invalid I1 Production mode capture")
+        # Even a full snapshot must preserve the independently owned watch.
+        # A missing inventory response is not evidence that an Idea is new.
         prior: dict[str, Any] = {}
-        existing = None
-        if partial or creating:
-            existing = _rest(
-                cfg,
-                f"idea_candidates?airtable_record_id=eq.{record_id}&select=payload&limit=1",
-                "GET",
-                prefer="return=representation",
-            )
-            if capturing and (not isinstance(existing, list) or existing):
-                raise RuntimeError("I1 mode capture requires a new Idea identity")
-            row0 = existing[0] if isinstance(existing, list) and existing else None
-            if isinstance(row0, dict) and isinstance(row0.get("payload"), dict):
-                prior = dict(row0["payload"])
-        merged = {**prior, **patch_fields}
+        existing = _rest(
+            cfg,
+            f"idea_candidates?airtable_record_id=eq.{record_id}&select=payload&limit=1",
+            "GET",
+            prefer="return=representation",
+        )
+        if not isinstance(existing, list):
+            raise RuntimeError("I1 Idea identity/watch inventory unavailable")
+        if capturing and existing:
+            raise RuntimeError("I1 mode capture requires a new Idea identity")
+        row0 = existing[0] if existing else None
+        if isinstance(row0, dict) and isinstance(row0.get("payload"), dict):
+            prior = dict(row0["payload"])
+        elif existing:
+            raise RuntimeError("I1 Idea payload unavailable")
+        merged = {**prior, **patch_fields} if partial or creating else dict(patch_fields)
         merged.pop("Studio_Production_Mode", None)
         merged.pop("Studio_Production_Source", None)
         merged.pop("Studio_Candidate_Photo_Watch", None)
