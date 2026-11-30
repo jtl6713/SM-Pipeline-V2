@@ -4840,6 +4840,13 @@ export default {
         // Scan fresh due slots on the minute trigger instead of only once per
         // five-minute window. The existing shared immutable provider tick and
         // initial-dispatch fence still permit at most one initial provider call.
+        // Ordinary new TikTok approvals have independent per-profile/type admission.
+        // Incident-only flags and the shared legacy three-output budget cannot starve this lane.
+        if (!windowsOutageState().active && !recoverySupabaseCircuitOpen()) {
+          ctx.waitUntil(runStagedFreshVideoPublish(env,{ordinaryOnly:true})
+            .then(result=>console.info("3466 ordinary TikTok admission",JSON.stringify(result)))
+            .catch(()=>console.warn("3466 ordinary TikTok admission unavailable; no replay")));
+        }
         if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
           ctx.waitUntil(runStagedFreshVideoPublish(env)
             .then(result=>console.info("3159 staged fresh video",JSON.stringify(result)))
