@@ -1829,3 +1829,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-11-30 UTC — #3096 deploy merged #3461 exact connected-creator verification for restored native TikTok route. Existing protected deployment only, preserve flags and bindings; route remains disabled, no schedule, approval, provider or activation change. Verify authenticated production source.
 
 2026-11-30 #3462: deploy Quality Agent bounded historical A3 recovery admission; normal mode only, no provider policy retries or publishing. Verify active Worker source equivalence.
+2026-11-30 #3096: deploy Worker 0.10.1084-rolling-overdue-3096.
