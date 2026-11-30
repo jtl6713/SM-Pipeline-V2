@@ -62,3 +62,13 @@ test("A3 autonomous recovery has one independent owner before guarded scheduler 
   assert.equal((scheduled.match(/studioHealStaleLibraryClassification\(env/g) || []).length, 1);
   assert.match(scheduled.slice(owner - 450, owner), /!recoverySupabaseCircuitOpen\(\)/);
 });
+
+
+test("legacy Drifter recovery is exact, bounded, and normal-mode only", () => {
+  const funcs = read("apps/studio-api/worker-functions-03.mjs");
+  const heal = funcs.slice(funcs.indexOf("export async function studioHealStaleLibraryClassification("), funcs.indexOf("/*__STUDIO_WORKER_END:studioHealStaleLibraryClassification__*/"));
+  assert.match(heal, /const legacyRows = health\.recovery_read_only === true \? \[\]/);
+  assert.match(heal, /airtable_record_id=in\.\(/);
+  assert.match(heal, /legacyIds\.includes\(row\.airtable_record_id\)/);
+  assert.match(heal, /\}\)\.slice\(0, 1\);/);
+});
