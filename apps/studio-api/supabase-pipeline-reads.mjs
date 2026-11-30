@@ -3953,6 +3953,7 @@ export function deskHealOutputFilter(kind, options = {}) {
 }
 
 function deskHealSelect(kind) {
+  if (kind === "approved_past_due_all") return `${OUTPUT_SELECT},publish_hold_reason`;
   if (kind === "render_vo" || kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
@@ -3980,6 +3981,8 @@ function attachRenderHealFields(shaped, row) {
 
 function shapeDeskHealRecord(row) {
   const shaped = airtableShapedOutputFromSupabase(flattenOutputRow(row));
+  // Typed canonical null must also override a stale compatibility bag value.
+  if (Object.hasOwn(row,"publish_hold_reason")) shaped.fields.Publish_Hold_Reason = row.publish_hold_reason;
   if (!shaped.fields.Last_Modified && !shaped.fields.Updated_At && row.updated_at) {
     shaped.fields.Updated_At = row.updated_at;
   }
