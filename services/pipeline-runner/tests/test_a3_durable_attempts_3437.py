@@ -111,3 +111,13 @@ def test_legacy_processing_without_receipt_is_permanently_fenced():
     assert ledger.claim(asset)["action"] == "review"
     asset["fields"]["Classification_Status"] = "Classification Error"
     assert ledger.claim(asset)["action"] == "review"
+
+
+def test_canonical_review_without_local_receipt_never_runs_provider():
+    asset = record()
+    asset["fields"]["Classification_Status"] = "Classification Error"
+    asset["fields"]["Classification_Execution_State"] = "review"
+    assert ledger.claim(asset)["action"] == "review"
+    asset["fields"]["Classification_Status"] = "Needs Classification"
+    assert ledger.claim(asset)["action"] == "review"
+
