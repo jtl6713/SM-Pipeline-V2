@@ -43,7 +43,42 @@ def resolve_profile(filename, profiles):
                re.fullmatch(r"rec[A-Za-z0-9]+", str(p.get("id") or ""))]
     return matches[0] if len(matches) == 1 else None
 
+# Owner-approved legacy recovery, exact catalog/source identity only.
+# These November 5 Drifter assets predate the screening/provenance fields.
+# The normal watermark function MUST screen the original bytes before upload.
+_LEGACY_DRIFTER = {
+    "recKez7RmnzwSK328": ("The Drifter Speakeasy 6.mp4", "1PHSTr9AAOm6uzEmmLoxFSbc-nZ8dI99C"),
+    "rec4gmOPkgjFjl0wp": ("The-Drifter-Speakeasy-1.mov", "1ZrGYHmMjvs_A1TCoHif46Gqu77aAMk8U"),
+    "recBgbg1on3e8SmxS": ("The-Drifter-Speakeasy-2.mov", "1j88S2CC7nDvV7bgbR0EJh7uBzU9wBOS3"),
+    "recWE7CSZJmdno9Qi": ("The-Drifter-Speakeasy-3.mov", "1WGUdVHS0PD_cXGkjRgK7QEgcrXXqle2p"),
+    "recXr5VFfakrWyHsD": ("The-Drifter-Speakeasy-5.mov", "1PXsZn8TSjXKlvHLrUUZyiyPIv-FjswOc"),
+    "recpbFOrvoZZMIQ7G": ("The-Drifter-Speakeasy-6.mov", "1zNESzLCJEC12CCKnNlbM0-okPrD891UO"),
+}
+_CHICAGO_PROFILE = "recT2rbKX3MF7cVFU"
+
+
+def legacy_drifter_eligible(record):
+    expected = _LEGACY_DRIFTER.get(record.get("id"))
+    notes = field_str(record, "Potential_Match_Notes")
+    return bool(
+        expected
+        and (field_str(record, "Asset Name"), field_str(record, "Google Drive File ID")) == expected
+        and field(record, "Active") is True
+        and field(record, "Do_Not_Use") is False
+        and field_str(record, "Media_Class") == "Video"
+        and field_str(record, "Asset_Role") == "Raw Footage"
+        and field_str(record, "Rights_Status") == "Owned"
+        and field_str(record, "Asset_Status") == "Available"
+        and field_str(record, "Classification_Status") == "Needs Classification"
+        and field_str(record, "Classification_Execution_State") in {"", "queued"}
+        and (not notes or notes.startswith("QA-ASSET-THIRD-PARTY-OVERLAY: CLEAN"))
+        and not first_linked_id(field(record, "Content_Profile"))
+    )
+
+
 def eligible(record):
+    if legacy_drifter_eligible(record):
+        return True
     return (
         field(record, "Active") is True
         and field(record, "Do_Not_Use") is False
@@ -63,7 +98,15 @@ def assign_if_unambiguous(client, record):
     profiles = client.list_records(CONTENT_PROFILES_TABLE, max_records=100)
     if len(profiles) >= 100:
         return record
-    profile = resolve_profile(field_str(record, "Asset Name"), profiles)
+    legacy = legacy_drifter_eligible(record)
+    if legacy:
+        matches = [p for p in profiles if p.get("id") == _CHICAGO_PROFILE
+                   and field(p, "Active") is True
+                   and _market(field(p, "Market_Name")) == "chicago"
+                   and profile_requires_watermark(field_str(p, "Profile_Name"))]
+        profile = matches[0] if len(matches) == 1 else None
+    else:
+        profile = resolve_profile(field_str(record, "Asset Name"), profiles)
     if not profile:
         client.update_record(MEDIA_ASSETS_TABLE, record["id"], {"Classification_Execution_State": "unassigned"}, typecast=True)
         return record
@@ -102,6 +145,8 @@ def assign_if_unambiguous(client, record):
                         "Intake_Source_Drive_ID": field_str(record, "Intake_Source_Drive_ID") or master,
                         "Google Drive File ID": result["google_drive_file_id"],
                         "Google Drive URL": result["google_drive_url"],
+                        # Successful normal watermark upload_and_share creates a public derivative.
+                        "Drive_Access_Status": "Public",
                         "MIME_Type": result["mime_type"],
                         "File_Extension": str(result["filename"]).rsplit(".", 1)[-1],
                         "File_Size_Bytes": result["file_size_bytes"],
