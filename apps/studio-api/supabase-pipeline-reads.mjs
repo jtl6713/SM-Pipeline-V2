@@ -3135,21 +3135,26 @@ export async function appendIdeaProductionRequestLink(env, ideaAirtableId, reque
   }
   const rows = await supabaseRest(
     env,
-    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}&select=payload&limit=1`,
+    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}&select=airtable_record_id,payload,updated_at&limit=2`,
   ).catch(() => null);
   const existing = Array.isArray(rows) ? rows[0] : null;
   if (!existing) return { skipped: true, reason: "missing_idea" };
+  if (rows.length !== 1 || existing.airtable_record_id !== ideaId || !existing.updated_at || !isPlainObject(existing.payload)) throw new Error("Idea link revision unavailable; reload");
   const prior = isPlainObject(existing.payload) ? existing.payload : {};
   const links = Array.isArray(prior["Production Requests"])
     ? prior["Production Requests"].map((id) => String(id || "").trim()).filter(Boolean)
     : [];
   if (links.includes(requestId)) return { ok: true, unchanged: true };
   const payload = { ...prior, "Production Requests": [...new Set([...links, requestId])] };
-  await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}`, {
+  const receipt = await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}&updated_at=eq.${encodeURIComponent(existing.updated_at)}&select=airtable_record_id,updated_at,payload`, {
     method: "PATCH",
     body: { payload, updated_at: new Date().toISOString() },
-    headers: { Prefer: "return=minimal" },
+    headers: { Prefer: "return=representation" },
   });
+  if (!Array.isArray(receipt) || receipt.length !== 1 || receipt[0].airtable_record_id !== ideaId ||
+      !receipt[0].updated_at || !receipt[0].payload?.["Production Requests"]?.includes(requestId)) {
+    throw new Error("Idea link revision changed or write unverified; reconcile existing request");
+  }
   return { ok: true };
 }
 
@@ -10664,10 +10669,11 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
     const capturing = Object.keys(typed).length > 0;
     const existingRows = await supabaseRest(
       env,
-      `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=payload,content_profile_id,candidate_title,idea_summary,status${ideaProductionModeSelect(env)}&limit=1`,
-    ).catch(error => { if (capturing) throw error; return []; });
+      `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=airtable_record_id,payload,content_profile_id,candidate_title,idea_summary,status,updated_at${ideaProductionModeSelect(env)}&limit=2`,
+    );
     const existing = Array.isArray(existingRows) ? existingRows[0] : null;
     if (capturing && (!Array.isArray(existingRows) || existing)) throw new Error("New Idea mode identity is not unique");
+    if (!Array.isArray(existingRows) || existingRows.length > 1) throw new Error("Idea identity/watch inventory unavailable");
     const prior = isPlainObject(existing?.payload) ? existing.payload : {};
     const payload = { ...prior, ...fields };
     // The watch is owned by the scoped candidate API, not generic snapshots.
@@ -10699,11 +10705,16 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
     if (profileUuid) body.content_profile_id = profileUuid;
     let modeRow = existing;
     if (existing) {
-      await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}`, {
-        method: "PATCH",
-        body,
-        headers: { Prefer: "return=minimal" },
+      if (existing.airtable_record_id !== record.id || !existing.updated_at || !isPlainObject(existing.payload)) {
+        throw new Error("Idea revision unavailable; reload");
+      }
+      const receipt = await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}&updated_at=eq.${encodeURIComponent(existing.updated_at)}&select=airtable_record_id,updated_at,payload${ideaProductionModeSelect(env)}`, {
+        method: "PATCH", body, headers: { Prefer: "return=representation" },
       });
+      if (!Array.isArray(receipt) || receipt.length !== 1 || receipt[0].airtable_record_id !== record.id || !receipt[0].updated_at) {
+        throw new Error("Idea revision changed or write unverified; reload");
+      }
+      modeRow = receipt[0];
     } else if (capturing) {
       // Insert (not a merge-upsert): a repeated or conflicting identity must
       // never replace a previously captured mode. Read the same write receipt.
@@ -10713,11 +10724,9 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
       const row = Array.isArray(inserted) && inserted.length === 1 ? inserted[0] : null;
       if (row?.airtable_record_id === record.id && row.production_mode === typed.production_mode && row.production_source === typed.production_source) modeRow = row;
       else console.warn("New Idea Production mode receipt unverified", record.id);
-    } else if (watch) {
-      // No merge-upsert may resurrect a stopped watch on identity replay.
-      await supabaseRest(env,"idea_candidates",{method:"POST",body:[body],headers:{Prefer:"return=minimal"}});
     } else {
-      await upsertChunk(env, "idea_candidates", [body]);
+      // Missing rows use insert-only, never merge-overwrite a racing creator.
+      await supabaseRest(env,"idea_candidates",{method:"POST",body:[body],headers:{Prefer:"return=minimal"}});
     }
     await linkIdeaCandidateToBatch(env, record.id, firstLink(fields.Idea_Batch) || firstLink(prior.Idea_Batch)).catch((error) => {
       console.warn("idea batch link failed", String(error?.message || error));
