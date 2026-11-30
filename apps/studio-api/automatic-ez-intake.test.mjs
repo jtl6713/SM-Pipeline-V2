@@ -30,7 +30,9 @@ test("future dedicated transport must verify typed marked owner, exact profile a
 test("create applies staged fields before initial canonical write and skips immediate photo matching",()=>{
   const worker=readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
   const create=worker.slice(worker.indexOf("export async function createIdea("),worker.indexOf("/*__STUDIO_WORKER_END:createIdea__*/"));
-  assert.ok(create.indexOf("Object.assign(fields, atomicEzIntakeFields)")<create.indexOf("const created = await airtableFetch"));
+  const initialWrite = create.indexOf("const created = vibeIdentity");
+  assert.ok(initialWrite > 0 && create.indexOf("Object.assign(fields, atomicEzIntakeFields)") >= 0 && create.indexOf("Object.assign(fields, atomicEzIntakeFields)") < initialWrite);
+  assert.match(create, /const created = vibeIdentity\s*\? await commitIdempotentVibeIdea\(env,fields,vibeIdentity\)\s*:\s*await airtableFetch\(env, env\.AIRTABLE_IDEA_TABLE_ID, "", \{/);
   assert.match(create,/if \(!atomicPhotoWaitFields && !vibeCut && ctx\?\.waitUntil && !atomicEzIntakeFields/);
   assert.match(create,/automatic_ez_intake_saved:/);
   const router=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
