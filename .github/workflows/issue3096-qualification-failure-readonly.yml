@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'repair/scripts/issue3096-qualification-failure-readonly.py'
+      - 'repair/scripts/issue3096-qualification-results-readonly.py'
       - '.github/workflows/issue3096-qualification-failure-readonly.yml'
   push:
     branches: [main]
@@ -17,7 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 repair/scripts/issue3096-qualification-failure-readonly.py --self-test
+      - run: |
+          python3 repair/scripts/issue3096-qualification-failure-readonly.py --self-test
+          python3 repair/scripts/issue3096-qualification-results-readonly.py --self-test
   inspect:
     if: github.event_name == 'push'
     needs: preflight
@@ -27,5 +30,5 @@ jobs:
       QUALIFICATION_OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Read exact prior failed job without qualification replay
-        run: python3 repair/scripts/issue3096-qualification-failure-readonly.py
+      - name: Read five exact retained qualification jobs without replay
+        run: python3 repair/scripts/issue3096-qualification-results-readonly.py

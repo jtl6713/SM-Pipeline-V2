@@ -1,3 +1,1 @@
-#3096 diagnose exact terminal failed qualification job from run 46340457347 offset 0. Read existing audit and job evidence only; no qualification replay or schedule/provider mutation.
-
-Use established curl transport after explicit HTTP 403 rejection of the urllib diagnostic. Read exact existing run 46340457347 / offset 0 only. Do not execute qualification or alter outputs.
+#3096 read existing completed qualification run 46342351828, exact five offsets 0/50/100/150/200. Resolve original job IDs from bounded local audit and GET retained job evidence only. Verify every output against the frozen 235-ID manifest. No qualification replay, provider writes, schedule writes, or hold/approval/media mutation. Export safe per-output reasons and actual qualified counts.

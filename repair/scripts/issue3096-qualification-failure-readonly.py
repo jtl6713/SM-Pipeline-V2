@@ -26,12 +26,17 @@ def api(path, body=None):
 
 def summarize(job):
     log = job.get("log", "")
+    echoed = chr(10)+"$ " + str(job.get("command") or "") + chr(10)+chr(10)
+    if job.get("command") and echoed in log:
+        log = log.split(echoed, 1)[1]
     # Only exception classes and short token-like reasons are exported. Never raw logs.
     errors = re.findall(r"(?m)^(?:[A-Za-z_][\w.]*\.)?(ValueError|ImportError|ModuleNotFoundError|KeyError|FileNotFoundError|RuntimeError|TypeError|AttributeError|AssertionError|NameError|SyntaxError):\s*([^\r\n]*)", log)
     safe = []
     for cls, message in errors[-8:]:
         reason = message.strip().strip("'\"")
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_ .'-]{0,150}", reason):
+        if cls == "ValueError" and "invalid literal for int() with base 10:" in message:
+            safe.append({"class": cls, "reason": "integer_configuration_parse_failed"})
+        elif re.fullmatch(r"[A-Za-z_][A-Za-z0-9_ .'-]{0,150}", reason):
             safe.append({"class": cls, "reason": reason})
         else:
             safe.append({"class": cls, "reason": "redacted_message"})
@@ -50,6 +55,9 @@ def selftest():
         {"class": "RuntimeError", "reason": "redacted_message"}]
     assert "secret" not in json.dumps(result)
     assert ORIGINAL_RUN in AUDIT_COMMAND and "--qualify" not in AUDIT_COMMAND
+    echoed_command = "throw 'immutable_source_mismatch'"
+    fixture = {"command": echoed_command, "log": "header"+chr(10)+"$ "+echoed_command+chr(10)+chr(10)+"KeyError: 'PORT'"}
+    assert summarize(fixture)["errors"] == [{"class": "KeyError", "reason": "PORT"}]
     from types import SimpleNamespace
     from unittest.mock import patch
     with patch.dict(os.environ, {"QUALIFICATION_OPS_TOKEN": "fixture-token"}):
