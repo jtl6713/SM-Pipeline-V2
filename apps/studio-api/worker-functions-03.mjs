@@ -14686,7 +14686,8 @@ export async function studioDispatchApprovedPublishNow(env, record, outagePermit
   // authorization after recovery; scheduled auto admission separately requires a date.
   const outageBlock = windowsOutagePublishBlock(Date.parse(String(f(record, "Scheduled_Post_Date") || "")));
   if (outageBlock && outageBlock !== "schedule_required" && !(outageBlock==="windows_outage_paused" && outagePermit===OUTAGE_FRESH_VIDEO_PERMIT && freshVideoRecordGate(record,Date.now()).ok)) return { ok: true, skipped: outageBlock, record };
-  if (!studioPublishCanDispatchNow(record)) {
+  const scopedInboxNow=outagePermit===OUTAGE_FRESH_VIDEO_PERMIT&&freshVideoRecordGate(record,Date.now()).tikTokCatchup===true;
+  if (!studioPublishCanDispatchNow(record)&&!scopedInboxNow) {
     return {
       ok: true,
       skipped: "scheduled-hold",
