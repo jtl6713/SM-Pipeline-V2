@@ -22,6 +22,7 @@ const ideaRowHtml = vm.runInNewContext(
   `(() => { ${app.slice(guardsBegin, guardsEnd)} ${app.slice(begin, end)}; return ideaRowHtml; })()`,
   {
     ideaShowPromoteAction: () => false,
+    candidateMediaUiAllowed: (idea) => idea?.candidate_media_editable === true,
     ideaDraftNeedsTimeline: () => false,
     ideaTimelineRowButtonLabel: () => "Create VO timeline",
     escapeHtml,
@@ -81,4 +82,13 @@ test("Inline delete is only rendered for eligible unpromoted ideas without a req
   ]) {
     assert.doesNotMatch(render(overrides), /data-idea-delete=/);
   }
+});
+
+test("Candidate-only search is available on held ideas without implying legacy production listening", () => {
+  const row = render({ is_on_hold: true, photo_wait_status: "Waiting",
+    candidate_media_editable: true, candidate_photo_watch_eligible: true,
+    content_profile_links: ["recChicago"], candidate_media_watch: { enabled: false } });
+  assert.match(row, /data-idea-find-images="recfETIGvizOeh9ew"/);
+  assert.match(row, /role="switch"[^>]*aria-checked="false"/);
+  assert.doesNotMatch(row, /\(Listening for photos\)/);
 });
