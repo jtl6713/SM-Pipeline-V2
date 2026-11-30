@@ -1,3 +1,4 @@
+import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
@@ -55,7 +56,14 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
   const tick=freshVideoTickKey(slot,budgetIndex);
   const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status="+(nativeEnabled?"in.(Rendered,Native%20Photo%20Route)":"eq.Rendered")+"&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video"+(nativeEnabled?",TikTok%20Slideshow":"")+")&scheduled_post_date=gt."+encodeURIComponent(from)+""+(nativeEnabled?"&or=(and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),and(platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))":"&scheduled_post_date=lte."+encodeURIComponent(to))+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
   if(!Array.isArray(list)||list.length>20)return {status:"unavailable",reason:"inventory_unverified"};
-  for(const item of list){
+  // Exact recovery candidates are already canonical, re-read and fenced
+  // below. No date/approval writes and no broad future inventory scan.
+  const catchupIds=historicalTikTokCatchupIds(at);
+  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list];
+  const seen=new Set();
+  for(const item of candidates){
+    if(seen.has(item.airtable_record_id))continue;
+    seen.add(item.airtable_record_id);
     const id=item.airtable_record_id;
     if(!validId(id))continue;
     let outcome;
