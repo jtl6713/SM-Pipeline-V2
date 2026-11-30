@@ -1830,3 +1830,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 
 2026-11-30 #3462: deploy Quality Agent bounded historical A3 recovery admission; normal mode only, no provider policy retries or publishing. Verify active Worker source equivalence.
 2026-11-30 #3096: deploy Worker 0.10.1084-rolling-overdue-3096.
+2026-11-30 #3466: deploy Worker 0.10.1085-tiktok-inbox-catchup-3466.

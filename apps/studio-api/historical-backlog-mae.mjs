@@ -1,3 +1,5 @@
+import {historicalTikTokCatchupScope} from "./tiktok-inbox-schedule.mjs";
+export {historicalTikTokCatchupScope,historicalTikTokCatchupIds} from "./tiktok-inbox-schedule.mjs";
 import {ownerReviewedMediaValid} from "./owner-reviewed-media-3096.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 // #3096: owner-authorized rolling recovery of previously approved missed slots; never a new approval.
@@ -7,6 +9,7 @@ export const HISTORICAL_PROOF="Studio_3096_Historical_Qualification";
 export const HISTORICAL_RECEIPT="Studio_3096_Historical_MAE_Receipt";
 export const HISTORICAL_AUTHORIZATION="7264651050";
 export const HISTORICAL_RECENT_OPERATION_MS=3600000;
+
 const profiles=new Set(["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"]);
 const routes=new Map([["Facebook Reel","Facebook"],["Facebook Story","Facebook"],["Facebook Photo Set","Facebook"],
  ["Instagram Reel","Instagram"],["Instagram Story","Instagram"],["Instagram Carousel","Instagram"],
@@ -134,6 +137,9 @@ export function historicalRecordEvidence(record,nowMs){
  const row={...p.media,error_messages:{...p.original_history,[HISTORICAL_PROOF]:p,[HISTORICAL_RECEIPT]:f[HISTORICAL_RECEIPT]}};
  for(const [k,name] of Object.entries(mapping))if(Object.hasOwn(f,name))row[k]=f[name];
  for(const k of Object.keys(p.original_history))row.error_messages[k]=f[k];
+ if(historicalTikTokCatchupScope(record,nowMs)&&p.original_history.TikTok_Draft_Status==="Waiting for Schedule"&&
+    f.TikTok_Draft_Status==="Ready for Assets")
+  row.error_messages.TikTok_Draft_Status=p.original_history.TikTok_Draft_Status;
  for(const k of ["Studio_Publish_Dispatch_Count","Studio_Publish_Dispatch_At","Publish_Attempt_Count",
   "Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Attempt_Count","FB_Slideshow_Attempt_Count",
   "IG_Carousel_Publish_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count","TikTok_Draft_Poll_Attempt_Count"])

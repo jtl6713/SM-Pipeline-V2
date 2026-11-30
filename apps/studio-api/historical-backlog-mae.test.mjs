@@ -1,3 +1,6 @@
+import {studioTikTokInboxIsDue} from "./tiktok-inbox-schedule.mjs";
+import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-video-policy.mjs";
+import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae} from "./historical-backlog-mae.mjs";
@@ -184,4 +187,59 @@ test("rolling qualification accepts missed slots after the old fixed cutoff, not
   r.error_messages[key]=r.error_messages[HISTORICAL_PROOF].original_history[key]=stamp;
   assert.equal(historicalEvidence(entry(r),at).ok,false);
  }
+});
+
+test("#3466 exact committed original TikTok video can enter inbox early only within the one-time scope",async()=>{
+ const row=fixture(),rid="recd1eWOYqgcw16Xi",pr="recgtK8Z7eNADNtVy",
+  slot="2027-01-07T16:30:00Z",clock=Date.parse("2026-11-30T16:10:00Z"),
+  original="2026-11-30T10:30:00Z",approved="2026-10-20T02:00:39.531Z",
+  source="6210e046b036d96887ef5e7c23003ec6e2c58a44",run="46456972397";
+ Object.assign(row,{airtable_record_id:rid,output_number:5656,platform:"TikTok",platform_output_type:"TikTok Video",
+  studio_output_type:"Video",scheduled_post_date:slot,studio_scheduled_at:slot,youtube_scheduled_publish_at:null,
+  tiktok_draft_status:"Waiting for Schedule"});
+ row.error_messages={Review_Decision_At:approved,Studio_Publish_Dispatch_Count:1,Studio_Publish_Dispatch_At:approved,
+  TikTok_Draft_Status:"Waiting for Schedule"};
+ row.error_messages[HISTORICAL_PROOF]={version:"3096-historical-qualification-v1",authorization_comment:"7264651050",
+  output_record_id:rid,profile_record_id:pr,historical_nonpublication_proved:false,
+  provider_disposition:"no_known_success_or_active_operation",scope_source:"rolling_canonical_overdue",
+  source_commit:source,workflow_run:run,checked_at:"2026-11-30T16:01:55.620986Z",original_scheduled_at:original,
+  original_approval_at:approved,media:historicalSnapshot(row),original_history:structuredClone(row.error_messages),
+  technical:{original_approved_revision:true,full_decode:true,geometry_duration_audio:true,source_ownership:true,sha256:["b".repeat(64)]}};
+ const receipt={version:"3096-historical-mae-v1",state:"committed",authorization_comment:"7264651050",
+  output_record_id:rid,profile_record_id:pr,platform:"TikTok",output_type:"TikTok Video",original_scheduled_at:original,
+  original_approval_at:approved,qualification_run:run,qualification_commit:source,planned_at:"2026-11-30T16:05:00Z",
+  scheduled_for:slot,time_zone:"America/New_York",reservation_id:rid+"::op",owner_operation_id:"op",fencing_generation:4};
+ row.error_messages[HISTORICAL_RECEIPT]=receipt;
+ function makeEntry(){const e=entry(structuredClone(row));e.record.id=rid;e.profileId=pr;e.record.fields.Content_Profile=[pr];e.record.fields.Output_ID=5656;return e;}
+ const e=makeEntry(),lane={ok:true,lane:{content_profile_id:pr,platform:"tiktok"},recent_reservations:[{
+  reservation_id:receipt.reservation_id,platform_output_record_id:rid,output_type:"TikTok Video",
+  content_item_id:row.content_item_airtable_id,scheduled_iso:slot,fencing_generation:4,committed_timestamp:receipt.planned_at}]};
+ assert.equal(assessFreshSupabasePublish(e.record,{nowMs:clock}).eligible,false);
+ assert.equal(studioTikTokInboxIsDue(e.record,clock),false);
+ assert.equal(studioTikTokInboxIsDue(e.record,clock,undefined,{allowCatchup:true}),true);
+ assert.equal(studioTikTokInboxIsDue(e.record,Date.parse("2026-12-01T06:00:00Z"),undefined,{allowCatchup:true}),false);
+ const gate=freshVideoEntryGate(e,clock);assert.equal(gate.ok,true,gate.reason);assert.equal(gate.tikTokCatchup,true);
+ assert.equal(freshVideoReservationMatches(e,lane),true);
+ const armed=makeEntry();armed.row.tiktok_draft_status="Ready for Assets";armed.row.publish_status="Ready to Publish";
+ armed.record.fields.TikTok_Draft_Status="Ready for Assets";armed.record.fields.Publish_Status="Ready to Publish";
+ assert.equal(freshVideoEntryGate(armed,clock).ok,true);
+ assert.equal(freshVideoEntryGate(e,Date.parse("2026-12-01T06:00:00Z")).ok,false);
+ for(const mutate of [
+  v=>v.record.fields.Output_ID=123,
+  v=>v.record.fields.Content_Profile=["recAAAAAAAAAAAAAA"],
+  v=>v.record.fields.TikTok_Draft_Publish_ID="existing",
+  v=>v.row.publish_hold_reason="explicit hold",
+  v=>v.row.output_caption="modified",
+  v=>v.row.error_messages[HISTORICAL_PROOF].workflow_run="1",
+  v=>v.record.fields[HISTORICAL_RECEIPT].state="pending_commit",
+  v=>v.row.studio_scheduled_at="2027-01-08T16:30:00Z"
+ ]){const bad=makeEntry();mutate(bad);assert.equal(freshVideoEntryGate(bad,clock).ok,false);}
+ const storage=new Map();let sends=0;
+ const bucket={get:async k=>storage.has(k)?{text:async()=>storage.get(k)}:null,
+  put:async(k,v)=>{if(storage.has(k))return null;storage.set(k,v);return {key:k};}};
+ const deps={now:()=>clock,rest:async()=>[],read:async r=>r===rid?makeEntry():null,
+  reservation:async()=>lane,lock:async(_id,fn)=>fn(),target:()=> "TTD0",backend:()=>true,owner:()=>true,
+  dispatch:async(_entry,marker)=>{assert.equal(marker.tiktok_inbox_catchup_3466,true);sends++;return {ok:true};},stamp:async()=>{},sourceOk:()=>true};
+ const first=await runStagedFreshVideoPublish({STUDIO_MEDIA:bucket},deps);assert.equal(first.status,"dispatch_returned");
+ await runStagedFreshVideoPublish({STUDIO_MEDIA:bucket},deps);assert.equal(sends,1);
 });

@@ -1,3 +1,4 @@
+import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import { newCandidatePhotoWatch } from "./candidate-photo-watch-default.mjs";
 /**
  * Phase 3–4: Studio list reads from Supabase.
@@ -3595,7 +3596,11 @@ function tiktokReconcileOutputFilter(kind, options = {}) {
   if (kind === "ttd2_processing") {
     const status = `or=(tiktok_draft_status.eq.${processing},`
       + `and(tiktok_draft_status.eq.${retryPending},error_messages->>Publish_Error_Stage.ilike.${ttd2}))`;
-    const base = `${quiet}&${hasPublishId}&${clocks.inboxDue}&${clocks.retryDue}&${status}`;
+    // #3466: only poll already-created provider IDs for the exact five
+    // early-inbox candidates; never widen initial TTD0/TTD1 admission.
+    const scopedIds=historicalTikTokCatchupIds(Number.isFinite(Number(options.nowMs))?Number(options.nowMs):Date.now());
+    const inboxDue=scopedIds.length?clocks.inboxDue.slice(0,-1)+",airtable_record_id.in.("+scopedIds.join(",")+"))":clocks.inboxDue;
+    const base = `${quiet}&${hasPublishId}&${inboxDue}&${clocks.retryDue}&${status}`;
     if (options.requireAutoPublish !== false) {
       return `${base}&${armed}&published_at=is.null&${clocks.lastCheckedDue}`;
     }

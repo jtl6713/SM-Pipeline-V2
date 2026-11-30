@@ -1,5 +1,5 @@
 import {restoredTikTokPhotoCount} from "./native-tiktok-restored-guard.mjs";
-import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 // #3159 fresh, already-approved video admission. Never a backlog drain.
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
@@ -32,10 +32,11 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     renderingReviewHoldPresent(key=>f[key])||f.SM_2618_Creative_QA_Hold?.publishing_permitted===false)
     return no("fresh_approved_video_required");
   const originalHold=exactOriginalScheduledHold(record);
+  const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    due>nowMs+(nativePhoto?TIKTOK_INBOX_LEAD_MS:0)||nowMs-due>=300000||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(nativePhoto?TIKTOK_INBOX_LEAD_MS:0)||nowMs-due>=300000))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;
@@ -67,13 +68,13 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   }
   if(has(f.Publish_Locked_By)||has(f.Publish_Locked_At)||has(f.Publish_Error_Stage)||has(f.Publish_Error_Message))
     return no("saved_attempt_or_error_evidence");
-  const gate=assessFreshSupabasePublish(record,{nowMs,originalFutureHoldCutoff:FRESH_VIDEO_CUTOFF});
+  const gate=assessFreshSupabasePublish(record,{nowMs,originalFutureHoldCutoff:FRESH_VIDEO_CUTOFF,allowTikTokCatchup:tikTokCatchup});
   const auditedYt0=historical?.state==="committed"&&gate.reason==="audited_yt0_preparation_first_publish";
   const generalized=gate.reason==="qualified_historical_mae_recovery";
   const auditedRebook=historical?.state==="committed"&&(gate.reason==="audited_pre_schedule_hold_first_publish"||auditedYt0);
   if(!gate.eligible||!(["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason)||auditedRebook||generalized))return no(gate.reason);
   if(historical!=null&&!auditedRebook)return no("historical_mae_commit_unverified");
-  return {ok:true,due,target:route[1],backends:route[2],profile,...(photoCount?{photoCount}:{}),originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{}),...(generalized?{historicalRecovery:true}:{})};
+  return {ok:true,due,target:route[1],backends:route[2],profile,...(tikTokCatchup?{tikTokCatchup:true}:{}),...(photoCount?{photoCount}:{}),originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{}),...(generalized?{historicalRecovery:true}:{})};
 }
 export function freshVideoEntryGate(entry,nowMs=Date.now()){
   const r=entry?.row,record=entry?.record,g=freshVideoRecordGate(record,nowMs);
@@ -151,5 +152,6 @@ export function freshVideoMarker(entry,gate,at,budgetIndex=0){
     ...(gate.photoCount?{native_photo_count:gate.photoCount}:{}),
     ...(gate.auditedRebook?{audited_mae_rebook:true}:{}),
     ...(gate.auditedYt0?{audited_yt0_preparation:true}:{}),
+    ...(gate.tikTokCatchup?{tiktok_inbox_catchup_3466:true}:{}),
     requires_provider_reconciliation_before_reentry:true};
 }
