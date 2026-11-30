@@ -53,7 +53,7 @@ def extract_frames(record: dict[str, Any]) -> dict[str, Any]:
     return data if isinstance(data, dict) else {"raw": payload, "frames_analyzed_count": 0}
 
 
-def image_metadata(record: dict[str, Any]) -> dict[str, Any]:
+def image_metadata(record: dict[str, Any], *, timeout: int = 120) -> dict[str, Any]:
     url = _base_url()
     file_id = field_str(record, "Google Drive File ID")
     body = {
@@ -64,7 +64,61 @@ def image_metadata(record: dict[str, Any]) -> dict[str, Any]:
         "mime_type": field_str(record, "MIME_Type"),
         "file_size_mb": field(record, "File_Size_MB"),
     }
-    response = requests.post(f"{url}/image-metadata", json=body, timeout=120)
+    response = requests.post(f"{url}/image-metadata", json=body, timeout=timeout)
     payload = response.json() if response.content else {}
     data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
     return data if isinstance(data, dict) else {"raw": payload}
+
+
+def extract_authenticated_frames(record: dict[str, Any]) -> dict[str, Any]:
+    """Fresh recovery: sample actual source bytes locally, no public Drive URL.
+
+    Bound file size, command time, sample count and temporary storage. Never
+    return a metadata-only success or send Drive credentials to the AI provider.
+    """
+    import base64
+    import json
+    import math
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from audio.leading_silence import ffmpeg_bin, ffprobe_bin
+    from integrations.google_drive import GoogleDriveClient
+
+    file_id = field_str(record, "Google Drive File ID")
+    if not file_id:
+        raise RuntimeError("Missing video source identity")
+    drive = GoogleDriveClient()
+    info = drive.get_file(file_id, fields="id,size,mimeType,trashed")
+    if info.get("id") != file_id or info.get("trashed") is True:
+        raise RuntimeError("Video source identity unavailable")
+    size = int(info.get("size") or 0)
+    if not 0 < size <= 512 * 1024 * 1024:
+        raise RuntimeError("Video source exceeds bounded local sampling size")
+    with tempfile.TemporaryDirectory(prefix="a3-fresh-") as directory:
+        path = Path(directory) / "source.video"
+        drive.download_file_to_path(file_id, str(path), timeout=90)
+        if path.stat().st_size != size:
+            raise RuntimeError("Incomplete video download")
+        probe = subprocess.run(
+            [ffprobe_bin(), "-v", "error", "-show_entries", "format=duration", "-of", "json", str(path)],
+            capture_output=True, check=True, timeout=15,
+        )
+        duration = float(json.loads(probe.stdout)["format"]["duration"])
+        if not math.isfinite(duration) or duration <= 0:
+            raise RuntimeError("Video duration unavailable")
+        frames = []
+        for fraction in (0.12, 0.35, 0.60, 0.85):
+            result = subprocess.run(
+                [ffmpeg_bin(), "-v", "error", "-ss", str(duration * fraction), "-i", str(path),
+                 "-map", "0:v:0", "-frames:v", "1", "-vf",
+                 "scale=960:960:force_original_aspect_ratio=decrease", "-threads", "1",
+                 "-c:v", "mjpeg", "-q:v", "5", "-f", "image2pipe", "pipe:1"],
+                capture_output=True, timeout=20, check=False,
+            )
+            data = result.stdout
+            if result.returncode == 0 and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9") and len(data) <= 2_000_000:
+                frames.append("data:image/jpeg;base64," + base64.b64encode(data).decode("ascii"))
+        if not frames:
+            raise RuntimeError("Authenticated video source yielded no decodable frames")
+        return {"frames_analyzed_count": len(frames), "frames": frames, "unique_frames": frames}

@@ -4812,7 +4812,7 @@ export default {
     }
     // #3437: classification is a bounded, nonpublishing owner independent of
     // the legacy light/heavy scheduler (which guarded recovery bypasses).
-    if (collectorCron === "* * * * *" && collectorMinute % 5 === 3
+    if (collectorCron === "* * * * *"
         && !windowsOutageState().active && !windowsOutageProductionPaused()
         && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
         && !recoverySupabaseCircuitOpen()) {

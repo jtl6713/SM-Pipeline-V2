@@ -4661,22 +4661,24 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
     "media_assets?active=eq.true&do_not_use=eq.false&asset_status=eq.Available&media_class=in.(Image,Graphic,Video)"
     + "&metadata->>rights_status=in.(Owned,Licensed)"
     + "&metadata->classification_reconciliation_audit->>reason=in.(legacy_attempt_outcome_unverified,provider_timeout_outcome_unverified,canonical_commit_unverified)"
-    + "&or=(and(metadata->>classification_status.in.(Classification%20Error,Needs%20Classification),metadata->>classification_execution_state.eq.review,metadata->>classification_recovery_attempt.is.null),and(metadata->>classification_status.eq.Processing,metadata->>classification_execution_state.eq.active,metadata->>classification_recovery_attempt.eq.fresh_visual_v1))"
+    + "&or=(and(metadata->>classification_status.in.(Classification%20Error,Needs%20Classification),metadata->>classification_execution_state.eq.review,metadata->>classification_recovery_attempt.is.null),and(metadata->>classification_status.eq.Processing,metadata->>classification_execution_state.eq.active,metadata->>classification_recovery_attempt.in.(fresh_visual_v1,fresh_visual_v2_local_frames)),and(airtable_record_id.in.(rec0BFVvmdJvMkGVk,rec1HiWDlTlgLwHC5,rec1vBebDFCZOyo9g,rec3pjs7W61d98sJK,rec4VsR9DHKnJioUI,recLR0WTa8dwgWj7s,recqkz326emWEJEFu,recTAloGG8UoOK7xo,rectV8GEI98zzoXdk,recUndjKN4gM5aKYR,recZzxTA8HyIVMMs3),media_class.eq.Video,metadata->>classification_status.eq.Classification%20Error,metadata->>classification_execution_state.eq.review,metadata->>classification_recovery_attempt.eq.fresh_visual_v1))"
     + "&select=airtable_record_id,metadata&order=updated_at.asc,airtable_record_id.asc&limit=25");
+  const videoRepairIds = new Set(["rec0BFVvmdJvMkGVk","rec1HiWDlTlgLwHC5","rec1vBebDFCZOyo9g","rec3pjs7W61d98sJK","rec4VsR9DHKnJioUI","recLR0WTa8dwgWj7s","recqkz326emWEJEFu","recTAloGG8UoOK7xo","rectV8GEI98zzoXdk","recUndjKN4gM5aKYR","recZzxTA8HyIVMMs3"]);
   const historical = (Array.isArray(freshRows) ? freshRows : []).filter(row => {
     const m = row.metadata || {};
     return ["legacy_attempt_outcome_unverified", "provider_timeout_outcome_unverified", "canonical_commit_unverified"].includes(m.classification_reconciliation_audit?.reason)
       && ((!m.classification_recovery_attempt && ["Classification Error", "Needs Classification"].includes(m.classification_status) && m.classification_execution_state === "review")
-        || (m.classification_recovery_attempt === "fresh_visual_v1" && m.classification_status === "Processing" && m.classification_execution_state === "active"));
+        || (["fresh_visual_v1", "fresh_visual_v2_local_frames"].includes(m.classification_recovery_attempt) && m.classification_status === "Processing" && m.classification_execution_state === "active")
+        || (videoRepairIds.has(row.airtable_record_id) && m.classification_recovery_attempt === "fresh_visual_v1" && m.classification_status === "Classification Error" && m.classification_execution_state === "review"));
   });
   const historicalIds = new Set(historical.map(row => row.airtable_record_id));
-  const candidates = [...legacy, ...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2), ...historical];
+  const candidates = [...legacy, ...auto.slice(0, Math.min(2, cap)), ...rows, ...auto.slice(2)].filter(row => !historicalIds.has(row.airtable_record_id));
   const results = [];
   for (const row of candidates) {
     if (results.length >= cap) break;
     const id = row.airtable_record_id;
     const meta = row.metadata || {};
-    const freshRecovery = historicalIds.has(id);
+    const freshRecovery = false;
     if (!/^rec[A-Za-z0-9]+$/.test(id || "") || (!freshRecovery && meta.classification_execution_state === "review") || String(meta.studio_transfer_id || "").startsWith("ITEM4-VARIANT-")) continue;
     const eligibleIntake = !meta.content_profile_airtable_id && health.recovery_read_only !== true
       && (String(meta.intake_batch_id || "").endsWith("-AssetIntake") || legacyIds.includes(id));
@@ -4688,6 +4690,25 @@ export async function studioHealStaleLibraryClassification(env, { limit = 5 } = 
       results.push({ id, key: freshRecovery ? "QA_A3_FRESH_VISUAL_3462" : "A3_DURABLE_ADMISSION", accepted: admitted.ok && payload?.status !== "error" });
     } catch {
       results.push({ id, key: "A3_DURABLE_ADMISSION", accepted: false });
+    }
+  }
+  // One request queues up to 24 historical IDs rather than 5 individual requests per 5 minutes.
+  // Normal intake is admitted first and retains its original cap. Runner independently
+  // revalidates the signature, durable ledger, owner, source and holds for every asset.
+  const historicalBatch = [...new Set(historical.filter(row => {
+    const m = row.metadata || {};
+    return /^rec[A-Za-z0-9]+$/.test(row.airtable_record_id || "")
+      && !String(m.studio_transfer_id || "").startsWith("ITEM4-VARIANT-")
+      && (!m.content_profile_airtable_id || active.has(m.content_profile_airtable_id));
+  }).map(row => row.airtable_record_id))].slice(0, 24);
+  if (historicalBatch.length) {
+    try {
+      const { response: admitted, payload } = await item4PulsePipelineStage(env, "a3", {
+        extra: { record_ids: historicalBatch, trigger_a4: false, wait_for_next: false, drain: false, background: true },
+      }, "A3");
+      results.push({ key: "QA_A3_FRESH_VISUAL_3462", ids: historicalBatch, accepted: admitted.ok && payload?.status !== "error" });
+    } catch {
+      results.push({ key: "QA_A3_FRESH_VISUAL_3462", ids: historicalBatch, accepted: false });
     }
   }
   return results;

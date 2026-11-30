@@ -221,7 +221,7 @@ def test_fresh_visual_classification_unassigned_asset_uses_real_processor(monkey
         asset["fields"].update(fields)
         return deepcopy(asset)
     client.update_record.side_effect = update
-    monkeypatch.setattr(processor, "image_metadata", lambda record: {})
+    monkeypatch.setattr(processor, "image_metadata", lambda record, **kwargs: {})
     monkeypatch.setattr(processor, "classification_image_url", lambda record: "data:image/jpeg;base64,dGVzdA==")
     monkeypatch.setattr(governor, "recovery_read_only_active", lambda: False)
     provider = MagicMock(return_value={"parsed": {
@@ -240,3 +240,65 @@ def test_fresh_visual_classification_unassigned_asset_uses_real_processor(monkey
         assert asset["fields"][key] == original["fields"][key]
     processor._classify_one(client, asset)
     assert provider.call_count == 1
+
+
+def test_exact_video_repair_archives_v1_and_does_not_retry_v2():
+    from a3 import fresh_recovery as fresh
+    asset = historical_record()
+    rid, drive_id = next(iter(fresh.VIDEO_REPAIR_SOURCES.items()))
+    asset["id"] = rid
+    asset["fields"].update({"Google Drive File ID": drive_id, "MIME_Type": "video/mp4", "Media_Class": "Video"})
+    first = ledger.claim(asset, fresh_recovery=True)
+    with ledger.bind(first):
+        ledger.transition(first, "preparing", "review")
+    asset["fields"]["Classification_Recovery_Attempt"] = fresh.MARKER
+    assert fresh.retry_eligible(asset)
+    repair = ledger.claim(asset, fresh_recovery=True)
+    assert repair["action"] == "run"
+    with ledger.bind(repair):
+        assert ledger.claim(asset, fresh_recovery=True)["action"] == "busy"
+        ledger.before_provider()
+        ledger.transition(repair, "provider_pending", "review")
+    assert ledger.claim(asset, fresh_recovery=True)["action"] == "review"
+    asset["fields"]["Classification_Recovery_Attempt"] = fresh.VIDEO_REPAIR_MARKER
+    assert not fresh.eligible(asset)
+    with ledger._db() as db:
+        assert db.execute("SELECT count(*) FROM a3_video_repair_archive").fetchone()[0] == 1
+
+
+def test_video_repair_does_not_accept_changed_source_or_policy():
+    from a3 import fresh_recovery as fresh
+    asset = historical_record()
+    rid, source = next(iter(fresh.VIDEO_REPAIR_SOURCES.items()))
+    asset["id"] = rid
+    asset["fields"].update({"Google Drive File ID": source, "MIME_Type": "video/mp4",
+                            "Classification_Recovery_Attempt": fresh.MARKER})
+    assert fresh.retry_eligible(asset)
+    assert not fresh.retry_eligible(dict(asset, fields=dict(asset["fields"], **{"Google Drive File ID": "changed"})))
+    asset["fields"]["Classification_Reconciliation_Audit"] = {"reason": "provider_policy_rejection"}
+    assert not fresh.eligible(asset)
+
+
+def test_fresh_video_uses_local_frames_not_public_extractor(monkeypatch):
+    from copy import deepcopy
+    from a3 import processor, fresh_recovery as fresh
+    asset = historical_record()
+    asset["fields"].update({"MIME_Type": "video/mp4", "Media_Class": "Video"})
+    client = MagicMock()
+    client.get_record.side_effect = lambda *args: deepcopy(asset)
+    def update(table, rid, fields, **kwargs):
+        asset["fields"].update(fields)
+        return deepcopy(asset)
+    client.update_record.side_effect = update
+    frame = "data:image/jpeg;base64,dGVzdA=="
+    monkeypatch.setattr(processor, "extract_authenticated_frames", lambda record: {"frames": [frame], "frames_analyzed_count": 1, "unique_frames": [frame]})
+    remote = MagicMock(side_effect=AssertionError("public extractor must not be called"))
+    monkeypatch.setattr(processor, "extract_frames", remote)
+    monkeypatch.setattr(governor, "recovery_read_only_active", lambda: False)
+    provider = MagicMock(return_value={"parsed": {"AI_Tags": ["new"], "Search_Keywords": ["new"], "Asset_Description": "New visual description"}})
+    monkeypatch.setattr(processor, "_provider_classify_asset", provider)
+    assert processor._classify_one(client, asset)["status"] == "classified"
+    assert provider.call_count == 1 and remote.call_count == 0
+    assert frame not in provider.call_args.args[0]
+    assert provider.call_args.kwargs["image_urls"] == [frame]
+    assert asset["fields"]["Frames_Analyzed_Count"] == 1
