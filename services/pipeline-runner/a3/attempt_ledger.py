@@ -2,8 +2,8 @@
 
 Only a proven dead owner or an explicitly released attempt can be reclaimed.
 A new paid classification is allowed only for an explicitly audited historical
-missing-receipt signature with no prior durable attempt. A stored classification
-receipt is replayable without AI; a new ambiguous result is never retried.
+missing-receipt signature, plus the exact one-time historical video repair.
+A stored classification receipt is replayable without AI. No repeated paid retry.
 """
 from __future__ import annotations
 
@@ -37,6 +37,10 @@ def _db():
             owner_pid INTEGER NOT NULL, phase TEXT NOT NULL,
             updated_at REAL NOT NULL, receipt TEXT
         )""")
+        db.execute("""CREATE TABLE IF NOT EXISTS a3_video_repair_archive (
+            asset_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, token TEXT NOT NULL,
+            phase TEXT NOT NULL, archived_at REAL NOT NULL, receipt TEXT
+        )""")
         yield db
 
 
@@ -49,9 +53,14 @@ def claim(record, *, purpose="classification", fresh_recovery=False):
         phase, receipt = "preparing", None
         # A pre-upgrade Processing flag is not evidence that no provider call
         # occurred. Without the durable owner/receipt, fence it for review.
+        video_repair = False
         if fresh_recovery:
-            from a3.fresh_recovery import eligible
+            from a3.fresh_recovery import eligible, retry_eligible
             if purpose != "classification" or not eligible(record):
+                db.rollback()
+                return {"action": "review"}
+            video_repair = retry_eligible(record)
+            if video_repair and not row:
                 db.rollback()
                 return {"action": "review"}
         if purpose == "classification" and not fresh_recovery and not row and ((record.get("fields") or {}).get("Classification_Status") == "Processing" or (record.get("fields") or {}).get("Classification_Execution_State") == "review"):
@@ -65,10 +74,21 @@ def claim(record, *, purpose="classification", fresh_recovery=False):
             if pid and not governor._process_definitely_exited(pid):
                 db.rollback()
                 return {"action": "busy"}
-            if fresh_recovery and (old_phase != "preparing" or old_fp != fingerprint):
+            # Archive the exact v1 review before the one-time, materially different
+            # local-frame attempt. If the previous provider outcome was uncertain,
+            # this is a new classification, not a replay or claim of prior success.
+            if video_repair:
+                archived = db.execute("SELECT 1 FROM a3_video_repair_archive WHERE asset_id=?", (rid,)).fetchone()
+                if old_fp != fingerprint or old_receipt or (archived and old_phase != "preparing") or (not archived and old_phase != "review"):
+                    db.rollback()
+                    return {"action": "review"}
+                if not archived:
+                    db.execute("INSERT INTO a3_video_repair_archive VALUES (?,?,?,?,?,?)",
+                               (rid, old_fp, old_token, old_phase, time.time(), old_receipt))
+            if fresh_recovery and not video_repair and (old_phase != "preparing" or old_fp != fingerprint):
                 db.rollback()
                 return {"action": "review"}
-            if old_phase in {"provider_pending", "review"}:
+            if not video_repair and old_phase in {"provider_pending", "review"}:
                 db.execute("UPDATE a3_attempts SET phase='review', owner_pid=0, updated_at=? WHERE asset_id=?", (time.time(), rid))
                 db.commit()
                 return {"action": "review"}
