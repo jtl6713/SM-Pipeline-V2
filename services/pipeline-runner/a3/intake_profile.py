@@ -98,6 +98,8 @@ def assign_if_unambiguous(client, record):
                     if result.get("watermarked") is not True or not result.get("google_drive_file_id"):
                         raise RuntimeError("Watermark derivative unconfirmed")
                     fields.update({
+                        # Keep intake identity separate from the mutable AI description.
+                        "Intake_Source_Drive_ID": field_str(record, "Intake_Source_Drive_ID") or master,
                         "Google Drive File ID": result["google_drive_file_id"],
                         "Google Drive URL": result["google_drive_url"],
                         "MIME_Type": result["mime_type"],

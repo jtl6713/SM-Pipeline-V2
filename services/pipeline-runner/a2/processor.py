@@ -90,6 +90,7 @@ def _intake_fields(file: dict[str, Any], *, share_url: str, batch_id: str) -> di
     fields = {
         "Asset Name": str(file.get("name") or "").strip(),
         "Google Drive File ID": str(file.get("id") or ""),
+        "Intake_Source_Drive_ID": str(file.get("id") or ""),
         "Google Drive URL": share_url,
         "MIME_Type": str(file.get("mimeType") or ""),
         "File_Extension": str(file.get("fileExtension") or ""),

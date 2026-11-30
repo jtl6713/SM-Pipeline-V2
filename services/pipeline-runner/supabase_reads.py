@@ -686,6 +686,8 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Manual_Classification_JSON"] = meta.get("manual_classification_json")
         if meta.get("manual_classification_audit") is not None and "Manual_Classification_Audit" not in shaped["fields"]:
             shaped["fields"]["Manual_Classification_Audit"] = meta.get("manual_classification_audit")
+        if meta.get("intake_source_drive_id"):
+            shaped["fields"]["Intake_Source_Drive_ID"] = meta["intake_source_drive_id"]
         if meta.get("intake_batch_id") is not None:
             shaped["fields"]["Intake_Batch_ID"] = meta["intake_batch_id"]
         if meta.get("intake_date") is not None and "Intake_Date" not in shaped["fields"]:
