@@ -6,6 +6,7 @@ const field=(record,name,snake)=> record?.fields?.[name] ?? record?.[snake] ?? r
 const dateMs=(value)=>{const ms=Date.parse(str(value));return Number.isFinite(ms)?ms:null;};
 const truth=(value)=>value===true || value===1 || value==="true";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 
 // #3096: evidence is independent of the display/retry label. In particular,
 // a dispatch timestamp before the current slot is NOT proof of non-delivery.
@@ -86,6 +87,9 @@ export function classifyApprovedPastDueOutput(row,{nowMs=Date.now()}={}) {
   const attempts=Math.max(0,Number(read("Studio_Publish_Dispatch_Count","studio_publish_dispatch_count"))||0);
   const retryAt=dateMs(read("Publish_Next_Retry_At","publish_next_retry_at"));
   const held=truth(read("Do_Not_Publish","do_not_publish"));
+  const retainedHold=Boolean(str(read("Publish_Hold_Reason","publish_hold_reason")));
+  const reviewHold=renderingReviewHoldPresent(name=>read(name,name.toLowerCase()));
+  const creativeHold=read("SM_2618_Creative_QA_Hold","creative_qa_hold")?.publishing_permitted===false;
   const auto=truth(read("Auto_Publish_Enabled","auto_publish_enabled"));
   const retryEligible=truth(read("Publish_Retry_Eligible","publish_retry_eligible"));
   const evidence=dispatchEvidence(row,nowMs);
@@ -98,7 +102,7 @@ export function classifyApprovedPastDueOutput(row,{nowMs=Date.now()}={}) {
     record_id:str(row?.id || row?.airtable_record_id),
     output_id:read("Output_ID","output_number")??null, platform, output_type:outputType,
     publish_status:publish, attempts, has_saved_remote_identity:hasRemote,
-    hold_active:held,auto_publish_enabled:auto,retry_eligible:retryEligible,
+    hold_active:held||retainedHold||reviewHold||creativeHold,auto_publish_enabled:auto,retry_eligible:retryEligible,
     evidence_state:evidence.evidence_state,
     native_attempt_evidence:evidence.native,
     historical_hold_note_missing_candidate:evidence.missingHoldNoteCandidate,
@@ -112,6 +116,8 @@ export function classifyApprovedPastDueOutput(row,{nowMs=Date.now()}={}) {
   };
   const assign=(group,owner,action)=>Object.assign(out,{action_group:group,owner,next_action:action});
   if(held) return assign("A. Explicit publication hold","User","Review hold separately; do not release automatically");
+  if(reviewHold||creativeHold) return assign("A1. Independent review or quality hold","Studio","Preserve existing review/quality hold; route the cause to Quality Agent for evidence-based repair, never release by overdue classification");
+  if(retainedHold) return assign("A2. Retained publishing hold reason","Studio","Resolve the recorded hold reason and verify its ownership before any scheduling; no automatic release");
   if(!auto) return assign("B. Automatic publishing disabled","User","Confirm intended publishing mode or manual handoff");
   if(platform==="TikTok"&&draftId) return assign("C. Existing TikTok draft","User","Check TikTok inbox and exact saved draft; never duplicate delivery");
   if(publish==="Publishing"||(platform==="YouTube"&&videoId)) return assign("D. Existing platform processing","Studio","Authenticated provider readback; reconcile existing upload only");
