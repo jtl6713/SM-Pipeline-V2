@@ -129,11 +129,28 @@ jobs:
             sleep 3
           done
           echo 'Qualification status unknown; no replay';exit 4
+      - name: Record sanitized terminal failure without replay
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import importlib.util,json,os,pathlib
+          status=pathlib.Path('/tmp/qualification-status.json')
+          if status.exists():
+              spec=importlib.util.spec_from_file_location('failure','repair/scripts/issue3096-qualification-failure-readonly.py')
+              module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+              summary=module.summarize(json.loads(status.read_text()).get('job',{}))
+              summary.update(original_run=os.environ['GITHUB_RUN_ID'],offset=int(os.environ['QUALIFICATION_OFFSET']))
+              pathlib.Path('/tmp/qualification-failure-evidence.json').write_text(json.dumps(summary))
+              if summary['status']!='ok': print(json.dumps(summary))
+          PY
       - name: Retain sanitized per-output evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: issue3096-historical-qualification-${{ matrix.offset }}
-          path: /tmp/qualification-evidence.json
+          path: |
+            /tmp/qualification-evidence.json
+            /tmp/qualification-failure-evidence.json
           retention-days: 30
           if-no-files-found: warn
