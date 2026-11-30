@@ -1571,10 +1571,10 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
             "GET",
             prefer="return=representation",
         )
+        if capturing and (not isinstance(existing, list) or existing):
+            raise RuntimeError("I1 mode capture requires a new Idea identity")
         if not isinstance(existing, list):
             raise RuntimeError("I1 Idea identity/watch inventory unavailable")
-        if capturing and existing:
-            raise RuntimeError("I1 mode capture requires a new Idea identity")
         row0 = existing[0] if existing else None
         if isinstance(row0, dict) and isinstance(row0.get("payload"), dict):
             prior = dict(row0["payload"])
