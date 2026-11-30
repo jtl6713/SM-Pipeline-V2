@@ -1,5 +1,6 @@
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
+import {verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner} from "./ordinary-tiktok-photo-guard.mjs";
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
 import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
@@ -24,8 +25,8 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
   lock=(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
   target=entry=>studioPublishDispatchTarget(entry.record)?.target,
   backend=name=>pipelineStageBackend(env,name).mode==="python",
-  owner=(entry,gate)=>gate.photoCount?verifyRestoredTikTokOwner(entry,{rest}):gate.target!=="FB-STORY-GRAPH"||verifyStagedFacebookStoryOwner(env,entry.record),
-  photoReady=(entry)=>verifyRestoredTikTokPhotoPackage(entry,{rest}),
+  owner=(entry,gate)=>gate.ordinaryPhoto?verifyOrdinaryTikTokOwner(entry,{rest}):gate.photoCount?verifyRestoredTikTokOwner(entry,{rest}):gate.target!=="FB-STORY-GRAPH"||verifyStagedFacebookStoryOwner(env,entry.record),
+  photoReady=(entry,gate)=>gate?.ordinaryPhoto?verifyOrdinaryTikTokPhotoPackage(entry,{rest}):verifyRestoredTikTokPhotoPackage(entry,{rest}),
   dispatch=(entry,marker)=>studioDispatchOutageFreshVideo(env,entry,marker),
   stamp=(entry,result)=>studioStampPublishDispatch(env,entry.record,studioPublishDispatchNote(result)),
   sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)}={}){
@@ -54,7 +55,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
   }
   if(budgetIndex>=FRESH_VIDEO_MAX_PER_TICK)return {status:"budget_used"};
   const tick=freshVideoTickKey(slot,budgetIndex);
-  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status="+(nativeEnabled?"in.(Rendered,Native%20Photo%20Route)":"eq.Rendered")+"&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video"+(nativeEnabled?",TikTok%20Slideshow":"")+")&scheduled_post_date=gt."+encodeURIComponent(from)+""+"&or=(and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+(nativeEnabled?"and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),":"")+"and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))"+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video,TikTok%20Slideshow)&scheduled_post_date=gt."+encodeURIComponent(from)+""+"&or=(and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+"and(platform_output_type.eq.TikTok%20Slideshow,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+(nativeEnabled?"and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),":"")+"and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))"+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
   if(!Array.isArray(list)||list.length>20)return {status:"unavailable",reason:"inventory_unverified"};
   // Exact recovery candidates are already canonical, re-read and fenced
   // below. No date/approval writes and no broad future inventory scan.
@@ -71,7 +72,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
       outcome=await lock(id,async()=>{
         const entry=await read(id),gate=freshVideoEntryGate(entry,now());
         if(!gate.ok)return {status:"skipped",reason:gate.reason};
-        if(gate.photoCount&&!nativeEnabled)return {status:"skipped",reason:"restored_native_photo_disabled"};
+        if(gate.photoCount&&!gate.ordinaryPhoto&&!nativeEnabled)return {status:"skipped",reason:"restored_native_photo_disabled"};
         if(gate.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
         if(usedLanes.has(entry.profileId+"|"+entry.row.platform))return {status:"skipped",reason:"lane_budget_used"};
         if(target(entry)!==gate.target||!gate.backends.every(backend))return {status:"skipped",reason:"native_python_route_unverified"};
@@ -83,7 +84,7 @@ export async function runStagedFreshVideoPublish(env,{now=Date.now,rest=(q,o)=>s
         if(!latestGate.ok||latestGate.due<=cutoff||!same(entry.row,latest.row)||entry.profileId!==latest.profileId||
           !freshVideoReservationMatches(latest,await reservation(latest))||target(latest)!==latestGate.target||
           !latestGate.backends.every(backend))return {status:"skipped",reason:"authority_changed_before_dispatch"};
-        if(latestGate.photoCount&&(!nativeEnabled||!await photoReady(latest)))return {status:"skipped",reason:"exact_native_photo_bytes_or_claim_unverified"};
+        if(latestGate.photoCount&&((!latestGate.ordinaryPhoto&&!nativeEnabled)||!await photoReady(latest,latestGate)))return {status:"skipped",reason:"exact_native_photo_bytes_or_claim_unverified"};
         const enteredAt=now();
         if(Math.floor(enteredAt/300000)!==slot)return {status:"deferred",reason:"tick_changed"};
         if(!await claim(bucket,tick,{id,stage:"fresh-video-initial",slot}))return {status:"budget_used"};
