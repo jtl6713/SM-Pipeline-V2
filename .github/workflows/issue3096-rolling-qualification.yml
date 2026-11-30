@@ -67,7 +67,7 @@ jobs:
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
       QUALIFICATION_OFFSET: ${{ matrix.offset }}
-      QUALIFICATION_TIKTOK_ONLY: ${{ github.event_name == 'push' || inputs.tiktok_only == true }}
+      QUALIFICATION_TIKTOK_ONLY: ${{ inputs.tiktok_only == true }}
     steps:
       - uses: actions/checkout@v4
       - name: Authenticate existing Ops runner
