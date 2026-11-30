@@ -1,5 +1,6 @@
 import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
+import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { mergeIdeaProductionNotes, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
 
 const ID = /^rec[A-Za-z0-9]+$/;
@@ -180,8 +181,16 @@ export async function setCandidateMediaWatch(env, {ideaId,profileId,enabled}, de
   if (!Array.isArray(rows) || rows.length !== 1 || rows[0].airtable_record_id !== ideaId || rows[0].content_profile_id !== profileUuid)
     throw fail(404, "Idea not found in the authorized profile");
   const row = rows[0], record = airtableShapedIdeaFromSupabase(row);
-  if (!candidateMediaEligible(record.fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
   const current = candidateWatchState(record.fields);
+  if (enabled) {
+    if (!candidateMediaEligible(record.fields) || !candidatePhotoWatchEligible(record.fields))
+      throw fail(409, "Photo listening is not available for this Idea or dedicated workflow");
+    const requests = await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env, ideaId);
+    if (!Array.isArray(requests)) throw fail(503, "Could not verify active Production requests");
+    if (requests.length) throw fail(409, "This Idea already has a Production request");
+  } else if (!current.enabled) {
+    return record;
+  }
   if (current.enabled === enabled) return record;
   return writeCandidateWatchRow(env,row,{
     enabled, started_at:enabled?new Date().toISOString():current.started_at,
@@ -208,9 +217,17 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   let scanned=0, errors=0;
   for(const row of due) {
     const record=airtableShapedIdeaFromSupabase(row), fields=record.fields;
-    if(!candidateMediaEligible(fields) || !row.updated_at) continue;
+    if(!candidateMediaEligible(fields) || !candidatePhotoWatchEligible(fields) || !row.updated_at) continue;
     const profileId=arr(fields.Content_Profile)[0];
     if (!profileId || await resolveProfile(env,profileId)!==row.content_profile_id) continue;
+    // The production request FK is authoritative even if its reciprocal JSON
+    // link has not yet been written. Never rank media for a producer's Idea.
+    let requests;
+    try {
+      requests = await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env,row.airtable_record_id);
+    } catch {errors++;continue;}
+    if (!Array.isArray(requests)) {errors++;continue;}
+    if (requests.length) continue;
     const current=candidateWatchState(fields);
     let matchIds=[],status="waiting";
     try {
