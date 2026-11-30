@@ -43,17 +43,21 @@ jobs:
           test -n "$selected"
           echo "::add-mask::$selected"
           python3 - <<'PY'
-          import base64, hashlib, json
+          import hashlib, json, os, re
           from pathlib import Path
-          src = Path('repair/scripts/issue3373-intake-recovery.py').read_bytes()
-          encoded=base64.b64encode(src).decode()
-          digest=hashlib.sha256(src).hexdigest()
+          commit = os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[0-9a-f]{40}", commit)
+          path = "repair/scripts/issue3373-intake-recovery.py"
+          src = Path(path).read_bytes()
+          digest = hashlib.sha256(src).hexdigest()
+          url = f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
           command=("$ErrorActionPreference='Stop';"
             "$tmp=Join-Path $env:TEMP ('issue3373-intake-'+[guid]::NewGuid()+'.py');"
-            f"[IO.File]::WriteAllBytes($tmp,[Convert]::FromBase64String('{encoded}'));"
-            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'diagnostic_hash_mismatch'}};"
+            f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'diagnostic_hash_mismatch'}};"
             "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'intake_not_verified'}}"
             "finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          assert len(command)<8000
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           # Never retry an ambiguous mutation submission.
