@@ -48,7 +48,7 @@ BEGIN
  'technical',jsonb_build_object('original_approved_revision',true,'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',jsonb_build_array(repeat('b',64))),
  'original_history',expected->'error_messages',
  'media',(SELECT jsonb_object_agg(x,expected->x) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) x));
- SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,jsonb_set(proof,'{checked_at}',to_jsonb(now()-interval '2 hours')));
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,jsonb_set(proof,'{checked_at}',expected->'scheduled_post_date'));
  IF n<>0 THEN RAISE EXCEPTION 'slot not overdue at observation admitted'; END IF;
  SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,jsonb_set(proof,'{checked_at}',to_jsonb(now()+interval '1 hour')));
  IF n<>0 THEN RAISE EXCEPTION 'future observation admitted'; END IF;
