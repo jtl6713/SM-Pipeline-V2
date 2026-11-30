@@ -1002,3 +1002,5 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-11-30 UTC — #3334 owner-requested separate Idea cards and right-aligned production-mode radio buttons. UI 0.6.1121-idea-cards-3334; #3423 merged dce1da41390d094da602a8ebef1ff06dac17ccf7 after 18/18 CI checks passed. Existing controls and production authorization unchanged. Verify exact live custom-domain UI build and cache identity.
 
 2026-11-30 UTC — #3437 Asset Manager scoped classification controls, UI 0.6.1122-classification-scope-3437. Preserve version and exact deployment gates; paired Worker scope validation; no publish or production changes.
+
+2026-11-30 UTC — #3437 durable A3 attempt ownership and provider receipts, actual classification progress, and bounded clean Drive intake profile routing. Preserve protected release, screening/branding/profile scope and workload governor; no publication changes. Worker autonomous sweep waits for Runner capability; ambiguous provider/Drive outcome remains review-only. UI 0.6.1123, Worker 0.10.1081. Verify deployed source and canonical readback before closing.
