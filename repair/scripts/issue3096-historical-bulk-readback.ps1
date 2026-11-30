@@ -51,15 +51,15 @@ for($i=0;$i -lt $targets.Count;$i+=50){
  if($page.Count -eq 1 -and $page[0] -is [array]){$page=@($page[0])}
  if($page.Count -ne $batch.Count){throw 'incomplete_canonical_batch'}
  foreach($r in $page){
-  $n=[int]$r.output_number;$t=$byNumber[$n];$pid=$profileMap[[string]$r.content_profile_id]
-  if(-not $t -or $n -notin $batch.output -or $seen.ContainsKey($n) -or $r.airtable_record_id -ne $t.record_id -or $pid -ne $t.profile_id -or $r.platform -ne $t.platform){throw 'canonical_identity_changed'}
+  $n=[int]$r.output_number;$t=$byNumber[$n];$profileRecordId=$profileMap[[string]$r.content_profile_id]
+  if(-not $t -or $n -notin $batch.output -or $seen.ContainsKey($n) -or $r.airtable_record_id -ne $t.record_id -or $profileRecordId -ne $t.profile_id -or $r.platform -ne $t.platform){throw 'canonical_identity_changed'}
   $seen[$n]=$true;$b=$r.error_messages
   $remote=$false
   foreach($k in @('Platform_Post_ID','Platform_Media_ID','YouTube_Video_ID','YouTube_Upload_Job_ID','IG_Carousel_Parent_Container_ID','IG_Carousel_Published_Media_ID','IG_Story_Container_ID','IG_Story_Post_ID','Instagram_Reel_Container_ID','TikTok_Draft_Publish_ID','FB_Slideshow_Meta_Video_ID','FB_Post_ID','FB_Video_ID','Manual_Published_URL')){
    if(ResponsePresent $b.$k){$remote=$true}
   }
   $rows+=@{
-   output=$n;record_id=[string]$r.airtable_record_id;profile_id=$pid;platform=[string]$r.platform;output_type=[string]$r.platform_output_type
+   output=$n;record_id=[string]$r.airtable_record_id;profile_id=$profileRecordId;platform=[string]$r.platform;output_type=[string]$r.platform_output_type
    output_status=[string]$r.output_status;review_status=[string]$r.review_status;publish_status=[string]$r.publish_status;publish_method=[string]$r.publish_method;render_status=[string]$r.render_status
    scheduled_post_date=[string]$r.scheduled_post_date;updated_at=[string]$r.updated_at;do_not_publish=$r.do_not_publish;auto_publish_enabled=$r.auto_publish_enabled;publish_retry_eligible=$r.publish_retry_eligible
    is_test=(Nonempty $r.test_run_id);has_hold_reason=(Nonempty $r.publish_hold_reason);has_public_receipt=((Nonempty $r.published_at) -or (Nonempty $r.platform_post_url))

@@ -31,6 +31,17 @@ jobs:
           $tokens=$null;$errors=$null
           [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'repair/scripts/issue3096-historical-bulk-readback.ps1'),[ref]$tokens,[ref]$errors)|Out-Null
           if($errors.Count -gt 0){$errors|ForEach-Object{Write-Error $_.Message};exit 1}
+      - name: Check readback assignments against PowerShell constant and read-only variables
+        shell: pwsh
+        run: |
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'repair/scripts/issue3096-historical-bulk-readback.ps1'),[ref]$tokens,[ref]$errors)
+          $reserved=@(Get-Variable | Where-Object { ($_.Options -band [System.Management.Automation.ScopedItemOptions]::Constant) -or ($_.Options -band [System.Management.Automation.ScopedItemOptions]::ReadOnly) } | Select-Object -ExpandProperty Name)
+          $assignments=$ast.FindAll({param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [System.Management.Automation.Language.VariableExpressionAst]},$true)
+          foreach($assignment in $assignments){
+            $name=$assignment.Left.VariablePath.UserPath
+            if($name -in $reserved){throw "reserved_variable_assignment: $name"}
+          }
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
