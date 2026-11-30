@@ -128,7 +128,7 @@ def _held(record):
 def _commit_classification(client, record, fields):
     attempt = attempt_ledger.current_attempt()
     if fresh_recovery.in_progress(record):
-        fields = fresh_recovery.replacement_fields(fields)
+        fields = fresh_recovery.replacement_fields(fields, field_str(record, "Classification_Recovery_Attempt"))
     if attempt:
         attempt_ledger.persist_receipt(fields)
         latest = client.get_record(MEDIA_ASSETS_TABLE, record["id"])
@@ -152,7 +152,7 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
     start_fresh = detect_a3_historical_classification(fresh) is not None
     resume_fresh = fresh_recovery.in_progress(fresh)
     recovery = start_fresh or resume_fresh
-    if field_str(fresh, "Classification_Recovery_Attempt") == fresh_recovery.MARKER and field_str(fresh, "Classification_Status") != "Classified" and not resume_fresh:
+    if field_str(fresh, "Classification_Recovery_Attempt") in {fresh_recovery.MARKER, fresh_recovery.VIDEO_REPAIR_MARKER} and field_str(fresh, "Classification_Status") != "Classified" and not recovery:
         return {"id": rid, "status": "review", "error": "Fresh recovery already attempted or source changed"}
     if recovery and (not workload_governor.enabled() or workload_governor.recovery_read_only_active()):
         return {"id": rid, "status": "review", "error": "Fresh classification requires normal durable mode"}
@@ -195,7 +195,7 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
                 return {"id": rid, "status": "classified" if fields["Classification_Execution_State"] == "completed" else "unsupported", "replayed": True}
             active_fields = {"Classification_Status": "Processing", "Classification_Execution_State": "active"}
             if start_fresh:
-                active_fields["Classification_Recovery_Attempt"] = fresh_recovery.MARKER
+                active_fields["Classification_Recovery_Attempt"] = fresh_recovery.next_marker(fresh)
             client.update_record(MEDIA_ASSETS_TABLE, rid, active_fields, typecast=True)
             if recovery and not fresh_recovery.in_progress(client.get_record(MEDIA_ASSETS_TABLE, rid)):
                 raise RuntimeError("Fresh recovery marker not confirmed")
@@ -217,7 +217,7 @@ def _classify_one(client: AirtableClient, record: dict[str, Any]) -> dict[str, A
                     client.update_record(MEDIA_ASSETS_TABLE, rid, {
                         "Classification_Status": "Classification Error",
                         "Classification_Execution_State": "review",
-                        "Classification_Recovery_Attempt": fresh_recovery.MARKER,
+                        "Classification_Recovery_Attempt": fresh_recovery.next_marker(fresh) if start_fresh else field_str(fresh, "Classification_Recovery_Attempt"),
                     }, typecast=True)
                 else:
                     client.update_record(MEDIA_ASSETS_TABLE, rid, {
@@ -244,7 +244,7 @@ def _classify_without_ledger(client, record):
 def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[str, Any]:
     fresh = attach_content_profile(client, client.get_record(MEDIA_ASSETS_TABLE, record["id"]))
     recovery = fresh_recovery.in_progress(fresh)
-    if field_str(fresh, "Classification_Recovery_Attempt") == fresh_recovery.MARKER and not recovery:
+    if field_str(fresh, "Classification_Recovery_Attempt") in {fresh_recovery.MARKER, fresh_recovery.VIDEO_REPAIR_MARKER} and not recovery:
         raise RuntimeError("Fresh recovery source or screening changed")
     if not content_profile_id(fresh) and not recovery:
         return {
@@ -303,7 +303,7 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
             field_str(fresh, "File_Extension"),
         ):
             try:
-                meta = image_metadata(fresh)
+                meta = image_metadata(fresh, timeout=8) if recovery else image_metadata(fresh)
             except Exception as exc:
                 meta = {"error": str(exc)}
         image_url = classification_image_url(fresh)
@@ -416,12 +416,14 @@ def process_request(
             return {"processed": False, "dry_run": True, **preview}
         # Ordinary interactive uploads keep priority. Only exact historical stills
         # may use the bounded parallel lane; videos remain serial to protect FFmpeg.
-        fast_stills = []
+        fast_stills, historical_videos = [], []
         for row in rows:
             if (workload_governor.enabled() and not workload_governor.recovery_read_only_active()
-                    and a3_mime_route(field_str(row, "MIME_Type")) == "image"
                     and (fresh_recovery.eligible(row) or fresh_recovery.in_progress(row))):
-                fast_stills.append(row)
+                if a3_mime_route(field_str(row, "MIME_Type")) == "image":
+                    fast_stills.append(row)
+                else:
+                    historical_videos.append(row)
             else:
                 classified.append(_classify_one(client, row))
         if fast_stills:
@@ -432,6 +434,8 @@ def process_request(
                     return {"id": row["id"], "status": "error", "error": type(exc).__name__}
             with ThreadPoolExecutor(max_workers=3) as pool:
                 classified.extend(pool.map(classify_still, fast_stills))
+        for row in historical_videos:
+            classified.append(_classify_one(client, row))
         preview["classified"] = classified
         preview["classify_passes"] = 1
         classified_ok = [
