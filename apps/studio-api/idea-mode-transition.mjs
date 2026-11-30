@@ -22,8 +22,8 @@ export function ordinaryModeChoiceEligible(fields, mode) {
       ["Content Items","Production Requests","Production_Request"].some(k => Array.isArray(fields[k]) ? fields[k].length : Boolean(fields[k])))
     return false;
   const text = [fields.Idea_Summary, fields.Production_Config_Notes, fields.Production_Notes].join("\n");
-  if (/\[story-first|\[automatic-ez-|(?:origin|ez-input)\s*=\s*(?:az-finished-video|finished-video|scripted-short|story-first|vibe-cut)/i.test(text)) return false;
-  if (!ordinaryTypes.has(fields.Production_Content_Type) && !(mode==="manual" && fields.Candidate_Status==="On Hold")) return false;
+  if (/\[story-first|\[vibe-cut\]|\[automatic-ez-|(?:origin|ez-input)\s*=\s*(?:az-finished-video|finished-video|scripted-short|story-first|vibe-cut)/i.test(text)) return false;
+  if (!ordinaryTypes.has(fields.Production_Content_Type) && !(mode==="manual" && fields.Candidate_Status==="On Hold" && fields.Asset_Readiness==="Needs new media")) return false;
   // A production-mode change is never a hold release or an acceptance action.
   if (mode==="automatic" && (fields.Candidate_Status==="On Hold" ||
       fields.Studio_Hold_At || fields.Asset_Readiness==="Needs new media" ||
