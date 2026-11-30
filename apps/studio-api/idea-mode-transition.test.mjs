@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {modeTransitionInput, ordinaryModeChoiceEligible, modeTransitionJobIdle, transitionIdeaMode} from "./idea-mode-transition.mjs";
+import {ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, modeTransitionJobIdle, transitionIdeaMode} from "./idea-mode-transition.mjs";
 const ideaId="rec12345678901234",profileId="recProfile1234567",actor="recActor123456789",revision="2026-11-29T00:00:00Z";
 const base={Candidate_Status:"Generated",Content_Profile:[profileId],Production_Content_Type:"Carousel"};
 test("manual choice preserves acquisition hold; automatic cannot release it",()=>{
@@ -94,4 +94,19 @@ test("unsupported Factory revision cannot send an automatic Idea into manual Pro
  assert.match(block.slice(guard,firstWrite),/!isExplicitManualIdea\(ownerIdea\)/);
  assert.match(block.slice(guard,firstWrite),/owners\.length !== 1/);
  assert.match(block.slice(guard,firstWrite),/no outputs changed/);
+});
+
+import {ideaProductionModeSelect, productionModeCaptureEnabled} from "./production-mode-capture.mjs";
+import {productionModeRoutingEnabled} from "./manual-production-list.mjs";
+import {manualIdeaCreateEnabled} from "./production-editor-boundary.mjs";
+test("existing Idea selector activates without global routing or new manual creation",()=>{
+ const env={STUDIO_IDEA_MODE_TRANSITION:"true"};
+ const owner={permissions:{ideas_edit:true,production_configure:true}};
+ assert.equal(ideaModeTransitionEnabled(env,owner),true);
+ assert.equal(ideaModeTransitionEnabled({},owner),false);
+ assert.equal(ideaModeTransitionEnabled(env,{permissions:{ideas_edit:true}}),false);
+ assert.equal(ideaProductionModeSelect(env),",production_mode,production_source");
+ assert.equal(productionModeCaptureEnabled(env),false);
+ assert.equal(productionModeRoutingEnabled(env),false);
+ assert.equal(manualIdeaCreateEnabled(env),false);
 });
