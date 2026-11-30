@@ -10,6 +10,7 @@ from studio_api_binding_contract import (
     assert_production_supabase_target,
     assert_live_contract,
     evaluate_bindings,
+    historical_mae_manifest_values,
 )
 
 
@@ -99,18 +100,6 @@ class StudioApiBindingContractTest(unittest.TestCase):
         got["STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST"] = "secret_text"
         with self.assertRaises(SystemExit):
             assert_live_contract(got, "wrong scheduling allowlist binding type")
-
-    def test_historical_mae_flag_requires_exact_type(self):
-        got = {**CORE_BINDINGS, **RESERVATION_BINDINGS}
-        got["STUDIO_3096_HISTORICAL_MAE_ENABLED"] = "plain_text"
-        self.assertTrue(assert_live_contract(got, "historical MAE")["ok"])
-        got["STUDIO_3096_HISTORICAL_MAE_ENABLED"] = "secret_text"
-        with self.assertRaises(SystemExit):
-            assert_live_contract(got, "wrong historical MAE type")
-        got["STUDIO_3096_HISTORICAL_MAE_ENABLED"] = "plain_text"
-        got["STUDIO_3096_UNREVIEWED"] = "plain_text"
-        with self.assertRaises(SystemExit):
-            assert_live_contract(got, "unreviewed recovery flag")
 
     def test_publication_recovery_bindings_are_exact_type_allowlisted(self):
         got = self.legacy_core()
@@ -435,6 +424,29 @@ class StudioApiBindingContractTest(unittest.TestCase):
         got["STUDIO_SCHEDULE_RESERVATIONS"] = "service"
         with self.assertRaises(SystemExit):
             assert_live_contract(got, "wrong type")
+
+    def test_historical_mae_binding_exact_type_and_manifest(self):
+        name = "STUDIO_3096_HISTORICAL_MAE_ENABLED"
+        got = self.legacy_core()
+        got.update(RESERVATION_BINDINGS)
+        self.assertTrue(assert_live_contract(got, "before first deploy")["ok"])
+        got[name] = "plain_text"
+        self.assertTrue(assert_live_contract(got, "after first deploy")["ok"])
+        got[name] = "secret_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got, "wrong historical binding type")
+        got[name] = "plain_text"
+        got[name + "_BYPASS"] = "plain_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got, "unapproved historical binding")
+        manifest = {"schema": "3096-historical-mae-release-v1",
+                    "authorization_comment": "7264651050", "enabled": False}
+        self.assertEqual(historical_mae_manifest_values(manifest), {name: "false"})
+        self.assertEqual(historical_mae_manifest_values({**manifest, "enabled": True}), {name: "true"})
+        for patch in ({"enabled": "false"}, {"enabled": 1}, {"schema": "unknown"},
+                      {"authorization_comment": "unknown"}):
+            with self.subTest(patch=patch), self.assertRaises(SystemExit):
+                historical_mae_manifest_values({**manifest, **patch})
 
 
 if __name__ == "__main__":
