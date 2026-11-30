@@ -86,7 +86,21 @@ def stage(extra):
         headers={"X-Pipeline-Secret":os.environ["PIPELINE_RUNNER_SHARED_SECRET"]},
         json={"extra":extra},timeout=90,allow_redirects=False)
     evidence("STAGE",{"dry_run":bool(extra.get("dry_run")),"http":r.status_code})
-    require(r.status_code in (200,202), "runner_stage_rejected")
+    if r.status_code not in (200,202):
+        # Enumerated diagnostics only; do not export arbitrary exception text.
+        try:
+            msg = str(r.json().get("message") or "").lower()
+        except (ValueError, AttributeError):
+            msg = ""
+        category = "other"
+        if "supabase list query unsupported or unavailable" in msg:
+            category = "supabase_list_query"
+        elif "invalid_grant" in msg:
+            category = "drive_oauth"
+        elif "permission" in msg or "forbidden" in msg:
+            category = "permission"
+        evidence("STAGE_REJECTION", {"category": category})
+        raise RuntimeError("runner_stage_rejected")
     j=r.json()
     require(isinstance(j,dict), "runner_stage_shape")
     run=(j.get("details") or {}).get("run") or {}
