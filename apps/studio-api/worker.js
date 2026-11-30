@@ -15,6 +15,7 @@ import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } fr
 import { automaticEzCreateEnabled, automaticEzIntakeEnabled } from "./automatic-ez-intake.mjs";
 import { storyFirstAutomaticHandoffEnabled } from "./story-first-automatic-handoff.mjs";
 import { editorGuardEnabled, assertEditorGuardReady, classifyProductionEditorHttp, verifyEditorHttpAccess, manualIdeaCreateEnabled } from "./production-editor-boundary.mjs";
+import { ideaModeTransitionEnabled } from "./idea-mode-transition.mjs";
 import { dedicatedProductionRoute, dedicatedProductionRoutesEnabled, dedicatedRouteEnabled, verifyDedicatedProductionAccess } from "./dedicated-production-routes.mjs";
 import { dedicatedVibeIntakeEnabled } from "./vibe-dedicated-intake.mjs";
 import {readFactoryReviewResolve,readFactoryReviewResolveReceipt} from "./factory-review-resolve.mjs";
@@ -2405,6 +2406,7 @@ export default {
           ok: true,
           manual_idea_choice_enabled: manualIdeaCreateEnabled(env) &&
             authorization.permissions?.ideas_create === true && authorization.permissions?.production_configure === true,
+          existing_idea_mode_transition_enabled: ideaModeTransitionEnabled(env,authorization),
           finished_video_transport_enabled: dedicatedProductionRoutesEnabled(env),
           automatic_photo_wait_create_enabled: automaticPhotoWaitCreateEnabled(env, authorization),
           automatic_photo_wait_existing_enabled: automaticPhotoWaitExistingEnabled(env, authorization),

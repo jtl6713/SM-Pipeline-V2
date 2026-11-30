@@ -8,6 +8,8 @@ import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.m
 import { applyGroundedMediaEdits } from "./factory-producer-media-edits.mjs";
 import { validateProducerPlan, planSelectiveRework } from "./conversational-producer-plan.mjs";
 import { verifyFactoryRenderedMedia } from "./factory-producer-render-evidence.mjs";
+import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./manual-production-list.mjs";
+import { isExplicitManualIdea } from "./production-mode-capture.mjs";
 
 // Evaluates the actual production functions using hermetic Airtable/R2/runner
 // adapters. No real Airtable records, scheduled posts, or external calls.
@@ -43,6 +45,7 @@ function harness() {
     crypto:webcrypto,Date,JSON,Math,String,Number,Boolean,Map,Set,Array,Object,RegExp,Error,console,
     HttpError:class HttpError extends Error {constructor(status,message){super(message);this.status=status;}},
     PRODUCTION_REQUEST_TABLE:"requests",f,studioFirstLinkedId:links,
+    productionModeRoutingEnabled, assertManualListSchemaReady, isExplicitManualIdea,
     airtableFetch:async (_env,_table,id,options)=>{const row=records.get(id);if(!row)throw Error("unknown Airtable row "+id);return options?.method==="PATCH"?patch(row,options):row;},
     airtableBatchUpdate:async (_env,_table,updates)=>{for(const item of updates){const row=records.get(item.id);assert.ok(row);Object.assign(row.fields,item.fields);}},
     withOutputApprovalLock:async (_store,_id,action)=>action(),
@@ -217,4 +220,14 @@ test("cross-city library media is rejected BEFORE any Factory output is held",as
   interpretFactoryProducerFeedback("Include library photo: rec12345678901234")),/not owned by this content profile/);
  assert.equal(outputs[0].fields.Do_Not_Publish,false);
  assert.equal(JSON.stringify(request.fields),notes);
+});
+
+test("routing-enabled unsupported automatic Factory revision leaves output and request untouched",async()=>{
+  const {api,env,request,outputs,records}=harness();
+  env.STUDIO_PRODUCTION_MODE_ROUTING="true";
+  env.STUDIO_PRODUCTION_MODE_CAPTURE="true";
+  records.get(IDEA).fields={Studio_Production_Mode:"automatic",Studio_Production_Source:"idea"};
+  const before=JSON.stringify({request,outputs});
+  await assert.rejects(()=>api.factorySendBackContent(env,REQUEST,[OUTPUT],"staging","Unsupported creative change",{automatic:false,reason:"unsupported"}),/no outputs changed/);
+  assert.equal(JSON.stringify({request,outputs}),before);
 });

@@ -1,4 +1,8 @@
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
+import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
+import { runnerWorkerLease } from "./worker-shared-admission.mjs";
+import { readyProductionRead } from "./ready-production-queue.mjs";
+import { supabaseRest } from "./supabase-pipeline-reads.mjs";
 import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
@@ -2604,6 +2608,9 @@ export function mapIdea(record) {
     candidate_id: f(record, "Candidate_ID"),
     production_mode: f(record, "Studio_Production_Mode") || null,
     production_source: f(record, "Studio_Production_Source") || null,
+    production_mode_revision: record.revision || null,
+    production_mode_manual_eligible: Boolean(record.revision) && ordinaryModeChoiceEligible(record.fields,"manual"),
+    production_mode_auto_eligible: Boolean(record.revision) && ordinaryModeChoiceEligible(record.fields,"automatic"),
     title: f(record, "Candidate_Title"),
     summary: f(record, "Idea_Summary"),
     status: f(record, "Candidate_Status"),
@@ -4507,6 +4514,36 @@ export async function updateIdea(request, env, url, authorization) {
   const recordId = ideaRecordIdFromPath(url);
   const record = await loadAuthorizedIdea(env, recordId, authorization);
   assertIdeaUnpromoted(record, "Editing");
+  if (Object.prototype.hasOwnProperty.call(payload || {}, "production_mode")) {
+    if (!ideaModeTransitionEnabled(env, authorization) || studioWriteSource(env)!=="supabase" || !env.STUDIO_MEDIA)
+      throw new HttpError(409,"Existing Idea mode transition is not enabled");
+    let input;
+    try { input=modeTransitionInput(payload); } catch(error) { throw new HttpError(400,error.message); }
+    if (record.fields?.Content_Profile?.length!==1 || record.fields.Content_Profile[0]!==input.profileId)
+      throw new HttpError(403,"Idea profile changed; refresh Ideas");
+    let receipt;
+    try {
+      receipt=await transitionIdeaMode({input,ideaId:recordId,actor:authorization.user?.record_id,token:crypto.randomUUID(),
+        load:id=>loadAuthorizedIdea(env,id,authorization),
+        claim:(id,token)=>runnerWorkerLease(env,"claim",id,token),
+        renew:(id,token)=>runnerWorkerLease(env,"renew",id,token),
+        release:(id,token)=>runnerWorkerLease(env,"release",id,token),
+        readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
+        commit:({ideaId,actor,profileId,mode,revision})=>supabaseRest(env,"rpc/studio_transition_idea_mode_3094",{
+          method:"POST",headers:{Prefer:"return=representation"},body:{p_idea:ideaId,p_profile:profileId,p_actor:actor,p_mode:mode,p_revision:revision},
+        }),
+      });
+    } catch(error) {
+      console.warn("Idea production mode transition not verified",recordId);
+      throw new HttpError(409,"Mode change blocked or unconfirmed. Refresh Ideas before retrying.");
+    }
+    const saved=await loadAuthorizedIdea(env,recordId,authorization);
+    if(saved?.id!==recordId||f(saved,"Studio_Production_Mode")!==input.mode||
+       f(saved,"Studio_Production_Source")!=="idea"||saved.fields?.Content_Profile?.length!==1||
+       saved.fields.Content_Profile[0]!==input.profileId)
+      throw new HttpError(409,"Mode receipt exists but readback changed; refresh Ideas");
+    return respond(request,env,{ok:true,production_mode_only:true,receipt,record:mapIdea(saved)});
+  }
   if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_watch")) {
     const profileId = String(payload.content_profile_id || "");
     const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
