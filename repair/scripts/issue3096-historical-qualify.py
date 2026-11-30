@@ -65,6 +65,15 @@ def planned_seconds(r,parent,fps):
         return 10.0
     return (parent.get("extras") or {}).get("Content_Duration")
 
+def owned_asset(a,profile):
+    return a.get("active") is True and a.get("do_not_use") is False and (a.get("metadata") or {}).get("rights_status")=="Owned" and (a.get("metadata") or {}).get("content_profile_airtable_id")==profile
+
+def original_variant(c,a,profile):
+    source=c.get("source_asset_id")
+    transfer=(a.get("metadata") or {}).get("studio_transfer_id","")
+    return bool(owned_asset(a,profile) and c.get("source")=="studio_platform_variant" and c.get("aspect_ratio")=="4:5" and
+      isinstance(source,str) and re.fullmatch(r"[a-f0-9]{18}",source) and transfer.startswith("ITEM4-VARIANT-") and transfer.endswith("-"+source+"-4x5"))
+
 def video(r,parent,g,approved):
     fid=drive_id(r["final_file_url"]);owner(g,fid,approved)
     public=r.get("publish_asset_url") or r.get("studio_preview_url");data=cdn(public)
@@ -117,8 +126,10 @@ def gallery(r,g,profile):
           (f.get("Approved For Final") is True or f.get("Review Status")=="Final Approved"),"gallery_approval_identity_order_changed")
         require(not any(f.get(k) not in (None,False,"","null","{}","[]",{},[]) for k in ["IG_Child_Container_ID","FB_Photo_ID","IG_Child_Container_Response_JSON","FB_Photo_Response_JSON"]),"gallery_saved_provider_operation")
         a=one("media_assets",{"airtable_record_id":"eq."+family},"airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata")
-        require(a.get("active") is True and a.get("do_not_use") is False and a.get("google_drive_file_id")==fid and
-          a.get("metadata",{}).get("rights_status")=="Owned" and a.get("metadata",{}).get("content_profile_airtable_id")==profile,"gallery_source_ownership_unverified")
+        require(owned_asset(a,profile),"gallery_source_ownership_unverified")
+        if a.get("google_drive_file_id")!=fid:
+            variant=one("media_assets",{"google_drive_file_id":"eq."+str(fid)},"airtable_record_id,active,do_not_use,google_drive_file_id,metadata")
+            require(original_variant(c,variant,profile),"gallery_owned_variant_lineage_unverified")
         owner(g,fid);data=cdn(url)
         with Image.open(io.BytesIO(data)) as im:im.verify()
         with Image.open(io.BytesIO(data)) as im:
@@ -163,6 +174,12 @@ def selftest():
     assert planned_seconds({"platform_output_type":"YouTube Short","error_messages":notes},parent,30)==30
     assert planned_seconds({"platform_output_type":"Facebook Story","error_messages":{"Output_Notes":"render the 15-second Story teaser"}},parent,30)==30
     assert planned_seconds({"selected_assets":{"target_total_frames":1812}},parent,30)==60.4
+    variant={"active":True,"do_not_use":False,"metadata":{"rights_status":"Owned","content_profile_airtable_id":"profile","studio_transfer_id":"ITEM4-VARIANT-fill-crop-v2-recAAAAAAAAAAAAAA-c09b4ceb003b481aa5-4x5"}}
+    source={"source":"studio_platform_variant","aspect_ratio":"4:5","source_asset_id":"c09b4ceb003b481aa5"}
+    assert original_variant(source,variant,"profile")
+    assert not original_variant({**source,"source_asset_id":"d09b4ceb003b481aa5"},variant,"profile")
+    assert not original_variant(source,variant,"other_profile")
+    assert not original_variant(source,{**variant,"do_not_use":True},"profile")
     require(drive_id("https://drive.google.com/file/d/12345678901234567890/view")=="12345678901234567890","drive_parser")
     for url in ["http://drive.google.com/file/d/12345678901234567890/view","https://evil.example/file/d/12345678901234567890/view"]:
         try:drive_id(url)
