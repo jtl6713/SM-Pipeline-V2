@@ -1,7 +1,11 @@
+import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
+import {dispatchRestoredNativeTikTok} from "./restored-tiktok-native-dispatch.mjs";
+import {verifyRestoredTikTokPhotoPackage} from "./native-tiktok-restored-guard.mjs";
+import {factorySupabaseApprovalRows} from "./factory-supabase-approval.mjs";
 import { commitCandidateMedia, candidateUploadEligible } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
-import { freshVideoEntryGate, freshVideoRecordGate, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate, freshVideoRecordGate, freshVideoReservationMatches, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
 import {
   airtableAiClassification,
@@ -14573,6 +14577,24 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
   if(!found||!tick||JSON.stringify(JSON.parse(await found.text()))!==JSON.stringify(marker)||
       JSON.stringify(JSON.parse(await tick.text()))!==JSON.stringify({id:entry.record.id,stage:"fresh-video-initial",slot}))
     return {ok:false,skipped:"fresh_video_capability_unverified"};
+  if(gate.photoCount){
+    if(env.STUDIO_3096_NATIVE_TIKTOK_RESTORED_ENABLED!=="true")return {ok:false,skipped:"restored_native_photo_disabled"};
+    if(!freshVideoReservationMatches(entry,await readScheduleReservationLane(env,{content_profile_id:entry.profileId,platform:"TikTok"})))return {ok:false,skipped:"exact_committed_reservation_unverified"};
+    const read=async id=>(await factorySupabaseApprovalRows(env,[id])).get(id);
+    const stages={ttd0:studioPulseTtd0,ttd1:studioPulseTtd1,ttd2:studioPulseTtd2,ttd3:studioPulseTtd3};
+    return dispatchRestoredNativeTikTok(entry,gate,{read,validate:freshVideoEntryGate,
+      photoReady:current=>verifyRestoredTikTokPhotoPackage(current,{rest:(q,o)=>supabaseRest(env,q,o)}),
+      arm:row=>supabaseRest(env,"platform_outputs?id=eq."+encodeURIComponent(row.id)
+        +"&updated_at=eq."+encodeURIComponent(row.updated_at)
+        +"&publish_status=eq."+encodeURIComponent(row.publish_status)
+        +"&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&auto_publish_enabled=eq.true&do_not_publish=eq.false&test_run_id=is.null&published_at=is.null&publish_hold_reason=is.null"
+        +"&scheduled_post_date=eq."+encodeURIComponent(row.scheduled_post_date)+"&studio_scheduled_at=eq."+encodeURIComponent(row.studio_scheduled_at)
+        +"&tiktok_draft_status="+(row.tiktok_draft_status==null?"is.null":"eq."+encodeURIComponent(row.tiktok_draft_status))
+        +"&select=id",{method:"PATCH",body:{tiktok_draft_status:"Ready for Assets",publish_status:"Ready to Publish",updated_at:new Date().toISOString()},
+          headers:{Prefer:"return=representation"}}),
+      pulse:(stage,record)=>stages[stage](env,record),
+      tickCurrent:()=>Math.floor(Date.now()/300000)===slot});
+  }
   // A historical prepared YT1 already has exact approved bytes and YT0 package.
   // Never run AP0/YT0 again or regenerate the caption; start only under both
   // verified immutable claims, the exact committed reservation, and the due window.
