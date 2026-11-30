@@ -1,5 +1,6 @@
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
+import {ordinaryTikTokSchedule} from "./staged-fresh-video-policy.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
 import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
 import { automaticEzIdeaKind, automaticEzAcceptanceMarked, automaticEzAcceptedContext, automaticEzIntakeEnabled, hasAutomaticEzIntakeMarker, automaticEzDestinationPlanMatches } from "./automatic-ez-intake.mjs";
@@ -1207,15 +1208,17 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
  * upload, create a remote draft or mark a public publication as complete.
  * Light cron keeps this independent from the expensive half-hour QA sweep.
  */
-async function studioListTiktokReconcileOutputs(env, kind, airtableList) {
+async function studioListTiktokReconcileOutputs(env, kind, airtableList, ordinaryOnly=false) {
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     return listSupabaseDeskHealOutputs(env, {
       kind,
       limit: airtableList.limit,
       sortDirection: airtableList.sortDirection,
       requireAutoPublish: kind === "ttd2_processing" ? true : undefined,
+      ordinaryOnly,
     });
   }
+  if(ordinaryOnly)return [];
   return listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, airtableList);
 }
 
@@ -1243,7 +1246,7 @@ export async function studioReconcileTiktokProcessing(env, options = {}) {
   const rows = await studioListTiktokReconcileOutputs(env, "ttd2_processing", {
     limit, filterFormula: formula,
     sortField: "TikTok_Draft_Last_Checked_At", sortDirection: "asc",
-  });
+  },options.ordinaryOnly===true);
   const results = [];
   for (const candidate of rows) {
     try {
@@ -1256,7 +1259,7 @@ export async function studioReconcileTiktokProcessing(env, options = {}) {
       const lastCheckedMs = Date.parse(String(f(row, "TikTok_Draft_Last_Checked_At") || ""));
       // Lean list rows can omit bag publish_id while the reread has it. Only
       // skip when both sides disagree on a non-empty id (not empty→present).
-      if (!currentId || (previousId && previousId !== currentId)
+      if ((options.ordinaryOnly===true&&!ordinaryTikTokSchedule(row))||!currentId || (previousId && previousId !== currentId)
           || f(row, "Do_Not_Publish") === true
           || Boolean(f(row, "Published_At"))
           || !Boolean(f(row, "Auto_Publish_Enabled"))
@@ -1301,14 +1304,14 @@ export async function studioReconcileTiktokDrafts(env, options = {}) {
     if (options.guardedEmailOnly !== true || !env.STUDIO_MEDIA ||
         studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) return [];
     const candidates = await listSupabaseDeskHealOutputs(env, {
-      kind: "ttd3_email", limit: Math.max(1, Math.min(4, Number(options.limit || 2))), sortDirection: "asc",
+      kind: "ttd3_email", limit: Math.max(1, Math.min(4, Number(options.limit || 2))), sortDirection: "asc",ordinaryOnly:options.ordinaryOnly===true,
     });
     const outcomes = [];
     for (const candidate of candidates) {
       try {
         const result = await withOutputApprovalLock(env.STUDIO_MEDIA, candidate.id, async () => {
           const entry = (await factorySupabaseApprovalRows(env, [candidate.id])).get(candidate.id);
-          if (!guardedTiktokEmailEligible(entry)) return { status: "skipped_changed_or_held" };
+          if ((options.ordinaryOnly===true&&!ordinaryTikTokSchedule(entry?.record))||!guardedTiktokEmailEligible(entry)) return { status: "skipped_changed_or_held" };
           const sent = await studioPulseTtd3(env, entry.record);
           const after = (await factorySupabaseApprovalRows(env, [candidate.id])).get(candidate.id);
           const sameDraft = after?.record?.fields?.TikTok_Draft_Publish_ID === entry.record.fields.TikTok_Draft_Publish_ID;
