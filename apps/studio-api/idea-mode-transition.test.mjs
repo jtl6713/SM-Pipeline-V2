@@ -96,7 +96,7 @@ test("unsupported Factory revision cannot send an automatic Idea into manual Pro
  assert.match(block.slice(guard,firstWrite),/no outputs changed/);
 });
 
-import {ideaProductionModeSelect, productionModeCaptureEnabled} from "./production-mode-capture.mjs";
+import {ideaProductionModeSelect, productionModeCaptureEnabled, scopedIdeaModeTransitionEnabled} from "./production-mode-capture.mjs";
 import {productionModeRoutingEnabled} from "./manual-production-list.mjs";
 import {manualIdeaCreateEnabled} from "./production-editor-boundary.mjs";
 test("existing Idea selector activates without global routing or new manual creation",()=>{
@@ -109,4 +109,16 @@ test("existing Idea selector activates without global routing or new manual crea
  assert.equal(productionModeCaptureEnabled(env),false);
  assert.equal(productionModeRoutingEnabled(env),false);
  assert.equal(manualIdeaCreateEnabled(env),false);
+});
+
+test("source-controlled activation requires the exact production database; no added binding",()=>{
+ const env={SUPABASE_URL:"https://vkwvscgisqsbuwagdvtb.supabase.co"};
+ const owner={permissions:{ideas_edit:true,production_configure:true}};
+ assert.equal(scopedIdeaModeTransitionEnabled(env),true);
+ assert.equal(ideaModeTransitionEnabled(env,owner),true);
+ assert.equal(ideaProductionModeSelect(env),",production_mode,production_source");
+ assert.equal(productionModeRoutingEnabled(env),false);
+ assert.equal(manualIdeaCreateEnabled(env),false);
+ for (const url of ["https://example.supabase.co","https://vkwvscgisqsbuwagdvtb.supabase.co.other.test","http://vkwvscgisqsbuwagdvtb.supabase.co"])
+   assert.equal(scopedIdeaModeTransitionEnabled({SUPABASE_URL:url}),false);
 });
