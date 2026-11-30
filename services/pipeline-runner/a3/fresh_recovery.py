@@ -39,7 +39,7 @@ def _safe(record):
 
 def eligible(record):
     return (_safe(record)
-            and field_str(record, "Classification_Status") == "Classification Error"
+            and field_str(record, "Classification_Status") in {"Classification Error", "Needs Classification"}
             and field_str(record, "Classification_Execution_State") == "review"
             and not field_str(record, "Classification_Recovery_Attempt"))
 
