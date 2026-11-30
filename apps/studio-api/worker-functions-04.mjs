@@ -5478,7 +5478,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
     body: JSON.stringify({ fields, typecast: true }),
   });
   // Keep review/save requests bounded. Once the render package is prepared, the browser
-  // continuation loop advances R4/R5 in short resumable pulses rather than holding this request open.
+  // R4/R5 advance in short resumable pulses.
   const renderAutomation = null;
   const finalRecord = updated;
   return respond(request, env, {
@@ -7271,7 +7271,7 @@ export function repairItem7StageCheckpoint(scenarioId, fields = {}) {
   if (scenarioId === 5565333) {
     return {
       complete: String(fields.Render_Status || "") === "Rendered" && Boolean(String(fields.Final_File_URL || "").trim()) && Boolean(String(fields.Final_File_ID || "").trim()),
-      // R5 deliberately pre-marks Failed while Drive upload is in progress, so timeout/cycle exhaustion is the terminal failure signal.
+      // R5 pre-marks Failed during upload; timeout/exhaustion is terminal.
       failed: false,
       summary: { render_status: fields.Render_Status || null, final_file_url: fields.Final_File_URL || null, final_file_id: fields.Final_File_ID || null, studio_preview_url: fields.Studio_Preview_URL || null, studio_preview_r2_key: fields.Studio_Preview_R2_Key || null },
     };
@@ -7344,8 +7344,8 @@ export async function repairPulseItem7ExactStage(env, lease, input, action) {
   let originalFormula = String(root?.mapper?.formula || "");
   let strandedSelectorRecovered = false;
 
-  // A prior invocation can hit a platform subrequest ceiling after installing the exact selector but before rollback.
-  // Recover only the exact selector for this same output + Test_Run_ID, while the scenario is already verified OFF.
+  // Prior invocation may hit the subrequest ceiling before selector rollback.
+  // Recover only matching output/Test_Run_ID selector with scenario verified OFF.
   if (!originalFormula.includes('{Test_Run_ID}=BLANK()')) {
     const exactRunToken = `{Test_Run_ID}=${JSON.stringify(lease.test_run_id)}`;
     const exactWrapper = `AND(RECORD_ID()=${JSON.stringify(recordId)},`;
@@ -12394,7 +12394,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
     return outputRow;
   });
 
-  // Prefer output rows; keep request-only rows (Draft/Ready before fanout) so Ideas→produce is visible.
+  // Prefer outputs; retain pre-fanout Draft/Ready requests.
   const contentIdsWithOutputs = new Set(outputRows.map((row) => row.content_item_id).filter(Boolean));
   const requestOnly = requestRows.filter((row) => {
     if (!row.content_item_id) return true;
@@ -13866,7 +13866,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     });
   }
 
-  // Plan with the operator's platforms before finishAutonomous (which defaults to standard Reel set).
+  // Plan operator platforms before finishAutonomous defaults to Reels.
   if (!autonomousHasUsableItem4Plan(requestRecord)) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestRecord.id}/plan`, {
       platforms,
@@ -15222,7 +15222,7 @@ export async function harvestAutonomousYoutube(env, options = {}) {
     const response = await fetch(searchUrl);
     const body = await response.json().catch(() => ({}));
     if (!response.ok || body?.error) {
-      // Cache empty attempt briefly via stamp so a quota burn does not retry every autonomous pick.
+      // Stamp empty attempts to avoid quota burn.
       await studioUpsertSetting(
         env,
         STUDIO_YOUTUBE_AUTONOMOUS_HARVEST_SETTING,
@@ -16030,7 +16030,7 @@ export async function resumeAutonomousDrafts(env, authorization, ctx, drafts, ch
   if (!batch.length) {
     return { status: "no_enabled_profile", chicago_date: chicago.date, slot, resumed: [] };
   }
-  // Prefer drafts that already have masters. Skip/park empty ones without burning the drain budget.
+  // Prefer drafts with masters; park empty ones.
   const withAssets = [];
   for (const requestRecord of batch) {
     if (withAssets.length >= drainLimit) break;
@@ -17742,7 +17742,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       : (transaction?.value?.__atomic_verified_record || transaction?.value);
   } else {
     // Legacy path remains byte-for-byte equivalent in behavior while the flag is OFF.
-    // Calendar Save keeps its exact slot and bypasses occupancy; MAE auto-stamp reads occupancy.
+    // Calendar Save preserves slot; MAE auto-stamp checks occupancy.
     const occupied = (manualScheduleOverride || publishNowImmediate)
       ? {}
       : await studioOccupiedSchedulesOrEmpty(env, {
