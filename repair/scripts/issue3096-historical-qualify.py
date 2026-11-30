@@ -65,6 +65,9 @@ def video(r,parent,g,approved):
           [r.get("studio_effective_voiceover_mode"),r.get("studio_effective_background_music_mode"),ex.get("Include_Voiceover"),ex.get("Include_Background_Music")])
         require(not required or len(au)==1,"required_audio_missing")
         rate=vs[0].get("avg_frame_rate","0/1").split("/");fps=float(rate[0])/float(rate[1])
+        target=ex.get("Content_Duration")
+        if target is not None:
+            require(math.isfinite(float(target)) and float(target)>0 and abs(float(target)-duration)<=.5,"approved_target_duration_mismatch")
         frames=r.get("render_total_frames") or (r.get("selected_assets") or {}).get("target_total_frames")
         if frames:require(fps>0 and abs(float(frames)/fps-duration)<=.5,"approved_target_duration_mismatch")
         cmd=["ffmpeg","-v","info","-xerror","-nostdin","-i",str(path),"-map","0:v:0","-map","0:a?"]
