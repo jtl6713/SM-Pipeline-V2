@@ -27,6 +27,7 @@ jobs:
         run: |
           python3 -m py_compile repair/scripts/issue3096-historical-qualify.py
           python3 repair/scripts/issue3096-historical-qualify.py --self-test
+          python3 repair/scripts/issue3096-8221-source-probe.py --self-test
           python3 - <<'PY'
           import ast,json,pathlib,os
           s=pathlib.Path('repair/scripts/issue3096-historical-qualify.py').read_text()
@@ -82,19 +83,19 @@ jobs:
           commit=os.environ['GITHUB_SHA'];run=os.environ['GITHUB_RUN_ID'];offset=int(os.environ['QUALIFICATION_OFFSET'])
           assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit) and run.isdecimal()
           assert offset in range(0,1000,50)
-          paths=['repair/scripts/issue3096-historical-qualify.py','repair/manifests/issue3096-historical-backlog-inventory.json']
+          paths=['repair/scripts/issue3096-historical-qualify.py','repair/manifests/issue3096-historical-backlog-inventory.json','repair/scripts/issue3096-8221-source-probe.py']
           cmd="$ErrorActionPreference='Stop';"
-          names=['$qualificationScript','$qualificationManifest']
+          names=['$qualificationScript','$qualificationManifest','$sourceProbe']
           for path,name in zip(paths,names):
               digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
-              filename='issue3096-qualification-'+str(offset)+('-source.py' if path.endswith('.py') else '-manifest.json')
+              filename='issue3096-qualification-'+str(offset)+'-'+pathlib.Path(path).name
               cmd+=f"{name}=Join-Path $env:TEMP '{filename}';"
               url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
               cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
               cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
           cmd+=f"try{{& python $qualificationScript --manifest $qualificationManifest --offset {offset} --outputs '4669,4671,5197,6083,6095,6096,10573,10574' --commit '{commit}' --run '{run}' --qualify;"
-          cmd+="if($LASTEXITCODE -ne 0){throw 'qualification_execution_failed'}}"
-          cmd+="finally{Remove-Item -LiteralPath $qualificationScript,$qualificationManifest -Force -ErrorAction SilentlyContinue}"
+          cmd+="if($LASTEXITCODE -ne 0){throw 'qualification_execution_failed'};& python $sourceProbe --qualifier $qualificationScript;if($LASTEXITCODE -ne 0){throw 'source_probe_failed'}}"
+          cmd+="finally{Remove-Item -LiteralPath $qualificationScript,$qualificationManifest,$sourceProbe -Force -ErrorAction SilentlyContinue}"
           pathlib.Path('/tmp/qualification-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
           PY
       - name: Admit one bounded evidence-only batch without replay
@@ -121,6 +122,8 @@ jobs:
           assert len(frames)==1
           evidence=json.loads(frames[0]);assert evidence['schedule_writes']==evidence['provider_publish_writes']==0
           pathlib.Path('/tmp/qualification-evidence.json').write_text(json.dumps(evidence))
+          for line in obj.get('job',{}).get('log','').splitlines():
+              if line.startswith('ISSUE3096_8221_SOURCE_PROBE='): print(line)
           rows=evidence['outcomes']
           print('ISSUE3096_QUALIFICATION_OUTCOMES='+json.dumps({'offset':evidence['offset'],'outcomes':rows},separators=(',',':')))
           print(json.dumps({'checked_at':evidence['checked_at'],'offset':evidence['offset'],'inspected':len(rows),'qualified':sum(r['qualified'] for r in rows),'schedule_writes':0,'provider_publish_writes':0}))
