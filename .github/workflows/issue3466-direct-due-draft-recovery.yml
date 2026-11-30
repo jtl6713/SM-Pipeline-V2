@@ -42,7 +42,7 @@ jobs:
     needs: validate
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    timeout-minutes: 75
     env:
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -85,13 +85,24 @@ jobs:
           assert len(cmd)<8000
           pathlib.Path('/tmp/exact-tt3466.json').write_text(json.dumps({'command':cmd,'confirm':True}))
           PY
-          code=$(curl -sS --max-time 30 -o /tmp/ops-start.json -w '%{http_code}' \
-            -X POST 'https://ops.chicagoshining.com/api/shell' \
-            -H "Authorization: Bearer $RECOVERY_OPS_TOKEN" -H 'Content-Type: application/json' \
-            --data-binary @/tmp/exact-tt3466.json || true)
-          if [[ "$code" != '200' && "$code" != '202' ]]; then
-            echo "exact_tt3466_ops_submit_http=$code"; exit 2
-          fi
+          admitted=false
+          for attempt in $(seq 1 120); do
+            code=$(curl -sS --max-time 30 -o /tmp/ops-start.json -w '%{http_code}' \
+              -X POST 'https://ops.chicagoshining.com/api/shell' \
+              -H "Authorization: Bearer $RECOVERY_OPS_TOKEN" -H 'Content-Type: application/json' \
+              --data-binary @/tmp/exact-tt3466.json || true)
+            if [[ "$code" == '200' || "$code" == '202' ]]; then
+              admitted=true
+              break
+            fi
+            # A confirmed 409 means no job was accepted. Never retry an ambiguous response.
+            if [[ "$code" != '409' ]] || ! jq -e '.ok==false and (.error|startswith("Another Ops job is still running"))' /tmp/ops-start.json >/dev/null; then
+              echo "exact_tt3466_ops_submit_http=$code"; exit 2
+            fi
+            echo "exact_tt3466_ops_busy_attempt=$attempt"
+            sleep 10
+          done
+          if [[ "$admitted" != 'true' ]]; then echo 'exact_tt3466_ops_busy_deadline'; exit 2; fi
           job=$(jq -er '.job.id // .jobId' /tmp/ops-start.json)
           for n in $(seq 1 650); do
             curl -fsS --max-time 30 -H "Authorization: Bearer $RECOVERY_OPS_TOKEN" \
