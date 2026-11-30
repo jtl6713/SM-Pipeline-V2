@@ -275,6 +275,18 @@ def selftest():
             try:rolling_preflight(unsafe)
             except ValueError:pass
             else:raise AssertionError("existing TikTok handoff admitted")
+    tt=copy.deepcopy(post);tt.update({"output_number":10949,"platform":"TikTok","platform_output_type":"TikTok Video","tiktok_draft_status":None})
+    tt["error_messages"].update({"Publish_Error_Stage":"RESCUE_SKIP","Publish_Error_Message":"reconcile: skipped: tiktok_draft_not_ready_for_delivery","Publish_Attempt_Count":1})
+    rolling_preflight(tt)
+    for key,value in (("Publish_Started_At","2026-11-29T12:00:00Z"),("Publish_Locked_By","TTD1"),("Publish_Attempt_Count",2),("Publish_Error_Message","provider timeout"),("TikTok_Draft_Publish_ID","existing")):
+        bad=copy.deepcopy(tt);bad["error_messages"][key]=value
+        try:rolling_preflight(bad)
+        except ValueError:pass
+        else:raise AssertionError("non-preinit skip admitted")
+    bad=copy.deepcopy(tt);bad["output_number"]=99999
+    try:rolling_preflight(bad)
+    except ValueError:pass
+    else:raise AssertionError("unscoped skip admitted")
     print("HISTORICAL_QUALIFICATION_SELFTEST=PASS")
 PROFILES={"recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"}
 
@@ -328,7 +340,19 @@ def rolling_preflight(r):
     b=r.get("error_messages") or {}
     stage=str(b.get("Publish_Error_Stage") or "")
     detail=" ".join(str(b.get(k) or "") for k in ("Publish_Error_Message","IG_Carousel_Error_Message","Studio_Publish_Dispatch_Note","Publish_Error_Stage"))
-    require(not re.search(r"image_url is required|slide-set mismatch|skipped:",detail,re.I) and stage not in {"RESCUE_SKIP","FACEBOOK_STORY_RATE_LIMIT_368","FBS3_RATE_LIMIT","FB_GRAPH_RATE_LIMIT"},"rolling_existing_error_or_cooldown")
+    # #3466: exact pre-init skip signature. TTD1 checks readiness before
+    # acquiring a publish lock or calling the provider. Retain every original
+    # skip/dispatch stamp; the existing full media and local-job audit still
+    # applies, and the Worker must independently prove the first-send fence.
+    skip_ids={10949,11114,11123,11147,11168,11174,11184,11273,11290,11297,11300,11350,11356,11362}
+    preinit_skip=(r.get("output_number") in skip_ids and r.get("platform")=="TikTok"
+        and r.get("platform_output_type")=="TikTok Video" and stage=="RESCUE_SKIP"
+        and b.get("Publish_Error_Message") in {"skipped: tiktok_draft_not_ready_for_delivery","reconcile: skipped: tiktok_draft_not_ready_for_delivery"}
+        and str(b.get("Publish_Attempt_Count"))=="1" and not r.get("tiktok_draft_status")
+        and not b.get("TikTok_Draft_Status") and not any(b.get(k) for k in
+          ("Publish_Started_At","Publish_Locked_At","Publish_Locked_By","TikTok_Draft_Publish_ID","TikTok_Draft_Response_JSON","TikTok_Draft_Last_Checked_At","TikTok_Draft_Poll_Attempt_Count","TikTok_Draft_Delivered_At","TikTok_Draft_Email_Sent_At")))
+    require(not re.search(r"image_url is required|slide-set mismatch",detail,re.I) and
+        (preinit_skip or (not re.search(r"skipped:",detail,re.I) and stage not in {"RESCUE_SKIP","FACEBOOK_STORY_RATE_LIMIT_368","FBS3_RATE_LIMIT","FB_GRAPH_RATE_LIMIT"})),"rolling_existing_error_or_cooldown")
     require(str(b.get("Manual_Completion_Status") or "").lower() not in {"required","published","posted","completed"} and not b.get("Manual_Published_URL"),"rolling_manual_completion")
     require(not any(b.get(k) for k in ("Studio_3096_Historical_MAE_Receipt","SM_3159_Outage_MAE_Receipt","Studio_Overdue_MAE_Recovery_Receipt")),"rolling_prior_reservation")
     # Waiting for Schedule and Ready for Assets are ordinary pre-initialization
