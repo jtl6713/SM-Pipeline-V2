@@ -126,8 +126,8 @@ test("#3466 ordinary slideshow uses Factory-bound exact manifest without histori
 test("#3466 normal photo route is discoverable with restored-native flag absent and no provider replay",async()=>{
  const e=ordinaryFixture(),storage=new Map();let calls=0;
  const env={STUDIO_MEDIA:{get:async k=>storage.has(k)?{text:async()=>storage.get(k)}:null,put:async(k,v)=>{if(storage.has(k))return null;storage.set(k,v);return {key:k};}}};
- const deps={now:()=>at,sourceOk:()=>true,rest:async q=>{assert.match(q,/ordinary-tiktok-photo-v1/);assert.doesNotMatch(q,/recx8BrHMemXATmYc/);return [{airtable_record_id:e.record.id}];},read:async()=>e,reservation:async()=>({ok:true,lane:{content_profile_id:e.profileId,platform:"tiktok"},recent_reservations:[{platform_output_record_id:e.record.id,output_type:"TikTok Slideshow",content_item_id:e.row.content_item_airtable_id,scheduled_iso:due,reservation_id:"r1",fencing_generation:1,committed_timestamp:"2026-11-30T02:01:00Z"}]}),lock:async(_,fn)=>fn(),target:()=>"TTD0",backend:()=>true,owner:async()=>true,photoReady:async()=>true,dispatch:async(_,marker)=>{assert.equal(marker.ordinary_tiktok_photo,true);calls++;return {ok:true};},stamp:async()=>{}};
- assert.equal((await runStagedFreshVideoPublish(env,deps)).status,"dispatch_returned");
+ const deps={ordinaryOnly:true,now:()=>at,sourceOk:()=>true,rest:async q=>{assert.match(q,/ordinary-tiktok-photo-v1/);assert.doesNotMatch(q,/recx8BrHMemXATmYc/);return [{airtable_record_id:e.record.id}];},read:async()=>e,reservation:async()=>({ok:true,lane:{content_profile_id:e.profileId,platform:"tiktok"},recent_reservations:[{platform_output_record_id:e.record.id,output_type:"TikTok Slideshow",content_item_id:e.row.content_item_airtable_id,scheduled_iso:due,reservation_id:"r1",fencing_generation:1,committed_timestamp:"2026-11-30T02:01:00Z"}]}),lock:async(_,fn)=>fn(),target:()=>"TTD0",backend:()=>true,owner:async()=>true,photoReady:async()=>true,dispatch:async(_,marker)=>{assert.equal(marker.ordinary_tiktok_photo,true);calls++;return {ok:true};},stamp:async()=>{}};
+ assert.equal((await runStagedFreshVideoPublish(env,deps)).results[0].status,"dispatch_returned");
  await runStagedFreshVideoPublish(env,deps);assert.equal(calls,1);
 });
 test("#3466 prepared normal carousel must retain exact approved order and cover; all four owner destinations independently verified",async()=>{
@@ -145,7 +145,37 @@ test("#3466 prepared normal carousel must retain exact approved order and cover;
    const rest=async q=>{assert.ok(q.includes(names.join(",")));return names.map((n,i)=>({payload:{Setting_Name:n,Setting_Value:i?base:"example_owner",source:"pipeline",Active:true}}));};
    const fetchImpl=async url=>{assert.equal(url,base+"/tiktok/status");return Response.json({ok:true,authorized:true,required_scopes_granted:true,creator_username:"example_owner"});};
    assert.equal(await verifyOrdinaryTikTokOwner(e,{rest,fetchImpl}),true);
+   assert.equal(await verifyOrdinaryTikTokOwner(e,{rest,fetchImpl:async()=>Response.json({ok:true,authorized:true,posting_scopes_granted:true,required_scopes_granted:false,creator_username:"example_owner"})}),true);
+   assert.equal(await verifyOrdinaryTikTokOwner(e,{rest,fetchImpl:async()=>Response.json({ok:true,authorized:true,posting_scopes_granted:false,required_scopes_granted:true,creator_username:"example_owner"})}),false);
    assert.equal(await verifyOrdinaryTikTokOwner(e,{rest,fetchImpl:async()=>Response.json({ok:true,authorized:true,required_scopes_granted:true,creator_username:"wrong"})}),false);
    assert.equal(await verifyOrdinaryTikTokOwner(e,{rest:async()=>[],fetchImpl}),false);
  }
+});
+
+test("#3466 new ordinary lanes do not expire when the scheduled slot passes or compete for the historical three-call budget",async()=>{
+ const profiles=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"];
+ const entries=profiles.flatMap((p,i)=>["TikTok Video","TikTok Slideshow"].map((type,j)=>{
+   const e=ordinaryFixture(4,p),r=e.row,f=e.record.fields,n=i*2+j+1,id="rec"+String(n).padStart(14,"0");
+   e.record.id=r.airtable_record_id=id;r.output_number=f.Output_ID=13000+n;
+   if(type==="TikTok Video"){
+     r.platform_output_type=f.Platform_Output_Type=type;r.render_status=f.Render_Status="Rendered";r.final_file_url=f.Final_File_URL="https://media.chicagoshining.com/studio/previews/"+id+"/current.mp4";
+     r.tiktok_draft_type=f.TikTok_Draft_Type="Video";
+   }
+   const a=r.error_messages.SM_Factory_Supabase_Approval_Receipt;
+   Object.assign(a,{output_record_id:id,output_number:r.output_number,tiktok_forward_schedule:"ordinary-tiktok-v1"});
+   if(type==="TikTok Slideshow")a.tiktok_photo_package=ordinaryTikTokPhotoSnapshot(e);else delete a.tiktok_photo_package;
+   f.SM_Factory_Supabase_Approval_Receipt=structuredClone(a);
+   return e;
+ }));
+ const now=Date.parse(due)+10*60000;
+ for(const e of entries){const g=freshVideoEntryGate(e,now);assert.equal(g.ok,true,g.reason);assert.equal(g.ordinaryTiktok,true);}
+ const store=new Map(),calls=[];
+ const env={STUDIO_3159_FRESH_VIDEO_DISABLED:"true",STUDIO_MEDIA:{get:async k=>store.has(k)?{text:async()=>store.get(k)}:null,put:async(k,v)=>{if(store.has(k))return null;store.set(k,v);return {key:k};}}};
+ const map=new Map(entries.map(e=>[e.record.id,e]));
+ const deps={ordinaryOnly:true,now:()=>now,sourceOk:()=>true,rest:async q=>{assert.match(q,/tiktok_forward_schedule/);assert.doesNotMatch(q,/recx8BrHMemXATmYc/);return entries.map(e=>({airtable_record_id:e.record.id}));},read:async id=>map.get(id),reservation:async e=>({ok:true,lane:{content_profile_id:e.profileId,platform:"tiktok"},recent_reservations:[{platform_output_record_id:e.record.id,output_type:e.row.platform_output_type,content_item_id:e.row.content_item_airtable_id,scheduled_iso:due,reservation_id:"r-"+e.record.id,fencing_generation:1,committed_timestamp:"2026-11-30T02:01:00Z"}]}),lock:async(_,fn)=>fn(),target:()=>"TTD0",backend:()=>true,owner:async()=>true,photoReady:async()=>true,dispatch:async(e,m)=>{assert.equal(m.ordinary_tiktok_lane,true);calls.push(e.record.id);return {ok:true};},stamp:async()=>{}};
+ const first=await runStagedFreshVideoPublish(env,deps);assert.equal(first.results.length,8);assert.equal(calls.length,8);
+ await runStagedFreshVideoPublish(env,deps);assert.equal(calls.length,8);
+ assert.ok([...store.keys()].filter(k=>k.includes("tiktok-ordinary/v1/tick/")).length===8);
+ const blocked=structuredClone(entries[0]);blocked.record.fields.TikTok_Draft_Publish_ID="prior";
+ assert.equal(freshVideoEntryGate(blocked,now).ok,false);
 });

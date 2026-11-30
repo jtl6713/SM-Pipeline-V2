@@ -1,5 +1,6 @@
 import {restoredTikTokPhotoCount} from "./native-tiktok-restored-guard.mjs";
 import {ordinaryTikTokPhotoCount,ordinaryTikTokPhotoMatches} from "./ordinary-tiktok-photo-guard.mjs";
+import {WINDOWS_OUTAGE_RESUMED_AT} from "./windows-outage-control.mjs";
 import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 // #3159 fresh, already-approved video admission. Never a backlog drain.
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -23,6 +24,22 @@ const ms=v=>Date.parse(String(v||""));
 const has=v=>v!=null&&String(v).trim()!=="";
 const no=reason=>({ok:false,reason});
 export const TIKTOK_INBOX_LEAD_MS=15*60000;
+// New authenticated approvals remain ordinary even when their due window passes.
+// The historical recovery lane and prior provider evidence remain separate.
+export function ordinaryTikTokSchedule(record){
+ const f=record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt,due=ms(f.Scheduled_Post_Date),approved=ms(a?.approved_at);
+ return f.Platform==="TikTok"&&["TikTok Video","TikTok Slideshow"].includes(f.Platform_Output_Type)&&
+   (a?.tiktok_forward_schedule==="ordinary-tiktok-v1"||a?.tiktok_photo_package?.version==="ordinary-tiktok-photo-v1")&&
+   a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id)&&
+   a.output_record_id===record.id&&a.scheduled===true&&a.published===false&&
+   Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1&&a.profile_record_id===f.Content_Profile[0]&&
+   Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&ms(a.scheduled_for)===due&&
+   [HISTORICAL_RECEIPT,"Studio_3096_Historical_Qualification","Studio_3096_TikTok_Original_Links_v1","Studio_Overdue_MAE_Recovery_Receipt","SM_3159_Outage_MAE_Receipt",REVIEWED_REPAIR_KEY].every(k=>f[k]==null);
+}
+export function ordinaryTikTokTickKey(slot,profile,type){
+ if(!Number.isInteger(slot)||!id(profile)||!["TikTok Video","TikTok Slideshow"].includes(type))throw Error("invalid_ordinary_tiktok_lane");
+ return "studio/state/tiktok-ordinary/v1/tick/"+slot+"/"+profile+"/"+(type==="TikTok Video"?"video":"photo")+".json";
+}
 export function freshVideoRecordGate(record,nowMs=Date.now()){
   const f=record?.fields||{},route=routes.get(f.Platform_Output_Type),due=ms(f.Scheduled_Post_Date);
   const nativePhoto=f.Platform_Output_Type==="TikTok Slideshow",ordinaryPhoto=nativePhoto?ordinaryTikTokPhotoCount(record):0;
@@ -34,11 +51,11 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     renderingReviewHoldPresent(key=>f[key])||f.SM_2618_Creative_QA_Hold?.publishing_permitted===false)
     return no("fresh_approved_video_required");
   const originalHold=exactOriginalScheduledHold(record);
-  const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs);
+  const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs),ordinaryTiktok=ordinaryTikTokSchedule(record);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||nowMs-due>=300000))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;
@@ -76,7 +93,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const auditedRebook=historical?.state==="committed"&&(gate.reason==="audited_pre_schedule_hold_first_publish"||auditedYt0);
   if(!gate.eligible||!(["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason)||auditedRebook||generalized))return no(gate.reason);
   if(historical!=null&&!auditedRebook)return no("historical_mae_commit_unverified");
-  return {ok:true,due,target:route[1],backends:route[2],profile,...(tikTokCatchup?{tikTokCatchup:true}:{}),...(photoCount?{photoCount}:{}),...(ordinaryPhoto?{ordinaryPhoto:true}:{}),originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{}),...(generalized?{historicalRecovery:true}:{})};
+  return {ok:true,due,target:route[1],backends:route[2],profile,...(tikTokCatchup?{tikTokCatchup:true}:{}),...(photoCount?{photoCount}:{}),...(ordinaryPhoto?{ordinaryPhoto:true}:{}),...(ordinaryTiktok?{ordinaryTiktok:true}:{}),originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{}),...(generalized?{historicalRecovery:true}:{})};
 }
 export function freshVideoEntryGate(entry,nowMs=Date.now()){
   const r=entry?.row,record=entry?.record,g=freshVideoRecordGate(record,nowMs);
@@ -154,6 +171,7 @@ export function freshVideoMarker(entry,gate,at,budgetIndex=0){
     ...(gate.originalHold?{original_scheduled_hold:true}:{}),
     ...(gate.photoCount?{native_photo_count:gate.photoCount}:{}),
     ...(gate.ordinaryPhoto?{ordinary_tiktok_photo:true}:{}),
+    ...(gate.ordinaryTiktok?{ordinary_tiktok_lane:true}:{}),
     ...(gate.auditedRebook?{audited_mae_rebook:true}:{}),
     ...(gate.auditedYt0?{audited_yt0_preparation:true}:{}),
     ...(gate.tikTokCatchup?{tiktok_inbox_catchup_3466:true}:{}),

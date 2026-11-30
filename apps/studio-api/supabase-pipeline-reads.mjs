@@ -3563,7 +3563,8 @@ function tiktokReconcileClockFilters(options = {}) {
 }
 
 function tiktokReconcileOutputFilter(kind, options = {}) {
-  const quiet = "test_run_id=is.null&do_not_publish=eq.false&platform=eq.TikTok";
+  const ordinary=options.ordinaryOnly===true?"&or=(error_messages->SM_Factory_Supabase_Approval_Receipt->>tiktok_forward_schedule.eq.ordinary-tiktok-v1,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1)":"";
+  const quiet = "test_run_id=is.null&do_not_publish=eq.false&platform=eq.TikTok"+ordinary;
   const armed = "auto_publish_enabled=eq.true";
   const blankPublishId = blankErrorMessage("TikTok_Draft_Publish_ID");
   const hasPublishId = presentErrorMessage("TikTok_Draft_Publish_ID");
@@ -4019,6 +4020,7 @@ export async function listSupabaseDeskHealOutputs(env, {
   offset = 0,
   nowMs = undefined,
   requireAutoPublish = undefined,
+  ordinaryOnly = false,
   cutoffIso = "",
   contentAirtableId = "",
 } = {}) {
@@ -4042,7 +4044,7 @@ export async function listSupabaseDeskHealOutputs(env, {
         ? `order=error_messages->>TikTok_Draft_Last_Checked_At.${direction}.nullsfirst`
         : `order=output_number.${direction}.nullslast`;
   const select = deskHealSelect(kind);
-  const filterOptions = { nowMs, requireAutoPublish, cutoffIso, contentAirtableId };
+  const filterOptions = { nowMs, requireAutoPublish, ordinaryOnly, cutoffIso, contentAirtableId };
   if (kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     const matches = [];
     const pageSize = 40;

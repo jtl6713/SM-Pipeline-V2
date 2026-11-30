@@ -535,6 +535,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     published: false,
     ...(acceptedCreativeReview ? {creative_review:acceptedCreativeReview} : {}),
     ...(tiktokPhotoPackage ? {tiktok_photo_package:tiktokPhotoPackage} : {}),
+    ...(row.platform==="TikTok"&&!originalIntentRecovery&&RECORD_ID.test(String(approvedByUserRecordId||""))?{tiktok_forward_schedule:"ordinary-tiktok-v1"}:{}),
   };
   const galleryReadiness = nativeGalleryInitialReadiness(row, galleryProof);
   const fields = {
