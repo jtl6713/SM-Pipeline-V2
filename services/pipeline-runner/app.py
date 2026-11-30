@@ -519,6 +519,7 @@ def health():
             "recovery_image_upload_enabled": recovery_image_upload_allowed(),
             "recovery_image_classification_enabled": recovery_image_classification_allowed(),
             "recovery_a3_metadata_write_scoped": recovery_image_classification_allowed(),
+            "a3_durable_attempts": workload_governor.enabled(),
             "workload_governor_enabled": workload_governor.enabled(),
             "recovery_producer_only_enabled": workload_governor.producer_only_recovery_enabled(),
             "recovery_nonpublishing_media_stages": (
