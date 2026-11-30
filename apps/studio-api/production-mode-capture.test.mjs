@@ -61,8 +61,12 @@ test("ordinary PATCH strips a stale or forged mode and preserves canonical manua
   try {
     globalThis.fetch=async(url,init)=>{
       const href=String(url),method=String(init?.method||"GET").toUpperCase();
-      if(href.includes("/idea_candidates?")&&method==="GET") return response([{airtable_record_id:id,payload:{Candidate_Title:"Original",Candidate_ID:42},production_mode:"manual",production_source:"idea"}]);
-      if(method==="PATCH"&&href.includes("/idea_candidates?")) writes.push(JSON.parse(init.body));
+      if(href.includes("/idea_candidates?")&&method==="GET") return response([{airtable_record_id:id,updated_at:"2026-11-29T00:00:00Z",payload:{Candidate_Title:"Original",Candidate_ID:42},production_mode:"manual",production_source:"idea"}]);
+      if(method==="PATCH"&&href.includes("/idea_candidates?")) {
+        const body=JSON.parse(init.body); writes.push(body);
+        assert.match(href,/updated_at=eq\./);
+        return response([{airtable_record_id:id,updated_at:body.updated_at,payload:body.payload,production_mode:"manual",production_source:"idea"}]);
+      }
       return response([]);
     };
     const result=await studioSideTableCommit(enabled,"Idea Candidates","PATCH",id,JSON.stringify({fields:{Candidate_Title:"Edited",...sourceFields}}));
@@ -93,4 +97,25 @@ test("Vibe Cut typed capture round-trips without granting manual or AZ authority
   assert.deepEqual(projectIdeaProductionMode({production_mode:"automatic",production_source:"vibe_cut"},{}),fields);
   assert.deepEqual(projectIdeaProductionMode({production_mode:"manual",production_source:"vibe_cut"},fields),{});
   assert.throws(()=>newIdeaProductionCapture({...enabled,STUDIO_PRODUCTION_MODE_ROUTING:"true",STUDIO_PRODUCTION_EDITOR_GUARD:"true",STUDIO_MANUAL_IDEA_CREATE:"true"},"vibe_cut",{requestedMode:"manual",humanChoice:true}),/human Idea/);
+});
+
+test("candidate snapshot revision conflict cannot overwrite a racing listening change",async()=>{
+  const original=globalThis.fetch;
+  let writes=0;
+  try {
+    globalThis.fetch=async(url,init)=>{
+      const href=String(url),method=String(init?.method||"GET").toUpperCase();
+      if(href.includes("/idea_candidates?")&&method==="GET") return response([{airtable_record_id:id,updated_at:"2026-11-29T00:00:00Z",payload:{Candidate_Title:"Original",Studio_Candidate_Photo_Watch:{enabled:true}}}]);
+      if(method==="PATCH"&&href.includes("/idea_candidates?")) {
+        writes++;
+        assert.match(href,/updated_at=eq\./);
+        assert.equal(JSON.parse(init.body).payload.Studio_Candidate_Photo_Watch.enabled,true);
+        return response([]); // a newer candidate-only write won the CAS
+      }
+      if(method==="POST") assert.fail("must not retry a stale snapshot as an upsert");
+      return response([]);
+    };
+    await assert.rejects(()=>studioSideTableCommit(enabled,"Idea Candidates","PATCH",id,JSON.stringify({fields:{Candidate_Title:"Edited"}})),/revision changed or write unverified/);
+    assert.equal(writes,1);
+  } finally {globalThis.fetch=original;}
 });
