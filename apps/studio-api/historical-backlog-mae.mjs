@@ -1,3 +1,4 @@
+import {ownerReviewedMediaValid} from "./owner-reviewed-media-3096.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 // #3096: owner-authorized historical recovery; never applies to new production.
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
@@ -65,7 +66,7 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
     !Number.isFinite(ms(p.checked_at))||ms(p.checked_at)>nowMs||
     !Number.isFinite(ms(p.original_scheduled_at))||ms(p.original_scheduled_at)>=ms(HISTORICAL_CUTOFF)||
     !Number.isFinite(ms(p.original_approval_at))||ms(p.original_approval_at)>ms(p.original_scheduled_at)||
-    p.technical?.original_approved_revision!==true||p.technical?.full_decode!==true||
+    (p.technical?.original_approved_revision!==true&&!ownerReviewedMediaValid(r,p))||p.technical?.full_decode!==true||
     p.technical?.geometry_duration_audio!==true||p.technical?.source_ownership!==true||
     !Array.isArray(p.technical?.sha256)||!p.technical.sha256.length||
     p.technical.sha256.some(h=>!/^[a-f0-9]{64}$/.test(h)))
@@ -147,3 +148,5 @@ export function historicalRecordEvidence(record,nowMs){
  const profile=Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1?f.Content_Profile[0]:null;
  return historicalEvidence({row,record,profileId:profile,profileUuid:row.content_profile_id},nowMs,{committed:true});
 }
+
+
