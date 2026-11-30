@@ -4846,6 +4846,13 @@ export default {
           ctx.waitUntil(runStagedFreshVideoPublish(env,{ordinaryOnly:true})
             .then(result=>console.info("3466 ordinary TikTok admission",JSON.stringify(result)))
             .catch(()=>console.warn("3466 ordinary TikTok admission unavailable; no replay")));
+          // Poll only existing IDs, then send only confirmed, unnotified drafts.
+          // The runner's cooldowns and durable TTD3 claim remain authoritative.
+          ctx.waitUntil((async()=>{
+            const poll=await studioReconcileTiktokProcessing(env,{limit:4,ordinaryOnly:true,deferEmail:true});
+            const email=await studioReconcileTiktokDrafts(env,{limit:4,ordinaryOnly:true,guardedEmailOnly:true});
+            console.info("3466 ordinary TikTok continuation",JSON.stringify({poll,email}));
+          })().catch(()=>console.warn("3466 ordinary TikTok continuation unavailable")));
         }
         if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
           ctx.waitUntil(runStagedFreshVideoPublish(env)
