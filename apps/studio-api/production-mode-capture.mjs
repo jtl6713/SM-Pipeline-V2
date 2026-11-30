@@ -9,7 +9,7 @@ export function productionModeCaptureEnabled(env) {
   return env?.[PRODUCTION_MODE_CAPTURE_FLAG] === "true";
 }
 export function ideaProductionModeSelect(env) {
-  return productionModeCaptureEnabled(env) ? ",production_mode,production_source" : "";
+  return productionModeCaptureEnabled(env) || env?.STUDIO_IDEA_MODE_TRANSITION === "true" ? ",production_mode,production_source" : "";
 }
 
 // Only enable explicit human opt-in when the complete runtime boundaries
