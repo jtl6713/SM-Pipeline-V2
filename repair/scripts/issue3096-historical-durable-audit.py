@@ -9,7 +9,8 @@ def curl(url,method="GET",payload=None,authorized=True,extra=None):
     if authorized:args += ["-H","Authorization: Bearer "+os.environ["CLOUDFLARE_API_TOKEN"]]
     if payload is not None:args += ["-H","Content-Type: application/json","--data-binary","@-"]
     args += extra or []
-    result=subprocess.run(args,input=None if payload is None else json.dumps(payload),capture_output=True,text=True,timeout=40)
+    try:result=subprocess.run(args,input=None if payload is None else json.dumps(payload),capture_output=True,text=True,timeout=40)
+    except subprocess.TimeoutExpired:raise RuntimeError("audit_transport_unconfirmed") from None
     require(result.returncode==0,"audit_transport_unconfirmed")
     raw,status=result.stdout.rsplit(chr(10),1)
     return int(status),raw

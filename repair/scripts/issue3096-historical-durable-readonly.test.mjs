@@ -13,5 +13,8 @@ test('only fixed GET route reaches sixteen existing lane status reads and expose
  const result=await auditHistoricalLanes(new Request('https://audit/private'),env,targets,'/private');const body=await result.json();
  assert.equal(calls.length,16);assert.ok(calls.every(c=>c[1]==='GET'&&c[2]==='/status'));assert.equal(body.schedule_writes,0);assert.equal(body.provider_writes,0);
  assert.ok(!JSON.stringify(body).includes('never_export'));assert.ok(body.lanes.every(l=>l.lane_identity_verified));
+ assert.equal(body.lanes[0].reservations[0].scope_lane_matches,true);
+ assert.equal(body.lanes[1].reservations[0].scope_lane_matches,false);
+ assert.ok(body.lanes.every(l=>l.reservations.length===1));
  await assert.rejects(()=>auditHistoricalLanes(new Request('https://audit/private'),env,targets.slice(1),'/private'),/exact_frozen_scope/);
 });
