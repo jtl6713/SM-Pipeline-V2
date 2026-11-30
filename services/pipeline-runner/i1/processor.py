@@ -7,6 +7,8 @@ import json
 import re
 import os
 
+from config import production_mode_capture_enabled
+
 from airtable.client import AirtableClient
 from airtable.constants import CONTENT_PROFILES_TABLE, CONTENT_ITEMS_TABLE, SOURCE_CANDIDATES_TABLE
 from carousel.timeutil import chicago_now
@@ -82,7 +84,7 @@ def _candidate_fields(
         "Content_Profile": [profile_id],
         **_auto_photo_listen_fields(idea),
     }
-    if os.environ.get("STUDIO_PRODUCTION_MODE_CAPTURE") == "true":
+    if production_mode_capture_enabled():
         # Internal create marker; model/user JSON cannot choose a mode.
         fields["Studio_Production_Mode"] = "automatic"
         fields["Studio_Production_Source"] = "idea"
