@@ -193,3 +193,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-11-30 UTC — #3437 exact six legacy Drifter sources, normal screened and branded profile assignment through durable A3. No blind retries, hold release or publishing.
 
 2026-11-30 #3462: deploy one-shot historical fresh visual A3 recovery with durable marker, original identity, no policy retry and no hold/eligibility promotion; verify protected Runner health.
+
+2026-11-30 #3462 fast historical A3 recovery: three still classifiers, bounded authenticated local frame sampling, one exact archived video repair per source. Verify protected Runner health and no publish mutation.
