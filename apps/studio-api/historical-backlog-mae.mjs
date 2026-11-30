@@ -47,6 +47,9 @@ export function historicalSafety(entry,nowMs){
     b.SM_FB_Original_Photo_Stories_20261122||
     (has(r.publish_next_retry_at)&&(!Number.isFinite(ms(r.publish_next_retry_at))||ms(r.publish_next_retry_at)>nowMs)))
    return deny("historical_operation_requires_reconciliation");
+ if(["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"].some(k=>{
+   const value=f[k]??b[k];return has(value)&&(!Number.isFinite(ms(value))||ms(value)>=nowMs-3600000||ms(value)>=ms(HISTORICAL_CUTOFF));
+ }))return deny("historical_recent_operation_requires_reconciliation");
  if(!["Rendered","Native Photo Route"].includes(r.render_status)||!has(r.output_caption))
    return deny("historical_media_not_ready");
  return {ok:true};

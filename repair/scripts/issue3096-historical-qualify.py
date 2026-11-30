@@ -123,6 +123,8 @@ def preflight(r,t,profile,now):
     require(not any(b.get(k) for k in remote),"known_remote_or_active_operation")
     responses=[r.get("platform_publish_response"),r.get("platform_publish_response_text")]+[v for k,v in b.items() if k.endswith("Response_JSON")]
     require(all(v in (None,False,"","null","{}","[]",{},[]) for v in responses),"saved_response_requires_reconciliation")
+    for k in ["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"]:
+        if b.get(k):require(stamp(b[k])<min(now-3600,stamp("2026-11-29T23:00:00Z")),"recent_operation_requires_reconciliation")
     a=b.get("SM_Factory_Supabase_Approval_Receipt")
     if a is not None:
         require(a.get("authority")=="supabase" and a.get("output_record_id")==t["record_id"] and
@@ -138,6 +140,23 @@ def selftest():
         try:drive_id(url)
         except ValueError:pass
         else:raise AssertionError("untrusted_drive_origin_accepted")
+    t={"record_id":"recAAAAAAAAAAAAAA","output":9,"profile_id":"recT2rbKX3MF7cVFU","platform":"YouTube"}
+    r={"airtable_record_id":t["record_id"],"output_number":9,"platform":"YouTube","review_status":"Approved",
+      "output_status":"Approved for Publishing","publish_status":"Ready to Schedule","publish_method":"Automated",
+      "do_not_publish":False,"auto_publish_enabled":True,"scheduled_post_date":"2026-11-20T12:00:00Z",
+      "error_messages":{"Review_Decision_At":"2026-11-19T12:00:00Z","Review_Notes":"Studio Factory Batch Approval","Publish_Attempt_Count":3}}
+    assert preflight(r,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))=="2026-11-19T12:00:00Z"
+    import copy
+    for field,value in [("publish_hold_reason","owner"),("published_at","2026-11-20T12:00:00Z"),("do_not_publish",True),("auto_publish_enabled",False),("publish_retry_eligible",False)]:
+        negative=copy.deepcopy(r);negative[field]=value
+        try:preflight(negative,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))
+        except ValueError:pass
+        else:raise AssertionError("hold_or_publication_accepted")
+    for key in ["YouTube_Video_ID","Publish_Locked_By"]:
+        negative=copy.deepcopy(r);negative["error_messages"][key]="existing"
+        try:preflight(negative,t,t["profile_id"],stamp("2026-11-30T01:00:00Z"))
+        except ValueError:pass
+        else:raise AssertionError("active_operation_accepted")
     print("HISTORICAL_QUALIFICATION_SELFTEST=PASS")
 def main(args):
     selftest()
