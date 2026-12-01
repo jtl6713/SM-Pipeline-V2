@@ -1,0 +1,80 @@
+name: Issue 3159 upcoming technical evidence
+on:
+  pull_request:
+    paths: ['repair/scripts/issue3159-predue-evidence.py','repair/scripts/issue3096-historical-qualify.py','.github/workflows/issue3159-predue-evidence.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue3159-predue-evidence.py','.github/workflows/issue3159-predue-evidence.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '23 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('issue3159-predue-ci-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
+  cancel-in-progress: false
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m py_compile repair/scripts/issue3159-predue-evidence.py repair/scripts/issue3096-historical-qualify.py
+          python3 repair/scripts/issue3159-predue-evidence.py --core repair/scripts/issue3096-historical-qualify.py --self-test
+  evidence:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin and run bounded read-only source through existing Ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$OPS_TOKEN"
+          BASE=https://ops.chicagoshining.com
+          curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/catalog" -o /tmp/catalog.json
+          jq -e '.ok==true' /tmp/catalog.json >/dev/null
+          python3 - <<'PY'
+          import hashlib,json,os,re,pathlib
+          sha=os.environ['GITHUB_SHA'];run=os.environ['GITHUB_RUN_ID']
+          assert re.fullmatch(r'[a-f0-9]{40}',sha) and run.isdecimal()
+          cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+          for var,path in [('core','repair/scripts/issue3096-historical-qualify.py'),('audit','repair/scripts/issue3159-predue-evidence.py')]:
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              cmd+=f"${var}=Join-Path $env:TEMP 'predue-{run}-{var}.py';Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -OutFile ${var} -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath ${var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+=f"try{{& python -u $audit --core $core --commit '{sha}' --run '{run}';if($LASTEXITCODE -ne 0){{throw 'audit_failed'}}}}finally{{Remove-Item -LiteralPath $core,$audit -Force -ErrorAction SilentlyContinue}}"
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "admission unconfirmed; no replay"; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 280); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json,pathlib
+          job=json.loads(pathlib.Path('/tmp/status.json').read_text())['job']
+          lines=[l for l in job.get('log','').splitlines() if l.startswith('ISSUE3159_PREDUE_EVIDENCE=')]
+          assert job['status']=='ok' and len(lines)==1
+          result=json.loads(lines[0].split('=',1)[1])
+          assert result['output_writes']==result['provider_writes']==result['schedule_writes']==0 and result['publication_authorized'] is False and len(result['outcomes'])<=12
+          pathlib.Path('/tmp/evidence.json').write_text(json.dumps(result))
+          print(lines[0])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: predue-evidence
+          path: /tmp/evidence.json
+          retention-days: 30
