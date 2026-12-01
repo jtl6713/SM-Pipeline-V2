@@ -6,7 +6,7 @@ import {verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner} from "./ordi
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
 import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
-import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,FRESH_VIDEO_MAX_PER_TICK,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,FRESH_VIDEO_MAX_PER_TICK,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS,ORDINARY_FRESH_VIDEO_GRACE_MS } from "./staged-fresh-video-policy.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
@@ -76,7 +76,18 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   // Exact recovery candidates are already canonical, re-read and fenced
   // below. No date/approval writes and no broad future inventory scan.
   const catchupIds=ordinaryOnly?[]:historicalTikTokCatchupIds(at);
-  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list];
+  // Keep the original fresh/historical scan first. A separately bounded
+  // grace scan only adds newer authenticated approvals; it cannot starve
+  // the ordinary due slots or expand any historical/TikTok route.
+  let grace=[];
+  if(!ordinaryOnly&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED!=="true"){
+    try{
+      const older=new Date(Math.max(cutoff,at-ORDINARY_FRESH_VIDEO_GRACE_MS)).toISOString();
+      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&error_messages->SM_Factory_Supabase_Approval_Receipt->>actor_provenance=eq.authenticated_factory_submission&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+      if(Array.isArray(rows)&&rows.length<=20)grace=rows;
+    }catch{console.warn("3159 ordinary grace discovery unavailable");}
+  }
+  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list,...grace];
   const seen=new Set(),ordinaryResults=[];
   for(const item of candidates){
     if(seen.has(item.airtable_record_id))continue;
@@ -88,6 +99,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
       outcome=await lock(id,async()=>{
         const entry=await read(id),gate=freshVideoEntryGate(entry,now());
         if(!gate.ok)return {status:"skipped",reason:gate.reason};
+        if(now()-gate.due>=300000&&gate.ordinaryVideo&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED==="true")return {status:"skipped",reason:"ordinary_grace_disabled"};
         if(Boolean(gate.ordinaryTiktok)!==ordinaryOnly)return {status:"skipped",reason:"separate_ordinary_tiktok_lane"};
         if(gate.photoCount&&!gate.ordinaryPhoto&&!nativeEnabled)return {status:"skipped",reason:"restored_native_photo_disabled"};
         if(gate.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
@@ -117,6 +129,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         const result=await dispatch(latest,marker);
         await stamp(latest,result);
         return {status:result?.ok===false?"dispatch_unconfirmed_no_replay":"dispatch_returned",
+          ...(latestGate.ordinaryVideo&&enteredAt-latestGate.due>=300000?{ordinary_grace:true,late_ms:enteredAt-latestGate.due}:{}),
           output:latest.row.output_number,target:latestGate.target,skipped:result?.skipped||null};
       });
     }catch{return {status:"dispatch_unconfirmed_no_replay"};}
