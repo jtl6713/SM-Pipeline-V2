@@ -39,9 +39,17 @@ jobs:
           set -euo pipefail
           dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
           url="https://studio.chicagoshining.com/api/factory/outputs/recgeicEbdlbmQiv5/preview"
-          result=unverified; code=not_attempted; full=not_attempted; reason=none
+          result=unverified; code=not_attempted; full=not_attempted; reason=none; session=not_attempted; authz=unknown; review=unknown
           if [[ -n "$CF_ACCESS_CLIENT_ID" && -n "$CF_ACCESS_CLIENT_SECRET" ]];then
             args=(-sS --max-time 100 -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" -H 'Accept: video/mp4')
+            # Distinguish edge denial from Studio membership/permission denial without
+            # logging identity, JWT, credentials, or the raw session payload.
+            session=$(curl "${args[@]}" --max-filesize 131072 -H 'Accept: application/json' -o "$dir/session" -w '%{http_code}' 'https://studio.chicagoshining.com/api/session') || session=transport_error
+            if [[ "$session" == 200 || "$session" == 401 ]] && jq -e 'type == "object" and has("authenticated") and has("authorized")' "$dir/session" >/dev/null 2>&1; then
+              authz=$(jq -r 'if .authorized == true then "authorized" elif .authenticated == true then "membership_denied" else "identity_missing" end' "$dir/session")
+              review=$(jq -r 'if .permissions.outputs_review == true then "allowed" else "denied" end' "$dir/session")
+            fi
+            rm -f "$dir/session"
             code=$(curl "${args[@]}" --max-filesize 65536 -H 'Range: bytes=0-0' -o "$dir/r" -D "$dir/h" -w '%{http_code}' "$url") || code=transport_error
             if [[ "$code" == 206 ]];then
               tr -d '\r' < "$dir/h" > "$dir/headers"
@@ -61,12 +69,18 @@ jobs:
               fi
             else
               reason=$(grep -oE 'FACTORY_2618_[A-Z0-9_]+' "$dir/r" 2>/dev/null | head -1 || true)
-              if [[ -z "$reason" ]];then reason=authenticated_preview_http_failure;fi
+              if [[ -z "$reason" ]];then
+                if [[ "$code" == 403 && "$authz" == membership_denied ]];then reason=studio_membership_denied
+                elif [[ "$code" == 403 && "$authz" == identity_missing ]];then reason=studio_identity_missing
+                elif [[ "$code" == 403 && "$authz" == authorized && "$review" == denied ]];then reason=studio_review_permission_denied
+                elif [[ "$code" == 403 && "$session" == 403 && "$authz" == unknown ]];then reason=access_boundary_denied
+                else reason=authenticated_preview_http_failure;fi
+              fi
             fi
           else
             reason=service_identity_unavailable
           fi
           # Always publish the exact bounded result, including failures.
-          jq -n --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg result "$result" --arg code "$code" --arg full "$full" --arg reason "$reason" '{body:("Grand Central #10835 authenticated private Factory preview diagnostic. Run: "+$run+"; result="+$result+"; Range HTTP="+$code+"; full HTTP="+$full+"; reason="+$reason+". Verified means exact Range bytes, private no-store and full original SHA256. No output, approval, schedule, hold or provider writes. Not a public preview or visual UI acceptance.")}' > "$dir/comment.json"
+          jq -n --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg result "$result" --arg code "$code" --arg full "$full" --arg reason "$reason" --arg session "$session" --arg authz "$authz" --arg review "$review" '{body:("Grand Central #10835 authenticated private Factory preview diagnostic. Run: "+$run+"; result="+$result+"; Range HTTP="+$code+"; full HTTP="+$full+"; reason="+$reason+"; session HTTP="+$session+"; Studio authorization="+$authz+"; outputs_review="+$review+". Verified means exact Range bytes, private no-store and full original SHA256. No output, approval, schedule, hold or provider writes. Not a public preview or visual UI acceptance.")}' > "$dir/comment.json"
           curl -fsS --max-time 30 -X POST -H "Authorization: Bearer $GH_AUDIT_TOKEN" -H 'Content-Type: application/json' --data-binary @"$dir/comment.json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/3466/comments" -o /dev/null
           test "$result" = verified
