@@ -79,6 +79,7 @@ def test_inline_samples_never_write_public_frames(tmp_path, monkeypatch):
     assert all(v.startswith("data:image/jpeg;base64,") for v in result["frames"])
     assert not list(frames.iterdir())
     assert not list(work.iterdir())
+    assert frame_app._private_scratch().report()["counts"] == {"deleted": 1}
     assert original.read_bytes() == b"original"
 
 
@@ -101,6 +102,8 @@ def test_inline_failure_leaves_no_public_frames(tmp_path, monkeypatch):
     assert not result["frames"]
     assert not list(frames.iterdir())
     assert not list(work.iterdir())
+    assert frame_app._private_scratch().report()["counts"] == {"failed": 1}
+    assert not frame_app._private_scratch().report()["eligible"]
 
 
 def test_legacy_url_delivery_uses_opaque_confined_job_token(tmp_path, monkeypatch):

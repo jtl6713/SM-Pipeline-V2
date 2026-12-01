@@ -13,6 +13,7 @@ from flask import Flask, request, jsonify, send_from_directory
 
 from image_metadata import extract_image_metadata
 from scratch_ttl import env_hours, env_int, is_safe_job_id, remove_job_dir, start_hourly_sweep, sweep_root
+from private_scratch import PrivateScratch
 
 APP_PORT = int(os.environ.get("PORT", "3334"))
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
@@ -27,6 +28,12 @@ FRAME_DIR.mkdir(parents=True, exist_ok=True)
 app = Flask(__name__)
 _active_jobs: set[str] = set()
 _active_lock = threading.Lock()
+
+
+def _private_scratch():
+    # Sibling root is outside legacy WORK_DIR and the sidecar TTL targets.
+    return PrivateScratch(WORK_DIR.parent / "extractor-private-scratch-v1",
+                          failure_hours=env_hours("FRAME_EXTRACTOR_FAILED_RETENTION_HOURS", 48))
 
 
 def run_cmd(cmd):
@@ -186,6 +193,7 @@ def health():
         "frame_selection_modes": ["even", "scene", "hybrid"],
         "supports_image_metadata": True,
         "supports_inline_frames": True,
+        "supports_private_scratch_ledger": True,
         "scratch_ttl_hours": SCRATCH_TTL_HOURS,
     })
 
@@ -224,12 +232,18 @@ def extract():
     job_id = uuid.uuid4().hex
     video_path = WORK_DIR / f"{job_id}.mp4"
     job_frame_dir = FRAME_DIR / job_id
-    if not inline:
-        job_frame_dir.mkdir(parents=True, exist_ok=True)
+    scratch = _private_scratch() if inline else None
+    reserved = False
+    success = False
     with _active_lock:
         _active_jobs.add(job_id)
 
     try:
+        if scratch is not None:
+            video_path = scratch.reserve(job_id)
+            reserved = True
+        else:
+            job_frame_dir.mkdir(parents=True, exist_ok=True)
         download_file(download_url, video_path)
         duration = ffprobe_duration_seconds(video_path)
 
@@ -275,6 +289,7 @@ def extract():
         while frames and len(frames) < slot_count:
             frames.append(frames[-1])
 
+        success = True
         return jsonify({
             "ok": True,
             "record_id": record_id,
@@ -305,13 +320,19 @@ def extract():
         }), 200
 
     finally:
-        with _active_lock:
-            _active_jobs.discard(job_id)
         try:
-            if video_path.exists():
+            if scratch is not None:
+                if reserved:
+                    scratch.release(job_id, success=success)
+                    if success:
+                        scratch.cleanup(job_id)
+            elif video_path.exists():
                 video_path.unlink()
         except Exception:
-            pass
+            app.logger.exception("Extractor scratch release failed; retained for review")
+        finally:
+            with _active_lock:
+                _active_jobs.discard(job_id)
 
 
 @app.post("/image-metadata")
@@ -371,7 +392,9 @@ def _active_job_ids() -> set[str]:
 @app.post("/cleanup/sweep")
 def cleanup_sweep():
     payload = request.get_json(silent=True) or {}
-    dry_run = request.method == "GET" or bool(payload.get("dry_run"))
+    # Legacy public URLs/work are unverified; neither an age nor this route
+    # grants deletion authorization. Managed copies have their own ledger.
+    dry_run = True
     with _active_lock:
         active = set(_active_jobs)
     frames_report = sweep_root(
@@ -394,6 +417,7 @@ def cleanup_sweep():
         "dry_run": dry_run,
         "frames": frames_report,
         "work": work_report,
+        "private_scratch": _private_scratch().sweep(limit=SCRATCH_SWEEP_MAX_JOBS, dry_run=True),
     })
 
 
@@ -417,12 +441,7 @@ def cleanup_job(job_id: str):
 
 if __name__ == "__main__":
     start_hourly_sweep(
-        lambda: sweep_root(
-            FRAME_DIR,
-            ttl_hours=SCRATCH_TTL_HOURS,
-            active_ids=_active_job_ids(),
-            max_jobs=SCRATCH_SWEEP_MAX_JOBS,
-        ),
+        lambda: _private_scratch().sweep(limit=SCRATCH_SWEEP_MAX_JOBS, dry_run=False),
         interval_seconds=env_int("FRAME_EXTRACTOR_SWEEP_INTERVAL_SECONDS", 3600),
     )
     app.run(host="0.0.0.0", port=APP_PORT)
