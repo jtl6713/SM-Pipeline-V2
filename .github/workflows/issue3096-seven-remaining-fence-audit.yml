@@ -92,7 +92,9 @@ jobs:
                 if(!res.ok)throw Error('lane_unverified');
                 const lane=await res.json();
                 if(lane.ok!==true||lane.schema!=='studio.schedule-reservation-lane.1'||lane.lane?.content_profile_id!==profile||lane.lane?.platform!==platform)throw Error('lane_identity_unverified');
-                rows.push({output:n,fence_observation:h?'present':'not_found',checked_this_hour:!!checked,quarantine:!!lane.quarantine,lane_busy:!!lane.lock?.owner_operation_id,exact_active:lane.active_reservation?.platform_output_record_id===rid,exact_committed:!!lane.recent_reservations?.some(x=>x.platform_output_record_id===rid)});}
+                rows.push({output:n,fence_observation:h?'present':'not_found',checked_this_hour:!!checked,quarantine:!!lane.quarantine,lane_busy:!!lane.lock?.owner_operation_id,exact_active:lane.active_reservation?.platform_output_record_id===rid,exact_committed:!!lane.recent_reservations?.some(x=>x.platform_output_record_id===rid),
+                exact_ledger:lane.active_reservation?.platform_output_record_id===rid?{
+                  reservation_id:lane.active_reservation.reservation_id,owner_operation_id:lane.lock?.owner_operation_id,lock_state:lane.lock?.state,active_state:lane.active_reservation.state,action:lane.active_reservation.action,committed:lane.active_reservation.committed,previous_iso:lane.active_reservation.previous_iso,selected_iso:lane.active_reservation.selected_iso,commit_started_timestamp:lane.active_reservation.commit_started_timestamp,external_commit_possible:lane.lock?.external_commit_possible,lease_expired:lane.lock?.lease_expired,lock_generation:lane.lock?.fencing_generation,active_generation:lane.active_reservation.fencing_generation,quarantine_generation:lane.quarantine?.fencing_generation,recovery_probe:lane.active_reservation.recovery_probe||null}:null});}
               catch{rows.push({output:n,fence_observation:'unverified'});}
             }
             return Response.json({read_only:true,rows},{headers:{'Cache-Control':'no-store'}});
