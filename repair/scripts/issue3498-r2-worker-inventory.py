@@ -11,7 +11,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit, unquote
+from urllib.parse import urlsplit
 
 ORIGIN = "https://chicagoshining-r2-upload.joseph-t-logan.workers.dev"
 VERSION = "1.3.2-lifecycle-readonly-pagination"
@@ -63,10 +63,12 @@ def preview_paths(value):
 
 def owner_index_add(index,table,row):
     if table not in ("platform_outputs","production_requests","studio_media_transfer_queue"):return
+    # Retain only small ownership fields, not large scene plans or payloads.
+    reduced={k:row.get(k) for k in ("id","airtable_record_id","studio_preview_url","final_file_url","published_at","platform_post_url","remotion_job_id","source_media_asset_id","generated_media_asset_id")}
     for field in ("id","airtable_record_id"):
         alias=row.get(field)
         if isinstance(alias,str) and alias:
-            index.setdefault(table,{}).setdefault(alias,{})[row["id"]]=row
+            index.setdefault(table,{}).setdefault(alias,{})[row["id"]]=reduced
 
 def exact_owner(index,table,alias):
     hits=index.get(table,{}).get(alias,{})
@@ -76,7 +78,7 @@ def lineage_evidence(key,index,complete):
     # Producer grammar, not a claim of deletion eligibility. Never infer ownership
     # from a partial scan, numeric UI ID, filename fragment, or provider fallback.
     if not complete:return "canonical_scan_incomplete"
-    m=re.fullmatch(r"studio/previews/([A-Za-z0-9_-]+)/jobs/([A-Za-z0-9_.-]+)\\.mp4",key)
+    m=re.fullmatch(r"studio/previews/([A-Za-z0-9_-]+)/jobs/([A-Za-z0-9_.-]+)\.mp4",key)
     if m:
         row=exact_owner(index,"platform_outputs",m[1])
         if not row:return "revision_owner_missing_or_ambiguous"
@@ -88,7 +90,7 @@ def lineage_evidence(key,index,complete):
         if not row.get("published_at") or not row.get("platform_post_url"):
             return "revision_owner_not_verified_published"
         return "revision_published_owner_other_preview_final_readback_required"
-    m=re.fullmatch(r"studio/previews/item4/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)\\.[A-Za-z0-9]+",key)
+    m=re.fullmatch(r"studio/previews/item4/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)\.[A-Za-z0-9]+",key)
     if m:
         req=exact_owner(index,"production_requests",m[1])
         transfer=exact_owner(index,"studio_media_transfer_queue",m[2])
@@ -336,6 +338,9 @@ def self_test():
     assert lineage_evidence("studio/previews/unknown/jobs/old.mp4",index,True)=="revision_owner_missing_or_ambiguous"
     owner_index_add(index,"platform_outputs",{**row,"id":"second"})
     assert lineage_evidence(key,index,True)=="revision_owner_missing_or_ambiguous"
+    owner_index_add(index,"production_requests",{"id":"request"})
+    owner_index_add(index,"studio_media_transfer_queue",{"id":"transfer","source_media_asset_id":"source","generated_media_asset_id":"generated"})
+    assert lineage_evidence("studio/previews/item4/request/transfer.jpg",index,True)=="item4_shared_dependency_and_identity_readback_required"
     print("reference and canonical lineage fixtures passed")
 
 if __name__=="__main__":
