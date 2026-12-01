@@ -8,3 +8,5 @@
 2026-12-01 UTC: #3096 qualify four original Meta galleries with 20 verified restored links (#3515 30de24e259592616f381d529a1eea8c0ef40f280); full independent media/history qualification, normal atomic MAE only, no blind provider send or fence bypass.
 
 2026-12-01 UTC — #3096 reserve up to ten of existing fifty evidence checks for newly missed approved slots; four newly overdue legacy videos #6087/#6517/#6533/#6660 have reached the 20 minute grace cutoff. Remaining budget continues archive rotation. No change to proof, retry, fence, publication or MAE admission rules.
+
+2026-12-01 UTC 03:23 — #3096 new evening overdue arrivals #9697/#9698/#1780/#6091/#6537. Existing full guarded qualification; no publish or retry overrides. Current user Home baseline 60.
