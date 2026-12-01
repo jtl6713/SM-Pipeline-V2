@@ -1,5 +1,5 @@
 const SERVICE = "chicagoshining-r2-upload";
-const VERSION = "1.3.1-story-audio-read";
+const VERSION = "1.3.2-lifecycle-readonly-pagination";
 const LEGACY_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 const ALLOWED_PREFIXES = ["publish/", "studio/previews/"];
 // Authenticated Studio post-publish release may delete pointed-at production keys.
@@ -47,7 +47,7 @@ export default {
       }
 
       if (request.method === "GET" && url.pathname === "/lifecycle/report") {
-        return json(await reportPrefix(bucket, url.searchParams.get("prefix") || ""));
+        return json(await reportPrefix(bucket, url.searchParams.get("prefix") || "", url.searchParams.get("cursor") || ""));
       }
 
       if (request.method === "GET" && url.pathname === "/lifecycle/object") {
@@ -163,15 +163,23 @@ function objectRecord(object) {
   };
 }
 
-async function reportPrefix(bucket, rawPrefix) {
+async function reportPrefix(bucket, rawPrefix, cursor = "") {
   const prefix = normalizeKey(rawPrefix);
   if (!prefix) return { ok: false, error: "Missing prefix" };
   if (!prefixAllowed(prefix, ALLOWED_PREFIXES)) return { ok: false, error: "Prefix not allowed" };
+  // Opaque provider cursor, never used as a key or deletion authority.
+  if (typeof cursor !== "string" || cursor.length > 4096 || /[\x00-\x1f\x7f]/.test(cursor)) {
+    return { ok: false, error: "Invalid inventory cursor" };
+  }
   const listed = await bucket.list({
     prefix,
     limit: MAX_LIST,
+    ...(cursor ? {cursor} : {}),
     include: ["customMetadata", "httpMetadata"],
   });
+  if (listed.truncated && (typeof listed.cursor !== "string" || !listed.cursor || listed.cursor === cursor || listed.cursor.length > 4096)) {
+    return { ok: false, error: "Inventory continuation unverified" };
+  }
   const objects = (listed.objects || []).map(objectRecord);
   return {
     ok: true,
@@ -179,6 +187,7 @@ async function reportPrefix(bucket, rawPrefix) {
     version: VERSION,
     prefix,
     truncated: Boolean(listed.truncated),
+    next_cursor: listed.truncated ? listed.cursor : null,
     count: objects.length,
     ttl_policy: PUBLISH_TTL_POLICY,
     objects,
