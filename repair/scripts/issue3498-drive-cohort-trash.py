@@ -1,0 +1,160 @@
+"""Digest-pinned historical duplicate cohort, max 25 per invocation. Never empty trash.
+Activation requires explicit owner approval of this exact manifest; PR merge is the activation gate.
+"""
+import datetime,hashlib,importlib.util,json,os,re,sys
+from pathlib import Path
+APPROVED="a744c6804b0e916d732869b5c40813ad697f9329beae500b66fc2a37a8f4d0c4"
+EXPECTED_BYTES=1385844452
+EXPECTED_COUNT=3096
+BATCH_SIZE=25
+def emit(kind,data):print("TRASH3498_"+kind+"="+json.dumps(data,separators=(",",":")),flush=True)
+def require(ok,reason):
+    if not ok:raise RuntimeError(reason)
+def load_manifest(path):
+    raw=path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==APPROVED,"manifest_digest_mismatch")
+    m=json.loads(raw)
+    require(m.get("schema")==1 and m.get("provider")=="google_drive" and m.get("action")=="recoverable_trash_only" and m.get("approved") is False and m.get("scope")=="historical_uncatalogued_exact_duplicate_review","manifest_scope_invalid")
+    require(m.get("max_execution_batch")==BATCH_SIZE,"manifest_batch_limit_invalid")
+    pairs=m.get("pairs")
+    require(isinstance(pairs,list) and len(pairs)==EXPECTED_COUNT and sum(p["bytes"] for p in pairs)==EXPECTED_BYTES,"approved_batch_mismatch")
+    ids=[p["trash_file_id"] for p in pairs]
+    require(len(set(ids))==EXPECTED_COUNT and not set(ids)&{p["retain_file_id"] for p in pairs},"survivor_overlap")
+    for p in pairs:
+        require(all(re.fullmatch(r"[A-Za-z0-9_-]{10,200}",p[k]) for k in ("trash_file_id","retain_file_id","retain_catalog_id")) and p.get("no_literal_reference_in_snapshot") is True,"manifest_identity_invalid")
+        require(re.fullmatch(r"[a-f0-9]{64}",p["sha256"]) and re.fullmatch(r"[a-f0-9]{32}",p["md5"]) and type(p["bytes"]) is int and p["bytes"]>0,"manifest_checksum_invalid")
+    return m
+def select_batch(pairs,index):
+    require(type(index) is int and 0<=index<(EXPECTED_COUNT+BATCH_SIZE-1)//BATCH_SIZE,"batch_index_invalid")
+    batch=pairs[index*BATCH_SIZE:(index+1)*BATCH_SIZE]
+    require(0<len(batch)<=BATCH_SIZE,"batch_size_invalid")
+    return batch
+def meta(drive,fid):
+    r=drive.get("https://www.googleapis.com/drive/v3/files/"+fid,params={"fields":"id,mimeType,size,md5Checksum,sha256Checksum,modifiedTime,parents,trashed,capabilities(canTrash),shared","supportsAllDrives":"true"},timeout=20,allow_redirects=False)
+    require(r.status_code==200,"drive_metadata_unavailable")
+    x=r.json();require(x.get("id")==fid,"drive_identity_mismatch")
+    return x
+def matches(x,p,folder,trash):
+    return (x.get("parents")==[folder] and x.get("trashed") is False and x.get("mimeType")==p["mime"]
+        and str(x.get("size"))==str(p["bytes"]) and x.get("sha256Checksum")==p["sha256"] and x.get("md5Checksum")==p["md5"]
+        and x.get("modifiedTime")==p["trash_modified" if trash else "retain_modified"]
+        and (not trash or (x.get("shared") is False and (x.get("capabilities") or {}).get("canTrash") is True)))
+def owner_ok(rows,p,inventory):
+    keep=rows.get(p["retain_file_id"],[])
+    return p["trash_file_id"] not in rows and len(keep)==1 and keep[0]["id"]==p["retain_catalog_id"] and inventory.variant(keep[0]) and keep[0].get("active") is True and keep[0].get("do_not_use") is not True
+def read_owner(db,p,inventory):
+    r=db.get(inventory.CANONICAL+"/rest/v1/media_assets",params={"select":"id,google_drive_file_id,active,do_not_use,metadata","google_drive_file_id":"in.("+p["trash_file_id"]+","+p["retain_file_id"]+")","limit":"3"},timeout=15,allow_redirects=False)
+    require(r.status_code==200,"catalog_read_unavailable")
+    rows={}
+    for row in r.json():rows.setdefault(row["google_drive_file_id"],[]).append(row)
+    require(owner_ok(rows,p,inventory),"catalog_identity_changed")
+def census(db,pairs,inventory):
+    rows,count=inventory.catalog(db)
+    records={p["trash_file_id"]:{"bytes":p["bytes"],"md5_present":True} for p in pairs}
+    for p in pairs:require(owner_ok(rows,p,inventory),"catalog_owner_changed")
+    coverage,hits=inventory.consumer_census(db,records,rows)
+    require(coverage["complete_pagination"] is True,"consumer_coverage_incomplete")
+    require(not any(hits.get(p["trash_file_id"]) for p in pairs),"candidate_reference_detected")
+    return count
+def append(handle,event,**data):
+    handle.write(json.dumps({"event":event,"at":datetime.datetime.now(datetime.timezone.utc).isoformat(),**data},separators=(",",":"))+"\n")
+    handle.flush();os.fsync(handle.fileno())
+def main():
+    import requests
+    from dotenv import dotenv_values
+    require(len(sys.argv)==3 and re.fullmatch(r"[0-9]{1,3}",sys.argv[2]),"inventory_source_and_batch_required")
+    index=int(sys.argv[2])
+    spec=importlib.util.spec_from_file_location("inventory",sys.argv[1]);inventory=importlib.util.module_from_spec(spec);spec.loader.exec_module(inventory)
+    dest=Path.cwd()/"Deployment Logs"/"Asset Purge Review"
+    manifest=load_manifest(dest/("drive-3498-review-"+APPROVED+".json"))
+    pairs=select_batch(manifest["pairs"],index);folder=inventory.FOLDERS["studio_variants"]
+    batch_bytes=sum(p["bytes"] for p in pairs);batch_count=len(pairs)
+    require(manifest["folder_id"]==folder,"folder_scope_mismatch")
+    journal=dest/("drive-3498-trash-"+APPROVED+"-batch-"+str(index).zfill(3)+".jsonl")
+    # A prior incomplete batch, even from an earlier workflow, blocks all further
+    # mutations. A complete batch is never reissued. No auto recovery of ambiguous
+    # partial provider writes; inspect its journal and reconcile separately.
+    for previous in dest.glob("drive-3498-trash-"+APPROVED+"-batch-*.jsonl"):
+        events=[json.loads(line) for line in previous.read_text(encoding="utf-8").splitlines()]
+        require(bool(events) and events[-1].get("event")=="verified_complete","prior_batch_incomplete")
+    if journal.exists():
+        emit("PASS",{"manifest_sha256":APPROVED,"batch_index":index,"already_completed":True,"newly_trashed":0,"permanent_deleted":0})
+        return
+    # Exclusive local claim. Never silently replay a partial provider mutation.
+    with journal.open("x",encoding="utf-8") as log:
+        append(log,"approved_intent",manifest_sha256=APPROVED,batch_index=index,count=batch_count,bytes=batch_bytes,action="recoverable_trash_only")
+        env=dotenv_values(Path.cwd()/"Services"/"pipeline-runner"/"service"/".env")
+        require(str(env.get("SUPABASE_URL") or "").rstrip("/")==inventory.CANONICAL,"wrong_project")
+        key=str(env.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+        require(bool(key),"catalog_auth_unavailable")
+        creds={k:str(env.get(k) or "").strip() for k in ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN")}
+        require(all(creds.values()),"oauth_config_unavailable")
+        with requests.Session() as db,requests.Session() as drive:
+            db.trust_env=False;drive.trust_env=False
+            db.headers.update({"apikey":key,"Authorization":"Bearer "+key})
+            token=inventory.parsed(drive.post("https://oauth2.googleapis.com/token",data={"client_id":creds["GOOGLE_CLIENT_ID"],"client_secret":creds["GOOGLE_CLIENT_SECRET"],"refresh_token":creds["GOOGLE_REFRESH_TOKEN"],"grant_type":"refresh_token"},timeout=30,allow_redirects=False),"oauth").get("access_token")
+            require(isinstance(token,str) and bool(token),"oauth_token_unavailable")
+            drive.headers.update({"Authorization":"Bearer "+token})
+            count=census(db,pairs,inventory)
+            for p in pairs:
+                require(matches(meta(drive,p["trash_file_id"]),p,folder,True),"candidate_preflight_changed")
+                require(matches(meta(drive,p["retain_file_id"]),p,folder,False),"survivor_preflight_changed")
+            append(log,"preflight_pass",catalog_rows=count)
+            emit("PREFLIGHT",{"manifest_sha256":APPROVED,"batch_index":index,"count":batch_count,"bytes":batch_bytes,"references_detected":0,"atomic":False})
+            moved=[]
+            try:
+                for p in pairs:
+                    read_owner(db,p,inventory)
+                    require(matches(meta(drive,p["retain_file_id"]),p,folder,False),"survivor_changed")
+                    require(matches(meta(drive,p["trash_file_id"]),p,folder,True),"candidate_changed")
+                    append(log,"trash_intent",pair=p)
+                    # Include ambiguous outcomes in rollback reconciliation.
+                    moved.append(p)
+                    result=drive.patch("https://www.googleapis.com/drive/v3/files/"+p["trash_file_id"],params={"supportsAllDrives":"true","fields":"id,trashed"},json={"trashed":True},timeout=25,allow_redirects=False)
+                    require(result.status_code==200,"trash_http_unverified")
+                    d=result.json();require(d.get("id")==p["trash_file_id"] and d.get("trashed") is True,"trash_response_unverified")
+                    require(meta(drive,p["trash_file_id"]).get("trashed") is True,"trash_readback_unverified")
+                    require(matches(meta(drive,p["retain_file_id"]),p,folder,False),"survivor_readback_changed")
+                    append(log,"trash_verified",file_id=p["trash_file_id"])
+                count=census(db,pairs,inventory)
+                for p in pairs:
+                    require(meta(drive,p["trash_file_id"]).get("trashed") is True,"final_trash_unverified")
+                    require(matches(meta(drive,p["retain_file_id"]),p,folder,False),"final_survivor_unverified")
+                append(log,"verified_complete",batch_index=index,count=len(moved),bytes=batch_bytes,catalog_rows=count)
+                emit("PASS",{"manifest_sha256":APPROVED,"batch_index":index,"trashed":len(moved),"bytes_in_trash":batch_bytes,"retained_copies_verified":len(pairs),"catalog_mutations":0,"permanent_deleted":0,"quota_reclaimed_verified":0,"post_dependency_scan_complete":True,"snapshot_atomic":False})
+            except Exception:
+                failures=0
+                for p in reversed(moved):
+                    try:
+                        d=meta(drive,p["trash_file_id"])
+                        if d.get("trashed") is True:
+                            q=drive.patch("https://www.googleapis.com/drive/v3/files/"+p["trash_file_id"],params={"supportsAllDrives":"true","fields":"id,trashed"},json={"trashed":False},timeout=25,allow_redirects=False)
+                            require(q.status_code==200 and meta(drive,p["trash_file_id"]).get("trashed") is False,"restore_unverified")
+                        else:require(d.get("trashed") is False,"restore_state_unknown")
+                        append(log,"rollback_verified",file_id=p["trash_file_id"])
+                    except Exception:
+                        failures+=1;append(log,"rollback_unverified",file_id=p["trash_file_id"])
+                emit("ROLLBACK",{"batch_index":index,"attempted":len(moved),"unverified":failures})
+                raise
+def self_test():
+    p={"mime":"image/jpeg","bytes":7,"sha256":"a"*64,"md5":"b"*32,"trash_modified":"date","retain_modified":"date"}
+    m={"parents":["folder"],"trashed":False,"mimeType":"image/jpeg","size":"7","sha256Checksum":"a"*64,"md5Checksum":"b"*32,"modifiedTime":"date","shared":False,"capabilities":{"canTrash":True}}
+    assert matches(m,p,"folder",True)
+    assert not matches({**m,"shared":True},p,"folder",True)
+    assert not matches({**m,"sha256Checksum":"c"*64},p,"folder",True)
+    assert not matches({**m,"trashed":True},p,"folder",False)
+    cohort=list(range(EXPECTED_COUNT))
+    assert len(select_batch(cohort,0))==25 and select_batch(cohort,123)==list(range(3075,3096))
+    try:select_batch(cohort,124)
+    except RuntimeError:pass
+    else:raise AssertionError("out of range batch accepted")
+    assert sum(len(select_batch(cohort,i)) for i in range(124))==EXPECTED_COUNT
+    print("trash identity and bounded cohort fixtures passed")
+if __name__=="__main__":
+    try:
+        if sys.argv[1:]==["--self-test"]:self_test()
+        else:main()
+    except Exception as e:
+        reason=str(e) if isinstance(e,RuntimeError) and re.fullmatch(r"[a-z0-9_]{1,100}",str(e)) else type(e).__name__
+        emit("ERROR",{"reason":reason})
+        raise SystemExit(1)
