@@ -53,7 +53,7 @@ def inspect(q,g,t):
     p=q.one("content_profiles",{"id":"eq."+r["content_profile_id"]},"id,airtable_record_id")
     require(r["output_number"]==t["output"] and p["airtable_record_id"]==t["profile_id"] and r["platform"]==t["platform"],"frozen_identity_changed")
     require(r["platform_output_type"]=={"Instagram":"Instagram Carousel","Facebook":"Facebook Photo Set"}[t["platform"]] and r["render_status"]=="Native Photo Route" and r["review_status"]=="Approved" and r["output_status"]=="Approved for Publishing","original_approval_or_type_unverified")
-    require(r.get("auto_publish_enabled") is True and r.get("publish_retry_eligible") is False and r.get("do_not_publish") is False and not any(r.get(k) for k in ("test_run_id","published_at","platform_post_url","publish_hold_reason")),"protected_output")
+    require(r.get("auto_publish_enabled") is False and r.get("publish_retry_eligible") is False and r.get("do_not_publish") is False and not any(r.get(k) for k in ("test_run_id","published_at","platform_post_url","publish_hold_reason")),"protected_output")
     b=r.get("error_messages") or {}
     approved=b.get("Review_Decision_At") or (b.get("SM_Factory_Supabase_Approval_Receipt") or {}).get("approved_at")
     require(approved==t["approval"] and q.stamp(approved)<=q.stamp(r["scheduled_post_date"])<q.stamp(q.qualification_clock()),"original_approval_time_unverified")
@@ -97,7 +97,7 @@ def inspect(q,g,t):
         sources.append({"order":i,"family":family,"drive_id":fid,"public_url":url,"public_sha256":q.sha(data),"drive_sha256":q.sha(raw),"drive_public_identical":same,"lettered":c.get("lettered") is True})
     latest=q.one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
     require(all(latest.get(k)==r.get(k) for k in q.CAS) and sorted(links(),key=lambda x:x["airtable_record_id"])==sorted(original_links,key=lambda x:x["airtable_record_id"]),"canonical_revision_changed")
-    return {"updated_at":r["updated_at"],"original_approval":approved,"selected_count":len(clips),"sources":sources,"retry_disabled":r.get("publish_retry_eligible") is False,"youtube_stage":r.get("youtube_stage"),"canonical_revision_unchanged":True,"source_geometry_verified":True,"all_drive_public_bytes_identical":all(s["drive_public_identical"] for s in sources),"publication_admission":False}
+    return {"updated_at":r["updated_at"],"original_approval":approved,"selected_count":len(clips),"sources":sources,"retry_disabled":r.get("publish_retry_eligible") is False,"automation_disabled":r.get("auto_publish_enabled") is False,"youtube_stage":r.get("youtube_stage"),"canonical_revision_unchanged":True,"source_geometry_verified":True,"all_drive_public_bytes_identical":all(s["drive_public_identical"] for s in sources),"publication_admission":False}
 
 def matched(value,rid):
     if isinstance(value,str):return rid in value
