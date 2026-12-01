@@ -38,7 +38,7 @@ jobs:
               def redirect_request(self,*args,**kwargs): return None
           p=urlsplit(url)
           assert p.scheme=='https' and p.netloc=='media.chicagoshining.com' and not p.query and not p.fragment
-          with build_opener(NoRedirect()).open(Request(url,method='GET',headers={'Accept':'image/jpeg'}),timeout=20) as res:
+          with build_opener(NoRedirect()).open(Request(url,method='GET',headers={'Accept':'image/jpeg','User-Agent':'SM-Pipeline-3096-CDN-Audit/1.0'}),timeout=20) as res:
               assert res.status==200 and res.url==url and res.headers.get_content_type()=='image/jpeg'
               data=res.read(5*1024*1024+1)
           assert 0<len(data)<=5*1024*1024
