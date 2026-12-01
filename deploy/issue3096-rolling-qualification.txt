@@ -4,3 +4,5 @@
 2026-11-30 #3096: second all-platform bounded recovery batch following 46 verified MAE commits; newly overdue inventory only.
 2026-11-30 #3096: third protected all-platform recovery batch; prior 50 evaluated, 19 qualified, next rotated inventory includes untested overdue outputs.
 2026-11-30 #3096: drain remaining rotated candidate inventory after 22 verified second/third batch reservations; unchanged protected guards.
+
+2026-12-01 UTC: #3096 qualify four original Meta galleries with 20 verified restored links (#3515 30de24e259592616f381d529a1eea8c0ef40f280); full independent media/history qualification, normal atomic MAE only, no blind provider send or fence bypass.
