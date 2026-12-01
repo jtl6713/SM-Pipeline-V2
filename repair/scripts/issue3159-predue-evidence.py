@@ -30,7 +30,12 @@ def worklist(rows,now,limit=12):
         due=datetime.fromisoformat(r["scheduled_post_date"].replace("Z","+00:00")).timestamp()
         if not now<due<=now+48*3600: raise ValueError("invalid_upcoming_scope")
         b=r.get("error_messages") or {}
-        if r.get("studio_scheduled_at")==r["scheduled_post_date"] and not b.get("Studio_Publish_Dispatch_At"):continue
+        clock=r.get("studio_scheduled_at")
+        clock_matches=bool(clock) and datetime.fromisoformat(clock.replace("Z","+00:00")).timestamp()==due
+        gallery=r.get("platform_output_type") in {"Instagram Carousel","Facebook Photo Set","TikTok Slideshow"}
+        missing_manifest=gallery and (not r.get("selected_assets") or not r.get("render_clip_list"))
+        missing_video=not gallery and not r.get("final_file_url") and not r.get("publish_asset_url")
+        if clock_matches and not b.get("Studio_Publish_Dispatch_At") and not missing_manifest and not missing_video:continue
         candidates.append(r)
     # Rotate within each 2h/24h/48h cohort to avoid permanent starvation.
     result=[]
@@ -56,7 +61,7 @@ def run(q,args):
     profiles=q.request("content_profiles?"+urlencode({"select":"id,airtable_record_id","airtable_record_id":"in.("+",".join(sorted(q.PROFILES))+")","active":"eq.true","limit":"5"}))
     q.require(len(profiles)==4 and {p["airtable_record_id"] for p in profiles}==q.PROFILES,"profile_scope_invalid")
     byid={p["id"]:p["airtable_record_id"] for p in profiles}
-    rows=q.request("platform_outputs?"+urlencode({"select":"airtable_record_id,output_number,content_profile_id,platform,scheduled_post_date,studio_scheduled_at,error_messages","content_profile_id":"in.("+",".join(sorted(byid))+")","review_status":"eq.Approved","output_status":"eq.Approved for Publishing","publish_status":"in.(Ready to Schedule,Ready to Publish)","publish_method":"eq.Automated","auto_publish_enabled":"eq.true","do_not_publish":"eq.false","published_at":"is.null","platform_post_url":"is.null","test_run_id":"is.null","publish_hold_reason":"is.null","error_messages->Studio_3096_Historical_MAE_Receipt":"is.null","error_messages->Studio_3096_Historical_Qualification":"is.null","scheduled_post_date":"gt."+observed,"and":"(scheduled_post_date.lte."+datetime.fromtimestamp(now+48*3600,timezone.utc).isoformat()+")","order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"601"}))
+    rows=q.request("platform_outputs?"+urlencode({"select":"airtable_record_id,output_number,content_profile_id,platform,platform_output_type,scheduled_post_date,studio_scheduled_at,error_messages,selected_assets,render_clip_list,final_file_url,publish_asset_url","content_profile_id":"in.("+",".join(sorted(byid))+")","review_status":"eq.Approved","output_status":"eq.Approved for Publishing","publish_status":"in.(Ready to Schedule,Ready to Publish)","publish_method":"eq.Automated","auto_publish_enabled":"eq.true","do_not_publish":"eq.false","published_at":"is.null","platform_post_url":"is.null","test_run_id":"is.null","publish_hold_reason":"is.null","error_messages->Studio_3096_Historical_MAE_Receipt":"is.null","error_messages->Studio_3096_Historical_Qualification":"is.null","scheduled_post_date":"gt."+observed,"and":"(scheduled_post_date.lte."+datetime.fromtimestamp(now+48*3600,timezone.utc).isoformat()+")","order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"601"}))
     q.require(isinstance(rows,list) and len(rows)<=600 and len({r["airtable_record_id"] for r in rows})==len(rows),"upcoming_scope_incomplete")
     targets=worklist(rows,now)
     jobs=[]
@@ -110,6 +115,12 @@ if __name__=="__main__":
             except ValueError:pass
             else:raise AssertionError("unsafe future evidence candidate admitted")
         assert route("approved_target_duration_mismatch")=="quality_media_repair"
+        same={"scheduled_post_date":slot,"studio_scheduled_at":"2026-12-02T12:00:00+00:00","platform_output_type":"YouTube Short","final_file_url":"present"}
+        assert worklist([same],at)==[]
+        missing={**same,"platform_output_type":"Facebook Photo Set","selected_assets":None,"render_clip_list":None}
+        assert worklist([missing],at)==[missing]
+        missing_video={**same,"final_file_url":None}
+        assert worklist([missing_video],at)==[missing_video]
         assert route("known_remote_or_active_operation")=="provider_reconciliation"
         try:q.request("forbidden",{})
         except ValueError as e:assert str(e)=="predue_write_forbidden"
