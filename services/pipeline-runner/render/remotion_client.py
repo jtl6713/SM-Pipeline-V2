@@ -58,10 +58,10 @@ class RemotionClient:
         response.raise_for_status()
         return response.content
 
-    def cleanup_job(self, job_id: str, *, filename: str | None = None, release: dict | None = None) -> None:
+    def cleanup_job(self, job_id: str, *, filename: str | None = None, release: dict | None = None) -> bool:
         # Ordinary retry/cancel cleanup is never physical deletion authority.
         if not release:
-            return
+            return False
         def report(reason: str) -> None:
             logger.info("QA_REMOTION_RELEASE_3498 reason=%s deletion_authority=false", reason)
         url = f"{self._base_url}/cleanup/{job_id}"
@@ -70,23 +70,24 @@ class RemotionClient:
             health = self.get_health()
             if not (health.get("cleanup") or {}).get("artifactLifecycleV1"):
                 report("renderer_capability_missing")
-                return
+                return False
             token = os.getenv("REMOTION_CLEANUP_TOKEN", "").strip()
             if len(token) < 32:
                 report("runner_cleanup_token_missing")
-                return
+                return False
             body["release"] = release
             response = requests.post(url, json=body, headers={"Authorization": "Bearer " + token},
                                      timeout=120, allow_redirects=False)
             if not response.ok or response.status_code != 200:
                 report("release_http_unverified")
-                return
+                return False
             receipt = response.json()
             if (isinstance(receipt, dict) and receipt.get("ok") is True
                     and receipt.get("jobId") == job_id and receipt.get("retained") is True
                     and receipt.get("reason") == "release_recorded_artifacts_retained"
                     and receipt.get("removed") == []):
                 report("durable_release_recorded_retained")
+                return True
             else:
                 # Only fixed reason categories. Never print raw response,
                 # provider ID, URL, credential or render payload.
@@ -95,3 +96,5 @@ class RemotionClient:
                        else "release_not_verified")
         except (requests.RequestException, RuntimeError, ValueError):
             report("release_transport_unavailable")
+
+        return False
