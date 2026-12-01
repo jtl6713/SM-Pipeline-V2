@@ -116,7 +116,9 @@ EXACT={10569:("recHN7ouEz8n2OTGJ","832c334475dd65110656905235731942","recgtK8Z7e
 10737:("recGTC0HAh430jyob","b7894ed788d8b1b9fd84068683c12453","recF7UAn0LkMZZrWZ")}
 def main():
     from dotenv import load_dotenv
-    load_dotenv(BASE/".env",override=False);os.environ.setdefault("PORT","3350");sys.path.insert(0,str(BASE))
+    load_dotenv(BASE/".env",override=False)
+    if not os.getenv("PORT","").strip(): os.environ["PORT"]="3350"
+    sys.path.insert(0,str(BASE))
     require(os.environ["SUPABASE_URL"].rstrip("/")==PROJECT,"wrong_project")
     from integrations.google_drive import GoogleDriveClient
     from studio_produce.workload_governor import enabled,resource_slot,recovery_read_only_active,circuit_open
