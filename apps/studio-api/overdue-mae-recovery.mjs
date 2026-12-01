@@ -1,5 +1,6 @@
 import {LEGACY_YT0_SCOPE,legacyYt0Entry,legacyYt0LaneAvailable,recoverLegacyYt0Mae} from "./legacy-yt0-mae.mjs";
 import {FB0_DISABLED_SCOPE,fb0DisabledEntry,fb0DisabledLaneAvailable,recoverFb0DisabledMae} from "./fb0-disabled-mae.mjs";
+import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
 import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
 import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry } from "./historical-backlog-mae.mjs";
@@ -779,6 +780,33 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
         }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
       }
       return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",fb0_disabled_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
+  }
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_FB0_10748_RECOVERY_DISABLED!=="true"&&healthy()){
+    const candidates=[];
+    try{
+      const entries=await read(FB0_10748_SCOPE.map(x=>x.rid));
+      for(const x of FB0_10748_SCOPE){
+        const entry=entries.get(x.rid),g=fb010748Entry(entry,at);
+        if(!g.ok||!laneEnabled(x.profile,x.platform)||await bucket.get("studio/state/initial-publish-fence/v1/"+x.rid+".json"))continue;
+        const lane=await readLane({content_profile_id:x.profile,platform:x.platform});
+        if(g.state==="pending_commit"?(ms(g.receipt.scheduled_for)>at+30*60000&&historicalLedgerMatches(entry,lane,g.receipt)):
+          (fb010748LaneAvailable(entry,lane)&&!await bucket.get(prefix+"checked/"+x.rid+"/"+hour+".json")))candidates.push({x,g});
+      }
+    }catch{/* Do not consume global tick on an incomplete exact read. */candidates.length=0;}
+    candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverFb010748Mae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);if(out.rescheduled!==true)break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",fb0_10748_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
     }
   }
   if(!selected)return {status:"no_eligible_missed_video",...diagnostics};
