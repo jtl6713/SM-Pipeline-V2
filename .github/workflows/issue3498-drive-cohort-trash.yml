@@ -11,7 +11,7 @@ on:
         description: 'Zero-based cohort batch index (0-123)'
         required: true
         type: string
-        default: '4'
+        default: '8'
       batch_count:
         description: 'Number of batches (1-4; 25 files each)'
         required: true
@@ -33,7 +33,7 @@ jobs:
       - run: python3 repair/scripts/issue3498-drive-cohort-trash.py --self-test
       - id: plan
         env:
-          START: ${{ inputs.start_batch || '0' }}
+          START: ${{ inputs.start_batch || '4' }}
           COUNT: ${{ inputs.batch_count || '4' }}
         run: |
           python3 - <<'PY'
