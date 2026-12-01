@@ -63,6 +63,22 @@ jobs:
           plain={x['name']:x.get('text') for x in bindings if x['type']=='plain_text'}
           buckets=[x['bucket_name'] for x in bindings if x['type']=='r2_bucket' and x['name']=='STUDIO_MEDIA']
           assert len(buckets)==1
+          # Resolve the actual custom media domain, rather than repeating a
+          # failed read from the Studio worker binding.
+          inventory=obj('/r2/buckets?per_page=100')
+          candidates=inventory.get('buckets',[])
+          assert 0<len(candidates)<100,'bucket_inventory_incomplete'
+          matches=[]
+          for bucket in candidates:
+              name=bucket['name']
+              status,body=get('/r2/buckets/'+urllib.parse.quote(name,safe='')+'/domains/custom')
+              if status!=200: continue
+              info=json.loads(body)
+              if info.get('success') is True and any(x.get('domain')=='media.chicagoshining.com' and x.get('enabled') is True for x in info['result'].get('domains',[])):
+                  matches.append(name)
+          assert len(matches)==1,'media_domain_bucket_unverified'
+          print('media_domain_bucket_matches_studio='+str(matches[0]==buckets[0]),flush=True)
+          buckets=matches
           exact=[[10567,1,"studio/previews/lettered/recyv7BLvHHgQcFhP/0.jpg","2026-11-17T03:43:57.706Z","9c2afe471c87ec3bf8f4d17675b8d30f2344f27b4a7883ad1065dbc08d5a17e0"],[10567,2,"studio/previews/lettered/recyv7BLvHHgQcFhP/1.jpg","2026-11-17T03:43:57.706Z","7ea93164c25af4bde65bf17049c19f0ba3be7d752fac604db011f318c6dd4ca8"],[10567,3,"studio/previews/lettered/recyv7BLvHHgQcFhP/2.jpg","2026-11-17T03:43:57.706Z","44fc1b812dc5082db2d9442e0785528a36547e98b69e4320f124d43d5fd895ba"],[10567,4,"studio/previews/lettered/recyv7BLvHHgQcFhP/3.jpg","2026-11-17T03:43:57.706Z","ca7f14ffb85a7640579c28af16771f2ef088f699f0b936761c314d7809d49816"],[10580,1,"studio/previews/lettered/recrSbTHgHuLXBtFK/0.jpg","2026-11-17T03:43:44.489Z","8acd183b63871bb44315ed6ebdd67a6976d94bfc0133a8fc98925884aaef7cb6"],[10580,2,"studio/previews/lettered/recrSbTHgHuLXBtFK/1.jpg","2026-11-17T03:43:44.489Z","3ae8a022f652fa6e990c317a9824335707168791fcfda770c6c7585f9718eb3c"],[10580,3,"studio/previews/lettered/recrSbTHgHuLXBtFK/2.jpg","2026-11-17T03:43:44.489Z","bf5277f5fc0110fbc1edadd76ae9c14e95dcaf70b1e24b3d844db11b92360a72"],[10580,4,"studio/previews/lettered/recrSbTHgHuLXBtFK/3.jpg","2026-11-17T03:43:44.489Z","df91ac0d8c7bb09d68a927caccfd71a7f8252c6d4865dc326651d9d25c595e8c"],[10580,5,"studio/previews/lettered/recrSbTHgHuLXBtFK/4.jpg","2026-11-17T03:43:44.489Z","af4da60f4a7d375a0a84c3e369438cd546972d954e0840676dea71c383dd5cf7"],[10580,6,"studio/previews/lettered/recrSbTHgHuLXBtFK/5.jpg","2026-11-17T03:43:44.489Z","caaa3fba08c7a7d07b549ef751f3ef0dcc7ba8c2d9b6ff01367640136cb23c0c"],[10580,7,"studio/previews/lettered/recrSbTHgHuLXBtFK/6.jpg","2026-11-17T03:43:44.489Z","8dee5ab53356006c20c10c53258f11fc6b2b6d5199e73ad48bf630f90638b67e"],[10580,8,"studio/previews/lettered/recrSbTHgHuLXBtFK/7.jpg","2026-11-17T03:43:44.489Z","eb966c5a361aa3edff82855438dc105a9daba53f3b062ffab409935c3714e73d"],[10610,1,"studio/previews/lettered/recJ9QXu8Vn4wcM5I/0.jpg","2026-11-17T03:41:50.340Z","9c2afe471c87ec3bf8f4d17675b8d30f2344f27b4a7883ad1065dbc08d5a17e0"],[10610,2,"studio/previews/lettered/recJ9QXu8Vn4wcM5I/1.jpg","2026-11-17T03:41:50.340Z","7ea93164c25af4bde65bf17049c19f0ba3be7d752fac604db011f318c6dd4ca8"],[10610,3,"studio/previews/lettered/recJ9QXu8Vn4wcM5I/2.jpg","2026-11-17T03:41:50.340Z","44fc1b812dc5082db2d9442e0785528a36547e98b69e4320f124d43d5fd895ba"],[10610,4,"studio/previews/lettered/recJ9QXu8Vn4wcM5I/3.jpg","2026-11-17T03:41:50.340Z","ca7f14ffb85a7640579c28af16771f2ef088f699f0b936761c314d7809d49816"],[10623,1,"studio/previews/lettered/recpEn31Vr4BBTVlL/0.jpg","2026-11-17T03:43:22.619Z","9c55670ff4605a2ce7e52355d5d78fe01c0d9a7e75d9a803a89c431d9c234664"],[10623,2,"studio/previews/lettered/recpEn31Vr4BBTVlL/1.jpg","2026-11-17T03:43:22.619Z","3671708a261035905ef4bb402c1231872e9e231b865e66100827013cd8ef318d"],[10623,3,"studio/previews/lettered/recpEn31Vr4BBTVlL/2.jpg","2026-11-17T03:43:22.619Z","105439c93f812fe8d4f4bc93203373f4c0f0c706210dedb72d4e4587efa3732e"],[10623,4,"studio/previews/lettered/recpEn31Vr4BBTVlL/3.jpg","2026-11-17T03:43:22.619Z","838460c0b21ac615c71ddfb7f021ec81e7508bec711c046ba7d215e6c132cb97"]]
           assert len(exact)==20 and len({x[2] for x in exact})==20,'exact_20_lettered_scope_required'
           import pathlib,secrets,subprocess,tempfile
