@@ -27,6 +27,7 @@ import {
   runQualityFactoryHandoffCron,
 } from "./quality-factory-handoff-cron.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
+import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
 import { loadAuthoritativeFactoryCorrection } from "./factory-correction-authority.mjs";
@@ -4993,6 +4994,19 @@ export default {
           JSON.stringify(receipt)),
       }).catch(error=>console.warn("QA_FACTORY_HANDOFF_E2E_UNAVAILABLE",
         String(error?.message||error).slice(0,200))));
+    }
+    // #3498: bounded read-only lifecycle telemetry, no deletion authority.
+    // Stagger from the five-minute handoff probe; existing production and
+    // publishing queues remain independent.
+    if (shouldRunArtifactLifecycleCensus({
+      cron:collectorCron, minute:collectorMinute,
+      source:studioWriteSource(env), configured:studioSupabaseConfigured(env),
+      disabled:env.QUALITY_ARTIFACT_CENSUS_DISABLED==="true",
+    })) {
+      ctx.waitUntil(runArtifactLifecycleCensus({
+        read:path=>adminHoldSupabaseRest(env,path),
+        logger:receipt=>console.info("QA_ARTIFACT_LIFECYCLE_3498",JSON.stringify(receipt)),
+      }).catch(()=>console.warn("QA_ARTIFACT_LIFECYCLE_3498_UNAVAILABLE")));
     }
     // #2618: Old R3 records can have a complete render package in the JSON bag
     // while R4's typed filename/frame selectors are null. Recover only exact
