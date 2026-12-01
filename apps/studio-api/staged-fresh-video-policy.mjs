@@ -120,7 +120,7 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
 // The canonical legacy schedule predates the newer reservation ledger on
 // some lanes. Accept only a real, exact older Factory receipt or the explicit
 // original held-until proof; never synthesize a missing approval or reservation.
-export function originalLegacyScheduleAuthority(entry,lane) {
+export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false}={}) {
   const r=entry?.row,f=entry?.record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt;
   const due=ms(r?.scheduled_post_date),approved=ms(a?.approved_at);
   if(!r||!id(r.airtable_record_id)||entry.record?.id!==r.airtable_record_id||
@@ -134,7 +134,7 @@ export function originalLegacyScheduleAuthority(entry,lane) {
     (lane.active_reservation&&lane.active_reservation.committed!==true)||!Array.isArray(lane.recent_reservations)||
     lane.recent_reservations.some(x=>x.platform_output_record_id===r.airtable_record_id||ms(x.scheduled_iso)===due))
     return false;
-  const originalHold=exactOriginalScheduledHold(entry.record)&&
+  const originalHold=exactOriginalScheduledHold(entry.record,{existingTikTok})&&
     (!has(r.studio_scheduled_at)||ms(r.studio_scheduled_at)===due);
   const legacyReceipt=a?.authority==="supabase"&&a.scheduled===true&&a.published===false&&
     a.output_record_id===r.airtable_record_id&&a.profile_record_id===entry.profileId&&
@@ -145,7 +145,7 @@ export function originalLegacyScheduleAuthority(entry,lane) {
     (r.platform!=="YouTube"||ms(r.youtube_scheduled_publish_at)===due);
   return originalHold||legacyReceipt;
 }
-export function freshVideoReservationMatches(entry,lane){
+export function freshVideoReservationMatches(entry,lane,{existingTikTok=false}={}){
   const r=entry?.row;
   if(!r||lane?.ok!==true||lane.bypass||lane.quarantine||
     lane.lane?.content_profile_id!==entry.profileId||lane.lane?.platform!==String(r.platform).toLowerCase()||
@@ -156,7 +156,7 @@ export function freshVideoReservationMatches(entry,lane){
     return proof.ok&&!!reviewedRepairLedgerReceipt(entry,lane,proof.receipt);
   }
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
-  if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane);
+  if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane,{existingTikTok});
   return matches.length===1&&matches[0].output_type===r.platform_output_type&&
     matches[0].content_item_id===r.content_item_airtable_id&&
     ms(matches[0].scheduled_iso)===ms(r.scheduled_post_date)&&

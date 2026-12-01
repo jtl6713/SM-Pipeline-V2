@@ -161,7 +161,7 @@ export async function runScheduledTikTokInventory(env,{
        return {status:has(readField(after,"TikTok_Draft_Email_Sent_At"))?"email_receipt_verified":has(readField(after,"TikTok_Draft_Delivered_At"))?"delivery_confirmed":"processing",output:n};
      }
      if(lanes.has(lane))return {status:"skipped",reason:"lane_busy",output:n};
-     if(!freshVideoReservationMatches(entry,await reservation(entry)))return {status:"skipped",reason:"reservation_unverified",output:n};
+     if(!freshVideoReservationMatches(entry,await reservation(entry),{existingTikTok:true}))return {status:"skipped",reason:"reservation_unverified",output:n};
      const fence=FRESH_VIDEO_FENCE_PREFIX+rid+".json",retryFence="studio/state/tiktok-capacity-retry/v1/"+rid+"/"+gate.retry+".json";
      if(await bucket.get(gate.kind==="capacity"?retryFence:fence))return {status:"skipped",reason:"prior_fence_requires_reconciliation",output:n};
      const claims=await rest("tiktok_handoff_claims?output_record_id=eq."+encodeURIComponent(rid)+"&select=output_record_id&limit=1");
@@ -191,7 +191,7 @@ export async function runScheduledTikTokInventory(env,{
      // Only claim the first provider init after preparation, under the same
      // per-output R2 lease used by Factory and the ordinary scheduler.
      const final=await read(rid),finalGate=existingScheduledTikTokGate(final,now(),{prepared:gate.kind==="initial"});
-     if(!finalGate.ok||finalGate.kind!==gate.kind||(gate.kind==="initial"&&final.row.tiktok_draft_status!=="Ready for Delivery")||final.profileId!==entry.profileId||!same(final.row,entry.row)||!freshVideoReservationMatches(final,await reservation(final))||!await owner(final))return {status:"skipped",reason:"authority_changed_before_init",output:n};
+     if(!finalGate.ok||finalGate.kind!==gate.kind||(gate.kind==="initial"&&final.row.tiktok_draft_status!=="Ready for Delivery")||final.profileId!==entry.profileId||!same(final.row,entry.row)||!freshVideoReservationMatches(final,await reservation(final),{existingTikTok:true})||!await owner(final))return {status:"skipped",reason:"authority_changed_before_init",output:n};
      const key=gate.kind==="capacity"?retryFence:fence;
      if(!await bucket.put(key,JSON.stringify({version:"3466-scheduled-inventory-v1",output_record_id:rid,profile_id:final.profileId,due_ms:gate.due,started_ms:now(),state:"dispatch_entered",kind:gate.kind,requires_provider_reconciliation_before_reentry:true}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}}))return {status:"skipped",reason:"fence_conflict",output:n};
      lanes.add(lane);
