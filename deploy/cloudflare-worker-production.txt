@@ -1839,3 +1839,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-11-30 #3466: retry protected Studio Worker release 0.10.1087 after verified source/binding/session pass and HTTP 404 on idea-mode-capability probe (run 46513519130). Bounded routing retries only; preserve all authenticated capability, source, binding, cron, Home, and rollback gates. No historical rearm or provider replay.
 
 2026-11-30 #3462: batch 24 historical recovery admissions each minute, normal intake first; exact eleven-video local-frame repair and durable one-shot fence. Verify source equivalence.
+
+2026-12-01 UTC — #3096 deploy merged #3511 (6e349439bf7427d85d5f0f30ee767019a10e71e2) exact historical MAE quarantine reconciliation. All 10 PR gates PASS. Existing protected Worker release; preserve bindings and flags, no new provider calls, no fence override. Verify production source and actual canonical reservation reconciliation before claiming recovery.
