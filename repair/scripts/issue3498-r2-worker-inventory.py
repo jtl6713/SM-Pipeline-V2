@@ -3,6 +3,8 @@ Credentials stay on the Windows host; never log keys, URLs, cursors or secrets.
 Two disjoint allowed prefixes only, not an inventory of the second Studio bucket.
 """
 import collections
+import hashlib
+import math
 import json
 import re
 import sys
@@ -104,12 +106,38 @@ def reference_class(key,refs):
 def emit(kind, row):
     print("R2WORKER3498_" + kind + "=" + json.dumps(row, separators=(",", ":")), flush=True)
 
+def review_evidence(row, key, size, role, age_group, refs):
+    """Not an approval manifest: provider identity evidence for the priority cohort."""
+    if key in refs or age_group!="30d_plus" or role not in ("preview_protected","item4_protected"):
+        return None
+    metadata=row.get("custom_metadata")
+    metadata=metadata if isinstance(metadata,dict) else {}
+    etag=row.get("etag")
+    uploaded=row.get("uploaded")
+    provider_identity=bool(isinstance(etag,str) and etag.strip() and isinstance(uploaded,str) and uploaded.strip())
+    owner=metadata.get("outputId")
+    final=metadata.get("finalFileId")
+    reason=("provider_policy_denied" if row.get("cleanup_allowed") is not True else
+            "identity_incomplete" if not provider_identity or type(row.get("size")) is not int or row["size"]<0 else
+            "shared_item4_lineage_required" if role=="item4_protected" else
+            "owner_and_final_identity_present" if isinstance(owner,str) and owner.strip() and isinstance(final,str) and final.strip() else
+            "owner_or_final_identity_missing")
+    return {"key_sha256":hashlib.sha256(key.encode("utf-8")).hexdigest(),"bytes":size,
+            "role":role,"reason":reason,"provider_identity_present":provider_identity,
+            "etag_sha256":hashlib.sha256(etag.encode()).hexdigest() if provider_identity else None,
+            "uploaded":uploaded if provider_identity else None,
+            "owner_identity_present":bool(isinstance(owner,str) and owner.strip()),
+            "final_identity_present":bool(isinstance(final,str) and final.strip()),
+            "deletion_eligible":False}
+
 def scan(session, prefix, refs=None):
     refs = refs if refs is not None else set()
     out = {"prefix":prefix,"pages":0,"objects":0,"bytes":0,"unknown_sizes":0,
            "status":"partial","by_age":{},"by_class":{},"by_reference":{},"by_reference_age_role":{},"duplicate_keys":0,
            "deletion_candidates":0,"reclaimable_bytes_verified":0}
     keys, cursors = set(), set()
+    evidence=[]
+    reasons=collections.defaultdict(lambda:[0,0])
     age, cls, reference, cohorts = (collections.defaultdict(lambda:[0,0]) for _ in range(4))
     cursor = ""
     deadline = time.monotonic() + SECONDS_PER_PREFIX
@@ -156,6 +184,10 @@ def scan(session, prefix, refs=None):
                       "item4_protected" if key.startswith("studio/previews/item4/") else
                       "publish_protected" if key.startswith("publish/") else "preview_protected")
                 ref_class=reference_class(key,refs)
+                item=review_evidence(row,key,size,role,age_group,refs)
+                if item:
+                    evidence.append(item)
+                    bucket=reasons[item["reason"]];bucket[0]+=1;bucket[1]+=size
                 for bucket in (age[age_group], cls[role], reference[ref_class], cohorts["|".join((ref_class,age_group,role))]):
                     bucket[0]+=1
                     bucket[1]+=size
@@ -175,6 +207,13 @@ def scan(session, prefix, refs=None):
     out["by_age"],out["by_class"],out["by_reference"]=dict(age),dict(cls),dict(reference)
     out["by_reference_age_role"]=dict(cohorts)
     out["referenced_paths_seen"]=len(keys & refs)
+    out["review_cohort_by_reason"]=dict(reasons)
+    # Deterministic hashed IDs, no raw object key, file ID, credentials or URL.
+    # Bounded sample only in shared logs; all objects stay protected.
+    out["review_samples"]=sorted(evidence,key=lambda e:(-e["bytes"],e["key_sha256"]))[:12]
+    out["review_cohort_count"]=len(evidence)
+    out["review_cohort_bytes"]=sum(e["bytes"] for e in evidence)
+    out["review_manifest_digest"]=hashlib.sha256(json.dumps(sorted(evidence,key=lambda e:e["key_sha256"]),sort_keys=True,separators=(",",":")).encode()).hexdigest()
     return out
 
 def main():
@@ -238,6 +277,13 @@ def self_test():
             return Reply([] if "id" in params else [{"id":"00000000-0000-0000-0000-000000000001","url":"https://media.chicagoshining.com/"+a}])
     refs,coverage=collect_references(Fixture(),clock=lambda:0)
     assert refs=={a} and coverage["complete_pagination"] and not coverage["deletion_authority"]
+    row={"size":12,"etag":"etag","uploaded":"2026-01-01T00:00:00Z","cleanup_allowed":True,
+         "custom_metadata":{"outputId":"123","finalFileId":"abc"}}
+    x=review_evidence(row,a,12,"preview_protected","30d_plus",set())
+    assert x["reason"]=="owner_and_final_identity_present" and not x["deletion_eligible"] and a not in json.dumps(x)
+    assert review_evidence(row,a,12,"item4_protected","30d_plus",set())["reason"]=="shared_item4_lineage_required"
+    assert review_evidence(row,a,12,"preview_protected","30d_plus",{a}) is None
+    assert review_evidence({**row,"cleanup_allowed":False},a,12,"preview_protected","30d_plus",set())["reason"]=="provider_policy_denied"
     print("reference fixtures passed")
 
 if __name__=="__main__":
