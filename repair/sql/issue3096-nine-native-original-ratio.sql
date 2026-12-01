@@ -12,7 +12,7 @@ BEGIN
    OR old.updated_at IS DISTINCT FROM (item->>'updated_at')::timestamptz
    OR old.aspect_ratio IS NOT NULL OR old.selected_assets->>'aspect_ratio' IS DISTINCT FROM '4:5'
    OR old.platform IS DISTINCT FROM item->>'platform'
-   OR old.platform_output_type IS DISTINCT FROM CASE WHEN old.platform='Facebook' THEN 'Facebook Photo Set' ELSE 'Instagram Carousel' END
+   OR old.platform_output_type IS DISTINCT FROM (CASE WHEN old.platform='Facebook' THEN 'Facebook Photo Set' ELSE 'Instagram Carousel' END)
    OR old.selected_clip_count IS DISTINCT FROM (item->>'selected_count')::integer
    OR old.render_status IS DISTINCT FROM 'Native Photo Route'
    OR old.publish_retry_eligible IS DISTINCT FROM false OR old.auto_publish_enabled IS DISTINCT FROM true OR old.do_not_publish IS DISTINCT FROM false
@@ -24,7 +24,7 @@ BEGIN
    OR (SELECT count(*) FROM public.production_request_outputs pro JOIN public.production_requests r ON r.id=pro.production_request_id WHERE pro.platform_output_id=old.id AND pro.content_item_id=old.content_item_id AND pro.platform=old.platform AND pro.enabled AND pro.aspect_ratio='4:5' AND r.airtable_record_id=old.selected_assets->>'production_request_record_id' AND r.created_at<(item->>'original_approval')::timestamptz)<>1
   THEN RAISE EXCEPTION 'original scope changed: %',old.output_number; END IF;
   UPDATE public.platform_outputs SET aspect_ratio='4:5',updated_at=clock_timestamp(),
-   error_messages=old.error_messages||jsonb_build_object('Studio_3096_Native_Original_Ratio_Proof_v1',item||jsonb_build_object('media_run','46574455620','owner_run','46574455639','retry_authorized',false,'historical_nonpublication_proved',false))
+   error_messages=old.error_messages||jsonb_build_object('Studio_3096_Native_Original_Ratio_Proof_v1',item||jsonb_build_object('media_run','46574455620','renewed_media_run','46577399068','owner_run','46574455639','retry_authorized',false,'historical_nonpublication_proved',false))
    WHERE id=old.id;
   SELECT * INTO STRICT after_row FROM public.platform_outputs WHERE id=old.id;
   IF (to_jsonb(after_row)-ARRAY['aspect_ratio','updated_at','error_messages']) IS DISTINCT FROM (to_jsonb(old)-ARRAY['aspect_ratio','updated_at','error_messages'])
