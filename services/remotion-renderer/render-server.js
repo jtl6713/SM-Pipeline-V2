@@ -1619,7 +1619,10 @@ app.post('/render', async (req, res) => {
         });
     }
 
-    const filename = managed ? `${jobId}-${crypto.randomBytes(16).toString('hex')}.mp4` : sanitizeOutputFilename(body.filename || `${jobId}.mp4`);
+    const filename = managed ? `managed-v1-${jobId}-${crypto.randomBytes(16).toString('hex')}.mp4` : sanitizeOutputFilename(body.filename || `${jobId}.mp4`);
+    if (!managed && filename.toLowerCase().startsWith('managed-v1-')) {
+        return res.status(409).json({ accepted: false, error: 'Reserved managed artifact namespace.' });
+    }
     const renderUrl = `${baseUrl}/out/${filename}`;
     const statusUrl = `${baseUrl}/status/${jobId}`;
 

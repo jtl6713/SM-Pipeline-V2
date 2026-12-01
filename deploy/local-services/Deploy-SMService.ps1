@@ -39,7 +39,7 @@ $ServiceMap = @{
         StartKind = 'batch'
         StartFile = 'start-frame-extractor.bat'
         DependencyKind = 'python'
-        RuntimeDirs = @('.venv','venv','__pycache__','work','public\frames')
+        RuntimeDirs = @('.venv','venv','__pycache__','work','public\frames','extractor-private-scratch-v1')
     }
     'remotion-renderer' = @{
         DisplayName = 'Remotion Renderer'
@@ -67,6 +67,7 @@ $ServiceMap = @{
             'public-empty',
             'render-assets',
             'render-props',
+            'artifact-release-receipts-v1',
             'renders',
             'output',
             'outputs',

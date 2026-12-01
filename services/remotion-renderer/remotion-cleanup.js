@@ -114,8 +114,8 @@ function registerRemotionCleanup(options) {
     // may be awaiting R5, preview, retries or provider reconciliation.
     function ownedFilename(jobId, filename) {
         return isSafeJobId(jobId) && safeOutputFilename(filename) === filename &&
-            filename.startsWith(jobId + '-') &&
-            /^[a-f0-9]{32}\.mp4$/.test(filename.slice(jobId.length + 1));
+            filename.startsWith('managed-v1-' + jobId + '-') &&
+            /^[a-f0-9]{32}\.mp4$/.test(filename.slice('managed-v1-'.length + jobId.length + 1));
     }
 
     function authorized(token) {

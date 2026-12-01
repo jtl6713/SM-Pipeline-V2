@@ -91,7 +91,7 @@ test('authenticated exact release records proof without deleting deliverables', 
     const token = 'fixture-token-abcdefghijklmnopqrstuvwxyz';
     process.env.REMOTION_CLEANUP_TOKEN = token;
     try {
-        const id = 'job-fixture', filename = id+'-'+'a'.repeat(32)+'.mp4';
+        const id = 'job-fixture', filename = 'managed-v1-'+id+'-'+'a'.repeat(32)+'.mp4';
         const video = path.join(f.out,filename);
         fs.writeFileSync(video,'fixture');
         f.jobs.set(id,{status:'completed',filename,artifactLifecycle:1});
