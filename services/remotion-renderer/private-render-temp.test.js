@@ -3,7 +3,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const {createPrivateRenderTemp,cleanupPrivateRenderTemp}=require('./private-render-temp');
 const id='job-20261201120000-12345678-'+'a'.repeat(32);
 async function fixture(fn){
-    const root=await fs.mkdtemp(path.join(os.tmpdir(),'private-render-temp-test-'));
+    const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'private-render-temp-test-')));
     try{
         const privateTemp=await createPrivateRenderTemp(root,id);
         const job={jobId:id,status:'completed',filename:'managed-v1-'+id+'-'+'b'.repeat(32)+'.mp4',artifactLifecycle:1,privateTemp,privateTempChildExited:true};
