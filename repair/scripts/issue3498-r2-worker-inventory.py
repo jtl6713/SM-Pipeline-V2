@@ -12,8 +12,8 @@ import requests
 
 ORIGIN = "https://chicagoshining-r2-upload.joseph-t-logan.workers.dev"
 VERSION = "1.3.2-lifecycle-readonly-pagination"
-MAX_PAGES = 160
-DEADLINE = time.monotonic() + 180
+MAX_PAGES = 600
+SECONDS_PER_PREFIX = 180
 
 def emit(kind, row):
     print("R2WORKER3498_" + kind + "=" + json.dumps(row, separators=(",", ":")), flush=True)
@@ -25,8 +25,9 @@ def scan(session, prefix):
     keys, cursors = set(), set()
     age, cls = collections.defaultdict(lambda:[0,0]), collections.defaultdict(lambda:[0,0])
     cursor = ""
+    deadline = time.monotonic() + SECONDS_PER_PREFIX
     for _ in range(MAX_PAGES):
-        if time.monotonic() > DEADLINE:
+        if time.monotonic() > deadline:
             out["reason"] = "bounded_runtime"
             break
         try:
@@ -107,7 +108,7 @@ def main():
         for row in rows:
             emit("PREFIX",row)
         complete=all(row["status"]=="complete_pagination" for row in rows)
-        emit("PASS",{"read_only":True,"complete_allowed_prefixes":complete,
+        emit("PASS" if complete else "PARTIAL",{"read_only":True,"complete_allowed_prefixes":complete,
                     "other_bucket_verified":False,"objects":sum(r["objects"] for r in rows),
                     "bytes":sum(r["bytes"] for r in rows),"deleted":0,
                     "reclaimable_bytes_verified":0})
