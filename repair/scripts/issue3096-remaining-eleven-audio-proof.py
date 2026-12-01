@@ -226,8 +226,8 @@ def main():
                         if not ve["proven"] and len(voice)<4*RATE:
                             ve=short_voice_evidence(mix,voice)
                             r["short_voice_method"]=True
-                        direct=stem_evidence(mix,cache[x["asset"]])
-                        residual=stem_evidence(residual_after_voice(mix,voice,ve),cache[x["asset"]]) if not r.get("short_voice_method") else direct
+                        direct=stem_evidence(mix,cache[x["asset"]][0])
+                        residual=stem_evidence(residual_after_voice(mix,voice,ve),cache[x["asset"]][0]) if not r.get("short_voice_method") else direct
                         r.update(voiceover_not_verified=not ve["proven"],voiceover_signal_proven=ve["proven"],voiceover_sha256=hashlib.sha256(vd).hexdigest(),voiceover_decoded_seconds=len(voice)/RATE,voiceover_evidence=ve,music_direct_evidence=direct,music_voice_residual_evidence=residual,music_signal_proven=bool(r["music_signal_proven"] or direct["proven"] or residual["proven"]))
                     except Exception:
                         r["voiceover_probe_unavailable"]=True
@@ -241,7 +241,8 @@ def main():
                     require(read("content_profiles",{"id":"eq."+o["content_profile_id"],"select":"airtable_record_id,platform_setup","limit":2})==profile and read("content_items",{"id":"eq."+o["content_item_id"],"select":"airtable_record_id,extras","limit":2})==parent,"profile_voice_changed")
                     r["parent_profile_voice_match"]=x["parent_voice"]==x["profile_voice"]
                     r["render_input_voice_hash_matches"]=r.get("voiceover_sha256")==x["expected_voice_sha"]
-                    r["release_ready"]=bool(r.get("music_signal_proven") and r.get("voiceover_signal_proven") and r.get("duration_matches_plan") and r.get("frames_match_approved") and r.get("preview_byte_identical_to_final") and r["parent_profile_voice_match"] and r["render_input_voice_hash_matches"] and r["music_duration_proof_present"] and r["source_duration_seconds"]>=r["planned_duration_seconds"] and r["width"]==1080 and r["height"]==1920)
+                    r["render_input_music_hash_matches"]=r["music_source_sha256"]==x["expected_music_input_sha"]
+                    r["release_ready"]=bool(r.get("music_signal_proven") and r.get("voiceover_signal_proven") and r.get("duration_matches_plan") and r.get("frames_match_approved") and r.get("preview_byte_identical_to_final") and r["parent_profile_voice_match"] and r["render_input_voice_hash_matches"] and r["render_input_music_hash_matches"] and r["music_duration_proof_present"] and r["source_duration_seconds"]>=r["planned_duration_seconds"] and r["width"]==1080 and r["height"]==1920)
                     r["verified"]=True
                 except Exception as e:
                     r["reason"]=str(e) if isinstance(e,ValueError) and str(e) in ("canonical_read_failed","canonical_identity_not_unique","approved_revision_changed","music_offset_changed","music_source_changed","music_hash_changed","final_bytes_invalid","final_drive_identity_invalid","stream_count_invalid","canonical_revision_changed","governor_unavailable","release_state_changed","profile_voice_changed","encoded_receipt_hash_changed") else "probe_unavailable"
