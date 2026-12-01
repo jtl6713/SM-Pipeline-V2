@@ -1,3 +1,4 @@
+import {LEGACY_YT0_SCOPE,legacyYt0Entry,legacyYt0LaneAvailable,recoverLegacyYt0Mae} from "./legacy-yt0-mae.mjs";
 import {FB0_DISABLED_SCOPE,fb0DisabledEntry,fb0DisabledLaneAvailable,recoverFb0DisabledMae} from "./fb0-disabled-mae.mjs";
 import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
@@ -697,6 +698,33 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
         }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
       }
       return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",terminal_yt0_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
+  }
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_LEGACY_YT0_DISABLED!=="true"&&healthy()){
+    const candidates=[];
+    try{
+      const entries=await read(LEGACY_YT0_SCOPE.map(x=>x.rid));
+      for(const x of LEGACY_YT0_SCOPE){
+        const entry=entries.get(x.rid),g=legacyYt0Entry(entry,at);
+        if(!g.ok||!laneEnabled(x.profile,"YouTube")||await bucket.get("studio/state/initial-publish-fence/v1/"+x.rid+".json"))continue;
+        const lane=await readLane({content_profile_id:x.profile,platform:"YouTube"});
+        if(g.state==="pending_commit"?(ms(g.receipt.scheduled_for)>at+30*60000&&historicalLedgerMatches(entry,lane,g.receipt)):
+          (legacyYt0LaneAvailable(entry,lane)&&!await bucket.get(prefix+"checked/"+x.rid+"/"+hour+".json")))candidates.push({x,g});
+      }
+    }catch{/* Do not consume global tick on an incomplete exact read. */candidates.length=0;}
+    candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverLegacyYt0Mae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);if(out.rescheduled!==true)break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",legacy_yt0_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
     }
   }
   if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_NATIVE_PREP_DISABLED!=="true"&&healthy()){
