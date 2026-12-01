@@ -1,0 +1,129 @@
+"""One-time owner-authorized Remotion maintenance orchestration.
+Only exact render path is temporarily fenced; no unrelated ingress edits.
+The public gate is removed in finally, including unsuccessful cutover.
+"""
+import copy,hashlib,json,os,re,time
+from pathlib import Path
+from urllib.request import Request,build_opener,HTTPRedirectHandler
+from urllib.error import HTTPError
+class NoRedirect(HTTPRedirectHandler):
+ def redirect_request(self,*a,**k):return None
+opener=build_opener(NoRedirect)
+HOST="render.chicagoshining.com"
+BASE="https://"+HOST
+RULE={"hostname":HOST,"path":"(?i)^/render/?$","service":"http_status:503"}
+LEGACY="2026-10-28-3129-visual-integrity-guard"
+NEW="2026-11-30-3498-render-artifact-fence-v1"
+def req(url,method="GET",token=None,body=None):
+ headers={"Accept":"application/json","Cache-Control":"no-cache"}
+ if token:headers["Authorization"]="Bearer "+token
+ if body is not None:headers["Content-Type"]="application/json"
+ try:
+  with opener.open(Request(url,method=method,headers=headers,data=None if body is None else json.dumps(body).encode()),timeout=25) as r:
+   raw=r.read(4000000)
+   try:d=json.loads(raw)
+   except ValueError:d={}
+   return r.status,d
+ except HTTPError as e:return e.code,{}
+def health():
+ code,d=req(BASE+"/health?cutover="+str(time.time_ns()))
+ if code!=200 or d.get("ok") is not True:raise RuntimeError("public_health_unverified")
+ return d
+def remove_rule(cfg):
+ out=copy.deepcopy(cfg)
+ rows=out["ingress"]
+ if not rows or rows[0]!=RULE or rows.count(RULE)!=1:raise RuntimeError("owned_gate_not_exact")
+ out["ingress"]=rows[1:]
+ return out
+def main():
+ sha=os.environ["GITHUB_SHA"]
+ if not re.fullmatch("[a-f0-9]{40}",sha):raise RuntimeError("commit_unverified")
+ mapping=json.loads(Path("deploy/cloud-vm/hostname-map.json").read_text())
+ account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
+ if account!=mapping["account_id"]:raise RuntimeError("account_unverified")
+ cf=os.environ["CLOUDFLARE_API_TOKEN"]
+ endpoint="https://api.cloudflare.com/client/v4/accounts/"+account+"/cfd_tunnel/"+mapping["tunnel_id"]+"/configurations"
+ ops="https://ops.chicagoshining.com"
+ token=None
+ for name in ("OPS_TOKEN_A","OPS_TOKEN_B","OPS_TOKEN_C"):
+  candidate=os.environ.get(name)
+  if candidate:
+   code,d=req(ops+"/api/catalog",token=candidate)
+   if code==200 and d.get("ok") is True:token=candidate;break
+ if not token:raise RuntimeError("ops_auth_unavailable")
+ def get_cfg():
+  code,d=req(endpoint,token=cf)
+  if code!=200 or d.get("success") is not True:raise RuntimeError("tunnel_read_unavailable_"+str(code))
+  cfg=d["result"]["config"]
+  if not isinstance(cfg.get("ingress"),list):raise RuntimeError("invalid_config")
+  return cfg
+ def put(cfg):
+  code,d=req(endpoint,"PUT",cf,{"config":cfg})
+  if code!=200 or d.get("success") is not True:raise RuntimeError("tunnel_update_unverified_"+str(code))
+ if health().get("version")!=LEGACY:raise RuntimeError("legacy_version_unverified")
+ original=get_cfg()
+ hits=[x for x in original["ingress"] if x.get("hostname")==HOST]
+ if len(hits)!=1 or hits[0].get("path") or hits[0].get("service") not in ("http://localhost:3333","http://127.0.0.1:3333"):
+  raise RuntimeError("unexpected_renderer_ingress")
+ if req(BASE+"/render?cutover="+str(time.time_ns()))[0]!=404:raise RuntimeError("unexpected_unfenced_route")
+ if get_cfg()!=original:raise RuntimeError("concurrent_tunnel_change")
+ fenced=copy.deepcopy(original);fenced["ingress"].insert(0,RULE)
+ attempted=False;job=None
+ try:
+  attempted=True;put(fenced)
+  if get_cfg()!=fenced:raise RuntimeError("fence_readback_unverified")
+  good=0
+  for _ in range(15):
+   if req(BASE+"/render?cutover="+str(time.time_ns()))[0]==503 and health().get("version")==LEGACY:good+=1
+   else:good=0
+   if good>=3:break
+   time.sleep(3)
+  if good<3:raise RuntimeError("public_fence_propagation_unverified")
+  print("REMOTION3498_PUBLIC_FENCE_PASS",flush=True)
+  paths=["repair/scripts/issue3498-remotion-cutover.ps1","deploy/local-services/Deploy-SMService.ps1"]
+  pieces=["$ErrorActionPreference='Stop';"]
+  for i,path in enumerate(paths):
+   digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+   var="$p"+str(i)
+   pieces.append(f"{var}=Join-Path $env:TEMP ('3498-cutover-{i}-'+[guid]::NewGuid()+'.ps1');")
+   pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
+   pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
+  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1}}finally{{Remove-Item -LiteralPath $p0,$p1 -Force -ErrorAction SilentlyContinue}}")
+  code,d=req(ops+"/api/shell","POST",token,{"command":"".join(pieces),"confirm":True})
+  if code not in (200,202):raise RuntimeError("ops_submit_"+str(code))
+  job=d.get("job",{}).get("id") or d.get("jobId")
+  if not isinstance(job,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}",job):raise RuntimeError("ops_job_identity")
+  print("REMOTION3498_OPS_JOB="+job,flush=True)
+  for _ in range(150):
+   code,d=req(ops+"/api/jobs/"+job,token=token)
+   if code==200:
+    j=d.get("job",{})
+    if j.get("status") in ("ok","failed"):
+     lines=[x for x in str(j.get("log","")).splitlines() if x.startswith("REMOTION3498_")]
+     for x in lines:print(x,flush=True)
+     if j.get("status")!="ok" or not any(x.startswith("REMOTION3498_DEPLOY_PASS=") for x in lines) or "REMOTION3498_RUNNER_RELEASE_PASS" not in lines:raise RuntimeError("local_cutover_not_verified")
+     if health().get("version")!=NEW:raise RuntimeError("public_new_version_unverified")
+     break
+   time.sleep(4)
+  else:raise RuntimeError("ops_terminal_unverified")
+ finally:
+  if attempted:
+   current=get_cfg()
+   if current==original:pass
+   elif current==fenced:put(original)
+   elif current.get("ingress",[]).count(RULE)==1 and current["ingress"][0]==RULE:
+    # Remove only our exact first rule, preserving any unrelated latest edits.
+    put(remove_rule(current))
+   else:raise RuntimeError("owned_fence_restore_unverified")
+   if RULE in get_cfg()["ingress"]:raise RuntimeError("owned_fence_still_present")
+   print("REMOTION3498_PUBLIC_FENCE_RELEASED",flush=True)
+   for _ in range(15):
+    if req(BASE+"/render?cutover="+str(time.time_ns()))[0]==404:break
+    time.sleep(3)
+   else:raise RuntimeError("public_admission_restore_unverified")
+ print("REMOTION3498_CUTOVER_PASS",flush=True)
+if __name__=="__main__":
+ try:main()
+ except Exception as e:
+  print("REMOTION3498_CUTOVER_ERROR="+(str(e) if isinstance(e,RuntimeError) and re.fullmatch("[a-zA-Z0-9_]{1,100}",str(e)) else type(e).__name__),flush=True)
+  raise SystemExit(1)
