@@ -48,8 +48,18 @@ def census(read,bucket,clock=time.monotonic,now=None):
         if code!=200 or not isinstance(d,dict) or d.get("success") is not True:
             result["reason"]="provider_http_"+str(code);break
         rows=d.get("result");info=d.get("result_info")
+        # A null result is only accepted with explicit provider end-of-list
+        # evidence. Missing continuation information must remain partial.
+        if rows is None and "result" in d and isinstance(info,dict) and info.get("is_truncated") is False and not info.get("cursor"):
+            rows=[]
         if not isinstance(rows,list) or len(rows)>500 or not isinstance(info,dict):
-            result["reason"]="response_unverified";break
+            result["reason"]="response_unverified"
+            result["response_shape"]={"result_present":"result" in d,"result_type":type(rows).__name__,
+                "result_count":len(rows) if isinstance(rows,list) else None,
+                "result_info_type":type(info).__name__,
+                "truncated":info.get("is_truncated") if isinstance(info,dict) and type(info.get("is_truncated")) is bool else None,
+                "cursor_present":bool(info.get("cursor")) if isinstance(info,dict) else False}
+            break
         result["pages"]+=1
         for row in rows:
             if not isinstance(row,dict):raise RuntimeError("invalid_object")
@@ -114,6 +124,10 @@ def self_test():
     assert census(lambda path:(403,{}),bucket,clock=lambda:0)["reason"]=="provider_http_403"
     assert census(lambda path:(200,{"success":True,"result":[],"result_info":{}}),bucket,clock=lambda:0)["status"]=="partial"
     assert census(lambda path:(200,{"success":True,"result":[],"result_info":{"is_truncated":True,"cursor":"repeat"}}),bucket,clock=lambda:0)["reason"]=="continuation_unverified"
+    terminal=census(lambda path:(200,{"success":True,"result":None,"result_info":{"is_truncated":False}}),bucket,clock=lambda:0)
+    assert terminal["status"]=="complete_pagination" and terminal["objects"]==0
+    ambiguous=census(lambda path:(200,{"success":True,"result":None}),bucket,clock=lambda:0)
+    assert ambiguous["status"]=="partial" and ambiguous["response_shape"]["result_type"]=="NoneType"
     print("direct GET fixtures passed")
 
 if __name__=="__main__":
