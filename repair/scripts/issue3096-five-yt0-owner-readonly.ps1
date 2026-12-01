@@ -195,7 +195,7 @@ $report=@{
   version='issue3096_five_yt0_owner_exact_v1';scan_at=$utc;source='production_supabase'
   read_only=$true;provider_media_writes=0;output_writes=0;publish_calls=0;airtable_operations=0
   nonpublication_proved=$false;retry_authorized=$false;targets=$targets.Count
-  youtube_targets=103;tiktok_targets=0;http_get_calls=$script:httpGets
+  youtube_targets=$targets.Count;tiktok_targets=0;http_get_calls=$script:httpGets
   jobstores_seen=$jobSources.Count;jobstores_readable=@($jobSources|Where-Object{$_.available -eq $true}).Count;jobstore_rows=$jobstoreRows;legacy_key_matching=$true
   provider_owner_coverage=$ownerSummary;counts=$counts;all_output_dispositions=$results
 }
