@@ -15,16 +15,21 @@ RULE={"hostname":HOST,"path":"(?i)^/render/?$","service":"http_status:503"}
 LEGACY="2026-10-28-3129-visual-integrity-guard"
 NEW="2026-11-30-3498-render-artifact-fence-v1"
 def req(url,method="GET",token=None,body=None):
- headers={"Accept":"application/json","Cache-Control":"no-cache"}
- if token:headers["Authorization"]="Bearer "+token
- if body is not None:headers["Content-Type"]="application/json"
- try:
-  with opener.open(Request(url,method=method,headers=headers,data=None if body is None else json.dumps(body).encode()),timeout=25) as r:
-   raw=r.read(4000000)
-   try:d=json.loads(raw)
-   except ValueError:d={}
-   return r.status,d
- except HTTPError as e:return e.code,{}
+ # Match the proven Ops audit transport (curl, no redirects). Never log
+ # token values, bodies, raw response or stderr.
+ import subprocess
+ args=["curl","-sS","--max-time","25","--max-filesize","4000000",
+       "-w","\n%{http_code}","-X",method,"-H","Accept: application/json","-H","Cache-Control: no-cache"]
+ if token:args+=["-H","Authorization: Bearer "+token]
+ if body is not None:args+=["-H","Content-Type: application/json","--data-binary","@-"]
+ args.append(url)
+ p=subprocess.run(args,input=None if body is None else json.dumps(body).encode(),capture_output=True,timeout=30)
+ if p.returncode: return 0,{}
+ raw,sep,status=p.stdout.rpartition(b"\n")
+ if not sep or not re.fullmatch(rb"[0-9]{3}",status):return 0,{}
+ try:d=json.loads(raw)
+ except ValueError:d={}
+ return int(status),d
 def health():
  code,d=req(BASE+"/health?cutover="+str(time.time_ns()))
  if code!=200 or d.get("ok") is not True:raise RuntimeError("public_health_unverified")
@@ -49,6 +54,7 @@ def main():
   candidate=os.environ.get(name)
   if candidate:
    code,d=req(ops+"/api/catalog",token=candidate)
+   print("REMOTION3498_OPS_AUTH_HTTP="+str(code),flush=True)
    if code==200 and d.get("ok") is True:token=candidate;break
  if not token:raise RuntimeError("ops_auth_unavailable")
  def get_cfg():

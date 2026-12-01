@@ -1,4 +1,5 @@
 name: Issue 3498 controlled Remotion upgrade
+# Retry only after the first attempt stopped before any mutation: Ops auth transport.
 on:
   pull_request:
     paths: ['repair/scripts/issue3498-remotion-cutover.py','repair/scripts/issue3498-remotion-cutover.ps1','.github/workflows/issue3498-remotion-cutover.yml']
