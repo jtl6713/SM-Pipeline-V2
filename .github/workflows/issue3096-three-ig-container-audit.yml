@@ -58,7 +58,7 @@ jobs:
           for bad in ('/media_publish','Invoke-Sqlcmd','api.airtable.com','Write-Output $token','Write-Host $token','Write-Output $key'):
               assert bad not in s
           assert '$script:gets -gt 15' in s and "retry_authorized=$false" in s and "nonpublication_proved=$false" in s
-          assert 'ISSUE3096_THREE_IG_CONTAINER_AUDIT=' in s
+          assert 'ISSUE3096_THREE_IG_CONTAINER_FRAME=' in s and '[Console]::WriteLine' in s and 'GZipStream' in s
           print('GET-only fixed scope and budget=PASS')
           PY
       - name: Authenticate approved Ops service without echoing credentials
@@ -110,7 +110,44 @@ jobs:
               "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/p1-2340-ig-child-ops-status.json
             status=$(jq -r '.job.status // empty' /tmp/p1-2340-ig-child-ops-status.json)
             if [[ "$status" == ok ]]; then
-              jq -r '.job.log // ""' /tmp/p1-2340-ig-child-ops-status.json | grep '^ISSUE3096_THREE_IG_CONTAINER_AUDIT=' | tail -1 | sed 's/^P1_IG_CHILD_AUDIT=//' > /tmp/p1-2340-ig-child-audit.json
+              python3 - <<'PY'
+          import json, pathlib, re, base64, gzip
+          raw=json.loads(pathlib.Path('/tmp/p1-2340-ig-child-ops-status.json').read_text())
+          log=raw.get('job',{}).get('log','')
+          frames=re.findall(r'(?m)^ISSUE3096_THREE_IG_CONTAINER_FRAME=([A-Za-z0-9+/=]+)\s*
+              jq -e '.read_only == true and .output_writes == 0 and .provider_writes == 0 and .publish_calls == 0 and .retry_authorized == false and .nonpublication_proved == false and .graph_gets == 15 and ([.outputs[].output]|sort)==[8128,8138,10204] and all(.outputs[]; .owner_verified == true and (.children|length)==4)' /tmp/p1-2340-ig-child-audit.json >/dev/null
+              jq -c '{read_only,graph_gets,outputs,output_writes,provider_writes,retry_authorized,nonpublication_proved}' /tmp/p1-2340-ig-child-audit.json
+              exit 0
+            elif [[ "$status" == failed ]]; then
+              echo 'Read-only Ops audit failed; no provider actions authorized'
+              # Sanitize error text; never print tokens, URLs, bearer headers, or
+              # the submitted PowerShell script. Retain only diagnostic tails.
+              jq -r '.job.log // ""' /tmp/p1-2340-ig-child-ops-status.json | tail -n 14 \
+                | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g; s#https?://[^[:space:]]+#[url]#g' \
+                | grep -Ev 'Authorization:|Bearer |Setting_Value|SUPABASE_SERVICE_ROLE_KEY|FACEBOOK_PAGE_ACCESS_TOKEN|META_GRAPH_API_ACCESS_TOKEN' \
+                | tail -n 10 || true
+              exit 3
+            fi
+            sleep 4
+          done
+          echo 'Read-only Ops audit did not complete'; exit 4
+      - name: Preserve sanitized Page diagnostic as 30-day evidence
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: p1-2340-ig-original-children-readonly
+          path: /tmp/p1-2340-ig-child-audit.json
+          retention-days: 30
+          if-no-files-found: warn
+,log)
+          if len(frames)!=1: raise SystemExit('missing or duplicate exact audit evidence frame')
+          try:
+              report=json.loads(gzip.decompress(base64.b64decode(frames[0],validate=True)))
+              assert isinstance(report,dict) and report.get('read_only') is True
+          except Exception:
+              raise SystemExit('invalid exact audit evidence frame')
+          pathlib.Path('/tmp/p1-2340-ig-child-audit.json').write_text(json.dumps(report))
+          PY
               jq -e '.read_only == true and .output_writes == 0 and .provider_writes == 0 and .publish_calls == 0 and .retry_authorized == false and .nonpublication_proved == false and .graph_gets == 15 and ([.outputs[].output]|sort)==[8128,8138,10204] and all(.outputs[]; .owner_verified == true and (.children|length)==4)' /tmp/p1-2340-ig-child-audit.json >/dev/null
               jq -c '{read_only,graph_gets,outputs,output_writes,provider_writes,retry_authorized,nonpublication_proved}' /tmp/p1-2340-ig-child-audit.json
               exit 0
