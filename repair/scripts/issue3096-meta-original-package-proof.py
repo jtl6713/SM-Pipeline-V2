@@ -65,7 +65,7 @@ def inspect(q,g,t):
     require(r.get("platform_publish_response") in (None,False,"","null","{}","[]",{},[]) and r.get("platform_publish_response_text") in (None,"","null","{}","[]"),"saved_provider_response")
     require(not b.get(q.KEY) and not b.get("Studio_3096_Historical_MAE_Receipt"),"already_qualified_or_reserved")
     def links():
-        return q.request("carousel_slides?"+urlencode({"or":"(fields->PO_Output_ID.cs."+json.dumps([r["output_number"]])+",fields->Platform Output.cs."+json.dumps([t["record_id"]])+")","select":"airtable_record_id,deleted_from_carousel","limit":"20"}))
+        return q.request("carousel_slides?"+urlencode({"fields->PO_Output_ID":"cs."+json.dumps([r["output_number"]]),"select":"airtable_record_id,deleted_from_carousel","limit":"20"}))+q.request("carousel_slides?"+urlencode({"fields->Platform Output":"cs."+json.dumps([t["record_id"]]),"select":"airtable_record_id,deleted_from_carousel","limit":"20"}))
     require(links()==[],"existing_slide_or_handoff_claim")
     request_id=(r.get("selected_assets") or {}).get("production_request_record_id")
     require((r.get("selected_assets") or {}).get("authority")=="studio_owner_uploaded_exact_source","original_source_authority_unverified")
