@@ -7,7 +7,7 @@ assert sum(len(x["slides"]) for x in scope)==40
 def run(sql,ok=True):
     p=subprocess.run(["psql","-X","-v","ON_ERROR_STOP=1","-Atq"],input=sql,text=True,capture_output=True)
     if (p.returncode==0)!=ok:raise AssertionError(p.stderr[-3000:])
-    return p.stdout.strip()
+    return p.stdout.strip() if ok else p.stderr.strip()
 def q(v):
     if v is None:return "NULL"
     if isinstance(v,bool):return str(v).lower()
@@ -41,13 +41,13 @@ for x in scope:
     row=run(f"SET timezone='UTC';SELECT md5(to_jsonb(p)::text) FROM public.platform_outputs p WHERE output_number={n};")
     slides=run(f"SET timezone='UTC';SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY current_order,airtable_record_id)::text) FROM public.carousel_slides s WHERE fields->'PO_Output_ID' @> '[{n}]'::jsonb;")
     test=test.replace(x["row_hash"],row).replace(x["slide_hash"],slides)
-run(SQL,False);assert hashes()==before
+assert 'output revision changed 8138' in run(SQL,False);assert hashes()==before
 last=scope[-1]["slides"][-1]["family"]
 run(f"UPDATE public.media_assets SET do_not_use=true WHERE airtable_record_id={q(last)};")
-run(test,False);assert hashes()==before
+assert 'original source changed 9905/4' in run(test,False);assert hashes()==before
 run(f"UPDATE public.media_assets SET do_not_use=false WHERE airtable_record_id={q(last)};")
 run(test)
 assert run("""SELECT count(*) FROM public.platform_outputs WHERE selected_assets->>'authority'='legacy_approved_slide_reconstruction' AND selected_assets->'selected_clips'=render_clip_list AND selected_assets->>'publication_authorized'='false' AND publish_retry_eligible=false AND scheduled_post_date='2026-11-23T10:30:00Z' AND studio_scheduled_at=scheduled_post_date AND error_messages->>'Publish_Attempt_Count'='2';""")=="8"
 assert run("""SELECT count(*) FROM public.carousel_slides WHERE fields ? 'Google Drive File ID' AND fields ? 'Asset_Family_Key' AND fields->'Studio_3096_Legacy_Approved_Gallery_Provenance_v1'->>'publication_authorized'='false' AND ig_child_container_id IS NOT DISTINCT FROM fields->>'IG_Child_Container_ID';""")=="40"
-after=hashes();run(test,False);assert hashes()==after
+after=hashes();assert 'output revision changed 8138' in run(test,False);assert hashes()==after
 print("Eight reconstructed approved manifests, forty source links, late rollback, immutable publish state and replay rejection: PASS")
