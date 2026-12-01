@@ -16,6 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 -m py_compile repair/scripts/issue3498-r2-worker-inventory.py
+      - run: python3 repair/scripts/issue3498-r2-worker-inventory.py --self-test
       - run: node --test apps/r2-upload-worker/lifecycle-pagination.test.mjs apps/r2-upload-worker/story-audio-read.test.mjs
   recover:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
