@@ -1,0 +1,56 @@
+name: Issue 3466 Grand Central private preview proof
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3466-grand-central-private-preview-proof.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3466-grand-central-private-preview-proof.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3466-grand-central-private-preview-proof
+  cancel-in-progress: false
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/studio-api/factory-2618-review-preview.test.mjs
+  live:
+    if: github.event_name == 'push'
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      GH_AUDIT_TOKEN: ${{ github.token }}
+    steps:
+      - name: Exact authenticated private preview Range and complete checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CF_ACCESS_CLIENT_ID" && test -n "$CF_ACCESS_CLIENT_SECRET"
+          url="https://studio.chicagoshining.com/api/factory/outputs/recgeicEbdlbmQiv5/preview"
+          dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+          args=(-fsS --max-time 100 -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" -H 'Accept: video/mp4')
+          code=$(curl "${args[@]}" --max-filesize 4096 -H 'Range: bytes=0-0' -o "$dir/r" -D "$dir/h" -w '%{http_code}' "$url")
+          test "$code" = 206
+          grep -Eiq '^content-range: bytes 0-0/2194946\r?$' "$dir/h"
+          grep -Eiq '^content-type: video/mp4\r?$' "$dir/h"
+          grep -Eiq '^x-studio-preview-source: issue2618-verified-private-r2\r?$' "$dir/h"
+          grep -Eiq '^cache-control: private, no-store\r?$' "$dir/h"
+          test "$(wc -c < "$dir/r")" -eq 1
+          code=$(curl "${args[@]}" --max-filesize 2194946 -o "$dir/full" -w '%{http_code}' "$url")
+          test "$code" = 200
+          test "$(wc -c < "$dir/full")" -eq 2194946
+          test "$(sha256sum "$dir/full" | cut -d ' ' -f1)" = cde325819144408f3341c23287637f9ab19aed9cd62c69332d91e49dd8d04875
+          jq -n --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{body:("Grand Central #10835 authenticated private Factory preview verified. Run: "+$run+". HTTP 206 Range 0-0, correct total 2194946, private no-store cache, full HTTP 200 original approved SHA256 cde325819144408f3341c23287637f9ab19aed9cd62c69332d91e49dd8d04875. No output, approval, schedule, hold or provider writes. Not a public preview or visual UI acceptance.")}' > "$dir/comment.json"
+          curl -fsS --max-time 30 -X POST -H "Authorization: Bearer $GH_AUDIT_TOKEN" -H 'Content-Type: application/json' --data-binary @"$dir/comment.json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/3466/comments" -o /dev/null
