@@ -302,3 +302,39 @@ test("successive unattended ticks poll known draft, recover transient email fail
   assert.deepEqual(calls,["ttd2","ttd3","ttd3"]);
  }
 });
+
+function acceptedMetromoverFixture(){
+ const {e,lane}=preRolloutFixture(),r=e.row,a=r.error_messages.SM_Factory_Supabase_Approval_Receipt;
+ const file="1Y-2fbH2bfKZDRusYsf3aKSbuyHgLK3An",sha="07d36cb552fd0e051c6c5a0b3ac785ab80f703194de87c29a0d956b80abbfe32",voice="1RZ2Mjg97XOJ9nCfHNkIinRa_JICmQGV2",voiceSha="3965724e804537538d2a2023cf3e37000f35e400d90d854c013cad3a317a7fcb";
+ const due="2026-12-12T08:31:00Z",preview="https://media.chicagoshining.com/studio/previews/rec5Uan8VDPoYosN5/approved-repair/"+sha+".mp4";
+ const scenes=[["recz9142WxC5qA5pi","1pqXXgO5S1pozj1ffACqfJbOJdnS04RYQ",0,86],["recrcih1PuLImLHr2","1nG8w5u5G-x0i3lHvxx8MWq-6qwwAcTbe",86,97],["recxaJwmf1psfKSYy","1CKaWsror-Etgm3UvGgjiJ4xQ0bnKEYDe",183,84],["rectS4r7n24u4Vz7T","1ZrQ-uvlXKg6dWx84j9KEpJYtaafyQiTy",267,97],["recHi77HuixtLIYCs","1Ojj9sdYsEFFAMcSmqU60lu2ONbjT0417",364,85],["recBOMT5QwhVc7OgU","10rMP14qiYBchz4HqNr9bs-PxVLllariS",449,96],["reccqlSsdFW4k5rc3","1CYHvul5gwUr8UzUjSTlweVwBaDdczsNj",545,86],["recrod8Yah8rhDDdF","1M847skUYddHF6ckcWmskAxnc608Q-8UP",631,85],["recTOcMAH5ucqbZ8M","19FbkcuscI2eCtm4w8t7jh6HuXD_pFqry",716,96],["recJj7SlRQEWhMuLg","1BiSbCrQvq-PgFpzvKP5rKoZd3gosFmlz",812,88]];
+ Object.assign(r,{output_number:11307,airtable_record_id:"rec5Uan8VDPoYosN5",content_item_airtable_id:"recKTD3ZnQpNxxvgH",publish_hold_source:"pipeline",publish_hold_release_actor:"chatgpt_assistant_owner_requested_release_3017",publish_hold_set_at:"2026-11-25T04:00:17.177494Z",publish_hold_released_at:"2026-11-25T20:18:31.176663Z",scheduled_post_date:due,studio_scheduled_at:due,final_file_url:"https://drive.google.com/file/d/"+file+"/view",studio_preview_url:preview,output_title:"Miami Metromover: A 30-Second Guide",render_total_frames:900,selected_clip_count:10,selected_assets:{selected_clips:scenes.map(x=>({media_asset_record_id:x[0],google_drive_file_id:x[1]}))},render_clip_list:scenes.map(x=>({mediaAssetRecordId:x[0],googleDriveFileId:x[1],startFrame:x[2],durationFrames:x[3]}))});
+ e.profileId="recpNlNn6U6eq0M9r";e.record.id=r.airtable_record_id;e.record.fields.Content_Profile=[e.profileId];e.record.fields.Scheduled_Post_Date=due;lane.lane.content_profile_id=e.profileId;
+ Object.assign(a,{output_number:11307,output_record_id:r.airtable_record_id,profile_record_id:e.profileId,request_id:"c926cf36-e993-42c9-816c-b0366265641f",approved_at:"2026-11-26T13:21:49.974Z",scheduled_for:due});
+ Object.assign(r.error_messages,{Review_Decision_At:a.approved_at,Final_File_ID:file,Voiceover_URL:"https://drive.google.com/uc?id="+voice+"&export=download",Selected_Music_Media_Asset_ID:"recu1x77Gy50AlYLI",Studio_3466_Metromover_Owner_Acceptance_v1:{creative_accepted:true,source:"owner_chat_review",factory_submission_claimed:false,file_id:file,sha256:sha},Studio_3466_Metromover_Render_v1:{state:"private_review_ready",video:{file_id:file,sha256:sha},audio:{file_id:voice,sha256:voiceSha},new_voice_signal_proven:true,old_voice_signal_proven:false,music_signal_proven:true,visual_order_preserved:true},Studio_3466_Metromover_Promotion_Proof_v1:{version:"3466-metromover-promotion-proof-v1",state:"promoted",output_record_id:r.airtable_record_id,file_id:file,sha256:sha,voice_file_id:voice,voice_sha256:voiceSha,preview_url:preview,bytes:5335660,full_byte_match:true,range_verified:true,frames:900,duration_seconds:30,original_backup_verified:true,stage_commit:"5bd62634beb6edc441a4b7c8dbe77efef104f2bb",stage_run_id:"46500000000",creative_accepted:true,provider_writes:0,schedule_changed:false,original_final_sha256:"251f1f52afcfccdcb53327c5384b72ba7ae387619258ab99933e7c8113e6eea8",original_hold_set_at:r.publish_hold_set_at,original_hold_released_at:r.publish_hold_released_at,original_approval_at:a.approved_at}});
+ Object.assign(e.record.fields,r.error_messages);
+ return {e,lane,at:Date.parse(due)-600000};
+}
+test("only exact owner-accepted Metromover replacement is eligible in original slot after verified staging",()=>{
+ const {e,lane,at}=acceptedMetromoverFixture();
+ assert.equal(freshVideoReservationMatches(e,lane,{existingTikTok:true}),true);
+ assert.equal(freshVideoReservationMatches(e,lane),false);
+ assert.equal(existingScheduledTikTokGate(e,at).ok,true);
+ for(const edit of [
+  x=>{x.e.row.error_messages.Studio_3466_Metromover_Owner_Acceptance_v1.creative_accepted=false},
+  x=>{x.e.row.error_messages.Studio_3466_Metromover_Promotion_Proof_v1.state="staged"},
+  x=>{x.e.row.error_messages.Studio_3466_Metromover_Promotion_Proof_v1.full_byte_match=false},
+  x=>{x.e.row.error_messages.Studio_3466_Metromover_Promotion_Proof_v1.sha256="bad"},
+  x=>{x.e.row.final_file_url="https://drive.google.com/file/d/1aot32dcUKhOXRLXRfbPGkfV32nDLVlbX/view"},
+  x=>{x.e.row.studio_preview_url="https://example.invalid/wrong.mp4"},
+  x=>{x.e.row.render_clip_list.reverse()},
+  x=>{x.e.row.selected_assets.selected_clips.reverse()},
+  x=>{x.e.row.error_messages.Voiceover_URL="old"},
+  x=>{x.e.row.publish_hold_reason="new owner hold"},
+  x=>{x.lane.recent_reservations=[{platform_output_record_id:"rec00000000000005",scheduled_iso:x.e.row.scheduled_post_date}]}
+ ]){
+  const x=acceptedMetromoverFixture();edit(x);assert.equal(freshVideoReservationMatches(x.e,x.lane,{existingTikTok:true}),false);
+ }
+ const prior=acceptedMetromoverFixture();prior.e.record.fields.Publish_Attempt_Count=1;
+ assert.equal(existingScheduledTikTokGate(prior.e,prior.at).ok,false);
+});
