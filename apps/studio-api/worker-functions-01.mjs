@@ -3,6 +3,7 @@ import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligi
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
 import { supabaseRest } from "./supabase-pipeline-reads.mjs";
+import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
 import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
@@ -97,7 +98,6 @@ import {
   classifyPublishDispatch,
   classifyPublishFailed,
   classifyPublishLiveFailedStatus,
-  classifyTtd0RouteBlankDraft,
   classifyFacebookPublishRateLimit,
   isFacebookPublishRateLimitError,
   classifyIgCarouselTooManyChildren,
@@ -13722,60 +13722,22 @@ export async function studioHealLiveFailedPublishStatus(env, options = {}) {
 /*__STUDIO_WORKER_END:studioHealLiveFailedPublishStatus__*/
 
 export async function studioHealTtd0RouteBlankDraft(env, options = {}) {
-  const limit = Math.max(1, Math.min(8, Number(options.limit || 4)));
-  const outputTable = env.AIRTABLE_OUTPUT_TABLE_ID;
-  const rows = await studioListDeskHealOutputs(env, "ttd0_blank_draft", {
-    limit: Math.max(limit * 3, 18),
-    sortField: "Output_ID",
-    sortDirection: "desc",
-    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Platform}="TikTok",{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Publish_Status}="Failed",OR({Publish_Error_Stage}="TTD0_ROUTE",FIND("TTD0 found neither",{Publish_Error_Message}&"")>0))',
-  }).catch(() => []);
-  const healed = [];
-  for (const record of rows || []) {
-    if (healed.length >= limit) break;
-    if (!studioDeskHealAutoPublishEnabled(record)) continue;
-    const row = mapDeskInventoryOutput(record);
-    const finding = classifyTtd0RouteBlankDraft(row);
-    if (!finding) continue;
-    const cdn = String(f(record, "Publish_Asset_URL") || f(record, "Final_File_URL") || "").trim();
+  // Replace the legacy counter-reset/rearm shortcut with bounded, exact
+  // receipt-backed repair. Supabase is the sole authority; no archive fallback.
+  if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA) return [];
+  const limit = Math.max(1, Math.min(4, Number(options.limit || 4)));
+  const rows = await supabaseRest(env, "platform_outputs?platform=eq.TikTok&platform_output_type=eq.TikTok%20Slideshow&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&do_not_publish=eq.false&auto_publish_enabled=eq.true&test_run_id=is.null&published_at=is.null&platform_post_url=is.null&error_messages->>Publish_Error_Stage=in.(TTD0_ROUTE,TTD0_ASSETS)&error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package=not.is.null&error_messages->Studio_3466_Autonomous_Photo_Route_Repair_v1=is.null&order=scheduled_post_date.asc&select=airtable_record_id&limit="+limit);
+  if (!Array.isArray(rows)) throw Error("approved_photo_route_inventory_unavailable");
+  const results = [];
+  for (const row of rows) {
     try {
-      await airtableFetch(env, outputTable, record.id, {
-        method: "PATCH",
-        body: JSON.stringify({
-          fields: {
-            TikTok_Draft_Type: "Video",
-            ...(cdn.startsWith("https://media.chicagoshining.com/")
-              ? { Publish_Asset_URL: cdn, Publish_Asset_Host: "Cloudflare R2" }
-              : {}),
-            TikTok_Draft_Status: "Ready for Assets",
-            Publish_Status: "Ready to Publish",
-            Publish_Error_Message: "",
-            Publish_Error_Stage: "",
-            Publish_Retry_Eligible: true,
-            Publish_Next_Retry_At: null,
-            Publish_Locked_By: "",
-            Publish_Locked_At: null,
-            Studio_Publish_Dispatch_Count: 0,
-          },
-          typecast: true,
-        }),
-      });
-      healed.push({
-        key: "TTD0_ROUTE_BLANK_DRAFT",
-        id: record.id,
-        output_id: row.output_id || null,
-        fingerprint: finding.fingerprint,
-      });
-    } catch (error) {
-      healed.push({
-        key: "TTD0_ROUTE_BLANK_DRAFT",
-        id: record.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      results.push(await repairApprovedPhotoRoute(env, row.airtable_record_id));
+    } catch {
+      results.push({status:"unverified",reason:"repair_requires_reconciliation",publish_actions:0,schedule_actions:0});
     }
   }
-  if (healed.length) console.log("Studio TTD0 blank-draft heal", JSON.stringify({ count: healed.length, healed }));
-  return healed;
+  if (results.length) console.log("Studio approved TikTok route repair", JSON.stringify(results));
+  return results;
 }
 /*__STUDIO_WORKER_END:studioHealTtd0RouteBlankDraft__*/
 
