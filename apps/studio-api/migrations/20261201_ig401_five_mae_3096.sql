@@ -1,4 +1,4 @@
--- Exact five original NYC AP1C HTTP401 carousel candidates; provider audit 46591546431, fence 46592730444. No immediate publishing.
+-- Exact five original NYC AP1C HTTP401 carousel candidates; owner inventory 44884608568, current owner GET 46659952097, media 46659079159; live fence required. No immediate publishing.
 BEGIN;
 CREATE OR REPLACE FUNCTION public.studio_3096_ig401_five_mae_cas(
  p_id uuid,p_expected_updated_at timestamptz,p_expected_bag jsonb,p_phase text,p_receipt jsonb)
