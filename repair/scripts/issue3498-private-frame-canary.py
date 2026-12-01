@@ -46,7 +46,7 @@ def main():
         # Re-execute only the synthetic worker using the deployed service's
         # Python dependencies. Work and frame roots are entirely isolated.
         env = dict(os.environ)
-        env.update({"WORK_DIR": str(root / "work"), "FRAME_DIR": str(root / "public_frames"),
+        env.update({"PORT": "3334", "WORK_DIR": str(root / "work"), "FRAME_DIR": str(root / "public_frames"),
                     "PUBLIC_BASE_URL": "", "PYTHONPATH": str(source),
                     "FRAME_EXTRACTOR_FAILED_RETENTION_HOURS": "48"})
         result = subprocess.run([str(python), str(Path(__file__).resolve()), "--fixture", str(root)],
@@ -100,9 +100,21 @@ def fixture(root):
         assert report["counts"] == {"deleted": 1}
         assert not list(app._private_scratch().files.iterdir())
         assert hashlib.sha256(original.read_bytes()).hexdigest() == before
+        # Metadata uses the same private ledger; a caller-controlled record ID
+        # must never affect filesystem identity.
+        from PIL import Image
+        photo = root / "synthetic.jpg"
+        Image.new("RGB", (16, 16), (25, 50, 75)).save(photo)
+        photo_hash = hashlib.sha256(photo.read_bytes()).hexdigest()
+        photo_url = f"http://127.0.0.1:{server.server_port}/synthetic.jpg"
+        meta = client.post("/image-metadata", json={"download_url":photo_url, "record_id":"../../fixture", "asset_name":"synthetic.jpg"}).get_json()
+        assert meta["ok"] and meta["width"] == 16 and meta["height"] == 16
+        assert app._private_scratch().report()["counts"] == {"deleted": 2}
+        assert not list(app._private_scratch().files.iterdir())
+        assert hashlib.sha256(photo.read_bytes()).hexdigest() == photo_hash
         emit("PASS", {"synthetic_only":True,"actual_ffmpeg":True,"samples":5,"slots":8,
                       "public_frames_created":0,"private_working_copies_remaining":0,
-                      "original_sha256_unchanged":True,"durable_deleted_receipts":1,
+                      "original_sha256_unchanged":True,"durable_deleted_receipts":2,"image_metadata_verified":True,
                       "production_assets_touched":0,"paid_calls":0,"publish_actions":0})
     finally:
         server.shutdown()

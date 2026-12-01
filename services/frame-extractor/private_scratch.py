@@ -117,6 +117,8 @@ class PrivateScratch:
             row = db.execute("SELECT * FROM scratch WHERE token=?", (token,)).fetchone()
             if row["state"] != "intent":
                 return {"status": "already_deleted" if row["state"] == "deleted" else "blocked_" + row["state"], "bytes": 0}
+            if row["eligible_at"] > now or row["next_attempt_at"] > now:
+                return {"status": "retained"}
             try:
                 actual = self._identity(path)
                 expected = json.loads(row["identity"])

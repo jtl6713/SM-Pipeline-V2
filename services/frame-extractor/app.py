@@ -349,13 +349,13 @@ def image_metadata_route():
         meta["record_id"] = record_id
         return jsonify(meta), 400
 
-    suffix = ".jpg"
-    if asset_name and "." in asset_name:
-        suffix = Path(asset_name).suffix or suffix
-    job_id = f"{record_id}_{uuid.uuid4().hex[:8]}"
-    image_path = WORK_DIR / f"{job_id}{suffix}"
-
+    job_id = uuid.uuid4().hex
+    scratch = _private_scratch()
+    reserved = False
+    success = False
     try:
+        image_path = scratch.reserve(job_id)
+        reserved = True
         download_file(download_url, image_path)
         content = image_path.read_bytes()
         meta = extract_image_metadata(content, asset_name=asset_name)
@@ -363,6 +363,7 @@ def image_metadata_route():
         meta["asset_name"] = asset_name
         meta["mime_type"] = payload.get("mime_type")
         meta["file_size_mb"] = payload.get("file_size_mb")
+        success = meta.get("ok") is True
         return jsonify(meta)
     except Exception as exc:
         meta = extract_image_metadata(b"", asset_name=asset_name)
@@ -372,10 +373,12 @@ def image_metadata_route():
         return jsonify(meta), 200
     finally:
         try:
-            if image_path.exists():
-                image_path.unlink()
+            if reserved:
+                scratch.release(job_id, success=success)
+                if success:
+                    scratch.cleanup(job_id)
         except Exception:
-            pass
+            app.logger.exception("Image metadata scratch release failed; retained for review")
 
 
 @app.get("/frames/<path:filename>")
@@ -427,15 +430,12 @@ def cleanup_job(job_id: str):
         return jsonify({"ok": False, "duplicate_safe": True, "error": "unsafe or invalid job id"}), 400
     if job_id in _active_job_ids():
         return jsonify({"ok": False, "duplicate_safe": True, "error": "Refusing cleanup while job is active", "job_id": job_id}), 409
-    frames_result = remove_job_dir(FRAME_DIR, job_id)
-    work_result = remove_job_dir(WORK_DIR, job_id)
-    ok = frames_result["ok"] and work_result["ok"]
+    # Legacy URL consumers have no durable dependency-release protocol.
+    # A bare job ID (even from an old successful caller) is not proof.
     return jsonify({
-        "ok": ok,
-        "duplicate_safe": True,
-        "job_id": job_id,
-        "frames": frames_result,
-        "work": work_result,
+        "ok": False, "duplicate_safe": True, "job_id": job_id,
+        "retained": True, "reason": "legacy_dependency_release_unverified",
+        "frames": {"removed": False}, "work": {"removed": False},
     }), 200
 
 
