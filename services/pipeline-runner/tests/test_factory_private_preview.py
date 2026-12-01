@@ -70,3 +70,15 @@ def test_busy_slot_rejects_without_read(monkeypatch):
         assert c.get(PATH,headers=AUTH).status_code==429
     finally:
         preview.SLOT.release()
+
+def test_exact_held_grand_central_private_preview(monkeypatch):
+    source,row=fixture(monkeypatch)
+    oid="recgeicEbdlbmQiv5"
+    monkeypatch.setitem(preview.SPECS,oid,source)
+    row.update(airtable_record_id=oid,output_status="Approved for Publishing",review_status="Approved",publish_status="Ready to Schedule",publish_hold_reason="Issue #2618 media QA: Grand Central Whispering Gallery outputs use outdoor autumn / Central Park imagery, not Grand Central; platform output caption missing, and Story #10837 reuses the longer Reel preview. Replace images, fix captions and Story duration before formal review.",render_total_frames=900,studio_preview_url=None,auto_publish_enabled=True,scheduled_post_date="2026-12-13T08:31:00Z",studio_scheduled_at="2026-12-13T08:31:00Z")
+    row["error_messages"].update(SM_Factory_Supabase_Approval_Receipt={"request_id":"62fab678-0133-42d3-ba62-52e998cbc243","actor_provenance":"authenticated_factory_submission","output_record_id":oid,"profile_record_id":"recgtK8Z7eNADNtVy"},Studio_3466_Creative_Repair_Staging_v1={"sha256":source.sha256,"technical_verified":True,"publishing_authorized":False})
+    assert preview.eligible(row,oid,source)
+    for patch in ({"publish_hold_reason":None},{"scheduled_post_date":"2026-12-14T08:31:00Z"},{"render_total_frames":899},{"published_at":"now"},{"studio_preview_url":"wrong"},{"platform_post_url":"post"}):
+        assert not preview.eligible({**row,**patch},oid,source)
+    c=client(lambda *args: row,lambda s: DATA)
+    assert c.get("/jobs/factory/private-preview-source/"+oid,headers=AUTH).status_code==200
