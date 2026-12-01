@@ -14618,6 +14618,7 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
   const gate=freshVideoEntryGate(entry,Date.now());
   const budgetIndex=marker?.budget_index??0;
   if(!Number.isInteger(budgetIndex)||budgetIndex<0||budgetIndex>=FRESH_VIDEO_MAX_PER_TICK||!gate.ok||!env.STUDIO_MEDIA||(!gate.ordinaryTiktok&&env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true")||
+      (gate.ordinaryVideo&&Date.now()-gate.due>=300000&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED==="true")||
       !marker||JSON.stringify(marker)!==JSON.stringify(freshVideoMarker(entry,gate,marker.started_ms,budgetIndex))||
       !Number.isFinite(marker.started_ms)||(!gate.ordinaryTiktok&&Math.floor(marker.started_ms/300000)!==Math.floor(Date.now()/300000))||
       studioPublishDispatchTarget(entry.record)?.target!==gate.target||

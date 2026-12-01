@@ -109,3 +109,75 @@ export async function runPrivateFrameEvidenceCensus({read,logger=()=>{},now=Date
   }catch{out.status="unavailable";}
   logger(out);return out;
 }
+
+
+/** Review the oldest generated-variant records, independently of new-producer
+ * telemetry. A reusable cache is still a consumer. No negative sample is a
+ * deletion gate and no historic row is changed without an exact provider and
+ * dependency release receipt. */
+export async function runHistoricalDerivativeReconciliation({read,logger=()=>{},now=Date.now()}={}) {
+  const out={signature:"QA-HISTORICAL-DERIVATIVE-3498",scope:"oldest_variant_sample",
+    status:"unavailable",limit:MAX_ROWS,scanned:0,active:0,missing_lifecycle:0,
+    provider_id_missing:0,protected:0,catalog_mutations:0,provider_mutations:0,
+    oldest_age_hours:null,blocked_reasons:{},deletion_authority:false};
+  try{
+    if(typeof read!=="function")throw Error("reader_unavailable");
+    const rows=await read("media_assets?select=id,google_drive_file_id,file_size_bytes,active,do_not_use,created_at,metadata"
+      +"&metadata->>studio_transfer_id=like.ITEM4-VARIANT-*&order=created_at.asc.nullslast,id.asc&limit="+MAX_ROWS);
+    if(!Array.isArray(rows)||rows.length>MAX_ROWS)throw Error("invalid_sample");
+    const ids=new Set();
+    for(const row of rows){
+      if(!obj(row)||!str(row.id)||ids.has(row.id)||!str(row.metadata?.studio_transfer_id).startsWith("ITEM4-VARIANT-"))throw Error("invalid_identity");
+      ids.add(row.id);
+    }
+    for(const row of rows){
+      out.scanned++;out.protected++;
+      if(row.active===true)out.active++;
+      if(!obj(row.metadata?.artifact_lifecycle_v1))out.missing_lifecycle++;
+      if(!str(row.google_drive_file_id))out.provider_id_missing++;
+      const reason=classifyArtifactLifecycle(row);
+      out.blocked_reasons[reason]=(out.blocked_reasons[reason]||0)+1;
+      const at=Date.parse(row.created_at);
+      if(Number.isFinite(at)&&at<=now)out.oldest_age_hours=Math.max(out.oldest_age_hours??0,Math.round((now-at)/36000)/100);
+    }
+    out.status="reviewed_protected";
+  }catch{out.status="unavailable";}
+  logger(out);return out;
+}
+
+/** The renderer owns physical private scratch and its immutable journal.
+ * QA reads only aggregate status from its known health authority, never a
+ * URL taken from an asset row; do not start a render or call a delete route. */
+export async function runRenderHousekeepingEvidence({readHealth,logger=()=>{}}={}) {
+  const out={signature:"QA-RENDER-HOUSEKEEPING-3498",status:"unavailable",scope:"renderer_private_temp_release",
+    supported:false,enabled:false,authorization_configured:false,observed_sweep:false,
+    examined:0,released:0,blocked:0,files_removed:0,bytes_removed:0,reasons:{},deletion_authority:false};
+  try{
+    if(typeof readHealth!=="function")throw Error("health_reader_missing");
+    const data=await readHealth();
+    if(data?.ok!==true||data?.service!=="SM Pipeline V2 Remotion Render Server")throw Error("wrong_renderer");
+    const c=data.cleanup;
+    if(!obj(c)||c.artifactLifecycleV1!==true)throw Error("lifecycle_unverified");
+    out.supported=c.privateRenderTempV1===true;
+    out.enabled=c.privateRenderTempEnabled===true;
+    out.authorization_configured=c.cleanupAuthorizationConfigured===true;
+    if(!out.supported){out.status="private_temp_capability_missing";logger(out);return out;}
+    if(!out.enabled||!out.authorization_configured){out.status="private_temp_configuration_blocked";logger(out);return out;}
+    const s=c.lastSweep?.privateTempRelease;
+    if(!obj(s)||s.scope!=="authenticated_private_subprocess_temp"){
+      out.status="awaiting_verified_sweep";logger(out);return out;
+    }
+    for(const k of ["examined","released","blocked","files_removed","bytes_removed"])
+      if(!Number.isSafeInteger(s[k])||s[k]<0)throw Error("invalid_sweep_count");
+    if(s.examined>4||s.released+s.blocked!==s.examined)throw Error("invalid_sweep_scope");
+    for(const [k,v] of Object.entries(s.reasons||{})){
+      if(!/^private_temp_[a-z0-9_]{1,80}$/.test(k)||!Number.isSafeInteger(v)||v<0||v>4)throw Error("invalid_reason");
+      out.reasons[k]=v;
+    }
+    if(Object.values(out.reasons).reduce((a,b)=>a+b,0)!==s.examined)throw Error("invalid_reason_total");
+    for(const k of ["examined","released","blocked","files_removed","bytes_removed"])out[k]=s[k];
+    out.observed_sweep=true;
+    out.status=s.blocked>0?"private_temp_release_blocked":"private_temp_sweep_verified";
+  }catch{out.status="unavailable";out.observed_sweep=false;out.examined=out.released=out.blocked=out.files_removed=out.bytes_removed=0;out.reasons={};}
+  logger(out);return out;
+}
