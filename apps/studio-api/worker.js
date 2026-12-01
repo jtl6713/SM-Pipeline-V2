@@ -4551,7 +4551,7 @@ export default {
               "&select=airtable_record_id,output_status,review_status,publish_status,"+
               "do_not_publish,auto_publish_enabled,scheduled_post_date,"+
               "studio_scheduled_at,youtube_scheduled_publish_at,published_at,"+
-              "platform_post_url,platform_publish_response,final_file_url,error_messages&limit=2"),
+              "platform_post_url,platform_publish_response,final_file_url,publish_hold_reason,render_total_frames,studio_preview_url,error_messages&limit=2"),
             fetchVideo:fileId=>fetchIssue2618RunnerVideo({env,outputId,fileId}),
           });
         }
