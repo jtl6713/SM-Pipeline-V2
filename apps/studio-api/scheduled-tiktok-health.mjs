@@ -19,7 +19,11 @@ export function classifyTikTokMilestone(row,now=Date.now()){
 }
 export async function readTikTokMilestoneHealth(rest,now=Date.now()){
  const q="platform_outputs?platform=eq.TikTok&platform_output_type=in.(TikTok%20Video,TikTok%20Slideshow)&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&platform_post_url=is.null&test_run_id=is.null&scheduled_post_date=lte."+encodeURIComponent(new Date(now).toISOString())+"&select=airtable_record_id,output_number,platform,platform_output_type,review_status,output_status,test_run_id,published_at,platform_post_url,scheduled_post_date,publish_status,auto_publish_enabled,do_not_publish,publish_hold_reason,error_messages&order=scheduled_post_date.asc,airtable_record_id.asc&limit=101";
- const rows=await rest(q);
+ // Independent bounded actionable scan prevents completed manual handoffs
+ // from occupying the oldest 100 slots indefinitely. General summary still
+ // catches malformed/contradictory receipts within its explicit bounds.
+ const actionableQuery=q.replace("&select=","&auto_publish_enabled=eq.true&do_not_publish=eq.false&publish_hold_reason=is.null&or=(error_messages->>TikTok_Draft_Publish_ID.is.null,error_messages->>TikTok_Draft_Delivered_At.is.null,error_messages->>TikTok_Draft_Email_Sent_At.is.null,publish_status.eq.Published)&select=");
+ const [rows,actionRows]=await Promise.all([rest(q),rest(actionableQuery)]);
  if(!Array.isArray(rows)||rows.length>101)return {status:"unavailable"};
  const counts={},attention=[];
  for(const row of rows.slice(0,100)){
@@ -27,5 +31,13 @@ export async function readTikTokMilestoneHealth(rest,now=Date.now()){
    counts[kind]=(counts[kind]||0)+1;
    if(!["manual_publication_pending","out_of_scope","held_or_not_enabled"].includes(kind))attention.push({output:row.output_number,type:row.platform_output_type,kind});
  }
- return {signature:"QA-TT-MAE-MILESTONES-3466",status:rows.length>100?"bounded_partial":"complete",observed:Math.min(rows.length,100),counts,attention:attention.slice(0,30),attention_truncated:attention.length>30,public_post_authority:false};
+ const actionableAvailable=Array.isArray(actionRows)&&actionRows.length<=101;
+ const actionableCounts={},actionableAttention=[];
+ if(actionableAvailable)for(const row of actionRows.slice(0,100)){
+   const kind=classifyTikTokMilestone(row,now);
+   actionableCounts[kind]=(actionableCounts[kind]||0)+1;
+   if(!["manual_publication_pending","out_of_scope","held_or_not_enabled"].includes(kind))actionableAttention.push({output:row.output_number,type:row.platform_output_type,kind});
+ }
+ const combined=[...new Map([...actionableAttention,...attention].map(x=>[x.output+"|"+x.type,x])).values()];
+ return {signature:"QA-TT-MAE-MILESTONES-3466",status:!actionableAvailable?"actionable_unavailable":rows.length>100||actionRows.length>100?"bounded_partial":"complete",observed:Math.min(rows.length,100),counts,actionable:{status:!actionableAvailable?"unavailable":actionRows.length>100?"bounded_partial":"complete",observed:actionableAvailable?Math.min(actionRows.length,100):null,counts:actionableCounts},attention:combined.slice(0,30),attention_truncated:combined.length>30,public_post_authority:false};
 }
