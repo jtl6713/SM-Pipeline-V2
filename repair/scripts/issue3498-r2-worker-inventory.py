@@ -75,8 +75,20 @@ def owner_index_add(index,table,row):
     if table not in ("platform_outputs","production_requests","studio_media_transfer_queue"):return
     # Retain only small ownership fields, not large scene plans or payloads.
     reduced={k:row.get(k) for k in ("id","airtable_record_id","studio_preview_url","final_file_url","published_at","platform_post_url","remotion_job_id","source_media_asset_id","generated_media_asset_id")}
-    for field in ("id","airtable_record_id"):
-        alias=row.get(field)
+    aliases=[row.get("id"),row.get("airtable_record_id")]
+    if table=="studio_media_transfer_queue":
+        payload=row.get("payload") if isinstance(row.get("payload"),dict) else {}
+        # The real Item4 producer uses Transfer_ID, not the queue record ID.
+        # Keep the exact request relation and generated/source IDs separately.
+        # Conflicting aliases remain ambiguous; never use a fuzzy match.
+        aliases.append(payload.get("transfer_id"))
+        reduced["request_record_id"]=payload.get("production_request_record_id")
+        reduced["transfer_id"]=payload.get("transfer_id")
+        reduced["status"]=row.get("status")
+        reduced["source_payload_id"]=payload.get("source_media_asset_id")
+        reduced["generated_payload_id"]=payload.get("generated_media_asset_id")
+        reduced["preview_paths"]=sorted(preview_paths(payload))
+    for alias in aliases:
         if isinstance(alias,str) and alias:
             index.setdefault(table,{}).setdefault(alias,{})[row["id"]]=reduced
 
@@ -105,7 +117,18 @@ def lineage_evidence(key,index,complete):
         req=exact_owner(index,"production_requests",m[1])
         transfer=exact_owner(index,"studio_media_transfer_queue",m[2])
         if not req or not transfer:return "item4_owner_or_transfer_missing_or_ambiguous"
-        if not transfer.get("source_media_asset_id") or not transfer.get("generated_media_asset_id"):
+        if transfer.get("transfer_id")!=m[2]:
+            return "item4_transfer_identity_unverified"
+        linked=transfer.get("request_record_id")
+        if not isinstance(linked,str) or exact_owner(index,"production_requests",linked)!=req:
+            return "item4_request_relation_unverified"
+        if key in transfer.get("preview_paths",[]):
+            return "item4_current_transfer_preview_protected"
+        if transfer.get("status")!="Ready":
+            return "item4_transfer_not_ready"
+        source=transfer.get("source_media_asset_id") or transfer.get("source_payload_id")
+        generated=transfer.get("generated_media_asset_id") or transfer.get("generated_payload_id")
+        if not isinstance(source,str) or not source or not isinstance(generated,str) or not generated or source==generated:
             return "item4_source_or_generated_asset_missing"
         return "item4_shared_dependency_and_identity_readback_required"
     return "producer_key_shape_unverified"
@@ -458,6 +481,17 @@ def self_test():
         try:stream_hash(None,{"size":1},time.monotonic()+5,limit)
         except RuntimeError as exc:assert str(exc)=="invalid_proof_budget"
         else:raise AssertionError("unsafe read budget accepted")
+    # Exact producer transfer aliases must join to the same request, not
+    # merely a similarly named queue record.
+    idx={}
+    req={"id":"request-uuid","airtable_record_id":"recRequest"}
+    tr={"id":"transfer-uuid","airtable_record_id":"recQueue","status":"Ready","payload":{"transfer_id":"ITEM4-VARIANT-X","production_request_record_id":"recRequest","source_media_asset_id":"source","generated_media_asset_id":"generated"}}
+    key="studio/previews/item4/recRequest/ITEM4-VARIANT-X.jpg"
+    owner_index_add(idx,"production_requests",req)
+    owner_index_add(idx,"studio_media_transfer_queue",tr)
+    assert lineage_evidence(key,idx,True)=="item4_shared_dependency_and_identity_readback_required"
+    owner_index_add(idx,"studio_media_transfer_queue",{**tr,"id":"duplicate"})
+    assert lineage_evidence(key,idx,True)=="item4_owner_or_transfer_missing_or_ambiguous"
     print("reference and canonical lineage fixtures passed")
 
 if __name__=="__main__":
