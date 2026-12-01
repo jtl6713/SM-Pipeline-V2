@@ -406,13 +406,20 @@ export function outageMaeLaneObservation(entry, status, historical=false) {
 // Only an exact, unchanged #3159 missed-slot transaction may be observed as
 // not committed. The durable authority itself requires two stable observations
 // after the ambiguity settle window. No schedule write or provider call here.
-export function outageMaeNotCommittedProbe(entry,status,nowMs) {
-  const evidence=outageUnattemptedEvidence(entry,nowMs);
+export function outageMaeNotCommittedProbe(entry,status,nowMs,{historicalBacklog=false}={}) {
+  // Only the generalized historical path with unchanged qualification, all
+  // original clocks and no pending receipt may use this recovery observation.
+  const evidence=historicalBacklog?generalizedHistoricalEvidence(entry,nowMs):outageUnattemptedEvidence(entry,nowMs);
   if(!evidence.ok)return {ok:false,reason:evidence.reason};
   const r=entry.row,lock=status?.lock,a=status?.active_reservation,q=status?.quarantine;
-  const originalOp="outage-mae-3159:"+r.airtable_record_id+":"+String(r.scheduled_post_date);
+  const original=historicalBacklog?ms(evidence.proof.original_scheduled_at):evidence.original;
+  if(historicalBacklog&&(!sameTime(r.studio_scheduled_at,r.scheduled_post_date)||
+     (r.platform==="YouTube"&&!sameTime(r.youtube_scheduled_publish_at,r.scheduled_post_date))||
+     (status?.recent_reservations||[]).some(x=>x.platform_output_record_id===r.airtable_record_id)))
+    return {ok:false,reason:"historical_quarantine_original_clocks_or_ledger_changed"};
+  const originalOp=(historicalBacklog?"historical-mae-3096:":"outage-mae-3159:")+r.airtable_record_id+":"+String(r.scheduled_post_date);
   const reservationId=scheduleReservationId(r.airtable_record_id,originalOp);
-  const recoveryId="outage-mae-reconcile-3159:"+r.airtable_record_id+":"+new Date(evidence.original).toISOString();
+  const recoveryId=(historicalBacklog?"historical-mae-reconcile-3096:":"outage-mae-reconcile-3159:")+r.airtable_record_id+":"+new Date(original).toISOString();
   const g=lock?.fencing_generation;
   if(status?.ok!==true||status.bypass||status.schema!=="studio.schedule-reservation-lane.1"||
      status.lane?.content_profile_id!==entry.profileId||status.lane?.platform!==r.platform.toLowerCase()||
@@ -431,12 +438,15 @@ export function outageMaeNotCommittedProbe(entry,status,nowMs) {
     return {ok:false,reason:"exact_quarantine_evidence_unverified"};
   return {ok:true,args:{content_profile_id:entry.profileId,platform:r.platform,
     recovery_operation_id:recoveryId,observation:"not_committed",
-    authoritative_iso:new Date(evidence.original).toISOString(),
+    authoritative_iso:new Date(original).toISOString(),
     expected_reservation_id:reservationId,expected_fencing_generation:g,
     expected_platform_output_record_id:r.airtable_record_id}};
 }
 
-export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now}={},deps={}) {
+export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now,historicalBacklog=false}={},deps={}) {
+  if(historicalBacklog&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED!=="true")return {status:"reconciliation_deferred",reason:"historical_recovery_disabled"};
+  const probeOptions={historicalBacklog};
+  const sameHistoricalRow=(a,b)=>!historicalBacklog||HISTORICAL_CAS_KEYS.every(k=>Object.hasOwn(a.row,k)&&Object.hasOwn(b.row,k)&&historicalSame(a.row[k],b.row[k]));
   const bucket=env.STUDIO_MEDIA;
   const read=deps.read|| (async()=> (await factorySupabaseReservationRows(env,[id])).get(id));
   const readLane=deps.readLane||(args=>readScheduleReservationLane(env,args));
@@ -453,10 +463,10 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now}={},deps
   try{return await lock(async()=>{
     const entry=await read();
     if(!entry||entry.profileId!==before.profileId||entry.row.id!==before.row.id||
-       entry.row.updated_at!==before.row.updated_at)
+       entry.row.updated_at!==before.row.updated_at||!sameHistoricalRow(entry,before))
       return {status:"reconciliation_deferred",reason:"overdue_mae_original_state_changed"};
     const status=await readLane({content_profile_id:entry.profileId,platform:entry.row.platform});
-    const probe=outageMaeNotCommittedProbe(entry,status,now());
+    const probe=outageMaeNotCommittedProbe(entry,status,now(),probeOptions);
     if(!probe.ok)return {status:"reconciliation_deferred",reason:probe.reason};
     const fence="studio/state/initial-publish-fence/v1/"+id+".json";
     if(await fenceExists(fence))return {status:"reconciliation_deferred",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
@@ -465,7 +475,7 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now}={},deps
     if(!latest||latest.profileId!==entry.profileId||latest.row.id!==entry.row.id||
       latest.row.updated_at!==entry.row.updated_at||
       JSON.stringify(latest.row.error_messages)!==JSON.stringify(entry.row.error_messages)||
-      !outageMaeNotCommittedProbe(latest,status,now()).ok||await fenceExists(fence))
+      !sameHistoricalRow(latest,entry)||!outageMaeNotCommittedProbe(latest,status,now(),probeOptions).ok||await fenceExists(fence))
       return {status:"reconciliation_deferred",reason:"overdue_mae_original_state_changed"};
     let result;
     try{result=await reconcile(probe.args);}
@@ -479,7 +489,7 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now}={},deps
        result.reservation?.reservation_id!==probe.args.expected_reservation_id||
        readback?.ok!==true||readback.quarantine||readback.lock?.owner_operation_id||
        !after||after.row.id!==entry.row.id||after.row.updated_at!==entry.row.updated_at||
-       !outageUnattemptedEvidence(after,now()).ok)
+       !sameHistoricalRow(after,entry)||!(historicalBacklog?generalizedHistoricalEvidence(after,now()):outageUnattemptedEvidence(after,now())).ok)
       return {status:"reconciliation_deferred",reason:"exact_reservation_reconciliation_unverified"};
     return {status:"reservation_reconciled_not_committed",reason:"two_stable_canonical_observations"};
   });}finally{await release(before.profileId,owner);}
@@ -613,9 +623,9 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       const checked=Boolean(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"));
       if(laneReason!=="reservation_lane_available"){
         recordDiagnostic(entry,laneReason,{checked_this_hour:checked,...laneDetails});
-        if(!historical&&!selectedRecovery&&laneReason==="reservation_lane_quarantined"&&observation.exact_active&&
-           outageMaeNotCommittedProbe(entry,laneCache.get(laneKey),at).ok)
-          selectedRecovery={id,entry};
+        if((!historical||generalizedFor(entry))&&!selectedRecovery&&laneReason==="reservation_lane_quarantined"&&observation.exact_active&&
+           outageMaeNotCommittedProbe(entry,laneCache.get(laneKey),at,{historicalBacklog:generalizedFor(entry)}).ok)
+          selectedRecovery={id,entry,historicalBacklog:generalizedFor(entry)};
         continue;
       }
       if(checked){recordDiagnostic(entry,"checked_this_hour",laneDetails);continue;}
@@ -642,7 +652,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     // Do not mark the candidate checked for an entire hour: this is a read/
     // fence reconciliation probe, not an external schedule attempt.
     try{
-      const result=await reconcileQuarantine(id,{now});
+      const result=await reconcileQuarantine(id,{now,historicalBacklog:selectedRecovery.historicalBacklog});
       return {...result,output:entry.row.output_number,...diagnostics};
     }catch{return {status:"reconciliation_deferred",reason:"exact_reservation_reconciliation_unverified",output:entry.row.output_number,...diagnostics};}
   }
