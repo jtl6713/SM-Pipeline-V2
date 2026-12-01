@@ -152,6 +152,28 @@ function authenticatedPreRolloutTikTok(entry,due){
  Number(b.Studio_Publish_Dispatch_Count||0)===0&&!has(b.Studio_Publish_Dispatch_At)&&
  (!r.publish_hold_set_at&&!r.publish_hold_released_at||released11261Proof(entry));
 }
+// #3466: the original frozen archival record is reconciled once against
+// canonical Supabase. The production runtime never reads the archive.
+// The exact original same-slot hold note is positive pre-provider evidence;
+// no note-less historical record can enter this compatibility route.
+export function archivedFutureTikTokHold(entry,due){
+ const r=entry?.row,b=r?.error_messages||{},p=b.Studio_3466_Archived_Future_Hold_Evidence_v1;
+ const dispatch=ms(b.Studio_Publish_Dispatch_At),approved=ms(b.Review_Decision_At);
+ const note=/^held until (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/.exec(String(b.Studio_Publish_Dispatch_Note||""));
+ return r?.platform==="TikTok"&&["TikTok Video","TikTok Slideshow"].includes(r.platform_output_type)&&
+ p?.version==="3466-future-archived-hold-v1"&&p.source==="frozen_archive_exact_match"&&/^[a-f0-9]{40}$/.test(p.evidence_commit||"")&&
+ p.output_record_id===r.airtable_record_id&&p.output_number===r.output_number&&p.profile_record_id===entry.profileId&&
+ p.content_item_id===r.content_item_airtable_id&&p.output_type===r.platform_output_type&&
+ p.archived_dispatch_note===b.Studio_Publish_Dispatch_Note&&!!note&&ms(note[1])===due&&ms(p.scheduled_for)===due&&
+ (!has(r.studio_scheduled_at)||ms(r.studio_scheduled_at)===due)&&
+ Number.isFinite(dispatch)&&Number.isFinite(approved)&&dispatch>=approved&&dispatch-approved<=30000&&dispatch+900000<due&&
+ ms(p.dispatch_at)===dispatch&&ms(p.approved_at)===approved&&Number(b.Studio_Publish_Dispatch_Count)===1&&
+ b.SM_Factory_Supabase_Approval_Receipt==null&&p.archive_native_evidence_absent===true&&
+ p.approved_title===r.output_title&&p.approved_caption===r.output_caption&&
+ p.final_file_url===(r.final_file_url??null)&&p.studio_preview_url===(r.studio_preview_url??null)&&p.asset_revision===(r.asset_set_revision??null)&&
+ (r.platform_output_type!=="TikTok Slideshow"||(p.selected_url===b.Selected_Clip_1_URL&&p.clip_url===b.Clip_1_URL))&&
+ p.historical_nonpublication_proved===false&&p.schedule_authority_changed===false;
+}
 export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false}={}) {
   const r=entry?.row,f=entry?.record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt;
   const due=ms(r?.scheduled_post_date),approved=ms(a?.approved_at);
@@ -175,7 +197,7 @@ export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false
     Number.isFinite(approved)&&approved<LEGACY_APPROVAL_CUTOFF&&approved<=due&&
     ms(a.scheduled_for)===due&&ms(r.studio_scheduled_at)===due&&
     (r.platform!=="YouTube"||ms(r.youtube_scheduled_publish_at)===due);
-  return originalHold||legacyReceipt||(existingTikTok&&authenticatedPreRolloutTikTok(entry,due));
+  return originalHold||legacyReceipt||(existingTikTok&&(authenticatedPreRolloutTikTok(entry,due)||archivedFutureTikTokHold(entry,due)));
 }
 export function freshVideoReservationMatches(entry,lane,{existingTikTok=false}={}){
   const r=entry?.row;
