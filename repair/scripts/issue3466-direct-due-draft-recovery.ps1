@@ -120,14 +120,15 @@ foreach($candidate in $rows) {
     $row=ReadOne $record
     if(-not (Safe $row)) { continue }
     if($row.error_messages.TikTok_Draft_Email_Sent_At) { continue }
-    $seen++
     if($row.error_messages.TikTok_Draft_Publish_ID) { continue }
     if($row.error_messages.TikTok_Draft_Delivered_At) { Write-Output ('exact_tt3466_output='+$n+' reason=delivery_receipt_without_id'); continue }
     if($row.error_messages.Publish_Error_Stage -eq 'TTD0_ROUTE') { continue }
     if($row.platform_output_type -eq 'TikTok Video' -and $row.render_status -ne 'Rendered') { continue }
     if($row.platform_output_type -eq 'TikTok Slideshow' -and $row.render_status -ne 'Native Photo Route') { continue }
+    $seen++
     if($row.tiktok_draft_status -ne 'Ready for Delivery') {
-      Arm $row
+      # Do not rewrite a canonical already-armed row (large legacy metadata bags may exceed REST PATCH limits).
+      if($row.tiktok_draft_status -ne 'Ready for Assets' -or $row.publish_status -ne 'Ready to Publish' -or $row.error_messages.Publish_Locked_By) { Arm $row }
       if($row.platform_output_type -eq 'TikTok Video') {
         $prep=StageCall $record 'ap0' $false
         ResultLine $n 'ap0' $prep
