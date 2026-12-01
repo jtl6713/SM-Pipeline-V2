@@ -17,9 +17,11 @@ function Assert-Target($t,$o,$p,$slides){
  }
 }
 # End pure scope/identity fixture prefix.
+$stage='health'
 try {
  $health=Invoke-RestMethod 'http://127.0.0.1:3350/health' -Method Get -TimeoutSec 20
  if($health.ok -ne $true -or $health.studio_write_source -ne 'supabase' -or $health.studio_runner_output_read_source -ne 'supabase'){throw 'source_authority_unverified'}
+ $stage='config'
  $envfile=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'
  if(-not(Test-Path $envfile)){throw 'runner_env_missing'}
  function EnvValue($name){
@@ -35,7 +37,9 @@ try {
   if($path -notmatch '^/rest/v1/(platform_outputs|content_profiles|carousel_slides|engagement_settings)\?'){throw 'source_path_not_allowed'}
   return Invoke-RestMethod ($base+$path) -Headers $headers -Method Get -TimeoutSec 30
  }
+ $stage='settings'
  $settings=@(SourceGet '/rest/v1/engagement_settings?select=payload&limit=500')
+ if($settings.Count -eq 1 -and $settings[0] -is [array]){$settings=@($settings[0])}
  if($settings.Count -ge 500){throw 'settings_pagination_incomplete'}
  $config=@{}
  foreach($s in $settings){
@@ -47,6 +51,7 @@ try {
     $config[$name]=[string]$v.Setting_Value
    }
  }
+ $stage='version'
  $ver=[string]$config['META_GRAPH_API_VERSION']
  if($ver -notmatch '^v\d{1,2}\.\d$'){throw 'graph_version_unverified'}
  $script:gets=0
@@ -65,16 +70,24 @@ try {
  # Verify every canonical output and its original four slides before ANY provider GET.
  $verified=@()
  foreach($t in $targets){
+  $stage='output-'+$t.n
   $o=@(SourceGet ('/rest/v1/platform_outputs?output_number=eq.'+$t.n+'&select=output_number,airtable_record_id,content_profile_id,platform,platform_output_type,review_status,output_status,ig_carousel_status,published_at,platform_post_url,publish_hold_reason,do_not_publish,test_run_id,error_messages&limit=2'))
+  if($o.Count -eq 1 -and $o[0] -is [array]){$o=@($o[0])}
   if($o.Count -ne 1){throw 'output_count_drift'}
+  $stage='profile-'+$t.n
   $p=@(SourceGet ('/rest/v1/content_profiles?id=eq.'+$o[0].content_profile_id+'&select=id,airtable_record_id,market_name&limit=2'))
+  if($p.Count -eq 1 -and $p[0] -is [array]){$p=@($p[0])}
   if($p.Count -ne 1){throw 'profile_count_drift'}
+  $stage='slides-'+$t.n
   $slides=@(SourceGet ('/rest/v1/carousel_slides?ig_child_container_id=in.('+($t.children -join ',')+')&select=airtable_record_id,ig_child_container_id,current_order,fields,deleted_from_carousel&order=current_order.asc&limit=5'))
+  if($slides.Count -eq 1 -and $slides[0] -is [array]){$slides=@($slides[0])}
+  $stage='identity-'+$t.n
   Assert-Target $t $o[0] $p[0] $slides
   $verified+= $t
  }
  $owners=@{};$results=@()
  foreach($t in $verified){
+  $stage='owner-'+$t.n
   $token=[string]$config[$t.prefix+'META_GRAPH_API_ACCESS_TOKEN']
   $account=[string]$config[$t.prefix+'INSTAGRAM_BUSINESS_ACCOUNT_ID']
   if(-not $owners.ContainsKey($t.prefix)){
@@ -82,19 +95,26 @@ try {
    if($owner.http -ne 200 -or -not $owner.exact_id){throw 'owner_get_unverified'}
    $owners[$t.prefix]=$true
   }
+  $stage='children-'+$t.n
   $children=@()
   foreach($id in $t.children){
    $response=G $id 'id,status_code' $token
    $children+=@{container_id=$id;http=$response.http;exact_id=$response.exact_id;status=$response.status}
   }
+  $stage='parent-'+$t.n
   $parent=$null
   if($t.parent){$response=G $t.parent 'id,status_code' $token;$parent=@{container_id=$t.parent;http=$response.http;exact_id=$response.exact_id;status=$response.status}}
   $results+=@{output=$t.n;record_id=$t.rid;profile_id=$t.profile;owner_verified=$true;children=$children;parent=$parent}
  }
+ $stage='report'
  if($results.Count -ne 3 -or $script:gets -ne 15){throw 'incomplete_provider_evidence'}
  $report=@{read_only=$true;provider_writes=0;output_writes=0;publish_calls=0;retry_authorized=$false;nonpublication_proved=$false;graph_gets=$script:gets;outputs=$results}
  Write-Output ('ISSUE3096_THREE_IG_CONTAINER_AUDIT='+($report|ConvertTo-Json -Depth 8 -Compress))
 } catch {
  # Do not print raw exception text, request headers or credentials.
- throw 'exact_three_container_audit_failed_closed'
+ $reason=[string]$_.Exception.Message
+ $safe=@{'source_authority_unverified'='source';'runner_env_missing'='env';'configuration_missing'='config';'production_identity_mismatch'='project';'settings_pagination_incomplete'='pagination';'ambiguous_owner_configuration'='duplicate-config';'graph_version_unverified'='version';'output_count_drift'='output-count';'profile_count_drift'='profile-count';'output_state_drift'='output-state';'profile_ownership_drift'='owner-state';'slide_count_drift'='slide-count';'slide_identity_or_approval_drift'='slide-state';'owner_get_unverified'='owner-get';'provider_get_budget_exceeded'='budget';'provider_identity_or_fields_invalid'='get-input';'incomplete_provider_evidence'='incomplete'}
+ $code='runtime';if($safe.ContainsKey($reason)){$code=$safe[$reason]}
+ [Console]::WriteLine('IG_AUDIT_FAIL='+$stage+':'+$code)
+ throw 'audit_failed_closed'
 }
