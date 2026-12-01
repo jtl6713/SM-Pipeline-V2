@@ -38,3 +38,31 @@ test('linked or interrupted private data retained, no sweep by age',async()=>fix
     assert.equal(result.ok,false);assert.equal(result.files_removed,0);
     assert.equal(await fs.readFile(outside,'utf8'),'protected');
 }));
+
+test('reject path traversal, absolute paths, Windows separators and coerced owner IDs',async()=>fixture(async(root,job,receipt)=>{
+    const outside=path.join(root,'outside');await fs.writeFile(outside,'protected');
+    for(const bad of ['../outside','..\\outside',outside,id+'/../outside',id+'\\..\\outside',{toString:()=>id},id+'\n']){
+        await assert.rejects(createPrivateRenderTemp(root,bad),/invalid_private_temp_owner|private_temp_path_escape/);
+        assert.equal((await cleanupPrivateRenderTemp(root,{...job,jobId:bad},{...receipt,job_id:bad})).ok,false);
+    }
+    assert.equal((await cleanupPrivateRenderTemp(root,{...job,privateTemp:{...job.privateTemp,dir:outside}},receipt)).reason,'private_temp_owner_mismatch');
+    assert.equal(await fs.readFile(outside,'utf8'),'protected');
+    assert.equal(await fs.readFile(path.join(job.privateTemp.dir,'cache','frame.jpg'),'utf8'),'staging');
+}));
+test('reject linked completion receipt and protect staging',async()=>fixture(async(root,job,receipt)=>{
+    const outside=path.join(root,'outside-receipt');
+    await fs.writeFile(outside,JSON.stringify({jobId:id,nonce:job.privateTemp.owner.nonce,release_sha256:receipt.sha256}));
+    const done=path.join(root,'managed-render-temp-ledger-v1',id+'.complete.json');
+    await fs.link(outside,done);
+    const result=await cleanupPrivateRenderTemp(root,job,receipt);
+    assert.equal(result.ok,false);assert.equal(result.reason,'unsafe_owner_receipt');
+    assert.equal(await fs.readFile(path.join(job.privateTemp.dir,'cache','frame.jpg'),'utf8'),'staging');
+}));
+test('reject directory junction or symlink to protected sibling',async()=>fixture(async(root,job,receipt)=>{
+    const outside=path.join(root,'protected-dir');await fs.mkdir(outside);
+    await fs.writeFile(path.join(outside,'protected.txt'),'protected');
+    await fs.symlink(outside,path.join(job.privateTemp.dir,'linked-dir'),process.platform==='win32'?'junction':'dir');
+    const result=await cleanupPrivateRenderTemp(root,job,receipt);
+    assert.equal(result.ok,false);assert.equal(result.files_removed,0);
+    assert.equal(await fs.readFile(path.join(outside,'protected.txt'),'utf8'),'protected');
+}));
