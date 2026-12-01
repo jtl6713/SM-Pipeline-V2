@@ -11,6 +11,7 @@ import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 import { runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
+import {preDueTick,runPreDueReadiness} from "./predue-readiness.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
@@ -4921,6 +4922,14 @@ export default {
       const capacityHealthy = () => !windowsOutageState().active && !windowsOutageProductionPaused()
         && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
         && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen();
+      // #3159 preventive readiness inventory: independent of historical recovery.
+      if(env.STUDIO_MEDIA&&preDueTick({cron:collectorCron,scheduledMs:scheduledAt,nowMs:Date.now(),
+          healthy:capacityHealthy(),disabled:env.STUDIO_PREDUE_READINESS_DISABLED==="true"})){
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"predue",()=>runPreDueReadiness({
+          read:path=>adminHoldSupabaseRest(env,path),bucket:env.STUDIO_MEDIA,healthy:capacityHealthy
+        }),{healthy:capacityHealthy}).then(result=>console.info("3159_PREDUE_READINESS",JSON.stringify(result)))
+          .catch(()=>console.warn("3159_PREDUE_READINESS unavailable")));
+      }
       const qualityLanes = normalCapacityQualityPlan({
         cron: collectorCron, scheduledMs: scheduledAt, active: windowsOutageState().active,
         paused: windowsOutageProductionPaused(), canonical: studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase" && studioSupabaseConfigured(env),
