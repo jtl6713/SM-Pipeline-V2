@@ -88,7 +88,7 @@ def reconcile_once(verify,release,path=DB):
     state="pending"
     try:
         if not valid(p):state="protected"
-        elif verify(p) is False:state="protected"
+        elif verify(p) is not True:state="protected"
         elif release(p) is True:state="recorded"
     except Exception:
         # Transport failures remain pending with bounded exponential backoff.
