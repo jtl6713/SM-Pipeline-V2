@@ -76,12 +76,18 @@ def census(read,bucket,clock=time.monotonic,now=None):
 
 def main():
     account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
-    token=os.environ["CLOUDFLARE_API_TOKEN"]
-    if not re.fullmatch(r"[a-fA-F0-9]{32}",account) or not token:raise RuntimeError("credential_unavailable")
+    token=os.environ.get("CLOUDFLARE_API_TOKEN","")
+    audit_token=os.environ.get("CLOUDFLARE_R2_AUDIT_TOKEN","")
+    if not re.fullmatch(r"[a-fA-F0-9]{32}",account) or not token:raise RuntimeError("binding_credential_unavailable")
+    if not audit_token:raise RuntimeError("separate_r2_read_credential_unavailable")
+    if audit_token==token:raise RuntimeError("separate_r2_read_credential_required")
     base="https://api.cloudflare.com/client/v4/accounts/"+account
     opener=build_opener(NoRedirect())
     def read(path):
-        req=Request(base+path,method="GET",headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+        if path=="/workers/scripts/chicagoshining-studio-api/settings":credential=token
+        elif re.fullmatch(r"/r2/buckets/[a-z0-9][a-z0-9-]{1,62}[a-z0-9]/objects\?.+",path):credential=audit_token
+        else:raise RuntimeError("unexpected_read_scope")
+        req=Request(base+path,method="GET",headers={"Authorization":"Bearer "+credential,"Accept":"application/json"})
         try:
             with opener.open(req,timeout=20) as response:
                 raw=response.read(10_000_001)
