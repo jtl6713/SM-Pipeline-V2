@@ -1,4 +1,5 @@
 name: Issue 3498 approved Drive duplicate cohort
+# Resume the unchanged approved manifest from the durable checkpoint after batch 119.
 on:
   schedule:
     - cron: '23 * * * *'
