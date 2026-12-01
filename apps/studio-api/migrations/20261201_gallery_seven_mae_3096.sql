@@ -123,12 +123,21 @@ BEGIN
     'technical',jsonb_build_object('original_approved_revision',true,'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',s->'hashes'),
     'media',(SELECT jsonb_object_agg(k,next_media->k) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) k),
     'original_history',bag);
-  RETURN QUERY UPDATE public.platform_outputs o SET publish_retry_eligible=true,auto_publish_enabled=true,selected_assets=manifest,render_clip_list=next_render,
+  UPDATE public.platform_outputs o SET publish_retry_eligible=true,auto_publish_enabled=true,selected_assets=manifest,render_clip_list=next_render,
    publish_status='Ready to Schedule',ig_carousel_status=CASE WHEN old.platform='Instagram' THEN 'Ready for Asset Prep' ELSE old.ig_carousel_status END,
    ig_carousel_child_count=CASE WHEN old.platform='Instagram' THEN slide_count ELSE old.ig_carousel_child_count END,
    ig_carousel_children_ready_count=CASE WHEN old.platform='Instagram' THEN 0 ELSE old.ig_carousel_children_ready_count END,
    updated_at=clock_timestamp(),error_messages=bag||jsonb_build_object(proof_key,proof,receipt_key,p_receipt)
-   WHERE o.id=old.id RETURNING o.id;
+   WHERE o.id=old.id RETURNING o.* INTO updated;
+  IF NOT FOUND OR updated.publish_retry_eligible IS DISTINCT FROM true OR updated.auto_publish_enabled IS DISTINCT FROM true
+   OR updated.selected_assets IS DISTINCT FROM manifest OR updated.render_clip_list IS DISTINCT FROM next_render
+   OR updated.publish_status IS DISTINCT FROM 'Ready to Schedule'
+   OR updated.error_messages IS DISTINCT FROM bag||jsonb_build_object(proof_key,proof,receipt_key,p_receipt)
+   OR (to_jsonb(updated)-ARRAY['selected_assets','render_clip_list','selected_assets_text','render_clip_list_text','publish_status','ig_carousel_status','ig_carousel_child_count','ig_carousel_children_ready_count','publish_retry_eligible','auto_publish_enabled','error_messages','updated_at']) IS DISTINCT FROM
+      (to_jsonb(old)-ARRAY['selected_assets','render_clip_list','selected_assets_text','render_clip_list_text','publish_status','ig_carousel_status','ig_carousel_child_count','ig_carousel_children_ready_count','publish_retry_eligible','auto_publish_enabled','error_messages','updated_at'])
+   OR (old.platform='Instagram' AND (updated.ig_carousel_status IS DISTINCT FROM 'Ready for Asset Prep' OR updated.ig_carousel_child_count IS DISTINCT FROM slide_count OR updated.ig_carousel_children_ready_count IS DISTINCT FROM 0))
+  THEN RAISE EXCEPTION 'gallery finalization invariant changed'; END IF;
+  RETURN QUERY SELECT updated.id;
  ELSE RETURN; END IF;
 END;$fn$;
 REVOKE ALL ON FUNCTION public.studio_3096_gallery_seven_mae_cas(uuid,timestamptz,jsonb,text,jsonb) FROM PUBLIC,anon,authenticated;
