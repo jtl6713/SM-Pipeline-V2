@@ -633,7 +633,7 @@ def _reuse_matching_frame(source: bytes, ratio: str, gravity: str) -> bytes | No
 def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
     """Reuse a completed variant from an earlier batch only with strict provenance.
 
-    Airtable's transfer queue is persistent; do not add a second mutable cache.
+    The canonical transfer queue is persistent; do not add a second mutable cache.
     Require the same immutable Drive source, source identity, recipe, settings,
     and resolved brand profile to prevent stale or cross-brand watermarks.
     """
@@ -651,12 +651,22 @@ def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
             f'{{Aspect_Ratio}}="{airtable_quote(ratio)}")'
         )
         candidates = client.list_records(MEDIA_TRANSFER_QUEUE_TABLE, formula=formula, max_records=100)
+        if not isinstance(candidates, list):
+            raise RuntimeError("persistent variant lookup returned an invalid response")
         profile = _production_profile(client, fields)[0]
         if not profile:
             return None
         for candidate in candidates:
             other = candidate.get("fields") or {}
             if candidate.get("id") == row.get("id") or not _row_has_authority(other):
+                continue
+            if str(other.get("Transfer_Status") or "") != "Ready" or str(other.get("Asset_Kind") or "") != "Platform Variant":
+                continue
+            if str(other.get("Source_Drive_File_ID") or "").strip() != source or str(other.get("Aspect_Ratio") or "").strip() != ratio:
+                continue
+            if str(other.get("Test_Run_ID") or "").strip() != str(fields.get("Test_Run_ID") or "").strip():
+                continue
+            if str(other.get("Target_Drive_Folder_ID") or "").strip() != str(fields.get("Target_Drive_Folder_ID") or "").strip():
                 continue
             if str(other.get("Source_Asset_ID") or "").strip() != identity:
                 continue
@@ -672,9 +682,13 @@ def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
             if _production_profile(client, other)[0] != profile:
                 continue
             return candidate
-    except Exception:
-        # Cache misses must not interrupt the existing rendering path.
-        return None
+    except Exception as exc:
+        # A failed canonical lookup is not a verified cache miss. Creating a
+        # new physical variant here can leak an unnecessary Drive object.
+        # The governed queue owns retry and admission backoff.
+        if governor.enabled():
+            raise governor.AdmissionDeferred("persistent variant lookup unverified") from exc
+        raise
     return None
 
 
@@ -837,10 +851,10 @@ def process_variant_group(
         journal = restart_recovery.receipt(row["id"]) if governor.enabled() else None
         cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row)
         if cached:
-            try:
-                results.append(_apply_cached_variant(client, row, cached))
-            except Exception:
-                still_pending.append(row)
+            # A Ready write can commit even if the response is lost. Never
+            # fall through to rendering/upload after a cache binding attempt.
+            # The existing claim/recovery path must read canonical state first.
+            results.append(_apply_cached_variant(client, row, cached))
         else:
             still_pending.append(row)
     pending_rows = still_pending
