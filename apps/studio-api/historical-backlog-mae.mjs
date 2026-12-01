@@ -38,14 +38,35 @@ export function historicalSnapshot(row){
  if(HISTORICAL_MEDIA_KEYS.some(k=>!Object.hasOwn(row||{},k)))throw Error("historical_media_projection_incomplete");
  return Object.fromEntries(HISTORICAL_MEDIA_KEYS.map(k=>[k,row[k]]));
 }
-export function historicalSafety(entry,nowMs){
+// #11196 only: the formal review release intentionally disabled retries,
+// but a later authenticated approval and exact audio proof supersede that
+// disposition. Never use this exception for publication or a different row.
+export function historicalReleasedStoryRetry(row){
+ const b=row?.error_messages,a=b?.SM_Factory_Supabase_Approval_Receipt,e=b?.Studio_3096_Released_Music_Resolution_v1,p=b?.[HISTORICAL_PROOF];
+ return row?.output_number===11196&&row.airtable_record_id==="recoheiAMq2vG48V3"&&
+  row.content_profile_id==="3d0d5221-9e53-4513-972c-67b70963a97d"&&row.content_item_airtable_id==="rec9qS53G7HDoyCL5"&&
+  row.platform==="Instagram"&&row.platform_output_type==="Instagram Story"&&row.publish_retry_eligible===false&&
+  row.publish_hold_reason==null&&row.final_file_url==="https://drive.google.com/file/d/1Z-sC7OlYITKvN5GbgtPhxp0HalbL45c6/view"&&
+  row.studio_preview_url==="https://media.chicagoshining.com/studio/previews/recoheiAMq2vG48V3/jobs/job-20261128072256-46060c21.mp4"&&
+  row.publish_asset_url==null&&a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&
+  a.output_record_id===row.airtable_record_id&&a.profile_record_id==="recT2rbKX3MF7cVFU"&&a.request_id==="45cd739a-9cdb-4e1a-bd04-6a96c2e1168e"&&
+  a.approved_at==="2026-11-29T17:01:28.880Z"&&a.scheduled===true&&a.published===false&&
+  e?.audit_run==="46306529255"&&e.approval_request_id===a.request_id&&e.proof?.verified===true&&e.proof?.music_signal_proven===true&&
+  e.proof?.voiceover_signal_proven===true&&e.proof?.duration_matches_plan===true&&e.proof?.frames===300&&
+  e.proof?.final_sha256==="79d8aed22cb8798ef26f4525e4c2ace8e23408d393663a0f0788b2e888e2a097"&&
+  historicalSame(p?.technical?.sha256,[e.proof.final_sha256])&&
+  ms(p?.original_scheduled_at)===ms("2026-11-30T01:23:00Z")&&
+  !["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message"].some(k=>has(b[k]))&&
+  Number(b.Publish_Attempt_Count||0)===0&&Number(b.Studio_Publish_Dispatch_Count||0)===0;
+}
+export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false}={}){
  const r=entry?.row,b=r?.error_messages,f=entry?.record?.fields;
  if(!r||!b||Array.isArray(b)||!f||entry.record.id!==r.airtable_record_id||!id(r.airtable_record_id)||
     !profiles.has(entry.profileId)||entry.profileUuid!==r.content_profile_id||
     routes.get(r.platform_output_type)!==r.platform||!Number.isFinite(nowMs))return deny("historical_identity_required");
  if(r.review_status!=="Approved"||r.output_status!=="Approved for Publishing"||
     !["Ready to Schedule","Ready to Publish"].includes(r.publish_status)||r.publish_method!=="Automated"||
-    r.do_not_publish!==false||r.auto_publish_enabled!==true||r.publish_retry_eligible===false||
+    r.do_not_publish!==false||r.auto_publish_enabled!==true||(r.publish_retry_eligible===false&&!(allowReleasedStoryRetry&&historicalReleasedStoryRetry(r)))||
     r.test_run_id||r.publish_hold_reason||r.published_at||r.platform_post_url||
     b.SM_2618_Creative_QA_Hold?.publishing_permitted===false||
     renderingReviewHoldPresent(k=>f[k]??b[k])||b.Manual_Fallback_Required===true||
@@ -64,7 +85,7 @@ export function historicalSafety(entry,nowMs){
  return {ok:true};
 }
 export function historicalEvidence(entry,nowMs,{committed=false}={}){
- const safe=historicalSafety(entry,nowMs);if(!safe.ok)return safe;
+ const safe=historicalSafety(entry,nowMs,{allowReleasedStoryRetry:!committed});if(!safe.ok)return safe;
  const r=entry.row,b=r.error_messages,p=b[HISTORICAL_PROOF],receipt=b[HISTORICAL_RECEIPT];
  if(!p||p.version!=="3096-historical-qualification-v1"||p.authorization_comment!==HISTORICAL_AUTHORIZATION||
     p.output_record_id!==r.airtable_record_id||p.profile_record_id!==entry.profileId||
