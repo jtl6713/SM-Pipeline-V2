@@ -180,7 +180,7 @@ def released_story_retry(r):
         and stamp(r["scheduled_post_date"])==stamp("2026-11-30T01:23:00Z")
         and stamp(r["studio_scheduled_at"])==stamp(r["scheduled_post_date"])
         and not any(b.get(k) for k in ["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Attempt_Count","Studio_Publish_Dispatch_Count"]))
-def preflight(r,t,profile,now):
+def preflight(r,t,profile,now,*,upcoming_evidence_only=False):
     b=r.get("error_messages") or {}
     require(r["airtable_record_id"]==t["record_id"] and r["output_number"]==t["output"] and profile==t["profile_id"] and r["platform"]==t["platform"],"frozen_identity_changed")
     require(r.get("review_status")=="Approved" and r.get("output_status")=="Approved for Publishing" and
@@ -188,7 +188,10 @@ def preflight(r,t,profile,now):
       r.get("do_not_publish") is False and r.get("auto_publish_enabled") is True and (r.get("publish_retry_eligible") is not False or released_story_retry(r)) and
       not any(r.get(k) for k in ["test_run_id","published_at","platform_post_url","publish_hold_reason"]),"hold_disable_or_publication")
     require(not b.get(KEY) and not b.get("Studio_3096_Historical_MAE_Receipt"),"already_qualified_or_reserved")
-    require(stamp(r["scheduled_post_date"])<now-20*60,"not_historical_overdue")
+    if upcoming_evidence_only:
+        require(now<stamp(r["scheduled_post_date"])<=now+48*3600 and stamp(r["scheduled_post_date"])==stamp(t["slot"]),"not_exact_upcoming_slot")
+    else:
+        require(stamp(r["scheduled_post_date"])<now-20*60,"not_historical_overdue")
     require(not r.get("publish_next_retry_at") or stamp(r["publish_next_retry_at"])<=now,"provider_cooldown")
     require(not b.get("Studio_Render_Review_Hold_Active") and b.get("SM_2618_Creative_QA_Hold",{}).get("publishing_permitted") is not False and
       not b.get("Manual_Fallback_Required") and not b.get("SM_FB_Original_Photo_Stories_20261122"),"independent_quality_or_provider_hold")
