@@ -8,7 +8,8 @@ import {studioPulseAp0PublicAsset,studioPulseTtd0,studioPulseTtd1,studioPulseTtd
 import {verifyOrdinaryTikTokOwner, jpegPortrait} from "./ordinary-tiktok-photo-guard.mjs";
 import {renderingReviewHoldPresent} from "./rendering-review-publication-hold.mjs";
 import {windowsOutageState,guardedTiktokEmailEligible} from "./windows-outage-control.mjs";
-import {FRESH_VIDEO_FENCE_PREFIX,ordinaryTikTokSchedule} from "./staged-fresh-video-policy.mjs";
+import {FRESH_VIDEO_FENCE_PREFIX,ordinaryTikTokSchedule,freshVideoReservationMatches} from "./staged-fresh-video-policy.mjs";
+import {readScheduleReservationLane} from "./schedule-reservation-authority.mjs";
 
 const cutoff=Date.parse("2026-12-01T00:40:20Z");
 const id=v=>/^rec[A-Za-z0-9]{14}$/.test(String(v||""));
@@ -20,7 +21,7 @@ const no=reason=>({ok:false,reason});
 const initial=["","Not Selected","Waiting for Schedule","Ready for Assets","Ready for Delivery"];
 const types=["TikTok Video","TikTok Slideshow"];
 const readField=(entry,key)=>entry?.record?.fields?.[key]??entry?.row?.error_messages?.[key];
-const prepIdentity=entry=>JSON.stringify([entry.row.airtable_record_id,entry.profileId,entry.row.scheduled_post_date,entry.row.asset_set_revision??null,entry.row.final_file_url??null,entry.row.thumbnail_url??null,entry.row.output_title,entry.row.output_caption,entry.row.render_clip_list??null,entry.row.selected_assets?.selected_clips??null]);
+const prepIdentity=entry=>!entry?.row?null:JSON.stringify([entry.row.airtable_record_id,entry.profileId,entry.row.scheduled_post_date,entry.row.asset_set_revision??null,entry.row.final_file_url??null,entry.row.thumbnail_url??null,entry.row.output_title,entry.row.output_caption,entry.row.render_clip_list??null,entry.row.selected_assets?.selected_clips??null]);
 const photoTuple=c=>[Number(c?.order),String(c?.media_asset_record_id||c?.mediaAssetRecordId||""),String(c?.google_drive_file_id||c?.googleDriveFileId||""),String(c?.url||c?.src||"")];
 export function scheduledExistingPhotoUrls(entry){
  const r=entry?.row,f=entry?.record?.fields||{},n=Number(r?.selected_clip_count),a=r?.selected_assets?.selected_clips,b=r?.render_clip_list;
@@ -34,7 +35,7 @@ export function scheduledExistingPhotoUrls(entry){
 }
 function common(entry,now){
  const r=entry?.row,f=entry?.record?.fields||{},due=ms(r?.scheduled_post_date);
- if(!r||!id(r.airtable_record_id)||entry.record.id!==r.airtable_record_id||!id(entry.profileId)||!same(f.Content_Profile,[entry.profileId])||
+ if(!r||!id(r.airtable_record_id)||entry.record?.id!==r.airtable_record_id||!id(entry.profileId)||!same(f.Content_Profile,[entry.profileId])||
  r.platform!=="TikTok"||f.Platform!=="TikTok"||!types.includes(r.platform_output_type)||r.platform_output_type!==f.Platform_Output_Type||
  r.review_status!=="Approved"||r.output_status!=="Approved for Publishing"||r.publish_method!=="Automated"||r.auto_publish_enabled!==true||r.do_not_publish!==false||
  r.test_run_id||r.publish_hold_reason||r.published_at||r.platform_post_url||r.publish_status==="Published"||
@@ -122,6 +123,7 @@ export async function runScheduledTikTokInventory(env,{
  now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=async id=>(await factorySupabaseReservationRows(env,[id],{rest})).get(id),
  lock=(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
  owner=entry=>verifyOrdinaryTikTokOwner(entry,{rest}),
+ reservation=entry=>readScheduleReservationLane(env,{content_profile_id:entry.profileId,platform:entry.row.platform}),
  photoReady=entry=>verifyPhotos(entry),
  backend=name=>pipelineStageBackend(env,name).mode==="python",
  pulse=(stage,entry)=>({ap0:studioPulseAp0PublicAsset,ttd0:studioPulseTtd0,ttd1:studioPulseTtd1,ttd2:studioPulseTtd2,ttd3:studioPulseTtd3})[stage](env,entry.record),
@@ -159,6 +161,7 @@ export async function runScheduledTikTokInventory(env,{
        return {status:has(readField(after,"TikTok_Draft_Email_Sent_At"))?"email_receipt_verified":has(readField(after,"TikTok_Draft_Delivered_At"))?"delivery_confirmed":"processing",output:n};
      }
      if(lanes.has(lane))return {status:"skipped",reason:"lane_busy",output:n};
+     if(!freshVideoReservationMatches(entry,await reservation(entry)))return {status:"skipped",reason:"reservation_unverified",output:n};
      const fence=FRESH_VIDEO_FENCE_PREFIX+rid+".json",retryFence="studio/state/tiktok-capacity-retry/v1/"+rid+"/"+gate.retry+".json";
      if(await bucket.get(gate.kind==="capacity"?retryFence:fence))return {status:"skipped",reason:"prior_fence_requires_reconciliation",output:n};
      const claims=await rest("tiktok_handoff_claims?output_record_id=eq."+encodeURIComponent(rid)+"&select=output_record_id&limit=1");
@@ -188,7 +191,7 @@ export async function runScheduledTikTokInventory(env,{
      // Only claim the first provider init after preparation, under the same
      // per-output R2 lease used by Factory and the ordinary scheduler.
      const final=await read(rid),finalGate=existingScheduledTikTokGate(final,now(),{prepared:gate.kind==="initial"});
-     if(!finalGate.ok||finalGate.kind!==gate.kind||(gate.kind==="initial"&&final.row.tiktok_draft_status!=="Ready for Delivery")||final.profileId!==entry.profileId||!same(final.row,entry.row)||!await owner(final))return {status:"skipped",reason:"authority_changed_before_init",output:n};
+     if(!finalGate.ok||finalGate.kind!==gate.kind||(gate.kind==="initial"&&final.row.tiktok_draft_status!=="Ready for Delivery")||final.profileId!==entry.profileId||!same(final.row,entry.row)||!freshVideoReservationMatches(final,await reservation(final))||!await owner(final))return {status:"skipped",reason:"authority_changed_before_init",output:n};
      const key=gate.kind==="capacity"?retryFence:fence;
      if(!await bucket.put(key,JSON.stringify({version:"3466-scheduled-inventory-v1",output_record_id:rid,profile_id:final.profileId,due_ms:gate.due,started_ms:now(),state:"dispatch_entered",kind:gate.kind,requires_provider_reconciliation_before_reentry:true}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}}))return {status:"skipped",reason:"fence_conflict",output:n};
      lanes.add(lane);
