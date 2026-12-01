@@ -86,12 +86,18 @@ jobs:
           path="repair/scripts/issue3498-drive-cohort-trash.py"
           digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
           url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
+          inv="repair/scripts/issue3498-drive-inventory.py"
+          inv_sha=hashlib.sha256(Path(inv).read_bytes()).hexdigest()
+          inv_url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{inv}"
           command=("$ErrorActionPreference='Stop';"
             "$tmp=Join-Path $env:TEMP ('issue3498-checkpoint-'+[guid]::NewGuid()+'.py');"
+            "$inv=Join-Path $env:TEMP ('issue3498-checkpoint-inventory-'+[guid]::NewGuid()+'.py');"
             f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"Invoke-WebRequest -Uri '{inv_url}' -Method Get -OutFile $inv -UseBasicParsing -TimeoutSec 55;"
             f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'checkpoint_hash_mismatch'}};"
-            "try{& python -u $tmp --checkpoint;if($LASTEXITCODE -ne 0){throw 'checkpoint_not_verified'}}"
-            "finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+            f"if((Get-FileHash -LiteralPath $inv -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{inv_sha}'){{throw 'inventory_hash_mismatch'}};"
+            "try{& python -u $tmp --reconcile-108-checkpoint $inv;if($LASTEXITCODE -ne 0){throw 'checkpoint_not_verified'}}"
+            "finally{Remove-Item -LiteralPath $tmp,$inv -Force -ErrorAction SilentlyContinue}")
           Path('/tmp/checkpoint-request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           for attempt in $(seq 1 40); do
