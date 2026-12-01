@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {normalCapacityMaintenancePlan,runNormalCapacityMaintenance} from "./normal-capacity-maintenance.mjs";
+import {normalCapacityMaintenancePlan,normalCapacityQualityPlan,runNormalCapacityMaintenance} from "./normal-capacity-maintenance.mjs";
 const at=Date.parse("2026-12-01T18:00:00Z");
 const plan=(minute,cron="* * * * *",overrides={})=>normalCapacityMaintenancePlan({cron,scheduledMs:at+minute*60000,nowMs:at+minute*60000+1000,active:false,paused:false,canonical:true,circuitOpen:false,...overrides});
 test("3159 batch one independent five-minute maintenance owners; only hourly refill",()=>{
@@ -58,4 +58,27 @@ test("3159 new lane scheduler has no provider, approval, MAE or hold release cal
   for(const name of ["idea_refill","idea_resume","asset_transfer","asset_crops","idea_listen","idea_matching"])
     assert.ok(w.includes('if (!fastMaintenance) await task("'+name+'"'));
   assert.match(w,/STUDIO_NORMAL_CAPACITY_MAINTENANCE_DISABLED !== "true"/);
+});
+
+test("3159 quality and Factory preflight independent five-minute owners; never on active outage or unhealthy authority",()=>{
+ const q=(minute,overrides={})=>normalCapacityQualityPlan({cron:"* * * * *",scheduledMs:at+minute*60000,nowMs:at+minute*60000+1000,active:false,paused:false,canonical:true,circuitOpen:false,...overrides});
+ for(let i=0;i<60;i++)assert.deepEqual(q(i),i%5===2?["quality"]:i%5===4?["factory-preflight"]:[]);
+ for(const bad of [{active:true},{paused:true},{canonical:false},{circuitOpen:true},{disabled:true},{cron:"*/5 * * * *"},{nowMs:at-1}])assert.deepEqual(q(2,bad),[]);
+});
+test("3159 quality repair and technical receipt remain independent and single-owner",async()=>{
+ const b=bucket(),o={now:()=>at,owner:()=>"quality-test"};
+ let done,start;
+ const ready=new Promise(r=>start=r),gate=new Promise(r=>done=r);
+ const a=runNormalCapacityMaintenance(b,"quality",async()=>{start();await gate;return {status:"verified"};},o);
+ await ready;
+ assert.equal((await runNormalCapacityMaintenance(b,"quality",async()=>assert.fail("duplicate"),o)).status,"busy");
+ assert.equal((await runNormalCapacityMaintenance(b,"factory-preflight",async()=>({verified:8}),o)).result.verified,8);
+ done();assert.equal((await a).status,"returned");
+ const w=readFileSync(new URL("worker.js",import.meta.url),"utf8");
+ const segment=w.split("const qualityLanes = normalCapacityQualityPlan(")[1].split("const normalMaintenance = normalCapacityMaintenancePlan(")[0];
+ assert.match(segment,/studioRecoverEmptyPlatformOutputCron\(env,ctx\)/);
+ assert.match(segment,/sweepSchedulingApprovalPreflight\(env,\{limit:8\}\)/);
+ assert.match(segment,/QUALITY_FACTORY_HANDOFF_CRON_DISABLED/);
+ assert.doesNotMatch(segment,/studioDispatchApprovedPublish|runStagedFreshVideoPublish|runStagedGalleryRecovery|runOutageMaeRebookCron|factoryBatchCronResume|release.*Hold/);
+ assert.match(w,/if \(!fastQuality\) await sweepSchedulingApprovalPreflight\(env, \{ limit: 2 \}\)/);
 });
