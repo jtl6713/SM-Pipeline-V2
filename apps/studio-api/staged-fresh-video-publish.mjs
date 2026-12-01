@@ -1,4 +1,5 @@
 import {runScheduledTikTokInventory} from "./scheduled-tiktok-inventory.mjs";
+import {readTikTokMilestoneHealth} from "./scheduled-tiktok-health.mjs";
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
 import {verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner} from "./ordinary-tiktok-photo-guard.mjs";
@@ -26,7 +27,10 @@ export async function runStagedFreshVideoPublish(env,options={}) {
     // Run existing inventory even when the newly approved lane is empty.
     const ordinary=await runStagedFreshVideoPublishInternal(env,options).catch(()=>({status:"ordinary_admission_unavailable"}));
     const existing=await runScheduledTikTokInventory(env).catch(()=>({status:"existing_schedule_unavailable"}));
-    return {...ordinary,existing};
+    // Read-only QA report once per five-minute boundary, after the normal lanes.
+    const at=Date.now();
+    const milestones=Math.floor(at/60000)%5===0?await readTikTokMilestoneHealth(q=>supabaseRest(env,q),at).catch(()=>({status:"unavailable"})):undefined;
+    return {...ordinary,existing,...(milestones?{milestones}:{})};
   }
   return runStagedFreshVideoPublishInternal(env,options);
 }
