@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {classifyArtifactLifecycle,runArtifactLifecycleCensus,shouldRunArtifactLifecycleCensus} from "./quality-artifact-lifecycle.mjs";
+import {classifyArtifactLifecycle,runArtifactLifecycleCensus,shouldRunArtifactLifecycleCensus,runPrivateFrameEvidenceCensus} from "./quality-artifact-lifecycle.mjs";
 const row={id:"fixture",google_drive_file_id:"derivative",file_size_bytes:123,active:true,do_not_use:false,
   created_at:"2026-11-29T12:00:00Z",metadata:{studio_transfer_id:"ITEM4-VARIANT-fixture",
   artifact_lifecycle_v1:{schema_version:1,producer:"item4.platform_variant",artifact_class:"shared_derivative",
@@ -47,4 +47,20 @@ test("schedule bounded and separate from handoff scan",()=>{
 test("Worker wires only GET reader and no delete adapter",async()=>{
   const s=await readFile(new URL("./worker.js",import.meta.url),"utf8");
   assert.match(s,/ctx\.waitUntil\(runArtifactLifecycleCensus\(\{\s*read:path=>adminHoldSupabaseRest\(env,path\)/);
+});
+
+test("private A3 evidence is sampled without triggering classification or deletion",async()=>{
+  const stamp="2026-12-01T05:00:00Z";
+  const base={id:"video",mime_type:"video/mp4",updated_at:stamp,metadata:{classification_status:"Classified"}};
+  const receipt={schema_version:1,producer:"frame-extractor.inline",artifact_class:"in_memory_a3_samples",
+    source_drive_file_id:"source",extractor_deployment_commit:"695627e66c84472c9af2010d0f27a717f9ab69cf",frame_sha256:["a".repeat(64)],frame_timestamps_seconds:[1]};
+  const out=await runPrivateFrameEvidenceCensus({now:Date.parse(stamp),read:async path=>{
+    assert.match(path,/^media_assets\?/);assert.match(path,/limit=24$/);
+    return [{...base,metadata:{...base.metadata,a3_frame_provenance_v1:receipt}},{...base,id:"legacy"}];
+  }});
+  assert.equal(out.status,"private_receipt_observed");assert.equal(out.exact_private_receipts,1);
+  assert.equal(out.missing_or_invalid_receipts,1);assert.equal(out.classification_submitted,0);assert.equal(out.deletion_authority,false);
+  const absent=await runPrivateFrameEvidenceCensus({read:async()=>[base]});
+  assert.equal(absent.status,"private_receipt_not_observed_in_sample");
+  assert.equal((await runPrivateFrameEvidenceCensus({read:async()=>[base,base]})).status,"unavailable");
 });
