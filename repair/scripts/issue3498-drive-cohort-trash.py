@@ -173,7 +173,31 @@ def self_test():
     except RuntimeError:pass
     else:raise AssertionError("out of range batch accepted")
     assert sum(len(select_batch(cohort,i)) for i in range(124))==EXPECTED_COUNT
-    print("trash identity and bounded cohort fixtures passed")
+    # Pure fixture journals; do not touch production or real provider data.
+    import tempfile
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        rows=[{"trash_file_id":"fixture-"+str(i),"bytes":1} for i in range(EXPECTED_COUNT)]
+        with patch(__name__+".load_manifest",return_value={"pairs":rows}):
+            empty=checkpoint(root)
+            assert empty["remaining_indices"]==list(range(124)) and empty["verified_cohort_files"]==0
+            journal=root/("drive-3498-trash-"+APPROVED+"-batch-000.jsonl")
+            events=[{"event":"approved_intent","manifest_sha256":APPROVED,"batch_index":0,"count":25,"bytes":25,"action":"recoverable_trash_only"}]+[{"event":"trash_verified","file_id":row["trash_file_id"]} for row in rows[:25]]
+            def write_events(items):
+                journal.write_text("".join(json.dumps(e)+"\n" for e in items),encoding="utf-8")
+            write_events(events)
+            try:checkpoint(root)
+            except RuntimeError as e:assert str(e)=="prior_batch_incomplete"
+            else:raise AssertionError("partial journal accepted")
+            write_events(events+[{"event":"verified_complete","batch_index":0,"count":25,"bytes":25}])
+            done=checkpoint(root)
+            assert done["completed_indices"]==[0] and done["remaining_indices"][0]==1 and done["verified_cohort_bytes"]==25
+            write_events(events+[{"event":"verified_complete","batch_index":0,"count":24,"bytes":25}])
+            try:checkpoint(root)
+            except RuntimeError as e:assert str(e)=="checkpoint_receipt_mismatch"
+            else:raise AssertionError("wrong receipt accepted")
+    print("trash identity, bounded cohort and checkpoint fixtures passed")
 if __name__=="__main__":
     try:
         if sys.argv[1:]==["--self-test"]:self_test()
