@@ -72,7 +72,9 @@ def stage(media,p,dest,deadline):
 def main():
     import requests
     from dotenv import dotenv_values
-    require(len(sys.argv)==2,"inventory_source_required")
+    require(len(sys.argv)==3 and sys.argv[2] in ("stage","verify"),"inventory_source_and_phase_required")
+    phase=sys.argv[2]
+    emit("START",{"phase":phase,"manifest_sha256":DIGEST})
     spec=importlib.util.spec_from_file_location("inventory",sys.argv[1])
     inv=importlib.util.module_from_spec(spec);spec.loader.exec_module(inv)
     root=Path.cwd()/"Deployment Logs"/"Asset Purge Review"
@@ -94,6 +96,23 @@ def main():
         worker.headers["x-pipeline-secret"]=secret
         index={};refs,coverage=inv.collect_references(db,owner_index=index)
         require(coverage["complete_pagination"],"dependency_scan_incomplete")
+        emit("CENSUS",{"phase":phase,"complete":True,"references":len(refs)})
+        if phase=="verify":
+            for p in pairs:
+                c,k=p["candidate"],p["retain_preview"]
+                require(c["key"] not in refs,"candidate_reference_detected")
+                require(inv.lineage_evidence(c["key"],index,True)=="revision_published_owner_other_preview_final_readback_required","owner_lineage_changed")
+                owner=inv.exact_owner(index,"platform_outputs",c["key"].split("/")[2])
+                require(owner and owner["id"]==p["owner_id"] and inv.preview_paths(owner.get("studio_preview_url"))=={k["key"]} and inv.drive_id(owner.get("final_file_url"))==p["retain_drive_id"],"owner_identity_changed")
+                name=hashlib.sha256(c["key"].encode()).hexdigest()+".mp4"
+                rec={"manifest_sha256":DIGEST,"recovery_file":name,"sha256":p["sha256"],"bytes":p["bytes"],"candidate":c,"retain_preview":k,"retain_drive_id":p["retain_drive_id"],"owner_id":p["owner_id"],"state":"verified_local_recovery_copy_only"}
+                receipt=dest/(name+".json");safe_path(receipt)
+                require(json.loads(receipt.read_text(encoding="utf-8"))==rec,"recovery_receipt_mismatch")
+                require(file_hash(dest/name)==(p["bytes"],p["sha256"]),"post_stage_hash_changed")
+                require(inv.identity(inv.object_head(worker,c["key"]))==inv.identity(c) and inv.identity(inv.object_head(worker,k["key"]))==inv.identity(k),"post_stage_identity_changed")
+            immutable_json(dest/"verified-complete.json",{"manifest_sha256":DIGEST,"count":COUNT,"bytes":BYTES,"state":"verified_local_recovery_copy_only","deletion_authority":False})
+            emit("PASS",{"manifest_sha256":DIGEST,"copies_verified":COUNT,"bytes_recoverable":BYTES,"provider_mutations":0,"permanent_deleted":0,"post_dependency_scan_complete":True,"deletion_authority":False,"snapshot_atomic":False})
+            return
         response=drive.post("https://oauth2.googleapis.com/token",data={"client_id":creds["GOOGLE_CLIENT_ID"],"client_secret":creds["GOOGLE_CLIENT_SECRET"],"refresh_token":creds["GOOGLE_REFRESH_TOKEN"],"grant_type":"refresh_token"},timeout=20,allow_redirects=False)
         require(response.status_code==200,"drive_oauth_unavailable")
         token=response.json().get("access_token");require(bool(token),"drive_token_missing")
@@ -118,11 +137,10 @@ def main():
             require(inv.identity(inv.object_head(worker,c["key"]))==inv.identity(c) and inv.identity(inv.object_head(worker,k["key"]))==inv.identity(k),"post_stage_identity_changed")
             receipt={"manifest_sha256":DIGEST,"recovery_file":name,"sha256":p["sha256"],"bytes":p["bytes"],"candidate":c,"retain_preview":k,"retain_drive_id":fid,"owner_id":p["owner_id"],"state":"verified_local_recovery_copy_only"}
             immutable_json(dest/(name+".json"),receipt);receipts.append(receipt)
-        refs,coverage=inv.collect_references(db)
-        require(coverage["complete_pagination"] and not any(p["candidate"]["key"] in refs for p in pairs),"post_dependency_scan_failed")
+            emit("COPY",{"verified":len(receipts),"bytes":p["bytes"]})
         for rec in receipts:require(file_hash(dest/rec["recovery_file"])==(rec["bytes"],rec["sha256"]),"post_stage_hash_changed")
-        immutable_json(dest/"verified-complete.json",{"manifest_sha256":DIGEST,"count":COUNT,"bytes":BYTES,"state":"verified_local_recovery_copy_only","deletion_authority":False})
-        emit("PASS",{"manifest_sha256":DIGEST,"copies_verified":COUNT,"bytes_recoverable":BYTES,"provider_mutations":0,"permanent_deleted":0,"post_dependency_scan_complete":True,"deletion_authority":False,"snapshot_atomic":False})
+        emit("STAGED",{"manifest_sha256":DIGEST,"copies_verified":COUNT,"bytes_recoverable":BYTES,"provider_mutations":0,"deletion_authority":False})
+
 def self_test():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
