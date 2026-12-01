@@ -5,6 +5,7 @@ const fsp = fs.promises;
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const {cleanupPrivateRenderTemp}=require('./private-render-temp');
 
 const DEFAULT_STALE_HOURS = 72;
 const DEFAULT_TEMP_PROFILE_TTL_HOURS = 24;
@@ -173,6 +174,12 @@ function registerRemotionCleanup(options) {
             if (prior !== contents) return retain('conflicting_or_incomplete_receipt');
         } finally {
             if (handle) await handle.close();
+        }
+        // Only new isolated subprocess scratch may be removed. All HTTP
+        // job-assets, props and final MP4 files retain the existing protection.
+        if(job.privateTemp){
+            result.privateTemp=await cleanupPrivateRenderTemp(projectDir,job,receipt);
+            await log('QA_REMOTION_PRIVATE_TEMP_3498',{...result.privateTemp});
         }
         result.ok = true;
         result.reason = 'release_recorded_artifacts_retained';
