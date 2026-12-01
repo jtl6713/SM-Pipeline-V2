@@ -204,6 +204,10 @@ def ttd0_eligibility_reason(record: dict[str, Any]) -> str | None:
         # The stage has already proved its approved 9:16 image set incomplete.
         # No further TTD0 invocation can prepare missing images; only a
         # verified upstream asset repair may explicitly rearm Ready for Assets.
+        # Old route failures predate the repair-required state. An explicit
+        # verified rearm must enter Ready for Assets, not Retry Pending.
+        if error_stage_starts(record, "TTD0_ROUTE"):
+            return "tiktok_asset_repair_required"
         if (
             error_stage_starts(record, "TTD0_ASSETS")
             and record.get("fields", {}).get("Publish_Retry_Eligible") is False
