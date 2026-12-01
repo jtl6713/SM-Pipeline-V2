@@ -184,3 +184,42 @@ test("archival proof missing or current revision, receipt, schedule, lane, or at
  }
  const x=archivedFutureFixture();x.e.row.error_messages.Publish_Attempt_Count=1;assert.equal(existingScheduledTikTokGate(x.e,now).ok,false);
 });
+
+test("confirmed draft TTD3 retry is selected independently, and only TTD3 runs for either format",async()=>{
+ for(const type of ["TikTok Video","TikTok Slideshow"]){
+  const e=fixture(),calls=[],queries=[];
+  e.row.platform_output_type=type;
+  e.record.fields.Platform_Output_Type=type;
+  e.row.tiktok_draft_status="Retry Pending";
+  e.row.publish_next_retry_at=new Date(now-1000).toISOString();
+  Object.assign(e.record.fields,{Manual_Completion_Status:"Required",TikTok_Draft_Publish_ID:"v_existing",TikTok_Draft_Delivered_At:new Date(now-60000).toISOString(),Publish_Error_Stage:"TTD3_EMAIL"});
+  const result=await runScheduledTikTokInventory({STUDIO_MEDIA:{get:async()=>null,put:async()=>{throw Error("must not claim a provider send")}}},{
+   now:()=>now,sourceOk:()=>true,backend:()=>true,read:async()=>e,lock:async(_,fn)=>fn(),
+   rest:async q=>{queries.push(q);return q.includes("Publish_Error_Stage.like.TTD3*")?[{airtable_record_id:id}]:[]},
+   owner:async()=>true,reservation:async()=>{throw Error("notification requires no new reservation")},
+   pulse:async stage=>{calls.push(stage);e.record.fields.TikTok_Draft_Email_Sent_At=new Date(now).toISOString();return {ok:true}}
+  });
+  assert.deepEqual(calls,["ttd3"]);
+  assert.equal(result.results[0].status,"email_receipt_verified");
+  const email=queries.find(q=>q.includes("Publish_Error_Stage.like.TTD3*"));
+  assert.ok(email.includes("TikTok_Draft_Publish_ID=not.is.null"));
+  assert.ok(email.includes("TikTok_Draft_Delivered_At=not.is.null"));
+  assert.ok(email.includes("TikTok_Draft_Email_Sent_At=is.null"));
+  assert.ok(email.includes("Operational_Email_Sent_At=is.null"));
+  assert.ok(email.includes("tiktok_draft_status.eq.Manual%20Completion%20Received"));
+  assert.ok(email.includes("publish_next_retry_at.lte."));
+  assert.equal(existingScheduledTikTokGate(e,now).reason,"already_notified");
+ }
+});
+test("email continuation respects backoff, holds and an existing operational email stamp",()=>{
+ for(const change of ["backoff","hold","sent","operational"]){
+  const e=fixture();
+  e.row.tiktok_draft_status="Retry Pending";
+  Object.assign(e.record.fields,{Manual_Completion_Status:"Required",TikTok_Draft_Publish_ID:"v_existing",TikTok_Draft_Delivered_At:new Date(now-60000).toISOString(),Publish_Error_Stage:"TTD3_EMAIL"});
+  if(change==="backoff")e.row.publish_next_retry_at=new Date(now+60000).toISOString();
+  if(change==="hold")e.row.publish_hold_reason="owner hold";
+  if(change==="sent")e.record.fields.TikTok_Draft_Email_Sent_At=new Date(now).toISOString();
+  if(change==="operational")e.record.fields.Operational_Email_Sent_At=new Date(now).toISOString();
+  assert.equal(existingScheduledTikTokGate(e,now).ok,false,change);
+ }
+});
