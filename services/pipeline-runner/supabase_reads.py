@@ -650,6 +650,9 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Asset_Description"] = meta.get("asset_description")
         if meta.get("studio_transfer_id") and "Studio_Transfer_ID" not in shaped["fields"]:
             shaped["fields"]["Studio_Transfer_ID"] = meta.get("studio_transfer_id")
+        for key, metadata_key in (("Artifact_Lifecycle", "artifact_lifecycle_v1"), ("A3_Frame_Provenance", "a3_frame_provenance_v1")):
+            if isinstance(meta.get(metadata_key), dict):
+                shaped["fields"][key] = meta[metadata_key]
         if meta.get("google_drive_url") and "Google Drive URL" not in shaped["fields"]:
             shaped["fields"]["Google Drive URL"] = meta.get("google_drive_url")
         if meta.get("classification_status") is not None and "Classification_Status" not in shaped["fields"]:

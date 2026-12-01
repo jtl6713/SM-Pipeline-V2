@@ -1124,6 +1124,9 @@ def _media_row(record: dict) -> dict:
         meta["asset_description"] = _queue_text(fields.get("Asset_Description"))
     if "Studio_Transfer_ID" in fields:
         meta["studio_transfer_id"] = _queue_text(fields.get("Studio_Transfer_ID"))
+    for key, metadata_key in (("Artifact_Lifecycle", "artifact_lifecycle_v1"), ("A3_Frame_Provenance", "a3_frame_provenance_v1")):
+        if isinstance(fields.get(key), dict):
+            meta[metadata_key] = fields[key]
     if "Added_At" in fields:
         added = _queue_text(fields.get("Added_At"))
         meta["added_at"] = added if added is not None else fields.get("Added_At")
