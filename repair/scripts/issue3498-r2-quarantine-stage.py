@@ -72,7 +72,7 @@ def stage(media,p,dest,deadline):
 def main():
     import requests
     from dotenv import dotenv_values
-    require(len(sys.argv)==3 and sys.argv[2] in ("stage","verify"),"inventory_source_and_phase_required")
+    require(len(sys.argv)==3 and sys.argv[2] in ("stage","verify","preflight"),"inventory_source_and_phase_required")
     phase=sys.argv[2]
     emit("START",{"phase":phase,"manifest_sha256":DIGEST})
     spec=importlib.util.spec_from_file_location("inventory",sys.argv[1])
@@ -97,7 +97,15 @@ def main():
         index={};refs,coverage=inv.collect_references(db,owner_index=index)
         require(coverage["complete_pagination"],"dependency_scan_incomplete")
         emit("CENSUS",{"phase":phase,"complete":True,"references":len(refs)})
-        if phase=="verify":
+        if phase in ("verify","preflight"):
+            if phase=="preflight":
+                # Approval is restricted to the pinned manifest; this phase cannot delete.
+                receipt=dest/"verified-complete.json";safe_path(receipt)
+                require(json.loads(receipt.read_text(encoding="utf-8"))=={"manifest_sha256":DIGEST,"count":COUNT,"bytes":BYTES,"state":"verified_local_recovery_copy_only","deletion_authority":False},"quarantine_completion_receipt_missing")
+                response=drive.post("https://oauth2.googleapis.com/token",data={"client_id":creds["GOOGLE_CLIENT_ID"],"client_secret":creds["GOOGLE_CLIENT_SECRET"],"refresh_token":creds["GOOGLE_REFRESH_TOKEN"],"grant_type":"refresh_token"},timeout=20,allow_redirects=False)
+                require(response.status_code==200,"drive_oauth_unavailable")
+                token=response.json().get("access_token");require(bool(token),"drive_token_missing")
+                drive.headers["Authorization"]="Bearer "+token
             for p in pairs:
                 c,k=p["candidate"],p["retain_preview"]
                 require(c["key"] not in refs,"candidate_reference_detected")
@@ -110,6 +118,27 @@ def main():
                 require(json.loads(receipt.read_text(encoding="utf-8"))==rec,"recovery_receipt_mismatch")
                 require(file_hash(dest/name)==(p["bytes"],p["sha256"]),"post_stage_hash_changed")
                 require(inv.identity(inv.object_head(worker,c["key"]))==inv.identity(c) and inv.identity(inv.object_head(worker,k["key"]))==inv.identity(k),"post_stage_identity_changed")
+                if phase=="preflight":
+                    fid=p["retain_drive_id"]
+                    require(re.fullmatch(r"[A-Za-z0-9_-]{10,200}",fid),"drive_id_invalid")
+                    response=drive.get("https://www.googleapis.com/drive/v3/files/"+fid,params={"fields":"id,size,sha256Checksum,mimeType,trashed","supportsAllDrives":"true"},timeout=15,allow_redirects=False)
+                    require(response.status_code==200,"drive_final_unavailable")
+                    final=response.json()
+                    require(final.get("id")==fid and final.get("trashed") is False and final.get("mimeType")=="video/mp4" and str(final.get("size"))==str(p["bytes"]) and final.get("sha256Checksum")==p["sha256"],"drive_final_changed")
+            if phase=="preflight":
+                # The existing worker exposes a dry-run route. Do not call the
+                # mutation route: the worker currently has no atomic delete /
+                # acquisition fence spanning canonical consumers and writers.
+                keys=[p["candidate"]["key"] for p in pairs]
+                response=worker.delete(inv.ORIGIN+"/lifecycle/objects",params={"dry_run":"true"},json={"keys":keys},timeout=15,allow_redirects=False)
+                require(response.status_code==200,"provider_dry_run_unavailable")
+                result=response.json()
+                require(result.get("ok") is True and result.get("dry_run") is True and result.get("deleted")==[] and sorted(result.get("would_delete",[]))==sorted(keys),"dry_run_scope_unverified")
+                for p in pairs:
+                    require(inv.identity(inv.object_head(worker,p["candidate"]["key"]))==inv.identity(p["candidate"]) and inv.identity(inv.object_head(worker,p["retain_preview"]["key"]))==inv.identity(p["retain_preview"]),"post_dry_run_identity_changed")
+                emit("PREFLIGHT",{"manifest_sha256":DIGEST,"owner_approved":True,"candidate_key_sha256":sorted(hashlib.sha256(k.encode()).hexdigest() for k in keys),"count":COUNT,"bytes":BYTES,"recovery_copies_verified":COUNT,"retained_drive_finals_verified":COUNT,"provider_dry_run_verified":True,"provider_mutations":0,"acquisition_fence_verified":False,"deletion_authority":False,"blocked_reason":"cross_consumer_acquisition_fence_unverified"})
+                emit("PASS",{"manifest_sha256":DIGEST,"phase":"preflight","read_only":True,"physical_removal":False,"provider_mutations":0,"deletion_authority":False})
+                return
             immutable_json(dest/"verified-complete.json",{"manifest_sha256":DIGEST,"count":COUNT,"bytes":BYTES,"state":"verified_local_recovery_copy_only","deletion_authority":False})
             emit("PASS",{"manifest_sha256":DIGEST,"copies_verified":COUNT,"bytes_recoverable":BYTES,"provider_mutations":0,"permanent_deleted":0,"post_dependency_scan_complete":True,"deletion_authority":False,"snapshot_atomic":False})
             return
