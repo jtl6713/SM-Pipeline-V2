@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {classifyArtifactLifecycle,runArtifactLifecycleCensus,shouldRunArtifactLifecycleCensus,runPrivateFrameEvidenceCensus} from "./quality-artifact-lifecycle.mjs";
+import {classifyArtifactLifecycle,runArtifactLifecycleCensus,shouldRunArtifactLifecycleCensus,runPrivateFrameEvidenceCensus,runHistoricalDerivativeReconciliation,runRenderHousekeepingEvidence} from "./quality-artifact-lifecycle.mjs";
 const row={id:"fixture",google_drive_file_id:"derivative",file_size_bytes:123,active:true,do_not_use:false,
   created_at:"2026-11-29T12:00:00Z",metadata:{studio_transfer_id:"ITEM4-VARIANT-fixture",
   artifact_lifecycle_v1:{schema_version:1,producer:"item4.platform_variant",artifact_class:"shared_derivative",
@@ -63,4 +63,23 @@ test("private A3 evidence is sampled without triggering classification or deleti
   const absent=await runPrivateFrameEvidenceCensus({read:async()=>[base]});
   assert.equal(absent.status,"private_receipt_not_observed_in_sample");
   assert.equal((await runPrivateFrameEvidenceCensus({read:async()=>[base,base]})).status,"unavailable");
+});
+
+test("historical derivative census preserves all rows even with exact provenance",async()=>{
+  const out=await runHistoricalDerivativeReconciliation({read:async p=>{assert.match(p,/order=created_at.asc.nullslast,id.asc&limit=24$/);return [row,{...row,id:"legacy",metadata:{studio_transfer_id:"ITEM4-VARIANT-legacy"}}];}});
+  assert.equal(out.status,"reviewed_protected");assert.equal(out.protected,2);assert.equal(out.missing_lifecycle,1);assert.equal(out.catalog_mutations,0);
+});
+test("renderer QA detects missing capability and configuration; accepts only bounded aggregate release evidence",async()=>{
+  const base={ok:true,service:"SM Pipeline V2 Remotion Render Server",cleanup:{artifactLifecycleV1:true}};
+  assert.equal((await runRenderHousekeepingEvidence({readHealth:async()=>base})).status,"private_temp_capability_missing");
+  base.cleanup.privateRenderTempV1=true;
+  assert.equal((await runRenderHousekeepingEvidence({readHealth:async()=>base})).status,"private_temp_configuration_blocked");
+  base.cleanup.privateRenderTempEnabled=true;base.cleanup.cleanupAuthorizationConfigured=true;
+  assert.equal((await runRenderHousekeepingEvidence({readHealth:async()=>base})).status,"awaiting_verified_sweep");
+  base.cleanup.lastSweep={privateTempRelease:{scope:"authenticated_private_subprocess_temp",examined:1,released:1,blocked:0,files_removed:2,bytes_removed:7,reasons:{private_temp_released:1}}};
+  const out=await runRenderHousekeepingEvidence({readHealth:async()=>base});
+  assert.equal(out.status,"private_temp_sweep_verified");assert.equal(out.bytes_removed,7);assert.equal(out.deletion_authority,false);
+  base.cleanup.lastSweep.privateTempRelease.examined=5;
+  const invalid=await runRenderHousekeepingEvidence({readHealth:async()=>base});
+  assert.equal(invalid.status,"unavailable");assert.equal(invalid.bytes_removed,0);
 });
