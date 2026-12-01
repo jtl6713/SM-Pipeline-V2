@@ -30,9 +30,13 @@ jobs:
   audit:
     if: github.event_name == 'push'
     needs: static
+    permissions:
+      contents: read
+      issues: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
+      GH_AUDIT_TOKEN: ${{ github.token }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
@@ -109,6 +113,7 @@ jobs:
                   assert data.get('success') is True,'helper_operation_failed'
                   return data['result']
           owned=False
+          rows=None
           try:
               with tempfile.TemporaryDirectory() as d:
                   p=pathlib.Path(d)
@@ -139,7 +144,7 @@ jobs:
                       time.sleep(5)
               assert result and result['read_only'] is True and len(result['rows'])==len(exact),'helper_exact_response_unavailable'
               obs={x['output']:x for x in result['rows']}
-              rows=[{'output':n,**obs[n],'lane_enabled':enabled and profile+'::'+platform in lanes} for n,rid,profile,platform in exact]
+              rows=[{'output':n,**obs[n],'lane_enabled':enabled and (profile+'::'+platform in lanes or '*' in lanes)} for n,rid,profile,platform in exact]
               print('ISSUE3466_FENCE_LANE='+json.dumps({'read_only':True,'worker_version':version,'authority_enabled':enabled,'rows':rows,'output_writes':0,'provider_writes':0},separators=(',',':')),flush=True)
               assert all(x['fence_observation'] in ('present','not_found') for x in rows),'fence_head_unavailable'
           finally:
@@ -147,4 +152,23 @@ jobs:
                   request('DELETE',helper_path)
                   assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
                   print('issue3466_helper_deleted=true')
+          # Publish only bounded, non-secret observations after helper cleanup.
+          # Missing evidence is not an authorization to replay or reschedule.
+          assert rows and len(rows)==15 and {x['output'] for x in rows}=={x[0] for x in exact}
+          lines=['Protected read-only TikTok reservation audit (#3466).',
+                 'Run: '+os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID'],
+                 'Active Worker version: '+version,
+                 '| Output | Lane enabled | Fence | Quarantine | Lane busy | Exact active | Exact committed slots |',
+                 '|---|---|---|---|---|---|---|']
+          for x in rows:
+              slots=x.get('exact_committed_slots',[])
+              safe_slots=[{k:v for k,v in y.items() if k in ('scheduled_iso','output_type','has_generation','has_commit')} for y in slots]
+              lines.append('| '+str(x['output'])+' | '+str(x.get('lane_enabled'))+' | '+str(x['fence_observation'])+' | '+str(x.get('quarantine'))+' | '+str(x.get('lane_busy'))+' | '+str(x.get('exact_active'))+' | '+json.dumps(safe_slots,separators=(',',':'))+' |')
+          lines.append('Helper cleanup verified. Zero output/provider writes. Fence absence or missing ledger is not proof of historical non-delivery. No authorization to rearm.')
+          payload=json.dumps({'body':'\\n'.join(lines)}).encode()
+          url=os.environ['GITHUB_API_URL']+'/repos/'+os.environ['GITHUB_REPOSITORY']+'/issues/3466/comments'
+          req=urllib.request.Request(url,data=payload,method='POST',headers={'Authorization':'Bearer '+os.environ['GH_AUDIT_TOKEN'],'Content-Type':'application/json','Accept':'application/vnd.github+json'})
+          with urllib.request.urlopen(req,timeout=30) as res:
+              assert res.status==201,'audit_comment_not_persisted'
+              print('issue3466_evidence_persisted=true')
           PY
