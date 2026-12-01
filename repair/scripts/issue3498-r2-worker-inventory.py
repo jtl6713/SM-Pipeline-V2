@@ -31,10 +31,33 @@ REFERENCE_FIELDS = {
 # Exact literal path only; encoded/ambiguous identities remain retained.
 PREVIEW_URL = re.compile(r'https?://media\.chicagoshining\.com/(studio/previews/[^"\s<>?#\\]+)', re.IGNORECASE)
 
+RAW_KEY = re.compile(r'^studio/previews/[^\s"<>?#\\%]+$')
 def preview_paths(value):
-    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    return {m.group(1) for m in PREVIEW_URL.finditer(raw)
-            if m.group(1).startswith("studio/previews/") and "%" not in m.group(1)}
+    # Traverse decoded fields rather than scanning a re-serialized JSON string.
+    # Also preserve exact raw object-key fields and nested serialized JSON.
+    # Conservative union with v1: extra matches only retain objects.
+    result=set()
+    stack=[(value,0)]
+    while stack:
+        item,depth=stack.pop()
+        if depth>64:raise ValueError("reference_nesting_limit")
+        if isinstance(item,dict):
+            stack.extend((v,depth+1) for v in item.values())
+        elif isinstance(item,list):
+            stack.extend((v,depth+1) for v in item)
+        elif isinstance(item,str):
+            result.update(m.group(1) for m in PREVIEW_URL.finditer(item)
+                          if m.group(1).startswith("studio/previews/") and "%" not in m.group(1))
+            if RAW_KEY.fullmatch(item):result.add(item)
+            trimmed=item.strip()
+            if trimmed.startswith(("{","[")):
+                try: decoded=json.loads(trimmed)
+                except (ValueError,RecursionError):continue
+                if isinstance(decoded,(dict,list)):stack.append((decoded,depth+1))
+    raw=json.dumps(value,ensure_ascii=False,separators=(",",":"))
+    result.update(m.group(1) for m in PREVIEW_URL.finditer(raw)
+                  if m.group(1).startswith("studio/previews/") and "%" not in m.group(1))
+    return result
 
 def collect_references(session, clock=time.monotonic):
     refs=set()
@@ -42,7 +65,8 @@ def collect_references(session, clock=time.monotonic):
     total=0
     deadline=clock()+REFERENCE_SECONDS
     for table,fields in REFERENCE_FIELDS.items():
-        status={"rows":0,"status":"partial"}
+        status={"rows":0,"status":"partial","distinct_exact_paths":0}
+        table_refs=set()
         table_status[table]=status
         last=None
         try:
@@ -61,7 +85,10 @@ def collect_references(session, clock=time.monotonic):
                     if not isinstance(row,dict) or not isinstance(row.get("id"),str): raise ValueError("invalid_id")
                     current=str(uuid.UUID(row["id"]))
                     if last is not None and current<=last: raise ValueError("invalid_order")
-                    refs.update(preview_paths(row))
+                    found=preview_paths(row)
+                    refs.update(found)
+                    table_refs.update(found)
+                    status["distinct_exact_paths"]=len(table_refs)
                     last=current;total+=1;status["rows"]+=1
             else: status["reason"]="bounded_scan"
         except Exception as exc: status["reason"]=type(exc).__name__
@@ -80,10 +107,10 @@ def emit(kind, row):
 def scan(session, prefix, refs=None):
     refs = refs if refs is not None else set()
     out = {"prefix":prefix,"pages":0,"objects":0,"bytes":0,"unknown_sizes":0,
-           "status":"partial","by_age":{},"by_class":{},"by_reference":{},"duplicate_keys":0,
+           "status":"partial","by_age":{},"by_class":{},"by_reference":{},"by_reference_age_role":{},"duplicate_keys":0,
            "deletion_candidates":0,"reclaimable_bytes_verified":0}
     keys, cursors = set(), set()
-    age, cls, reference = (collections.defaultdict(lambda:[0,0]) for _ in range(3))
+    age, cls, reference, cohorts = (collections.defaultdict(lambda:[0,0]) for _ in range(4))
     cursor = ""
     deadline = time.monotonic() + SECONDS_PER_PREFIX
     for _ in range(MAX_PAGES):
@@ -128,7 +155,8 @@ def scan(session, prefix, refs=None):
                       "story_voiceover_protected" if key.startswith("studio/previews/story-voiceover/") else
                       "item4_protected" if key.startswith("studio/previews/item4/") else
                       "publish_protected" if key.startswith("publish/") else "preview_protected")
-                for bucket in (age[age_group], cls[role], reference[reference_class(key,refs)]):
+                ref_class=reference_class(key,refs)
+                for bucket in (age[age_group], cls[role], reference[ref_class], cohorts["|".join((ref_class,age_group,role))]):
                     bucket[0]+=1
                     bucket[1]+=size
             if d.get("truncated") is False and d.get("next_cursor") is None:
@@ -145,6 +173,8 @@ def scan(session, prefix, refs=None):
     else:
         out["reason"]="page_cap"
     out["by_age"],out["by_class"],out["by_reference"]=dict(age),dict(cls),dict(reference)
+    out["by_reference_age_role"]=dict(cohorts)
+    out["referenced_paths_seen"]=len(keys & refs)
     return out
 
 def main():
@@ -193,6 +223,9 @@ def self_test():
     assert preview_paths({"nested":[{"url":"https://media.chicagoshining.com/"+a+"?v=1"}]})=={a}
     assert not preview_paths({"url":"https://unrelated.invalid/"+a})
     assert not preview_paths({"url":"https://media.chicagoshining.com/studio/previews/a%20b.jpg"})
+    assert preview_paths({"preview_r2_key":a})=={a}
+    assert preview_paths({"legacy":json.dumps({"url":"https://media.chicagoshining.com/"+a})})=={a}
+    assert preview_paths({"legacy":json.dumps({"key":a})})=={a}
     assert reference_class(a,{a})=="literal_reference_protected"
     assert reference_class(a,set())=="unmatched_unverified_retained"
     class Reply:
