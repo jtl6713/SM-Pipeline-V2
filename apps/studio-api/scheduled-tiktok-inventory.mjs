@@ -20,6 +20,7 @@ const no=reason=>({ok:false,reason});
 const initial=["","Not Selected","Waiting for Schedule","Ready for Assets","Ready for Delivery"];
 const types=["TikTok Video","TikTok Slideshow"];
 const readField=(entry,key)=>entry?.record?.fields?.[key]??entry?.row?.error_messages?.[key];
+const prepIdentity=entry=>JSON.stringify([entry.row.airtable_record_id,entry.profileId,entry.row.scheduled_post_date,entry.row.asset_set_revision??null,entry.row.final_file_url??null,entry.row.thumbnail_url??null,entry.row.output_title,entry.row.output_caption,entry.row.render_clip_list??null,entry.row.selected_assets?.selected_clips??null]);
 const photoTuple=c=>[Number(c?.order),String(c?.media_asset_record_id||c?.mediaAssetRecordId||""),String(c?.google_drive_file_id||c?.googleDriveFileId||""),String(c?.url||c?.src||"")];
 export function scheduledExistingPhotoUrls(entry){
  const r=entry?.row,f=entry?.record?.fields||{},n=Number(r?.selected_clip_count),a=r?.selected_assets?.selected_clips,b=r?.render_clip_list;
@@ -85,14 +86,16 @@ export function existingScheduledTikTokGate(entry,now=Date.now(),{prepared=false
    return {ok:true,kind:"capacity",due,retry:ms(r.publish_next_retry_at)};
  if(ordinaryTikTokSchedule(entry.record))return no("ordinary_factory_lane");
  if(!approval(entry,due,now)||due<=Date.parse(windowsOutageState(now).resumed_at))return no("existing_schedule_not_authorized");
- if(!initial.includes(status)||!["Ready to Schedule","Ready to Publish"].includes(r.publish_status))return no("not_initial");
+ const prepRetry=prepared&&status==="Retry Pending"&&String(read("Publish_Error_Stage")||"").startsWith("TTD0")&&r.publish_retry_eligible===true&&Number(read("Publish_Attempt_Count"))<5;
+ if((!initial.includes(status)&&!prepRetry)||(!["Ready to Schedule","Ready to Publish"].includes(r.publish_status)&&!prepRetry))return no("not_initial");
  if(!prepared){
+   if(status==="Ready for Delivery")return no("preparation_receipt_required");
    if(!zero(read("Publish_Attempt_Count"))||!zero(read("TikTok_Draft_Poll_Attempt_Count"))||
    ["Publish_Started_At","Last_Publish_Attempt_At","Publish_Error_Stage","Publish_Error_Message","TikTok_Draft_Response_JSON","Platform_Publish_Response_JSON","Manual_Fallback_Required"].some(k=>has(read(k)))||
    has(r.platform_publish_response)||has(r.platform_publish_response_text))return no("prior_provider_attempt");
  } else {
    // AP0/TTD0 are non-provider preparation; permit only their exact Ready for Delivery continuation.
-   if(status!=="Ready for Delivery"||has(read("TikTok_Draft_Response_JSON"))||has(r.platform_publish_response)||has(r.platform_publish_response_text)||has(read("Publish_Error_Stage")))return no("preparation_not_confirmed");
+   if(!["Ready for Assets","Ready for Delivery"].includes(status)&&!prepRetry||has(read("TikTok_Draft_Response_JSON"))||has(r.platform_publish_response)||has(r.platform_publish_response_text)||(!prepRetry&&has(read("Publish_Error_Stage"))))return no("preparation_not_confirmed");
  }
  const count=Number(read("Studio_Publish_Dispatch_Count")||0),at=ms(read("Studio_Publish_Dispatch_At"));
  if(![0,1].includes(count)||(count===1&&(!Number.isFinite(at)||at>=due))||(count===0&&Number.isFinite(at)))return no("ambiguous_historical_dispatch");
@@ -132,16 +135,20 @@ export async function runScheduledTikTokInventory(env,{
  // Do not let a blocked old record starve other profiles or output types.
  const groups=await Promise.all([
   rest(base+"&or=(tiktok_draft_status.eq.Processing,and(tiktok_draft_status.eq.Retry%20Pending,error_messages->>Publish_Error_Stage.like.TTD2*),and(tiktok_draft_status.eq.Draft%20Delivered%20%E2%80%94%20Manual%20Action%20Required,error_messages->>TikTok_Draft_Email_Sent_At.is.null))&select=airtable_record_id&order=scheduled_post_date.asc&limit=20"),
-  rest(base+"&or=(tiktok_draft_status.is.null,tiktok_draft_status.eq.,tiktok_draft_status.eq.Not%20Selected,tiktok_draft_status.eq.Waiting%20for%20Schedule,tiktok_draft_status.eq.Ready%20for%20Assets,tiktok_draft_status.eq.Ready%20for%20Delivery,and(tiktok_draft_status.eq.Retry%20Pending,error_messages->>Publish_Error_Stage.eq.TTD_CAPACITY,publish_next_retry_at.lte."+encodeURIComponent(new Date(at).toISOString())+"))&scheduled_post_date=gt."+encodeURIComponent(windowsOutageState(at).resumed_at)+"&select=airtable_record_id&order=scheduled_post_date.asc&limit=40")
+  rest(base+"&or=(tiktok_draft_status.is.null,tiktok_draft_status.eq.,tiktok_draft_status.eq.Not%20Selected,tiktok_draft_status.eq.Waiting%20for%20Schedule,tiktok_draft_status.eq.Ready%20for%20Assets,tiktok_draft_status.eq.Ready%20for%20Delivery,and(tiktok_draft_status.eq.Retry%20Pending,error_messages->>Publish_Error_Stage.like.TTD0*,publish_retry_eligible.eq.true,publish_next_retry_at.lte."+encodeURIComponent(new Date(at).toISOString())+"),and(tiktok_draft_status.eq.Retry%20Pending,error_messages->>Publish_Error_Stage.eq.TTD_CAPACITY,publish_next_retry_at.lte."+encodeURIComponent(new Date(at).toISOString())+"))&scheduled_post_date=gt."+encodeURIComponent(windowsOutageState(at).resumed_at)+"&select=airtable_record_id&order=scheduled_post_date.asc&limit=40")
  ]);
  if(groups.some(x=>!Array.isArray(x)))return {status:"inventory_unavailable"};
  const lanes=new Set();
  for(const candidate of groups.flat()){
-   if(now()-at>45000||result.length>=12)break;
+   if(now()-at>45000||lanes.size>=8)break;
    const rid=candidate.airtable_record_id;if(!id(rid)||seen.has(rid))continue;seen.add(rid);
    try{
     const outcome=await lock(rid,async()=>{
-     let entry=await read(rid),gate=existingScheduledTikTokGate(entry,now());
+     let entry=await read(rid);
+     const prepKey="studio/state/tiktok-existing-preparation/v1/"+rid+".json";
+     const stored=await bucket.get(prepKey);
+     const prepared=!!stored&&JSON.parse(await stored.text()).identity===prepIdentity(entry);
+     let gate=existingScheduledTikTokGate(entry,now(),{prepared});
      if(!gate.ok)return {status:"skipped",reason:gate.reason,output:entry?.row?.output_number};
      const n=entry.row.output_number,lane=entry.profileId+"|"+entry.row.platform_output_type;
      if(!await owner(entry))return {status:"skipped",reason:"provider_owner_unverified",output:n};
@@ -160,24 +167,28 @@ export async function runScheduledTikTokInventory(env,{
        if(entry.row.platform_output_type==="TikTok Slideshow"&&!await photoReady(entry))return {status:"skipped",reason:"photo_bytes_unverified",output:n};
        if(entry.row.platform_output_type==="TikTok Video"&&!backend("AP0"))return {status:"skipped",reason:"video_backend_unavailable",output:n};
        const r=entry.row;
+       if(!stored){
+         const identity=prepIdentity(entry);
+         if(!await bucket.put(prepKey,JSON.stringify({identity}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}}))return {status:"skipped",reason:"preparation_claim_conflict",output:n};
+       }else if(!prepared)return {status:"skipped",reason:"prepared_revision_changed",output:n};
        if(r.tiktok_draft_status!=="Ready for Delivery"){
-         if(r.tiktok_draft_status!=="Ready for Assets"||r.publish_status!=="Ready to Publish"){
+         if(r.tiktok_draft_status!=="Retry Pending"&&(r.tiktok_draft_status!=="Ready for Assets"||r.publish_status!=="Ready to Publish")){
            const patched=await rest("platform_outputs?id=eq."+encodeURIComponent(r.id)+"&updated_at=eq."+encodeURIComponent(r.updated_at)+"&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&platform=eq.TikTok&auto_publish_enabled=eq.true&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null&test_run_id=is.null&scheduled_post_date=eq."+encodeURIComponent(r.scheduled_post_date)+"&select=id",{method:"PATCH",body:{tiktok_draft_status:"Ready for Assets",publish_status:"Ready to Publish",updated_at:new Date(now()).toISOString()},headers:{Prefer:"return=representation"}});
            if(!Array.isArray(patched)||patched.length!==1||patched[0].id!==r.id)return {status:"skipped",reason:"arm_not_committed",output:n};
          }
          entry=await read(rid);
-         if(!existingScheduledTikTokGate(entry,now()).ok)return {status:"skipped",reason:"authority_changed",output:n};
-         if(r.platform_output_type==="TikTok Video"){const p=await pulse("ap0",entry);if(!p?.ok)return {status:"preparation_deferred",output:n};}
+         if(!existingScheduledTikTokGate(entry,now(),{prepared:true}).ok||prepIdentity(entry)!==prepIdentity({row:r,profileId:entry.profileId}))return {status:"skipped",reason:"authority_changed",output:n};
+         if(r.platform_output_type==="TikTok Video"&&r.tiktok_draft_status!=="Retry Pending"){const p=await pulse("ap0",entry);if(!p?.ok)return {status:"preparation_deferred",output:n};}
          const prep=await pulse("ttd0",entry);if(!prep?.ok)return {status:"preparation_deferred",output:n};
        }
-       const after=await read(rid),prepared=existingScheduledTikTokGate(after,now(),{prepared:true});
-       if(!prepared.ok||prepared.kind!=="initial"||after.profileId!==entry.profileId||after.row.scheduled_post_date!==r.scheduled_post_date||after.row.final_file_url!==r.final_file_url||after.row.asset_set_revision!==r.asset_set_revision||!same(after.row.render_clip_list,r.render_clip_list))return {status:"preparation_unconfirmed",output:n};
+       const after=await read(rid),preparationGate=existingScheduledTikTokGate(after,now(),{prepared:true});
+       if(!preparationGate.ok||preparationGate.kind!=="initial"||after.row.tiktok_draft_status!=="Ready for Delivery"||after.profileId!==entry.profileId||after.row.scheduled_post_date!==r.scheduled_post_date||after.row.final_file_url!==r.final_file_url||after.row.asset_set_revision!==r.asset_set_revision||!same(after.row.render_clip_list,r.render_clip_list))return {status:"preparation_unconfirmed",output:n};
        entry=after;
      }
      // Only claim the first provider init after preparation, under the same
      // per-output R2 lease used by Factory and the ordinary scheduler.
      const final=await read(rid),finalGate=existingScheduledTikTokGate(final,now(),{prepared:gate.kind==="initial"});
-     if(!finalGate.ok||finalGate.kind!==gate.kind||final.profileId!==entry.profileId||!same(final.row,entry.row)||!await owner(final))return {status:"skipped",reason:"authority_changed_before_init",output:n};
+     if(!finalGate.ok||finalGate.kind!==gate.kind||(gate.kind==="initial"&&final.row.tiktok_draft_status!=="Ready for Delivery")||final.profileId!==entry.profileId||!same(final.row,entry.row)||!await owner(final))return {status:"skipped",reason:"authority_changed_before_init",output:n};
      const key=gate.kind==="capacity"?retryFence:fence;
      if(!await bucket.put(key,JSON.stringify({version:"3466-scheduled-inventory-v1",output_record_id:rid,profile_id:final.profileId,due_ms:gate.due,started_ms:now(),state:"dispatch_entered",kind:gate.kind,requires_provider_reconciliation_before_reentry:true}),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}}))return {status:"skipped",reason:"fence_conflict",output:n};
      lanes.add(lane);
