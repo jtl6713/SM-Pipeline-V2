@@ -140,6 +140,27 @@ function released11261Proof(entry){
  p.final_sha256==="25a850c8aec0926f8fbc9bbaaf66ae399864345579ae970767918f22daf749f5"&&
  ms(p.original_hold_set_at)===ms(r.publish_hold_set_at)&&ms(p.original_hold_released_at)===ms(r.publish_hold_released_at)&&ms(p.original_approval_at)===ms(a.approved_at);
 }
+// Exact, previously formally released duration-only holds, independently
+// checked against original approved final bytes and both selected audio signals.
+// Raw source and render-input hash representations remain distinct evidence.
+const RELEASED_AUDIO_3466=[{"n":11232,"rid":"rec6guUOaK2BWOI5U","profile":"recpNlNn6U6eq0M9r","content":"recG0b34XYwYWggTp","held":"2026-11-25T02:11:51.870Z","released":"2026-11-25T20:18:31.117Z","approved":"2026-11-26T13:22:16.354Z","request":"070f376b-0754-4cbd-83a7-6acf69190004","due":"2026-12-13T08:31:00.000Z","final":"https://drive.google.com/file/d/1LsOKr-i0vgCEZ1Y17NzqRptDzzI2HFUa/view","preview":"https://media.chicagoshining.com/studio/previews/rec9QBtII1D3mQize/jobs/job-20261125065416-b41da04f.mp4","sha":"f2aac0c9ef21e3d36eb283ea1247cc2ef90d9a895e20d284c55ceabf7fb7336a","music":"recu1x77Gy50AlYLI","voice":"https://drive.google.com/uc?id=1kC3r_zk6lcMQZRXUnT22mkaSmDOCmt19&export=download","music_sha":"ea5905d81dfa46d2a038164bff112a5713fd445d4bf658218f7ec7b179e757f8","voice_sha":"ee4a5ebc745c6d2342aebcf54ae001581d4a25fb5a5466cef462607c6b0b274a"},{"n":11266,"rid":"recdQfNKS3NDaeu5a","profile":"recgtK8Z7eNADNtVy","content":"rec1LmWHV6VvfdXp0","held":"2026-11-25T03:00:22.300Z","released":"2026-11-25T20:18:31.158Z","approved":"2026-11-26T13:23:31.158Z","request":"070f376b-0754-4cbd-83a7-6acf69190004","due":"2026-12-19T08:31:00.000Z","final":"https://drive.google.com/file/d/17WH3ddVp-qvcmoCDGLjfP-aVgVPhLCmr/view","preview":"https://media.chicagoshining.com/studio/previews/recB1EBNPlsSH2wic/jobs/job-20261125132434-a0b2afff.mp4","sha":"c120da85c993d9aba6b663734faf711787ff81c111576d2d848f8d514dae3a44","music":"recu1x77Gy50AlYLI","voice":"https://drive.google.com/uc?id=1lHPNwvW95PSxfXnPYIVqLdOVX4V0qsh3&export=download","music_sha":"ea5905d81dfa46d2a038164bff112a5713fd445d4bf658218f7ec7b179e757f8","voice_sha":"5dc920352c6c9179e2dc9f34c3da7a30e6842b15297c5862b9e7a4eade6f1e4d"},{"n":11279,"rid":"recLDCj7yGlQdInJJ","profile":"recF7UAn0LkMZZrWZ","content":"recgBtukVbv5vAMzS","held":"2026-11-25T03:05:04.319Z","released":"2026-11-25T20:18:31.165Z","approved":"2026-11-26T06:22:47.948Z","request":"7871ea2c-aa48-44f3-be0b-697f11975974","due":"2026-12-02T06:15:00.000Z","final":"https://drive.google.com/file/d/1xJcIkByaLsAU_U9tZprAA8zfNlaTfYfO/view","preview":"https://media.chicagoshining.com/studio/previews/recIPUcKbblldktuo/jobs/job-20261125120138-0cd73f47.mp4","sha":"8c03e92a49c65edc11fb6c77bff49920527e678842b56a3d5ab9c3620171e512","music":"receQJXFhy6T5Q2XT","voice":"https://drive.google.com/uc?id=1ZNKQ45eAYT_ZiHZ-S6e3D3sjUbgIucDz&export=download","music_sha":"23cbddf6e7f04ec7f9308c55830314507cec1ea077123bca0887741b01433931","voice_sha":"2ac21f5975f08a7826b600aaa2d4c19de6c54abd131e4a7bb5bb511c49a04af2"},{"n":11314,"rid":"rectAMY2i0IqdJijk","profile":"recpNlNn6U6eq0M9r","content":"recQnOwB4Qg9FHIup","held":"2026-11-25T04:00:33.373Z","released":"2026-11-25T20:18:31.187Z","approved":"2026-11-26T13:27:31.895Z","request":"0f84471f-514e-4c8f-8096-345b4828111f","due":"2026-12-17T08:31:00.000Z","final":"https://drive.google.com/file/d/16Gtwzi_U9f27o6iET6x3fb09JeFZbGYy/view","preview":"https://media.chicagoshining.com/studio/previews/recdO6F0E2rIsoUu6/jobs/job-20261125144127-c91288c5.mp4","sha":"49b8dfea9eef9f0e2ace5b36212ae667ddd6438d87f040c277c5443b2748fd18","music":"rec2Tv0guQNHkcACP","voice":"https://drive.google.com/uc?id=152c2-Ot0kEab3mP9IzHWRXlAUdKxtulo&export=download","music_sha":"2452b616bec92e45e03d6d60be9c5f6775dae75d9696c27c0a38c404a70edd4b","voice_sha":"a1e93c69d3010b3640eefa9483bfde3ccc340ccaef7c588a4ea91cb6c5ba454f"},{"n":11339,"rid":"reccS9JI9e5j0nKUp","profile":"recpNlNn6U6eq0M9r","content":"recs0vBdT1jmUIWL0","held":"2026-11-25T04:01:42.566Z","released":"2026-11-25T20:18:31.230Z","approved":"2026-11-26T13:22:57.193Z","request":"0f84471f-514e-4c8f-8096-345b4828111f","due":"2026-12-14T08:31:00.000Z","final":"https://drive.google.com/file/d/13ihaa4b8iSrxBv2adbHWcxRUBsWOudu5/view","preview":"https://media.chicagoshining.com/studio/previews/recrYAgLe1h1HIWzs/jobs/job-20261125145346-0b0386cd.mp4","sha":"cd86ecce9c3f01c117b6fa8fd3e3b70237ac2a778f15fa8f68ea29163eb80da8","music":"rec2Tv0guQNHkcACP","voice":"https://drive.google.com/uc?id=1PJlDeoK6J7xJ_PnZLoJkXywKoxpe1gLi&export=download","music_sha":"2452b616bec92e45e03d6d60be9c5f6775dae75d9696c27c0a38c404a70edd4b","voice_sha":"64d218de4d00c5330494d87b798f6088009b564f5cd35e0362fe703ee67c81af"}];
+function releasedFiveAudioProof(entry){
+ const r=entry?.row,b=r?.error_messages||{},a=b.SM_Factory_Supabase_Approval_Receipt,p=b.Studio_3466_Stale_Music_Hold_Resolution_v2;
+ const x=RELEASED_AUDIO_3466.find(x=>x.n===r?.output_number);
+ return !!x&&r.airtable_record_id===x.rid&&entry.profileId===x.profile&&r.content_item_airtable_id===x.content&&
+ r.platform==="TikTok"&&r.platform_output_type==="TikTok Video"&&r.publish_hold_reason==null&&
+ r.publish_hold_source==="pipeline"&&r.publish_hold_release_actor==="chatgpt_assistant_owner_requested_release_3017"&&
+ ms(r.publish_hold_set_at)===ms(x.held)&&ms(r.publish_hold_released_at)===ms(x.released)&&
+ a?.request_id===x.request&&ms(a.approved_at)===ms(x.approved)&&ms(a.approved_at)>ms(r.publish_hold_released_at)&&
+ ms(r.scheduled_post_date)===ms(x.due)&&r.final_file_url===x.final&&r.studio_preview_url===x.preview&&r.render_total_frames===900&&
+ b.Selected_Music_Media_Asset_ID===x.music&&b.Voiceover_URL===x.voice&&
+ p?.version==="3466-five-released-audio-v1"&&p.evidence_commit==="ba5b5bc922b7131d3b4e7c967c40ecea010e1f68"&&p.audio_proof_run==="46584030981"&&
+ p.duration_verified===true&&p.music_signal_proven===true&&p.voiceover_signal_proven===true&&p.original_audio_preserved===true&&
+ p.creative_changed===false&&p.schedule_authority_changed===false&&p.provider_writes===0&&
+ p.raw_render_input_hash_equivalence_proved===false&&p.final_sha256===x.sha&&p.music_sha256===x.music_sha&&p.original_voice_sha256===x.voice_sha&&
+ ms(p.original_hold_set_at)===ms(x.held)&&ms(p.original_hold_released_at)===ms(x.released)&&ms(p.original_approval_at)===ms(x.approved);
+}
+function releasedAudioProof(entry){return released11261Proof(entry)||releasedFiveAudioProof(entry);}
 function authenticatedPreRolloutTikTok(entry,due){
  const r=entry?.row,b=r?.error_messages||{},a=b.SM_Factory_Supabase_Approval_Receipt,approved=ms(a?.approved_at);
  return r?.platform==="TikTok"&&["TikTok Video","TikTok Slideshow"].includes(r.platform_output_type)&&
@@ -150,7 +171,7 @@ function authenticatedPreRolloutTikTok(entry,due){
  Number.isFinite(approved)&&approved<TIKTOK_AUTHENTICATED_PRE_ROLLOUT&&approved<=due&&ms(b.Review_Decision_At)===approved&&
  ms(a.scheduled_for)===due&&ms(r.studio_scheduled_at)===due&&
  Number(b.Studio_Publish_Dispatch_Count||0)===0&&!has(b.Studio_Publish_Dispatch_At)&&
- (!r.publish_hold_set_at&&!r.publish_hold_released_at||released11261Proof(entry));
+ (!r.publish_hold_set_at&&!r.publish_hold_released_at||releasedAudioProof(entry));
 }
 // #3466: the original frozen archival record is reconciled once against
 // canonical Supabase. The production runtime never reads the archive.
@@ -180,7 +201,7 @@ export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false
   if(!r||!id(r.airtable_record_id)||entry.record?.id!==r.airtable_record_id||
     !id(entry.profileId)||!id(r.content_item_airtable_id)||!Array.isArray(f.Content_Profile)||f.Content_Profile.length!==1||f.Content_Profile[0]!==entry.profileId||
     r.do_not_publish!==false||r.auto_publish_enabled!==true||r.review_status!=="Approved"||r.output_status!=="Approved for Publishing"||
-    r.publish_method!=="Automated"||r.publish_hold_reason||((r.publish_hold_set_at||r.publish_hold_released_at)&&!(existingTikTok&&released11261Proof(entry)))||
+    r.publish_method!=="Automated"||r.publish_hold_reason||((r.publish_hold_set_at||r.publish_hold_released_at)&&!(existingTikTok&&releasedAudioProof(entry)))||
     r.test_run_id||r.published_at||r.platform_post_url||!Number.isFinite(due)||ms(f.Scheduled_Post_Date)!==due||
     f.SM_3159_Outage_MAE_Receipt!=null||f.Studio_Overdue_MAE_Recovery_Receipt!=null||
     !lane?.ok||lane.bypass||lane.quarantine||lane.lane?.content_profile_id!==entry.profileId||
