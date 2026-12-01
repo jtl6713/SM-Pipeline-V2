@@ -218,6 +218,21 @@ def selftest():
     assert len(work)==50 and len({c["record_id"] for c in work})==50
     assert {c["record_id"] for c in work[:10]}==recent
     assert len([c for c in work if c["record_id"] not in recent])==40
+    # A full morning MAE window must not be limited to ten recent misses.
+    morning={str(n) for n in range(75,100)}
+    work=rolling_worklist(candidates,morning,1730*1800)
+    assert len(work)==50 and len({c["record_id"] for c in work})==50
+    assert {c["record_id"] for c in work[:25]}==morning
+    assert len([c for c in work if c["record_id"] not in morning])==25
+    # Extra candidates remain in the rotation rather than falling out of it.
+    overflow={str(n) for n in range(60,100)}
+    seen=set()
+    for half_hour in range(1730,1738):
+        work=rolling_worklist(candidates,overflow,half_hour*1800)
+        assert len(work)==50 and len({c["record_id"] for c in work})==50
+        seen.update(c["record_id"] for c in work)
+    assert overflow<=seen
+
     assert rolling_worklist(candidates,set(),1730*1800,True)==candidates[:50]
     parent={"extras":{"Content_Duration":30}}
     notes={"Output_Notes":"Companion 10-second Story teaser from the first photo"}
@@ -353,19 +368,20 @@ def rolling_targets(now,tiktok_only=False):
         require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
     # Prevent newly missed approved outputs from waiting behind a rotating
     # set of already blocked legacy records. Same total work budget (50),
-    # no new mutations or admission rules. Preserve 40 rotating slots.
+    # no new mutations or admission rules. Six-hour recovery window and
+    # 25 recent slots retain at least 25 rotating archive slots.
     recent=[]
     if not tiktok_only:
         recent=request("platform_outputs?"+urlencode({**filters,
-            "and":"(scheduled_post_date.gte."+datetime.fromtimestamp(now-2*3600,timezone.utc).isoformat()+")",
-            "order":"scheduled_post_date.desc,airtable_record_id.asc","limit":"10"}))
-        require(isinstance(recent,list) and len(recent)<=10,"rolling_recent_candidate_budget_exceeded")
+            "and":"(scheduled_post_date.gte."+datetime.fromtimestamp(now-6*3600,timezone.utc).isoformat()+")",
+            "order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"25"}))
+        require(isinstance(recent,list) and len(recent)<=25,"rolling_recent_candidate_budget_exceeded")
     # The exact released Story is the only disabled-retry row admitted; the
     # database independently checks its complete canonical row and hold history.
     if not tiktok_only:
         story=request("platform_outputs?"+urlencode({**filters,"airtable_record_id":"eq.recoheiAMq2vG48V3","or":"(publish_retry_eligible.eq.false)","limit":"2"}))
         require(isinstance(story,list) and len(story)<=1,"released_story_identity_changed")
-        recent=story+recent[:9] if story else recent
+        recent=story+recent[:24] if story else recent
     candidates=[];seen=set()
     recent_ids=set()
     for r in recent+rows:
@@ -382,8 +398,9 @@ def rolling_targets(now,tiktok_only=False):
     return rolling_worklist(candidates,recent_ids,now,tiktok_only),at
 
 def rolling_worklist(candidates,recent_ids,now,tiktok_only=False):
-    recent=[c for c in candidates if c["record_id"] in recent_ids][:10]
-    archive=[c for c in candidates if c["record_id"] not in recent_ids]
+    recent=[c for c in candidates if c["record_id"] in recent_ids][:25]
+    prioritized={c["record_id"] for c in recent}
+    archive=[c for c in candidates if c["record_id"] not in prioritized]
     offset=(int(now//1800)*50)%len(archive) if archive and not tiktok_only else 0
     return (recent+archive[offset:]+archive[:offset])[:50]
 
