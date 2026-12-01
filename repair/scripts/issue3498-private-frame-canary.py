@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import urllib.request
 
 def emit(kind, data):
@@ -58,7 +59,11 @@ def main():
         emit("COMMIT", {"commit": commit, "source_files_verified": len(required)})
 
 def fixture(root):
-    root = Path(root)
+    root = Path(root).resolve()
+    sys.path.insert(0, str(root / 'code'))
+    # Local synthetic downloads must never traverse an inherited proxy.
+    os.environ['NO_PROXY'] = '127.0.0.1,localhost'
+    os.environ['no_proxy'] = '127.0.0.1,localhost'
     original = root / "synthetic.mp4"
     # A deterministic, tiny video is the only original involved in this test.
     subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-f","lavfi","-i",
@@ -110,5 +115,9 @@ if __name__ == "__main__":
         else:
             main()
     except Exception as exc:
-        emit("ERROR", {"category":type(exc).__name__})
+        # Fixed source-only stack locations; never print environment values,
+        # request bodies, paths, credentials, or raw exception messages.
+        allowed={"issue3498-private-frame-canary.py","app.py","private_scratch.py","serving.py","test.py","wrappers.py","http.py","parse.py","subprocess.py","pathlib.py","socketserver.py","server.py"}
+        stack=[{"file":Path(f.filename).name,"line":f.lineno,"function":f.name} for f in traceback.extract_tb(exc.__traceback__) if Path(f.filename).name in allowed]
+        emit("ERROR", {"category":type(exc).__name__,"stack":stack[-8:]})
         raise SystemExit(1)
