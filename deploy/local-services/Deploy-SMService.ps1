@@ -9,6 +9,7 @@
     [switch]$RollbackLatest,
 
     [switch]$Yes,
+    [switch]$RemotionControlledBootstrap,
 
     [string]$PipelineRoot = 'D:\Content Creation\ChicagoShining Pipeline',
 
@@ -848,6 +849,31 @@ if ($RollbackLatest) {
 
     try {
         if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
+        if ($Service -eq 'remotion-renderer') {
+            if (-not $RemotionControlledBootstrap) { throw 'Remotion deployment requires controlled admission and consumer checks' }
+            # The orchestrator has already fenced the exact public render path;
+            # recheck after potentially lengthy backup, just before stop.
+            $gateCode=$null
+            try { $g=Invoke-WebRequest -Uri ('https://render.chicagoshining.com/render?cutover='+[guid]::NewGuid().ToString('N')) -Method Get -UseBasicParsing -TimeoutSec 10 -Headers @{'Cache-Control'='no-cache'}; $gateCode=[int]$g.StatusCode }
+            catch { if ($_.Exception.Response) { $gateCode=[int]$_.Exception.Response.StatusCode } }
+            if ($gateCode -ne 503) { throw 'public renderer admission fence not verified' }
+            $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
+            if ($h.ok -ne $true -or $h.version -ne '2026-10-28-3129-visual-integrity-guard' -or $null -eq $h.remotionJobs) { throw 'unexpected legacy renderer' }
+            foreach ($k in @('remotionActiveRenders','remotionInFlightJobs','remotionPreparingJobs','remotionQueuedRenders')) {
+                $n=$h.$k
+                if (($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0) { throw 'legacy renderer not idle' }
+            }
+            if (@($h.remotionJobs).Count -ne 0) { throw 'legacy in-memory consumer jobs remain; preserve listener' }
+            # Parent wrapper holds the runner lease; confirm it has not expired.
+            $runnerRoot=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
+            $lines=@(Get-Content -LiteralPath (Join-Path $runnerRoot '.env') | Where-Object {$_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*='})
+            if ($lines.Count -ne 1) { throw 'runner gate authentication unavailable' }
+            $key=([string]($lines[0] -split '=',2)[1]).Trim().Trim('"').Trim([char]39)
+            $snapshot=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/admin/workload' -Headers @{'X-Pipeline-Secret'=$key} -TimeoutSec 10
+            $counts=Get-RunnerDeploymentDrainCounts $snapshot $false
+            if (@($counts.Values | Where-Object {$_ -ne 0}).Count -ne 0) { throw 'runner workloads not drained' }
+            Write-Host 'REMOTION3498_PRESTOP_PASS=public_admission_fenced_runner_drained_empty_legacy_job_map'
+        }
         Stop-LocalService -Config $Config
         Restore-SourceBackup -RuntimeRoot $RuntimeRoot -Config $Config -BackupRoot $latest
         Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall
