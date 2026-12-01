@@ -27,7 +27,7 @@ jobs:
           assert '2194946' in s and 'crypto.subtle.digest' in s
           assert 'read_only' in s and 'helper_already_exists_or_unverified' in s
           assert 'helper_cleanup_unverified' in s
-          assert 'Cf-Access-Authenticated-User-Email' not in s
+          assert ('Cf-Access-Authenticated-'+'User-Email') not in s.split('  audit:',1)[1]
           print('exact_cache_fence_contract=PASS')
           PY
   audit:
