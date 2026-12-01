@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -531,6 +532,7 @@ def _complete_variant_upload(
     rendered: bytes,
     *,
     airtable_lock: threading.Lock | None = None,
+    source_sha256: str | None = None,
 ) -> dict[str, Any]:
     record_id = row["id"]
     fields = row.get("fields", {})
@@ -539,12 +541,20 @@ def _complete_variant_upload(
     filename = str(fields.get("Target_File_Name") or "variant.jpg")
     ratio = str(fields.get("Aspect_Ratio") or "").strip()
     _profile_id, profile_name = _production_profile(client, fields)
+    watermark_sha256 = None
     if profile_requires_watermark(profile_name):
-        rendered = watermark_photo_bytes(
-            rendered,
-            brand_watermark_bytes(client),
-            output_format="jpeg",
-        )
+        watermark_bytes = brand_watermark_bytes(client)
+        watermark_sha256 = hashlib.sha256(watermark_bytes).hexdigest()
+        rendered = watermark_photo_bytes(rendered, watermark_bytes, output_format="jpeg")
+    # Capture real byte identities before upload; this does not call providers.
+    asset_fields = dict(fields, _artifact_receipt={
+        "source_sha256": source_sha256,
+        "output_sha256": hashlib.sha256(rendered).hexdigest(),
+        "output_bytes": len(rendered),
+        "gravity": _gravity_token(fields),
+        "watermark_profile": profile_name,
+        "watermark_sha256": watermark_sha256,
+    })
     reserved_media_id = None
     claim_at=row.get("_smv1_claim_at")
     if governor.enabled():
@@ -559,7 +569,7 @@ def _complete_variant_upload(
         if governor.enabled():
             restart_recovery.read_claim(client,record_id,transfer_id,claim_at)
         media_asset_id = ensure_media_asset(
-            client, fields, drive_id, drive_url, transfer_id, kind="Platform Variant", reserved_id=reserved_media_id
+            client, asset_fields, drive_id, drive_url, transfer_id, kind="Platform Variant", reserved_id=reserved_media_id
         )
         patch = {
             "Transfer_Status": "Ready",
@@ -742,6 +752,7 @@ def _process_variant_pending(
     if not governor.enabled():
         _claim_row(client, record_id, fields)
     source_bytes, _ = drive.download_file(source_drive_id)
+    source_sha256 = hashlib.sha256(source_bytes).hexdigest()
     source_ext = str(fields.get("Source_Extension") or "")
     source_bytes = rasterize_still_bytes(
         source_bytes,
@@ -757,7 +768,7 @@ def _process_variant_pending(
             source_bytes, ratio, gravity,
             drive=drive, drive_id=source_drive_id, ext=source_ext,
         )
-    result = _complete_variant_upload(client, drive, row, rendered)
+    result = _complete_variant_upload(client, drive, row, rendered, source_sha256=source_sha256)
     if reused:
         result["route"] = "variant_original_frame_reuse"
     return result
@@ -837,6 +848,7 @@ def process_variant_group(
         return results
 
     source_bytes, _ = drive.download_file(source_drive_id)
+    source_sha256 = hashlib.sha256(source_bytes).hexdigest()
     source_ext = str((pending_rows[0].get("fields") or {}).get("Source_Extension") or "")
     source_bytes = rasterize_still_bytes(
         source_bytes,
@@ -880,7 +892,8 @@ def process_variant_group(
                         )
                         render_cache[key] = rendered
             result = _complete_variant_upload(
-                client, local_drive, row, rendered, airtable_lock=airtable_lock
+                client, local_drive, row, rendered, airtable_lock=airtable_lock,
+                source_sha256=source_sha256,
             )
             if reused:
                 result["route"] = "variant_original_frame_reuse"

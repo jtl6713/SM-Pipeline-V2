@@ -345,3 +345,23 @@ def test_normal_video_inline_samples_use_existing_receipt_and_one_provider_call(
     assert asset["fields"]["Google Drive File ID"] == "master123"
     assert processor._classify_one(client, asset)["status"] == "already_classified"
     assert provider.call_count == extract.call_count == 1
+
+
+def test_inline_frame_provenance_records_hashes_not_frame_bytes():
+    import base64
+    import hashlib
+    from a3.frames import inline_frame_provenance
+    from supabase_pipeline import _media_row
+    jpeg = b"\xff\xd8fixture\xff\xd9"
+    uri = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+    payload = {"frame_delivery": "inline", "frame_timestamps_seconds": [1.5],
+               "frame_selection_mode_used": "hybrid", "max_width": 1280}
+    evidence = inline_frame_provenance(record(), payload, [uri])
+    assert evidence["source_drive_file_id"] == "master123"
+    assert evidence["frame_sha256"] == [hashlib.sha256(jpeg).hexdigest()]
+    assert evidence["frame_timestamps_seconds"] == [1.5]
+    assert uri not in repr(evidence)
+    assert _media_row({"fields": {"A3_Frame_Provenance": evidence}})["metadata"]["a3_frame_provenance_v1"] == evidence
+    assert inline_frame_provenance(record(), dict(payload, frame_delivery="url"), [uri]) is None
+    assert inline_frame_provenance(record(), dict(payload, frame_timestamps_seconds=[float("nan")]), [uri]) is None
+    assert inline_frame_provenance(record(), payload, ["data:image/jpeg;base64,broken"]) is None

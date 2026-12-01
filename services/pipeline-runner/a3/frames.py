@@ -123,3 +123,47 @@ def extract_authenticated_frames(record: dict[str, Any]) -> dict[str, Any]:
         if not frames:
             raise RuntimeError("Authenticated video source yielded no decodable frames")
         return {"frames_analyzed_count": len(frames), "frames": frames, "unique_frames": frames}
+
+
+def inline_frame_provenance(record: dict[str, Any], payload: dict[str, Any], unique_frames: list[str]) -> dict[str, Any] | None:
+    """Store bounded evidence in the existing A3 receipt, never frame bytes.
+
+    Old extractor URL responses and historical recovery cases retain their
+    current behavior. No source version is claimed without provider evidence.
+    """
+    import base64
+    import hashlib
+    import math
+
+    timestamps = payload.get("frame_timestamps_seconds")
+    if payload.get("frame_delivery") != "inline" or not isinstance(timestamps, list):
+        return None
+    if not 0 < len(unique_frames) == len(timestamps) <= 8:
+        return None
+    if any(isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t < 0 for t in timestamps):
+        return None
+    hashes = []
+    try:
+        for frame in unique_frames:
+            prefix = "data:image/jpeg;base64,"
+            if not frame.startswith(prefix) or len(frame) > 2_666_700:
+                return None
+            raw = base64.b64decode(frame[len(prefix):], validate=True)
+            if not raw.startswith(b"\xff\xd8") or not raw.endswith(b"\xff\xd9"):
+                return None
+            hashes.append(hashlib.sha256(raw).hexdigest())
+    except (ValueError, TypeError):
+        return None
+    return {
+        "schema_version": 1,
+        "producer": "frame-extractor.inline",
+        "artifact_class": "in_memory_a3_samples",
+        "source_drive_file_id": field_str(record, "Google Drive File ID"),
+        "source_provider_version": None,
+        "frame_timestamps_seconds": timestamps,
+        "frame_sha256": hashes,
+        "selection_mode": payload.get("frame_selection_mode_used"),
+        "quality": payload.get("frame_quality"),
+        "max_width": payload.get("max_width"),
+        "scene_threshold": payload.get("scene_threshold"),
+    }
