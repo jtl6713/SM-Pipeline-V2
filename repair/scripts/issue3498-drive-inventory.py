@@ -186,7 +186,9 @@ def duplicate_review(records,rows,hits,now):
                           "no_literal_reference_in_snapshot":True})
         reasons[reason][0]+=1;reasons[reason][1]+=f["bytes"]
     pairs.sort(key=lambda p:(-p["bytes"],p["trash_file_id"]))
-    batch=pairs[:25]
+    # Owner review covers the exact remaining cohort, not a rolling selection.
+    # The approved executor must still operate in independently checked small batches.
+    batch=pairs[:4000]
     return {"scope":"uncatalogued_no_hit_only","by_reason":dict(reasons),"review_pairs_total":len(pairs),
             "review_bytes_total":sum(p["bytes"] for p in pairs),"proposed_batch_count":len(batch),
             "proposed_batch_bytes":sum(p["bytes"] for p in batch),"requires_owner_approval":True,
@@ -238,7 +240,8 @@ def main():
         payload={"schema":1,"provider":"google_drive","folder_id":FOLDERS["studio_variants"],
                  "scope":"historical_uncatalogued_exact_duplicate_review","approved":False,
                  "snapshot_atomic":False,"requires_fresh_dependency_and_identity_recheck":True,
-                 "requires_owner_approval":True,"action":"recoverable_trash_only","pairs":pairs}
+                 "requires_owner_approval":True,"action":"recoverable_trash_only",
+                 "max_execution_batch":25,"pairs":pairs}
         raw=(json.dumps(payload,sort_keys=True,separators=(",",":"))+"\n").encode()
         digest=hashlib.sha256(raw).hexdigest()
         dest=Path.cwd()/"Deployment Logs"/"Asset Purge Review"
