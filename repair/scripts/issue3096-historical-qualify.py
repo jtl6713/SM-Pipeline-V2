@@ -194,6 +194,13 @@ def preflight(r,t,profile,now):
     require(approved and stamp(approved)<=stamp(r["scheduled_post_date"]),"original_approval_timestamp_required")
     return approved
 def selftest():
+    candidates=[{"record_id":str(n)} for n in range(100)]
+    recent={str(n) for n in range(90,100)}
+    work=rolling_worklist(candidates,recent,1730*1800)
+    assert len(work)==50 and len({c["record_id"] for c in work})==50
+    assert {c["record_id"] for c in work[:10]}==recent
+    assert len([c for c in work if c["record_id"] not in recent])==40
+    assert rolling_worklist(candidates,set(),1730*1800,True)==candidates[:50]
     parent={"extras":{"Content_Duration":30}}
     notes={"Output_Notes":"Companion 10-second Story teaser from the first photo"}
     assert planned_seconds({"platform_output_type":"Facebook Story","error_messages":notes},parent,30)==10
@@ -326,15 +333,35 @@ def rolling_targets(now,tiktok_only=False):
     if not rows and page:
         rows=request("platform_outputs?"+urlencode(filters))
         require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
+    # Prevent newly missed approved outputs from waiting behind a rotating
+    # set of already blocked legacy records. Same total work budget (50),
+    # no new mutations or admission rules. Preserve 40 rotating slots.
+    recent=[]
+    if not tiktok_only:
+        recent=request("platform_outputs?"+urlencode({**filters,
+            "and":"(scheduled_post_date.gte."+datetime.fromtimestamp(now-2*3600,timezone.utc).isoformat()+")",
+            "order":"scheduled_post_date.desc,airtable_record_id.asc","limit":"10"}))
+        require(isinstance(recent,list) and len(recent)<=10,"rolling_recent_candidate_budget_exceeded")
     candidates=[];seen=set()
-    for r in rows:
+    recent_ids=set()
+    for r in recent+rows:
+        if r in recent:recent_ids.add(r["airtable_record_id"])
+        if r["airtable_record_id"] in seen:
+            # The two bounded reads can overlap; never process one ID twice.
+            require(any(x["record_id"]==r["airtable_record_id"] and x["output"]==r["output_number"] and x["slot"]==r["scheduled_post_date"] and x["profile_id"]==by_uuid.get(r["content_profile_id"]) and x["platform"]==r["platform"] for x in candidates),"rolling_overlap_identity_changed")
+            continue
         rid=r["airtable_record_id"]
         require(re.fullmatch(r"rec[A-Za-z0-9]{14}",rid) and rid not in seen and isinstance(r["output_number"],int) and r["output_number"]>0 and r["platform"] in {"Instagram","Facebook","YouTube","TikTok"} and r["content_profile_id"] in by_uuid and stamp(r["scheduled_post_date"])<now-20*60,"rolling_canonical_identity_invalid")
         seen.add(rid)
         candidates.append({"record_id":rid,"output":r["output_number"],"platform":r["platform"],"profile_id":by_uuid[r["content_profile_id"]],"slot":r["scheduled_post_date"]})
     # Rotate the bounded worklist so an irreparable early row cannot starve later ones.
-    offset=(int(now//1800)*50)%len(candidates) if candidates and not tiktok_only else 0
-    return (candidates[offset:]+candidates[:offset])[:50],at
+    return rolling_worklist(candidates,recent_ids,now,tiktok_only),at
+
+def rolling_worklist(candidates,recent_ids,now,tiktok_only=False):
+    recent=[c for c in candidates if c["record_id"] in recent_ids][:10]
+    archive=[c for c in candidates if c["record_id"] not in recent_ids]
+    offset=(int(now//1800)*50)%len(archive) if archive and not tiktok_only else 0
+    return (recent+archive[offset:]+archive[:offset])[:50]
 
 def rolling_preflight(r):
     b=r.get("error_messages") or {}
