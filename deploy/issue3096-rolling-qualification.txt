@@ -14,3 +14,5 @@
 2026-12-01 UTC — #3096 qualify #11196 exact released original Story with retry disabled. SQL exact scope applied and verified; independently decode/check original bytes and existing receipt/hold history. No schedule/provider writes by qualification.
 
 2026-12-01 UTC 03:45 — #3096 qualify newly missed #11287 after existing 20-minute grace; same original media and authorization checks; no provider actions.
+
+2026-12-01 12:52Z #3096 fresh Home61, 22 morning-dated overdue arrivals; run reviewed rolling qualification with expanded recent priority and unchanged 50-output total limit. No direct schedule/provider writes.
