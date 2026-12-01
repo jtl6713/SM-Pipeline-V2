@@ -1,0 +1,41 @@
+name: Issue 3498 separate Studio R2 read-only inventory
+on:
+  pull_request:
+    paths: ['repair/scripts/studio-r2-inventory.mjs','repair/scripts/studio-r2-inventory.test.mjs','repair/scripts/issue3498-studio-r2-inventory.py','.github/workflows/issue3498-studio-r2-inventory.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/studio-r2-inventory.mjs','repair/scripts/issue3498-studio-r2-inventory.py','.github/workflows/issue3498-studio-r2-inventory.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3498-studio-r2-inventory
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: node --test repair/scripts/studio-r2-inventory.test.mjs
+      - run: python3 -m py_compile repair/scripts/issue3498-studio-r2-inventory.py
+  inventory:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Inventory exact Studio binding using isolated authenticated metadata-only Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 repair/scripts/issue3498-studio-r2-inventory.py | tee /tmp/studio-r2-evidence.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue3498-studio-r2-evidence
+          path: /tmp/studio-r2-evidence.txt
+          if-no-files-found: warn
+          retention-days: 7
