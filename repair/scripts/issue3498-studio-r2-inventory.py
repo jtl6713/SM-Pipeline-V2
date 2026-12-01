@@ -13,7 +13,7 @@ import tempfile
 import time
 from urllib.parse import urlencode
 from urllib.request import Request,build_opener,HTTPRedirectHandler
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 ACCOUNT=os.environ["CLOUDFLARE_ACCOUNT_ID"]
 TOKEN=os.environ["CLOUDFLARE_API_TOKEN"]
@@ -134,14 +134,27 @@ def main():
                 raise RuntimeError("diagnostic_create_http_"+str(code))
             created=True
         cf(WORKER+"/subdomain","POST",{"enabled":True,"previews_enabled":False})
-        url=f"https://{NAME}.{subdomain}.workers.dev/inventory"
-        # Authenticated GET only, no key bytes or paths returned.
-        for _ in range(12):
-            code,d=http(url,token=audit_token)
-            if code==200 and d.get("ok") is True:break
+        origin=f"https://{NAME}.{subdomain}.workers.dev"
+        # Distinguish Worker startup/authorization from R2 list availability.
+        # Never log URLs, credentials, provider bodies or object keys.
+        codes=collections.Counter()
+        verified=False
+        for _ in range(18):
+            try:
+                code,d=http(origin+"/health",token=audit_token)
+                codes[str(code)]+=1
+                if code==200 and isinstance(d,dict) and d.get("ok") is True and d.get("read_only") is True and d.get("binding_available") is True:
+                    verified=True
+                    break
+            except (URLError,TimeoutError,json.JSONDecodeError):
+                codes["transport_or_invalid_json"]+=1
             time.sleep(3)
-        else:raise RuntimeError("diagnostic_health_unverified")
-        row=scan(url,audit_token)
+            if time.monotonic()>DEADLINE:break
+        if not verified or time.monotonic()>DEADLINE:
+            emit("HEALTH",{"verified":False,"observations":dict(codes)})
+            raise RuntimeError("diagnostic_health_unverified")
+        emit("HEALTH",{"verified":True,"observations":dict(codes)})
+        row=scan(origin+"/inventory",audit_token)
         emit("RESULT",row)
         if row["status"]!="complete_pagination":raise RuntimeError("partial_inventory")
         emit("PASS",{"read_only":True,"binding":"STUDIO_MEDIA","objects":row["objects"],"bytes":row["bytes"],
