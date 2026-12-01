@@ -60,3 +60,42 @@ test("no initial provider or preparation call without exact reservation",async()
   assert.equal(out.results[0].reason,"reservation_unverified");
   assert.equal(calls,0);assert.equal(writes,0);
 });
+
+import {freshVideoReservationMatches} from "./staged-fresh-video-policy.mjs";
+function originalHoldFixture(day="10"){
+ const e=fixture();
+ e.row.content_item_airtable_id="rec00000000000003";
+ const at="2026-11-"+day+"T12:00:00.000Z";
+ const bag=e.row.error_messages={Review_Decision_At:"2026-11-"+day+"T11:59:58.000Z",Studio_Publish_Dispatch_Count:1,Studio_Publish_Dispatch_At:at,Studio_Publish_Dispatch_Note:"held until "+due};
+ Object.assign(e.record.fields,bag);
+ const lane={ok:true,lane:{content_profile_id:profile,platform:"tiktok"},recent_reservations:[]};
+ return {e,lane};
+}
+test("explicit historical TikTok scheduled-hold receipts extend only the existing-inventory lane",()=>{
+ for(const day of ["10","11","12","13","15","16","17","18"]){
+  const {e,lane}=originalHoldFixture(day);
+  assert.equal(freshVideoReservationMatches(e,lane,{existingTikTok:true}),true,day);
+  assert.equal(freshVideoReservationMatches(e,lane),day==="17",day);
+  assert.equal(existingScheduledTikTokGate(e,now).ok,true,day);
+ }
+});
+test("no adoption for missing, changed, ambiguous, conflicted or outside-window hold proof",()=>{
+ for(const day of ["09","19"]){
+  const {e,lane}=originalHoldFixture(day);
+  assert.equal(freshVideoReservationMatches(e,lane,{existingTikTok:true}),false);
+ }
+ for(const edit of [
+  ({e})=>delete e.record.fields.Studio_Publish_Dispatch_Note,
+  ({e})=>{e.record.fields.Studio_Publish_Dispatch_Note="held until 2026-12-01T13:00:00.000Z"},
+  ({e})=>{e.record.fields.Publish_Attempt_Count=1},
+  ({e})=>{e.record.fields.Studio_Publish_Dispatch_Count=2},
+  ({e})=>{e.row.publish_hold_set_at="2026-11-10T12:00:00.000Z"},
+  ({e})=>{e.row.platform="Facebook";e.record.fields.Platform="Facebook"},
+  ({lane})=>{lane.quarantine=true},
+  ({lane})=>{lane.lock={owner_operation_id:"other"}},
+  ({lane})=>{lane.recent_reservations=[{platform_output_record_id:"rec00000000000004",scheduled_iso:due}]},
+ ]){
+  const x=originalHoldFixture();edit(x);
+  assert.equal(freshVideoReservationMatches(x.e,x.lane,{existingTikTok:true}),false);
+ }
+});
