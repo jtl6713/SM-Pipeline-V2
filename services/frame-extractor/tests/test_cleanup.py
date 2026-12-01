@@ -101,3 +101,34 @@ def test_inline_failure_leaves_no_public_frames(tmp_path, monkeypatch):
     assert not result["frames"]
     assert not list(frames.iterdir())
     assert not list(work.iterdir())
+
+
+def test_legacy_url_delivery_uses_opaque_confined_job_token(tmp_path, monkeypatch):
+    from pathlib import Path
+    frames = tmp_path / "frames"
+    work = tmp_path / "work"
+    frames.mkdir()
+    work.mkdir()
+    monkeypatch.setattr(frame_app, "FRAME_DIR", frames)
+    monkeypatch.setattr(frame_app, "WORK_DIR", work)
+    monkeypatch.setattr(frame_app, "download_file", lambda url, path: path.write_bytes(b"fixture"))
+    monkeypatch.setattr(frame_app, "ffprobe_duration_seconds", lambda path: 12)
+    monkeypatch.setattr(frame_app, "select_timestamps", lambda **kwargs: ([1], "hybrid"))
+    def fake_run(command):
+        path = Path(command[-1])
+        assert path.parent.parent == frames
+        path.write_bytes(b"jpeg")
+    monkeypatch.setattr(frame_app, "run_cmd", fake_run)
+    client = frame_app.app.test_client()
+    result = client.post("/extract", json={
+        "download_url": "https://fixture.invalid/source", "record_id": "../../outside",
+        "slot_count": 1,
+    }).get_json()
+    assert result["ok"] and result["frame_delivery"] == "url"
+    assert result["record_id"] == "../../outside"
+    token = result["job_id"]
+    assert len(token) == 32 and all(c in "0123456789abcdef" for c in token)
+    assert result["frames"][0].endswith(f"/frames/{token}/frame_01.jpg")
+    assert (frames / token / "frame_01.jpg").read_bytes() == b"jpeg"
+    assert not list(work.iterdir())
+    assert not (tmp_path / "outside").exists()
