@@ -44,3 +44,70 @@ test('temp sweep deletes only stale disposable directories', async () => {
         fs.rmSync(root, {recursive: true, force: true});
     }
 });
+
+const {registerRemotionCleanup} = require('./remotion-cleanup');
+
+function fixture() {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'remotion-fence-test-'));
+    const out = path.join(root, 'out'), props = path.join(root, 'props'), assets = path.join(root, 'assets');
+    for (const dir of [out, props, assets]) fs.mkdirSync(dir);
+    const jobs = new Map();
+    const cleanup = registerRemotionCleanup({app: {post() {}}, jobs,
+        projectDir: root, outDir: out, renderPropsDir: props, renderAssetsDir: assets,
+        tempRoot: path.join(root, 'tmp')});
+    return {root,out,props,assets,jobs,cleanup};
+}
+test('age sweep retains unknown render, props, and job assets', async () => {
+    const f = fixture();
+    try {
+        const video = path.join(f.out, 'finished.mp4'), props = path.join(f.props, 'job-old.json');
+        for (const p of [video,props]) {
+            fs.writeFileSync(p, 'fixture');
+            const old = new Date(Date.now()-100*3600000);
+            fs.utimesSync(p,old,old);
+        }
+        touch(path.join(f.assets,'job-old'),100);
+        const result = await f.cleanup.runStartupSweep();
+        assert.equal(result.removed.length,0);
+        assert.equal(result.retainedUnverified.length,3);
+        assert.ok(fs.existsSync(video) && fs.existsSync(props));
+    } finally { fs.rmSync(f.root,{recursive:true,force:true}); }
+});
+test('unknown and legacy cleanup cannot delete a shared filename', async () => {
+    const f = fixture();
+    try {
+        const video = path.join(f.out,'shared.mp4');
+        fs.writeFileSync(video,'fixture');
+        assert.equal((await f.cleanup.cleanupJob('job-old','shared.mp4')).reason,'unknown_or_restarted_job');
+        f.jobs.set('job-old',{status:'completed',filename:'shared.mp4'});
+        f.jobs.set('job-new',{status:'rendering',filename:'shared.mp4'});
+        assert.equal((await f.cleanup.cleanupJob('job-old','shared.mp4')).reason,'legacy_or_unverified_filename');
+        assert.equal(fs.readFileSync(video,'utf8'),'fixture');
+    } finally { fs.rmSync(f.root,{recursive:true,force:true}); }
+});
+test('authenticated exact release records proof without deleting deliverables', async () => {
+    const f = fixture();
+    const previous = process.env.REMOTION_CLEANUP_TOKEN;
+    const token = 'fixture-token-abcdefghijklmnopqrstuvwxyz';
+    process.env.REMOTION_CLEANUP_TOKEN = token;
+    try {
+        const id = 'job-fixture', filename = id+'-'+'a'.repeat(32)+'.mp4';
+        const video = path.join(f.out,filename);
+        fs.writeFileSync(video,'fixture');
+        f.jobs.set(id,{status:'completed',filename,artifactLifecycle:1});
+        const release = {job_id:id,filename,output_id:'output',drive_file_id:'drive',
+            preview_key:'preview',sha256:'a'.repeat(64),size_bytes:7,canonical_readback:true,drive_readback:true};
+        assert.equal((await f.cleanup.cleanupJob(id,filename,release,'wrong')).reason,'cleanup_authorization_unavailable');
+        assert.equal((await f.cleanup.cleanupJob(id,filename,{...release,filename:'other.mp4'},token)).reason,'missing_exact_durable_release');
+        assert.equal((await f.cleanup.cleanupJob(id,filename,release,token)).reason,'release_recorded_artifacts_retained');
+        assert.equal((await f.cleanup.cleanupJob(id,filename,release,token)).ok,true);
+        assert.equal((await f.cleanup.cleanupJob(id,filename,{...release,drive_file_id:'changed'},token)).reason,'conflicting_or_incomplete_receipt');
+        assert.equal(fs.readFileSync(video,'utf8'),'fixture');
+        const stored=JSON.parse(fs.readFileSync(path.join(f.root,'artifact-release-receipts-v1',id+'.json'),'utf8'));
+        assert.equal(stored.state,'retained_pending_dependency_fence');
+    } finally {
+        if(previous===undefined) delete process.env.REMOTION_CLEANUP_TOKEN;
+        else process.env.REMOTION_CLEANUP_TOKEN=previous;
+        fs.rmSync(f.root,{recursive:true,force:true});
+    }
+});

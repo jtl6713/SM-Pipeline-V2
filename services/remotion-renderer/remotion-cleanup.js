@@ -4,10 +4,11 @@ const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 
 const DEFAULT_STALE_HOURS = 72;
 const DEFAULT_TEMP_PROFILE_TTL_HOURS = 24;
-const ACTIVE_STATUSES = new Set(['preparing', 'rendering', 'queued', 'processing', 'started']);
+const ACTIVE_STATUSES = new Set(['preparing', 'rendering', 'queued', 'processing', 'started', 'accepted']);
 
 // Remotion's Chrome leaves one folder per launch in os.tmpdir() and does not
 // remove it. Only these exact disposable names, and only as direct children.
@@ -109,68 +110,72 @@ function registerRemotionCleanup(options) {
         console.log(`[cleanup] ${message}${suffix}`);
     }
 
-    async function removePath(target, label, result) {
-        try {
-            await fsp.rm(target, { recursive: true, force: true });
-            result.removed.push({ label, path: target });
-        } catch (error) {
-            result.errors.push({ label, path: target, error: error.message });
-        }
+    // No age-only or caller-filename deletion. Even completed renderer jobs
+    // may be awaiting R5, preview, retries or provider reconciliation.
+    function ownedFilename(jobId, filename) {
+        return isSafeJobId(jobId) && safeOutputFilename(filename) === filename &&
+            filename.startsWith(jobId + '-') &&
+            /^[a-f0-9]{32}\.mp4$/.test(filename.slice(jobId.length + 1));
     }
 
-    function resolveJobFilename(jobId, requestedFilename) {
-        const job = jobs.get(jobId);
-        const fromJob = safeOutputFilename(job && job.filename);
-        return fromJob || safeOutputFilename(requestedFilename);
+    function authorized(token) {
+        const secret = String(process.env.REMOTION_CLEANUP_TOKEN || '').trim();
+        if (secret.length < 32 || typeof token !== 'string') return false;
+        const a = Buffer.from(secret), b = Buffer.from(token);
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
     }
 
-    async function cleanupJob(jobId, requestedFilename) {
+    async function cleanupJob(jobId, requestedFilename, release, token) {
         const result = {
-            ok: true,
-            duplicateSafe: true,
-            jobId,
-            removed: [],
-            errors: [],
-            cleanedAt: isoNow(),
+            ok: false, duplicateSafe: true, jobId, removed: [], errors: [],
+            cleanedAt: isoNow(), retained: true,
         };
-
-        if (!isSafeJobId(jobId)) {
-            result.ok = false;
-            result.errors.push({ error: 'Unsafe or invalid jobId.' });
-            return result;
-        }
-
+        const retain = (reason) => { result.reason = reason; return result; };
+        if (!isSafeJobId(jobId)) return retain('invalid_job_id');
         const job = jobs.get(jobId);
-        if (job && ACTIVE_STATUSES.has(String(job.status || '').toLowerCase())) {
-            result.ok = false;
-            result.errors.push({ error: `Refusing cleanup while job status is ${job.status}.` });
-            await log('Refused cleanup for active job', { jobId, status: job.status });
-            return result;
+        if (!job) return retain('unknown_or_restarted_job');
+        if (job.status !== 'completed' || job.holdsRemotionSlot || job.childPid) {
+            return retain('active_failed_or_unconfirmed_job');
         }
-
-        await removePath(path.join(renderAssetsDir, jobId), 'render-assets', result);
-        await removePath(path.join(renderPropsDir, `${jobId}.json`), 'props-json', result);
-
-        const filename = resolveJobFilename(jobId, requestedFilename);
-        if (filename) {
-            await removePath(path.join(outDir, filename), 'rendered-mp4', result);
-        } else {
-            result.errors.push({ error: 'No safe output filename was available; MP4 was left untouched.' });
+        if (!job.artifactLifecycle || !ownedFilename(jobId, job.filename)) {
+            return retain('legacy_or_unverified_filename');
         }
-
-        result.ok = result.errors.length === 0;
-
-        if (job) {
-            job.cleanup = {
-                ok: result.ok,
-                cleanedAt: result.cleanedAt,
-                removed: result.removed,
-                errors: result.errors,
-            };
-            job.updatedAt = isoNow();
+        if (!authorized(token)) return retain('cleanup_authorization_unavailable');
+        if (!release || release.job_id !== jobId || release.filename !== job.filename ||
+            typeof release.output_id !== 'string' || !release.output_id ||
+            typeof release.drive_file_id !== 'string' || !release.drive_file_id ||
+            typeof release.preview_key !== 'string' || !release.preview_key ||
+            !/^[a-f0-9]{64}$/.test(String(release.sha256 || '')) ||
+            !Number.isSafeInteger(release.size_bytes) || release.size_bytes <= 0 ||
+            release.canonical_readback !== true || release.drive_readback !== true) {
+            return retain('missing_exact_durable_release');
         }
-
-        await log('Per-job cleanup completed', result);
+        // Stage one: do not unlink the render or any artifact accessible by
+        // HTTP. A final receipt is necessary but not sufficient to prove all
+        // review/publish/retry consumers have released their references.
+        // Record intent for later fenced housekeeping, never claim deletion.
+        const receiptDir = path.join(projectDir, 'artifact-release-receipts-v1');
+        await fsp.mkdir(receiptDir, { recursive: true });
+        const receiptPath = path.join(receiptDir, jobId + '.json');
+        const receipt = { version: 1, job_id: jobId, filename: job.filename,
+            output_id: release.output_id, drive_file_id: release.drive_file_id,
+            preview_key: release.preview_key, sha256: release.sha256,
+            size_bytes: release.size_bytes, state: 'retained_pending_dependency_fence' };
+        const contents = JSON.stringify(receipt);
+        let handle;
+        try {
+            handle = await fsp.open(receiptPath, 'wx');
+            await handle.writeFile(contents, 'utf8');
+            await handle.sync();
+        } catch (error) {
+            if (error.code !== 'EEXIST') throw error;
+            const prior = await fsp.readFile(receiptPath, 'utf8');
+            if (prior !== contents) return retain('conflicting_or_incomplete_receipt');
+        } finally {
+            if (handle) await handle.close();
+        }
+        result.ok = true;
+        result.reason = 'release_recorded_artifacts_retained';
         return result;
     }
 
@@ -220,6 +225,7 @@ function registerRemotionCleanup(options) {
             ok: true,
             staleHours: threshold,
             removed: [],
+            retainedUnverified: [],
             skippedActive: [],
             errors: [],
             sweptAt: isoNow(),
@@ -243,7 +249,7 @@ function registerRemotionCleanup(options) {
             const target = path.join(renderAssetsDir, entry.name);
             const age = await ageHours(target);
             if (age !== undefined && age >= threshold) {
-                await removePath(target, 'stale-render-assets', result);
+                result.retainedUnverified.push({ type: 'stale-render-assets', name: entry.name });
             }
         }
 
@@ -257,7 +263,7 @@ function registerRemotionCleanup(options) {
             const target = path.join(renderPropsDir, entry.name);
             const age = await ageHours(target);
             if (age !== undefined && age >= threshold) {
-                await removePath(target, 'stale-props-json', result);
+                result.retainedUnverified.push({ type: 'stale-props-json', name: entry.name });
             }
         }
 
@@ -270,7 +276,7 @@ function registerRemotionCleanup(options) {
             const target = path.join(outDir, entry.name);
             const age = await ageHours(target);
             if (age !== undefined && age >= threshold) {
-                await removePath(target, 'stale-rendered-mp4', result);
+                result.retainedUnverified.push({ type: 'stale-rendered-mp4', name: entry.name });
             }
         }
 
@@ -287,18 +293,14 @@ function registerRemotionCleanup(options) {
                 const target = path.join(legacyRoot, entry.name);
                 const age = await ageHours(target);
                 if (age !== undefined && age >= threshold) {
-                    const before = result.removed.length;
-                    await removePath(target, 'stale-legacy-public-render-assets', result);
-                    if (result.removed.length > before) result.legacyPublicRenderAssets.removed += 1;
-                    else result.legacyPublicRenderAssets.errors += 1;
+                    result.retainedUnverified.push({ type: 'legacy-public-render-assets', name: entry.name });
                 }
             }
         }
 
-        result.tempProfiles = await sweepDisposableTempDirs({
-            root: tempRoot,
-            ttlHours: tempProfileTtlHours,
-        });
+        // A different process may still own an old Chrome/bundle directory.
+        // The standalone helper is retained for explicit scoped tooling only.
+        result.tempProfiles = { removed: 0, errors: 0, reportOnly: true };
 
         result.ok = result.errors.length === 0 && result.tempProfiles.errors === 0 && result.legacyPublicRenderAssets.errors === 0;
         lastSweep = result;
@@ -306,6 +308,7 @@ function registerRemotionCleanup(options) {
             ok: result.ok,
             staleHours: result.staleHours,
             removed: result.removed.length,
+            retainedUnverified: result.retainedUnverified.length,
             skippedActive: result.skippedActive.length,
             errors: result.errors.length,
             tempProfiles: result.tempProfiles,
@@ -331,7 +334,9 @@ function registerRemotionCleanup(options) {
 
     app.post('/cleanup/:jobId', async (req, res) => {
         try {
-            const result = await cleanupJob(req.params.jobId, req.body && req.body.filename);
+            const body = req.body || {};
+            const token = String(req.headers.authorization || '').replace(/^Bearer /, '');
+            const result = await cleanupJob(req.params.jobId, body.filename, body.release, token);
             // Always return HTTP 200. Cleanup is post-commit housekeeping and must not reverse a durable render success.
             res.status(200).json(result);
         } catch (error) {

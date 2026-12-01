@@ -21,7 +21,7 @@ const DEFAULT_MUSIC_END_FADE_SECONDS = 0.5;
 const PIPELINE_RUNNER_INTERNAL_URL = String(
     process.env.PIPELINE_RUNNER_INTERNAL_URL || 'http://127.0.0.1:3350'
 ).replace(/\/$/, '');
-const SERVICE_VERSION = '2026-10-28-3129-visual-integrity-guard';
+const SERVICE_VERSION = '2026-11-30-3498-render-artifact-fence-v1';
 const PROJECT_DIR = __dirname;
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const OUT_DIR = path.join(PROJECT_DIR, 'out');
@@ -152,6 +152,8 @@ app.get('/health', (req, res) => {
         })),
         cleanup: {
             enabled: true,
+            legacyReportOnly: true,
+            artifactLifecycleV1: true,
             staleHours: remotionCleanup.staleHours,
             sweepIntervalMs: remotionCleanup.sweepIntervalMs,
             lastSweep: remotionCleanup.getLastSweep(),
@@ -1591,7 +1593,12 @@ app.post('/render', async (req, res) => {
     await ensureDirectories();
 
     const body = req.body || {};
-    const jobId = body.jobId || makeJobId();
+    const managed = body.artifactLifecycle === 1;
+    // Managed jobs never reuse a caller's job ID or physical output filename.
+    const jobId = managed ? makeJobId() + '-' + crypto.randomBytes(16).toString('hex') : (body.jobId || makeJobId());
+    if (typeof jobId !== 'string' || !/^job-[A-Za-z0-9_-]+$/.test(jobId) || jobs.has(jobId)) {
+        return res.status(409).json({ accepted: false, error: 'Invalid or already owned render job ID.' });
+    }
     const compositionId = body.compositionId || 'TEST-REMOTION-V4';
     const baseUrl = getBaseUrl(req);
 
@@ -1612,7 +1619,7 @@ app.post('/render', async (req, res) => {
         });
     }
 
-    const filename = sanitizeOutputFilename(body.filename || `${jobId}.mp4`);
+    const filename = managed ? `${jobId}-${crypto.randomBytes(16).toString('hex')}.mp4` : sanitizeOutputFilename(body.filename || `${jobId}.mp4`);
     const renderUrl = `${baseUrl}/out/${filename}`;
     const statusUrl = `${baseUrl}/status/${jobId}`;
 
@@ -1621,6 +1628,7 @@ app.post('/render', async (req, res) => {
         compositionId,
         status: 'preparing',
         accepted: true,
+        artifactLifecycle: managed ? 1 : 0,
         filename,
         renderUrl,
         statusUrl,
@@ -1658,7 +1666,7 @@ app.post('/render', async (req, res) => {
                     jobId,
                     props,
                 });
-                const outName = preparedName || filename;
+                const outName = managed ? filename : (preparedName || filename);
                 job.filename = outName;
                 job.propsFile = toProjectRelative(propsFilePath);
                 job.renderUrl = `${baseUrl}/out/${outName}`;
