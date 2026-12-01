@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 from urllib.parse import urlencode
-from urllib.request import Request,urlopen
+from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.error import HTTPError
 
 ACCOUNT=os.environ["CLOUDFLARE_ACCOUNT_ID"]
@@ -29,11 +29,17 @@ DEADLINE=time.monotonic()+360
 def emit(kind,row):
     print("STUDIOR2_3498_"+kind+"="+json.dumps(row,separators=(",",":")),flush=True)
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kwargs):
+        return None
+
+OPENER=build_opener(NoRedirect())
+
 def http(url,method="GET",token=TOKEN,data=None):
     req=Request(url,method=method,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json"},
                 data=None if data is None else json.dumps(data).encode())
     try:
-        with urlopen(req,timeout=30) as res:
+        with OPENER.open(req,timeout=30) as res:
             raw=res.read(5_000_001)
             if len(raw)>5_000_000: raise RuntimeError("oversize")
             return res.status,json.loads(raw)
@@ -112,7 +118,8 @@ def main():
             meta=root/"metadata.json"
             meta.write_text(json.dumps({"main_module":"worker.js","compatibility_date":"2026-08-02",
                 "bindings":[{"type":"r2_bucket","name":"AUDIT_BUCKET","bucket_name":bucket},
-                            {"type":"secret_text","name":"AUDIT_TOKEN","text":audit_token}]}))
+                            {"type":"secret_text","name":"AUDIT_TOKEN","text":audit_token},
+                            {"type":"plain_text","name":"AUDIT_EXPIRES_AT","text":str(int((time.time()+720)*1000))}]}))
             src=Path("repair/scripts/studio-r2-inventory.mjs")
             receipt=root/"receipt.json"
             result=subprocess.run(["curl","-sS","--max-time","45","-o",str(receipt),"-w","%{http_code}","-X","PUT",

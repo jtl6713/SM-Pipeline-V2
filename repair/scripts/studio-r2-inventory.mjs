@@ -21,7 +21,8 @@ function type(k){const ext=k.split(".").pop().toLowerCase();return ["mp4","mov",
 export default {async fetch(request,env){
   const url=new URL(request.url);
   const supplied=(request.headers.get("Authorization")||"").replace(/^Bearer /,"");
-  if(!equal(supplied,env.AUDIT_TOKEN))return json({ok:false},403);
+  const expires=Number(env.AUDIT_EXPIRES_AT);
+  if(!equal(supplied,env.AUDIT_TOKEN)||!Number.isSafeInteger(expires)||Date.now()>=expires)return json({ok:false},403);
   if(request.method!=="GET"||url.pathname!=="/inventory")return json({ok:false},405);
   const cursor=url.searchParams.get("cursor")||"";
   if(cursor.length>8192||/[\x00-\x1f\x7f]/.test(cursor))return json({ok:false},400);

@@ -9,9 +9,10 @@ test("metadata only, authenticated pagination, no key exposure",async()=>{
  const key="studio/previews/item4/private.jpg";
  const calls=[];
  const bucket={list:async o=>{calls.push(o);return o.cursor?{objects:[],truncated:false}:{objects:[{key,size:123,uploaded:new Date()}],truncated:true,cursor:"opaque"};},get:async()=>assert.fail("get"),delete:async()=>assert.fail("delete"),put:async()=>assert.fail("put")};
- const env={AUDIT_TOKEN:token,AUDIT_BUCKET:bucket};
+ const env={AUDIT_TOKEN:token,AUDIT_EXPIRES_AT:String(Date.now()+60000),AUDIT_BUCKET:bucket};
  assert.equal((await worker.fetch(request("",false),env)).status,403);
  assert.equal((await worker.fetch(request("",true,"DELETE"),env)).status,405);
+ assert.equal((await worker.fetch(request(),{...env,AUDIT_EXPIRES_AT:String(Date.now()-1)})).status,403);
  assert.equal(calls.length,0);
  const first=await(await worker.fetch(request(),env)).json();
  assert.equal(first.rows[0].size,123);assert.match(first.rows[0].id,/^[a-f0-9]{64}$/);
@@ -21,7 +22,7 @@ test("metadata only, authenticated pagination, no key exposure",async()=>{
  assert.equal(second.truncated,false);assert.equal(second.next_cursor,null);
 });
 test("missing or repeated continuation fails closed",async()=>{
- const env={AUDIT_TOKEN:token,AUDIT_BUCKET:{list:async()=>({objects:[],truncated:true,cursor:"same"})}};
+ const env={AUDIT_TOKEN:token,AUDIT_EXPIRES_AT:String(Date.now()+60000),AUDIT_BUCKET:{list:async()=>({objects:[],truncated:true,cursor:"same"})}};
  assert.equal((await worker.fetch(request("same"),env)).status,502);
  assert.equal((await worker.fetch(request("x".repeat(8193)),env)).status,400);
 });
