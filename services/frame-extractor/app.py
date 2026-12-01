@@ -219,7 +219,9 @@ def extract():
 
     inline = payload.get("inline_frames") is True
     # Inline samples never become public files; legacy URL consumers are unchanged.
-    job_id = uuid.uuid4().hex if inline else f"{record_id}_{uuid.uuid4().hex[:8]}"
+    # Never derive a filesystem path from the caller-supplied record identity.
+    # Legacy clients consume returned URLs; the job token is opaque.
+    job_id = uuid.uuid4().hex
     video_path = WORK_DIR / f"{job_id}.mp4"
     job_frame_dir = FRAME_DIR / job_id
     if not inline:
@@ -277,6 +279,7 @@ def extract():
             "ok": True,
             "record_id": record_id,
             "asset_name": asset_name,
+            "job_id": job_id,
             "duration_seconds": round(duration, 2),
             "frames_analyzed_count": len(unique_frames),
             "frame_delivery": "inline" if inline else "url",
