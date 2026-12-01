@@ -1,3 +1,4 @@
+import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
 import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry } from "./historical-backlog-mae.mjs";
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
@@ -695,6 +696,33 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
         }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
       }
       return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",terminal_yt0_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
+  }
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_NATIVE_PREP_DISABLED!=="true"&&healthy()){
+    const candidates=[];
+    try{
+      const entries=await read(NATIVE_PREP_SCOPE.map(x=>x.rid));
+      for(const x of NATIVE_PREP_SCOPE){
+        const entry=entries.get(x.rid),g=nativePrepEntry(entry,at);
+        if(!g.ok||!laneEnabled(x.profile,x.platform)||await bucket.get("studio/state/initial-publish-fence/v1/"+x.rid+".json"))continue;
+        const lane=await readLane({content_profile_id:x.profile,platform:x.platform});
+        if(g.state==="pending_commit"?(ms(g.receipt.scheduled_for)>at+30*60000&&historicalLedgerMatches(entry,lane,g.receipt)):
+          (nativePrepLaneAvailable(entry,lane)&&!await bucket.get(prefix+"checked/"+x.rid+"/"+hour+".json")))candidates.push({x,g});
+      }
+    }catch{/* Do not consume global tick on an incomplete exact read. */candidates.length=0;}
+    candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverNativePrepMae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);if(out.rescheduled!==true)break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",native_prep_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
     }
   }
   if(!selected)return {status:"no_eligible_missed_video",...diagnostics};
