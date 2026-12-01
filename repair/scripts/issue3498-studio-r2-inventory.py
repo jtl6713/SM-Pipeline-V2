@@ -1,30 +1,16 @@
-"""Read-only Studio R2 census via isolated short-lived Worker binding.
-No changes to existing Workers, bucket contents, credentials or production routing.
-Only remove the uniquely named diagnostic Worker created by this execution.
+"""GET-only inventory of exact deployed Studio R2 binding. No diagnostic Worker,
+no credential changes, no object mutation. Authorization failure is terminal.
 """
 import collections
+import datetime as dt
 import json
 import os
-from pathlib import Path
 import re
-import secrets
-import subprocess
-import tempfile
+import sys
 import time
 from urllib.parse import urlencode
 from urllib.request import Request,build_opener,HTTPRedirectHandler
-from urllib.error import HTTPError, URLError
-
-ACCOUNT=os.environ["CLOUDFLARE_ACCOUNT_ID"]
-TOKEN=os.environ["CLOUDFLARE_API_TOKEN"]
-RUN=os.environ["GITHUB_RUN_ID"]
-ATTEMPT=os.environ["GITHUB_RUN_ATTEMPT"]
-assert re.fullmatch(r"[a-fA-F0-9]{32}",ACCOUNT) and TOKEN
-assert re.fullmatch(r"[0-9]{1,20}",RUN) and re.fullmatch(r"[0-9]{1,4}",ATTEMPT)
-NAME=f"smv2-r2-audit-3498-{RUN}-{ATTEMPT}"
-BASE=f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}"
-WORKER="/workers/scripts/"+NAME
-DEADLINE=time.monotonic()+360
+from urllib.error import HTTPError
 
 def emit(kind,row):
     print("STUDIOR2_3498_"+kind+"="+json.dumps(row,separators=(",",":")),flush=True)
@@ -33,141 +19,101 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
 
-OPENER=build_opener(NoRedirect())
+def role(key):
+    for prefix,name in (("studio/previews/branding/","branding_protected"),("studio/previews/item4/","item4_protected"),("studio/previews/story-voiceover/","story_voiceover_protected"),("studio/previews/","preview_protected"),("publish/","publish_protected"),("studio/recovery/","recovery_protected"),("studio/","studio_other_unknown")):
+        if key.startswith(prefix):return name
+    return "unknown_protected"
 
-def http(url,method="GET",token=TOKEN,data=None):
-    req=Request(url,method=method,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json"},
-                data=None if data is None else json.dumps(data).encode())
+def age(value,now):
     try:
-        with OPENER.open(req,timeout=30) as res:
-            raw=res.read(5_000_001)
-            if len(raw)>5_000_000: raise RuntimeError("oversize")
-            return res.status,json.loads(raw)
-    except HTTPError as exc:
-        return exc.code,{}
+        parsed=dt.datetime.fromisoformat(value.replace("Z","+00:00"))
+        days=(now-parsed).total_seconds()/86400
+        return "unknown" if days<0 else "under_2d" if days<2 else "2_to_7d" if days<7 else "7_to_30d" if days<30 else "30d_plus"
+    except (ValueError,TypeError,AttributeError):return "unknown"
 
-def cf(path,method="GET",data=None):
-    code,d=http(BASE+path,method,data=data)
-    if code<200 or code>=300 or d.get("success") is not True:
-        raise RuntimeError("cloudflare_http_"+str(code))
-    return d.get("result")
-
-def scan(url,token):
-    result={"status":"partial","pages":0,"objects":0,"bytes":0,"unknown_sizes":0,
-            "duplicate_identities":0,"by_role":{},"by_age":{},"by_type":{},
-            "deletion_candidates":0,"reclaimable_bytes_verified":0}
-    seen=set()
-    cursors=set()
-    cursor=""
-    dimensions={k:collections.defaultdict(lambda:[0,0]) for k in ("role","age","type")}
+def census(read,bucket,clock=time.monotonic,now=None):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}[a-z0-9]",bucket):raise RuntimeError("binding_unverified")
+    result={"status":"partial","pages":0,"objects":0,"bytes":0,"unknown_sizes":0,"duplicate_keys":0,
+            "by_role":{},"by_age":{},"deletion_candidates":0,"reclaimable_bytes_verified":0}
+    seen=set();cursors=set();cursor=""
+    groups={k:collections.defaultdict(lambda:[0,0]) for k in ("role","age")}
+    deadline=clock()+300
+    now=now or dt.datetime.now(dt.timezone.utc)
     for _ in range(500):
-        if time.monotonic()>DEADLINE:
+        if clock()>deadline:
             result["reason"]="bounded_runtime";break
-        code,d=http(url+"?"+urlencode({"cursor":cursor}),token=token)
-        if code!=200 or d.get("ok") is not True or d.get("read_only") is not True:
-            result["reason"]="diagnostic_http_"+str(code);break
-        rows=d.get("rows")
-        if not isinstance(rows,list) or len(rows)>500:
-            result["reason"]="invalid_page";break
+        q={"per_page":500}
+        if cursor:q["cursor"]=cursor
+        code,d=read("/r2/buckets/"+bucket+"/objects?"+urlencode(q))
+        if code!=200 or not isinstance(d,dict) or d.get("success") is not True:
+            result["reason"]="provider_http_"+str(code);break
+        rows=d.get("result");info=d.get("result_info")
+        if not isinstance(rows,list) or len(rows)>500 or not isinstance(info,dict):
+            result["reason"]="response_unverified";break
         result["pages"]+=1
         for row in rows:
-            identity=row.get("id")
-            if not isinstance(identity,str) or not re.fullmatch(r"[a-f0-9]{64}",identity):
-                raise RuntimeError("invalid_identity")
-            if identity in seen:
-                result["duplicate_identities"]+=1;continue
-            seen.add(identity)
+            if not isinstance(row,dict):raise RuntimeError("invalid_object")
+            key=row.get("key")
+            if not isinstance(key,str) or not key:raise RuntimeError("invalid_key")
+            if key in seen:
+                result["duplicate_keys"]+=1;continue
+            seen.add(key)
             size=row.get("size")
             if type(size) is not int or size<0:
                 result["unknown_sizes"]+=1;size=0
             result["objects"]+=1;result["bytes"]+=size
-            for kind,groups in dimensions.items():
-                value=row.get(kind)
-                if not isinstance(value,str) or not re.fullmatch(r"[a-z0-9_]{1,40}",value):
-                    raise RuntimeError("invalid_group")
-                groups[value][0]+=1;groups[value][1]+=size
-        if d.get("truncated") is False and d.get("next_cursor") is None:
-            result["status"]="complete_pagination" if not result["duplicate_identities"] and not result["unknown_sizes"] else "partial_unverified"
-            break
-        cursor=d.get("next_cursor")
-        if d.get("truncated") is not True or not isinstance(cursor,str) or not cursor or cursor in cursors:
-            result["reason"]="invalid_continuation";break
+            for dimension,value in (("role",role(key)),("age",age(row.get("last_modified"),now))):
+                groups[dimension][value][0]+=1;groups[dimension][value][1]+=size
+        if info.get("is_truncated") is False:
+            result["status"]="complete_pagination" if not result["duplicate_keys"] and not result["unknown_sizes"] else "partial_unverified";break
+        cursor=info.get("cursor")
+        if info.get("is_truncated") is not True or not isinstance(cursor,str) or not cursor or len(cursor)>8192 or cursor in cursors:
+            result["reason"]="continuation_unverified";break
         cursors.add(cursor)
-    else:
-        result["reason"]="page_cap"
-    for kind,groups in dimensions.items():result["by_"+kind]=dict(groups)
+    else:result["reason"]="page_cap"
+    for k,v in groups.items():result["by_"+k]=dict(v)
     return result
 
 def main():
-    binding=cf("/workers/scripts/chicagoshining-studio-api/settings").get("bindings",[])
-    matches=[b.get("bucket_name") for b in binding if b.get("name")=="STUDIO_MEDIA" and b.get("type")=="r2_bucket"]
-    if len(matches)!=1 or not isinstance(matches[0],str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,62}[a-z0-9]",matches[0]):
-        raise RuntimeError("binding_unverified")
-    bucket=matches[0]
-    subdomain=cf("/workers/subdomain").get("subdomain","")
-    if not re.fullmatch(r"[a-z0-9-]{1,63}",subdomain):
-        raise RuntimeError("subdomain_unverified")
-    code,_=http(BASE+WORKER+"/settings")
-    if code!=404:
-        raise RuntimeError("diagnostic_name_not_confirmed_unused")
-    audit_token=secrets.token_urlsafe(48)
-    created=False
-    try:
-        with tempfile.TemporaryDirectory() as td:
-            root=Path(td)
-            meta=root/"metadata.json"
-            meta.write_text(json.dumps({"main_module":"worker.js","compatibility_date":"2026-08-02",
-                "bindings":[{"type":"r2_bucket","name":"AUDIT_BUCKET","bucket_name":bucket},
-                            {"type":"secret_text","name":"AUDIT_TOKEN","text":audit_token},
-                            {"type":"plain_text","name":"AUDIT_EXPIRES_AT","text":str(int((time.time()+720)*1000))}]}))
-            src=Path("repair/scripts/studio-r2-inventory.mjs")
-            receipt=root/"receipt.json"
-            result=subprocess.run(["curl","-sS","--max-time","45","-o",str(receipt),"-w","%{http_code}","-X","PUT",
-                BASE+WORKER+"/content","-H","Authorization: Bearer "+TOKEN,
-                "-F","metadata=@"+str(meta)+";type=application/json",
-                "-F","worker.js=@"+str(src)+";type=application/javascript+module;filename=worker.js"],
-                capture_output=True,text=True,timeout=50)
-            if result.returncode or not result.stdout.isdigit():
-                raise RuntimeError("create_ambiguous_no_delete")
-            code=int(result.stdout)
-            if not 200<=code<300 or json.loads(receipt.read_text()).get("success") is not True:
-                raise RuntimeError("diagnostic_create_http_"+str(code))
-            created=True
-        cf(WORKER+"/subdomain","POST",{"enabled":True,"previews_enabled":False})
-        origin=f"https://{NAME}.{subdomain}.workers.dev"
-        # Distinguish Worker startup/authorization from R2 list availability.
-        # Never log URLs, credentials, provider bodies or object keys.
-        codes=collections.Counter()
-        verified=False
-        for _ in range(18):
-            try:
-                code,d=http(origin+"/health",token=audit_token)
-                codes[str(code)]+=1
-                if code==200 and isinstance(d,dict) and d.get("ok") is True and d.get("read_only") is True and d.get("binding_available") is True:
-                    verified=True
-                    break
-            except (URLError,TimeoutError,json.JSONDecodeError):
-                codes["transport_or_invalid_json"]+=1
-            time.sleep(3)
-            if time.monotonic()>DEADLINE:break
-        if not verified or time.monotonic()>DEADLINE:
-            emit("HEALTH",{"verified":False,"observations":dict(codes)})
-            raise RuntimeError("diagnostic_health_unverified")
-        emit("HEALTH",{"verified":True,"observations":dict(codes)})
-        row=scan(origin+"/inventory",audit_token)
-        emit("RESULT",row)
-        if row["status"]!="complete_pagination":raise RuntimeError("partial_inventory")
-        emit("PASS",{"read_only":True,"binding":"STUDIO_MEDIA","objects":row["objects"],"bytes":row["bytes"],
-                     "deleted":0,"reclaimable_bytes_verified":0})
-    finally:
-        if created:
-            # This deletes only the ephemeral diagnostic Worker, not an R2 object
-            # or production Worker. Exact run-owned name, no pre-existing worker.
-            cf(WORKER,"DELETE")
-            emit("DIAGNOSTIC_REMOVED",{"owned_worker_only":True})
+    account=os.environ["CLOUDFLARE_ACCOUNT_ID"]
+    token=os.environ["CLOUDFLARE_API_TOKEN"]
+    if not re.fullmatch(r"[a-fA-F0-9]{32}",account) or not token:raise RuntimeError("credential_unavailable")
+    base="https://api.cloudflare.com/client/v4/accounts/"+account
+    opener=build_opener(NoRedirect())
+    def read(path):
+        req=Request(base+path,method="GET",headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+        try:
+            with opener.open(req,timeout=20) as response:
+                raw=response.read(10_000_001)
+                if len(raw)>10_000_000:raise RuntimeError("oversize")
+                return response.status,json.loads(raw)
+        except HTTPError as exc:return exc.code,{}
+    code,d=read("/workers/scripts/chicagoshining-studio-api/settings")
+    if code!=200 or d.get("success") is not True:raise RuntimeError("binding_http_"+str(code))
+    matches=[x.get("bucket_name") for x in d.get("result",{}).get("bindings",[]) if x.get("name")=="STUDIO_MEDIA" and x.get("type")=="r2_bucket"]
+    if len(matches)!=1 or not isinstance(matches[0],str):raise RuntimeError("binding_unverified")
+    row=census(read,matches[0])
+    emit("RESULT",row)
+    if row["status"]!="complete_pagination":raise RuntimeError("direct_inventory_unverified")
+    emit("PASS",{"read_only":True,"binding":"STUDIO_MEDIA","method":"cloudflare_rest_get","objects":row["objects"],"bytes":row["bytes"],"deleted":0,"reclaimable_bytes_verified":0,"diagnostic_worker_created":False})
+
+def self_test():
+    bucket="fixture-bucket"
+    def read(path):
+        assert path.startswith("/r2/buckets/"+bucket+"/objects?")
+        second="cursor=" in path
+        return 200,{"success":True,"result":[{"key":"studio/previews/"+("b" if second else "a"),"size":7}],"result_info":{"is_truncated":not second,"cursor":"next" if not second else None}}
+    result=census(read,bucket,clock=lambda:0)
+    assert result["status"]=="complete_pagination" and result["objects"]==2 and result["bytes"]==14
+    assert census(lambda path:(403,{}),bucket,clock=lambda:0)["reason"]=="provider_http_403"
+    assert census(lambda path:(200,{"success":True,"result":[],"result_info":{}}),bucket,clock=lambda:0)["status"]=="partial"
+    assert census(lambda path:(200,{"success":True,"result":[],"result_info":{"is_truncated":True,"cursor":"repeat"}}),bucket,clock=lambda:0)["reason"]=="continuation_unverified"
+    print("direct GET fixtures passed")
 
 if __name__=="__main__":
-    try:main()
+    try:
+        if sys.argv[1:]==["--self-test"]:self_test()
+        else:main()
     except Exception as exc:
         detail=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r"[a-z0-9_]{1,100}",str(exc)) else type(exc).__name__
         emit("ERROR",{"category":detail})

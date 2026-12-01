@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v6
       - run: node --test repair/scripts/studio-r2-inventory.test.mjs
       - run: python3 -m py_compile repair/scripts/issue3498-studio-r2-inventory.py
+      - run: python3 repair/scripts/issue3498-studio-r2-inventory.py --self-test
   inventory:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
@@ -27,7 +28,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
     steps:
       - uses: actions/checkout@v6
-      - name: Inventory exact Studio binding using isolated authenticated metadata-only Worker
+      - name: Inventory exact Studio binding via read-only Cloudflare REST
         shell: bash
         run: |
           set -euo pipefail
