@@ -22,13 +22,13 @@ REFERENCE_SECONDS = 180
 REFERENCE_PAGE = 200
 REFERENCE_MAX_ROWS = 100_000
 REFERENCE_FIELDS = {
-    "platform_outputs": "thumbnail_url,final_file_url,publish_asset_url,studio_preview_url,selected_assets,remotion_props,render_clip_list,creative_render_manifest,platform_publish_response,render_heal_fields,selected_assets_text,creative_render_manifest_text,insights_metrics,error_messages",
-    "production_requests": "master_assets,output_plan,variant_manifest,production_job,publish_status",
+    "platform_outputs": "airtable_record_id,output_number,output_status,render_status,review_status,publish_status,published_at,platform_post_url,remotion_job_id,thumbnail_url,final_file_url,publish_asset_url,studio_preview_url,selected_assets,remotion_props,render_clip_list,creative_render_manifest,platform_publish_response,render_heal_fields,selected_assets_text,creative_render_manifest_text,insights_metrics,error_messages",
+    "production_requests": "airtable_record_id,production_request_id,request_status,master_assets,output_plan,variant_manifest,production_job,publish_status",
     "carousel_slides": "voiceover,creative_directives,fields",
     "idea_candidates": "payload",
     "media_assets": "google_drive_url,metadata",
     "content_items": "thumbnail_url,extras",
-    "studio_media_transfer_queue": "payload",
+    "studio_media_transfer_queue": "airtable_record_id,source_media_asset_id,generated_media_asset_id,status,payload",
 }
 # Exact literal path only; encoded/ambiguous identities remain retained.
 PREVIEW_URL = re.compile(r'https?://media\.chicagoshining\.com/(studio/previews/[^"\s<>?#\\]+)', re.IGNORECASE)
@@ -61,7 +61,46 @@ def preview_paths(value):
                   if m.group(1).startswith("studio/previews/") and "%" not in m.group(1))
     return result
 
-def collect_references(session, clock=time.monotonic):
+def owner_index_add(index,table,row):
+    if table not in ("platform_outputs","production_requests","studio_media_transfer_queue"):return
+    # Retain only small ownership fields, not large scene plans or payloads.
+    reduced={k:row.get(k) for k in ("id","airtable_record_id","studio_preview_url","final_file_url","published_at","platform_post_url","remotion_job_id","source_media_asset_id","generated_media_asset_id")}
+    for field in ("id","airtable_record_id"):
+        alias=row.get(field)
+        if isinstance(alias,str) and alias:
+            index.setdefault(table,{}).setdefault(alias,{})[row["id"]]=reduced
+
+def exact_owner(index,table,alias):
+    hits=index.get(table,{}).get(alias,{})
+    return next(iter(hits.values())) if len(hits)==1 else None
+
+def lineage_evidence(key,index,complete):
+    # Producer grammar, not a claim of deletion eligibility. Never infer ownership
+    # from a partial scan, numeric UI ID, filename fragment, or provider fallback.
+    if not complete:return "canonical_scan_incomplete"
+    m=re.fullmatch(r"studio/previews/([A-Za-z0-9_-]+)/jobs/([A-Za-z0-9_.-]+)\.mp4",key)
+    if m:
+        row=exact_owner(index,"platform_outputs",m[1])
+        if not row:return "revision_owner_missing_or_ambiguous"
+        current=preview_paths(row.get("studio_preview_url"))
+        if key in current:return "revision_current_preview_protected"
+        if not current:return "revision_current_preview_missing"
+        if not row.get("final_file_url"):return "revision_durable_final_missing"
+        if row.get("remotion_job_id")==m[2]:return "revision_current_job_protected"
+        if not row.get("published_at") or not row.get("platform_post_url"):
+            return "revision_owner_not_verified_published"
+        return "revision_published_owner_other_preview_final_readback_required"
+    m=re.fullmatch(r"studio/previews/item4/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)\.[A-Za-z0-9]+",key)
+    if m:
+        req=exact_owner(index,"production_requests",m[1])
+        transfer=exact_owner(index,"studio_media_transfer_queue",m[2])
+        if not req or not transfer:return "item4_owner_or_transfer_missing_or_ambiguous"
+        if not transfer.get("source_media_asset_id") or not transfer.get("generated_media_asset_id"):
+            return "item4_source_or_generated_asset_missing"
+        return "item4_shared_dependency_and_identity_readback_required"
+    return "producer_key_shape_unverified"
+
+def collect_references(session, clock=time.monotonic, owner_index=None):
     refs=set()
     table_status={}
     total=0
@@ -87,6 +126,7 @@ def collect_references(session, clock=time.monotonic):
                     if not isinstance(row,dict) or not isinstance(row.get("id"),str): raise ValueError("invalid_id")
                     current=str(uuid.UUID(row["id"]))
                     if last is not None and current<=last: raise ValueError("invalid_order")
+                    if owner_index is not None:owner_index_add(owner_index,table,row)
                     found=preview_paths(row)
                     refs.update(found)
                     table_refs.update(found)
@@ -130,13 +170,14 @@ def review_evidence(row, key, size, role, age_group, refs):
             "final_identity_present":bool(isinstance(final,str) and final.strip()),
             "deletion_eligible":False}
 
-def scan(session, prefix, refs=None):
+def scan(session, prefix, refs=None, owner_index=None, complete=False):
     refs = refs if refs is not None else set()
     out = {"prefix":prefix,"pages":0,"objects":0,"bytes":0,"unknown_sizes":0,
            "status":"partial","by_age":{},"by_class":{},"by_reference":{},"by_reference_age_role":{},"duplicate_keys":0,
            "deletion_candidates":0,"reclaimable_bytes_verified":0}
     keys, cursors = set(), set()
     evidence=[]
+    lineage=collections.defaultdict(lambda:[0,0])
     reasons=collections.defaultdict(lambda:[0,0])
     age, cls, reference, cohorts = (collections.defaultdict(lambda:[0,0]) for _ in range(4))
     cursor = ""
@@ -186,6 +227,8 @@ def scan(session, prefix, refs=None):
                 ref_class=reference_class(key,refs)
                 item=review_evidence(row,key,size,role,age_group,refs)
                 if item:
+                    item["lineage_reason"]=lineage_evidence(key,owner_index or {},complete)
+                    bucket=lineage[item["lineage_reason"]];bucket[0]+=1;bucket[1]+=size
                     evidence.append(item)
                     bucket=reasons[item["reason"]];bucket[0]+=1;bucket[1]+=size
                 for bucket in (age[age_group], cls[role], reference[ref_class], cohorts["|".join((ref_class,age_group,role))]):
@@ -208,6 +251,7 @@ def scan(session, prefix, refs=None):
     out["by_reference_age_role"]=dict(cohorts)
     out["referenced_paths_seen"]=len(keys & refs)
     out["review_cohort_by_reason"]=dict(reasons)
+    out["review_cohort_by_lineage"]=dict(lineage)
     # Deterministic hashed IDs, no raw object key, file ID, credentials or URL.
     # Bounded sample only in shared logs; all objects stay protected.
     out["review_samples"]=sorted(evidence,key=lambda e:(-e["bytes"],e["key_sha256"]))[:12]
@@ -230,13 +274,13 @@ def main():
     if not secret:
         raise RuntimeError("worker_credential_unavailable")
     # Separate credential scopes, exact origins, no redirects or mutations.
-    refs=set()
+    refs=set();owner_index={}
     dbkey=str(env.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
     if dbkey:
         with requests.Session() as db:
             db.trust_env=False
             db.headers.update({"apikey":dbkey,"Authorization":"Bearer "+dbkey})
-            refs,coverage=collect_references(db)
+            refs,coverage=collect_references(db,owner_index=owner_index)
     else:
         coverage={"scope":"seven_tables_nonatomic","complete_pagination":False,"reason":"canonical_credential_unavailable","deletion_authority":False}
     emit("REFERENCE_COVERAGE",coverage)
@@ -246,7 +290,7 @@ def main():
         if health.status_code!=200 or data.get("ok") is not True or data.get("version")!=VERSION or data.get("bucket_configured") is not True:
             raise RuntimeError("worker_capability_unverified")
         session.headers["x-pipeline-secret"]=secret
-        rows=[scan(session,prefix,refs) for prefix in ("publish/","studio/previews/")]
+        rows=[scan(session,prefix,refs,owner_index,coverage["complete_pagination"]) for prefix in ("publish/","studio/previews/")]
         for row in rows:
             emit("PREFIX",row)
         complete=all(row["status"]=="complete_pagination" for row in rows)
@@ -254,8 +298,8 @@ def main():
                     "other_bucket_verified":False,"reference_pagination_complete":coverage["complete_pagination"],"reference_snapshot_atomic":False,"objects":sum(r["objects"] for r in rows),
                     "bytes":sum(r["bytes"] for r in rows),"deleted":0,
                     "reclaimable_bytes_verified":0})
-        if not complete:
-            raise RuntimeError("inventory_partial")
+        if not complete or not coverage["complete_pagination"]:
+            raise RuntimeError("inventory_or_reference_scan_partial")
 
 def self_test():
     a="studio/previews/item4/a.jpg"
@@ -284,7 +328,20 @@ def self_test():
     assert review_evidence(row,a,12,"item4_protected","30d_plus",set())["reason"]=="shared_item4_lineage_required"
     assert review_evidence(row,a,12,"preview_protected","30d_plus",{a}) is None
     assert review_evidence({**row,"cleanup_allowed":False},a,12,"preview_protected","30d_plus",set())["reason"]=="provider_policy_denied"
-    print("reference fixtures passed")
+    index={}
+    row={"id":"canonical","airtable_record_id":"recOwner","studio_preview_url":"https://media.chicagoshining.com/studio/previews/recOwner/jobs/new.mp4","final_file_url":"https://drive.google.com/file/d/final/view","published_at":"2026-01-01","platform_post_url":"https://example.invalid/post","remotion_job_id":"new"}
+    owner_index_add(index,"platform_outputs",row)
+    key="studio/previews/recOwner/jobs/old.mp4"
+    assert lineage_evidence(key,index,True)=="revision_published_owner_other_preview_final_readback_required"
+    assert lineage_evidence(key,index,False)=="canonical_scan_incomplete"
+    assert lineage_evidence("studio/previews/recOwner/jobs/new.mp4",index,True)=="revision_current_preview_protected"
+    assert lineage_evidence("studio/previews/unknown/jobs/old.mp4",index,True)=="revision_owner_missing_or_ambiguous"
+    owner_index_add(index,"platform_outputs",{**row,"id":"second"})
+    assert lineage_evidence(key,index,True)=="revision_owner_missing_or_ambiguous"
+    owner_index_add(index,"production_requests",{"id":"request"})
+    owner_index_add(index,"studio_media_transfer_queue",{"id":"transfer","source_media_asset_id":"source","generated_media_asset_id":"generated"})
+    assert lineage_evidence("studio/previews/item4/request/transfer.jpg",index,True)=="item4_shared_dependency_and_identity_readback_required"
+    print("reference and canonical lineage fixtures passed")
 
 if __name__=="__main__":
     try:
