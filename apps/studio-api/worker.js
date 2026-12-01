@@ -10,6 +10,7 @@ import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 import { runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
+import { normalCapacityMaintenancePlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
@@ -4913,6 +4914,36 @@ export default {
           })().catch(error => console.warn("3159 staged technical QA unavailable", String(error?.message || error))));
         }
       }
+      // #3159 normal capacity batch 1: lift maintenance-only cadence limits,
+      // without changing the initial publisher, TikTok or historical MAE owners.
+      const fastMaintenance = !windowsOutageState().active && env.STUDIO_NORMAL_CAPACITY_MAINTENANCE_DISABLED !== "true" && !!env.STUDIO_MEDIA;
+      const capacityHealthy = () => !windowsOutageState().active && !windowsOutageProductionPaused()
+        && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
+        && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen();
+      const normalMaintenance = normalCapacityMaintenancePlan({
+        cron: collectorCron, scheduledMs: scheduledAt, active: windowsOutageState().active,
+        paused: windowsOutageProductionPaused(), canonical: studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase" && studioSupabaseConfigured(env),
+        circuitOpen: recoverySupabaseCircuitOpen(), disabled: !fastMaintenance,
+      });
+      for(const lane of normalMaintenance){
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,lane.lane,async()=>{
+          if(lane.lane==="ideas"){
+            const result=await runStudioAutonomousProduce(null,env,{permissions:{tenant_admin:true}},ctx,{scheduled:true,cron:collectorCron,cronMinute:collectorMinute,resume_only:!lane.refill});
+            return {status:result?.status||null,skipped:result?.skipped||null,refill:lane.refill};
+          }
+          if(lane.lane==="assets"){
+            const transfer=await item4HealPendingVibeMasterTransfer(env);
+            if(!capacityHealthy())return {transfer_attempted:transfer?.attempted===true,deferred:"circuit"};
+            const crop=await item4DrainAllPendingWork(env,{maxMs:20000});
+            return {transfer_attempted:transfer?.attempted===true,requests:crop?.request_ids?.length||0,drained:crop?.drained?.length||0,deferred:crop?.deferred?.length||0};
+          }
+          const listen=await autoListenOpenPhotoIdeas(env,{limit:10,initializeOnly:true});
+          if(!capacityHealthy())return {listened:listen?.evaluated||0,deferred:"circuit"};
+          const matches=await runWaitingIdeaPhotoMatches(env,{limit:10});
+          return {listened:listen?.evaluated||0,matched:matches?.evaluated||0,ready:matches?.ready||0};
+        },{healthy:capacityHealthy}).then(result=>console.info("3159_NORMAL_CAPACITY_MAINTENANCE",JSON.stringify({lane:lane.lane,...result})))
+        .catch(()=>console.warn("3159_NORMAL_CAPACITY_MAINTENANCE deferred",lane.lane)));
+      }
       // Stage 4 restores only these bounded normal maintenance owners on the
       // saved five-minute/daily triggers. The legacy light/heavy publisher
       // branch below remains unreachable while the incident watermark is null.
@@ -4930,13 +4961,13 @@ export default {
           if (maintenance === "daily") {
             await task("i1_daily", () => runStudioDailyIdeas(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron }));
           } else if (maintenance === "hourly") {
-            await task("idea_refill", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: false }));
+            if (!fastMaintenance) await task("idea_refill", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: false }));
             await task("insights", () => studioSweepPublishedInsights(env, { limit: 4 }));
           } else if (maintenance === "assets") {
-            await task("asset_transfer", () => item4HealPendingVibeMasterTransfer(env));
-            await task("asset_crops", () => item4DrainAllPendingWork(env, { maxMs: 10000 }));
-            await task("idea_listen", () => autoListenOpenPhotoIdeas(env, { limit: 2 }));
-            await task("idea_matching", () => runWaitingIdeaPhotoMatches(env, { limit: 2 }));
+            if (!fastMaintenance) await task("asset_transfer", () => item4HealPendingVibeMasterTransfer(env));
+            if (!fastMaintenance) await task("asset_crops", () => item4DrainAllPendingWork(env, { maxMs: 10000 }));
+            if (!fastMaintenance) await task("idea_listen", () => autoListenOpenPhotoIdeas(env, { limit: 2 }));
+            if (!fastMaintenance) await task("idea_matching", () => runWaitingIdeaPhotoMatches(env, { limit: 2 }));
           } else if (maintenance === "receipts") {
             await task("existing_tiktok_drafts", () => studioReconcileTiktokProcessing(env, { limit: 2, deferEmail: true }));
             if (!windowsOutageState().active) {
@@ -4947,7 +4978,7 @@ export default {
               });
             }
             await task("existing_youtube_uploads", () => studioReconcileYoutubeUploadProcessing(env, { limit: 2 }));
-            await task("idea_resume", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: true }));
+            if (!fastMaintenance) await task("idea_resume", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: true }));
           }
           if (maintenance !== "daily") {
             await task("outage_mae_rebooking", async () => {
