@@ -212,28 +212,20 @@ def preflight(r,t,profile,now):
     require(approved and stamp(approved)<=stamp(r["scheduled_post_date"]),"original_approval_timestamp_required")
     return approved
 def selftest():
-    candidates=[{"record_id":str(n)} for n in range(100)]
-    recent={str(n) for n in range(90,100)}
-    work=rolling_worklist(candidates,recent,1730*1800)
-    assert len(work)==50 and len({c["record_id"] for c in work})==50
-    assert {c["record_id"] for c in work[:10]}==recent
-    assert len([c for c in work if c["record_id"] not in recent])==40
-    # A full morning MAE window must not be limited to ten recent misses.
-    morning={str(n) for n in range(75,100)}
-    work=rolling_worklist(candidates,morning,1730*1800)
-    assert len(work)==50 and len({c["record_id"] for c in work})==50
-    assert {c["record_id"] for c in work[:25]}==morning
-    assert len([c for c in work if c["record_id"] not in morning])==25
-    # Extra candidates remain in the rotation rather than falling out of it.
-    overflow={str(n) for n in range(60,100)}
-    seen=set()
-    for half_hour in range(1730,1738):
-        work=rolling_worklist(candidates,overflow,half_hour*1800)
-        assert len(work)==50 and len({c["record_id"] for c in work})==50
-        seen.update(c["record_id"] for c in work)
-    assert overflow<=seen
-
-    assert rolling_worklist(candidates,set(),1730*1800,True)==candidates[:50]
+    candidates=[{"record_id":str(n)} for n in range(160)]
+    for recent_count in (0,10,25,40,55):
+        recent={str(n) for n in range(160-recent_count,160)}
+        seen=set()
+        for tick in range(1730,1740):
+            work=rolling_worklist(candidates,recent,tick*600)
+            assert len(work)==80 and len({c["record_id"] for c in work})==80
+            priority=[c for c in candidates if c["record_id"] in recent][:40]
+            assert work[:len(priority)]==priority
+            assert len([c for c in work if c["record_id"] not in {v["record_id"] for v in priority}])>=40
+            seen.update(c["record_id"] for c in work)
+        assert recent<=seen
+    assert rolling_worklist(candidates,set(),1730*600,True)==candidates[:50]
+    assert rolling_worklist(candidates[:3],set(),1730*600)==candidates[:3] or {c["record_id"] for c in rolling_worklist(candidates[:3],set(),1730*600)}=={"0","1","2"}
     parent={"extras":{"Content_Duration":30}}
     notes={"Output_Notes":"Companion 10-second Story teaser from the first photo"}
     assert planned_seconds({"platform_output_type":"Facebook Story","error_messages":notes},parent,30)==10
@@ -360,28 +352,28 @@ def rolling_targets(now,tiktok_only=False):
     if tiktok_only:filters["platform"]="eq.TikTok"
     # Read at most one bounded window per run, with a second read only when
     # the rotated page is empty. No full census or mutation of the selection.
-    page=0 if tiktok_only else (int(now//1800)%4)*200
+    page=0 if tiktok_only else (int(now//600)%4)*200
     rows=request("platform_outputs?"+urlencode({**filters,"offset":str(page)}))
     require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
     if not rows and page:
         rows=request("platform_outputs?"+urlencode(filters))
         require(isinstance(rows,list) and len(rows)<=200,"rolling_candidate_budget_exceeded")
     # Prevent newly missed approved outputs from waiting behind a rotating
-    # set of already blocked legacy records. Same total work budget (50),
-    # no new mutations or admission rules. Six-hour recovery window and
-    # 25 recent slots retain at least 25 rotating archive slots.
+    # set of already blocked legacy records. Wider rolling inspection budget (80),
+    # unchanged mutation/admission rules and 25-minute execution time budget.
+    # 40 recent slots retain at least 40 rotating archive slots.
     recent=[]
     if not tiktok_only:
         recent=request("platform_outputs?"+urlencode({**filters,
             "and":"(scheduled_post_date.gte."+datetime.fromtimestamp(now-6*3600,timezone.utc).isoformat()+")",
-            "order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"25"}))
-        require(isinstance(recent,list) and len(recent)<=25,"rolling_recent_candidate_budget_exceeded")
+            "order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"40"}))
+        require(isinstance(recent,list) and len(recent)<=40,"rolling_recent_candidate_budget_exceeded")
     # The exact released Story is the only disabled-retry row admitted; the
     # database independently checks its complete canonical row and hold history.
     if not tiktok_only:
         story=request("platform_outputs?"+urlencode({**filters,"airtable_record_id":"eq.recoheiAMq2vG48V3","or":"(publish_retry_eligible.eq.false)","limit":"2"}))
         require(isinstance(story,list) and len(story)<=1,"released_story_identity_changed")
-        recent=story+recent[:24] if story else recent
+        recent=story+recent[:39] if story else recent
     candidates=[];seen=set()
     recent_ids=set()
     for r in recent+rows:
@@ -398,11 +390,12 @@ def rolling_targets(now,tiktok_only=False):
     return rolling_worklist(candidates,recent_ids,now,tiktok_only),at
 
 def rolling_worklist(candidates,recent_ids,now,tiktok_only=False):
-    recent=[c for c in candidates if c["record_id"] in recent_ids][:25]
+    if tiktok_only:return candidates[:50]
+    recent=[c for c in candidates if c["record_id"] in recent_ids][:40]
     prioritized={c["record_id"] for c in recent}
     archive=[c for c in candidates if c["record_id"] not in prioritized]
-    offset=(int(now//1800)*50)%len(archive) if archive and not tiktok_only else 0
-    return (recent+archive[offset:]+archive[:offset])[:50]
+    offset=(int(now//600)*79)%len(archive) if archive else 0
+    return (recent+archive[offset:]+archive[:offset])[:80]
 
 def rolling_preflight(r):
     b=r.get("error_messages") or {}
@@ -461,7 +454,8 @@ def main(args):
         requested=[int(v) for v in args.outputs.split(",")]
         require(0<len(requested)<=50 and len(set(requested))==len(requested) and set(requested)<={t["output"] for t in scope},"output_scope_not_in_frozen_inventory")
         scope=[t for t in scope if t["output"] in requested]
-    targets=scope[args.offset:args.offset+50];require((args.rolling or len(targets)>0) and len(targets)<=50,"bounded_batch_required")
+    batch_limit=80 if args.rolling and not args.tiktok_only else 50
+    targets=scope[args.offset:args.offset+batch_limit];require((args.rolling or len(targets)>0) and len(targets)<=batch_limit,"bounded_batch_required")
     # Retained local ledgers are loaded ONCE. Missing historical rows are inconclusive;
     # any positive match is excluded rather than retried, even if an old job failed.
     jobs=[]
