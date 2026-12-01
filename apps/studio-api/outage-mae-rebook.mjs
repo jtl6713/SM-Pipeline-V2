@@ -2,6 +2,7 @@
 // No provider action, approval, hold release or legacy schedule fallback.
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
 import { WINDOWS_OUTAGE_STARTED_AT } from "./windows-outage-control.mjs";
+import {normalFreshGraceScope,NORMAL_FRESH_GRACE_MS} from "./normal-fresh-grace.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeScheduleNextSlot, maeNormalizeHorizonDays, maeNormalizeTimeZone, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
 
@@ -41,6 +42,10 @@ export function outageUnattemptedEvidence(entry, nowMs) {
       original>=nowMs||original!==ms(r.studio_scheduled_at)||
       (r.platform==="YouTube"&&original!==ms(r.youtube_scheduled_publish_at)))
     return deny("exact_outage_missed_slot_required");
+  // Keep the ordinary original slot available during its bounded grace.
+  // This check also runs under the existing output lease at commit.
+  if(normalFreshGraceScope(record)&&nowMs-original<NORMAL_FRESH_GRACE_MS)
+    return deny("ordinary_fresh_grace_active");
   const a=b.SM_Factory_Supabase_Approval_Receipt, approved=ms(a?.approved_at), release=ms(r.publish_hold_released_at);
   // Existing genuine pre-provenance canonical receipt, not a fabricated
   // approval actor or inferred approval from a status. Never allow fallback
