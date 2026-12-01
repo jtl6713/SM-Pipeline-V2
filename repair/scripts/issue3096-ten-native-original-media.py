@@ -114,6 +114,8 @@ def selftest():
         try:ordered(changed)
         except ValueError:pass
         else:raise AssertionError("unsafe_manifest_accepted")
+    assert matched({"nested":[{"record":"rec12345678901234"}]},"rec12345678901234")
+    assert not matched({"nested":[{"record":"other"}]},"rec12345678901234")
     print("ISSUE3096_TEN_NATIVE_PROOF_SELFTEST=PASS")
 
 def inspect(q,g,t):
@@ -141,7 +143,19 @@ def inspect(q,g,t):
     link=q.one("production_request_outputs",{"production_request_id":"eq."+pr["id"],"platform_output_id":"eq."+r["id"]},"id,aspect_ratio,created_at")
     require(link["aspect_ratio"]=="4:5" and q.stamp(link["created_at"])<=q.stamp(approved),"original_request_output_unverified")
     clips=ordered(r);sources=[]
-    gallery_hashes=q.gallery(r,g,p["airtable_record_id"])
+    try:
+        gallery_hashes=q.gallery(r,g,p["airtable_record_id"])
+    except ValueError as exc:
+        if t["output"]!=10711 or str(exc)!="gallery_geometry_invalid":
+            raise
+        measurements=[]
+        for i,c in enumerate(clips,1):
+            data=q.cdn(clip_identity(c)[0])
+            with Image.open(io.BytesIO(data)) as im:
+                im.load()
+                measurements.append({"order":i,"width":im.width,"height":im.height,"format":im.format,"sha256":q.sha(data)})
+        return {"verified":False,"reason":"gallery_geometry_invalid","geometry_diagnostic":measurements,"publication_admission":False}
+
     require(r.get("aspect_ratio") is None and (r.get("selected_assets") or {}).get("aspect_ratio")=="4:5","original_ratio_lineage_changed")
     for i,c in enumerate(clips,1):
         url,fid,family,_=clip_identity(c)
@@ -167,6 +181,24 @@ def inspect(q,g,t):
     require(all(latest.get(k)==r.get(k) for k in q.CAS) and sorted(links(),key=lambda x:x["airtable_record_id"])==sorted(original_links,key=lambda x:x["airtable_record_id"]),"canonical_revision_changed")
     return {"updated_at":r["updated_at"],"original_approval":approved,"selected_count":len(clips),"sources":sources,"retry_disabled":r.get("publish_retry_eligible") is False,"youtube_stage":r.get("youtube_stage"),"canonical_revision_unchanged":True,"source_geometry_verified":True,"all_drive_public_bytes_identical":all(s["drive_public_identical"] for s in sources),"publication_admission":False}
 
+def matched(value,rid):
+    if isinstance(value,str):return rid in value
+    if isinstance(value,dict):return any(matched(v,rid) for v in value.values())
+    if isinstance(value,list):return any(matched(v,rid) for v in value)
+    return False
+
+def local_history(root):
+    paths=sorted(root.glob("*/service/data/*jobs*.json"))
+    require(len(paths)<=64,"jobstore_file_budget")
+    jobs=[]
+    for path in paths:
+        require(path.stat().st_size<=32*1024*1024,"jobstore_size_budget")
+        data=json.loads(path.read_text(encoding="utf-8-sig"))
+        require(isinstance(data,list),"jobstore_shape_unverified")
+        jobs.extend(data)
+        require(len(jobs)<=100000,"jobstore_row_budget")
+    return len(paths),jobs
+
 def main(a):
     from dotenv import load_dotenv
     base=Path.cwd()/"Services"/"pipeline-runner"/"service"
@@ -190,14 +222,20 @@ def main(a):
     targets=TARGETS
     require(len(targets)==10 and {t["output"] for t in targets}==SCOPE,"fixed_scope_changed")
     outcomes=[];g=GoogleDriveClient()
+    stores,jobs=local_history(Path.cwd()/"Services")
     with resource_slot("recovery_media_stage",key="issue3096-meta-original-proof",limit=1,wait_seconds=0):
         for t in targets:
             result={"output":t["output"],"record_id":t["record_id"],"verified":False}
             try:
                 require(not recovery_read_only_active() and not circuit_open(),"governor_unavailable")
-                result.update(inspect(q,g,t),verified=True)
+                detail=inspect(q,g,t)
+                result.update(detail)
+                result["verified"]=detail.get("verified",True)
             except Exception as e:
                 result["reason"]=str(e) if isinstance(e,ValueError) and re.fullmatch(r"[a-z_0-9]+",str(e)) else type(e).__name__
+            result["local_jobstores_read"]=stores
+            result["local_matching_jobs"]=sum(matched(j,t["record_id"]) for j in jobs)
+            result["local_history_absence_is_negative_proof"]=False
             outcomes.append(result)
     print("ISSUE3096_TEN_NATIVE_PROOF="+json.dumps({"outcomes":outcomes,"canonical_writes":0,"provider_writes":0,"schedule_writes":0,"storage_writes":0},separators=(",",":")),flush=True)
 
