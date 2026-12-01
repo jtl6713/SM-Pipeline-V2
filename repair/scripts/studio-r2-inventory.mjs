@@ -23,7 +23,9 @@ export default {async fetch(request,env){
   const supplied=(request.headers.get("Authorization")||"").replace(/^Bearer /,"");
   const expires=Number(env.AUDIT_EXPIRES_AT);
   if(!equal(supplied,env.AUDIT_TOKEN)||!Number.isSafeInteger(expires)||Date.now()>=expires)return json({ok:false},403);
-  if(request.method!=="GET"||url.pathname!=="/inventory")return json({ok:false},405);
+  if(request.method!=="GET")return json({ok:false},405);
+  if(url.pathname==="/health")return json({ok:true,read_only:true,binding_available:typeof env.AUDIT_BUCKET?.list==="function"});
+  if(url.pathname!=="/inventory")return json({ok:false},405);
   const cursor=url.searchParams.get("cursor")||"";
   if(cursor.length>8192||/[\x00-\x1f\x7f]/.test(cursor))return json({ok:false},400);
   try{

@@ -26,3 +26,13 @@ test("missing or repeated continuation fails closed",async()=>{
  assert.equal((await worker.fetch(request("same"),env)).status,502);
  assert.equal((await worker.fetch(request("x".repeat(8193)),env)).status,400);
 });
+
+test("health is authenticated, read-only and independent of bucket listing",async()=>{
+ const env={AUDIT_TOKEN:token,AUDIT_EXPIRES_AT:String(Date.now()+60000),AUDIT_BUCKET:{list:async()=>assert.fail("health must not list")}};
+ const health=(auth=true,method="GET")=>new Request("https://fixture.invalid/health",{method,headers:auth?{Authorization:"Bearer "+token}:{}});
+ assert.equal((await worker.fetch(health(false),env)).status,403);
+ assert.equal((await worker.fetch(health(true,"POST"),env)).status,405);
+ assert.equal((await worker.fetch(health(),{...env,AUDIT_EXPIRES_AT:String(Date.now()-1)})).status,403);
+ assert.deepEqual(await(await worker.fetch(health(),env)).json(),{ok:true,read_only:true,binding_available:true});
+ assert.equal((await(await worker.fetch(health(),{...env,AUDIT_BUCKET:undefined})).json()).binding_available,false);
+});
