@@ -180,7 +180,7 @@ def main():
                     a=read("media_assets",{"airtable_record_id":"eq."+x["asset"],"limit":2,"select":"*"})
                     m=a["metadata"];proof=m["music_duration_probe_v1"]
                     require(a["active"] is True and a["do_not_use"] is False and m["rights_status"] in ("Owned","Licensed","Public Domain") and proof["drive_file_id"]==a["google_drive_file_id"],"music_source_changed")
-                    require(proof["sha256"]==x["expected_music_sha"],"music_source_changed")
+                    r.update(render_input_music_sha256=x["expected_music_sha"],music_raw_source_sha256=proof["sha256"],music_raw_hash_matches_render_input=proof["sha256"]==x["expected_music_sha"])
                     if x["asset"] not in cache:
                         data,mime=client.download_file(a["google_drive_file_id"])
                         require(str(mime).startswith("audio/") and len(data)==a["file_size_bytes"] and len(data)<=40*1024*1024 and hashlib.sha256(data).hexdigest()==proof["sha256"],"music_hash_changed")
@@ -202,7 +202,7 @@ def main():
                     try:
                         require(f.get("Voiceover_URL")==x["voice"],"voice_identity_changed")
                         vd=narration_source(client,x["voice"])
-                        require(hashlib.sha256(vd).hexdigest()==x["expected_voice_sha"],"voice_source_changed")
+                        r.update(render_input_voice_sha256=x["expected_voice_sha"],voice_raw_hash_matches_render_input=hashlib.sha256(vd).hexdigest()==x["expected_voice_sha"])
                         vp=Path(td)/(str(x["n"])+".voice")
                         vp.write_bytes(vd)
                         voice=pcm(vp); vp.unlink()
@@ -219,7 +219,8 @@ def main():
                     except Exception:
                         r["preview_probe_unavailable"]=True
                     require(read("platform_outputs",params)==o,"canonical_revision_changed")
-                    r["verified"]=bool(r.get("duration_matches_plan") and r.get("frames_match_approved") and r.get("music_signal_proven") and r.get("voiceover_signal_proven") and r.get("preview_byte_identical_to_final") and r["width"]==1080 and r["height"]==1920)
+                    r["signal_verified"]=bool(r.get("duration_matches_plan") and r.get("frames_match_approved") and r.get("music_signal_proven") and r.get("voiceover_signal_proven") and r.get("preview_byte_identical_to_final") and r["width"]==1080 and r["height"]==1920)
+                    r["verified"]=bool(r["signal_verified"] and r.get("music_raw_hash_matches_render_input") and r.get("voice_raw_hash_matches_render_input"))
                 except Exception as e:
                     r["reason"]=str(e) if isinstance(e,ValueError) and str(e) in ("canonical_read_failed","canonical_identity_not_unique","approved_revision_changed","music_offset_changed","music_source_changed","music_hash_changed","final_bytes_invalid","final_drive_identity_invalid","stream_count_invalid","canonical_revision_changed","governor_unavailable") else "probe_unavailable"
                 finally:
