@@ -269,3 +269,36 @@ test("four exact rebooked current slots preserve original dispatch note, both cl
  const w=rebookedCurrentFixture(x);w.e.row.error_messages.Publish_Attempt_Count=1;assert.equal(existingScheduledTikTokGate(w.e,Date.parse(x.due)-600000).ok,false);
  }
 });
+
+test("successive unattended ticks poll known draft, recover transient email failure and never initialize again",async()=>{
+ for(const type of ["TikTok Video","TikTok Slideshow"]){
+  const e=fixture(),calls=[];let clock=now;
+  e.row.platform_output_type=type;e.record.fields.Platform_Output_Type=type;
+  e.row.tiktok_draft_status="Processing";
+  Object.assign(e.record.fields,{Manual_Completion_Status:"Required",TikTok_Draft_Publish_ID:"v_existing"});
+  const env={STUDIO_MEDIA:{get:async()=>null,put:async()=>{throw Error("unexpected provider fence")}}};
+  const run=()=>runScheduledTikTokInventory(env,{
+   now:()=>clock,sourceOk:()=>true,backend:()=>true,read:async()=>e,lock:async(_,fn)=>fn(),
+   rest:async q=>{
+     if(q.includes("Publish_Error_Stage.like.TTD3*")&&e.record.fields.TikTok_Draft_Delivered_At&&!e.record.fields.TikTok_Draft_Email_Sent_At)return [{airtable_record_id:id}];
+     if(q.includes("Publish_Error_Stage.like.TTD2*")&&e.row.tiktok_draft_status==="Processing")return [{airtable_record_id:id}];
+     return [];
+   },
+   owner:async()=>true,reservation:async()=>{throw Error("unexpected reservation")},
+   pulse:async stage=>{
+    calls.push(stage);
+    if(stage==="ttd2"){e.row.tiktok_draft_status="Draft Delivered — Manual Action Required";e.record.fields.TikTok_Draft_Delivered_At=new Date(clock).toISOString();return {ok:true};}
+    assert.equal(stage,"ttd3");
+    if(calls.filter(x=>x==="ttd3").length===1){
+      e.row.tiktok_draft_status="Retry Pending";e.record.fields.Publish_Error_Stage="TTD3_EMAIL";e.row.publish_next_retry_at=new Date(clock+120000).toISOString();return {ok:false};
+    }
+    e.record.fields.TikTok_Draft_Email_Sent_At=new Date(clock).toISOString();e.row.tiktok_draft_status="Draft Delivered — Manual Action Required";return {ok:true};
+   }
+  });
+  assert.equal((await run()).results[0].status,"delivery_confirmed");
+  clock+=60000;assert.equal((await run()).results[0].reason,"provider_retry_backoff");
+  clock+=60000;assert.equal((await run()).results[0].status,"email_receipt_verified");
+  clock+=60000;await run();
+  assert.deepEqual(calls,["ttd2","ttd3","ttd3"]);
+ }
+});
