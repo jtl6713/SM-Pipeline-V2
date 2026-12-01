@@ -70,7 +70,11 @@ jobs:
             sleep 5
           done
           # Read-only exact audit; submit once.
-          code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+          for attempt in $(seq 1 40); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            [[ "$code" == 409 ]] || break
+            sleep 5
+          done
           echo "ops_submit_http=$code"
           [[ "$code" == 200 || "$code" == 202 ]]
           job=$(jq -er '.job.id // .jobId' /tmp/start.json)
