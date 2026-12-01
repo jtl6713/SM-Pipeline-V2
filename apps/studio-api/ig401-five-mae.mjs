@@ -12,7 +12,7 @@ import {HISTORICAL_MAE_RECOVERY_LEAD_MS,HISTORICAL_RECEIPT,historicalEvidence,hi
 
 export {IG401_FIVE_SCOPE};
 export const IG401_FIVE_PENDING="Studio_3096_IG401_Five_MAE_Pending_v1";
-// Owner GET audit 46591546431 incomplete historical scan; no nonpublication claim. Fence audit 46592730444; live fence rechecked under lock.
+// Historical owner inventory 44884608568: no caption candidate, not nonpublication proof. Current owner GET 46659952097; exact original media 46659079159. Live fence rechecked under lock.
 const proofKey="Studio_3096_Legacy_Approved_Gallery_Provenance_v1";
 const scope=new Map(IG401_FIVE_SCOPE.map(x=>[x.rid,x]));
 const checkedAt=Date.parse("2026-12-01T14:05:55.252546Z");
