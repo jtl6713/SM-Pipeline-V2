@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey,originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey,freshVideoTickBudget,originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 const at=Date.parse("2026-11-29T08:33:00Z"),due="2026-11-29T08:31:00Z",id="recAAAAAAAAAAAAAA",profile="recBBBBBBBBBBBBBB",parent="recDDDDDDDDDDDDDD";
 function fixture(){
@@ -78,7 +78,7 @@ test("Instagram Story uses only the normal native AP1-IGS route",()=>{
   e.record.fields.IG_Story_Container_ID="123456789";
   assert.equal(freshVideoEntryGate(e,at).ok,false);
 });
-test("three distinct canonical profile/platform lanes use a shared immutable primary and two supplemental slots",async()=>{
+test("four distinct canonical profile/platform lanes use a shared immutable primary and three supplemental slots",async()=>{
   const h=harness(),ids=[id,"recEEEEEEEEEEEEEE","recFFFFFFFFFFFFFF","recGGGGGGGGGGGGGG"];
   const entries=ids.map((rid,i)=>{
     const e=fixture(); e.row.airtable_record_id=rid;e.record.id=rid;
@@ -90,10 +90,18 @@ test("three distinct canonical profile/platform lanes use a shared immutable pri
   h.deps.rest=async()=>ids.map(airtable_record_id=>({airtable_record_id}));
   h.deps.read=async rid=>entries.find(e=>e.row.airtable_record_id===rid);
   h.deps.reservation=async e=>{const l=lane();l.lane.content_profile_id=e.profileId;l.recent_reservations[0].platform_output_record_id=e.row.airtable_record_id;return l;};
+  assert.equal(freshVideoTickBudget(h.env),4);
   for(let i=0;i<3;i++)assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
-  assert.equal(h.calls(),3);
+  h.env.STUDIO_3159_VIDEO_FOURTH_SLOT_DISABLED="true";
+  assert.equal(freshVideoTickBudget(h.env),3);
   assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"budget_used");
-  for(let i=0;i<3;i++)assert.ok(h.storage.has(freshVideoTickKey(Math.floor(at/300000),i)));
+  assert.equal(h.calls(),3);
+  delete h.env.STUDIO_3159_VIDEO_FOURTH_SLOT_DISABLED;
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+  assert.equal(h.calls(),4);
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"budget_used");
+  for(let i=0;i<4;i++)assert.ok(h.storage.has(freshVideoTickKey(Math.floor(at/300000),i)));
+  assert.throws(()=>freshVideoTickKey(Math.floor(at/300000),4));
 });
 
 test("older exact Factory receipt may use canonical slot only when no conflicting ledger state",()=>{
