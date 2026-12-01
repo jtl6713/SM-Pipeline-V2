@@ -71,7 +71,7 @@ jobs:
           import os,hashlib,json,pathlib
           src=pathlib.Path('repair/scripts/issue3466-metromover-approved-promotion.py')
           expected=hashlib.sha256(src.read_bytes()).hexdigest()
-          sha=os.environ['GITHUB_SHA']
+          sha='5bd62634beb6edc441a4b7c8dbe77efef104f2bb'
           assert len(sha)==40 and all(c in '0123456789abcdef' for c in sha)
           url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{src.as_posix()}'
           command=(
@@ -114,6 +114,8 @@ jobs:
               jq -r '.job.log // ""' /tmp/issue3466-metromover-promotion-ops-job.json | grep '^ISSUE3466_METROMOVER_PROMOTION_PROOF=' | tail -1 \
                 | sed 's/^ISSUE3466_METROMOVER_PROMOTION_PROOF=//' > /tmp/issue3466-metromover-promotion-music-duration.json
               jq -e '.output_record_id=="rec5Uan8VDPoYosN5" and .sha256=="07d36cb552fd0e051c6c5a0b3ac785ab80f703194de87c29a0d956b80abbfe32" and .frames==900 and .full_byte_match==true and .range_verified==true and .provider_writes==0 and .schedule_changed==false and .hold_changed==false' /tmp/issue3466-metromover-promotion-music-duration.json >/dev/null
+              jq --arg run "$GITHUB_RUN_ID" '.+{stage_commit:"5bd62634beb6edc441a4b7c8dbe77efef104f2bb",stage_run_id:$run}' /tmp/issue3466-metromover-promotion-music-duration.json > /tmp/issue3466-metromover-promotion-enriched.json
+              mv /tmp/issue3466-metromover-promotion-enriched.json /tmp/issue3466-metromover-promotion-music-duration.json
               jq -c . /tmp/issue3466-metromover-promotion-music-duration.json
               jq -n --slurpfile proof /tmp/issue3466-metromover-promotion-music-duration.json --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{body:("Metromover #11307 owner-accepted media staging verified. Run: "+$run+"\n\n"+($proof[0]|tojson)+"\nExact approved media staged to existing publishing CDN. No hold release, approval, schedule, canonical final replacement or TikTok submission.")}' > /tmp/issue3466-metromover-promotion-comment.json
               curl -fsS --max-time 30 -X POST -H "Authorization: Bearer $GH_AUDIT_TOKEN" -H "Content-Type: application/json" --data-binary @/tmp/issue3466-metromover-promotion-comment.json "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/3466/comments" -o /dev/null
@@ -137,3 +139,17 @@ jobs:
           path: /tmp/issue3466-metromover-promotion-music-duration.json
           retention-days: 30
           if-no-files-found: warn
+
+      - name: Record bounded failure diagnostic on issue 3466
+        if: failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          reason=staging_unverified
+          jobfile=/tmp/issue3466-metromover-promotion-ops-job.json
+          if [[ -f "$jobfile" ]];then
+            match=$(jq -r '.job.log // ""' "$jobfile" | grep -oE 'ValueError: (owner_acceptance_missing|candidate_proof_changed|candidate_source_order_changed|accepted_bytes_changed|accepted_voice_changed|original_backup_changed|music_authority_changed|media_contract_failed|preview_range_failed|preview_full_hash_failed|preview_existing_state_ambiguous|exact_revision_changed|rendered_order_changed|selected_order_changed|canonical_voice_changed|original_narration_changed|handoff_claim_exists|governor_unavailable|canonical_runner_unavailable|revision_changed_before_staging|revision_changed_during_staging|cdn_media_unavailable|cdn_media_too_large)' | tail -1 || true)
+            if [[ -n "$match" ]];then reason=${match#ValueError: };fi
+          fi
+          jq -n --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg reason "$reason" '{body:("Metromover #11307 owner-accepted staging remains unverified. Run: "+$run+"; reason="+$reason+". No canonical promotion or hold clearance is authorized by this failed proof.")}' > /tmp/issue3466-metromover-promotion-failure.json
+          curl -fsS --max-time 30 -X POST -H "Authorization: Bearer $GH_AUDIT_TOKEN" -H "Content-Type: application/json" --data-binary @/tmp/issue3466-metromover-promotion-failure.json "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/3466/comments" -o /dev/null
