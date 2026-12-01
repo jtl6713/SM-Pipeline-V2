@@ -5,13 +5,14 @@ Two disjoint allowed prefixes only, not an inventory of the second Studio bucket
 import collections
 import hashlib
 import math
+import os
 import json
 import re
 import sys
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote, quote
 
 ORIGIN = "https://chicagoshining-r2-upload.joseph-t-logan.workers.dev"
 VERSION = "1.3.2-lifecycle-readonly-pagination"
@@ -51,6 +52,15 @@ def preview_paths(value):
             result.update(m.group(1) for m in PREVIEW_URL.finditer(item)
                           if m.group(1).startswith("studio/previews/") and "%" not in m.group(1))
             if RAW_KEY.fullmatch(item):result.add(item)
+            # Decode bounded percent-encoded paths conservatively: hits protect only.
+            decoded_text=item
+            for _ in range(2):
+                if '%' not in decoded_text:break
+                new=unquote(decoded_text)
+                if new==decoded_text:break
+                decoded_text=new
+                result.update(m.group(1) for m in PREVIEW_URL.finditer(decoded_text) if m.group(1).startswith('studio/previews/') and '%' not in m.group(1))
+                if RAW_KEY.fullmatch(decoded_text):result.add(decoded_text)
             trimmed=item.strip()
             if trimmed.startswith(("{","[")):
                 try: decoded=json.loads(trimmed)
@@ -170,7 +180,7 @@ def review_evidence(row, key, size, role, age_group, refs):
             "final_identity_present":bool(isinstance(final,str) and final.strip()),
             "deletion_eligible":False}
 
-def scan(session, prefix, refs=None, owner_index=None, complete=False):
+def scan(session, prefix, refs=None, owner_index=None, complete=False, priority=None):
     refs = refs if refs is not None else set()
     out = {"prefix":prefix,"pages":0,"objects":0,"bytes":0,"unknown_sizes":0,
            "status":"partial","by_age":{},"by_class":{},"by_reference":{},"by_reference_age_role":{},"duplicate_keys":0,
@@ -229,6 +239,8 @@ def scan(session, prefix, refs=None, owner_index=None, complete=False):
                 if item:
                     item["lineage_reason"]=lineage_evidence(key,owner_index or {},complete)
                     bucket=lineage[item["lineage_reason"]];bucket[0]+=1;bucket[1]+=size
+                    if priority is not None and item["lineage_reason"]=="revision_published_owner_other_preview_final_readback_required":
+                        priority.append(row)
                     evidence.append(item)
                     bucket=reasons[item["reason"]];bucket[0]+=1;bucket[1]+=size
                 for bucket in (age[age_group], cls[role], reference[ref_class], cohorts["|".join((ref_class,age_group,role))]):
@@ -260,6 +272,98 @@ def scan(session, prefix, refs=None, owner_index=None, complete=False):
     out["review_manifest_digest"]=hashlib.sha256(json.dumps(sorted(evidence,key=lambda e:e["key_sha256"]),sort_keys=True,separators=(",",":")).encode()).hexdigest()
     return out
 
+def check(ok,reason):
+    if not ok:raise RuntimeError(reason)
+
+def drive_id(url):
+    m=re.fullmatch(r"https://drive\.google\.com/file/d/([A-Za-z0-9_-]{10,200})/view(?:\?[^#]*)?",str(url or ""))
+    return m[1] if m else None
+
+def object_head(session,key):
+    r=session.get(ORIGIN+"/lifecycle/object",params={"key":key},timeout=15,allow_redirects=False)
+    check(r.status_code==200,"r2_head_unavailable")
+    data=r.json();row=data.get("object") or {}
+    check(data.get("ok") is True and row.get("key")==key and type(row.get("size")) is int and row["size"]>0 and bool(row.get("etag")) and bool(row.get("uploaded")),"r2_identity_unverified")
+    return row
+
+def identity(row):
+    return tuple(row.get(k) for k in ("key","size","etag","uploaded"))
+
+def stream_hash(media,row,deadline):
+    check(time.monotonic()<deadline,"proof_runtime_budget")
+    check(0<row["size"]<=64*1024*1024,"proof_object_size_budget")
+    key=row["key"]
+    check(re.fullmatch(r"studio/previews/[A-Za-z0-9_-]+/(?:jobs/[A-Za-z0-9_.-]+|current)\.mp4",key) is not None,"proof_key_scope")
+    sha=hashlib.sha256();n=0
+    with media.get("https://media.chicagoshining.com/"+quote(key,safe="/"),headers={"Accept-Encoding":"identity","Cache-Control":"no-cache","If-Match":'"'+row["etag"].strip('"')+'"'},stream=True,timeout=(8,15),allow_redirects=False) as res:
+        check(res.status_code==200 and res.headers.get("ETag","").strip('"')==row["etag"].strip('"') and res.headers.get("Content-Encoding","identity")=="identity","public_object_identity_unverified")
+        for chunk in res.iter_content(256*1024):
+            n+=len(chunk)
+            check(n<=row["size"] and time.monotonic()<deadline,"proof_stream_budget")
+            sha.update(chunk)
+    check(n==row["size"],"proof_size_mismatch")
+    return sha.hexdigest()
+
+def verify_priority(session,priority,index,refs,env):
+    import requests
+    reasons=collections.defaultdict(lambda:[0,0]);pairs=[]
+    deadline=time.monotonic()+100
+    creds={k:str(env.get(k) or "").strip() for k in ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN")}
+    with requests.Session() as drive,requests.Session() as media:
+        drive.trust_env=False;media.trust_env=False
+        token=None
+        if all(creds.values()):
+            response=drive.post("https://oauth2.googleapis.com/token",data={"client_id":creds["GOOGLE_CLIENT_ID"],"client_secret":creds["GOOGLE_CLIENT_SECRET"],"refresh_token":creds["GOOGLE_REFRESH_TOKEN"],"grant_type":"refresh_token"},timeout=20,allow_redirects=False)
+            if response.status_code==200:token=response.json().get("access_token")
+        if token:drive.headers["Authorization"]="Bearer "+token
+        for listed in sorted(priority,key=lambda x:x["key"]):
+            key=listed["key"];size=listed["size"]
+            try:
+                check(len(pairs)<10 and time.monotonic()<deadline,"proof_runtime_budget")
+                check(bool(token),"drive_oauth_unavailable")
+                check(key not in refs and listed.get("cleanup_allowed") is True,"reference_or_policy_protected")
+                m=re.fullmatch(r"studio/previews/([A-Za-z0-9_-]+)/jobs/([A-Za-z0-9_.-]+)\.mp4",key)
+                check(bool(m),"proof_key_scope")
+                owner=exact_owner(index,"platform_outputs",m[1])
+                check(bool(owner),"owner_unverified")
+                current=preview_paths(owner.get("studio_preview_url"))
+                check(len(current)==1 and key not in current,"current_preview_unverified")
+                keep=next(iter(current))
+                check(keep.startswith("studio/previews/"+m[1]+"/"),"current_preview_owner_mismatch")
+                fid=drive_id(owner.get("final_file_url"))
+                check(bool(fid),"drive_final_identity_unverified")
+                old=object_head(session,key);new=object_head(session,keep)
+                check(identity(old)==identity(listed) and old.get("cleanup_allowed") is True,"candidate_identity_changed")
+                check(old["size"]==new["size"],"different_current_preview_size")
+                response=drive.get("https://www.googleapis.com/drive/v3/files/"+fid,params={"fields":"id,size,sha256Checksum,md5Checksum,mimeType,trashed","supportsAllDrives":"true"},timeout=15,allow_redirects=False)
+                check(response.status_code==200,"drive_final_unavailable")
+                final=response.json()
+                check(final.get("id")==fid and final.get("trashed") is False and final.get("mimeType")=="video/mp4" and str(final.get("size"))==str(size) and re.fullmatch(r"[a-f0-9]{64}",str(final.get("sha256Checksum") or "")),"drive_final_identity_or_size_mismatch")
+                a=stream_hash(media,old,deadline);b=stream_hash(media,new,deadline)
+                check(a==b==final["sha256Checksum"],"different_revision_bytes")
+                check(identity(object_head(session,key))==identity(old) and identity(object_head(session,keep))==identity(new),"provider_identity_changed")
+                pairs.append({"candidate":dict(zip(("key","size","etag","uploaded"),identity(old))),"retain_preview":dict(zip(("key","size","etag","uploaded"),identity(new))),"owner_id":owner["id"],"retain_drive_id":fid,"sha256":a,"bytes":size})
+                reason="exact_three_copy_identity_pending_owner_review"
+            except RuntimeError as exc:
+                reason=str(exc) if re.fullmatch(r"[a-z0-9_]{1,100}",str(exc)) else "proof_unverified"
+            except Exception:
+                reason="provider_readback_unverified"
+            reasons[reason][0]+=1;reasons[reason][1]+=size
+    result={"reviewed":len(priority),"by_reason":dict(reasons),"exact_duplicate_pairs":len(pairs),"exact_duplicate_bytes":sum(p["bytes"] for p in pairs),"deletion_authority":False,"snapshot_atomic":False}
+    if pairs:
+        payload={"schema":1,"action":"owner_review_only","provider":"r2_upload_binding","approved":False,"requires_fresh_dependency_and_identity_recheck":True,"requires_recoverable_quarantine":True,"pairs":pairs}
+        raw=(json.dumps(payload,sort_keys=True,separators=(",",":"))+"\n").encode()
+        digest=hashlib.sha256(raw).hexdigest()
+        dest=Path.cwd()/"Deployment Logs"/"Asset Purge Review"
+        dest.mkdir(parents=True,exist_ok=True)
+        file=dest/("r2-3498-exact-preview-review-"+digest+".json")
+        try:
+            with file.open("xb") as handle:handle.write(raw);handle.flush();os.fsync(handle.fileno())
+        except FileExistsError:
+            check(file.read_bytes()==raw,"manifest_conflict")
+        result["manifest_sha256"]=digest
+    return result
+
 def main():
     from dotenv import dotenv_values
     import requests
@@ -290,10 +394,13 @@ def main():
         if health.status_code!=200 or data.get("ok") is not True or data.get("version")!=VERSION or data.get("bucket_configured") is not True:
             raise RuntimeError("worker_capability_unverified")
         session.headers["x-pipeline-secret"]=secret
-        rows=[scan(session,prefix,refs,owner_index,coverage["complete_pagination"]) for prefix in ("publish/","studio/previews/")]
+        priority=[]
+        rows=[scan(session,prefix,refs,owner_index,coverage["complete_pagination"],priority) for prefix in ("publish/","studio/previews/")]
         for row in rows:
             emit("PREFIX",row)
         complete=all(row["status"]=="complete_pagination" for row in rows)
+        if complete and coverage["complete_pagination"]:
+            emit("EXACT_DUPLICATE_REVIEW",verify_priority(session,priority,owner_index,refs,env))
         emit("PASS" if complete else "PARTIAL",{"read_only":True,"complete_allowed_prefixes":complete,
                     "other_bucket_verified":False,"reference_pagination_complete":coverage["complete_pagination"],"reference_snapshot_atomic":False,"objects":sum(r["objects"] for r in rows),
                     "bytes":sum(r["bytes"] for r in rows),"deleted":0,
@@ -305,7 +412,9 @@ def self_test():
     a="studio/previews/item4/a.jpg"
     assert preview_paths({"nested":[{"url":"https://media.chicagoshining.com/"+a+"?v=1"}]})=={a}
     assert not preview_paths({"url":"https://unrelated.invalid/"+a})
-    assert not preview_paths({"url":"https://media.chicagoshining.com/studio/previews/a%20b.jpg"})
+    assert preview_paths({"url":"https://media.chicagoshining.com/studio/previews/rec%4Fwner/jobs/old.mp4"})=={"studio/previews/recOwner/jobs/old.mp4"}
+    assert drive_id("https://drive.google.com/file/d/123456789abc/view")=="123456789abc"
+    assert drive_id("https://evil.invalid/file/d/123456789abc/view") is None
     assert preview_paths({"preview_r2_key":a})=={a}
     assert preview_paths({"legacy":json.dumps({"url":"https://media.chicagoshining.com/"+a})})=={a}
     assert preview_paths({"legacy":json.dumps({"key":a})})=={a}
