@@ -195,6 +195,27 @@ export function archivedFutureTikTokHold(entry,due){
  (r.platform_output_type!=="TikTok Slideshow"||(p.selected_url===b.Selected_Clip_1_URL&&p.clip_url===b.Clip_1_URL))&&
  p.historical_nonpublication_proved===false&&p.schedule_authority_changed===false;
 }
+// Four exact historical rebookings: current canonical approved clocks are
+// adopted under the owner's current reconciliation request. Never represent
+// the archived hold's original date as the current slot or a modern ledger.
+const REBOOKED_TIKTOK_3466=[{"n":5817,"rid":"recjpDrGA3jWxACKZ","profile":"recpNlNn6U6eq0M9r","content":"recDlEZVG98aSV33Z","due":"2026-12-10T08:31:00.000Z","rebooked":"2026-11-22T22:49:49.558Z","archiveLast":"2026-11-22T17:30:00.000Z","approval":"2026-10-18T15:17:23.049Z","dispatch":"2026-10-18T15:17:29.804Z","note":"held until 2026-11-17T16:30:00.000Z","final":"https://drive.google.com/file/d/1A-PKIhSaH6-LMfAF1L_d9DNQun-xzlsF/view","preview":"https://media.chicagoshining.com/studio/previews/recuuu8DJovkRRDQu/jobs/job-20261018071219-dce7462a.mp4","title":"Wynwood Walls Color Rush","caption":"Craving a burst of Miami color? Wynwood Walls is an open-air gallery of world-class murals—perfect for a quick photo walk and fresh inspo. Save this for your next trip and tell me which artist you’re hunting down first.\n\n#Miami #WynwoodWalls #Wynwood #StreetArt #MiamiTravel","assetRevision":null},{"n":5952,"rid":"rec20LJhZOlq36cbM","profile":"recgtK8Z7eNADNtVy","content":"reclg1EfpCswFCgSh","due":"2026-12-16T08:31:00.000Z","rebooked":"2026-11-22T22:49:20.696Z","archiveLast":"2026-11-22T16:30:00.000Z","approval":"2026-10-18T16:53:08.217Z","dispatch":"2026-10-18T16:53:10.410Z","note":"held until 2026-11-17T21:30:00.000Z","final":"https://drive.google.com/file/d/1fPM4bwucRrxF3Z0srC7GgOVZNhUqwt-N/view","preview":"https://media.chicagoshining.com/studio/previews/reckgVpvslt6VRCsy/jobs/job-20261018092903-78233f18.mp4","title":"High Line, Big Change","caption":"From rail line to sky garden—the west side glow-up is real. Walk the High Line and then dive into world-class art, markets, parks, and skyline views all around it. Save this for your next NYC day and tell me which stop you’re hitting first.\n\n#HighLine #NewYorkCity #HudsonYards #LittleIsland #ChelseaMarket","assetRevision":null},{"n":6049,"rid":"recprnyq5vijzhyL7","profile":"recgtK8Z7eNADNtVy","content":"recPvnnBNqmtBT4aJ","due":"2026-12-17T08:31:00.000Z","rebooked":"2026-11-22T22:49:20.699Z","archiveLast":"2026-11-22T21:30:00.000Z","approval":"2026-10-18T16:38:35.192Z","dispatch":"2026-10-18T16:38:38.158Z","note":"held until 2026-11-18T10:30:00.000Z","final":"https://drive.google.com/file/d/18BKFnJQoO3Z1j7Zb4j7wtOy8KTvV20x2/view","preview":"https://media.chicagoshining.com/studio/previews/recn7JCYveBzFHKqw/jobs/job-20261018145643-499b7848.mp4","title":"Museum Mile Architecture","caption":"🏛️ NYC’s Museum Mile is a showcase of grand facades—from Beaux-Arts icons to bold modern statements. Stroll Fifth Ave and look up; the details tell the city’s story.\nWhich building stops you in your tracks? Save this for your next architecture walk.\n\n#NewYorkCity #MuseumMile #NYCArchitecture #UpperEastSide #TravelNYC","assetRevision":null},{"n":6645,"rid":"reciRJvbNuaHH8bFP","profile":"recpNlNn6U6eq0M9r","content":"rec4Qk4XyEbawqIAq","due":"2026-12-11T08:31:00.000Z","rebooked":"2026-11-22T22:49:49.559Z","archiveLast":"2026-11-22T21:30:00.000Z","approval":"2026-10-19T21:01:42.070Z","dispatch":"2026-10-19T21:01:44.082Z","note":"held until 2026-11-22T21:30:00.000Z","final":"https://drive.google.com/file/d/1pYAKFJ6FfblJySAM77GgxakumN8Uo_Cl/view","preview":"https://media.chicagoshining.com/studio/previews/recGTZ3sGyx9KfUTd/jobs/job-20261019202356-d1166e22.mp4","title":"Vizcaya Museum and Gardens, Miami, Florida 4","caption":"Escape into Old World glamour at Vizcaya Museum and Gardens—bayfront views, ornate rooms, and lush Italian-style terraces make it a dreamy break from Miami’s buzz. Save this for your next Miami day trip and share your favorite spot when you visit.\n\n#Miami #VizcayaMuseum #CoconutGrove #MiamiTravel #HistoricHomes","assetRevision":null}];
+function rebookedFutureTikTokHold(entry,due){
+ const r=entry?.row,b=r?.error_messages||{},p=b.Studio_3466_Rebooked_Future_Hold_Evidence_v1;
+ const x=REBOOKED_TIKTOK_3466.find(x=>x.n===r?.output_number);
+ if(!x)return false;
+ const originalHold=ms(x.note.slice(11)),dispatch=ms(x.dispatch),approved=ms(x.approval),last=ms(x.archiveLast),rebooked=ms(x.rebooked);
+ return r.airtable_record_id===x.rid&&entry.profileId===x.profile&&r.content_item_airtable_id===x.content&&
+ r.platform==="TikTok"&&r.platform_output_type==="TikTok Video"&&r.render_status==="Rendered"&&
+ ms(x.due)===due&&ms(r.studio_scheduled_at)===due&&
+ Number.isFinite(originalHold)&&dispatch>=approved&&dispatch-approved<=30000&&originalHold>dispatch+900000&&last>=originalHold&&rebooked>last&&due>rebooked&&
+ Number(b.Studio_Publish_Dispatch_Count)===1&&ms(b.Studio_Publish_Dispatch_At)===dispatch&&ms(b.Review_Decision_At)===approved&&b.Studio_Publish_Dispatch_Note===x.note&&
+ b.SM_Factory_Supabase_Approval_Receipt==null&&r.final_file_url===x.final&&r.studio_preview_url===x.preview&&r.output_title===x.title&&r.output_caption===x.caption&&(r.asset_set_revision??null)===x.assetRevision&&
+ p?.version==="3466-current-slot-reconciliation-v1"&&p.evidence_commit==="c83ed72d44bf9db9de93a3027f50e3870bc4d837"&&
+ p.source==="owner_requested_current_slot_reconciliation"&&p.fence_lane_audit==="46583376984"&&
+ p.output_record_id===x.rid&&p.output_number===x.n&&p.profile_record_id===x.profile&&p.content_item_id===x.content&&
+ p.archived_dispatch_note===x.note&&ms(p.archived_last_schedule)===last&&ms(p.observed_canonical_rebook_at)===rebooked&&ms(p.scheduled_for)===due&&
+ p.archive_native_evidence_absent===true&&p.historical_nonpublication_proved===false&&p.original_rebook_receipt_recovered===false&&p.schedule_changed===false;
+}
 export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false}={}) {
   const r=entry?.row,f=entry?.record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt;
   const due=ms(r?.scheduled_post_date),approved=ms(a?.approved_at);
@@ -218,7 +239,7 @@ export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false
     Number.isFinite(approved)&&approved<LEGACY_APPROVAL_CUTOFF&&approved<=due&&
     ms(a.scheduled_for)===due&&ms(r.studio_scheduled_at)===due&&
     (r.platform!=="YouTube"||ms(r.youtube_scheduled_publish_at)===due);
-  return originalHold||legacyReceipt||(existingTikTok&&(authenticatedPreRolloutTikTok(entry,due)||archivedFutureTikTokHold(entry,due)));
+  return originalHold||legacyReceipt||(existingTikTok&&(authenticatedPreRolloutTikTok(entry,due)||archivedFutureTikTokHold(entry,due)||rebookedFutureTikTokHold(entry,due)));
 }
 export function freshVideoReservationMatches(entry,lane,{existingTikTok=false}={}){
   const r=entry?.row;
