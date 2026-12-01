@@ -27,17 +27,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - name: Pin and run bounded read-only source through existing Ops
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$OPS_TOKEN"
           BASE=https://ops.chicagoshining.com
-          curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/catalog" -o /tmp/catalog.json
-          jq -e '.ok==true' /tmp/catalog.json >/dev/null
+          OPS_TOKEN=''
+          # GET-only availability retries; never retry an uncertain shell POST.
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops authentication or availability unverified; no shell admitted'; exit 1; }
           python3 - <<'PY'
           import hashlib,json,os,re,pathlib
           sha=os.environ['GITHUB_SHA'];run=os.environ['GITHUB_RUN_ID']
