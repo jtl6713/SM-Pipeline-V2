@@ -162,12 +162,30 @@ def gallery(r,g,profile):
             im.load();require(im.width==1080 and im.height==1350,"gallery_geometry_invalid")
         hashes.append(sha(data));families.add(family);urls.add(url)
     return hashes
+def released_story_retry(r):
+    b=r.get("error_messages") or {};a=b.get("SM_Factory_Supabase_Approval_Receipt") or {};e=b.get("Studio_3096_Released_Music_Resolution_v1") or {};proof=e.get("proof") or {}
+    return (r.get("output_number")==11196 and r.get("airtable_record_id")=="recoheiAMq2vG48V3"
+        and r.get("content_profile_id")=="3d0d5221-9e53-4513-972c-67b70963a97d" and r.get("content_item_airtable_id")=="rec9qS53G7HDoyCL5"
+        and r.get("platform")=="Instagram" and r.get("platform_output_type")=="Instagram Story"
+        and r.get("publish_retry_eligible") is False and r.get("publish_hold_reason") is None
+        and r.get("final_file_url")=="https://drive.google.com/file/d/1Z-sC7OlYITKvN5GbgtPhxp0HalbL45c6/view"
+        and r.get("studio_preview_url")=="https://media.chicagoshining.com/studio/previews/recoheiAMq2vG48V3/jobs/job-20261128072256-46060c21.mp4"
+        and r.get("publish_asset_url") is None and r.get("render_total_frames")==300
+        and a.get("request_id")=="45cd739a-9cdb-4e1a-bd04-6a96c2e1168e" and a.get("actor_provenance")=="authenticated_factory_submission"
+        and a.get("approved_at")=="2026-11-29T17:01:28.880Z" and e.get("audit_run")=="46306529255"
+        and e.get("approval_request_id")==a.get("request_id") and proof.get("verified") is True
+        and proof.get("music_signal_proven") is True and proof.get("voiceover_signal_proven") is True
+        and proof.get("duration_matches_plan") is True and proof.get("frames")==300
+        and proof.get("final_sha256")=="79d8aed22cb8798ef26f4525e4c2ace8e23408d393663a0f0788b2e888e2a097"
+        and stamp(r["scheduled_post_date"])==stamp("2026-11-30T01:23:00Z")
+        and stamp(r["studio_scheduled_at"])==stamp(r["scheduled_post_date"])
+        and not any(b.get(k) for k in ["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Attempt_Count","Studio_Publish_Dispatch_Count"]))
 def preflight(r,t,profile,now):
     b=r.get("error_messages") or {}
     require(r["airtable_record_id"]==t["record_id"] and r["output_number"]==t["output"] and profile==t["profile_id"] and r["platform"]==t["platform"],"frozen_identity_changed")
     require(r.get("review_status")=="Approved" and r.get("output_status")=="Approved for Publishing" and
       r.get("publish_status") in {"Ready to Schedule","Ready to Publish"} and r.get("publish_method")=="Automated" and
-      r.get("do_not_publish") is False and r.get("auto_publish_enabled") is True and r.get("publish_retry_eligible") is not False and
+      r.get("do_not_publish") is False and r.get("auto_publish_enabled") is True and (r.get("publish_retry_eligible") is not False or released_story_retry(r)) and
       not any(r.get(k) for k in ["test_run_id","published_at","platform_post_url","publish_hold_reason"]),"hold_disable_or_publication")
     require(not b.get(KEY) and not b.get("Studio_3096_Historical_MAE_Receipt"),"already_qualified_or_reserved")
     require(stamp(r["scheduled_post_date"])<now-20*60,"not_historical_overdue")
@@ -342,6 +360,12 @@ def rolling_targets(now,tiktok_only=False):
             "and":"(scheduled_post_date.gte."+datetime.fromtimestamp(now-2*3600,timezone.utc).isoformat()+")",
             "order":"scheduled_post_date.desc,airtable_record_id.asc","limit":"10"}))
         require(isinstance(recent,list) and len(recent)<=10,"rolling_recent_candidate_budget_exceeded")
+    # The exact released Story is the only disabled-retry row admitted; the
+    # database independently checks its complete canonical row and hold history.
+    if not tiktok_only:
+        story=request("platform_outputs?"+urlencode({**filters,"airtable_record_id":"eq.recoheiAMq2vG48V3","or":"(publish_retry_eligible.eq.false)","limit":"2"}))
+        require(isinstance(story,list) and len(story)<=1,"released_story_identity_changed")
+        recent=story+recent[:9] if story else recent
     candidates=[];seen=set()
     recent_ids=set()
     for r in recent+rows:
@@ -449,6 +473,7 @@ def main(args):
                 require(r.get("content_item_airtable_id")==parent["airtable_record_id"],"original_parent_identity_changed")
                 hashes=gallery(r,g,p["airtable_record_id"]) if r["render_status"]=="Native Photo Route" else video(r,parent,g,approved)
                 review=reviewed_media(r)
+                if released_story_retry(r):require(hashes==[r["error_messages"]["Studio_3096_Released_Music_Resolution_v1"]["proof"]["final_sha256"]],"released_story_original_bytes_changed")
                 if review:require(hashes==review["media_sha256"],"owner_reviewed_media_bytes_changed")
                 proof={"version":"3096-historical-qualification-v1","authorization_comment":"7264651050",
                   "output_record_id":r["airtable_record_id"],"profile_record_id":p["airtable_record_id"],
