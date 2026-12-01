@@ -3,6 +3,7 @@ import json
 import hashlib
 import os
 import stat
+import subprocess
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -31,11 +32,27 @@ def local_health(port):
                 "ffprobe": d.get("ffprobe") is True,
                 "private_ledger": d.get("supports_private_scratch_ledger") is True,
                 "renderer_fence": (d.get("cleanup") or {}).get("artifactLifecycleV1") is True,
+                "renderer_admission_fence": isinstance(d.get("admissionFence"),dict) and d["admissionFence"].get("version")==1,
+                "renderer_admission_closed": (d.get("admissionFence") or {}).get("admissionClosed") is True,
+                "renderer_accepted_operations": (d.get("admissionFence") or {}).get("activeAcceptedOperations"),
                 "rendering": d.get("remotionInFlightJobs"),
                 "preparing": d.get("remotionPreparingJobs"),
                 "queued": d.get("remotionQueuedRenders")}
     except Exception:
         return {"ok": False, "http": None}
+
+def supervisor_status():
+    # Query only the named task. Never expose principal, arguments or paths.
+    command=r"""$ErrorActionPreference='Stop';$t=Get-ScheduledTask -TaskName 'SMV2-Private-Frame-3372' -TaskPath '\';$i=Get-ScheduledTaskInfo -TaskName 'SMV2-Private-Frame-3372' -TaskPath '\';@{state=[string]$t.State;startup_trigger=[bool](@($t.Triggers | Where-Object {$_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger'}).Count);limited=[bool]($t.Principal.RunLevel -eq 'Limited');passwordless=[bool]($t.Principal.LogonType -eq 'S4U');last_result=$i.LastTaskResult}|ConvertTo-Json -Compress"""
+    try:
+        p=subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",command],capture_output=True,text=True,timeout=15,check=True)
+        d=json.loads(p.stdout)
+        if d.get("state") not in ("Running","Ready","Disabled","Queued","Unknown"):return {"verified":False}
+        return {"verified":True,"state":d["state"],"startup_trigger":d.get("startup_trigger") is True,
+                "limited":d.get("limited") is True,"passwordless":d.get("passwordless") is True,
+                "last_result":d.get("last_result") if type(d.get("last_result")) is int else None,
+                "reboot_tested":False}
+    except Exception:return {"verified":False,"reason":"task_query_unavailable"}
 
 def is_link(s):
     return stat.S_ISLNK(s.st_mode) or bool(getattr(s, "st_file_attributes", 0) & 0x400)
@@ -112,6 +129,7 @@ def main():
     if not correct_project:
         raise RuntimeError("wrong_project")
     # Local health only; never call a cleanup endpoint or submit a render.
+    emit("SUPERVISOR",supervisor_status())
     private = local_health(3372)
     emit("HEALTH", {"frame": local_health(3334), "private_frame": private, "remotion": local_health(3333), "runner": local_health(3350)})
     # Compare installed routing source against the exact audited Git blob.
