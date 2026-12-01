@@ -52,7 +52,8 @@ def census(read,bucket,clock=time.monotonic,now=None):
         # evidence. Missing continuation information must remain partial.
         if rows is None and "result" in d and isinstance(info,dict) and info.get("is_truncated") is False and not info.get("cursor"):
             rows=[]
-        if not isinstance(rows,list) or len(rows)>500 or not isinstance(info,dict):
+        terminal_probe = info is None and isinstance(rows,list) and 0<len(rows)<500
+        if not isinstance(rows,list) or len(rows)>500 or (not isinstance(info,dict) and not terminal_probe):
             result["reason"]="response_unverified"
             result["response_shape"]={"result_present":"result" in d,"result_type":type(rows).__name__,
                 "result_count":len(rows) if isinstance(rows,list) else None,
@@ -74,6 +75,19 @@ def census(read,bucket,clock=time.monotonic,now=None):
             result["objects"]+=1;result["bytes"]+=size
             for dimension,value in (("role",role(key)),("age",age(row.get("last_modified"),now))):
                 groups[dimension][value][0]+=1;groups[dimension][value][1]+=size
+        if terminal_probe:
+            # Cloudflare documents result_info as optional and start_after as
+            # lexicographic continuation. Confirm no successor independently.
+            last_key=rows[-1]["key"]
+            if last_key!=max(seen):
+                result["reason"]="terminal_key_order_unverified";break
+            probe_code,probe=read("/r2/buckets/"+bucket+"/objects?"+urlencode({"per_page":1,"start_after":last_key}))
+            pi=probe.get("result_info") if isinstance(probe,dict) else None
+            pr=probe.get("result") if isinstance(probe,dict) else None
+            if probe_code!=200 or not isinstance(probe,dict) or probe.get("success") is not True or pr!=[] or (pi is not None and (not isinstance(pi,dict) or pi.get("is_truncated") is True or pi.get("cursor"))):
+                result["reason"]="terminal_successor_unverified";break
+            result["terminal_probe_empty"]=True
+            result["status"]="complete_pagination" if not result["duplicate_keys"] and not result["unknown_sizes"] else "partial_unverified";break
         if info.get("is_truncated") is False:
             result["status"]="complete_pagination" if not result["duplicate_keys"] and not result["unknown_sizes"] else "partial_unverified";break
         cursor=info.get("cursor")
@@ -128,6 +142,18 @@ def self_test():
     assert terminal["status"]=="complete_pagination" and terminal["objects"]==0
     ambiguous=census(lambda path:(200,{"success":True,"result":None}),bucket,clock=lambda:0)
     assert ambiguous["status"]=="partial" and ambiguous["response_shape"]["result_type"]=="NoneType"
+    def short_page(path):
+        if "start_after=" in path:
+            return 200,{"success":True,"result":[]}
+        return 200,{"success":True,"result":[{"key":"last","size":7}]}
+    short=census(short_page,bucket,clock=lambda:0)
+    assert short["status"]=="complete_pagination" and short["terminal_probe_empty"] and short["objects"]==1
+    def successor(path):
+        return 200,{"success":True,"result":[{"key":"next" if "start_after=" in path else "last","size":7}]}
+    assert census(successor,bucket,clock=lambda:0)["reason"]=="terminal_successor_unverified"
+    def denied(path):
+        return (403,{}) if "start_after=" in path else short_page(path)
+    assert census(denied,bucket,clock=lambda:0)["status"]=="partial"
     print("direct GET fixtures passed")
 
 if __name__=="__main__":
