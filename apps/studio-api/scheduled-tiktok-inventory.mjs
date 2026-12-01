@@ -8,7 +8,8 @@ import {studioPulseAp0PublicAsset,studioPulseTtd0,studioPulseTtd1,studioPulseTtd
 import {verifyOrdinaryTikTokOwner, jpegPortrait} from "./ordinary-tiktok-photo-guard.mjs";
 import {renderingReviewHoldPresent} from "./rendering-review-publication-hold.mjs";
 import {windowsOutageState,guardedTiktokEmailEligible} from "./windows-outage-control.mjs";
-import {FRESH_VIDEO_FENCE_PREFIX,ordinaryTikTokSchedule,freshVideoReservationMatches} from "./staged-fresh-video-policy.mjs";
+import {FRESH_VIDEO_FENCE_PREFIX,ordinaryTikTokSchedule,freshVideoReservationMatches,archivedFutureTikTokHold} from "./staged-fresh-video-policy.mjs";
+import {verifyBytes} from "./quality-native-review-repair.mjs";
 import {readScheduleReservationLane} from "./schedule-reservation-authority.mjs";
 
 const cutoff=Date.parse("2026-12-01T00:40:20Z");
@@ -105,6 +106,88 @@ export function existingScheduledTikTokGate(entry,now=Date.now(),{prepared=false
  if(r.platform_output_type==="TikTok Slideshow"&&!scheduledExistingPhotoUrls(entry))return no("approved_photo_manifest_repair_required");
  return {ok:true,kind:"initial",due};
 }
+// Repair only missing route metadata for an exact, previously verified original
+// photo package. No reconstruction of ambiguous manifests or rearm of past
+// attempts. The ordinary scheduler owns subsequent dispatch on a later tick.
+const ROUTE_PROOF="Studio_3466_Original_Photo_Package_Proof_v1";
+const REPAIR_PROOF="Studio_3466_Automatic_Photo_Route_Repair_v1";
+export function verifiedPhotoRouteRepairPlan(entry,now=Date.now()){
+ const r=entry?.row,f=entry?.record?.fields||{},b=r?.error_messages||{},p=b[ROUTE_PROOF],photos=p?.photos;
+ if(!r||existingScheduledTikTokGate(entry,now).reason!=="approved_photo_manifest_repair_required"||
+   !archivedFutureTikTokHold(entry,ms(r.scheduled_post_date))||
+   r.platform_output_type!=="TikTok Slideshow"||r.render_status!=="Native Photo Route"||
+   !["","Waiting for Schedule","Ready for Assets"].includes(String(r.tiktok_draft_status||""))||
+   !r.updated_at||r.publish_hold_set_at||r.publish_hold_released_at||b[REPAIR_PROOF]||
+   p?.version!=="3466-original-photo-package-v1"||p.workflow_run!=="46650997722"||
+   p.workflow_job!=="142654826514"||p.merged_commit!=="00bb62a4faf6e42e17e754d899fbda99a8e2b7bb"||
+   p.original_approval_preserved!==true||p.original_schedule_preserved!==true||p.provider_writes!==0||
+   p.owner_status?.verified!==true||p.owner_status?.http_status!=="200"||
+   !Array.isArray(photos)||photos.length<1||photos.length>10)return null;
+ const n=photos.length,clips=photos.map(x=>[x.order,x.asset_id,x.drive_file_id,x.url]);
+ if(!Array.isArray(r.selected_assets?.selected_clips)||!Array.isArray(r.render_clip_list)||
+   !same(r.selected_assets.selected_clips.map(photoTuple),clips)||!same(r.render_clip_list.map(photoTuple),clips)||
+   !same(b["Carousel Slides"],photos.map(x=>x.slide_id))||
+   photos.some((x,i)=>x.output!==r.output_number||x.record_id!==r.airtable_record_id||x.order!==i+1||!id(x.slide_id)||
+     x.verified!==true||x.width!==1080||x.height!==1920||x.format!=="JPEG"||!/^[a-f0-9]{64}$/.test(x.sha256||"")||
+     x.url!=="https://media.chicagoshining.com/studio/previews/lettered/"+r.airtable_record_id+"/"+i+".jpg")||
+   new Set(photos.map(x=>x.sha256)).size!==n)return null;
+ const type=n===1?"Single Photo":"Photo Carousel";
+ const desired={image_count:n,selected_clip_count:n,tiktok_9x16_ready_count:n,image_output_selected:true,asset_aspect_family:"9:16",tiktok_draft_type:type};
+ // A nonblank contradictory value is a distinct incident, not a missing field.
+ if(Object.entries(desired).some(([k,v])=>r[k]!=null&&r[k]!==""&&r[k]!==v)||
+   (has(b.Image_Publish_Mode)&&b.Image_Publish_Mode!=="TikTok Draft")||
+   (has(f.Image_Publish_Mode)&&f.Image_Publish_Mode!=="TikTok Draft")||
+   (has(b.Image_Output_Type)&&b.Image_Output_Type!==type)||
+   (has(f.Image_Output_Type)&&f.Image_Output_Type!==type))return null;
+ const prospective={...entry,row:{...r,...desired},record:{...entry.record,fields:{...f,Image_Publish_Mode:"TikTok Draft",Image_Output_Type:type}}};
+ if(!existingScheduledTikTokGate(prospective,now).ok||!scheduledExistingPhotoUrls(prospective))return null;
+ return {desired,photos,type};
+}
+export async function repairVerifiedScheduledPhotoRoute(entry,{rest,read,bucket,owner,reservation,now=Date.now,checkBytes=verifyBytes}){
+ const plan=verifiedPhotoRouteRepairPlan(entry,now());if(!plan)return no("no_verified_photo_route_repair");
+ const r=entry.row,rid=r.airtable_record_id;
+ const claimQuery="tiktok_handoff_claims?output_record_id=eq."+encodeURIComponent(rid)+"&select=output_record_id&limit=1";
+ const prepKey="studio/state/tiktok-existing-preparation/v1/"+rid+".json";
+ const absent=async()=>{const claims=await rest(claimQuery);return Array.isArray(claims)&&!claims.length&&
+   !await bucket.get(FRESH_VIDEO_FENCE_PREFIX+rid+".json")&&!await bucket.get(prepKey);};
+ const verifySources=async()=>{
+   const slides=await rest("carousel_slides?fields->PO_Output_ID=cs."+encodeURIComponent(JSON.stringify([r.output_number]))+
+     "&deleted_from_carousel=eq.false&select=airtable_record_id,current_order,fields&order=current_order.asc&limit="+(plan.photos.length+1));
+   const assets=await rest("media_assets?airtable_record_id=in.("+plan.photos.map(x=>x.asset_id).join(",")+
+     ")&select=airtable_record_id,google_drive_file_id,active,do_not_use,metadata&limit="+(plan.photos.length+1));
+   if(!Array.isArray(slides)||!Array.isArray(assets)||slides.length!==plan.photos.length||assets.length!==plan.photos.length)return null;
+   for(let i=0;i<plan.photos.length;i++){
+     const x=plan.photos[i],slide=slides[i],f=slide?.fields||{},a=assets.find(y=>y.airtable_record_id===x.asset_id);
+     if(slide?.airtable_record_id!==x.slide_id||slide.current_order!==i+1||
+       !same(f.PO_Output_ID,[r.output_number])||!same(f["Platform Output"],[rid])||
+       f["Review Status"]!=="Final Approved"||f.Shared_Asset_Approved!==true||
+       f["Final Image URL"]!==x.url||f.Asset_9x16_Public_URL!==x.url||
+       !String(f.Asset_4x5_File_URL||"").startsWith("https://drive.google.com/file/d/"+x.drive_file_id+"/view")||
+       a?.google_drive_file_id!==x.drive_file_id||a.active!==true||a.do_not_use!==false||a.metadata?.rights_status!=="Owned")return null;
+   }
+   return {slides,assets:assets.sort((a,b)=>a.airtable_record_id.localeCompare(b.airtable_record_id))};
+ };
+ if(!await absent()||!await owner(entry)||!freshVideoReservationMatches(entry,await reservation(entry),{existingTikTok:true}))return no("repair_authority_unverified");
+ const sources=await verifySources();
+ if(!sources||!await checkBytes(plan.photos))return no("repair_media_unverified");
+ const current=await read(rid);
+ if(!same(current?.row,r)||current.profileId!==entry.profileId||!verifiedPhotoRouteRepairPlan(current,now())||
+   !same(await verifySources(),sources)||!await absent()||
+   !freshVideoReservationMatches(current,await reservation(current),{existingTikTok:true}))return no("repair_revision_changed");
+ const receipt={version:"3466-automatic-photo-route-repair-v1",at:new Date(now()).toISOString(),original_proof_run:current.row.error_messages[ROUTE_PROOF].workflow_run,
+   prior_revision:r.updated_at,photo_sha256:plan.photos.map(x=>x.sha256),provider_writes:0,schedule_changed:false,approval_changed:false};
+ const mutation={...plan.desired,error_messages:{...r.error_messages,Image_Publish_Mode:"TikTok Draft",Image_Output_Type:plan.type,[REPAIR_PROOF]:receipt},updated_at:receipt.at};
+ const result=await rest("platform_outputs?id=eq."+encodeURIComponent(r.id)+"&updated_at=eq."+encodeURIComponent(r.updated_at)+
+   "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&platform=eq.TikTok&auto_publish_enabled=eq.true&do_not_publish=eq.false&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null&test_run_id=is.null&scheduled_post_date=eq."+encodeURIComponent(r.scheduled_post_date)+"&select=id",
+   {method:"PATCH",body:mutation,headers:{Prefer:"return=representation"}});
+ if(!Array.isArray(result)||result.length!==1||result[0].id!==r.id)throw Error("photo_route_repair_commit_unverified");
+ const after=await read(rid);
+ const keep=o=>Object.fromEntries(Object.entries(o||{}).filter(([k])=>!Object.hasOwn(mutation,k)));
+ if(!after||!same(keep(after.row),keep(r))||!same(after.row.error_messages?.[REPAIR_PROOF],receipt)||
+   !Object.entries(plan.desired).every(([k,v])=>after.row[k]===v)||!existingScheduledTikTokGate(after,now()).ok)
+   throw Error("photo_route_repair_readback_unverified");
+ return {status:"photo_route_metadata_repaired",output:r.output_number,provider_writes:0};
+}
 async function verifyPhotos(entry,fetchImpl=fetch){
  const urls=scheduledExistingPhotoUrls(entry);if(!urls)return false;
  for(let i=0;i<urls.length;i+=4){
@@ -155,7 +238,13 @@ export async function runScheduledTikTokInventory(env,{
      const stored=await bucket.get(prepKey);
      const prepared=!!stored&&JSON.parse(await stored.text()).identity===prepIdentity(entry);
      let gate=existingScheduledTikTokGate(entry,now(),{prepared});
-     if(!gate.ok)return {status:"skipped",reason:gate.reason,output:entry?.row?.output_number};
+     if(!gate.ok){
+       if(gate.reason==="approved_photo_manifest_repair_required"&&!stored){
+         const repaired=await repairVerifiedScheduledPhotoRoute(entry,{rest,read,bucket,owner,reservation,now});
+         if(repaired.status==="photo_route_metadata_repaired")return repaired;
+       }
+       return {status:"skipped",reason:gate.reason,output:entry?.row?.output_number};
+     }
      const n=entry.row.output_number,lane=entry.profileId+"|"+entry.row.platform_output_type;
      if(!await owner(entry))return {status:"skipped",reason:"provider_owner_unverified",output:n};
      if(gate.kind==="poll"||gate.kind==="email"){
