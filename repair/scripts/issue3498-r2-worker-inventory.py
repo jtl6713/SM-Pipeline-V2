@@ -476,7 +476,7 @@ def self_test():
     assert lineage_evidence(key,index,True)=="revision_owner_missing_or_ambiguous"
     owner_index_add(index,"production_requests",{"id":"request"})
     owner_index_add(index,"studio_media_transfer_queue",{"id":"transfer","source_media_asset_id":"source","generated_media_asset_id":"generated"})
-    assert lineage_evidence("studio/previews/item4/request/transfer.jpg",index,True)=="item4_shared_dependency_and_identity_readback_required"
+    assert lineage_evidence("studio/previews/item4/request/transfer.jpg",index,True)=="item4_transfer_identity_unverified"
     for limit in (0,129*1024*1024):
         try:stream_hash(None,{"size":1},time.monotonic()+5,limit)
         except RuntimeError as exc:assert str(exc)=="invalid_proof_budget"
