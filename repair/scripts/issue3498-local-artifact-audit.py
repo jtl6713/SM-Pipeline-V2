@@ -1,5 +1,6 @@
 """Issue 3498: read-only Windows inventory. No cleanup or provider writes."""
 import json
+import hashlib
 import os
 import stat
 import time
@@ -24,6 +25,10 @@ def local_health(port):
         d = r.json() if r.ok else {}
         return {"http": r.status_code, "ok": d.get("ok") is True,
                 "inline": d.get("supports_inline_frames") is True,
+                "private_only": d.get("private_only") is True,
+                "expected_private_commit": d.get("deployment_commit") == "695627e66c84472c9af2010d0f27a717f9ab69cf",
+                "ffmpeg": d.get("ffmpeg") is True,
+                "ffprobe": d.get("ffprobe") is True,
                 "private_ledger": d.get("supports_private_scratch_ledger") is True,
                 "renderer_fence": (d.get("cleanup") or {}).get("artifactLifecycleV1") is True,
                 "rendering": d.get("remotionInFlightJobs"),
@@ -107,7 +112,24 @@ def main():
     if not correct_project:
         raise RuntimeError("wrong_project")
     # Local health only; never call a cleanup endpoint or submit a render.
-    emit("HEALTH", {"frame": local_health(3334), "remotion": local_health(3333), "runner": local_health(3350)})
+    private = local_health(3372)
+    emit("HEALTH", {"frame": local_health(3334), "private_frame": private, "remotion": local_health(3333), "runner": local_health(3350)})
+    # Compare installed routing source against the exact audited Git blob.
+    # A matching file is not proof that the running process loaded it.
+    route_source = runner / "a3" / "frames.py"
+    source_match = False
+    try:
+        raw = route_source.read_bytes().replace(b"\r\n", b"\n")
+        blob = hashlib.sha1(b"blob " + str(len(raw)).encode("ascii") + b"\0" + raw, usedforsecurity=False).hexdigest()
+        source_match = blob == "24fbf59522aa680b89d6d675eb24301238400a6a"
+    except OSError:
+        pass
+    emit("A3_ROUTE", {"installed_audited_source": source_match,
+                      "private_capability_verified": all(private.get(k) is True for k in ("ok","private_only","expected_private_commit","inline","private_ledger","ffmpeg","ffprobe")),
+                      "runner_env_explicitly_disabled": env.get("FRAME_EXTRACTOR_PRIVATE_ENABLED") not in (None,"1"),
+                      "running_route_verified": False,
+                      "requires_canonical_receipt_readback": True})
+    private_root = ROOT / "Frame_Extractor_Private"
     fe = dotenv_values(frames / ".env") if (frames / ".env").is_file() else {}
     def scoped(base, configured, default):
         p = Path(configured or default)
@@ -116,6 +138,9 @@ def main():
     public = scoped(frames, fe.get("FRAME_DIR"), "public/frames")
     targets = (
         ("frame_public", public),
+        ("private_frame_public", private_root / "public_frames"),
+        ("private_frame_work", private_root / "work"),
+        ("private_frame_copies", private_root / "extractor-private-scratch-v1" / "copies"),
         ("frame_work", work),
         ("frame_private_ledger", work.parent / "extractor-private-scratch-v1"),
         ("render_out", render / "out"),
