@@ -136,6 +136,81 @@ def main():
                         failures+=1;append(log,"rollback_unverified",file_id=p["trash_file_id"])
                 emit("ROLLBACK",{"batch_index":index,"attempted":len(moved),"unverified":failures})
                 raise
+def reconcile_108(dest,inv_path):
+    """Reconcile exact interrupted batch, never issue a provider mutation."""
+    import requests,stat
+    from dotenv import dotenv_values
+    index=108
+    manifest=load_manifest(dest/("drive-3498-review-"+APPROVED+".json"))
+    pairs=select_batch(manifest["pairs"],index)
+    journal=dest/("drive-3498-trash-"+APPROVED+"-batch-108.jsonl")
+    if not journal.exists():return {"state":"no_pending_108","provider_mutations":0}
+    for p in (journal,*journal.parents):
+        st=p.lstat()
+        require(not stat.S_ISLNK(st.st_mode) and not (getattr(st,"st_file_attributes",0)&0x400),"journal_reparse_path")
+    raw=journal.read_bytes()
+    events=[json.loads(line) for line in raw.decode("utf-8").splitlines()]
+    require(bool(events),"empty_108_journal")
+    if events[-1].get("event")=="verified_complete":return {"state":"already_complete","provider_mutations":0}
+    first=events[0];size=sum(p["bytes"] for p in pairs)
+    require(first.get("event")=="approved_intent" and first.get("manifest_sha256")==APPROVED and first.get("batch_index")==108 and first.get("count")==len(pairs) and first.get("bytes")==size and first.get("action")=="recoverable_trash_only","108_intent_mismatch")
+    allowed={"approved_intent","preflight_pass","trash_intent","trash_verified","rollback_verified","rollback_unverified"}
+    require(all(e.get("event") in allowed for e in events) and sum(e["event"]=="approved_intent" for e in events)==1,"108_unexpected_journal_event")
+    intents=[e.get("pair") for e in events if e["event"]=="trash_intent"]
+    verified=[e.get("file_id") for e in events if e["event"]=="trash_verified"]
+    require(intents==pairs[:len(intents)] and verified==[p["trash_file_id"] for p in intents[:len(verified)]],"108_journal_identity_mismatch")
+    require(all(e.get("file_id") in {p["trash_file_id"] for p in intents} for e in events if e["event"].startswith("rollback")),"108_rollback_scope_mismatch")
+    # Check every other journal before allowing this exact exception.
+    for other in dest.glob("drive-3498-trash-"+APPROVED+"-batch-*.jsonl"):
+        if other==journal:continue
+        rows=[json.loads(line) for line in other.read_text(encoding="utf-8").splitlines()]
+        require(bool(rows) and rows[-1].get("event")=="verified_complete","other_batch_incomplete")
+    spec=importlib.util.spec_from_file_location("inventory",inv_path);inv=importlib.util.module_from_spec(spec);spec.loader.exec_module(inv)
+    folder=inv.FOLDERS["studio_variants"];require(manifest["folder_id"]==folder,"folder_scope_mismatch")
+    env=dotenv_values(Path.cwd()/"Services"/"pipeline-runner"/"service"/".env")
+    require(str(env.get("SUPABASE_URL") or "").rstrip("/")==inv.CANONICAL,"wrong_project")
+    key=str(env.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+    creds={k:str(env.get(k) or "").strip() for k in ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN")}
+    require(bool(key) and all(creds.values()),"auth_unavailable")
+    with requests.Session() as db,requests.Session() as drive:
+        db.trust_env=False;drive.trust_env=False
+        db.headers.update({"apikey":key,"Authorization":"Bearer "+key})
+        token=inv.parsed(drive.post("https://oauth2.googleapis.com/token",data={"client_id":creds["GOOGLE_CLIENT_ID"],"client_secret":creds["GOOGLE_CLIENT_SECRET"],"refresh_token":creds["GOOGLE_REFRESH_TOKEN"],"grant_type":"refresh_token"},timeout=30,allow_redirects=False),"oauth").get("access_token")
+        require(isinstance(token,str) and bool(token),"oauth_token_unavailable")
+        drive.headers.update({"Authorization":"Bearer "+token})
+        count=census(db,pairs,inv)
+        active=trashed=0
+        for p in pairs:
+            require(matches(meta(drive,p["retain_file_id"]),p,folder,False),"108_survivor_changed")
+            target=meta(drive,p["trash_file_id"])
+            if target.get("trashed") is False:
+                require(matches(target,p,folder,True),"108_active_candidate_changed")
+                active+=1
+            elif target.get("trashed") is True:
+                # Trash may change modifiedTime. Do not accept different content,
+                # folder or shared status; require a matching prior durable intent.
+                require(p in intents and target.get("parents")==[folder] and target.get("shared") is False and target.get("mimeType")==p["mime"] and str(target.get("size"))==str(p["bytes"]) and target.get("sha256Checksum")==p["sha256"] and target.get("md5Checksum")==p["md5"],"108_trashed_identity_unverified")
+                trashed+=1
+            else:raise RuntimeError("108_provider_state_unknown")
+        emit("RECONCILE108_STATE",{"active":active,"trashed":trashed,"intents":len(intents),"verified_events":len(verified),"journal_sha256":hashlib.sha256(raw).hexdigest(),"provider_mutations":0})
+        require(journal.read_bytes()==raw,"108_journal_changed")
+        if active==len(pairs):
+            # Windows rename refuses an existing destination. Preserve the
+            # exact original journal; only the normal executor may retry.
+            require(os.name=="nt","windows_atomic_archive_required")
+            archived=dest/("drive-3498-reconciled-108-"+hashlib.sha256(raw).hexdigest()+".jsonl")
+            require(not archived.exists(),"108_archive_already_exists")
+            os.rename(journal,archived)
+            require(archived.read_bytes()==raw and not journal.exists(),"108_archive_unverified")
+            return {"state":"all_active_verified_archive_preserved","eligible_batch":108,"provider_mutations":0}
+        if trashed==len(pairs):
+            require(intents==pairs and not any(e["event"].startswith("rollback") for e in events),"108_trash_receipts_ambiguous")
+            with journal.open("a",encoding="utf-8") as log:
+                for p in pairs[len(verified):]:append(log,"trash_verified",file_id=p["trash_file_id"],reconciled=True)
+                append(log,"verified_complete",batch_index=108,count=len(pairs),bytes=size,catalog_rows=count,reconciled=True)
+            return {"state":"all_trashed_verified_checkpoint_finalized","count":len(pairs),"bytes":size,"provider_mutations":0}
+        raise RuntimeError("108_mixed_state_requires_recovery")
+
 def checkpoint(dest):
     # No provider writes and no journal creation. A partial or conflicting
     # journal is a hard stop, never a reason to replay a mutation.
@@ -202,6 +277,10 @@ if __name__=="__main__":
     try:
         if sys.argv[1:]==["--self-test"]:self_test()
         elif sys.argv[1:]==["--checkpoint"]:emit("CHECKPOINT",checkpoint(Path.cwd()/"Deployment Logs"/"Asset Purge Review"))
+        elif len(sys.argv)==3 and sys.argv[1]=="--reconcile-108-checkpoint":
+            dest=Path.cwd()/"Deployment Logs"/"Asset Purge Review"
+            emit("RECONCILE108",reconcile_108(dest,sys.argv[2]))
+            emit("CHECKPOINT",checkpoint(dest))
         else:main()
     except Exception as e:
         reason=str(e) if isinstance(e,RuntimeError) and re.fullmatch(r"[a-z0-9_]{1,100}",str(e)) else type(e).__name__
