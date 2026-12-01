@@ -2,6 +2,9 @@
 import json
 import hashlib
 import os
+import re
+import tempfile
+import sys
 import stat
 import subprocess
 import time
@@ -114,6 +117,56 @@ def census(label, root):
     out["by_type"] = dict(by_type)
     return out
 
+CACHE_NAME=re.compile(r"^(?:puppeteer_dev_chrome_profile-[A-Za-z0-9]+|remotion-webpack-bundle-[A-Za-z0-9]+|remotion-v\d+\.\d+\.\d+-assets[A-Za-z0-9]+)$")
+
+def temp_cache_inventory(root):
+    # Scope matches the renderer helper exactly; inventory only. No age-only
+    # deletion, no path disclosure, no reading media contents.
+    out={"status":"complete","root_scope":"ops_process_temp_not_renderer_runtime_verified","directories":0,
+         "files":0,"bytes":0,"errors":0,"reparse_skipped":0,"by_age":{},"deletion_authority":False}
+    try:
+        if any(is_link(p.lstat()) for p in (root,*root.parents)):
+            out["status"]="reparse_root_retained";return out
+        deadline=time.monotonic()+60
+        by_age=defaultdict(lambda:[0,0,0])
+        seen=0
+        with os.scandir(root) as entries:
+            for entry in entries:
+                seen+=1
+                if seen>MAX_ENTRIES or time.monotonic()>=deadline:
+                    out["status"]="bounded_partial";break
+                if not CACHE_NAME.fullmatch(entry.name):continue
+                st=entry.stat(follow_symlinks=False)
+                if is_link(st):
+                    out["reparse_skipped"]+=1;continue
+                if not stat.S_ISDIR(st.st_mode):continue
+                row=census("remotion_temp_cache",Path(entry.path))
+                out["directories"]+=1;out["files"]+=row["files"];out["bytes"]+=row["bytes"]
+                out["errors"]+=row["errors"];out["reparse_skipped"]+=row["reparse_skipped"]
+                if row["status"]!="complete":out["status"]="partial_unverified"
+                age=max(0,(NOW-st.st_mtime)/86400)
+                bucket=by_age["under_2d" if age<2 else "2_to_7d" if age<7 else "7_to_30d" if age<30 else "30d_plus"]
+                bucket[0]+=1;bucket[1]+=row["files"];bucket[2]+=row["bytes"]
+        out["by_age"]=dict(by_age)
+    except OSError:
+        out["errors"]+=1;out["status"]="partial_unverified"
+    if out["errors"] or out["reparse_skipped"]:
+        if out["status"]=="complete":out["status"]="partial_unverified"
+    return out
+
+def self_test():
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d)
+        cache=root/"remotion-webpack-bundle-ABC123";cache.mkdir()
+        (cache/"fixture.bin").write_bytes(b"test")
+        other=root/"not-a-render-cache";other.mkdir()
+        (other/"fixture.bin").write_bytes(b"protected")
+        report=temp_cache_inventory(root)
+        assert report["directories"]==1 and report["files"]==1 and report["bytes"]==4
+        assert not report["deletion_authority"]
+        assert (cache/"fixture.bin").exists() and (other/"fixture.bin").exists()
+    print("local cache inventory fixtures passed")
+
 def main():
     runner = ROOT / "pipeline-runner" / "service"
     frames = ROOT / "Frame_Extractor"
@@ -197,11 +250,13 @@ def main():
             continue
         seen.add(normal)
         emit("ROOT", census(label, path))
+    emit("REMOTION_TEMP_CACHE",temp_cache_inventory(Path(tempfile.gettempdir())))
     emit("PASS", {"read_only": True, "roots_requested": len(targets), "canonical_project_verified": True})
 
 if __name__ == "__main__":
     try:
-        main()
+        if sys.argv[1:]==["--self-test"]:self_test()
+        else:main()
     except Exception as exc:
         emit("ERROR", {"category": type(exc).__name__})
         raise SystemExit(1)

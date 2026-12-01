@@ -16,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 -m py_compile repair/scripts/issue3498-local-artifact-audit.py
+      - run: python3 -m pip install requests python-dotenv
+      - run: python3 repair/scripts/issue3498-local-artifact-audit.py --self-test
   recover:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
