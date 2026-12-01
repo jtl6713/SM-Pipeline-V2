@@ -1,5 +1,5 @@
 """Read-only physical Drive census. No trash, move, download or provider mutation."""
-import collections,hashlib,json,re,sys,time,uuid
+import collections,datetime,hashlib,json,os,re,sys,time,uuid
 from urllib.parse import unquote
 from pathlib import Path
 FOLDERS={"studio_variants":"1UXVnEeky9FghOO-tYV5VkuJUk-Mkpaud","ingestion_intake":"16CCKNXzRZV6yBAihf_Mocc3uOFulJ1cm","studio_intake":"1l5VyNuNiePjIa1HETfGJhVfit2zr3plY"}
@@ -104,7 +104,7 @@ def consumer_census(session,records,rows):
     return {"scope":"six_consumer_tables_plus_other_media_metadata_nonatomic","coverage":coverage,
             "complete_pagination":complete,"by_dependency":dict(counts),
             "largest_uncatalogued_no_hit_samples":sorted(samples,key=lambda x:(-x["bytes"],x["id_sha256"]))[:12],
-            "deletion_candidates":0,"reclaimable_bytes_verified":0,"deletion_authority":False}
+            "deletion_candidates":0,"reclaimable_bytes_verified":0,"deletion_authority":False},hit_tables
 def classify(f,matches,label):
     if label!="studio_variants":return "intake_protected"
     if f.get("mimeType") in ("application/vnd.google-apps.folder","application/vnd.google-apps.shortcut"):return "folder_or_shortcut_protected"
@@ -122,7 +122,7 @@ def folder(session,folder_id,label,rows):
     buckets=collections.defaultdict(lambda:[0,0]);seen=set();records={};tokens=set();token=None;deadline=time.monotonic()+180
     for _ in range(150):
         if time.monotonic()>deadline or len(seen)>=100000:break
-        p={"q":"'"+folder_id+"' in parents and trashed = false","pageSize":"1000","fields":"nextPageToken,incompleteSearch,files(id,mimeType,size,md5Checksum,modifiedTime,parents,trashed)","supportsAllDrives":"true","includeItemsFromAllDrives":"true"}
+        p={"q":"'"+folder_id+"' in parents and trashed = false","pageSize":"1000","fields":"nextPageToken,incompleteSearch,files(id,mimeType,size,md5Checksum,sha256Checksum,modifiedTime,parents,trashed,capabilities(canTrash),shared)","supportsAllDrives":"true","includeItemsFromAllDrives":"true"}
         if token:p["pageToken"]=token
         r=session.get(base,params=p,timeout=25,allow_redirects=False)
         if r.status_code!=200:out["reason"]="provider_http_"+str(r.status_code);break
@@ -136,7 +136,11 @@ def folder(session,folder_id,label,rows):
             size=f.get("size");valid=isinstance(size,str) and size.isdigit();n=int(size) if valid else 0
             if not valid and f.get("mimeType") not in ("application/vnd.google-apps.folder","application/vnd.google-apps.shortcut"):out["size_unknown"]+=1
             out["bytes"]+=n
-            if label=="studio_variants":records[fid]={"bytes":n,"md5_present":bool(re.fullmatch(r"[a-f0-9]{32}",str(f.get("md5Checksum") or "")))}
+            if label=="studio_variants":
+                records[fid]={"bytes":n,"md5_present":bool(re.fullmatch(r"[a-f0-9]{32}",str(f.get("md5Checksum") or ""))),
+                    "sha256":str(f.get("sha256Checksum") or "").lower(),"md5":str(f.get("md5Checksum") or "").lower(),
+                    "mime":f.get("mimeType"),"modified":f.get("modifiedTime"),"parents":f.get("parents"),
+                    "can_trash":(f.get("capabilities") or {}).get("canTrash") is True,"shared":f.get("shared")}
             matches=rows.get(fid,[]);reason=classify(f,matches,label);bucket=buckets[reason];bucket[0]+=1;bucket[1]+=n
             if any(variant(x) for x in matches):out["catalog_variant_files_seen"]+=1
             if valid and any(type(x.get("file_size_bytes")) is int and x["file_size_bytes"]!=n for x in matches):out["catalog_size_mismatch"]+=1
@@ -146,6 +150,47 @@ def folder(session,folder_id,label,rows):
         tokens.add(token)
     out["by_protection"]=dict(buckets)
     return out,seen,records
+def exact_signature(f):
+    if not re.fullmatch(r"[a-f0-9]{64}",str(f.get("sha256",""))):return None
+    if not re.fullmatch(r"[a-f0-9]{32}",str(f.get("md5",""))):return None
+    if type(f.get("bytes")) is not int or f["bytes"]<=0 or f["bytes"]>100_000_000:return None
+    if f.get("mime") not in ("image/jpeg","image/png","image/webp"):return None
+    if f.get("parents")!=[FOLDERS["studio_variants"]]:return None
+    return (f["sha256"],f["md5"],f["bytes"],f["mime"])
+def historical(f,now):
+    try:
+        stamp=datetime.datetime.fromisoformat(str(f.get("modified")).replace("Z","+00:00"))
+        return (now-stamp).total_seconds()>=30*86400
+    except (ValueError,TypeError):return False
+def duplicate_review(records,rows,hits,now):
+    survivors=collections.defaultdict(list)
+    for fid,f in records.items():
+        owners=rows.get(fid,[])
+        sig=exact_signature(f)
+        if sig and len(owners)==1 and variant(owners[0]) and owners[0].get("active") is True and owners[0].get("do_not_use") is not True:
+            survivors[sig].append(fid)
+    reasons=collections.defaultdict(lambda:[0,0]);pairs=[]
+    for fid,f in records.items():
+        if fid in rows or hits.get(fid):continue
+        sig=exact_signature(f)
+        if not sig:reason="provider_exact_checksum_or_identity_unavailable"
+        elif not historical(f,now):reason="recent_or_unknown_age"
+        elif f.get("shared") is not False or not f.get("can_trash"):reason="sharing_or_trash_capability_unverified"
+        elif not survivors.get(sig):reason="no_active_catalogued_exact_copy"
+        else:
+            reason="exact_duplicate_pending_owner_review"
+            keep=sorted(survivors[sig])[0]
+            pairs.append({"trash_file_id":fid,"retain_file_id":keep,"retain_catalog_id":rows[keep][0]["id"],
+                          "sha256":sig[0],"md5":sig[1],"bytes":sig[2],"mime":sig[3],
+                          "trash_modified":f["modified"],"retain_modified":records[keep]["modified"],
+                          "no_literal_reference_in_snapshot":True})
+        reasons[reason][0]+=1;reasons[reason][1]+=f["bytes"]
+    pairs.sort(key=lambda p:(-p["bytes"],p["trash_file_id"]))
+    batch=pairs[:25]
+    return {"scope":"uncatalogued_no_hit_only","by_reason":dict(reasons),"review_pairs_total":len(pairs),
+            "review_bytes_total":sum(p["bytes"] for p in pairs),"proposed_batch_count":len(batch),
+            "proposed_batch_bytes":sum(p["bytes"] for p in batch),"requires_owner_approval":True,
+            "deletion_authority":False,"deleted":0},batch
 def main():
     import requests
     from dotenv import dotenv_values
@@ -182,9 +227,31 @@ def main():
     stage("consumer_dependencies")
     with requests.Session() as db:
         db.trust_env=False;db.headers.update({"apikey":key,"Authorization":"Bearer "+key})
-        dependencies=consumer_census(db,variant_records,rows)
+        dependencies,hits=consumer_census(db,variant_records,rows)
     emit("DEPENDENCIES",dependencies)
     if not dependencies["complete_pagination"]:raise RuntimeError("dependency_scan_incomplete")
+    stage("duplicate_review")
+    review,pairs=duplicate_review(variant_records,rows,hits,datetime.datetime.now(datetime.timezone.utc))
+    # Exact identities are saved only in a local owner-review manifest, outside
+    # production storage roots. Shared workflow logs contain only totals/digest.
+    if pairs:
+        payload={"schema":1,"provider":"google_drive","folder_id":FOLDERS["studio_variants"],
+                 "scope":"historical_uncatalogued_exact_duplicate_review","approved":False,
+                 "snapshot_atomic":False,"requires_fresh_dependency_and_identity_recheck":True,
+                 "requires_owner_approval":True,"action":"recoverable_trash_only","pairs":pairs}
+        raw=(json.dumps(payload,sort_keys=True,separators=(",",":"))+"\n").encode()
+        digest=hashlib.sha256(raw).hexdigest()
+        dest=Path.cwd()/"Deployment Logs"/"Asset Purge Review"
+        dest.mkdir(parents=True,exist_ok=True)
+        file=dest/("drive-3498-review-"+digest+".json")
+        try:
+            with file.open("xb") as handle:
+                handle.write(raw);handle.flush();os.fsync(handle.fileno())
+        except FileExistsError:
+            if file.read_bytes()!=raw:raise RuntimeError("manifest_conflict")
+        review["manifest_sha256"]=digest
+        review["manifest_filename"]=file.name
+    emit("DUPLICATE_REVIEW",review)
     emit("PASS",{"inventory_complete":True,"dependency_pagination_complete":True,"snapshot_atomic":False,"deletion_authority":False,"deleted":0})
 def self_test():
     f={"id":"fixture-drive-id","mimeType":"image/jpeg"}
@@ -204,6 +271,14 @@ def self_test():
     assert references({"id":"rec12345678901234"},aliases)=={"file1"}
     assert references({"id":"prefix-fixture-drive-id-other"},aliases)==set()
     assert references({"id":"fixture%2Ddrive%2Did"},aliases)=={"file1"}
+    stamp="2026-01-01T00:00:00Z"
+    fixture={"bytes":7,"sha256":"a"*64,"md5":"b"*32,"mime":"image/jpeg","parents":[FOLDERS["studio_variants"]],"modified":stamp,"shared":False,"can_trash":True}
+    owners={"keep":[{"id":"owner","active":True,"metadata":{"studio_transfer_id":"ITEM4-VARIANT-keep"}}]}
+    now=datetime.datetime(2026,12,1,tzinfo=datetime.timezone.utc)
+    result,pairs=duplicate_review({"keep":fixture,"copy":fixture,"referenced":fixture,"different":{**fixture,"sha256":"c"*64}},owners,{"referenced":{"platform_outputs"}},now)
+    assert result["proposed_batch_count"]==1 and pairs[0]["trash_file_id"]=="copy" and pairs[0]["retain_file_id"]=="keep"
+    assert result["by_reason"]["no_active_catalogued_exact_copy"]==[1,7]
+    assert not duplicate_review({"keep":fixture,"copy":{**fixture,"shared":True}},owners,{},now)[1]
     print("drive protection fixtures passed")
 if __name__=="__main__":
     try:
