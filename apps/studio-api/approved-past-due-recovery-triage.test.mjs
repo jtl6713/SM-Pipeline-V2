@@ -222,3 +222,23 @@ test("#3096 retained and independent review holds outrank historical recovery hi
  const released=historicalHold();released.fields.Publish_Hold_Reason=null;
  assert.match(call(released).action_group,/^S\./);
 });
+
+
+test("#3466 TikTok deterministic route defects belong to Becky and Quality Agent, never generic redispatch",()=>{
+ const row=dueFresh();
+ Object.assign(row.fields,{Platform:"TikTok",Platform_Output_Type:"TikTok Slideshow",
+   Publish_Status:"Failed",TikTok_Draft_Status:"Needs Asset Repair",
+   Publish_Error_Stage:"TTD0_ROUTE",Publish_Attempt_Count:701,Publish_Retry_Eligible:false});
+ const got=call(row);
+ assert.match(got.action_group,/^V\./);
+ assert.equal(got.owner,"Becky + Quality Agent");
+ assert.equal(got.can_repost,false);
+ assert.equal(got.public_publish_authorized,false);
+ assert.equal(got.native_attempt_evidence,true);
+ assert.match(got.next_action,/Preserve attempts and schedule/);
+ row.fields.TikTok_Draft_Publish_ID="existing-draft";
+ assert.match(call(row).action_group,/^C\./);
+ delete row.fields.TikTok_Draft_Publish_ID;
+ row.fields.Do_Not_Publish=true;
+ assert.match(call(row).action_group,/^A\./);
+});
