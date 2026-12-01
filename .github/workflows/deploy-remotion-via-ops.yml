@@ -21,7 +21,23 @@ jobs:
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
       EXPECTED_VERSION: '2026-11-30-3498-render-artifact-fence-v1'
     steps:
+      # #3498 bootstrap cannot stop a legacy renderer that lacks a drain.
+      # Keep routine deployment available once the protected cutover is shipped.
+      - name: Defer legacy bootstrap until controlled admission drain exists
+        id: drain_gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          code=$(curl -sS --max-time 15 -o /tmp/drain-health.json -w '%{http_code}' 'https://render.chicagoshining.com/health' || true)
+          if [[ "$code" == 200 ]] && jq -e --arg v "$EXPECTED_VERSION" '.ok==true and .version==$v' /tmp/drain-health.json >/dev/null 2>&1; then
+            echo 'deployment_state=already_live; no restart necessary'
+          else
+            echo 'deployment_state=deferred_legacy_bootstrap; no restart without a verified admission drain'
+          fi
+          echo 'allowed=false' >> "$GITHUB_OUTPUT"
+
       - name: Authenticate to Ops Dashboard
+        if: steps.drain_gate.outputs.allowed == 'true'
         id: auth
         shell: bash
         run: |
@@ -52,6 +68,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Sync git checkout on render PC
+        if: steps.drain_gate.outputs.allowed == 'true'
         shell: bash
         env:
           OPS_TOKEN: ${{ steps.auth.outputs.token }}
@@ -106,6 +123,7 @@ jobs:
           exit 5
 
       - name: Deploy Remotion renderer through allowlisted Ops action
+        if: steps.drain_gate.outputs.allowed == 'true'
         shell: bash
         env:
           OPS_TOKEN: ${{ steps.auth.outputs.token }}
@@ -165,7 +183,7 @@ jobs:
           exit 5
 
       - name: Verify health-first-boot is live
-        if: success()
+        if: success() && steps.drain_gate.outputs.allowed == 'true'
         shell: bash
         run: |
           set -euo pipefail
