@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import os
 import time
 from typing import Any
 
@@ -12,8 +14,62 @@ from item4.settings import pipeline_settings
 from render.fields import field, field_str
 
 
+LOGGER = logging.getLogger(__name__)
+PRIVATE_URL = "http://127.0.0.1:3372"
+PRIVATE_COMMIT = "695627e66c84472c9af2010d0f27a717f9ab69cf"
+LEGACY_WINDOWS_ENDPOINTS = frozenset({
+    "https://frames.chicagoshining.com", "http://127.0.0.1:3334", "http://localhost:3334",
+})
+
+
 def _base_url() -> str:
     return pipeline_settings().get("Frame_Extractor_URL").rstrip("/")
+
+
+def _windows_host() -> bool:
+    return os.name == "nt"
+
+
+def _private_health():
+    # Direct loopback only, never use inherited proxy configuration or redirects.
+    with requests.Session() as session:
+        session.trust_env = False
+        response = session.get(f"{PRIVATE_URL}/health", timeout=2, allow_redirects=False)
+        if response.status_code != 200:
+            return {}
+        return response.json()
+
+
+def _selected_url() -> str:
+    legacy = _base_url()
+    if (not _windows_host() or legacy not in LEGACY_WINDOWS_ENDPOINTS
+            or os.environ.get("FRAME_EXTRACTOR_PRIVATE_ENABLED", "1") != "1"):
+        return legacy
+    try:
+        h = _private_health()
+        if (h.get("ok") is True and h.get("service") == "chicagoshining-local-frame-extractor"
+                and h.get("private_only") is True
+                and h.get("deployment_commit") == PRIVATE_COMMIT
+                and h.get("supports_inline_frames") is True
+                and h.get("supports_private_scratch_ledger") is True
+                and h.get("ffmpeg") is True and h.get("ffprobe") is True):
+            LOGGER.info("A3 private extractor capability verified: %s", PRIVATE_COMMIT)
+            return PRIVATE_URL
+    except (requests.RequestException, ValueError, TypeError, AttributeError):
+        pass
+    # Only before sending an extraction request. Preserve current production
+    # availability, but flag legacy fallback as a prevention gap.
+    LOGGER.warning("A3 private extractor unavailable/unverified; using configured legacy route")
+    return legacy
+
+
+def _post(url: str, route: str, body: dict, timeout: int):
+    if url == PRIVATE_URL:
+        with requests.Session() as session:
+            session.trust_env = False
+            # Never replay ambiguous private POSTs against the legacy service.
+            return session.post(f"{url}/{route}", json=body, timeout=timeout, allow_redirects=False)
+    return requests.post(f"{url}/{route}", json=body, timeout=timeout)
 
 
 def _setting_int(name: str, default: int) -> int:
@@ -30,7 +86,7 @@ def health_ok() -> bool:
 
 
 def extract_frames(record: dict[str, Any]) -> dict[str, Any]:
-    url = _base_url()
+    url = _selected_url()
     file_id = field_str(record, "Google Drive File ID")
     body = {
         "record_id": record.get("id"),
@@ -46,16 +102,21 @@ def extract_frames(record: dict[str, Any]) -> dict[str, Any]:
         "max_width": _setting_int("Default_Frame_Width", 1280),
         "slot_count": _setting_int("A3_Frame_Slot_Count", 8),
     }
-    health_ok()
-    time.sleep(2)
-    response = requests.post(f"{url}/extract", json=body, timeout=300)
+    if url != PRIVATE_URL:
+        health_ok()
+        time.sleep(2)
+    response = _post(url, "extract", body, 300)
     payload = response.json() if response.content else {}
     data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+    if url == PRIVATE_URL and isinstance(data, dict) and data.get("ok") is True:
+        if data.get("frame_delivery") != "inline":
+            raise RuntimeError("Private extractor returned unverified delivery")
+        data["extractor_deployment_commit"] = PRIVATE_COMMIT
     return data if isinstance(data, dict) else {"raw": payload, "frames_analyzed_count": 0}
 
 
 def image_metadata(record: dict[str, Any], *, timeout: int = 120) -> dict[str, Any]:
-    url = _base_url()
+    url = _selected_url()
     file_id = field_str(record, "Google Drive File ID")
     body = {
         "record_id": record.get("id"),
@@ -65,7 +126,7 @@ def image_metadata(record: dict[str, Any], *, timeout: int = 120) -> dict[str, A
         "mime_type": field_str(record, "MIME_Type"),
         "file_size_mb": field(record, "File_Size_MB"),
     }
-    response = requests.post(f"{url}/image-metadata", json=body, timeout=timeout)
+    response = _post(url, "image-metadata", body, timeout)
     payload = response.json() if response.content else {}
     data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
     return data if isinstance(data, dict) else {"raw": payload}
@@ -160,6 +221,7 @@ def inline_frame_provenance(record: dict[str, Any], payload: dict[str, Any], uni
         "artifact_class": "in_memory_a3_samples",
         "source_drive_file_id": field_str(record, "Google Drive File ID"),
         "source_provider_version": None,
+        "extractor_deployment_commit": PRIVATE_COMMIT if payload.get("extractor_deployment_commit") == PRIVATE_COMMIT else None,
         "frame_timestamps_seconds": timestamps,
         "frame_sha256": hashes,
         "selection_mode": payload.get("frame_selection_mode_used"),
