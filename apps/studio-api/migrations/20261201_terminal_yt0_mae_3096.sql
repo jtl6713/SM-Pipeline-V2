@@ -22,7 +22,7 @@ BEGIN
  OR old.output_number IS DISTINCT FROM (s->>'n')::integer OR old.airtable_record_id IS DISTINCT FROM s->>'rid'
  OR old.content_item_airtable_id IS DISTINCT FROM s->>'item' OR old.content_profile_id IS DISTINCT FROM (s->>'uuid')::uuid
  OR old.platform IS DISTINCT FROM 'YouTube' OR old.platform_output_type IS DISTINCT FROM 'YouTube Short'
- OR old.youtube_stage IS DISTINCT FROM 'Terminal Error' OR old.aspect_ratio IS DISTINCT FROM '9:16'
+ OR old.youtube_stage IS DISTINCT FROM 'Terminal Error' OR old.aspect_ratio IS DISTINCT FROM '9:16' OR old.selected_assets->>'aspect_ratio' IS DISTINCT FROM '9:16'
  OR old.publish_retry_eligible IS DISTINCT FROM false OR old.auto_publish_enabled IS DISTINCT FROM false OR old.do_not_publish IS DISTINCT FROM false
  OR old.review_status IS DISTINCT FROM 'Approved' OR old.output_status IS DISTINCT FROM 'Approved for Publishing'
  OR old.publish_method IS DISTINCT FROM 'Automated' OR old.publish_status IS DISTINCT FROM 'Ready to Schedule'
@@ -62,7 +62,8 @@ BEGIN
   IF prior IS NOT NULL OR p_receipt->>'state' IS DISTINCT FROM 'pending_commit'
    OR old.scheduled_post_date IS DISTINCT FROM (s->>'slot')::timestamptz OR old.scheduled_post_date>=now()
    OR old.studio_scheduled_at IS DISTINCT FROM (s->>'secondary')::timestamptz OR old.youtube_scheduled_publish_at IS DISTINCT FROM old.scheduled_post_date
-   OR (p_receipt->>'planned_at')::timestamptz<now()-interval '5 minutes' THEN RETURN; END IF;
+   OR (p_receipt->>'planned_at')::timestamptz<now()-interval '5 minutes'
+   OR now()>'2026-12-01T03:49:58.1966317Z'::timestamptz+interval '24 hours' THEN RETURN; END IF;
   RETURN QUERY UPDATE public.platform_outputs o SET scheduled_post_date=clock_at,studio_scheduled_at=clock_at,youtube_scheduled_publish_at=clock_at,
     updated_at=clock_timestamp(),error_messages=old.error_messages||jsonb_build_object(pending_key,p_receipt)
     WHERE o.id=old.id RETURNING o.id;
