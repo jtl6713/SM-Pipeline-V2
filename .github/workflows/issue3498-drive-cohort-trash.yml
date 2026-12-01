@@ -13,10 +13,10 @@ on:
         type: string
         default: '8'
       batch_count:
-        description: 'Number of batches (1-4; 25 files each)'
+        description: 'Number of batches (1-124) or remaining; 25 files each'
         required: true
         type: string
-        default: '4'
+        default: 'remaining'
 permissions:
   contents: read
 concurrency:
@@ -33,17 +33,23 @@ jobs:
       - run: python3 repair/scripts/issue3498-drive-cohort-trash.py --self-test
       - id: plan
         env:
-          START: ${{ inputs.start_batch || '4' }}
-          COUNT: ${{ inputs.batch_count || '4' }}
+          START: ${{ inputs.start_batch || '8' }}
+          COUNT: ${{ inputs.batch_count || 'remaining' }}
         run: |
           python3 - <<'PY'
           import json,os,re
           start,count=os.environ["START"],os.environ["COUNT"]
-          assert re.fullmatch(r"[0-9]{1,3}",start) and re.fullmatch(r"[1-4]",count)
-          start,count=int(start),int(count)
+          assert re.fullmatch(r"[0-9]{1,3}",start)
+          start=int(start)
           assert 0<=start<124
+          assert count=="remaining" or re.fullmatch(r"[0-9]{1,3}",count)
+          count=124-start if count=="remaining" else int(count)
+          assert 1<=count<=124-start
+          batches=list(range(start,start+count))
+          assert len(batches)<=124 and len(set(batches))==len(batches)
           with open(os.environ["GITHUB_OUTPUT"],"a") as f:
-              f.write("batches="+json.dumps(list(range(start,min(124,start+count))))+"\n")
+              f.write("batches="+json.dumps(batches)+"\n")
+          print("Approved sequential batch indices:",batches)
           PY
   recover:
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.run_attempt == 1
@@ -118,7 +124,25 @@ jobs:
             if [[ "$state" == ok || "$state" == failed ]]; then
               jq -r '.job.log // ""' /tmp/status.json | grep '^TRASH3498_' | tee /tmp/3498-evidence.txt || true
               test "$state" == ok
-              grep -q '^TRASH3498_PASS=' /tmp/3498-evidence.txt
+              # Require one successful receipt for this precise manifest and index,
+              # not just a generic PASS marker or a different batch's output.
+              python3 - <<'VERIFY'
+          import json,os
+          from pathlib import Path
+          digest="a744c6804b0e916d732869b5c40813ad697f9329beae500b66fc2a37a8f4d0c4"
+          index=int(os.environ["BATCH_INDEX"])
+          rows=[json.loads(s.split("=",1)[1]) for s in Path("/tmp/3498-evidence.txt").read_text().splitlines() if s.startswith("TRASH3498_PASS=")]
+          assert len(rows)==1
+          p=rows[0]
+          assert p["manifest_sha256"]==digest and p["batch_index"]==index and p["permanent_deleted"]==0
+          if p.get("already_completed") is True:
+              assert p["newly_trashed"]==0
+          else:
+              count=min(25,3096-25*index)
+              assert p["trashed"]==p["retained_copies_verified"]==count
+              assert p["post_dependency_scan_complete"] is True and p["catalog_mutations"]==0
+              assert type(p["bytes_in_trash"]) is int and p["bytes_in_trash"]>0
+          VERIFY
               exit 0
             fi
             sleep 5
@@ -132,3 +156,44 @@ jobs:
           path: /tmp/3498-evidence.txt
           retention-days: 7
           if-no-files-found: warn
+  summarize:
+    if: ${{ success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+    needs: [check, recover]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: issue3498-drive-cohort-trash-evidence-*
+          path: /tmp/cohort-evidence
+      - name: Verify all planned batch receipts
+        env:
+          BATCHES: ${{ needs.check.outputs.batches }}
+        run: |
+          python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          expected=json.loads(os.environ["BATCHES"])
+          seen={};total=0;size=0;prior=0
+          digest="a744c6804b0e916d732869b5c40813ad697f9329beae500b66fc2a37a8f4d0c4"
+          for file in Path("/tmp/cohort-evidence").rglob("3498-evidence.txt"):
+              rows=[json.loads(x.split("=",1)[1]) for x in file.read_text().splitlines() if x.startswith("TRASH3498_PASS=")]
+              assert len(rows)==1
+              p=rows[0];i=p["batch_index"]
+              assert i in expected and i not in seen and p["manifest_sha256"]==digest and p["permanent_deleted"]==0
+              seen[i]=p
+              if p.get("already_completed") is True:
+                  assert p["newly_trashed"]==0
+                  prior+=1
+              else:
+                  assert p["trashed"]==p["retained_copies_verified"]==min(25,3096-25*i)
+                  assert p["post_dependency_scan_complete"] is True and p["catalog_mutations"]==0
+                  assert type(p["bytes_in_trash"]) is int and p["bytes_in_trash"]>0
+                  total+=p["trashed"];size+=p["bytes_in_trash"]
+          assert sorted(seen)==sorted(expected)
+          result={"manifest_sha256":digest,"verified_batch_indices":sorted(seen),"newly_trashed":total,"bytes_in_trash":size,"previously_completed_journals":prior,"permanent_deleted":0,"quota_reclaimed_verified":0}
+          print("TRASH3498_COHORT_RUN_PASS="+json.dumps(result,separators=(",",":")))
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as out:
+              out.write("## Approved Drive cohort execution\n\n")
+              out.write(f"Verified batch receipts: {len(seen)} / {len(expected)}\n\nNewly trashed: {total} files, {size:,} bytes.\n\n")
+              out.write("Permanent deletion: disabled. Storage quota reduction: not verified.\n")
+          PY
