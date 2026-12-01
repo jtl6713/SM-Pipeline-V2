@@ -327,8 +327,10 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
         extractor = {"error": str(exc), "frames_analyzed_count": 0}
     count, unique_urls, urls = _frame_urls(extractor)
     if count > 0 and urls:
+        # Inline bytes belong only in image inputs, never in the text prompt.
+        inline = recovery or any(url.startswith("data:") for url in unique_urls + urls)
         result = classify_asset(
-            video_frames_prompt(fresh, frames_analyzed=count, unique_frames=[f"Representative frame {i+1}" for i in range(len(unique_urls))] if recovery else unique_urls, frames=[f"Representative frame {i+1}" for i in range(len(urls))] if recovery else urls),
+            video_frames_prompt(fresh, frames_analyzed=count, unique_frames=[f"Representative frame {i+1}" for i in range(len(unique_urls))] if inline else unique_urls, frames=[f"Representative frame {i+1}" for i in range(len(urls))] if inline else urls),
             image_urls=urls[:8],
             max_output_tokens=5000,
         )

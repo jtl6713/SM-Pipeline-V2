@@ -37,6 +37,7 @@ def extract_frames(record: dict[str, Any]) -> dict[str, Any]:
         "asset_name": field_str(record, "Asset Name"),
         "google_drive_file_id": file_id,
         "frame_selection_mode": "hybrid",
+        "inline_frames": True,
         "download_url": uc_download_url(file_id),
         "mime_type": field_str(record, "MIME_Type"),
         "file_size_mb": field(record, "File_Size_MB"),

@@ -317,3 +317,31 @@ def test_embedded_nul_metadata_is_clean_before_merge_and_receipt_commit():
     receipt = {"AI_Tags": "C\x00ity", "Frame_Images_Used": True, "nested": ["A\x00B", 1]}
     assert sanitize_classification_fields(receipt) == {"AI_Tags": "City", "Frame_Images_Used": True, "nested": ["AB", 1]}
     assert "\x00" in receipt["AI_Tags"]
+
+
+def test_normal_video_inline_samples_use_existing_receipt_and_one_provider_call(monkeypatch):
+    from copy import deepcopy
+    from a3 import processor
+    asset = record("Fixture video.mp4")
+    asset["fields"].update({"MIME_Type": "video/mp4", "Media_Class": "Video", "Asset_Role": "Raw Footage"})
+    client = MagicMock()
+    client.get_record.side_effect = lambda *args: deepcopy(asset)
+    def update(table, rid, fields, **kwargs):
+        assert rid == asset["id"]
+        asset["fields"].update(fields)
+        return deepcopy(asset)
+    client.update_record.side_effect = update
+    frame = "data:image/jpeg;base64,dGVzdA=="
+    extract = MagicMock(return_value={"frames": [frame], "frames_analyzed_count": 1, "unique_frames": [frame]})
+    monkeypatch.setattr(processor, "extract_frames", extract)
+    provider = MagicMock(return_value={"parsed": {"AI_Tags": ["video"], "Search_Keywords": ["video"], "Asset_Description": "Visual description"}})
+    monkeypatch.setattr(processor, "_provider_classify_asset", provider)
+    assert processor._classify_one(client, asset)["status"] == "classified"
+    assert provider.call_count == extract.call_count == 1
+    assert frame not in provider.call_args.args[0]
+    assert provider.call_args.kwargs["image_urls"] == [frame]
+    assert asset["fields"]["Classification_Execution_State"] == "completed"
+    assert asset["fields"]["Frames_Analyzed_Count"] == 1
+    assert asset["fields"]["Google Drive File ID"] == "master123"
+    assert processor._classify_one(client, asset)["status"] == "already_classified"
+    assert provider.call_count == extract.call_count == 1

@@ -1,4 +1,5 @@
 import os
+import base64
 import uuid
 import json
 import shutil
@@ -184,6 +185,7 @@ def health():
         "supports_frame_selection_mode": True,
         "frame_selection_modes": ["even", "scene", "hybrid"],
         "supports_image_metadata": True,
+        "supports_inline_frames": True,
         "scratch_ttl_hours": SCRATCH_TTL_HOURS,
     })
 
@@ -215,10 +217,15 @@ def extract():
     if frame_selection_mode not in {"even", "scene", "hybrid"}:
         frame_selection_mode = "even"
 
-    job_id = f"{record_id}_{uuid.uuid4().hex[:8]}"
+    inline = payload.get("inline_frames") is True
+    # Inline samples never become public files; legacy URL consumers are unchanged.
+    # Never derive a filesystem path from the caller-supplied record identity.
+    # Legacy clients consume returned URLs; the job token is opaque.
+    job_id = uuid.uuid4().hex
     video_path = WORK_DIR / f"{job_id}.mp4"
     job_frame_dir = FRAME_DIR / job_id
-    job_frame_dir.mkdir(parents=True, exist_ok=True)
+    if not inline:
+        job_frame_dir.mkdir(parents=True, exist_ok=True)
     with _active_lock:
         _active_jobs.add(job_id)
 
@@ -239,16 +246,27 @@ def extract():
         for idx, ts in enumerate(timestamps, start=1):
             filename = f"{job_id}/frame_{idx:02d}.jpg"
             out_path = FRAME_DIR / filename
-            run_cmd([
+            command = [
                 "ffmpeg", "-y",
                 "-ss", f"{ts:.3f}",
                 "-i", str(video_path),
                 "-frames:v", "1",
                 "-vf", f"scale='min({max_width},iw)':-2",
                 "-q:v", str(max(2, min(31, round((100 - frame_quality) / 3.2)))),
-                str(out_path)
-            ])
-            unique_frames.append(frame_url(filename))
+            ]
+            if inline:
+                result = subprocess.run(
+                    command + ["-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"],
+                    capture_output=True, timeout=30, check=False,
+                )
+                data = result.stdout
+                if (result.returncode or not data.startswith(b"\xff\xd8")
+                        or not data.endswith(b"\xff\xd9") or len(data) > 2_000_000):
+                    raise RuntimeError("Inline frame extraction did not return a bounded JPEG")
+                unique_frames.append("data:image/jpeg;base64," + base64.b64encode(data).decode("ascii"))
+            else:
+                run_cmd(command + [str(out_path)])
+                unique_frames.append(frame_url(filename))
             extracted_timestamps.append(round(ts, 3))
 
         # Make/OpenAI image inputs are static in the blueprint.
@@ -261,8 +279,10 @@ def extract():
             "ok": True,
             "record_id": record_id,
             "asset_name": asset_name,
+            "job_id": job_id,
             "duration_seconds": round(duration, 2),
             "frames_analyzed_count": len(unique_frames),
+            "frame_delivery": "inline" if inline else "url",
             "unique_frames": unique_frames,
             "frames": frames[:slot_count],
             "requested_frame_count": frame_count,
