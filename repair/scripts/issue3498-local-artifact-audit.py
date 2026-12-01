@@ -130,6 +130,19 @@ def main():
         raise RuntimeError("wrong_project")
     # Local health only; never call a cleanup endpoint or submit a render.
     emit("SUPERVISOR",supervisor_status())
+    # Do not expose or hash credentials in logs. .env presence is not proof
+    # a running Node process inherited a value; report that gap explicitly.
+    render_env=dotenv_values(render / ".env") if (render / ".env").is_file() else {}
+    runner_token=str(env.get("REMOTION_CLEANUP_TOKEN") or "").strip()
+    renderer_token=str(render_env.get("REMOTION_CLEANUP_TOKEN") or "").strip()
+    emit("REMOTION_RELEASE_READINESS",{
+        "runner_config_token_present":len(runner_token)>=32,
+        "renderer_env_token_present":len(renderer_token)>=32,
+        "config_tokens_match":len(runner_token)>=32 and len(renderer_token)>=32 and runner_token==renderer_token,
+        "renderer_runtime_token_verified":False,
+        "admission_token_env_present":len(str(render_env.get("REMOTION_ADMISSION_TOKEN") or "").strip())>=32,
+        "release_receipt_root_present":(render / "artifact-release-receipts-v1").is_dir(),
+        "deletion_authority":False})
     private = local_health(3372)
     emit("HEALTH", {"frame": local_health(3334), "private_frame": private, "remotion": local_health(3333), "runner": local_health(3350)})
     # Compare installed routing source against the exact audited Git blob.
