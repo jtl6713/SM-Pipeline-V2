@@ -133,10 +133,14 @@ export async function runScheduledTikTokInventory(env,{
  if(windowsOutageState(at).active||!sourceOk()||!bucket||!backend("TTD0")||!backend("TTD1")||!backend("TTD2")||!backend("TTD3"))return {status:"unavailable"};
  const base="platform_outputs?platform=eq.TikTok&platform_output_type=in.(TikTok%20Video,TikTok%20Slideshow)&test_run_id=is.null&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&auto_publish_enabled=eq.true&do_not_publish=eq.false&publish_method=eq.Automated&scheduled_post_date=lte."+encodeURIComponent(new Date(at+900000).toISOString());
  const result=[],seen=new Set();
- // Query continuation and capacity independently of old incident budgets.
- // Do not let a blocked old record starve other profiles or output types.
+ // Confirmed delivery awaiting email has its own bounded queue. A transient
+ // TTD3 failure must remain selectable without any new TikTok initiation.
+ // Filter known completion stamps and future backoff before applying limits;
+ // the exact guardedTiktokEmailEligible re-read is still mandatory.
+ const retryDue="&or=(publish_next_retry_at.is.null,publish_next_retry_at.lte."+encodeURIComponent(new Date(at).toISOString())+")";
  const groups=await Promise.all([
-  rest(base+"&or=(tiktok_draft_status.eq.Processing,and(tiktok_draft_status.eq.Retry%20Pending,error_messages->>Publish_Error_Stage.like.TTD2*),and(tiktok_draft_status.eq.Draft%20Delivered%20%E2%80%94%20Manual%20Action%20Required,error_messages->>TikTok_Draft_Email_Sent_At.is.null))&select=airtable_record_id&order=scheduled_post_date.asc&limit=20"),
+  rest(base+"&error_messages->>TikTok_Draft_Publish_ID=not.is.null&error_messages->>TikTok_Draft_Delivered_At=not.is.null&error_messages->>TikTok_Draft_Email_Sent_At=is.null&error_messages->>Operational_Email_Sent_At=is.null&or=(tiktok_draft_status.eq.Draft%20Delivered%20%E2%80%94%20Manual%20Action%20Required,tiktok_draft_status.eq.Manual%20Completion%20Received,and(tiktok_draft_status.eq.Retry%20Pending,error_messages->>Publish_Error_Stage.like.TTD3*))"+retryDue+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20"),
+  rest(base+"&error_messages->>TikTok_Draft_Publish_ID=not.is.null&error_messages->>TikTok_Draft_Delivered_At=is.null&error_messages->>TikTok_Draft_Email_Sent_At=is.null&or=(tiktok_draft_status.eq.Processing,and(tiktok_draft_status.eq.Retry%20Pending,error_messages->>Publish_Error_Stage.like.TTD2*))"+retryDue+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20"),
   rest(base+"&or=(tiktok_draft_status.is.null,tiktok_draft_status.eq.,tiktok_draft_status.eq.Not%20Selected,tiktok_draft_status.eq.Waiting%20for%20Schedule,tiktok_draft_status.eq.Ready%20for%20Assets,tiktok_draft_status.eq.Ready%20for%20Delivery,and(tiktok_draft_status.eq.Retry%20Pending,error_messages->>Publish_Error_Stage.like.TTD0*,publish_retry_eligible.eq.true,publish_next_retry_at.lte."+encodeURIComponent(new Date(at).toISOString())+"),and(tiktok_draft_status.eq.Retry%20Pending,error_messages->>Publish_Error_Stage.eq.TTD_CAPACITY,publish_next_retry_at.lte."+encodeURIComponent(new Date(at).toISOString())+"))&scheduled_post_date=gt."+encodeURIComponent(windowsOutageState(at).resumed_at)+"&select=airtable_record_id&order=scheduled_post_date.asc&limit=40")
  ]);
  if(groups.some(x=>!Array.isArray(x)))return {status:"inventory_unavailable"};
