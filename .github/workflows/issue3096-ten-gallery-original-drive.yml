@@ -1,0 +1,117 @@
+name: Issue 3096 ten gallery original Drive evidence
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3096-ten-gallery-original-drive.py'
+      - '.github/workflows/issue3096-ten-gallery-original-drive.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3096-ten-gallery-original-drive.py'
+      - '.github/workflows/issue3096-ten-gallery-original-drive.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('issue3096-ten-gallery-ci-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
+  cancel-in-progress: false
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and enforce read-only exact scope
+        run: |
+          python3 -m py_compile repair/scripts/issue3096-ten-gallery-original-drive.py
+          python3 repair/scripts/issue3096-ten-gallery-original-drive.py --self-test
+          python3 - <<'PY'
+          import ast,pathlib
+          s=pathlib.Path('repair/scripts/issue3096-ten-gallery-original-drive.py').read_text()
+          tree=ast.parse(s)
+          for bad in ('requests.post','requests.patch','requests.put','requests.delete','media_publish','--qualify'):
+              assert bad not in s
+          calls=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='request']
+          assert len(calls)==2 and all(len(n.args)==1 and not n.keywords for n in calls)
+          PY
+  audit:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate existing Ops runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/qualification-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/qualification-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "QUALIFICATION_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Ops authentication unavailable';exit 1
+      - name: Pin reviewed original gallery audit and helper
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re
+          commit=os.environ['GITHUB_SHA'];run=os.environ['GITHUB_RUN_ID']
+          assert re.fullmatch('[a-f0-9]{40}',commit) and run.isdecimal()
+          cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+          for var,path in [('$audit','repair/scripts/issue3096-ten-gallery-original-drive.py'),('$helper','repair/scripts/issue3096-historical-qualify.py')]:
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              name='issue3096-ten-'+run+'-'+var[1:]+'.py'
+              cmd+=f"{var}=Join-Path $env:TEMP '{name}';"
+              cmd+=f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}' -Method Get -OutFile {var} -UseBasicParsing -TimeoutSec 55;"
+              cmd+=f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+="try{& python -u $audit --helper $helper;if($LASTEXITCODE -ne 0){throw 'audit_failed'}}finally{Remove-Item -LiteralPath $audit,$helper -Force -ErrorAction SilentlyContinue}"
+          pathlib.Path('/tmp/qualification-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+      - name: Admit one bounded read-only original gallery batch
+        shell: bash
+        run: |
+          set -euo pipefail
+          admitted=false
+          for attempt in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/qualification-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $QUALIFICATION_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/qualification-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then admitted=true;break;fi
+            if [[ "$code" != 409 ]];then echo "Qualification admission unconfirmed ($code); no replay";exit 2;fi
+            sleep 12
+          done
+          [[ "$admitted" == true ]] || { echo 'Existing Ops owner remains active';exit 2; }
+          job=$(jq -er '.job.id // .jobId' /tmp/qualification-start.json)
+          for poll in $(seq 1 600); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $QUALIFICATION_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/qualification-status.json
+            state=$(jq -r '.job.status // empty' /tmp/qualification-status.json)
+            if [[ "$state" == ok ]]; then
+              python3 - <<'PY'
+          import base64,gzip,json,pathlib,re
+          obj=json.loads(pathlib.Path('/tmp/qualification-status.json').read_text())
+          frames=re.findall(r'(?m)^ISSUE3096_TEN_GALLERY_FRAME=([A-Za-z0-9+/=]+)\s*$',obj.get('job',{}).get('log',''))
+          assert len(frames)==1
+          e=json.loads(gzip.decompress(base64.b64decode(frames[0],validate=True)))
+          assert e['read_only'] is True and e['output_writes']==e['provider_writes']==0 and e['retry_authorized'] is False
+          assert [r['output'] for r in e['outcomes']]==[1023,1076,8128,9271,10014,10152,10456,10711,11129,11130]
+          assert sum(len(r['slides']) for r in e['outcomes'])<=71
+          pathlib.Path('/tmp/issue3096-ten-gallery-evidence.json').write_text(json.dumps(e))
+          print('ISSUE3096_TEN_GALLERY_EVIDENCE='+json.dumps(e,separators=(',',':')))
+          PY
+              exit 0
+            elif [[ "$state" == failed ]];then echo 'Qualification failed; inspect protected evidence, no replay';exit 3;fi
+            sleep 3
+          done
+          echo 'Qualification status unknown; no replay';exit 4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue3096-ten-gallery-evidence
+          path: /tmp/issue3096-ten-gallery-evidence.json
+          retention-days: 30
+          if-no-files-found: error
