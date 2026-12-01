@@ -1843,3 +1843,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-01 UTC — #3096 deploy merged #3511 (6e349439bf7427d85d5f0f30ee767019a10e71e2) exact historical MAE quarantine reconciliation. All 10 PR gates PASS. Existing protected Worker release; preserve bindings and flags, no new provider calls, no fence override. Verify production source and actual canonical reservation reconciliation before claiming recovery.
 
 2026-12-01 UTC — #3096 deploy merged #3520 141e75d7a109b7435543aca4184d52dd68cd5a5d, all eight CI workflows passed. Align historical recovery planning with strict DB >30 minute lead, 35 minute margin. #6357 and four new qualified videos already committed; preserve all schedules, flags, normal approval rules and fences. Existing protected Worker deploy and authenticated source verification.
+
+2026-12-01 UTC — #3096 deploy merged #3529 (017b8efe01c53f37baf3a0ab4d8adbe9fa263dc2), exact released Story #11196 only; existing 30-min DB guard, disabled retry until durable finalization. Migration applied and exact helper true on #11196, false on #11234/#10569. Preserve binding and provider gates.
