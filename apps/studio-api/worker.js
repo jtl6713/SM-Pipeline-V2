@@ -27,7 +27,7 @@ import {
   runQualityFactoryHandoffCron,
 } from "./quality-factory-handoff-cron.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
-import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus } from "./quality-artifact-lifecycle.mjs";
+import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
 import { loadAuthoritativeFactoryCorrection } from "./factory-correction-authority.mjs";
@@ -5007,6 +5007,10 @@ export default {
         read:path=>adminHoldSupabaseRest(env,path),
         logger:receipt=>console.info("QA_ARTIFACT_LIFECYCLE_3498",JSON.stringify(receipt)),
       }).catch(()=>console.warn("QA_ARTIFACT_LIFECYCLE_3498_UNAVAILABLE")));
+      ctx.waitUntil(runPrivateFrameEvidenceCensus({
+        read:path=>adminHoldSupabaseRest(env,path),
+        logger:receipt=>console.info("QA_A3_PRIVATE_EVIDENCE_3498",JSON.stringify(receipt)),
+      }).catch(()=>console.warn("QA_A3_PRIVATE_EVIDENCE_3498_UNAVAILABLE")));
     }
     // #2618: Old R3 records can have a complete render package in the JSON bag
     // while R4's typed filename/frame selectors are null. Recover only exact

@@ -69,3 +69,43 @@ export async function runArtifactLifecycleCensus({read,logger=()=>{},now=Date.no
   logger(out);
   return out;
 }
+
+/** Separate bounded read-only A3 evidence probe. Never schedules classification
+ * or labels missing evidence as a failed extraction. No frame bytes or IDs logged. */
+const PRIVATE_EXTRACTOR_COMMIT="695627e66c84472c9af2010d0f27a717f9ab69cf";
+export async function runPrivateFrameEvidenceCensus({read,logger=()=>{},now=Date.now()}={}) {
+  const out={signature:"QA-A3-PRIVATE-EVIDENCE-3498",status:"unavailable",scope:"recent_classified_video_sample",
+    limit:MAX_ROWS,scanned:0,exact_private_receipts:0,other_inline_receipts:0,missing_or_invalid_receipts:0,
+    recent_updates:0,latest_private_sample_age_hours:null,classification_submitted:0,deletion_authority:false};
+  try {
+    if(typeof read!=="function")throw Error("reader_missing");
+    const rows=await read("media_assets?select=id,mime_type,updated_at,metadata&mime_type=like.video/*"
+      +"&metadata->>classification_status=eq.Classified&order=updated_at.desc.nullslast,id.desc&limit="+MAX_ROWS);
+    if(!Array.isArray(rows)||rows.length>MAX_ROWS)throw Error("invalid_sample");
+    const ids=new Set();
+    for(const row of rows){
+      if(!obj(row)||!str(row.id)||ids.has(row.id)||!str(row.mime_type).startsWith("video/")||row.metadata?.classification_status!=="Classified")throw Error("invalid_identity");
+      ids.add(row.id);
+    }
+    for(const row of rows){
+      out.scanned++;
+      const stamp=Date.parse(row.updated_at);
+      if(Number.isFinite(stamp)&&stamp<=now&&now-stamp<=3600000)out.recent_updates++;
+      const p=row.metadata?.a3_frame_provenance_v1;
+      const valid=obj(p)&&p.schema_version===1&&p.producer==="frame-extractor.inline"&&p.artifact_class==="in_memory_a3_samples"
+        &&str(p.source_drive_file_id)&&Array.isArray(p.frame_sha256)&&p.frame_sha256.length>0&&p.frame_sha256.length<=8
+        &&p.frame_sha256.every(hash)&&Array.isArray(p.frame_timestamps_seconds)&&p.frame_timestamps_seconds.length===p.frame_sha256.length
+        &&p.frame_timestamps_seconds.every(x=>typeof x==="number"&&Number.isFinite(x)&&x>=0);
+      if(!valid)out.missing_or_invalid_receipts++;
+      else if(p.extractor_deployment_commit===PRIVATE_EXTRACTOR_COMMIT){
+        out.exact_private_receipts++;
+        if(Number.isFinite(stamp)&&stamp<=now){
+          const hours=Math.round((now-stamp)/36000)/100;
+          out.latest_private_sample_age_hours=Math.min(out.latest_private_sample_age_hours??hours,hours);
+        }
+      }else out.other_inline_receipts++;
+    }
+    out.status=out.exact_private_receipts>0?"private_receipt_observed":"private_receipt_not_observed_in_sample";
+  }catch{out.status="unavailable";}
+  logger(out);return out;
+}
