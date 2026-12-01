@@ -3,7 +3,7 @@
 // production/asset adapters may mutate, with their own request-level guards.
 const PREFIX="studio/state/normal-capacity-maintenance-v1/";
 const LEASE_MS=30*60*1000; // longer than the scheduled Worker execution ceiling
-const LANES=new Set(["ideas","assets","matching"]);
+const LANES=new Set(["ideas","assets","matching","quality","factory-preflight"]);
 export function normalCapacityMaintenancePlan({cron,scheduledMs,nowMs=Date.now(),active,paused,canonical,circuitOpen,disabled=false}={}){
   if(disabled||active!==false||paused!==false||canonical!==true||circuitOpen!==false||
      !Number.isFinite(scheduledMs)||!Number.isFinite(nowMs)||scheduledMs>nowMs||nowMs-scheduledMs>=60000)return [];
@@ -45,4 +45,15 @@ export async function runNormalCapacityMaintenance(bucket,lane,execute,{now=Date
         await bucket.put(key,JSON.stringify({owner:null,expires_ms:0}),{onlyIf:{etagMatches:check.etag},httpMetadata:{contentType:"application/json"}});
     }
   }
+}
+
+// Existing verified recovery and technical preflight use separate leases so
+// neither can be starved by the other or by publication/MAE work.
+export function normalCapacityQualityPlan({cron,scheduledMs,nowMs=Date.now(),active,paused,canonical,circuitOpen,disabled=false}={}){
+  if(disabled||active!==false||paused!==false||canonical!==true||circuitOpen!==false||
+    cron!=="* * * * *"||!Number.isFinite(scheduledMs)||!Number.isFinite(nowMs)||scheduledMs>nowMs||nowMs-scheduledMs>=60000)return [];
+  const minute=new Date(scheduledMs).getUTCMinutes();
+  if(minute%5===2)return ["quality"];
+  if(minute%5===4)return ["factory-preflight"];
+  return [];
 }

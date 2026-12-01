@@ -10,7 +10,7 @@ import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 import { runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
-import { normalCapacityMaintenancePlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
+import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
@@ -4824,6 +4824,7 @@ export default {
     }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {
+      const fastQuality = !windowsOutageState().active && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true" && !!env.STUDIO_MEDIA;
       if (windowsOutageState().active) console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");
       else console.info("GUARDED_SCHEDULER_ACTIVE");
       // Stage 1 permits only the minute cadence, normal bounded admission and
@@ -4910,7 +4911,7 @@ export default {
                 logger: receipt => console.info("3159 staged Quality handoff", JSON.stringify(receipt)),
               });
             }
-            await sweepSchedulingApprovalPreflight(env, { limit: 2 });
+            if (!fastQuality) await sweepSchedulingApprovalPreflight(env, { limit: 2 });
           })().catch(error => console.warn("3159 staged technical QA unavailable", String(error?.message || error))));
         }
       }
@@ -4920,6 +4921,26 @@ export default {
       const capacityHealthy = () => !windowsOutageState().active && !windowsOutageProductionPaused()
         && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
         && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen();
+      const qualityLanes = normalCapacityQualityPlan({
+        cron: collectorCron, scheduledMs: scheduledAt, active: windowsOutageState().active,
+        paused: windowsOutageProductionPaused(), canonical: studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase" && studioSupabaseConfigured(env),
+        circuitOpen: recoverySupabaseCircuitOpen(), disabled: !fastQuality,
+      });
+      for(const lane of qualityLanes){
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,lane,async()=>{
+          if(lane==="quality"){
+            // Existing one-shot exact parent/plan/ownership and held-output
+            // recovery. Never make an approval or provider operation here.
+            if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};
+            const result=await studioRecoverEmptyPlatformOutputCron(env,ctx);
+            return {status:result?.status||null,skipped:result?.skipped||null,verified:result?.verified===true};
+          }
+          // Technical-only receipt; the adapter retains CAS, media, and
+          // human-approval gates. No schedule or publication authority.
+          return sweepSchedulingApprovalPreflight(env,{limit:8});
+        },{healthy:capacityHealthy}).then(result=>console.info("3159_NORMAL_CAPACITY_QUALITY",JSON.stringify({lane,...result})))
+          .catch(()=>console.warn("3159_NORMAL_CAPACITY_QUALITY deferred",lane)));
+      }
       const normalMaintenance = normalCapacityMaintenancePlan({
         cron: collectorCron, scheduledMs: scheduledAt, active: windowsOutageState().active,
         paused: windowsOutageProductionPaused(), canonical: studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase" && studioSupabaseConfigured(env),
