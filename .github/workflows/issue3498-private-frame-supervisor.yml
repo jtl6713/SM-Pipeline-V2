@@ -16,6 +16,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 -m py_compile repair/scripts/issue3498-private-frame-supervisor.py
+      - name: Parse PowerShell registration without executing it
+        shell: pwsh
+        run: |
+          $tokens=$null
+          $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'repair/scripts/issue3498-private-frame-supervisor.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){$errors | ForEach-Object { Write-Error $_.Message }; exit 1}
+
   recover:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
