@@ -21,7 +21,7 @@ async function claim(bucket,key,receipt){
   return !!found&&same(JSON.parse(await found.text()),receipt);
 }
 export async function runStagedFreshVideoPublish(env,options={}) {
-  if(options.ordinaryOnly===true&&studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)&&env.STUDIO_MEDIA) {
+  if(options.ordinaryOnly===true&&options.read===undefined&&options.rest===undefined&&studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)&&env.STUDIO_MEDIA) {
     // Both routes share the output approval lease and first-provider fence.
     // Run existing inventory even when the newly approved lane is empty.
     const ordinary=await runStagedFreshVideoPublishInternal(env,options).catch(()=>({status:"ordinary_admission_unavailable"}));
