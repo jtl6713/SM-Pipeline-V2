@@ -408,13 +408,15 @@ export function outageMaeLaneObservation(entry, status, historical=false) {
 // after the ambiguity settle window. No schedule write or provider call here.
 export function outageMaeNotCommittedProbe(entry,status,nowMs,{historicalBacklog=false}={}) {
   // Only the generalized historical path with unchanged qualification, all
-  // original clocks and no pending receipt may use this recovery observation.
+  // original clocks (including legacy null mirrors, preserved exactly across
+  // reads) and no pending receipt may use this recovery observation. A modern
+  // successful commit writes both clocks and the receipt atomically.
   const evidence=historicalBacklog?generalizedHistoricalEvidence(entry,nowMs):outageUnattemptedEvidence(entry,nowMs);
   if(!evidence.ok)return {ok:false,reason:evidence.reason};
   const r=entry.row,lock=status?.lock,a=status?.active_reservation,q=status?.quarantine;
   const original=historicalBacklog?ms(evidence.proof.original_scheduled_at):evidence.original;
-  if(historicalBacklog&&(!sameTime(r.studio_scheduled_at,r.scheduled_post_date)||
-     (r.platform==="YouTube"&&!sameTime(r.youtube_scheduled_publish_at,r.scheduled_post_date))||
+  if(historicalBacklog&&((r.studio_scheduled_at!=null&&!sameTime(r.studio_scheduled_at,r.scheduled_post_date))||
+     (r.platform==="YouTube"&&r.youtube_scheduled_publish_at!=null&&!sameTime(r.youtube_scheduled_publish_at,r.scheduled_post_date))||
      (status?.recent_reservations||[]).some(x=>x.platform_output_record_id===r.airtable_record_id)))
     return {ok:false,reason:"historical_quarantine_original_clocks_or_ledger_changed"};
   const originalOp=(historicalBacklog?"historical-mae-3096:":"outage-mae-3159:")+r.airtable_record_id+":"+String(r.scheduled_post_date);
