@@ -9,6 +9,10 @@ export const HISTORICAL_PROOF="Studio_3096_Historical_Qualification";
 export const HISTORICAL_RECEIPT="Studio_3096_Historical_MAE_Receipt";
 export const HISTORICAL_AUTHORIZATION="7264651050";
 export const HISTORICAL_RECENT_OPERATION_MS=3600000;
+// PostgreSQL historical pending-commit CAS requires strictly more than 30
+// minutes at write time. Reserve an additional five minutes for lock/IO latency.
+// This applies only to historical recovery, not ordinary new approvals.
+export const HISTORICAL_MAE_RECOVERY_LEAD_MS=35*60000;
 
 const profiles=new Set(["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"]);
 const routes=new Map([["Facebook Reel","Facebook"],["Facebook Story","Facebook"],["Facebook Photo Set","Facebook"],
@@ -108,8 +112,8 @@ export function planHistoricalMae(entry,ctx){
     timeZone!==maeNormalizeTimeZone(timeZone)||horizonDays!==maeNormalizeHorizonDays(horizonDays))
    return deny("historical_schedule_context_required");
  const pick=maeScheduleNextSlot({now:new Date(nowMs),timeZone,horizonDays,laneOccupiedMs,platformOccupiedMs,
-   leadMs:entry.row.platform==="TikTok"?15*60000:MAE_SUGGEST_LEAD_MS});
- if(!pick.ok||ms(pick.iso)<=nowMs+MAE_SUGGEST_LEAD_MS)return deny("historical_no_future_mae_capacity");
+   leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
+ if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS)return deny("historical_no_future_mae_capacity");
  return {ok:true,scheduled_for:pick.iso,receipt:{version:"3096-historical-mae-v1",authorization_comment:HISTORICAL_AUTHORIZATION,
    output_record_id:entry.row.airtable_record_id,profile_record_id:entry.profileId,platform:entry.row.platform,
    output_type:entry.row.platform_output_type,original_scheduled_at:e.proof.original_scheduled_at,
