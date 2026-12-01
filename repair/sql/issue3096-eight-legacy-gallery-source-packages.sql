@@ -39,9 +39,9 @@ BEGIN
   SELECT count(*),md5(jsonb_agg(to_jsonb(sl) ORDER BY sl.current_order,sl.airtable_record_id)::text)
     INTO cnt,digest FROM (SELECT * FROM public.carousel_slides WHERE fields->'PO_Output_ID' @> jsonb_build_array(n) AND deleted_from_carousel=false FOR UPDATE) sl;
   IF cnt IS DISTINCT FROM target.selected_clip_count OR digest IS DISTINCT FROM x->>'slide_hash' THEN RAISE EXCEPTION 'slide revision changed %',n; END IF;
-  IF (SELECT count(DISTINCT v->>'family') FROM jsonb_array_elements(x->'slides') v)<>cnt
-     OR (SELECT count(DISTINCT v->>'drive') FROM jsonb_array_elements(x->'slides') v)<>cnt
-     OR (SELECT count(DISTINCT v->>'public_sha256') FROM jsonb_array_elements(x->'slides') v)<>cnt
+  IF (SELECT count(DISTINCT slide_entry.value->>'family') FROM jsonb_array_elements(x->'slides') AS slide_entry(value))<>cnt
+     OR (SELECT count(DISTINCT slide_entry.value->>'drive') FROM jsonb_array_elements(x->'slides') AS slide_entry(value))<>cnt
+     OR (SELECT count(DISTINCT slide_entry.value->>'public_sha256') FROM jsonb_array_elements(x->'slides') AS slide_entry(value))<>cnt
   THEN RAISE EXCEPTION 'duplicate source or approved image %',n; END IF;
   clips:='[]'::jsonb;idx:=0;
   FOR v IN SELECT value FROM jsonb_array_elements(x->'slides') LOOP
