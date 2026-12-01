@@ -7,6 +7,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { registerRemotionCleanup } = require('./remotion-cleanup');
+const {createAdmissionFence,authorized:authorizeDrain} = require('./remotion-admission-fence');
 const { authoritativeRenderPlan } = require('./authoritative-duration');
 const { verifyFirstFrame } = require('./first-frame-verify');
 
@@ -48,6 +49,14 @@ app.set('trust proxy', true);
 app.use(express.json({ limit: '100mb' }));
 
 const jobs = new Map();
+const admissionFence = createAdmissionFence();
+// Token is independent of cleanup authority. No configured secret = no control.
+app.post('/admin/admission-fence', (req,res)=>{
+    if(!authorizeDrain(req.headers.authorization, process.env.REMOTION_ADMISSION_TOKEN))return res.status(403).json({ok:false});
+    const {action,owner}=req.body||{};
+    const accepted=action==='begin'?admissionFence.begin(owner):action==='end'?admissionFence.end(owner):false;
+    return res.status(accepted?200:409).json({ok:accepted,...admissionFence.snapshot()});
+});
 const remotionCleanup = registerRemotionCleanup({
     app,
     jobs,
@@ -136,6 +145,7 @@ app.get('/health', (req, res) => {
         watermarkLocalization: true,
         jobAssetsOutsidePublic: true,
         remotionMaxConcurrent: MAX_CONCURRENT_REMOTION_RENDERS,
+        admissionFence: admissionFence.snapshot(),
         remotionActiveRenders: activeRemotionRenders,
         // Slot holders only (rendering / holdsRemotionSlot) — not preparing.
         remotionInFlightJobs: slotSync.inFlight,
@@ -1590,6 +1600,12 @@ app.post('/cancel/:jobId', (req, res) => {
 });
 
 app.post('/render', async (req, res) => {
+    // Acquire synchronously before the first await. Keep the operation counted
+    // through actual background completion, even if status is cancelled/failed.
+    const releaseAdmission=admissionFence.admit();
+    if(!releaseAdmission)return res.status(503).set('Retry-After','30').json({accepted:false,error:'Renderer admission temporarily fenced.'});
+    let handedOff=false;
+    try {
     await ensureDirectories();
 
     const body = req.body || {};
@@ -1699,8 +1715,12 @@ app.post('/render', async (req, res) => {
                 failedJob.error = error.message;
                 failedJob.updatedAt = nowIso();
             }
-        });
+        }).finally(releaseAdmission);
     });
+    handedOff=true;
+    } finally {
+        if(!handedOff)releaseAdmission();
+    }
 });
 
 app.listen(PORT, '0.0.0.0', () => {
