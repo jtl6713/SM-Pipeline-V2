@@ -9,8 +9,13 @@ on:
     branches: [main]
     paths:
       - 'deploy/issue3096-rolling-qualification.txt'
+      - 'repair/scripts/issue3096-historical-qualify.py'
+      - '.github/workflows/issue3096-rolling-qualification.yml'
   schedule:
-    - cron: '7,37 * * * *'
+    - cron: '7,17,27,37,47,57 * * * *'
+  workflow_run:
+    workflows: [Deploy Studio API Worker Production]
+    types: [completed]
   workflow_dispatch:
     inputs:
       tiktok_only:
@@ -53,7 +58,7 @@ jobs:
           assert len(calls)==1 and ast.literal_eval(calls[0].args[0])=='rpc/studio_3096_historical_qualify'
           PY
   qualify:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository))
     needs: static-safety
     strategy:
       fail-fast: true
@@ -130,7 +135,7 @@ jobs:
           obj=json.loads(pathlib.Path('/tmp/qualification-status.json').read_text())
           frames=re.findall(r'(?m)^ISSUE3096_HISTORICAL_QUALIFICATION=(\{[^\r\n]+\})\s*$',obj.get('job',{}).get('log',''))
           assert len(frames)==1
-          evidence=json.loads(frames[0]);assert evidence['schedule_writes']==evidence['provider_publish_writes']==0 and len(evidence['outcomes'])<=50
+          evidence=json.loads(frames[0]);assert evidence['schedule_writes']==evidence['provider_publish_writes']==0 and len(evidence['outcomes'])<=(50 if __import__('os').environ.get('QUALIFICATION_TIKTOK_ONLY')=='true' else 80)
           pathlib.Path('/tmp/qualification-evidence.json').write_text(json.dumps(evidence))
           rows=evidence['outcomes']
           print('ISSUE3096_QUALIFICATION_OUTCOMES='+json.dumps({'offset':evidence['offset'],'outcomes':rows},separators=(',',':')))
