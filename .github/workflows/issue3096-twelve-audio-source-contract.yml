@@ -3,11 +3,13 @@ on:
   pull_request:
     paths:
       - 'repair/scripts/issue3096-twelve-audio-source-contract.py'
+      - 'repair/scripts/issue3096-twelve-audio-music-backfill.py'
       - '.github/workflows/issue3096-twelve-audio-source-contract.yml'
   push:
     branches: [main]
     paths:
       - 'repair/scripts/issue3096-twelve-audio-source-contract.py'
+      - 'repair/scripts/issue3096-twelve-audio-music-backfill.py'
       - '.github/workflows/issue3096-twelve-audio-source-contract.yml'
 permissions:
   contents: read
@@ -23,7 +25,7 @@ jobs:
       - name: Compile exact bounded final audio read-only audit
         shell: bash
         run: |
-          python3 -m py_compile repair/scripts/issue3096-twelve-audio-source-contract.py
+          python3 -m py_compile repair/scripts/issue3096-twelve-audio-source-contract.py repair/scripts/issue3096-twelve-audio-music-backfill.py
           python3 repair/scripts/issue3096-twelve-audio-source-contract.py --synthetic
           python3 - <<'PY'
           from pathlib import Path
@@ -32,6 +34,10 @@ jobs:
               assert v in s
           for v in ('requests.post','requests.delete','requests.put','requests.patch','media_publish'):
               assert v not in s
+          m=Path('repair/scripts/issue3096-twelve-audio-music-backfill.py').read_text()
+          assert 'rec5ErssuFnUxfV3O' in m and '3374352' in m and 'music_duration_probe_v1' in m
+          assert m.count('requests.patch(')==1 and 'PROJECT+"/rest/v1/media_assets"' in m
+          assert 'platform_outputs' not in m and 'requests.post' not in m and 'media_publish' not in m
           PY
   stage-owned-media:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -67,6 +73,8 @@ jobs:
           import os,hashlib,json,pathlib
           src=pathlib.Path('repair/scripts/issue3096-twelve-audio-source-contract.py')
           expected=hashlib.sha256(src.read_bytes()).hexdigest()
+          backfill=pathlib.Path('repair/scripts/issue3096-twelve-audio-music-backfill.py')
+          backfill_sha=hashlib.sha256(backfill.read_bytes()).hexdigest()
           sha=os.environ['GITHUB_SHA']
           assert len(sha)==40 and all(c in '0123456789abcdef' for c in sha)
           url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{src.as_posix()}'
@@ -79,9 +87,12 @@ jobs:
               "Invoke-WebRequest -Uri $srcUrl -Method Get -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
               "$actual=(Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant();"
               f"if($actual -ne '{expected}'){{throw 'exact_stage_source_checksum_mismatch'}};"
-              "try{& python $tmp;"
+              "$musicTmp=Join-Path $env:TEMP 'issue3096-twelve-audio-music-backfill.py';"
+              f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{backfill.as_posix()}' -Method Get -OutFile $musicTmp -UseBasicParsing -TimeoutSec 55;"
+              f"if((Get-FileHash $musicTmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{backfill_sha}'){{throw 'music_backfill_source_checksum_mismatch'}};"
+              "try{& python $musicTmp;if($LASTEXITCODE -ne 0){Write-Output 'ISSUE3096_MUSIC_BACKFILL_NOT_COMMITTED'};& python $tmp;"
               "if($LASTEXITCODE -ne 0){throw ('c2324_music_probe_exit_'+$LASTEXITCODE)}}"
-              "finally{Remove-Item $tmp -Force -ErrorAction SilentlyContinue}"
+              "finally{Remove-Item $tmp,$musicTmp -Force -ErrorAction SilentlyContinue}"
           )
           pathlib.Path('/tmp/issue3096-twelve-source-audio-ops-request.json').write_text(json.dumps({'command':command,'confirm':True}))
           print('IMMUTABLE_ISSUE2970_STAGE_SOURCE_PINNED')
@@ -110,6 +121,7 @@ jobs:
               jq -r '.job.log // ""' /tmp/issue3096-twelve-source-audio-ops-job.json | grep '^ISSUE3096_TWELVE_AUDIO_PROBES=' | tail -1 \
                 | sed 's/^ISSUE3096_TWELVE_AUDIO_PROBES=//' > /tmp/issue3096-twelve-source-audio-music-duration.json
               jq -e '(.outcomes|length)==12 and .provider_writes==0 and .production_writes==0 and .release_authorized==false' /tmp/issue3096-twelve-source-audio-music-duration.json >/dev/null
+              jq -r '.job.log // ""' /tmp/issue3096-twelve-source-audio-ops-job.json | grep -E '^ISSUE3096_MUSIC_PROBES=|^ISSUE3096_MUSIC_BACKFILL_NOT_COMMITTED' || true
               jq -c . /tmp/issue3096-twelve-source-audio-music-duration.json
               exit 0
             elif [[ "$status" == failed ]];then
