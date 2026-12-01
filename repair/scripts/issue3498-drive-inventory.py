@@ -5,18 +5,25 @@ FOLDERS={"studio_variants":"1UXVnEeky9FghOO-tYV5VkuJUk-Mkpaud","ingestion_intake
 PARENT="1iERvu3ygElY71AbFeX13gJ7uRnlo2wV2"
 CANONICAL="https://vkwvscgisqsbuwagdvtb.supabase.co"
 def emit(kind,d):print("DRIVE3498_"+kind+"="+json.dumps(d,separators=(",",":")),flush=True)
+STAGE="bootstrap"
+def stage(name):
+    global STAGE
+    STAGE=name
+def parsed(response,kind):
+    if response.status_code!=200:raise RuntimeError(kind+"_http_"+str(response.status_code))
+    try:return response.json()
+    except ValueError:raise RuntimeError(kind+"_json_unverified")
 def variant(row):
     m=row.get("metadata")
     return isinstance(m,dict) and str(m.get("studio_transfer_id","")).startswith("ITEM4-VARIANT-")
 def catalog(session):
-    rows={};last=None;count=0;deadline=time.monotonic()+180
+    stage("canonical_catalog");rows={};last=None;count=0;deadline=time.monotonic()+180
     while count<100000 and time.monotonic()<deadline:
-        params={"select":"id,google_drive_file_id,file_size_bytes,active,do_not_use,metadata","order":"id.asc","limit":"500"}
+        params={"select":"id,google_drive_file_id,file_size_bytes,active,do_not_use,metadata","order":"id.asc","limit":"200"}
         if last:params["id"]="gt."+last
         r=session.get(CANONICAL+"/rest/v1/media_assets",params=params,timeout=15,allow_redirects=False)
-        if r.status_code!=200:raise RuntimeError("canonical_read_failed")
-        batch=r.json()
-        if not isinstance(batch,list) or len(batch)>500:raise RuntimeError("canonical_page_invalid")
+        batch=parsed(r,"canonical_page")
+        if not isinstance(batch,list) or len(batch)>200:raise RuntimeError("canonical_page_invalid")
         if not batch:return rows,count
         for row in batch:
             current=str(uuid.UUID(row["id"]))
@@ -36,8 +43,8 @@ def classify(f,matches,label):
 def folder(session,folder_id,label,rows):
     base="https://www.googleapis.com/drive/v3/files"
     r=session.get(base+"/"+folder_id,params={"fields":"id,mimeType,parents,trashed","supportsAllDrives":"true"},timeout=15,allow_redirects=False)
-    d=r.json()
-    if r.status_code!=200 or d.get("id")!=folder_id or d.get("mimeType")!="application/vnd.google-apps.folder" or d.get("trashed") is not False or PARENT not in d.get("parents",[]):raise RuntimeError("folder_identity_unverified")
+    d=parsed(r,"folder_metadata")
+    if not isinstance(d,dict) or d.get("id")!=folder_id or d.get("mimeType")!="application/vnd.google-apps.folder" or d.get("trashed") is not False or PARENT not in d.get("parents",[]):raise RuntimeError("folder_identity_unverified")
     out={"scope":label,"status":"partial","pages":0,"objects":0,"bytes":0,"size_unknown":0,"catalog_size_mismatch":0,"catalog_variant_files_seen":0,"deletion_candidates":0,"reclaimable_bytes_verified":0,"deleted":0}
     buckets=collections.defaultdict(lambda:[0,0]);seen=set();tokens=set();token=None;deadline=time.monotonic()+180
     for _ in range(150):
@@ -46,7 +53,7 @@ def folder(session,folder_id,label,rows):
         if token:p["pageToken"]=token
         r=session.get(base,params=p,timeout=25,allow_redirects=False)
         if r.status_code!=200:out["reason"]="provider_http_"+str(r.status_code);break
-        d=r.json();batch=d.get("files")
+        d=parsed(r,"folder_list");batch=d.get("files")
         if d.get("incompleteSearch") is True or not isinstance(batch,list) or len(batch)>1000:out["reason"]="provider_page_incomplete";break
         out["pages"]+=1
         for f in batch:
@@ -75,12 +82,21 @@ def main():
     with requests.Session() as db:
         db.trust_env=False;db.headers.update({"apikey":key,"Authorization":"Bearer "+key})
         rows,count=catalog(db)
-    sys.path.insert(0,str(root))
-    from integrations.google_drive import GoogleDriveClient
+    emit("CATALOG",{"rows":count,"distinct_drive_ids":len(rows)})
+    # Exact OAuth config, without importing the full runner config or
+    # inheriting its unrelated environment defaults. Token exchange is read access only.
+    stage("drive_oauth")
+    credentials={k:str(env.get(k) or "").strip() for k in ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN")}
+    if not all(credentials.values()):raise RuntimeError("drive_oauth_config_unavailable")
     with requests.Session() as drive:
-        drive.trust_env=False;drive.headers.update({"Authorization":"Bearer "+GoogleDriveClient().access_token()})
+        drive.trust_env=False
+        response=drive.post("https://oauth2.googleapis.com/token",data={"client_id":credentials["GOOGLE_CLIENT_ID"],"client_secret":credentials["GOOGLE_CLIENT_SECRET"],"refresh_token":credentials["GOOGLE_REFRESH_TOKEN"],"grant_type":"refresh_token"},timeout=30,allow_redirects=False)
+        token=parsed(response,"oauth").get("access_token")
+        if not isinstance(token,str) or not token:raise RuntimeError("drive_oauth_token_unverified")
+        drive.headers.update({"Authorization":"Bearer "+token})
         all_seen=set();summaries=[]
         for label,fid in FOLDERS.items():
+            stage("folder_"+label)
             summary,seen=folder(drive,fid,label,rows)
             if all_seen & seen:raise RuntimeError("cross_folder_duplicate_identity")
             all_seen.update(seen);summaries.append(summary);emit("FOLDER",summary)
@@ -95,11 +111,18 @@ def self_test():
     assert classify(f,[row],"studio_intake")=="intake_protected"
     assert classify(f,[],"studio_variants")=="uncatalogued_unknown_protected"
     assert classify(f,[row,row],"studio_variants")=="multiple_catalog_references_protected"
+    class Reply:
+        status_code=200
+        def json(self):raise ValueError("sensitive response")
+    try:parsed(Reply(),"fixture")
+    except RuntimeError as e:assert str(e)=="fixture_json_unverified"
+    else:raise AssertionError("malformed JSON accepted")
     print("drive protection fixtures passed")
 if __name__=="__main__":
     try:
         if sys.argv[1:]==["--self-test"]:self_test()
         else:main()
     except Exception as exc:
-        emit("ERROR",{"category":type(exc).__name__})
+        reason=str(exc) if isinstance(exc,RuntimeError) and re.fullmatch(r"[a-z0-9_]{1,100}",str(exc)) else "unverified"
+        emit("ERROR",{"category":type(exc).__name__,"stage":STAGE,"reason":reason})
         raise SystemExit(1)
