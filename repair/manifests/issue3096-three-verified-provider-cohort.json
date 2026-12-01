@@ -1,0 +1,27 @@
+{
+  "schema": "3096-provider-cohort-v1",
+  "census_at": "2026-12-01T06:20:10.395874Z",
+  "targets": [
+    {
+      "output": 10557,
+      "record_id": "recom0qJxPDzuEBHa",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "YouTube",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10638,
+      "record_id": "recWvmgW3HdfyKEK5",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Facebook",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10671,
+      "record_id": "recNvok6XMN6zOSHa",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Facebook",
+      "cohort": "remote_publication_unconfirmed"
+    }
+  ]
+}
