@@ -224,3 +224,40 @@ test("#3466 ordinary TikTok video uses the normal fifteen-minute lead without hi
   assert.equal(h.calls(),1);
   await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(h.calls(),1);
 });
+
+test("3159 thirty-minute grace is exclusively new authenticated original-schedule non-TikTok first-send",()=>{
+ const e=fixture(),a=e.record.fields.SM_Factory_Supabase_Approval_Receipt,d=Date.parse(due);
+ a.approved_at="2026-11-29T06:30:00Z";
+ for(const offset of [0,300000,1799999])assert.equal(freshVideoEntryGate(e,d+offset).ordinaryVideo,true);
+ assert.equal(freshVideoEntryGate(e,d+1800000).ok,false);
+ assert.equal(freshVideoEntryGate(e,d-1).ok,false);
+ const mutate=[
+   e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-28T14:00:00Z",
+   e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.actor_provenance=null,
+   e=>e.record.fields.SM_3159_Outage_MAE_Receipt={state:"committed"},
+   e=>e.record.fields.Studio_3096_Historical_Qualification={},
+   e=>e.record.fields.Studio_Publish_Dispatch_Count=1,
+   e=>e.record.fields.Publish_Attempt_Count=1,
+   e=>e.record.fields.Platform_Post_ID="already-sent",
+   e=>e.row.publish_hold_reason="owner hold",
+   e=>e.row.studio_scheduled_at="2026-11-29T08:32:00Z",
+ ];
+ for(const change of mutate){const x=structuredClone(e);change(x);assert.equal(freshVideoEntryGate(x,d+600000).ok,false);}
+});
+test("3159 ordinary grace discovery preserves normal due priority, immutable initial fence, rollback and exact lane",async()=>{
+ const e=fixture(),late=Date.parse(due)+600000;
+ e.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-29T06:30:00Z";
+ const h=harness();h.deps.now=()=>late;h.deps.read=async()=>e;
+ const queries=[];
+ h.deps.rest=async query=>{queries.push(query);return query.includes("actor_provenance=eq.authenticated_factory_submission")?[{airtable_record_id:id}]:[];};
+ assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).ordinary_grace,true);
+ assert.equal(queries.length,2);assert.equal(h.calls(),1);
+ assert.ok(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"));
+ await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(h.calls(),1);
+ const k=harness();k.deps.now=()=>late;k.deps.read=async()=>e;k.env.STUDIO_3159_ORDINARY_GRACE_DISABLED="true";
+ assert.equal((await runStagedFreshVideoPublish(k.env,k.deps)).status,"no_eligible_fresh_video");
+ assert.equal(k.calls(),0);assert.equal(k.storage.size,0);
+ const j=harness();j.deps.now=()=>late;j.deps.read=async()=>e;j.deps.reservation=async()=>({...lane(),recent_reservations:[]});
+ assert.equal((await runStagedFreshVideoPublish(j.env,j.deps)).status,"no_eligible_fresh_video");
+ assert.equal(j.calls(),0);
+});
