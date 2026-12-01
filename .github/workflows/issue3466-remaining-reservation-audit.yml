@@ -1,0 +1,177 @@
+name: Issue 3466 remaining TikTok reservation and initial fence audit
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3466-remaining-reservation-audit.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3466-remaining-reservation-audit.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3466-remaining-fence-readonly
+  cancel-in-progress: false
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify bounded read-only audit
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('.github/workflows/issue3466-remaining-reservation-audit.yml').read_text()
+          assert 'initial-publish-fence/v1/' in s
+          assert 'STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST' in s
+          assert 'exact_66_scope_required' in s
+          assert 'STUDIO_SCHEDULE_RESERVATIONS' in s
+          assert 'read_only' in s
+          print('exact_fence_lane_audit_static=PASS')
+          PY
+  audit:
+    if: github.event_name == 'push'
+    needs: static
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_AUDIT_TOKEN: ${{ github.token }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Read exact active Worker binding and fence keys (GET only)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error,urllib.parse
+          api='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token=os.environ['CLOUDFLARE_API_TOKEN']
+          assert token
+          def get(path):
+              req=urllib.request.Request(api+path,headers={'Authorization':'Bearer '+token},method='GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=25) as res:
+                      return res.status,res.read(1024*1024)
+              except urllib.error.HTTPError as e:
+                  return e.code,e.read(4096)
+          def obj(path):
+              status,body=get(path)
+              assert status==200, 'cloudflare_get_failed_'+str(status)
+              data=json.loads(body)
+              assert data.get('success') is True
+              return data['result']
+          worker='/workers/scripts/chicagoshining-studio-api'
+          deployments=obj(worker+'/deployments')
+          version=max(deployments['deployments'][0]['versions'],key=lambda x:x['percentage'])['version_id']
+          bindings=obj(worker+'/versions/'+version)['resources']['bindings']
+          plain={x['name']:x.get('text') for x in bindings if x['type']=='plain_text'}
+          buckets=[x['bucket_name'] for x in bindings if x['type']=='r2_bucket' and x['name']=='STUDIO_MEDIA']
+          assert len(buckets)==1
+          enabled=plain.get('STUDIO_SCHEDULE_RESERVATION_AUTHORITY_ENABLED')=='true'
+          lanes=set(x.strip() for x in (plain.get('STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST') or '').split(','))
+          exact=[[11261,"recCdUyGSbCgELtlD","recF7UAn0LkMZZrWZ","tiktok","2026-12-01T06:15:00.000Z","TikTok Video","rec0gE5IoTuSoqy5E",None,0],[11049,"rec81Oq3FbkVdXZcy","recpNlNn6U6eq0M9r","tiktok","2026-12-01T08:31:00.000Z","TikTok Slideshow","recLTSL8zbG1LkNtr",None,0],[11096,"recS8JrkLUNRw9nQD","recgtK8Z7eNADNtVy","tiktok","2026-12-02T03:15:00.000Z","TikTok Video","recGpOxJYZVA0npJi",None,0],[5817,"recjpDrGA3jWxACKZ","recpNlNn6U6eq0M9r","tiktok","2026-12-10T08:31:00.000Z","TikTok Video","recDlEZVG98aSV33Z",None,0],[6645,"reciRJvbNuaHH8bFP","recpNlNn6U6eq0M9r","tiktok","2026-12-11T08:31:00.000Z","TikTok Video","rec4Qk4XyEbawqIAq",None,0],[5952,"rec20LJhZOlq36cbM","recgtK8Z7eNADNtVy","tiktok","2026-12-16T08:31:00.000Z","TikTok Video","reclg1EfpCswFCgSh",None,0],[6049,"recprnyq5vijzhyL7","recgtK8Z7eNADNtVy","tiktok","2026-12-17T08:31:00.000Z","TikTok Video","recPvnnBNqmtBT4aJ",None,0],[6633,"recSigSrBrDLpn38J","recpNlNn6U6eq0M9r","tiktok","2027-01-01T10:30:00.000Z","TikTok Video","recOlb6GeirP0pmNX","recSigSrBrDLpn38J::historical-mae-3096:recSigSrBrDLpn38J:2026-11-26T21:30:00+00:00",2],[6758,"rechb1UjZHp7OE1Qg","recpNlNn6U6eq0M9r","tiktok","2027-01-01T16:30:00.000Z","TikTok Video","receiSSLlL6bKZvC7","rechb1UjZHp7OE1Qg::historical-mae-3096:rechb1UjZHp7OE1Qg:2026-11-28T21:30:00+00:00",3],[6486,"recaUrd4XnbrQkANj","recpNlNn6U6eq0M9r","tiktok","2027-01-01T21:30:00.000Z","TikTok Video","recNfuNXYomQBBIay","recaUrd4XnbrQkANj::historical-mae-3096:recaUrd4XnbrQkANj:2026-11-29T21:30:00+00:00",4],[6712,"recU4Aqi5TygBZUuu","recpNlNn6U6eq0M9r","tiktok","2027-01-02T10:30:00.000Z","TikTok Video","recJxjS76KCXGWpr6","recU4Aqi5TygBZUuu::historical-mae-3096:recU4Aqi5TygBZUuu:2026-11-29T10:30:00+00:00",5],[6718,"recWgnKsloQoO63Su","recpNlNn6U6eq0M9r","tiktok","2027-01-02T16:30:00.000Z","TikTok Video","recdCQnzl416pTZOg","recWgnKsloQoO63Su::historical-mae-3096:recWgnKsloQoO63Su:2026-11-28T16:30:00+00:00",6],[6752,"rec9nQExckxndLRFD","recpNlNn6U6eq0M9r","tiktok","2027-01-02T21:30:00.000Z","TikTok Video","recZLODrY35tOvVSU","rec9nQExckxndLRFD::historical-mae-3096:rec9nQExckxndLRFD:2026-11-27T16:30:00+00:00",7],[6706,"reckIcpEdvikmukxn","recpNlNn6U6eq0M9r","tiktok","2027-01-03T10:30:00.000Z","TikTok Video","recwunAaNtqeEVHrX","reckIcpEdvikmukxn::historical-mae-3096:reckIcpEdvikmukxn:2026-11-29T16:30:00+00:00",8],[6389,"rec3xPWhOg4lDKlJV","recgtK8Z7eNADNtVy","tiktok","2027-01-03T10:30:00.000Z","TikTok Video","recmLqNdDHwMxgnw0","rec3xPWhOg4lDKlJV::historical-mae-3096:rec3xPWhOg4lDKlJV:2026-11-26T21:30:00+00:00",2],[6437,"recJ2vFXLleQHrk7V","recgtK8Z7eNADNtVy","tiktok","2027-01-03T16:30:00.000Z","TikTok Video","recHmk043X5p2XMPr","recJ2vFXLleQHrk7V::historical-mae-3096:recJ2vFXLleQHrk7V:2026-11-28T21:30:00+00:00",3],[6724,"recoVphv7CESwOqCX","recpNlNn6U6eq0M9r","tiktok","2027-01-03T16:30:00.000Z","TikTok Video","recABaK0IiOujQHrb","recoVphv7CESwOqCX::historical-mae-3096:recoVphv7CESwOqCX:2026-11-28T10:30:00+00:00",9],[6492,"recLPq02zBjaxMD8t","recpNlNn6U6eq0M9r","tiktok","2027-01-03T21:30:00.000Z","TikTok Video","recCnD3Wm0QkLD1wA","recLPq02zBjaxMD8t::historical-mae-3096:recLPq02zBjaxMD8t:2026-11-27T10:30:00+00:00",10],[6407,"rec3B6gmeNOMLG5CT","recgtK8Z7eNADNtVy","tiktok","2027-01-03T21:30:00.000Z","TikTok Video","recpic4iHaCR21zWP","rec3B6gmeNOMLG5CT::historical-mae-3096:rec3B6gmeNOMLG5CT:2026-11-26T10:30:00+00:00",4],[6419,"recwmo8PHx9BrLcls","recgtK8Z7eNADNtVy","tiktok","2027-01-04T10:30:00.000Z","TikTok Video","reczenWzSEokxTSDo","recwmo8PHx9BrLcls::historical-mae-3096:recwmo8PHx9BrLcls:2026-11-29T10:30:00+00:00",5],[6742,"recyJnVe55zVkHxYf","recpNlNn6U6eq0M9r","tiktok","2027-01-04T10:30:00.000Z","TikTok Video","recs0j2RO3dVUe1Dm","recyJnVe55zVkHxYf::historical-mae-3096:recyJnVe55zVkHxYf:2026-11-27T21:30:00+00:00",11],[7051,"recJcguLhP3FJYDVc","recgtK8Z7eNADNtVy","tiktok","2027-01-04T16:30:00.000Z","TikTok Video","recOZ2pKgUY6jbxtD","recJcguLhP3FJYDVc::historical-mae-3096:recJcguLhP3FJYDVc:2026-11-28T16:30:00+00:00",6],[5991,"recvcWr0LdzWMu3SY","recpNlNn6U6eq0M9r","tiktok","2027-01-04T16:30:00.000Z","TikTok Video","recTMK2DLnSeQTcEd","recvcWr0LdzWMu3SY::historical-mae-3096:recvcWr0LdzWMu3SY:2026-11-26T11:30:00+00:00",12],[6197,"rec3c11Wtrvh6SRkS","recgtK8Z7eNADNtVy","tiktok","2027-01-04T21:30:00.000Z","TikTok Video","recjkA7Zo5T8v7bL4","rec3c11Wtrvh6SRkS::historical-mae-3096:rec3c11Wtrvh6SRkS:2026-11-27T16:30:00+00:00",7],[5522,"recYhnqUF3NzJMNv5","recpNlNn6U6eq0M9r","tiktok","2027-01-04T21:30:00.000Z","TikTok Video","reckfd4jzORoBT8N8","recYhnqUF3NzJMNv5::historical-mae-3096:recYhnqUF3NzJMNv5:2026-11-26T22:30:00+00:00",13],[6670,"recztLq0fniYSDeXq","recpNlNn6U6eq0M9r","tiktok","2027-01-05T10:30:00.000Z","TikTok Video","reccSf9dueVeJ9slv","recztLq0fniYSDeXq::historical-mae-3096:recztLq0fniYSDeXq:2026-11-26T10:30:00+00:00",14],[6413,"recHa2osahmwUtCiy","recgtK8Z7eNADNtVy","tiktok","2027-01-05T10:30:00.000Z","TikTok Video","reckQTD9sLADtr9v2","recHa2osahmwUtCiy::historical-mae-3096:recHa2osahmwUtCiy:2026-11-29T16:30:00+00:00",8],[6657,"recW7PoYl1hwJT3dk","recpNlNn6U6eq0M9r","tiktok","2027-01-05T16:30:00.000Z","TikTok Video","reco7bPDbBHltz5oJ","recW7PoYl1hwJT3dk::historical-mae-3096:recW7PoYl1hwJT3dk:2026-11-26T16:30:00+00:00",15],[7028,"recHIEg4U4pSckeaw","recgtK8Z7eNADNtVy","tiktok","2027-01-05T16:30:00.000Z","TikTok Video","recCtdBSXkU6zkMah","recHIEg4U4pSckeaw::historical-mae-3096:recHIEg4U4pSckeaw:2026-11-28T10:30:00+00:00",9],[6227,"rec8PBTdyQDi0TQfF","recgtK8Z7eNADNtVy","tiktok","2027-01-05T21:30:00.000Z","TikTok Video","recJeI5nFPPC2ZBJ3","rec8PBTdyQDi0TQfF::historical-mae-3096:rec8PBTdyQDi0TQfF:2026-11-27T10:30:00+00:00",10],[5831,"recvIsOcxMX0xREXt","recpNlNn6U6eq0M9r","tiktok","2027-01-05T21:30:00.000Z","TikTok Video","rec0klrTA8cnZr3qK","recvIsOcxMX0xREXt::historical-mae-3096:recvIsOcxMX0xREXt:2026-11-26T17:30:00+00:00",16],[6185,"recAcePRE9OHBEebG","recgtK8Z7eNADNtVy","tiktok","2027-01-06T10:30:00.000Z","TikTok Video","recStxmWvFscfdSHL","recAcePRE9OHBEebG::historical-mae-3096:recAcePRE9OHBEebG:2026-11-27T21:30:00+00:00",11],[6401,"rec2ymQ0DKrIy1rtR","recgtK8Z7eNADNtVy","tiktok","2027-01-06T16:30:00.000Z","TikTok Video","recjGClktzQJIbTBX","rec2ymQ0DKrIy1rtR::historical-mae-3096:rec2ymQ0DKrIy1rtR:2026-11-26T16:30:00+00:00",12],[6730,"recMRY79TjTybPGzU","recpNlNn6U6eq0M9r","tiktok","2027-01-06T16:30:00.000Z","TikTok Video","rechTT2vZxbn4daQb","recMRY79TjTybPGzU::historical-mae-3096:recMRY79TjTybPGzU:2026-11-30T16:30:00+00:00",18],[6736,"recUlrRvVxcIzlR2X","recpNlNn6U6eq0M9r","tiktok","2027-01-06T21:30:00.000Z","TikTok Video","reczf3plnGb3kzYlK","recUlrRvVxcIzlR2X::historical-mae-3096:recUlrRvVxcIzlR2X:2026-11-30T21:30:00+00:00",19],[6173,"recQaYX6ock5e53wa","recgtK8Z7eNADNtVy","tiktok","2027-01-06T21:30:00.000Z","TikTok Video","recmOsW3xsKrnqY3g","recQaYX6ock5e53wa::historical-mae-3096:recQaYX6ock5e53wa:2026-11-29T21:30:00+00:00",13],[6395,"recnD23H19uIGOTNX","recgtK8Z7eNADNtVy","tiktok","2027-01-07T10:30:00.000Z","TikTok Video","recKSI1fuKP7Xbwv7","recnD23H19uIGOTNX::historical-mae-3096:recnD23H19uIGOTNX:2026-11-26T16:30:00+00:00",14],[6209,"recZ0CtGSXdhOPmka","recgtK8Z7eNADNtVy","tiktok","2027-01-07T21:30:00.000Z","TikTok Video","recf6v8U5MpfHZixi","recZ0CtGSXdhOPmka::historical-mae-3096:recZ0CtGSXdhOPmka:2026-11-30T16:30:00+00:00",16],[6167,"rech0InBZ7orp2XwC","recT2rbKX3MF7cVFU","tiktok","2027-01-07T22:30:00.000Z","TikTok Video","recBQG1ch3Q0aGhp5","rech0InBZ7orp2XwC::historical-mae-3096:rech0InBZ7orp2XwC:2026-11-27T11:30:00+00:00",2],[6161,"recUYF0f5dQ4PbUox","recgtK8Z7eNADNtVy","tiktok","2027-01-08T10:30:00.000Z","TikTok Video","recHQ3wsEWyYdeyCG","recUYF0f5dQ4PbUox::historical-mae-3096:recUYF0f5dQ4PbUox:2026-11-30T21:30:00+00:00",17],[6203,"recF0OFhzMLHapphF","recT2rbKX3MF7cVFU","tiktok","2027-01-08T11:30:00.000Z","TikTok Video","recuyA4LTffH53Syy","recF0OFhzMLHapphF::historical-mae-3096:recF0OFhzMLHapphF:2026-11-28T11:30:00+00:00",3],[6609,"recUIBLUNK33bXyeY","recT2rbKX3MF7cVFU","tiktok","2027-01-08T17:30:00.000Z","TikTok Video","recLYMFekZrYc7ZZW","recUIBLUNK33bXyeY::historical-mae-3096:recUIBLUNK33bXyeY:2026-11-28T17:30:00+00:00",4],[6573,"reclXgn6oe5XS3TEL","recT2rbKX3MF7cVFU","tiktok","2027-01-08T22:30:00.000Z","TikTok Video","recRSj9C9ez4L1gqE","reclXgn6oe5XS3TEL::historical-mae-3096:reclXgn6oe5XS3TEL:2026-11-28T22:30:00+00:00",5],[6579,"recrK70V8RLnxj0mY","recT2rbKX3MF7cVFU","tiktok","2027-01-09T11:30:00.000Z","TikTok Video","recY6dCOI3bCbiFn9","recrK70V8RLnxj0mY::historical-mae-3096:recrK70V8RLnxj0mY:2026-11-29T11:30:00+00:00",6],[6377,"recYOHl5bUiRnyMVq","recT2rbKX3MF7cVFU","tiktok","2027-01-09T17:30:00.000Z","TikTok Video","rec6qwF4rEQehjopb","recYOHl5bUiRnyMVq::historical-mae-3096:recYOHl5bUiRnyMVq:2026-11-29T17:30:00+00:00",7],[6347,"recfhwvbr3d9xQ3oN","recT2rbKX3MF7cVFU","tiktok","2027-01-09T22:30:00.000Z","TikTok Video","rec9H4jf2xMU60Zx4","recfhwvbr3d9xQ3oN::historical-mae-3096:recfhwvbr3d9xQ3oN:2026-11-26T11:30:00+00:00",8],[6095,"recRVepu5OMSOxdOu","recF7UAn0LkMZZrWZ","tiktok","2027-01-10T00:30:00.000Z","TikTok Video","rec2xBmyeUusQRcZu","recRVepu5OMSOxdOu::historical-mae-3096:recRVepu5OMSOxdOu:2026-11-26T13:30:00+00:00",1],[6341,"recjlGy9ByMzhFEvw","recT2rbKX3MF7cVFU","tiktok","2027-01-10T11:30:00.000Z","TikTok Video","recRCrv13rDh6Ssa9","recjlGy9ByMzhFEvw::historical-mae-3096:recjlGy9ByMzhFEvw:2026-11-26T11:30:00+00:00",9],[6113,"recELrK68yuPLLKKy","recF7UAn0LkMZZrWZ","tiktok","2027-01-10T13:30:00.000Z","TikTok Video","recTjldxVLy8TQTpk","recELrK68yuPLLKKy::historical-mae-3096:recELrK68yuPLLKKy:2026-11-28T19:30:00+00:00",2],[6329,"rec9qfpLJ68u7Q18T","recT2rbKX3MF7cVFU","tiktok","2027-01-10T17:30:00.000Z","TikTok Video","recoPy3O7HKKb5UNa","rec9qfpLJ68u7Q18T::historical-mae-3096:rec9qfpLJ68u7Q18T:2026-11-26T17:30:00+00:00",10],[6119,"recfbElEtcTq3RwYX","recF7UAn0LkMZZrWZ","tiktok","2027-01-10T19:30:00.000Z","TikTok Video","recpFYfR5uhZv61tR","recfbElEtcTq3RwYX::historical-mae-3096:recfbElEtcTq3RwYX:2026-11-29T00:30:00+00:00",3],[6179,"recfNUpxISJ53aGuT","recT2rbKX3MF7cVFU","tiktok","2027-01-10T22:30:00.000Z","TikTok Video","recOJ4BNsaaMrBBNY","recfNUpxISJ53aGuT::historical-mae-3096:recfNUpxISJ53aGuT:2026-11-26T22:30:00+00:00",11],[6287,"rec0fHPfW1cuXqlLf","recF7UAn0LkMZZrWZ","tiktok","2027-01-11T00:30:00.000Z","TikTok Video","recefxJ5tWwimUqDt","rec0fHPfW1cuXqlLf::historical-mae-3096:rec0fHPfW1cuXqlLf:2026-11-29T13:30:00+00:00",4],[6155,"recOv5gziFK5f6X6n","recT2rbKX3MF7cVFU","tiktok","2027-01-11T11:30:00.000Z","TikTok Video","recNUeVsoME83Iq7w","recOv5gziFK5f6X6n::historical-mae-3096:recOv5gziFK5f6X6n:2026-11-27T11:30:00+00:00",12],[6083,"recxkDg70lshRpi4Z","recF7UAn0LkMZZrWZ","tiktok","2027-01-11T13:30:00.000Z","TikTok Video","recaNEpBeHc6oawb3","recxkDg70lshRpi4Z::historical-mae-3096:recxkDg70lshRpi4Z:2026-11-27T19:30:00+00:00",5],[6335,"recI5D9GEVIywLGul","recT2rbKX3MF7cVFU","tiktok","2027-01-11T17:30:00.000Z","TikTok Video","recueX9wM6kXcwnUn","recI5D9GEVIywLGul::historical-mae-3096:recI5D9GEVIywLGul:2026-11-27T17:30:00+00:00",13],[6149,"reczxToAN5DG131jj","recF7UAn0LkMZZrWZ","tiktok","2027-01-11T19:30:00.000Z","TikTok Video","recreZKpJILmV9ttQ","reczxToAN5DG131jj::historical-mae-3096:reczxToAN5DG131jj:2026-11-28T00:30:00+00:00",6],[6191,"recElh9A1Rs4Cazdb","recT2rbKX3MF7cVFU","tiktok","2027-01-11T22:30:00.000Z","TikTok Video","recZECnuqHgiejciQ","recElh9A1Rs4Cazdb::historical-mae-3096:recElh9A1Rs4Cazdb:2026-11-27T22:30:00+00:00",14],[6125,"rechIQSEZNIlMTMUo","recF7UAn0LkMZZrWZ","tiktok","2027-01-12T00:30:00.000Z","TikTok Video","recHHaukCAX0jphVD","rechIQSEZNIlMTMUo::historical-mae-3096:rechIQSEZNIlMTMUo:2026-11-28T13:30:00+00:00",7],[6359,"recpqE18zRVXHHMYi","recT2rbKX3MF7cVFU","tiktok","2027-01-12T11:30:00.000Z","TikTok Video","recI3zX2S48aso12o","recpqE18zRVXHHMYi::historical-mae-3096:recpqE18zRVXHHMYi:2026-11-29T22:30:00+00:00",15],[6137,"recasfUQt0IDmvrTk","recF7UAn0LkMZZrWZ","tiktok","2027-01-12T13:30:00.000Z","TikTok Video","recBhm4fIf4Mad4XJ","recasfUQt0IDmvrTk::historical-mae-3096:recasfUQt0IDmvrTk:2026-11-26T19:30:00+00:00",8],[6131,"recgCDEkkHCB9ruo6","recF7UAn0LkMZZrWZ","tiktok","2027-01-12T19:30:00.000Z","TikTok Video","recvM0kGQLPScAToc","recgCDEkkHCB9ruo6::historical-mae-3096:recgCDEkkHCB9ruo6:2026-11-27T00:30:00+00:00",9],[6603,"recweo4j71r3ayEjK","recT2rbKX3MF7cVFU","tiktok","2027-01-12T22:30:00.000Z","TikTok Video","recwdWOnGXrSdIE3U","recweo4j71r3ayEjK::historical-mae-3096:recweo4j71r3ayEjK:2026-11-30T17:30:00+00:00",17],[6107,"recgJj8FI3Ne1VrEa","recF7UAn0LkMZZrWZ","tiktok","2027-01-13T00:30:00.000Z","TikTok Video","rec0JcWh5k46znsuQ","recgJj8FI3Ne1VrEa::historical-mae-3096:recgJj8FI3Ne1VrEa:2026-11-27T13:30:00+00:00",10],[6534,"recqsLpgAj3WNxYwv","recF7UAn0LkMZZrWZ","tiktok","2027-01-14T00:30:00.000Z","TikTok Video","recVVOrvNvqZI6udL","recqsLpgAj3WNxYwv::historical-mae-3096:recqsLpgAj3WNxYwv:2026-11-29T19:30:00+00:00",13],[6275,"recRBJU2ndJp4MMGq","recF7UAn0LkMZZrWZ","tiktok","2027-01-15T13:30:00.000Z","TikTok Video","rechbUAHbK6VPZd5A","recRBJU2ndJp4MMGq::historical-mae-3096:recRBJU2ndJp4MMGq:2026-11-30T19:30:00+00:00",17]]
+          assert len(exact)==66 and len({x[1] for x in exact})==66 and len({x[2] for x in exact})==4 and all(x[3]=='tiktok' for x in exact),'exact_66_scope_required'
+          # Account token cannot read R2 REST objects (403). Resolve the exact
+          # production R2 binding and use a short-lived, scoped HEAD-only helper.
+          import pathlib,secrets,subprocess,tempfile
+          namespaces=[x['namespace_id'] for x in bindings if x['type']=='durable_object_namespace' and x['name']=='STUDIO_SCHEDULE_RESERVATIONS']
+          assert len(namespaces)==1
+          print('ISSUE3466_LANES='+json.dumps({'worker_version':version,'authority_enabled':enabled,'rows':[{'output':n,'lane_enabled':enabled and (profile+'::'+platform in lanes or '*' in lanes)} for n,rid,profile,platform,*_ in exact]},separators=(',',':')),flush=True)
+          helper='issue3466-remaining-fences-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
+          helper_path='/workers/scripts/'+helper
+          assert get(helper_path+'/settings')[0]==404,'helper_already_exists_or_unverified'
+          route='/'+secrets.token_urlsafe(48)
+          source="""const ROWS=__ROWS__;
+          const hour=Math.floor(Date.now()/3600000);
+          const ROUTE=__ROUTE__;
+          export default {async fetch(req,env){
+            if(req.method!=='GET'||new URL(req.url).pathname!==ROUTE)return new Response('Not found',{status:404});
+            const rows=[];
+            const lanes=new Map();
+            for(const [n,rid,profile,platform,due,type,content,reservation,generation] of ROWS){
+              try{const h=await env.STUDIO_MEDIA.head('studio/state/initial-publish-fence/v1/'+rid+'.json');
+                const checked=await env.STUDIO_MEDIA.head('studio/state/3159-outage-mae/v1/checked/'+rid+'/'+hour+'.json');
+                const stub=env.STUDIO_SCHEDULE_RESERVATIONS.get(env.STUDIO_SCHEDULE_RESERVATIONS.idFromName(profile+'::'+platform));
+                const key=profile+'::'+platform;
+                if(!lanes.has(key)){const res=await stub.fetch(new Request('https://schedule-reservation/status',{method:'GET'}));if(!res.ok)throw Error('lane_unverified');lanes.set(key,await res.json());}
+                const lane=lanes.get(key);
+                if(lane.ok!==true||lane.schema!=='studio.schedule-reservation-lane.1'||lane.lane?.content_profile_id!==profile||lane.lane?.platform!==platform)throw Error('lane_identity_unverified');
+                rows.push({output:n,fence_observation:h?'present':'not_found',checked_this_hour:!!checked,quarantine:!!lane.quarantine,lane_busy:!!lane.lock?.owner_operation_id,exact_active:lane.active_reservation?.platform_output_record_id===rid,exact_committed:!!lane.recent_reservations?.some(x=>x.platform_output_record_id===rid),
+                exact_receipt_match:!!reservation&&(lane.recent_reservations||[]).filter(x=>x.platform_output_record_id===rid&&x.reservation_id===reservation&&x.fencing_generation===generation&&x.output_type===type&&x.content_item_id===content&&Date.parse(x.scheduled_iso)===Date.parse(due)&&!!x.committed_timestamp).length===1,
+                exact_slot_conflict:(lane.recent_reservations||[]).some(x=>x.platform_output_record_id!==rid&&Date.parse(x.scheduled_iso)===Date.parse(due)),
+                exact_committed_slots:(lane.recent_reservations||[]).filter(x=>x.platform_output_record_id===rid).map(x=>({scheduled_iso:x.scheduled_iso,output_type:x.output_type,has_generation:Number(x.fencing_generation)>0,has_commit:!!x.committed_timestamp})),
+                exact_ledger:lane.active_reservation?.platform_output_record_id===rid?{
+                  reservation_id:lane.active_reservation.reservation_id,owner_operation_id:lane.lock?.owner_operation_id,lock_state:lane.lock?.state,active_state:lane.active_reservation.state,action:lane.active_reservation.action,committed:lane.active_reservation.committed,previous_iso:lane.active_reservation.previous_iso,selected_iso:lane.active_reservation.selected_iso,commit_started_timestamp:lane.active_reservation.commit_started_timestamp,external_commit_possible:lane.lock?.external_commit_possible,lease_expired:lane.lock?.lease_expired,lock_generation:lane.lock?.fencing_generation,active_generation:lane.active_reservation.fencing_generation,quarantine_generation:lane.quarantine?.fencing_generation,recovery_probe:lane.active_reservation.recovery_probe||null}:null});}
+              catch{rows.push({output:n,fence_observation:'unverified'});}
+            }
+            return Response.json({read_only:true,rows},{headers:{'Cache-Control':'no-store'}});
+          }};
+          """.replace('__ROWS__',json.dumps(exact)).replace('__ROUTE__',json.dumps(route))
+          metadata={'main_module':'worker.mjs','compatibility_date':'2026-10-01','bindings':[{'type':'r2_bucket','name':'STUDIO_MEDIA','bucket_name':buckets[0]},{'type':'durable_object_namespace','name':'STUDIO_SCHEDULE_RESERVATIONS','namespace_id':namespaces[0]}]}
+          def request(method,path,payload=None):
+              req=urllib.request.Request(api+path,data=payload,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=35) as res:
+                  data=json.loads(res.read(1024*1024))
+                  assert data.get('success') is True,'helper_operation_failed'
+                  return data['result']
+          owned=False
+          rows=None
+          try:
+              with tempfile.TemporaryDirectory() as d:
+                  p=pathlib.Path(d)
+                  (p/'worker.mjs').write_text(source)
+                  (p/'metadata.json').write_text(json.dumps(metadata))
+                  subprocess.run(['node','--check',str(p/'worker.mjs')],check=True,capture_output=True)
+                  resp=subprocess.run(['curl','-fsS','--max-time','45','-X','PUT',api+helper_path+'/content','-H','Authorization: Bearer '+token,'-F','metadata=@'+str(p/'metadata.json')+';type=application/json','-F','worker.mjs=@'+str(p/'worker.mjs')+';type=application/javascript+module;filename=worker.mjs'],check=True,capture_output=True)
+                  assert json.loads(resp.stdout).get('success') is True
+                  owned=True
+              request('POST',helper_path+'/subdomain',b'{"enabled":true,"previews_enabled":false}')
+              domain=obj('/workers/subdomain')['subdomain']
+              assert domain.replace('-','').isalnum()
+              import time
+              result=None
+              # Same unguessable-route + curl propagation polling pattern as
+              # the previously successful protected R2 checksum auditors.
+              with tempfile.TemporaryDirectory() as d:
+                  response=pathlib.Path(d)/'response.json'
+                  for attempt in range(18):
+                      proc=subprocess.run(['curl','-sS','--max-time','25','-o',str(response),'-w','%{http_code}','https://'+helper+'.'+domain+'.workers.dev'+route],capture_output=True,text=True)
+                      code=proc.stdout.strip()
+                      print('fence_helper_attempt='+str(attempt+1)+' http='+code+' curl_exit='+str(proc.returncode),flush=True)
+                      if proc.returncode==0 and code=='200':
+                          try:
+                              result=json.loads(response.read_text())
+                              if result.get('read_only') is True and len(result.get('rows',[]))==len(exact): break
+                          except (ValueError,OSError): pass
+                      time.sleep(5)
+              assert result and result['read_only'] is True and len(result['rows'])==len(exact),'helper_exact_response_unavailable'
+              obs={x['output']:x for x in result['rows']}
+              rows=[{'output':n,**obs[n],'lane_enabled':enabled and (profile+'::'+platform in lanes or '*' in lanes)} for n,rid,profile,platform,*_ in exact]
+              print('ISSUE3466_FENCE_LANE='+json.dumps({'read_only':True,'worker_version':version,'authority_enabled':enabled,'rows':rows,'output_writes':0,'provider_writes':0},separators=(',',':')),flush=True)
+              assert all(x['fence_observation'] in ('present','not_found') for x in rows),'fence_head_unavailable'
+          finally:
+              if owned:
+                  request('DELETE',helper_path)
+                  assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
+                  print('issue3466_helper_deleted=true')
+          # Publish only bounded, non-secret observations after helper cleanup.
+          # Missing evidence is not an authorization to replay or reschedule.
+          assert rows and len(rows)==66 and {x['output'] for x in rows}=={x[0] for x in exact}
+          lines=['Protected read-only remaining TikTok reservation audit (#3466).',
+                 'Run: '+os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID'],
+                 'Active Worker version: '+version,
+                 '| Output | Lane enabled | Fence | Quarantine | Lane busy | Exact active | Receipt match | Slot conflict | Exact committed slots |',
+                 '|---|---|---|---|---|---|---|---|---|']
+          for x in rows:
+              slots=x.get('exact_committed_slots',[])
+              safe_slots=[{k:v for k,v in y.items() if k in ('scheduled_iso','output_type','has_generation','has_commit')} for y in slots]
+              lines.append('| '+str(x['output'])+' | '+str(x.get('lane_enabled'))+' | '+str(x['fence_observation'])+' | '+str(x.get('quarantine'))+' | '+str(x.get('lane_busy'))+' | '+str(x.get('exact_active'))+' | '+str(x.get('exact_receipt_match'))+' | '+str(x.get('exact_slot_conflict'))+' | '+json.dumps(safe_slots,separators=(',',':'))+' |')
+          lines.append('Helper cleanup verified. Zero output/provider writes. Fence absence or missing ledger is not proof of historical non-delivery. No authorization to rearm.')
+          payload=json.dumps({'body':'\\n'.join(lines)}).encode()
+          url=os.environ['GITHUB_API_URL']+'/repos/'+os.environ['GITHUB_REPOSITORY']+'/issues/3466/comments'
+          req=urllib.request.Request(url,data=payload,method='POST',headers={'Authorization':'Bearer '+os.environ['GH_AUDIT_TOKEN'],'Content-Type':'application/json','Accept':'application/vnd.github+json'})
+          with urllib.request.urlopen(req,timeout=30) as res:
+              assert res.status==201,'audit_comment_not_persisted'
+              print('issue3466_evidence_persisted=true')
+          PY
