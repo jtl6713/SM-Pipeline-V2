@@ -1576,6 +1576,8 @@ def main() -> None:
     start_i1_consumer()  # disabled by default; startup fails if the configured spool is not durable
     start_review_dispatch_consumer()  # protected, off by default; bounded and fail-closed
     start_native_gallery_consumer(settings)  # explicitly opt-in C5/C6; fail closed
+    from quality_agent.artifact_release import start_consumer as start_artifact_release_consumer
+    start_artifact_release_consumer()  # Windows canonical runtime only; record-only receipts
     app.run(host=settings["host"], port=settings["port"], debug=False)
 
 
