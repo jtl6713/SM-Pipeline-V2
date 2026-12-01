@@ -81,9 +81,10 @@ BEGIN
    'source_request_link_created',false,'publication_authorized',false,'original_approval_at',x->>'approval','slide_count',cnt));
   UPDATE public.platform_outputs SET selected_assets=manifest,render_clip_list=clips,image_count=cnt,error_messages=target.error_messages||patch,updated_at=clock_timestamp() WHERE id=target.id;
   SELECT * INTO STRICT final_target FROM public.platform_outputs WHERE id=target.id;
-  IF (to_jsonb(final_target)-ARRAY['selected_assets','render_clip_list','image_count','error_messages','updated_at']) IS DISTINCT FROM
-     (to_jsonb(target)-ARRAY['selected_assets','render_clip_list','image_count','error_messages','updated_at'])
+  IF (to_jsonb(final_target)-ARRAY['selected_assets','render_clip_list','selected_assets_text','render_clip_list_text','image_count','error_messages','updated_at']) IS DISTINCT FROM
+     (to_jsonb(target)-ARRAY['selected_assets','render_clip_list','selected_assets_text','render_clip_list_text','image_count','error_messages','updated_at'])
     OR final_target.selected_assets IS DISTINCT FROM manifest OR final_target.render_clip_list IS DISTINCT FROM clips
+    OR final_target.selected_assets_text IS DISTINCT FROM manifest::text OR final_target.render_clip_list_text IS DISTINCT FROM clips::text
     OR final_target.image_count IS DISTINCT FROM cnt OR final_target.error_messages IS DISTINCT FROM target.error_messages||patch
   THEN RAISE EXCEPTION 'unexpected output mutation %',n; END IF;
   out_total:=out_total+1;
