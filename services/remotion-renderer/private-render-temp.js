@@ -30,7 +30,7 @@ async function writeOnce(ledger,file,contents){
 function identity(st){return {dev:String(st.dev),ino:String(st.ino),size:st.size,mtimeMs:st.mtimeMs};}
 function same(a,b){return JSON.stringify(a)===JSON.stringify(b);}
 async function createPrivateRenderTemp(projectDir,jobId){
-    if(typeof jobId!=='string'||!OWNER.test(jobId))throw Error('invalid_private_temp_owner');
+    if(typeof jobId!=='string'||jobId.length!==60||!OWNER.test(jobId))throw Error('invalid_private_temp_owner');
     const project=path.resolve(projectDir);
     await safeDirectory(project,project);
     const root=path.join(project,'managed-render-temp-v1');
@@ -70,7 +70,7 @@ async function collect(dir,root,rows){
 async function cleanupPrivateRenderTemp(projectDir,job,releaseReceipt){
     const out={ok:false,files_removed:0,bytes_removed:0,reason:'private_temp_not_owned',scope:'private_subprocess_temp_only'};
     const jobId=job?.jobId;
-    if(typeof jobId!=='string'||!OWNER.test(jobId)||job.artifactLifecycle!==1||!job.privateTemp)return out;
+    if(typeof jobId!=='string'||jobId.length!==60||!OWNER.test(jobId)||job.artifactLifecycle!==1||!job.privateTemp)return out;
     if(job.status!=='completed'||job.holdsRemotionSlot||job.childPid||job.privateTempChildExited!==true){
         out.reason='private_temp_active_or_unconfirmed';return out;
     }
