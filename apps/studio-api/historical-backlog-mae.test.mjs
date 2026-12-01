@@ -257,6 +257,8 @@ test("historical quarantine requires exact original clocks, stable qualification
  assert.equal(result.ok,true,result.reason);
  assert.equal(result.args.observation,"not_committed");
  assert.equal(result.args.expected_reservation_id,status.lock.reservation_id);
+ const legacy=structuredClone(e);legacy.row.studio_scheduled_at=null;legacy.row.youtube_scheduled_publish_at=null;
+ assert.equal(outageMaeNotCommittedProbe(legacy,status,at,opts).ok,true,"legacy missing mirrors remain unchanged, not invented");
  for(const mutate of [
   (x,l)=>x.row.studio_scheduled_at=l.active_reservation.selected_iso,
   (x,l)=>x.row.youtube_scheduled_publish_at=l.active_reservation.selected_iso,
