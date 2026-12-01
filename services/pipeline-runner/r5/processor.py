@@ -473,14 +473,19 @@ def process_one_output(
                 if (remote.get("id") == file_id and remote.get("trashed") is False
                         and str(remote.get("size")) == str(len(mp4_bytes))
                         and remote.get("md5Checksum") == hashlib.md5(mp4_bytes, usedforsecurity=False).hexdigest()):
-                    remotion.cleanup_job(job_id, filename=str(payload.get("filename") or ""), release={
+                    release={
                         "job_id": job_id, "filename": payload.get("filename"),
                         "output_id": output["id"], "drive_file_id": file_id,
                         "preview_key": preview_key, "sha256": hashlib.sha256(mp4_bytes).hexdigest(),
                         "size_bytes": len(mp4_bytes), "canonical_readback": True, "drive_readback": True,
-                    })
+                    }
+                    from quality_agent.artifact_release import enabled, enqueue
+                    if enabled() and not field_str(output, "Test_Run_ID"):
+                        enqueue({**release,"final_url":drive_link,"drive_md5":hashlib.md5(mp4_bytes,usedforsecurity=False).hexdigest()})
+                    else:
+                        remotion.cleanup_job(job_id,filename=str(payload.get("filename") or ""),release=release)
         except Exception:
-            pass
+            __import__("logging").getLogger("pipeline-runner.quality-artifact-release").warning("QA_ARTIFACT_RELEASE_3498 state=enqueue_or_readback_unverified deletion_authority=false")
     except Exception as exc:
         message = str(exc) or "Render completed, but final Google Drive upload did not complete."
         current, stale_error = _current_or_stale(
