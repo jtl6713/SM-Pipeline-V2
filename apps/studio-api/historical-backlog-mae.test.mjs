@@ -3,7 +3,7 @@ import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-v
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae} from "./historical-backlog-mae.mjs";
 import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
@@ -297,4 +297,18 @@ test("historical cron admits exact quarantine observation using one immutable ti
  });
  assert.equal(result.status,"reconciliation_probe_recorded",result.reason);
  assert.equal(probes,1);assert.equal(schedules,0);assert.equal(writes.length,1);assert.ok(writes[0].includes("/tick/"));
+});
+
+test("historical MAE planning cannot select a near-term slot rejected by the 30-minute pending-commit CAS",()=>{
+ assert.equal(HISTORICAL_MAE_RECOVERY_LEAD_MS,35*60000);
+ for(const platform of ["Instagram","Facebook","YouTube","TikTok"]){
+  const r=fixture();
+  r.platform=platform;
+  r.platform_output_type={Instagram:"Instagram Reel",Facebook:"Facebook Reel",YouTube:"YouTube Short",TikTok:"TikTok Video"}[platform];
+  r.error_messages[HISTORICAL_PROOF].media=historicalSnapshot(r);
+  const clock=Date.parse("2026-11-30T11:06:00Z");
+  const result=planHistoricalMae(entry(r),{...context,nowMs:clock});
+  assert.equal(result.ok,true,result.reason);
+  assert.ok(Date.parse(result.scheduled_for)>clock+35*60000,platform);
+ }
 });
