@@ -136,6 +136,30 @@ def main():
                         failures+=1;append(log,"rollback_unverified",file_id=p["trash_file_id"])
                 emit("ROLLBACK",{"batch_index":index,"attempted":len(moved),"unverified":failures})
                 raise
+def checkpoint(dest):
+    # No provider writes and no journal creation. A partial or conflicting
+    # journal is a hard stop, never a reason to replay a mutation.
+    manifest=load_manifest(dest/("drive-3498-review-"+APPROVED+".json"))
+    completed={}
+    for journal in dest.glob("drive-3498-trash-"+APPROVED+"-batch-*.jsonl"):
+        name=re.fullmatch("drive-3498-trash-"+APPROVED+r"-batch-(\d{3})\.jsonl",journal.name)
+        require(bool(name),"checkpoint_journal_name_invalid")
+        index=int(name[1]);pairs=select_batch(manifest["pairs"],index)
+        require(index not in completed,"checkpoint_duplicate_index")
+        events=[json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+        require(bool(events) and events[-1].get("event")=="verified_complete","prior_batch_incomplete")
+        first,last=events[0],events[-1]
+        size=sum(p["bytes"] for p in pairs)
+        require(first.get("event")=="approved_intent" and first.get("manifest_sha256")==APPROVED and first.get("batch_index")==index and first.get("count")==len(pairs) and first.get("bytes")==size and first.get("action")=="recoverable_trash_only","checkpoint_intent_mismatch")
+        require(last.get("batch_index")==index and last.get("count")==len(pairs) and last.get("bytes")==size,"checkpoint_receipt_mismatch")
+        require([e.get("file_id") for e in events if e.get("event")=="trash_verified"]==[p["trash_file_id"] for p in pairs],"checkpoint_verified_ids_mismatch")
+        require(not any(e.get("event","").startswith("rollback") for e in events),"checkpoint_rollback_requires_review")
+        completed[index]=(len(pairs),size)
+    indices=sorted(completed)
+    require(indices==list(range(len(indices))),"checkpoint_noncontiguous")
+    remaining=list(range(len(indices),(EXPECTED_COUNT+BATCH_SIZE-1)//BATCH_SIZE))
+    return {"manifest_sha256":APPROVED,"completed_indices":indices,"remaining_indices":remaining,"verified_cohort_files":sum(x[0] for x in completed.values()),"verified_cohort_bytes":sum(x[1] for x in completed.values()),"complete":not remaining,"permanent_deleted":0,"read_only":True}
+
 def self_test():
     p={"mime":"image/jpeg","bytes":7,"sha256":"a"*64,"md5":"b"*32,"trash_modified":"date","retain_modified":"date"}
     m={"parents":["folder"],"trashed":False,"mimeType":"image/jpeg","size":"7","sha256Checksum":"a"*64,"md5Checksum":"b"*32,"modifiedTime":"date","shared":False,"capabilities":{"canTrash":True}}
@@ -153,6 +177,7 @@ def self_test():
 if __name__=="__main__":
     try:
         if sys.argv[1:]==["--self-test"]:self_test()
+        elif sys.argv[1:]==["--checkpoint"]:emit("CHECKPOINT",checkpoint(Path.cwd()/"Deployment Logs"/"Asset Purge Review"))
         else:main()
     except Exception as e:
         reason=str(e) if isinstance(e,RuntimeError) and re.fullmatch(r"[a-z0-9_]{1,100}",str(e)) else type(e).__name__
