@@ -1,3 +1,4 @@
+import {runScheduledTikTokInventory} from "./scheduled-tiktok-inventory.mjs";
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
 import {verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner} from "./ordinary-tiktok-photo-guard.mjs";
@@ -19,7 +20,17 @@ async function claim(bucket,key,receipt){
   const found=await bucket.get(key);
   return !!found&&same(JSON.parse(await found.text()),receipt);
 }
-export async function runStagedFreshVideoPublish(env,{ordinaryOnly=false,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),
+export async function runStagedFreshVideoPublish(env,options={}) {
+  if(options.ordinaryOnly===true&&studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)&&env.STUDIO_MEDIA) {
+    // Both routes share the output approval lease and first-provider fence.
+    // Run existing inventory even when the newly approved lane is empty.
+    const ordinary=await runStagedFreshVideoPublishInternal(env,options).catch(()=>({status:"ordinary_admission_unavailable"}));
+    const existing=await runScheduledTikTokInventory(env).catch(()=>({status:"existing_schedule_unavailable"}));
+    return {...ordinary,existing};
+  }
+  return runStagedFreshVideoPublishInternal(env,options);
+}
+async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),
   read=async id=>(await factorySupabaseApprovalRows(env,[id])).get(id),
   reservation=entry=>readScheduleReservationLane(env,{content_profile_id:entry.profileId,platform:entry.row.platform}),
   lock=(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
