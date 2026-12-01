@@ -22,14 +22,20 @@ const time = v => {
 // Positive evidence of the historical November 17 approval-time hold path.
 // Source 596fda00 returns before provider planning after recording this exact
 // note. Never infer this from a missing note, a counter or a clock alone.
-export function exactOriginalScheduledHold(row) {
+export function exactOriginalScheduledHold(row, { existingTikTok = false } = {}) {
   const read=(name,snake)=>field(row,name,snake);
   const note=str(read("Studio_Publish_Dispatch_Note","studio_publish_dispatch_note"));
   const stamp=time(read("Studio_Publish_Dispatch_At","studio_publish_dispatch_at"));
   const due=time(read("Scheduled_Post_Date","scheduled_post_date"));
+  // #3466: exact historical pre-provider hold receipts observed Nov 10–18.
+  // Only the existing TikTok inventory path may opt in; other publisher
+  // contracts keep the original Nov 17 scope. No missing-note inference.
+  const expanded=existingTikTok===true&&read("Platform","platform")==="TikTok"&&["TikTok Video","TikTok Slideshow"].includes(read("Platform_Output_Type","platform_output_type"));
+  const start=Date.parse(expanded?"2026-11-10T00:00:00Z":"2026-11-17T00:00:00Z");
+  const end=Date.parse(expanded?"2026-11-19T00:00:00Z":"2026-11-18T00:00:00Z");
   const match=/^held until (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/.exec(note);
   return !!match&&stamp!==null&&due!==null&&time(match[1])===due&&stamp<due&&
-    stamp>=Date.parse("2026-11-17T00:00:00Z")&&stamp<Date.parse("2026-11-18T00:00:00Z")&&
+    stamp>=start&&stamp<end&&
     Number(read("Studio_Publish_Dispatch_Count","studio_publish_dispatch_count"))===1&&
     Number(read("Publish_Attempt_Count","publish_attempt_count")||0)===0&&
     !present(read("Publish_Hold_Set_At","publish_hold_set_at"))&&
