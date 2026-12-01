@@ -11,6 +11,17 @@ const CLEANUP_PREFIXES = [
   "publish/item12-lifecycle-proof/",
 ];
 const CLEANUP_DENY_PREFIXES = ["studio/previews/branding/"];
+// Exact owner-approved historical keys only (issue #3498). Protect them
+// from ordinary upload, multipart completion and cleanup while the canonical
+// acquisition fence is developed. Never grant deletion via this list.
+const HISTORICAL_FENCE3498 = new Set([
+  "05b7cc036881e25fdf5470a960bee0ea858f04b812371a8fa14cfd03b3995fe8",
+  "45818ff623865c9794aaf1f4de1b6291071537d1b01cee960f47aa13d27ba566",
+  "68a83e74b0ff26de166c8c569398bb1e6ae7a617fe4415b1d61e8dd2076190f5",
+]);
+async function historicalFence3498(key) {
+  return key.startsWith("studio/previews/") && HISTORICAL_FENCE3498.has(await sha256Hex(key));
+}
 const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
 const MAX_LIST = 100;
 const MAX_DELETE = 20;
@@ -32,6 +43,7 @@ export default {
           accepted_methods: ["GET", "PUT", "POST", "DELETE"],
           multipart_actions: ["mpu-create", "mpu-part", "mpu-complete", "mpu-abort"],
           cleanup_prefixes: CLEANUP_PREFIXES,
+          historical_write_fence_3498: {version:1, key_count:HISTORICAL_FENCE3498.size, deletion_authority:false},
           ttl_policy: PUBLISH_TTL_POLICY,
         });
       }
@@ -67,6 +79,12 @@ export default {
       }
 
       const action = String(url.searchParams.get("action") || "").trim();
+      // Cover PUT and every multipart mutation, including in-flight uploads
+      // completing after this version is deployed. GET inventory stays available.
+      if ((request.method === "PUT" || request.method === "POST") &&
+          await historicalFence3498(normalizeKey(url.searchParams.get("key") || ""))) {
+        return json({ok:false,error:"Historical object is fenced for owner-approved review"},409);
+      }
       if (request.method === "POST" && action === "mpu-create") {
         return json(await mpuCreate(bucket, request, url));
       }
@@ -250,6 +268,9 @@ async function deleteObjects(bucket, request, rawKeys, searchParams) {
   }
   const deleted = [];
   if (!dryRun) {
+    for (const key of keys) {
+      if (await historicalFence3498(key)) return {ok:false,error:"Historical object is fenced for owner-approved review",deleted:[]};
+    }
     for (const key of keys) {
       await bucket.delete(key);
       deleted.push(key);
