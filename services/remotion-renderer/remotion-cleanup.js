@@ -5,6 +5,7 @@ const fsp = fs.promises;
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const {cleanupPrivateRenderTemp}=require('./private-render-temp');
 
 const DEFAULT_STALE_HOURS = 72;
 const DEFAULT_TEMP_PROFILE_TTL_HOURS = 24;
@@ -125,6 +126,53 @@ function registerRemotionCleanup(options) {
         return a.length === b.length && crypto.timingSafeEqual(a, b);
     }
 
+    // Serialize private release work in-process; the durable exclusive intent
+    // is the final guard against duplicate mutation or a partial replay.
+    const privateReleaseInFlight=new Set();
+    const privateReleaseStatus=new Map();
+    async function reconcilePrivateRelease(job,receipt){
+        const id=job.jobId;
+        if(privateReleaseInFlight.has(id))return {ok:false,reason:'private_temp_release_busy',files_removed:0,bytes_removed:0};
+        const previous=privateReleaseStatus.get(id);
+        if(previous?.ok||previous?.reason==='private_temp_interrupted_intent')
+            return {...previous,files_removed:0,bytes_removed:0};
+        if(previous&&Date.now()-previous.at<15*60*1000)
+            return {ok:false,reason:'private_temp_backoff',files_removed:0,bytes_removed:0};
+        privateReleaseInFlight.add(id);
+        try{
+            const result=await cleanupPrivateRenderTemp(projectDir,job,receipt);
+            privateReleaseStatus.set(id,{...result,at:Date.now()});
+            await log('QA_REMOTION_PRIVATE_TEMP_3498',result);
+            return result;
+        }finally{privateReleaseInFlight.delete(id);}
+    }
+    async function sweepPrivateReleases(){
+        const summary={scope:'authenticated_private_subprocess_temp',examined:0,released:0,blocked:0,files_removed:0,bytes_removed:0,reasons:{}};
+        // Do not trust directory age or reconstruct release from filenames.
+        // Only jobs owned by this process and an existing authenticated R5
+        // receipt can be eligible. No automatic replay of interrupted intents.
+        for(const job of jobs.values()){
+            if(summary.examined>=4)break;
+            if(!job.privateTemp||job.status!=='completed'||job.holdsRemotionSlot||job.childPid||job.privateTempChildExited!==true)continue;
+            const prior=privateReleaseStatus.get(job.jobId);
+            if(prior?.ok||prior?.reason==='private_temp_interrupted_intent')continue;
+            summary.examined++;
+            let result;
+            try{
+                const receipt=JSON.parse(await fsp.readFile(path.join(projectDir,'artifact-release-receipts-v1',job.jobId+'.json'),'utf8'));
+                if(receipt.version!==1||receipt.job_id!==job.jobId||receipt.filename!==job.filename||receipt.state!=='retained_pending_dependency_fence'||
+                    !/^[a-f0-9]{64}$/.test(receipt.sha256||'')||!Number.isSafeInteger(receipt.size_bytes)||receipt.size_bytes<=0||
+                    !receipt.output_id||!receipt.drive_file_id||!receipt.preview_key)throw Error('invalid_release');
+                result=await reconcilePrivateRelease(job,receipt);
+            }catch{result={ok:false,reason:'private_temp_durable_release_missing',files_removed:0,bytes_removed:0};}
+            summary.reasons[result.reason]=(summary.reasons[result.reason]||0)+1;
+            if(result.ok)summary.released++;else summary.blocked++;
+            summary.files_removed+=result.files_removed||0;
+            summary.bytes_removed+=result.bytes_removed||0;
+        }
+        return summary;
+    }
+
     async function cleanupJob(jobId, requestedFilename, release, token) {
         const result = {
             ok: false, duplicateSafe: true, jobId, removed: [], errors: [],
@@ -173,6 +221,11 @@ function registerRemotionCleanup(options) {
             if (prior !== contents) return retain('conflicting_or_incomplete_receipt');
         } finally {
             if (handle) await handle.close();
+        }
+        // Only new isolated subprocess scratch may be removed. All HTTP
+        // job-assets, props and final MP4 files retain the existing protection.
+        if(job.privateTemp){
+            result.privateTemp=await reconcilePrivateRelease(job,receipt);
         }
         result.ok = true;
         result.reason = 'release_recorded_artifacts_retained';
@@ -302,6 +355,7 @@ function registerRemotionCleanup(options) {
         // The standalone helper is retained for explicit scoped tooling only.
         result.tempProfiles = { removed: 0, errors: 0, reportOnly: true };
 
+        result.privateTempRelease=await sweepPrivateReleases();
         result.ok = result.errors.length === 0 && result.tempProfiles.errors === 0 && result.legacyPublicRenderAssets.errors === 0;
         lastSweep = result;
         await log('Stale sweep completed', {
@@ -312,6 +366,7 @@ function registerRemotionCleanup(options) {
             skippedActive: result.skippedActive.length,
             errors: result.errors.length,
             tempProfiles: result.tempProfiles,
+            privateTempRelease: result.privateTempRelease,
             legacyPublicRenderAssets: result.legacyPublicRenderAssets,
             sweptAt: result.sweptAt,
         });

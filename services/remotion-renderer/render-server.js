@@ -7,6 +7,7 @@ const https = require('https');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { registerRemotionCleanup } = require('./remotion-cleanup');
+const {createPrivateRenderTemp}=require('./private-render-temp');
 const {createAdmissionFence,authorized:authorizeDrain} = require('./remotion-admission-fence');
 const { authoritativeRenderPlan } = require('./authoritative-duration');
 const { verifyFirstFrame } = require('./first-frame-verify');
@@ -164,6 +165,9 @@ app.get('/health', (req, res) => {
             enabled: true,
             legacyReportOnly: true,
             artifactLifecycleV1: true,
+            privateRenderTempV1: true,
+            privateRenderTempEnabled: process.env.REMOTION_PRIVATE_RENDER_TEMP === '1',
+            cleanupAuthorizationConfigured: String(process.env.REMOTION_CLEANUP_TOKEN || '').trim().length >= 32,
             staleHours: remotionCleanup.staleHours,
             sweepIntervalMs: remotionCleanup.sweepIntervalMs,
             lastSweep: remotionCleanup.getLastSweep(),
@@ -1443,6 +1447,7 @@ function runRemotionRender({ jobId, compositionId, filename, propsFilePath }) {
                     cwd: PROJECT_DIR,
                     shell: true,
                     windowsHide: true,
+                    ...(job.privateTemp ? {env:{...process.env,TEMP:job.privateTemp.dir,TMP:job.privateTemp.dir,TMPDIR:job.privateTemp.dir}} : {}),
                 });
                 job.childPid = child.pid || null;
 
@@ -1468,6 +1473,7 @@ function runRemotionRender({ jobId, compositionId, filename, propsFilePath }) {
                     job.exitCode = code;
                     job.updatedAt = nowIso();
                     job.childPid = null;
+                    job.privateTempChildExited = code === 0;
 
                     if (code === 0) {
                         try {
@@ -1521,9 +1527,11 @@ app.get('/status/:jobId', (req, res) => {
         return;
     }
 
+    // Never expose private ownership nonce or absolute temp path.
+    const {privateTemp, ...publicJob} = job;
     res.json({
         found: true,
-        ...job,
+        ...publicJob,
     });
 });
 
@@ -1693,6 +1701,9 @@ app.post('/render', async (req, res) => {
                 job.updatedAt = nowIso();
                 appendLog(job, 'Prepare complete; starting Remotion');
 
+                if (managed && process.env.REMOTION_PRIVATE_RENDER_TEMP === '1') {
+                    job.privateTemp = await createPrivateRenderTemp(PROJECT_DIR,jobId);
+                }
                 await runRemotionRender({
                     jobId,
                     compositionId,
