@@ -74,9 +74,10 @@ class PrivateScratch:
         with self._db() as db:
             db.execute("INSERT INTO scratch(token,state,created_at) VALUES (?,'active',?)",
                        (token, time.time()))
-            # The unique token is never reused, including after cleanup.
-            with path.open("xb"):
-                pass
+        # The reservation is committed before creating the file. A crash
+        # here leaves an active record; never guess that its owner is gone.
+        with path.open("xb"):
+            pass
         return path
 
     def release(self, token: str, *, success: bool):
