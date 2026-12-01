@@ -1,0 +1,30 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {webcrypto} from "node:crypto";
+import {readFileSync} from "node:fs";
+globalThis.crypto ??= webcrypto;
+const source=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
+const {default:worker}=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+const key="studio/previews/fixture.jpg";
+const object={key,size:123,uploaded:new Date("2026-01-01"),etag:"fixture",customMetadata:{}};
+const call=async(bucket,params={},auth=true)=>worker.fetch(new Request("https://fixture.invalid/lifecycle/report?"+new URLSearchParams({prefix:"studio/previews/",...params}),{headers:auth?{"x-pipeline-secret":"fixture-secret"}:{}}),{PUBLISH_BUCKET:bucket,R2_UPLOAD_WORKER_SECRET:"fixture-secret"});
+test("authorized pagination is bounded and GET only",async()=>{
+  const calls=[];
+  const bucket={list:async opts=>{calls.push(opts);return opts.cursor?{objects:[],truncated:false}:{objects:[object],truncated:true,cursor:"opaque/+==="};},delete:async()=>assert.fail("delete called"),put:async()=>assert.fail("put called")};
+  const first=await (await call(bucket)).json();
+  assert.equal(first.count,1);assert.equal(first.objects[0].size,123);assert.equal(first.next_cursor,"opaque/+===");
+  const second=await (await call(bucket,{cursor:first.next_cursor})).json();
+  assert.equal(second.truncated,false);assert.equal(second.next_cursor,null);
+  assert.equal(calls.length,2);assert.equal(calls[0].limit,100);assert.equal(calls[1].cursor,first.next_cursor);
+  assert.equal(calls[1].prefix,"studio/previews/");
+});
+test("auth, prefix and cursor fail closed",async()=>{
+  let calls=0;
+  const bucket={list:async()=>{calls++;return {objects:[],truncated:true,cursor:"same"};}};
+  assert.equal((await call(bucket,{},false)).status,403);
+  assert.equal((await call(bucket,{prefix:"unapproved/"})).status,400);
+  assert.equal((await call(bucket,{cursor:"x".repeat(4097)})).status,400);
+  assert.equal(calls,0);
+  assert.equal((await call(bucket,{cursor:"same"})).status,400);
+  assert.equal((await call({list:async()=>({objects:[],truncated:true})})).status,400);
+});
