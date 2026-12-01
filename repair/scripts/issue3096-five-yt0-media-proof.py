@@ -145,7 +145,12 @@ def main():
                 pro=one("production_request_outputs",{"platform_output_id":"eq."+r["id"]})
                 pr=one("production_requests",{"id":"eq."+pro["production_request_id"]})
                 require(pro["content_item_id"]==r["content_item_id"] and pro["platform"]=="YouTube" and pro["aspect_ratio"]=="9:16" and pro["enabled"] is True and stamp(pr["created_at"])<stamp(m.group(1)) and any(i.get("platform")=="YouTube" and i.get("mapping_type")=="YouTube Short" and i.get("aspect_ratio")=="9:16" for i in pr["output_plan"]["items"]),"original_request_changed")
-                media=video(r,parent,g,m.group(1))
+                # Legacy projection lacks aspect_ratio. Use two independent
+                # original planning sources, never derive intent from decoded bytes.
+                require(r.get("aspect_ratio") is None and (r.get("selected_assets") or {}).get("aspect_ratio")=="9:16" and pro["aspect_ratio"]=="9:16","original_ratio_lineage_changed")
+                media=video({**r,"aspect_ratio":"9:16"},parent,g,m.group(1))
+                media["ratio_provenance"]="original_selection_and_request_output_and_plan"
+                media["canonical_ratio_missing"]=True
                 require(r["publish_asset_url"]==r["studio_preview_url"] and r["output_title"] and r["output_caption"],"original_package_incomplete")
                 require(one("platform_outputs",{"airtable_record_id":"eq."+rid})==r and one("production_request_outputs",{"platform_output_id":"eq."+r["id"]})==pro,"canonical_revision_changed")
                 out.update(verified=True,media=media,record_id=rid,original_approval_at=m.group(1),later_approval_at=a["approved_at"],row_updated_at=r["updated_at"],expected_prior_row_hash=expected,source_request=pr["production_request_id"])
