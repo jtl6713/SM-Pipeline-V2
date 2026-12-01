@@ -3,7 +3,7 @@ import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-v
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry} from "./historical-backlog-mae.mjs";
 import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
@@ -310,5 +310,27 @@ test("historical MAE planning cannot select a near-term slot rejected by the 30-
   const result=planHistoricalMae(entry(r),{...context,nowMs:clock});
   assert.equal(result.ok,true,result.reason);
   assert.ok(Date.parse(result.scheduled_for)>clock+35*60000,platform);
+ }
+});
+
+test("released Story exception is scheduling-only and exact; committed publishing requires eligibility true",()=>{
+ const row=fixture(),sha="79d8aed22cb8798ef26f4525e4c2ace8e23408d393663a0f0788b2e888e2a097";
+ Object.assign(row,{output_number:11196,airtable_record_id:"recoheiAMq2vG48V3",content_profile_id:"3d0d5221-9e53-4513-972c-67b70963a97d",
+ content_item_airtable_id:"rec9qS53G7HDoyCL5",platform:"Instagram",platform_output_type:"Instagram Story",publish_retry_eligible:false,
+ final_file_url:"https://drive.google.com/file/d/1Z-sC7OlYITKvN5GbgtPhxp0HalbL45c6/view",publish_asset_url:null,
+ studio_preview_url:"https://media.chicagoshining.com/studio/previews/recoheiAMq2vG48V3/jobs/job-20261128072256-46060c21.mp4",
+ scheduled_post_date:"2026-11-30T01:23:00Z",studio_scheduled_at:"2026-11-30T01:23:00Z",youtube_scheduled_publish_at:null});
+ const approval={authority:"supabase",actor_provenance:"authenticated_factory_submission",output_record_id:row.airtable_record_id,profile_record_id:profile,request_id:"45cd739a-9cdb-4e1a-bd04-6a96c2e1168e",approved_at:"2026-11-29T17:01:28.880Z",scheduled:true,published:false};
+ const proof=row.error_messages[HISTORICAL_PROOF];row.error_messages={Review_Decision_At:approval.approved_at,SM_Factory_Supabase_Approval_Receipt:approval,
+ Studio_3096_Released_Music_Resolution_v1:{audit_run:"46306529255",approval_request_id:approval.request_id,proof:{verified:true,music_signal_proven:true,voiceover_signal_proven:true,duration_matches_plan:true,frames:300,final_sha256:sha}}};
+ Object.assign(proof,{output_record_id:row.airtable_record_id,original_scheduled_at:row.scheduled_post_date,original_approval_at:approval.approved_at,
+ original_history:structuredClone(row.error_messages),media:historicalSnapshot(row),technical:{...proof.technical,sha256:[sha]}});
+ row.error_messages[HISTORICAL_PROOF]=proof;
+ const exact=r=>{const e=entry(r);e.record.id=r.airtable_record_id;return e;};
+ assert.equal(historicalReleasedStoryRetry(row),true);
+ assert.equal(historicalEvidence(exact(row),at).ok,true);
+ assert.equal(historicalEvidence(exact(row),at,{committed:true}).ok,false);
+ for(const mutate of [r=>r.output_number=11197,r=>r.error_messages.Publish_Started_At="2026-11-01T00:00:00Z",r=>r.error_messages.Studio_3096_Released_Music_Resolution_v1.proof.music_signal_proven=false,r=>r.publish_hold_reason="new hold",r=>r.error_messages[HISTORICAL_PROOF].technical.sha256=["0".repeat(64)]]){
+   const changed=structuredClone(row);mutate(changed);assert.equal(historicalEvidence(exact(changed),at).ok,false);
  }
 });
