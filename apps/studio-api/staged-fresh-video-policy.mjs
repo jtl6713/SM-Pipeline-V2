@@ -160,7 +160,44 @@ function releasedFiveAudioProof(entry){
  p.raw_render_input_hash_equivalence_proved===false&&p.final_sha256===x.sha&&p.music_sha256===x.music_sha&&p.original_voice_sha256===x.voice_sha&&
  ms(p.original_hold_set_at)===ms(x.held)&&ms(p.original_hold_released_at)===ms(x.released)&&ms(p.original_approval_at)===ms(x.approved);
 }
-function releasedAudioProof(entry){return released11261Proof(entry)||releasedFiveAudioProof(entry);}
+// #3466 exact owner-reviewed replacement, not a new Factory approval.
+// The original source hold was formally released before the genuine Factory
+// approval. Only the exact corrected master plus verified immutable preview
+// can use this one historical same-slot admission.
+const METROMOVER_APPROVED_SHA="07d36cb552fd0e051c6c5a0b3ac785ab80f703194de87c29a0d956b80abbfe32";
+const METROMOVER_APPROVED_FILE="1Y-2fbH2bfKZDRusYsf3aKSbuyHgLK3An";
+const METROMOVER_PREVIEW="https://media.chicagoshining.com/studio/previews/rec5Uan8VDPoYosN5/approved-repair/"+METROMOVER_APPROVED_SHA+".mp4";
+const METROMOVER_VOICE="1RZ2Mjg97XOJ9nCfHNkIinRa_JICmQGV2";
+const METROMOVER_VOICE_SHA="3965724e804537538d2a2023cf3e37000f35e400d90d854c013cad3a317a7fcb";
+const METROMOVER_SCENES=[["recz9142WxC5qA5pi","1pqXXgO5S1pozj1ffACqfJbOJdnS04RYQ",0,86],["recrcih1PuLImLHr2","1nG8w5u5G-x0i3lHvxx8MWq-6qwwAcTbe",86,97],["recxaJwmf1psfKSYy","1CKaWsror-Etgm3UvGgjiJ4xQ0bnKEYDe",183,84],["rectS4r7n24u4Vz7T","1ZrQ-uvlXKg6dWx84j9KEpJYtaafyQiTy",267,97],["recHi77HuixtLIYCs","1Ojj9sdYsEFFAMcSmqU60lu2ONbjT0417",364,85],["recBOMT5QwhVc7OgU","10rMP14qiYBchz4HqNr9bs-PxVLllariS",449,96],["reccqlSsdFW4k5rc3","1CYHvul5gwUr8UzUjSTlweVwBaDdczsNj",545,86],["recrod8Yah8rhDDdF","1M847skUYddHF6ckcWmskAxnc608Q-8UP",631,85],["recTOcMAH5ucqbZ8M","19FbkcuscI2eCtm4w8t7jh6HuXD_pFqry",716,96],["recJj7SlRQEWhMuLg","1BiSbCrQvq-PgFpzvKP5rKoZd3gosFmlz",812,88]];
+function releasedMetromoverProof(entry){
+ const r=entry?.row,b=r?.error_messages||{},a=b.SM_Factory_Supabase_Approval_Receipt,p=b.Studio_3466_Metromover_Promotion_Proof_v1,o=b.Studio_3466_Metromover_Owner_Acceptance_v1,c=b.Studio_3466_Metromover_Render_v1;
+ const selected=r?.selected_assets?.selected_clips,render=r?.render_clip_list;
+ const exactSceneOrder=Array.isArray(selected)&&Array.isArray(render)&&
+ JSON.stringify(selected.map(x=>[x.media_asset_record_id,x.google_drive_file_id]))===JSON.stringify(METROMOVER_SCENES.map(x=>x.slice(0,2)))&&
+ JSON.stringify(render.map(x=>[x.mediaAssetRecordId,x.googleDriveFileId,x.startFrame,x.durationFrames]))===JSON.stringify(METROMOVER_SCENES);
+ return r?.output_number===11307&&r.airtable_record_id==="rec5Uan8VDPoYosN5"&&entry.profileId==="recpNlNn6U6eq0M9r"&&
+ r.content_item_airtable_id==="recKTD3ZnQpNxxvgH"&&r.platform==="TikTok"&&r.platform_output_type==="TikTok Video"&&
+ r.publish_hold_reason==null&&r.publish_hold_source==="pipeline"&&r.publish_hold_release_actor==="chatgpt_assistant_owner_requested_release_3017"&&
+ ms(r.publish_hold_set_at)===ms("2026-11-25T04:00:17.177494Z")&&ms(r.publish_hold_released_at)===ms("2026-11-25T20:18:31.176663Z")&&
+ a?.request_id==="c926cf36-e993-42c9-816c-b0366265641f"&&ms(a.approved_at)===ms("2026-11-26T13:21:49.974Z")&&ms(a.approved_at)>ms(r.publish_hold_released_at)&&
+ ms(r.scheduled_post_date)===ms("2026-12-12T08:31:00Z")&&ms(r.studio_scheduled_at)===ms(r.scheduled_post_date)&&
+ r.final_file_url==="https://drive.google.com/file/d/"+METROMOVER_APPROVED_FILE+"/view"&&r.studio_preview_url===METROMOVER_PREVIEW&&
+ r.output_title==="Miami Metromover: A 30-Second Guide"&&r.render_total_frames===900&&r.selected_clip_count===10&&exactSceneOrder&&
+ b.Final_File_ID===METROMOVER_APPROVED_FILE&&b.Voiceover_URL==="https://drive.google.com/uc?id="+METROMOVER_VOICE+"&export=download"&&
+ b.Selected_Music_Media_Asset_ID==="recu1x77Gy50AlYLI"&&
+ o?.creative_accepted===true&&o.source==="owner_chat_review"&&o.factory_submission_claimed===false&&o.file_id===METROMOVER_APPROVED_FILE&&o.sha256===METROMOVER_APPROVED_SHA&&
+ c?.state==="private_review_ready"&&c.video?.file_id===METROMOVER_APPROVED_FILE&&c.video?.sha256===METROMOVER_APPROVED_SHA&&c.audio?.file_id===METROMOVER_VOICE&&c.audio?.sha256===METROMOVER_VOICE_SHA&&
+ c.new_voice_signal_proven===true&&c.old_voice_signal_proven===false&&c.music_signal_proven===true&&c.visual_order_preserved===true&&
+ p?.version==="3466-metromover-promotion-proof-v1"&&p.state==="promoted"&&p.output_record_id===r.airtable_record_id&&p.file_id===METROMOVER_APPROVED_FILE&&p.sha256===METROMOVER_APPROVED_SHA&&
+ p.voice_file_id===METROMOVER_VOICE&&p.voice_sha256===METROMOVER_VOICE_SHA&&p.preview_url===METROMOVER_PREVIEW&&p.bytes===5335660&&
+ p.full_byte_match===true&&p.range_verified===true&&p.frames===900&&p.duration_seconds===30&&p.original_backup_verified===true&&
+ p.stage_commit==="5bd62634beb6edc441a4b7c8dbe77efef104f2bb"&&/^[0-9]+$/.test(String(p.stage_run_id||""))&&p.creative_accepted===true&&p.provider_writes===0&&p.schedule_changed===false&&
+ p.original_final_sha256==="251f1f52afcfccdcb53327c5384b72ba7ae387619258ab99933e7c8113e6eea8"&&
+ ms(p.original_hold_set_at)===ms(r.publish_hold_set_at)&&ms(p.original_hold_released_at)===ms(r.publish_hold_released_at)&&ms(p.original_approval_at)===ms(a.approved_at);
+}
+function releasedHistoricalTikTokProof(entry){return released11261Proof(entry)||releasedFiveAudioProof(entry)||releasedMetromoverProof(entry);}
+
 function authenticatedPreRolloutTikTok(entry,due){
  const r=entry?.row,b=r?.error_messages||{},a=b.SM_Factory_Supabase_Approval_Receipt,approved=ms(a?.approved_at);
  return r?.platform==="TikTok"&&["TikTok Video","TikTok Slideshow"].includes(r.platform_output_type)&&
@@ -171,7 +208,7 @@ function authenticatedPreRolloutTikTok(entry,due){
  Number.isFinite(approved)&&approved<TIKTOK_AUTHENTICATED_PRE_ROLLOUT&&approved<=due&&ms(b.Review_Decision_At)===approved&&
  ms(a.scheduled_for)===due&&ms(r.studio_scheduled_at)===due&&
  Number(b.Studio_Publish_Dispatch_Count||0)===0&&!has(b.Studio_Publish_Dispatch_At)&&
- (!r.publish_hold_set_at&&!r.publish_hold_released_at||releasedAudioProof(entry));
+ (!r.publish_hold_set_at&&!r.publish_hold_released_at||releasedHistoricalTikTokProof(entry));
 }
 // #3466: the original frozen archival record is reconciled once against
 // canonical Supabase. The production runtime never reads the archive.
@@ -222,7 +259,7 @@ export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false
   if(!r||!id(r.airtable_record_id)||entry.record?.id!==r.airtable_record_id||
     !id(entry.profileId)||!id(r.content_item_airtable_id)||!Array.isArray(f.Content_Profile)||f.Content_Profile.length!==1||f.Content_Profile[0]!==entry.profileId||
     r.do_not_publish!==false||r.auto_publish_enabled!==true||r.review_status!=="Approved"||r.output_status!=="Approved for Publishing"||
-    r.publish_method!=="Automated"||r.publish_hold_reason||((r.publish_hold_set_at||r.publish_hold_released_at)&&!(existingTikTok&&releasedAudioProof(entry)))||
+    r.publish_method!=="Automated"||r.publish_hold_reason||((r.publish_hold_set_at||r.publish_hold_released_at)&&!(existingTikTok&&releasedHistoricalTikTokProof(entry)))||
     r.test_run_id||r.published_at||r.platform_post_url||!Number.isFinite(due)||ms(f.Scheduled_Post_Date)!==due||
     f.SM_3159_Outage_MAE_Receipt!=null||f.Studio_Overdue_MAE_Recovery_Receipt!=null||
     !lane?.ok||lane.bypass||lane.quarantine||lane.lane?.content_profile_id!==entry.profileId||
