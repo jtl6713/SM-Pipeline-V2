@@ -6,6 +6,7 @@ import {verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner} from "./ordi
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
 import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
+import {NORMAL_FRESH_GRACE_MS,normalFreshGraceScope} from "./normal-fresh-grace.mjs";
 import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,FRESH_VIDEO_MAX_PER_TICK,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS } from "./staged-fresh-video-policy.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -76,7 +77,15 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   // Exact recovery candidates are already canonical, re-read and fenced
   // below. No date/approval writes and no broad future inventory scan.
   const catchupIds=ordinaryOnly?[]:historicalTikTokCatchupIds(at);
-  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list];
+  // Prioritize the existing five-minute inventory. A separate bounded read
+  // avoids starving normal TikTok or current slots with older candidates.
+  let grace=[];
+  if(!ordinaryOnly){
+    const graceFrom=new Date(Math.max(cutoff,at-NORMAL_FRESH_GRACE_MS)).toISOString();
+    const q="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&published_at=is.null&render_status=eq.Rendered&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&scheduled_post_date=gt."+encodeURIComponent(graceFrom)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&error_messages->SM_Factory_Supabase_Approval_Receipt->>actor_provenance=eq.authenticated_factory_submission&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20";
+    try{const rows=await rest(q);if(Array.isArray(rows)&&rows.length<=20)grace=rows;}catch{/* current slot work remains independent */}
+  }
+  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list,...grace];
   const seen=new Set(),ordinaryResults=[];
   for(const item of candidates){
     if(seen.has(item.airtable_record_id))continue;
@@ -96,16 +105,21 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         const laneTick=ordinaryOnly?ordinaryTikTokTickKey(slot,entry.profileId,entry.row.platform_output_type):tick;
         if(ordinaryOnly&&await bucket.get(laneTick))return {status:"skipped",reason:"ordinary_lane_busy"};
         if(target(entry)!==gate.target||!gate.backends.every(backend))return {status:"skipped",reason:"native_python_route_unverified"};
-        if(!freshVideoReservationMatches(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
+        const ledger=await reservation(entry);
+        if(!freshVideoReservationMatches(entry,ledger))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
+        // Extended ordinary grace never falls back to a legacy slot or rebook.
+        if(normalFreshGraceScope(entry.record)&&now()-gate.due>=300000&&(!ledger.recent_reservations.some(r=>r.platform_output_record_id===id)||ledger.lock?.owner_operation_id||ledger.active_reservation&&ledger.active_reservation.committed!==true))return {status:"skipped",reason:"ordinary_grace_requires_current_committed_reservation"};
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
         if(await bucket.get(key))return {status:"skipped",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
         if(!await owner(entry,gate))return {status:"skipped",reason:"provider_owner_unverified"};
         const latest=await read(id),latestGate=freshVideoEntryGate(latest,now());
+        const latestLedger=await reservation(latest);
         if(!latestGate.ok||latestGate.due<=cutoff||!same(entry.row,latest.row)||entry.profileId!==latest.profileId||
-          !freshVideoReservationMatches(latest,await reservation(latest))||target(latest)!==latestGate.target||
+          !freshVideoReservationMatches(latest,latestLedger)||target(latest)!==latestGate.target||
           !latestGate.backends.every(backend))return {status:"skipped",reason:"authority_changed_before_dispatch"};
         if(latestGate.photoCount&&((!latestGate.ordinaryPhoto&&!nativeEnabled)||!await photoReady(latest,latestGate)))return {status:"skipped",reason:"exact_native_photo_bytes_or_claim_unverified"};
         const enteredAt=now();
+        if(normalFreshGraceScope(latest.record)&&enteredAt-latestGate.due>=300000&&(!latestLedger.recent_reservations.some(r=>r.platform_output_record_id===id)||latestLedger.lock?.owner_operation_id||latestLedger.active_reservation&&latestLedger.active_reservation.committed!==true))return {status:"skipped",reason:"ordinary_grace_requires_current_committed_reservation"};
         if(!ordinaryOnly&&Math.floor(enteredAt/300000)!==slot)return {status:"deferred",reason:"tick_changed"};
         const claimSlot=ordinaryOnly?Math.floor(enteredAt/300000):slot;
         const claimKey=ordinaryOnly?ordinaryTikTokTickKey(claimSlot,entry.profileId,entry.row.platform_output_type):laneTick;
