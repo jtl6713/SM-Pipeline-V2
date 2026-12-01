@@ -125,6 +125,10 @@ export function classifyApprovedPastDueOutput(row,{nowMs=Date.now()}={}) {
   if(/session has been invalidated|log in to www\.facebook\.com|Page Access Token|subject does not have permission to post videos|error validating access token/i.test(nativeErrors)) return assign("F. Meta authentication","User","Reconnect/validate impacted Page and Instagram permissions");
   if(retryAt!==null&&retryAt>nowMs) return assign("H. Cooling down","Studio","Wait until existing retry time; do not shorten");
   if(hasRemote) return assign("N. Existing remote identity","Studio","Authenticated owner-scoped provider readback before any retry");
+  if(platform==="TikTok"&&(/^TTD0_(ROUTE|ASSETS)$/i.test(errorStage)
+      || /^needs asset repair$/i.test(str(read("TikTok_Draft_Status","tiktok_draft_status")))))
+    return assign("V. TikTok approved asset-route repair","Becky + Quality Agent",
+      "Verify exact approved ordered source media, repair only proven route metadata, reconcile provider and dispatch fences, then use the existing verified rearm. Preserve attempts and schedule; no generic retry.");
   // Retry=false/null does not disqualify a genuinely untouched first publish.
   // Reuse the real admission check; never treat this diagnostic as a claim,
   // provider non-delivery proof, or permission to invoke the provider.
