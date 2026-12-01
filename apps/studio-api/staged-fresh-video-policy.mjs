@@ -1,6 +1,7 @@
 import {restoredTikTokPhotoCount} from "./native-tiktok-restored-guard.mjs";
 import {ordinaryTikTokPhotoCount,ordinaryTikTokPhotoMatches} from "./ordinary-tiktok-photo-guard.mjs";
 import {WINDOWS_OUTAGE_RESUMED_AT} from "./windows-outage-control.mjs";
+import {normalFreshGraceScope,NORMAL_FRESH_GRACE_MS} from "./normal-fresh-grace.mjs";
 import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 // #3159 fresh, already-approved video admission. Never a backlog drain.
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -55,7 +56,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&nowMs-due>=(normalFreshGraceScope(record)?NORMAL_FRESH_GRACE_MS:300000))))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;
