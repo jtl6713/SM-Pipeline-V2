@@ -80,13 +80,14 @@ jobs:
             state=$(jq -r '.job.status // empty' /tmp/status.json)
             if [[ "$state" == ok || "$state" == failed ]]; then
               jq -r '.job.log // ""' /tmp/status.json | grep '^FRAMESUP3498_' | tee /tmp/3498-evidence.txt || true
-              test "$state" == ok
+              echo "ops_supervisor_terminal_state=$state job=$job"
+            test "$state" == ok
               grep -q '^FRAMESUP3498_PASS=' /tmp/3498-evidence.txt
               exit 0
             fi
             sleep 5
           done
-          echo 'frame_bootstrap_not_confirmed'
+          echo 'frame_supervisor_not_confirmed'
           exit 1
       - uses: actions/upload-artifact@v4
         if: always()
