@@ -48,7 +48,7 @@ test('temp sweep deletes only stale disposable directories', async () => {
 const {registerRemotionCleanup} = require('./remotion-cleanup');
 
 function fixture() {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'remotion-fence-test-'));
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'remotion-fence-test-')));
     const out = path.join(root, 'out'), props = path.join(root, 'props'), assets = path.join(root, 'assets');
     for (const dir of [out, props, assets]) fs.mkdirSync(dir);
     const jobs = new Map();
