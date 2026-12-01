@@ -120,13 +120,45 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
 // The canonical legacy schedule predates the newer reservation ledger on
 // some lanes. Accept only a real, exact older Factory receipt or the explicit
 // original held-until proof; never synthesize a missing approval or reservation.
+// #3466: genuine authenticated Factory receipts from before ordinary
+// TikTok admission went live. Neither missing provider evidence nor an old
+// approval label alone constitutes authority. Keep the historic same-slot
+// fallback limited to existing TikTok inventory, with the same lane collision
+// check and first-send fence as before.
+const TIKTOK_AUTHENTICATED_PRE_ROLLOUT=Date.parse("2026-11-30T19:00:36Z");
+function released11261Proof(entry){
+ const r=entry?.row,b=r?.error_messages,a=b?.SM_Factory_Supabase_Approval_Receipt,p=b?.Studio_3466_Stale_Music_Hold_Resolution_v1;
+ return r?.output_number===11261&&r.airtable_record_id==="recCdUyGSbCgELtlD"&&entry.profileId==="recF7UAn0LkMZZrWZ"&&
+ r.content_item_airtable_id==="rec0gE5IoTuSoqy5E"&&r.platform==="TikTok"&&r.platform_output_type==="TikTok Video"&&
+ r.publish_hold_reason==null&&r.publish_hold_source==="pipeline"&&r.publish_hold_release_actor==="chatgpt_assistant_owner_requested_release_3017"&&
+ ms(r.publish_hold_set_at)===ms("2026-11-25T02:55:05.917248Z")&&ms(r.publish_hold_released_at)===ms("2026-11-25T20:18:31.152119Z")&&
+ a?.request_id==="7871ea2c-aa48-44f3-be0b-697f11975974"&&ms(a.approved_at)>ms(r.publish_hold_released_at)&&
+ r.final_file_url==="https://drive.google.com/file/d/1Li-6FcUa5UtNHw9MrCKSfBeDJY-7Nh68/view"&&
+ r.studio_preview_url==="https://media.chicagoshining.com/studio/previews/recv2FiOR2Cirmjq2/jobs/job-20261125132612-6ac29309.mp4"&&r.render_total_frames===900&&
+ p?.version==="3466-stale-music-hold-resolution-v1"&&p.audio_proof_run==="46577895066"&&p.duration_verified===true&&
+ p.original_audio_preserved===true&&p.creative_changed===false&&p.schedule_authority_changed===false&&p.provider_writes===0&&
+ p.final_sha256==="25a850c8aec0926f8fbc9bbaaf66ae399864345579ae970767918f22daf749f5"&&
+ ms(p.original_hold_set_at)===ms(r.publish_hold_set_at)&&ms(p.original_hold_released_at)===ms(r.publish_hold_released_at)&&ms(p.original_approval_at)===ms(a.approved_at);
+}
+function authenticatedPreRolloutTikTok(entry,due){
+ const r=entry?.row,b=r?.error_messages||{},a=b.SM_Factory_Supabase_Approval_Receipt,approved=ms(a?.approved_at);
+ return r?.platform==="TikTok"&&["TikTok Video","TikTok Slideshow"].includes(r.platform_output_type)&&
+ a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id)&&
+ a.output_record_id===r.airtable_record_id&&a.profile_record_id===entry.profileId&&Number(a.output_number)===Number(r.output_number)&&
+ a.scheduled===true&&a.published===false&&a.tiktok_forward_schedule==null&&a.tiktok_photo_package==null&&
+ /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(a.request_id||""))&&
+ Number.isFinite(approved)&&approved<TIKTOK_AUTHENTICATED_PRE_ROLLOUT&&approved<=due&&ms(b.Review_Decision_At)===approved&&
+ ms(a.scheduled_for)===due&&ms(r.studio_scheduled_at)===due&&
+ Number(b.Studio_Publish_Dispatch_Count||0)===0&&!has(b.Studio_Publish_Dispatch_At)&&
+ (!r.publish_hold_set_at&&!r.publish_hold_released_at||released11261Proof(entry));
+}
 export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false}={}) {
   const r=entry?.row,f=entry?.record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt;
   const due=ms(r?.scheduled_post_date),approved=ms(a?.approved_at);
   if(!r||!id(r.airtable_record_id)||entry.record?.id!==r.airtable_record_id||
     !id(entry.profileId)||!id(r.content_item_airtable_id)||!Array.isArray(f.Content_Profile)||f.Content_Profile.length!==1||f.Content_Profile[0]!==entry.profileId||
     r.do_not_publish!==false||r.auto_publish_enabled!==true||r.review_status!=="Approved"||r.output_status!=="Approved for Publishing"||
-    r.publish_method!=="Automated"||r.publish_hold_reason||r.publish_hold_set_at||r.publish_hold_released_at||
+    r.publish_method!=="Automated"||r.publish_hold_reason||((r.publish_hold_set_at||r.publish_hold_released_at)&&!(existingTikTok&&released11261Proof(entry)))||
     r.test_run_id||r.published_at||r.platform_post_url||!Number.isFinite(due)||ms(f.Scheduled_Post_Date)!==due||
     f.SM_3159_Outage_MAE_Receipt!=null||f.Studio_Overdue_MAE_Recovery_Receipt!=null||
     !lane?.ok||lane.bypass||lane.quarantine||lane.lane?.content_profile_id!==entry.profileId||
@@ -143,7 +175,7 @@ export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false
     Number.isFinite(approved)&&approved<LEGACY_APPROVAL_CUTOFF&&approved<=due&&
     ms(a.scheduled_for)===due&&ms(r.studio_scheduled_at)===due&&
     (r.platform!=="YouTube"||ms(r.youtube_scheduled_publish_at)===due);
-  return originalHold||legacyReceipt;
+  return originalHold||legacyReceipt||(existingTikTok&&authenticatedPreRolloutTikTok(entry,due));
 }
 export function freshVideoReservationMatches(entry,lane,{existingTikTok=false}={}){
   const r=entry?.row;
