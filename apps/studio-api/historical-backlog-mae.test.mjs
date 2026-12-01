@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -242,4 +242,59 @@ test("#3466 exact committed original TikTok video can enter inbox early only wit
   dispatch:async(_entry,marker)=>{assert.equal(marker.tiktok_inbox_catchup_3466,true);sends++;return {ok:true};},stamp:async()=>{},sourceOk:()=>true};
  const first=await runStagedFreshVideoPublish({STUDIO_MEDIA:bucket},deps);assert.equal(first.status,"dispatch_returned");
  await runStagedFreshVideoPublish({STUDIO_MEDIA:bucket},deps);assert.equal(sends,1);
+});
+
+function historicalQuarantineFixture(){
+ const e=entry(fixture()),r=e.row,op="historical-mae-3096:"+id+":"+r.scheduled_post_date,reservation=id+"::"+op;
+ const lock={state:"Recovery Required",reservation_id:reservation,fencing_generation:14,platform_output_record_id:id,owner_operation_id:op,lease_expired:true,external_commit_possible:true};
+ const active={...lock,content_profile_id:profile,platform:"youtube",output_type:r.platform_output_type,content_item_id:r.content_item_airtable_id,action:"move",committed:false,previous_iso:r.scheduled_post_date,selected_iso:"2026-12-01T14:00:00Z",commit_started_timestamp:new Date(at-600000).toISOString()};
+ return {e,status:{ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:profile,platform:"youtube"},generation:14,lock,active_reservation:active,quarantine:{reservation_id:reservation,fencing_generation:14},recent_reservations:[]}};
+}
+test("historical quarantine requires exact original clocks, stable qualification and no possible committed ledger",()=>{
+ const {e,status}=historicalQuarantineFixture(),opts={historicalBacklog:true};
+ assert.equal(outageMaeNotCommittedProbe(e,status,at).ok,false,"outage-only path cannot admit historical approval");
+ const result=outageMaeNotCommittedProbe(e,status,at,opts);
+ assert.equal(result.ok,true,result.reason);
+ assert.equal(result.args.observation,"not_committed");
+ assert.equal(result.args.expected_reservation_id,status.lock.reservation_id);
+ const legacy=structuredClone(e);legacy.row.studio_scheduled_at=null;legacy.row.youtube_scheduled_publish_at=null;
+ assert.equal(outageMaeNotCommittedProbe(legacy,status,at,opts).ok,true,"legacy missing mirrors remain unchanged, not invented");
+ for(const mutate of [
+  (x,l)=>x.row.studio_scheduled_at=l.active_reservation.selected_iso,
+  (x,l)=>x.row.youtube_scheduled_publish_at=l.active_reservation.selected_iso,
+  (x,l)=>x.row.error_messages[HISTORICAL_RECEIPT]={state:"pending_commit"},
+  (x,l)=>x.row.error_messages.Publish_Attempt_Count++,
+  (x,l)=>x.row.output_caption="new creative",
+  (x,l)=>x.row.error_messages.Instagram_Reel_Container_ID="existing",
+  (x,l)=>l.recent_reservations.push({platform_output_record_id:id}),
+  (x,l)=>l.active_reservation.fencing_generation++,
+  (x,l)=>l.lock.owner_operation_id="other",
+  (x,l)=>l.active_reservation.committed=true,
+  (x,l)=>l.active_reservation.commit_started_timestamp=new Date(at-1000).toISOString()
+ ]){const x=structuredClone(e),l=structuredClone(status);mutate(x,l);assert.equal(outageMaeNotCommittedProbe(x,l,at,opts).ok,false);}
+});
+test("historical reconciliation retains two-probe authority and refuses initial send fence or revision drift",async()=>{
+ const {e,status}=historicalQuarantineFixture(),env={STUDIO_MEDIA:{},STUDIO_3096_HISTORICAL_MAE_ENABLED:"true"};
+ let calls=0,reads=0;
+ const deps={read:async()=>e,readLane:async()=>status,claim:async()=>true,release:async()=>{},lock:async fn=>fn(),fenceExists:async()=>false,
+  reconcile:async args=>{calls++;assert.equal(args.expected_reservation_id,status.lock.reservation_id);throw Object.assign(Error("settling"),{code:"recovery_still_ambiguous"});}};
+ const opts={now:()=>at,historicalBacklog:true};
+ assert.equal((await reconcileOutageMaeQuarantine(env,id,opts,deps)).status,"reconciliation_probe_recorded");
+ assert.equal(calls,1);
+ assert.equal((await reconcileOutageMaeQuarantine(env,id,opts,{...deps,fenceExists:async()=>true})).reason,"prior_fenced_dispatch_requires_provider_reconciliation");
+ assert.equal((await reconcileOutageMaeQuarantine(env,id,opts,{...deps,read:async()=>{reads++;const x=structuredClone(e);if(reads===3)x.row.studio_scheduled_at=status.active_reservation.selected_iso;return x;}})).reason,"overdue_mae_original_state_changed");
+ assert.equal((await reconcileOutageMaeQuarantine({STUDIO_MEDIA:{}},id,opts,deps)).reason,"historical_recovery_disabled");
+ assert.equal(calls,1);
+});
+test("historical cron admits exact quarantine observation using one immutable tick, never a second schedule write",async()=>{
+ const {e,status}=historicalQuarantineFixture(),objects=new Map(),writes=[];let probes=0,schedules=0;
+ const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);writes.push(k);return {};}};
+ const result=await runOutageMaeRebookCron({STUDIO_MEDIA:bucket,STUDIO_3096_HISTORICAL_MAE_ENABLED:"true"},{
+  horizonDays:30,now:()=>at,sourceOk:()=>true,read:async()=>new Map([[id,e]]),laneEnabled:()=>true,
+  rest:async q=>q.includes("error_messages->"+HISTORICAL_PROOF+"=not.is.null")?[{airtable_record_id:id}]:[],
+  readLane:async()=>status,recover:async()=>{schedules++;return {};},
+  reconcileQuarantine:async(rid,opts)=>{assert.equal(rid,id);assert.equal(opts.historicalBacklog,true);probes++;return {status:"reconciliation_probe_recorded"};}
+ });
+ assert.equal(result.status,"reconciliation_probe_recorded",result.reason);
+ assert.equal(probes,1);assert.equal(schedules,0);assert.equal(writes.length,1);assert.ok(writes[0].includes("/tick/"));
 });
