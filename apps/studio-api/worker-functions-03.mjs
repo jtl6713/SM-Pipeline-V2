@@ -6,7 +6,7 @@ import {factorySupabaseApprovalRows} from "./factory-supabase-approval.mjs";
 import { commitCandidateMedia, candidateUploadEligible } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
-import { freshVideoEntryGate, freshVideoRecordGate, freshVideoReservationMatches, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, ordinaryTikTokTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate, freshVideoRecordGate, freshVideoReservationMatches, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, ordinaryTikTokTickKey, freshVideoTickBudget } from "./staged-fresh-video-policy.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
 import {
   airtableAiClassification,
@@ -14617,7 +14617,7 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
   // reservation-bound package, Python route and both durable claims.
   const gate=freshVideoEntryGate(entry,Date.now());
   const budgetIndex=marker?.budget_index??0;
-  if(!Number.isInteger(budgetIndex)||budgetIndex<0||budgetIndex>=FRESH_VIDEO_MAX_PER_TICK||!gate.ok||!env.STUDIO_MEDIA||(!gate.ordinaryTiktok&&env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true")||
+  if(!Number.isInteger(budgetIndex)||budgetIndex<0||budgetIndex>=freshVideoTickBudget(env)||!gate.ok||!env.STUDIO_MEDIA||(!gate.ordinaryTiktok&&env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true")||
       (gate.ordinaryVideo&&Date.now()-gate.due>=300000&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED==="true")||
       !marker||JSON.stringify(marker)!==JSON.stringify(freshVideoMarker(entry,gate,marker.started_ms,budgetIndex))||
       !Number.isFinite(marker.started_ms)||(!gate.ordinaryTiktok&&Math.floor(marker.started_ms/300000)!==Math.floor(Date.now()/300000))||
