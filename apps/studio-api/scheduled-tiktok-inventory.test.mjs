@@ -338,3 +338,77 @@ test("only exact owner-accepted Metromover replacement is eligible in original s
  const prior=acceptedMetromoverFixture();prior.e.record.fields.Publish_Attempt_Count=1;
  assert.equal(existingScheduledTikTokGate(prior.e,prior.at).ok,false);
 });
+
+
+import {verifiedPhotoRouteRepairPlan,repairVerifiedScheduledPhotoRoute} from "./scheduled-tiktok-inventory.mjs";
+function originalPhotoRepairFixture(){
+ const {e,lane}=archivedFutureFixture(),r=e.row,b=r.error_messages;
+ const clip={order:1,media_asset_record_id:"rec00000000000008",google_drive_file_id:"abcdefghijklmno",url:"https://media.chicagoshining.com/studio/previews/lettered/"+r.airtable_record_id+"/0.jpg"};
+ const slideId="rec00000000000009";
+ Object.assign(r,{updated_at:"2026-12-01T11:55:00Z",platform_output_type:"TikTok Slideshow",render_status:"Native Photo Route",image_count:1,selected_clip_count:1,thumbnail_url:clip.url,selected_assets:{selected_clips:[clip]},render_clip_list:[clip],image_output_selected:null,asset_aspect_family:null,tiktok_draft_type:null});
+ e.record.fields.Platform_Output_Type=r.platform_output_type;
+ b.Studio_3466_Archived_Future_Hold_Evidence_v1.output_type=r.platform_output_type;
+ b["Carousel Slides"]=[slideId];
+ b.Studio_3466_Original_Photo_Package_Proof_v1={version:"3466-original-photo-package-v1",workflow_run:"46650997722",workflow_job:"142654826514",merged_commit:"00bb62a4faf6e42e17e754d899fbda99a8e2b7bb",original_approval_preserved:true,original_schedule_preserved:true,provider_writes:0,owner_status:{verified:true,http_status:"200"},photos:[{output:r.output_number,record_id:r.airtable_record_id,order:1,asset_id:clip.media_asset_record_id,drive_file_id:clip.google_drive_file_id,url:clip.url,slide_id:slideId,verified:true,width:1080,height:1920,format:"JPEG",sha256:"a".repeat(64)}]};
+ const slides=[{airtable_record_id:slideId,current_order:1,fields:{PO_Output_ID:[r.output_number],"Platform Output":[r.airtable_record_id],"Review Status":"Final Approved",Shared_Asset_Approved:true,"Final Image URL":clip.url,Asset_9x16_Public_URL:clip.url,Asset_4x5_File_URL:"https://drive.google.com/file/d/"+clip.google_drive_file_id+"/view"}}];
+ const assets=[{airtable_record_id:clip.media_asset_record_id,google_drive_file_id:clip.google_drive_file_id,active:true,do_not_use:false,metadata:{rights_status:"Owned"}}];
+ return {e,lane,slides,assets};
+}
+test("#3466 automatic route repair only fills absent metadata for exact original approved package",()=>{
+ const {e}=originalPhotoRepairFixture();
+ assert.equal(existingScheduledTikTokGate(e,now).reason,"approved_photo_manifest_repair_required");
+ assert.deepEqual(verifiedPhotoRouteRepairPlan(e,now).desired,{image_count:1,selected_clip_count:1,tiktok_9x16_ready_count:1,image_output_selected:true,asset_aspect_family:"9:16",tiktok_draft_type:"Single Photo"});
+ for(const change of [
+  x=>{x.row.error_messages.Publish_Attempt_Count=701;},
+  x=>{x.row.error_messages.Publish_Error_Stage="TTD0_ROUTE";},
+  x=>{x.row.tiktok_draft_status="Failed";},
+  x=>{x.row.image_output_selected=false;},
+  x=>{x.row.image_count=2;},
+  x=>{x.row.error_messages.Image_Publish_Mode="Manual";},
+  x=>{x.row.render_clip_list=[];},
+  x=>{x.row.output_caption="changed";},
+  x=>{x.row.do_not_publish=true;},
+  x=>{x.row.error_messages.Studio_3466_Original_Photo_Package_Proof_v1.photos[0].sha256="invalid";},
+  x=>{x.row.error_messages.Studio_3466_Automatic_Photo_Route_Repair_v1={};},
+ ]){
+  const {e:x}=originalPhotoRepairFixture();change(x);
+  assert.equal(verifiedPhotoRouteRepairPlan(x,now),null);
+ }
+});
+test("#3466 repair adapter writes metadata once, not approval, schedule or provider state",async()=>{
+ const {e,lane,slides,assets}=originalPhotoRepairFixture(),writes=[];
+ let current=structuredClone(e);
+ const rest=async(q,opts)=>{
+  if(opts?.method==="PATCH"){
+   writes.push(opts.body);assert.match(q,/updated_at=eq\./);assert.match(q,/scheduled_post_date=eq\./);
+   current.row={...current.row,...opts.body};
+   Object.assign(current.record.fields,{Image_Publish_Mode:opts.body.error_messages.Image_Publish_Mode,Image_Output_Type:opts.body.error_messages.Image_Output_Type});
+   return [{id:e.row.id}];
+  }
+  if(q.startsWith("carousel_slides?"))return structuredClone(slides);
+  if(q.startsWith("media_assets?"))return structuredClone(assets);
+  if(q.startsWith("tiktok_handoff_claims?"))return [];
+  throw Error("unexpected query");
+ };
+ const deps={rest,read:async()=>structuredClone(current),bucket:{get:async()=>null},owner:async()=>true,reservation:async()=>lane,now:()=>now,checkBytes:async()=>true};
+ const out=await repairVerifiedScheduledPhotoRoute(e,deps);
+ assert.equal(out.status,"photo_route_metadata_repaired");assert.equal(out.provider_writes,0);
+ assert.equal(writes.length,1);
+ for(const k of ["scheduled_post_date","studio_scheduled_at","review_status","publish_status","tiktok_draft_status","output_status","selected_assets","render_clip_list","publish_retry_eligible"])assert.equal(Object.hasOwn(writes[0],k),false,k);
+ assert.equal(existingScheduledTikTokGate(current,now).ok,true);
+ assert.equal((await repairVerifiedScheduledPhotoRoute(current,deps)).ok,false);assert.equal(writes.length,1);
+});
+test("#3466 route repair denies uncertain provider history, changed source, owner or bytes",async()=>{
+ for(const mode of ["claim","fence","owner","reservation","media","bytes","revision"]){
+  const {e,lane,slides,assets}=originalPhotoRepairFixture();let writes=0;
+  const rest=async(q,opts)=>{
+   if(opts?.method==="PATCH"){writes++;throw Error("unexpected mutation");}
+   if(q.startsWith("carousel_slides?"))return mode==="media"?[]:slides;
+   if(q.startsWith("media_assets?"))return assets;
+   if(q.startsWith("tiktok_handoff_claims?"))return mode==="claim"?[{}]:[];
+   throw Error("unexpected query");
+  };
+  const got=await repairVerifiedScheduledPhotoRoute(e,{rest,read:async()=>mode==="revision"?{...e,row:{...e.row,updated_at:due}}:e,bucket:{get:async()=>mode==="fence"?{}:null},owner:async()=>mode!=="owner",reservation:async()=>mode==="reservation"?{ok:false}:lane,now:()=>now,checkBytes:async()=>mode!=="bytes"});
+  assert.equal(got.ok,false,mode);assert.equal(writes,0,mode);
+ }
+});
