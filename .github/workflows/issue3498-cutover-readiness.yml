@@ -9,6 +9,9 @@ permissions:
   contents: read
 jobs:
   public-readiness:
+    # Live connectivity is an operational gate, not a source-code regression.
+    # Run on main; a failure still blocks the separate controlled cutover.
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -32,6 +35,21 @@ jobs:
           admission=h.get('admissionFence') or {}
           result={'version':version,'counts':counts,'job_map_count':len(jobs),'idle_snapshot':all(v==0 for v in counts.values()),'admission_fence_v1':admission.get('version')==1,'artifact_lifecycle_v1':cleanup.get('artifactLifecycleV1') is True,'private_temp_v1':cleanup.get('privateRenderTempV1') is True,'private_temp_enabled':cleanup.get('privateRenderTempEnabled') is True,'cleanup_auth_configured':cleanup.get('cleanupAuthorizationConfigured') is True,'read_only':True,'deployment_authorized_by_snapshot':False}
           print('REMOTION3498_READINESS='+json.dumps(result,separators=(',',':')))
+          PY
+  readiness-contract:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify production probe remains fail closed and read only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path('.github/workflows/issue3498-cutover-readiness.yml').read_text().split('  readiness-contract:',1)[0]
+          assert 'curl --fail ' in s
+          assert "assert h.get('ok') is True" in s
+          assert "'deployment_authorized_by_snapshot':False" in s
+          assert "if: github.event_name == 'push'" in s
+          assert 'continue-on-error' not in s
           PY
   path-security:
     runs-on: ubuntu-24.04
