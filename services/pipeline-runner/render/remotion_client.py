@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+import os
 
 import requests
 
@@ -28,7 +29,7 @@ class RemotionClient:
     def post_render(self, payload: dict[str, Any]) -> dict[str, Any]:
         response = requests.post(
             f"{self._base_url}/render",
-            json=payload,
+            json={**payload, "artifactLifecycle": 1},
             headers={"Content-Type": "application/json"},
             timeout=300,
         )
@@ -54,11 +55,22 @@ class RemotionClient:
         response.raise_for_status()
         return response.content
 
-    def cleanup_job(self, job_id: str, *, filename: str | None = None) -> None:
+    def cleanup_job(self, job_id: str, *, filename: str | None = None, release: dict | None = None) -> None:
         url = f"{self._base_url}/cleanup/{job_id}"
         body = {"filename": filename} if filename else {}
+        # Old renderers interpret any request as permission to remove bytes.
+        # Never invoke that endpoint until its fail-closed capability is live.
         try:
-            requests.post(url, json=body, timeout=120)
-        except requests.RequestException:
+            health = self.get_health()
+            if not (health.get("cleanup") or {}).get("artifactLifecycleV1"):
+                return
+            if not release:
+                return
+            token = os.getenv("REMOTION_CLEANUP_TOKEN", "").strip()
+            if len(token) < 32:
+                return
+            body["release"] = release
+            requests.post(url, json=body, headers={"Authorization": "Bearer " + token}, timeout=120)
+        except (requests.RequestException, RuntimeError, ValueError):
             # Cleanup is best-effort; Make also tolerates failures here.
             return

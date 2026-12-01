@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from datetime import datetime, timezone
 from typing import Any
 
@@ -459,7 +460,27 @@ def process_one_output(
                 **preview,
             }
 
-        remotion.cleanup_job(job_id, filename=field_str(committed, "Output_Filename") or field_str(current, "Output_Filename") or None)
+        # A release is optional housekeeping and must never reverse a durable
+        # finalization. Exact canonical and provider readback is required.
+        try:
+            committed_identity = (field_str(committed, "Remotion_Job_ID") == job_id
+                and field_str(committed, "Final_File_ID") == file_id
+                and field_str(committed, "Final_File_URL") == drive_link
+                and field_str(committed, "Studio_Preview_R2_Key") == preview_key
+                and field_str(committed, "Final_File_Storage_Status") == "Uploaded")
+            if committed_identity and preview_key and payload.get("artifactLifecycle") == 1:
+                remote = drive.get_file(file_id, fields="id,size,md5Checksum,trashed")
+                if (remote.get("id") == file_id and remote.get("trashed") is False
+                        and str(remote.get("size")) == str(len(mp4_bytes))
+                        and remote.get("md5Checksum") == hashlib.md5(mp4_bytes, usedforsecurity=False).hexdigest()):
+                    remotion.cleanup_job(job_id, filename=str(payload.get("filename") or ""), release={
+                        "job_id": job_id, "filename": payload.get("filename"),
+                        "output_id": output["id"], "drive_file_id": file_id,
+                        "preview_key": preview_key, "sha256": hashlib.sha256(mp4_bytes).hexdigest(),
+                        "size_bytes": len(mp4_bytes), "canonical_readback": True, "drive_readback": True,
+                    })
+        except Exception:
+            pass
     except Exception as exc:
         message = str(exc) or "Render completed, but final Google Drive upload did not complete."
         current, stale_error = _current_or_stale(
