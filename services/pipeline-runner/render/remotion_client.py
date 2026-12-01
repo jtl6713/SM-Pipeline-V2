@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 import os
+import logging
+
+logger = logging.getLogger(__name__)
 
 import requests
 
@@ -56,21 +59,39 @@ class RemotionClient:
         return response.content
 
     def cleanup_job(self, job_id: str, *, filename: str | None = None, release: dict | None = None) -> None:
+        # Ordinary retry/cancel cleanup is never physical deletion authority.
+        if not release:
+            return
+        def report(reason: str) -> None:
+            logger.info("QA_REMOTION_RELEASE_3498 reason=%s deletion_authority=false", reason)
         url = f"{self._base_url}/cleanup/{job_id}"
         body = {"filename": filename} if filename else {}
-        # Old renderers interpret any request as permission to remove bytes.
-        # Never invoke that endpoint until its fail-closed capability is live.
         try:
             health = self.get_health()
             if not (health.get("cleanup") or {}).get("artifactLifecycleV1"):
-                return
-            if not release:
+                report("renderer_capability_missing")
                 return
             token = os.getenv("REMOTION_CLEANUP_TOKEN", "").strip()
             if len(token) < 32:
+                report("runner_cleanup_token_missing")
                 return
             body["release"] = release
-            requests.post(url, json=body, headers={"Authorization": "Bearer " + token}, timeout=120)
+            response = requests.post(url, json=body, headers={"Authorization": "Bearer " + token},
+                                     timeout=120, allow_redirects=False)
+            if not response.ok or response.status_code != 200:
+                report("release_http_unverified")
+                return
+            receipt = response.json()
+            if (isinstance(receipt, dict) and receipt.get("ok") is True
+                    and receipt.get("jobId") == job_id and receipt.get("retained") is True
+                    and receipt.get("reason") == "release_recorded_artifacts_retained"
+                    and receipt.get("removed") == []):
+                report("durable_release_recorded_retained")
+            else:
+                # Only fixed reason categories. Never print raw response,
+                # provider ID, URL, credential or render payload.
+                reason = receipt.get("reason") if isinstance(receipt, dict) else None
+                report("renderer_cleanup_token_unverified" if reason == "cleanup_authorization_unavailable"
+                       else "release_not_verified")
         except (requests.RequestException, RuntimeError, ValueError):
-            # Cleanup is best-effort; Make also tolerates failures here.
-            return
+            report("release_transport_unavailable")
