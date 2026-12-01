@@ -74,3 +74,55 @@ export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>f
   if(!saved)return {status:"unavailable",reason:"receipt_not_persisted"};
   return summary;
 }
+
+/** #3159 measure newly crossed scheduled deadlines still unresolved at scan.
+ * This is a bounded canonical operational indicator, NOT Home count parity
+ * and NOT proof of every transient exception between observations.
+ */
+export const PRE_DUE_CROSSING_KEY="studio/state/predue-readiness-v1/crossing.json";
+const CROSSING_MINUTES=15, MAX_GAP_MS=60*60000;
+export async function runPreDueCrossingEvidence({read,bucket,now=Date.now,healthy=()=>false}={}){
+  if(typeof read!=="function"||!bucket?.get||!bucket?.put||!healthy())return {status:"unavailable"};
+  const at=now();if(!Number.isFinite(at))return {status:"unavailable"};
+  const object=await bucket.get(PRE_DUE_CROSSING_KEY);
+  let previous=null;
+  if(object){
+    try{previous=JSON.parse(await object.text());}catch{return {status:"unavailable",reason:"prior_receipt_invalid"};}
+    if(previous?.version!==1||!Number.isFinite(ms(previous.checked_at))||ms(previous.checked_at)>=at||
+      !Array.isArray(previous.recent_windows)||previous.recent_windows.length>96)
+      return {status:"unavailable",reason:"prior_receipt_invalid"};
+  }
+  const priorAt=ms(previous?.checked_at),gap=Number.isFinite(priorAt)&&at-priorAt>MAX_GAP_MS;
+  const from=previous&&!gap?priorAt:at-CROSSING_MINUTES*60000;
+  const fields=["airtable_record_id","output_number","content_profile_id","platform","review_status","output_status",
+    "publish_status","auto_publish_enabled","do_not_publish","test_run_id","published_at","platform_post_url",
+    "scheduled_post_date","studio_scheduled_at","publish_hold_reason"];
+  const q=new URLSearchParams({select:fields.join(","),review_status:"eq.Approved",output_status:"eq.Approved for Publishing",
+    auto_publish_enabled:"eq.true",do_not_publish:"eq.false",test_run_id:"is.null",published_at:"is.null",
+    publish_status:"not.in.(Published,Failed)",scheduled_post_date:"gt."+new Date(from).toISOString(),
+    and:"(scheduled_post_date.lte."+new Date(at).toISOString()+")",
+    or:"(platform_post_url.is.null,platform_post_url.eq.)",order:"scheduled_post_date.asc,airtable_record_id.asc",limit:String(LIMIT+1)});
+  const rows=await read("platform_outputs?"+q.toString());
+  if(!Array.isArray(rows)||rows.length>LIMIT||!healthy())return {status:"unavailable",reason:"scope_incomplete_or_circuit"};
+  const ids=new Set(),items=[];
+  for(const r of rows){
+    const due=ms(r.scheduled_post_date);
+    if(!Number.isFinite(due)||due<=from||due>at||!/^rec[A-Za-z0-9]{14}$/.test(r.airtable_record_id||"")||
+      ids.has(r.airtable_record_id)||!Number.isSafeInteger(r.output_number)||r.output_number<=0||
+      !r.content_profile_id||!profiles.has(r.platform)||r.review_status!=="Approved"||
+      r.output_status!=="Approved for Publishing"||r.auto_publish_enabled!==true||r.do_not_publish!==false||
+      r.test_run_id||r.published_at||r.platform_post_url||/published|posted|failed/i.test(r.publish_status||""))
+      return {status:"unavailable",reason:"scope_or_identity_changed"};
+    ids.add(r.airtable_record_id);
+    items.push({id:r.airtable_record_id,output:r.output_number,profile:r.content_profile_id,platform:r.platform,
+      due:r.scheduled_post_date,held:!!r.publish_hold_reason,clock_matches:ms(r.studio_scheduled_at)===due});
+  }
+  const window={from_exclusive:new Date(from).toISOString(),through_inclusive:new Date(at).toISOString(),
+    observed_unresolved_crossings:items.length,coverage:gap?"gap_before_window":previous?"continuous_scan_windows":"initial_window"};
+  const receipt={version:1,status:"unresolved_deadline_crossings_only",checked_at:window.through_inclusive,window,
+    recent_windows:[...(previous?.recent_windows||[]).slice(-95),window],items,
+    home_count_parity:false,all_arrivals_proved:false,publication_authorized:false,output_writes:0,provider_writes:0};
+  if(!healthy())return {status:"unavailable",reason:"circuit"};
+  const saved=await bucket.put(PRE_DUE_CROSSING_KEY,JSON.stringify(receipt),{httpMetadata:{contentType:"application/json"}});
+  return saved?{...window,status:receipt.status,home_count_parity:false,all_arrivals_proved:false}:{status:"unavailable",reason:"receipt_not_persisted"};
+}
