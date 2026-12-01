@@ -4,6 +4,30 @@ from typing import Any
 
 
 TIKTOK_DUPLICATE_SLIDES = "QA-TT-DUPLICATE-SLIDES"
+TIKTOK_MISSING_ROUTE = "QA-TT-MISSING-ROUTE-v1"
+
+
+def detect_tiktok_missing_route(
+    *, photo_route: bool, video_route: bool,
+) -> dict[str, Any] | None:
+    """Classify deterministic TTD0 route failure without granting rearm authority."""
+    if photo_route or video_route:
+        return None
+    return {
+        "id": TIKTOK_MISSING_ROUTE,
+        "platform": "TikTok",
+        "stage": "TTD0_ROUTE",
+        "action": "verify_and_restore_exact_approved_asset_route",
+        "auto_repair_safe": False,
+        "requires": [
+            "fresh_canonical_output_and_approval",
+            "exact_approved_ordered_assets",
+            "validated_route_metadata_and_media_bytes",
+            "provider_and_fence_reconciliation",
+            "explicit_fenced_rearm_preserving_attempt_history",
+        ],
+    }
+
 PROMOTED_PROFILE_DRIFT = "QA-PROMOTED-PROFILE-DRIFT"
 
 
