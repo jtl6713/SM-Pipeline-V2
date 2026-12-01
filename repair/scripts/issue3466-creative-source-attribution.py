@@ -173,6 +173,7 @@ def image_vectors(path):
 def scene_audit(video,client,td):
     candidates={}
     rights={}
+    hashes={}
     for rid in ASSETS:
         a=read("media_assets",{"airtable_record_id":"eq."+rid,"select":"airtable_record_id,asset_name,active,do_not_use,asset_status,google_drive_file_id,metadata","limit":2})
         require(a["metadata"].get("content_profile_airtable_id")=="recgtK8Z7eNADNtVy","source_profile_changed")
@@ -181,23 +182,31 @@ def scene_audit(video,client,td):
         require(str(mime).startswith("image/") and 0<len(data)<=30*1024*1024,"source_image_invalid")
         path=Path(td)/(rid+".jpg");path.write_bytes(data)
         candidates[rid]=image_vectors(path)
+        hashes[rid]=hashlib.sha256(data).hexdigest()
         rights[rid]={"name":a["asset_name"],"do_not_use":a["do_not_use"],"active":a["active"],"rights":a["metadata"].get("rights_status")}
     require(rights[QUARANTINED]["do_not_use"] is True,"quarantine_changed")
-    raw=pixels(video,f"fps=2,scale={W}:{H}:flags=area,format=gray")
-    require(len(raw)%SIZE==0 and 55<=len(raw)//SIZE<=61,"frame_sample_count_invalid")
+    groups={}
+    for rid,digest in hashes.items():groups.setdefault(digest,[]).append(rid)
+    # Collapse only cryptographically identical bytes, never merely similar images.
+    unique={}
+    for digest,ids in groups.items():
+        representative=sorted(ids,key=lambda rid:(rights[rid]["do_not_use"] is True,rid))[0]
+        unique[representative]=candidates[representative]
+    raw=pixels(video,f"fps=30,scale={W}:{H}:flags=area,format=gray")
+    require(len(raw)==900*SIZE,"frame_sample_count_invalid")
     frames=[]
     for i in range(len(raw)//SIZE):
         v=norm(raw[i*SIZE:(i+1)*SIZE])
-        ranked=sorted(((max(score_image(v,t) for t in vectors),rid) for rid,vectors in candidates.items() if vectors),reverse=True)
+        ranked=sorted(((max(score_image(v,t) for t in vectors),rid) for rid,vectors in unique.items() if vectors),reverse=True)
         (best,rid),(second,_)=ranked[:2]
         confident=best>=.85 and best-second>=.035
-        frames.append({"t":i/2,"asset":rid if confident else None,"best":rid,"score":round(best,4),"margin":round(best-second,4)})
+        frames.append({"frame":i,"asset":rid if confident else None,"best":rid,"score":round(best,4),"margin":round(best-second,4)})
     ordered=[]
     for f in frames:
         if not ordered or ordered[-1]["asset"]!=f["asset"]:
-            ordered.append({"from":f["t"],"to":f["t"]+.5,"asset":f["asset"]})
-        else:ordered[-1]["to"]=f["t"]+.5
-    return {"samples":len(frames),"confident_samples":sum(bool(f["asset"]) for f in frames),"quarantined_confident_samples":sum(f["asset"]==QUARANTINED for f in frames),"quarantined_top_samples":sum(f["best"]==QUARANTINED for f in frames),"ordered_sample_segments":ordered,"candidates":rights,"frame_evidence":frames,"exact_manifest_recovered":False}
+            ordered.append({"start_frame":f["frame"],"end_frame":f["frame"]+1,"asset":f["asset"]})
+        else:ordered[-1]["end_frame"]=f["frame"]+1
+    return {"samples":len(frames),"confident_samples":sum(bool(f["asset"]) for f in frames),"quarantined_confident_samples":sum(f["asset"]==QUARANTINED for f in frames),"quarantined_top_samples":sum(f["best"]==QUARANTINED for f in frames),"ordered_sample_segments":ordered,"candidates":rights,"source_sha256":hashes,"byte_identical_source_groups":[ids for ids in groups.values() if len(ids)>1],"minimum_score":min(f["score"] for f in frames),"minimum_margin":min(f["margin"] for f in frames),"exact_manifest_recovered":False}
 def main():
     import requests
     from dotenv import load_dotenv
