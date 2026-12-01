@@ -109,7 +109,12 @@ try {
  $stage='report'
  if($results.Count -ne 3 -or $script:gets -ne 15){throw 'incomplete_provider_evidence'}
  $report=@{read_only=$true;provider_writes=0;output_writes=0;publish_calls=0;retry_authorized=$false;nonpublication_proved=$false;graph_gets=$script:gets;outputs=$results}
- Write-Output ('ISSUE3096_THREE_IG_CONTAINER_AUDIT='+($report|ConvertTo-Json -Depth 8 -Compress))
+ $bytes=[Text.Encoding]::UTF8.GetBytes(($report|ConvertTo-Json -Depth 8 -Compress))
+ $memory=New-Object IO.MemoryStream
+ $gzip=New-Object IO.Compression.GZipStream($memory,[IO.Compression.CompressionMode]::Compress,$true)
+ try{$gzip.Write($bytes,0,$bytes.Length)}finally{$gzip.Dispose()}
+ try{$encoded=[Convert]::ToBase64String($memory.ToArray())}finally{$memory.Dispose()}
+ [Console]::WriteLine('ISSUE3096_THREE_IG_CONTAINER_FRAME='+$encoded)
 } catch {
  # Do not print raw exception text, request headers or credentials.
  $reason=[string]$_.Exception.Message
