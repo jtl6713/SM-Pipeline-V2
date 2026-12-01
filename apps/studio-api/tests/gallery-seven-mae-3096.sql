@@ -7,7 +7,8 @@ ALTER TABLE public.platform_outputs ADD COLUMN render_clip_list_text text GENERA
 CREATE TABLE public.carousel_slides(airtable_record_id text PRIMARY KEY,current_order integer,deleted_from_carousel boolean,fields jsonb,ig_child_container_id text,updated_at timestamptz);
 CREATE TABLE public.media_assets(airtable_record_id text PRIMARY KEY,active boolean,do_not_use boolean,asset_status text,google_drive_file_id text,metadata jsonb);
 GRANT SELECT,UPDATE ON public.carousel_slides TO service_role;
-GRANT SELECT ON public.media_assets TO service_role;
+-- Match independently verified production service_role permissions for SELECT FOR SHARE.
+GRANT SELECT,UPDATE ON public.media_assets TO service_role;
 \ir ../migrations/20261201_gallery_seven_mae_3096.sql
 SET timezone='UTC';
 -- Existing rows are synthetic test fixtures only.
