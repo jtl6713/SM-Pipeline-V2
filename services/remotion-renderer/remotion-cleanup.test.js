@@ -111,3 +111,28 @@ test('authenticated exact release records proof without deleting deliverables', 
         fs.rmSync(f.root,{recursive:true,force:true});
     }
 });
+
+
+test('hourly sweep does not acquire private temp without durable release; retries exact release only', async()=>{
+    const f=fixture();
+    const {createPrivateRenderTemp}=require('./private-render-temp');
+    const id='job-20261201120000-12345678-'+'a'.repeat(32);
+    const filename='managed-v1-'+id+'-'+'b'.repeat(32)+'.mp4';
+    try{
+        const privateTemp=await createPrivateRenderTemp(f.root,id);
+        const file=path.join(privateTemp.dir,'fixture.jpg');
+        fs.writeFileSync(file,'still');
+        f.jobs.set(id,{jobId:id,filename,status:'completed',artifactLifecycle:1,privateTemp,privateTempChildExited:true});
+        const before=await f.cleanup.runStartupSweep();
+        assert.equal(before.privateTempRelease.reasons.private_temp_durable_release_missing,1);
+        assert.equal(fs.readFileSync(file,'utf8'),'still');
+        const dir=path.join(f.root,'artifact-release-receipts-v1');fs.mkdirSync(dir);
+        fs.writeFileSync(path.join(dir,id+'.json'),JSON.stringify({version:1,job_id:id,filename,output_id:'fixture',drive_file_id:'drive',preview_key:'preview',sha256:'c'.repeat(64),size_bytes:10,state:'retained_pending_dependency_fence'}));
+        const after=await f.cleanup.runStartupSweep();
+        assert.equal(after.privateTempRelease.files_removed,1);
+        assert.equal(after.privateTempRelease.bytes_removed,5);
+        assert.equal(fs.existsSync(file),false);
+        const repeat=await f.cleanup.runStartupSweep();
+        assert.equal(repeat.privateTempRelease.files_removed,0);
+    }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
