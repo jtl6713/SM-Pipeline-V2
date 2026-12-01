@@ -99,3 +99,54 @@ test("no adoption for missing, changed, ambiguous, conflicted or outside-window 
   assert.equal(freshVideoReservationMatches(x.e,x.lane,{existingTikTok:true}),false);
  }
 });
+
+function preRolloutFixture(){
+ const e=fixture();
+ e.row.content_item_airtable_id="rec00000000000003";
+ e.row.studio_scheduled_at=due;
+ const at="2026-11-26T06:22:37.023Z";
+ const a={authority:"supabase",actor_provenance:"authenticated_factory_submission",approval_actor_record_id:"rec00000000000004",output_record_id:id,profile_record_id:profile,output_number:1,request_id:"7871ea2c-aa48-44f3-be0b-697f11975974",approved_at:at,scheduled_for:due,scheduled:true,published:false};
+ e.row.error_messages={Review_Decision_At:at,SM_Factory_Supabase_Approval_Receipt:a};
+ Object.assign(e.record.fields,e.row.error_messages);
+ return {e,lane:{ok:true,lane:{content_profile_id:profile,platform:"tiktok"},recent_reservations:[]}};
+}
+test("pre-rollout authenticated TikTok receipt is exact same-slot authority only for existing inventory",()=>{
+ const {e,lane}=preRolloutFixture();
+ assert.equal(freshVideoReservationMatches(e,lane,{existingTikTok:true}),true);
+ assert.equal(freshVideoReservationMatches(e,lane),false);
+ assert.equal(existingScheduledTikTokGate(e,now).ok,true);
+});
+test("never infer authority from missing, new, ambiguous, conflicting or held receipt",()=>{
+ for(const edit of [
+  ({e})=>delete e.row.error_messages.SM_Factory_Supabase_Approval_Receipt,
+  ({e})=>{e.row.error_messages.SM_Factory_Supabase_Approval_Receipt.approval_actor_record_id="bad"},
+  ({e})=>{e.row.error_messages.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-30T20:00:00Z";e.row.error_messages.Review_Decision_At="2026-11-30T20:00:00Z"},
+  ({e})=>{e.row.error_messages.Review_Decision_At="2026-11-26T06:23:00Z"},
+  ({e})=>{e.row.error_messages.Studio_Publish_Dispatch_Count=1;e.row.error_messages.Studio_Publish_Dispatch_At="2026-11-26T06:22:39Z"},
+  ({e})=>{e.row.studio_scheduled_at=null},
+  ({e})=>{e.row.publish_hold_set_at="2026-11-25T02:55:05.917Z"},
+  ({e})=>{e.row.error_messages.SM_Factory_Supabase_Approval_Receipt.tiktok_forward_schedule="ordinary-tiktok-v1"},
+  ({lane})=>{lane.recent_reservations=[{platform_output_record_id:"rec00000000000005",scheduled_iso:due}]},
+  ({lane})=>{lane.lock={owner_operation_id:"other"}},
+ ]){
+  const x=preRolloutFixture();edit(x);assert.equal(freshVideoReservationMatches(x.e,x.lane,{existingTikTok:true}),false);
+ }
+});
+function released11261Fixture(){
+ const {e,lane}=preRolloutFixture(),r=e.row,a=r.error_messages.SM_Factory_Supabase_Approval_Receipt;
+ Object.assign(r,{output_number:11261,airtable_record_id:"recCdUyGSbCgELtlD",content_item_airtable_id:"rec0gE5IoTuSoqy5E",publish_hold_source:"pipeline",publish_hold_release_actor:"chatgpt_assistant_owner_requested_release_3017",publish_hold_set_at:"2026-11-25T02:55:05.917248Z",publish_hold_released_at:"2026-11-25T20:18:31.152119Z",final_file_url:"https://drive.google.com/file/d/1Li-6FcUa5UtNHw9MrCKSfBeDJY-7Nh68/view",studio_preview_url:"https://media.chicagoshining.com/studio/previews/recv2FiOR2Cirmjq2/jobs/job-20261125132612-6ac29309.mp4",render_total_frames:900});
+ e.profileId="recF7UAn0LkMZZrWZ";e.record.id=r.airtable_record_id;e.record.fields.Content_Profile=[e.profileId];lane.lane.content_profile_id=e.profileId;
+ Object.assign(a,{output_number:r.output_number,output_record_id:r.airtable_record_id,profile_record_id:e.profileId});
+ r.error_messages.Studio_3466_Stale_Music_Hold_Resolution_v1={version:"3466-stale-music-hold-resolution-v1",audio_proof_run:"46577895066",duration_verified:true,original_audio_preserved:true,creative_changed:false,schedule_authority_changed:false,provider_writes:0,final_sha256:"25a850c8aec0926f8fbc9bbaaf66ae399864345579ae970767918f22daf749f5",original_hold_set_at:r.publish_hold_set_at,original_hold_released_at:r.publish_hold_released_at,original_approval_at:a.approved_at};
+ return {e,lane};
+}
+test("exact released #11261 receipt preserves historical hold but permits its original scheduled slot",()=>{
+ const {e,lane}=released11261Fixture();
+ assert.equal(freshVideoReservationMatches(e,lane,{existingTikTok:true}),true);
+ assert.equal(freshVideoReservationMatches(e,lane),false);
+ assert.equal(existingScheduledTikTokGate(e,now).ok,true);
+ for(const field of ["audio_proof_run","final_sha256","original_approval_at","duration_verified"]){
+  const x=released11261Fixture();delete x.e.row.error_messages.Studio_3466_Stale_Music_Hold_Resolution_v1[field];assert.equal(freshVideoReservationMatches(x.e,x.lane,{existingTikTok:true}),false);
+ }
+ const x=released11261Fixture();x.e.row.final_file_url="https://example.invalid/changed.mp4";assert.equal(freshVideoReservationMatches(x.e,x.lane,{existingTikTok:true}),false);
+});
