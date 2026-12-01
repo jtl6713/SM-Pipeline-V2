@@ -37,3 +37,21 @@ test("read-only bounded report includes both formats and never counts delivered+
  assert.equal((await readTikTokMilestoneHealth(async()=>Array(101).fill(row),now)).status,"bounded_partial");
  assert.equal((await readTikTokMilestoneHealth(async()=>null,now)).status,"unavailable");
 });
+
+test("actionable scan independently exposes missing email after 100 completed manual handoffs",async()=>{
+ const old=Array.from({length:101},(_,i)=>({...row,output_number:i+1,error_messages:emailed}));
+ const missing={...row,output_number:7830,platform_output_type:"TikTok Slideshow",error_messages:delivered};
+ const report=await readTikTokMilestoneHealth(async q=>q.includes("auto_publish_enabled=eq.true")?[missing]:old,now);
+ assert.equal(report.status,"bounded_partial");
+ assert.equal(report.counts.manual_publication_pending,100);
+ assert.equal(report.actionable.status,"complete");
+ assert.deepEqual(report.actionable.counts,{draft_delivered_email_pending:1});
+ assert.deepEqual(report.attention,[{output:7830,type:"TikTok Slideshow",kind:"draft_delivered_email_pending"}]);
+ assert.equal(report.public_post_authority,false);
+});
+test("failed independent scan is explicit, never a successful zero",async()=>{
+ const report=await readTikTokMilestoneHealth(async q=>q.includes("auto_publish_enabled=eq.true")?null:[{...row,error_messages:emailed}],now);
+ assert.equal(report.status,"actionable_unavailable");
+ assert.equal(report.actionable.status,"unavailable");
+ assert.equal(report.actionable.observed,null);
+});
