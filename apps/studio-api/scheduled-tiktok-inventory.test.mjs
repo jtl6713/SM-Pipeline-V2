@@ -150,3 +150,37 @@ test("exact released #11261 receipt preserves historical hold but permits its or
  }
  const x=released11261Fixture();x.e.row.final_file_url="https://example.invalid/changed.mp4";assert.equal(freshVideoReservationMatches(x.e,x.lane,{existingTikTok:true}),false);
 });
+
+function archivedFutureFixture(){
+ const {e,lane}=originalHoldFixture("10"),r=e.row;
+ r.error_messages.Review_Decision_At="2026-10-19T22:19:14.730Z";
+ r.error_messages.Studio_Publish_Dispatch_At="2026-10-19T22:19:16.467Z";
+ r.error_messages.Studio_Publish_Dispatch_Note="held until "+due;
+ Object.assign(e.record.fields,r.error_messages);
+ r.error_messages.Studio_3466_Archived_Future_Hold_Evidence_v1={version:"3466-future-archived-hold-v1",source:"frozen_archive_exact_match",evidence_commit:"838552d4ae27c34afdfa8118a120072383b441e2",output_record_id:r.airtable_record_id,output_number:r.output_number,profile_record_id:e.profileId,content_item_id:r.content_item_airtable_id,output_type:r.platform_output_type,archived_dispatch_note:r.error_messages.Studio_Publish_Dispatch_Note,scheduled_for:due,dispatch_at:r.error_messages.Studio_Publish_Dispatch_At,approved_at:r.error_messages.Review_Decision_At,archive_native_evidence_absent:true,approved_title:r.output_title,approved_caption:r.output_caption,final_file_url:r.final_file_url,studio_preview_url:r.studio_preview_url??null,asset_revision:r.asset_set_revision??null,historical_nonpublication_proved:false,schedule_authority_changed:false};
+ return {e,lane};
+}
+test("exact original archival October hold restores only existing TikTok same-slot admission",()=>{
+ const {e,lane}=archivedFutureFixture();
+ assert.equal(freshVideoReservationMatches(e,lane,{existingTikTok:true}),true);
+ assert.equal(freshVideoReservationMatches(e,lane),false);
+ assert.equal(existingScheduledTikTokGate(e,now).ok,true);
+});
+test("archival proof missing or current revision, receipt, schedule, lane, or attempt changes fail closed",()=>{
+ for(const edit of [
+  ({e})=>delete e.row.error_messages.Studio_3466_Archived_Future_Hold_Evidence_v1,
+  ({e})=>delete e.row.error_messages.Studio_Publish_Dispatch_Note,
+  ({e})=>{e.row.error_messages.Studio_Publish_Dispatch_Count=2},
+  ({e})=>{e.row.output_caption="changed"},
+  ({e})=>{e.row.final_file_url="https://example.invalid/changed"},
+  ({e})=>{e.row.asset_set_revision=42},
+  ({e})=>{e.row.content_item_airtable_id="rec00000000000006"},
+  ({e})=>{e.row.error_messages.Studio_3466_Archived_Future_Hold_Evidence_v1.archive_native_evidence_absent=false},
+  ({e})=>{e.row.studio_scheduled_at="2026-12-01T13:00:00Z"},
+  ({e})=>{e.row.publish_hold_reason="new owner hold"},
+  ({lane})=>{lane.recent_reservations=[{platform_output_record_id:"rec00000000000005",scheduled_iso:due}]},
+ ]){
+  const x=archivedFutureFixture();edit(x);assert.equal(freshVideoReservationMatches(x.e,x.lane,{existingTikTok:true}),false);
+ }
+ const x=archivedFutureFixture();x.e.row.error_messages.Publish_Attempt_Count=1;assert.equal(existingScheduledTikTokGate(x.e,now).ok,false);
+});
