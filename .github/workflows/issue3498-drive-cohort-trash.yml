@@ -11,7 +11,7 @@ on:
         description: 'Zero-based cohort batch index (0-123)'
         required: true
         type: string
-        default: '8'
+        default: '51'
       batch_count:
         description: 'Number of batches (1-124) or remaining; 25 files each'
         required: true
@@ -33,7 +33,7 @@ jobs:
       - run: python3 repair/scripts/issue3498-drive-cohort-trash.py --self-test
       - id: plan
         env:
-          START: ${{ inputs.start_batch || '8' }}
+          START: ${{ inputs.start_batch || '51' }}
           COUNT: ${{ inputs.batch_count || 'remaining' }}
         run: |
           python3 - <<'PY'
@@ -74,12 +74,19 @@ jobs:
           set -euo pipefail
           BASE="https://ops.chicagoshining.com"
           selected=""
-          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
-            [[ -n "$candidate" ]] || continue
-            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
-            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
-              selected="$candidate"; break
-            fi
+          # Read-only authentication may be retried after transport failure.
+          # Never retry an ambiguous mutation submission.
+          for auth_attempt in $(seq 1 12); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --connect-timeout 10 --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              echo "ops_catalog_http=$code"
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                selected="$candidate"; break
+              fi
+            done
+            [[ -z "$selected" ]] || break
+            sleep 10
           done
           test -n "$selected"
           echo "::add-mask::$selected"
@@ -119,7 +126,11 @@ jobs:
           [[ "$code" == 200 || "$code" == 202 ]]
           job=$(jq -er '.job.id // .jobId' /tmp/start.json)
           for tick in $(seq 1 220); do
-            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            # Polling the accepted job is read-only; a transient transport failure
+            # must not trigger another mutation submission.
+            if ! curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json; then
+              echo "ops_status_retry=$tick"; sleep 5; continue
+            fi
             state=$(jq -r '.job.status // empty' /tmp/status.json)
             if [[ "$state" == ok || "$state" == failed ]]; then
               jq -r '.job.log // ""' /tmp/status.json | grep '^TRASH3498_' | tee /tmp/3498-evidence.txt || true
