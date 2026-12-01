@@ -8,7 +8,8 @@ import {supabaseRest} from "./supabase-pipeline-reads.mjs";
 
 const rec=v=>/^rec[A-Za-z0-9]{14}$/.test(String(v||""));
 const present=v=>v!=null&&v!==false&&v!==0&&v!==""&&v!=="0";
-const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const stableJson=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==="object"&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
+const same=(a,b)=>stableJson(a)===stableJson(b);
 const key="Studio_3466_Autonomous_Photo_Route_Repair_v1";
 const receiptKey="SM_Factory_Supabase_Approval_Receipt";
 const no=reason=>({status:"skipped",reason,publish_actions:0,schedule_actions:0});
@@ -19,11 +20,11 @@ const allowedMissing=(v,expected)=>v==null||v===""||v===expected;
 export function planApprovedPhotoRouteRepair(entry,now=Date.now()){
  const r=entry?.row,f=entry?.record?.fields||{},b=r?.error_messages||{},a=b[receiptKey],p=a?.tiktok_photo_package;
  if(!r||!rec(r.airtable_record_id)||!r.id||!r.updated_at||r.platform!=="TikTok"||r.platform_output_type!=="TikTok Slideshow"||
-    r.render_status!=="Native Photo Route"||r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
+    r.publish_method!=="Automated"||r.render_status!=="Native Photo Route"||r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
     !["Failed","Ready to Schedule","Ready to Publish"].includes(r.publish_status)||
     !["Failed","Retry Pending","Needs Asset Repair"].includes(r.tiktok_draft_status)||
     !["TTD0_ROUTE","TTD0_ASSETS"].includes(b.Publish_Error_Stage)||
-    r.do_not_publish!==false||r.auto_publish_enabled!==true||r.test_run_id||r.publish_hold_reason||r.publish_hold_set_at||
+    r.do_not_publish!==false||r.auto_publish_enabled!==true||r.test_run_id||r.publish_hold_reason||r.publish_hold_set_at||r.publish_hold_released_at||
     r.published_at||r.platform_post_url||r.platform_publish_response||r.platform_publish_response_text||
     !Number.isFinite(Date.parse(r.scheduled_post_date))||Date.parse(r.scheduled_post_date)<=now+900000||
     Date.parse(r.scheduled_post_date)!==Date.parse(r.studio_scheduled_at)||
