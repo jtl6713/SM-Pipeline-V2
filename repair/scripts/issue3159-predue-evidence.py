@@ -98,6 +98,17 @@ if __name__=="__main__":
     q=load_core(a.core)
     if a.self_test:
         q.selftest()
+        # Future verification is explicitly opt-in and still excludes changed
+        # schedules, active holds, remote operations, and expired slots.
+        slot="2026-12-02T12:00:00Z";at=q.stamp("2026-12-02T11:00:00Z")
+        t={"record_id":"recAAAAAAAAAAAAAA","output":9,"profile_id":"recT2rbKX3MF7cVFU","platform":"YouTube","slot":slot}
+        row={"airtable_record_id":t["record_id"],"output_number":9,"platform":"YouTube","review_status":"Approved","output_status":"Approved for Publishing","publish_status":"Ready to Schedule","publish_method":"Automated","do_not_publish":False,"auto_publish_enabled":True,"scheduled_post_date":slot,"error_messages":{"Review_Decision_At":"2026-11-19T12:00:00Z"}}
+        assert q.preflight(row,t,t["profile_id"],at,upcoming_evidence_only=True)=="2026-11-19T12:00:00Z"
+        cases=[(row,t,at,False),({**row,"publish_hold_reason":"owner"},t,at,True),({**row,"error_messages":{**row["error_messages"],"YouTube_Video_ID":"existing"}},t,at,True),(row,{**t,"slot":"2026-12-02T13:00:00Z"},at,True),(row,t,q.stamp(slot),True),(row,t,at-49*3600,True)]
+        for candidate,target,clock,upcoming in cases:
+            try:q.preflight(candidate,target,t["profile_id"],clock,upcoming_evidence_only=upcoming)
+            except ValueError:pass
+            else:raise AssertionError("unsafe future evidence candidate admitted")
         assert route("approved_target_duration_mismatch")=="quality_media_repair"
         assert route("known_remote_or_active_operation")=="provider_reconciliation"
         try:q.request("forbidden",{})
