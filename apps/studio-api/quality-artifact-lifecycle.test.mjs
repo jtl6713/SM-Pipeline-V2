@@ -1,0 +1,50 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {classifyArtifactLifecycle,runArtifactLifecycleCensus,shouldRunArtifactLifecycleCensus} from "./quality-artifact-lifecycle.mjs";
+const row={id:"fixture",google_drive_file_id:"derivative",file_size_bytes:123,active:true,do_not_use:false,
+  created_at:"2026-11-29T12:00:00Z",metadata:{studio_transfer_id:"ITEM4-VARIANT-fixture",
+  artifact_lifecycle_v1:{schema_version:1,producer:"item4.platform_variant",artifact_class:"shared_derivative",
+  retention_state:"protected_pending_dependency_verification",provider:"google_drive",provider_file_id:"derivative",
+  transfer_id:"ITEM4-VARIANT-fixture",source_drive_file_id:"original",source_media_asset_id:"original-catalog",
+  source_asset_identity:"source-identity",recipe_version:"fill-crop-v2",aspect_ratio:"9:16",
+  source_sha256:"a".repeat(64),output_sha256:"b".repeat(64),watermark_sha256:"c".repeat(64),output_bytes:123}}};
+test("even complete shared derivative provenance is protected",()=>{
+  assert.equal(classifyArtifactLifecycle(row),"shared_derivative_protected");
+  assert.equal(classifyArtifactLifecycle({...row,file_size_bytes:999}),"incomplete_provenance_protected");
+  assert.equal(classifyArtifactLifecycle({...row,google_drive_file_id:"original"}),"incomplete_provenance_protected");
+  assert.equal(classifyArtifactLifecycle({...row,do_not_use:true}),"hold_or_inactive_protected");
+  assert.equal(classifyArtifactLifecycle({...row,metadata:{}}),"legacy_unknown_protected");
+});
+test("one bounded GET-only sample reports protected bytes and never deletes",async()=>{
+  let calls=0;
+  const receipt=await runArtifactLifecycleCensus({now:Date.parse("2026-11-30T12:00:00Z"),
+    read:async path=>{calls++;assert.match(path,/^media_assets\?/);assert.match(path,/limit=24$/);return [row];}});
+  assert.equal(calls,1);
+  assert.equal(receipt.status,"checked");
+  assert.equal(receipt.protected,1);
+  assert.equal(receipt.recorded_bytes,123);
+  assert.equal(receipt.oldest_sample_age_hours,24);
+  assert.equal(receipt.deleted,0);
+  assert.equal(receipt.deletion_authority,false);
+  assert.equal(receipt.provider_inventory_verified,false);
+});
+test("missing provider or duplicate response never establishes clearance",async()=>{
+  for(const read of [async()=>{throw Error("unavailable")},async()=>[row,row],async()=>Array(25).fill(row)]) {
+    const result=await runArtifactLifecycleCensus({read});
+    assert.equal(result.status,"unavailable");
+    assert.equal(result.candidates,0);
+    assert.equal(result.deleted,0);
+  }
+});
+test("schedule bounded and separate from handoff scan",()=>{
+  const base={cron:"* * * * *",source:"supabase",configured:true};
+  const ticks=Array.from({length:60},(_,minute)=>minute).filter(minute=>shouldRunArtifactLifecycleCensus({...base,minute}));
+  assert.deepEqual(ticks,[11,26,41,56]);
+  assert.equal(shouldRunArtifactLifecycleCensus({...base,minute:11,disabled:true}),false);
+  assert.equal(shouldRunArtifactLifecycleCensus({...base,minute:11,source:"airtable"}),false);
+});
+test("Worker wires only GET reader and no delete adapter",async()=>{
+  const s=await readFile(new URL("./worker.js",import.meta.url),"utf8");
+  assert.match(s,/ctx\.waitUntil\(runArtifactLifecycleCensus\(\{\s*read:path=>adminHoldSupabaseRest\(env,path\)/);
+});
