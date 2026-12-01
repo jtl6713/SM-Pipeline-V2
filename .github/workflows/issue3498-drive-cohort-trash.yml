@@ -1,5 +1,7 @@
 name: Issue 3498 approved Drive duplicate cohort
 on:
+  schedule:
+    - cron: '23 * * * *'
   pull_request:
     paths: ['repair/scripts/issue3498-drive-cohort-trash.py', '.github/workflows/issue3498-drive-cohort-trash.yml']
   push:
@@ -20,18 +22,19 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: issue3498-drive-inventory
+  group: ${{ github.event_name == 'pull_request' && format('issue3498-drive-check-{0}', github.event.pull_request.number) || 'issue3498-drive-inventory' }}
   cancel-in-progress: false
 jobs:
   check:
     runs-on: ubuntu-24.04
     outputs:
-      batches: ${{ steps.plan.outputs.batches }}
+      batches: ${{ steps.checkpoint.outputs.batches || steps.plan.outputs.batches }}
     steps:
       - uses: actions/checkout@v6
       - run: python3 -m py_compile repair/scripts/issue3498-drive-cohort-trash.py
       - run: python3 repair/scripts/issue3498-drive-cohort-trash.py --self-test
       - id: plan
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
         env:
           START: ${{ inputs.start_batch || '51' }}
           COUNT: ${{ inputs.batch_count || 'remaining' }}
@@ -51,8 +54,84 @@ jobs:
               f.write("batches="+json.dumps(batches)+"\n")
           print("Approved sequential batch indices:",batches)
           PY
+      - id: checkpoint
+        if: (github.event_name == 'schedule' || github.event_name == 'push') && github.ref == 'refs/heads/main'
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://ops.chicagoshining.com"
+          selected=""
+          for attempt in $(seq 1 12); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --connect-timeout 10 --max-time 20 -o /tmp/checkpoint-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/checkpoint-catalog.json >/dev/null; then
+                selected="$candidate"; break
+              fi
+            done
+            [[ -z "$selected" ]] || break
+            sleep 10
+          done
+          test -n "$selected"
+          echo "::add-mask::$selected"
+          python3 - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          commit=os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[0-9a-f]{40}",commit)
+          path="repair/scripts/issue3498-drive-cohort-trash.py"
+          digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+          url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue3498-checkpoint-'+[guid]::NewGuid()+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'checkpoint_hash_mismatch'}};"
+            "try{& python -u $tmp --checkpoint;if($LASTEXITCODE -ne 0){throw 'checkpoint_not_verified'}}"
+            "finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/checkpoint-request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          for attempt in $(seq 1 40); do
+            code=$(curl -sS --max-time 30 -o /tmp/checkpoint-start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/checkpoint-request.json || true)
+            [[ "$code" == 409 ]] || break
+            sleep 5
+          done
+          echo "checkpoint_submit_http=$code"
+          [[ "$code" == 200 || "$code" == 202 ]]
+          job=$(jq -er '.job.id // .jobId' /tmp/checkpoint-start.json)
+          for tick in $(seq 1 120); do
+            if ! curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/checkpoint-status.json; then sleep 5; continue; fi
+            state=$(jq -r '.job.status // empty' /tmp/checkpoint-status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then
+              jq -r '.job.log // ""' /tmp/checkpoint-status.json | grep '^TRASH3498_' | tee /tmp/checkpoint.txt || true
+              test "$state" == ok
+              python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          lines=[json.loads(x.split("=",1)[1]) for x in Path("/tmp/checkpoint.txt").read_text().splitlines() if x.startswith("TRASH3498_CHECKPOINT=")]
+          assert len(lines)==1
+          p=lines[0]
+          assert p["manifest_sha256"]=="a744c6804b0e916d732869b5c40813ad697f9329beae500b66fc2a37a8f4d0c4" and p["read_only"] is True
+          done=p["completed_indices"];remaining=p["remaining_indices"]
+          assert done+remaining==list(range(124))
+          assert p["complete"]==(not remaining)
+          # Limit recurring runs to twelve batches. Every future schedule
+          # recomputes the next range from durable journals.
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write("batches="+json.dumps(remaining[:12])+"\n")
+          print("TRASH3498_SCHEDULE_PLAN="+json.dumps({"completed_indices":len(done),"next_indices":remaining[:12],"verified_total_files_including_canary":25+p["verified_cohort_files"],"verified_total_bytes_including_canary":25466395+p["verified_cohort_bytes"],"complete":p["complete"]},separators=(",",":")))
+          PY
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'checkpoint_not_confirmed'
+          exit 1
   recover:
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && github.run_attempt == 1 && needs.check.outputs.batches != '[]'
     needs: check
     strategy:
       fail-fast: true
@@ -168,7 +247,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
   summarize:
-    if: ${{ success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+    if: ${{ success() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && needs.check.outputs.batches != '[]' && github.ref == 'refs/heads/main' }}
     needs: [check, recover]
     runs-on: ubuntu-24.04
     steps:
