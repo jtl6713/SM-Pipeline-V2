@@ -64,7 +64,8 @@ def consumer_census(session,records,rows):
     for fid in records:
         aliases[fid].add(fid)
         for row in rows.get(fid,[]):
-            for a in (row.get("id"),row.get("airtable_record_id"),(row.get("metadata") or {}).get("studio_transfer_id")):
+            m=row.get("metadata")
+            for a in (row.get("id"),row.get("airtable_record_id"),m.get("studio_transfer_id") if isinstance(m,dict) else None):
                 if isinstance(a,str) and TOKEN.fullmatch(a):aliases[a].add(fid)
     # Other media catalog rows can reference a variant as source. Exclude only
     # the exact self-reference from the owning row, not other aliases.
@@ -176,7 +177,7 @@ def main():
             all_seen.update(seen);summaries.append(summary);emit("FOLDER",summary)
     variants={k for k,v in rows.items() if any(variant(x) for x in v)}
     complete=all(x["status"]=="complete_direct_children" for x in summaries)
-    emit("PASS" if complete else "PARTIAL",{"read_only":True,"catalog_rows":count,"catalog_variant_ids":len(variants),"catalog_variant_ids_in_scoped_folders":len(variants&all_seen),"catalog_variant_ids_outside_or_unverified":len(variants-all_seen),"scope":"three_verified_direct_folders_not_recursive","snapshot_atomic":False,"objects":sum(x["objects"] for x in summaries),"actual_bytes":sum(x["bytes"] for x in summaries),"deleted":0,"deletion_authority":False})
+    emit("INVENTORY" if complete else "PARTIAL",{"read_only":True,"catalog_rows":count,"catalog_variant_ids":len(variants),"catalog_variant_ids_in_scoped_folders":len(variants&all_seen),"catalog_variant_ids_outside_or_unverified":len(variants-all_seen),"scope":"three_verified_direct_folders_not_recursive","snapshot_atomic":False,"objects":sum(x["objects"] for x in summaries),"actual_bytes":sum(x["bytes"] for x in summaries),"deleted":0,"deletion_authority":False})
     if not complete:raise RuntimeError("inventory_incomplete")
     stage("consumer_dependencies")
     with requests.Session() as db:
@@ -184,6 +185,7 @@ def main():
         dependencies=consumer_census(db,variant_records,rows)
     emit("DEPENDENCIES",dependencies)
     if not dependencies["complete_pagination"]:raise RuntimeError("dependency_scan_incomplete")
+    emit("PASS",{"inventory_complete":True,"dependency_pagination_complete":True,"snapshot_atomic":False,"deletion_authority":False,"deleted":0})
 def self_test():
     f={"id":"fixture-drive-id","mimeType":"image/jpeg"}
     row={"active":True,"metadata":{"studio_transfer_id":"ITEM4-VARIANT-fixture"}}
