@@ -73,13 +73,22 @@ jobs:
               row=dict(profile=profile,expected=expected,verified=False)
               try:
                   url='https://'+host+'.chicagoshining.com/tiktok/status'
-                  with opener.open(Request(url,method='GET',headers={'Accept':'application/json'}),timeout=20) as res:
-                      assert res.status==200 and res.url==url
-                      data=json.loads(res.read(131073))
+                  # Use the same curl transport as the previously passing four-owner audit.
+                  # No redirect, no refresh or submit, bounded body, explicit HTTP status.
+                  import subprocess,tempfile
+                  from pathlib import Path
+                  with tempfile.TemporaryDirectory() as tmp:
+                      body=Path(tmp)/'status.json'
+                      proc=subprocess.run(['curl','--silent','--show-error','--max-time','20','--retry','1','--max-filesize','131072','--request','GET','--output',str(body),'--write-out','%{http_code}',url],capture_output=True,text=True,timeout=50)
+                      row['http_status']=proc.stdout.strip() if proc.stdout.strip().isdigit() else 'unavailable'
+                      row['transport_exit']=proc.returncode
+                      assert proc.returncode==0 and row['http_status']=='200','status_http_unverified'
+                      data=json.loads(body.read_bytes())
                   scopes=data.get('inbox_draft_scopes_granted',data.get('posting_scopes_granted',data.get('required_scopes_granted')))
                   row['verified']=data.get('ok') is True and data.get('authorized') is True and scopes is True and str(data.get('creator_username','')).lower().lstrip('@')==expected
               except Exception as exc:
                   row['failure']=type(exc).__name__
+                  if hasattr(exc,'code'): row['http_status']=exc.code
               if not row['verified']: failures+=1
               owners.append(row)
           assert len(rows)==9 and len(owners)==2
