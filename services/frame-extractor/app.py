@@ -16,6 +16,8 @@ from scratch_ttl import env_hours, env_int, is_safe_job_id, remove_job_dir, star
 from private_scratch import PrivateScratch
 
 APP_PORT = int(os.environ.get("PORT", "3334"))
+PRIVATE_ONLY = os.environ.get("FRAME_EXTRACTOR_PRIVATE_ONLY") == "1"
+DEPLOYMENT_COMMIT = os.environ.get("FRAME_EXTRACTOR_DEPLOYMENT_COMMIT", "") if PRIVATE_ONLY else ""
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
 WORK_DIR = Path(os.environ.get("WORK_DIR", "work")).resolve()
 FRAME_DIR = Path(os.environ.get("FRAME_DIR", "public/frames")).resolve()
@@ -194,6 +196,8 @@ def health():
         "supports_image_metadata": True,
         "supports_inline_frames": True,
         "supports_private_scratch_ledger": True,
+        "private_only": PRIVATE_ONLY,
+        "deployment_commit": DEPLOYMENT_COMMIT,
         "scratch_ttl_hours": SCRATCH_TTL_HOURS,
     })
 
@@ -226,6 +230,8 @@ def extract():
         frame_selection_mode = "even"
 
     inline = payload.get("inline_frames") is True
+    if PRIVATE_ONLY and not inline:
+        return jsonify({"ok": False, "error": "Private extractor requires inline delivery"}), 400
     # Inline samples never become public files; legacy URL consumers are unchanged.
     # Never derive a filesystem path from the caller-supplied record identity.
     # Legacy clients consume returned URLs; the job token is opaque.
@@ -383,6 +389,8 @@ def image_metadata_route():
 
 @app.get("/frames/<path:filename>")
 def frames(filename):
+    if PRIVATE_ONLY:
+        return jsonify({"ok": False, "error": "Public frame delivery disabled"}), 404
     return send_from_directory(FRAME_DIR, filename)
 
 
@@ -444,4 +452,4 @@ if __name__ == "__main__":
         lambda: _private_scratch().sweep(limit=SCRATCH_SWEEP_MAX_JOBS, dry_run=False),
         interval_seconds=env_int("FRAME_EXTRACTOR_SWEEP_INTERVAL_SECONDS", 3600),
     )
-    app.run(host="0.0.0.0", port=APP_PORT)
+    app.run(host="127.0.0.1" if PRIVATE_ONLY else "0.0.0.0", port=APP_PORT, debug=False, use_reloader=False)

@@ -169,3 +169,16 @@ def test_image_metadata_failure_retains_private_diagnostics(tmp_path, monkeypatc
     assert frame_app._private_scratch().report()["counts"] == {"failed": 1}
     assert not frame_app._private_scratch().report()["eligible"]
     assert not list(work.iterdir())
+
+def test_private_listener_disallows_public_frame_delivery(tmp_path, monkeypatch):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+    (frames / "protected.jpg").write_bytes(b"fixture")
+    monkeypatch.setattr(frame_app, "PRIVATE_ONLY", True)
+    monkeypatch.setattr(frame_app, "FRAME_DIR", frames)
+    monkeypatch.setattr(frame_app, "download_file", lambda *args: (_ for _ in ()).throw(AssertionError("download forbidden")))
+    client = frame_app.app.test_client()
+    assert client.get("/health").get_json()["private_only"] is True
+    assert client.get("/frames/protected.jpg").status_code == 404
+    assert client.post("/extract", json={"download_url": "https://fixture.invalid/source"}).status_code == 400
+    assert (frames / "protected.jpg").read_bytes() == b"fixture"
