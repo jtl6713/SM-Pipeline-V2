@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -335,10 +335,80 @@ test("released Story exception is scheduling-only and exact; committed publishin
  }
 });
 
+test("pre-deadline correction requires distinct original future evidence and preserves original slot when possible",()=>{
+ const r=fixture(),slot="2026-11-30T17:30:00Z",p=r.error_messages[HISTORICAL_PROOF];
+ r.scheduled_post_date=slot;r.studio_scheduled_at=null;r.youtube_scheduled_publish_at=null;
+ delete r.error_messages.Publish_Attempt_Count;
+ p.scope_source="predue_canonical_future";p.version="3159-predue-qualification-v1";p.authorization_scope="3159-prevention-owner-directive";delete p.authorization_comment;p.original_studio_scheduled_at=null;p.original_scheduled_at=slot;
+ p.original_history=Object.fromEntries(Object.entries(r.error_messages).filter(([k])=>k!==HISTORICAL_PROOF));
+ const e=entry(r);
+ assert.equal(historicalEvidence(e,at).ok,true);
+ const plan=planHistoricalMae(e,context);assert.equal(plan.ok,true,plan.reason);
+ assert.equal(plan.receipt.scope_source,"predue_canonical_future");assert.equal(plan.receipt.version,"3159-predue-mae-v1");assert.equal(plan.scheduled_for,slot.replace("Z",".000Z"));
+ const collision=planHistoricalMae(e,{...context,platformOccupiedMs:[Date.parse(slot)]});
+ assert.equal(collision.ok,true,collision.reason);assert.ok(Date.parse(collision.scheduled_for)>Date.parse(slot));
+ for(const mutate of [
+   x=>delete x.error_messages[HISTORICAL_PROOF].scope_source,
+   x=>x.studio_scheduled_at=slot,
+   x=>x.error_messages[HISTORICAL_PROOF].original_studio_scheduled_at=slot,
+   x=>{x.error_messages.Publish_Attempt_Count=1;x.error_messages[HISTORICAL_PROOF].original_history.Publish_Attempt_Count=1;},
+   x=>{x.error_messages.Studio_Publish_Dispatch_Note="held until "+slot;x.error_messages[HISTORICAL_PROOF].original_history.Studio_Publish_Dispatch_Note="held until "+slot;},
+   x=>{x.error_messages.SM_Factory_Supabase_Approval_Receipt={authority:"supabase"};x.error_messages[HISTORICAL_PROOF].original_history.SM_Factory_Supabase_Approval_Receipt={authority:"supabase"};}
+ ]){const changed=structuredClone(r);mutate(changed);assert.equal(historicalEvidence(entry(changed),at).ok,false);}
+ assert.equal(historicalEvidence(e,Date.parse(slot)-5*60000).ok,false);
+ assert.equal(historicalEvidence(e,Date.parse(slot)+5*60000).ok,false);
+});
+
+test("expired unused preventive proof is archived only after exact no-ledger and no-fence verification",async()=>{
+ const r=fixture(),slot="2026-11-30T17:30:00Z",p=r.error_messages[HISTORICAL_PROOF];
+ r.scheduled_post_date=slot;r.studio_scheduled_at=null;r.youtube_scheduled_publish_at=null;
+ delete r.error_messages.Publish_Attempt_Count;
+ p.scope_source="predue_canonical_future";p.version="3159-predue-qualification-v1";p.authorization_scope="3159-prevention-owner-directive";delete p.authorization_comment;p.original_studio_scheduled_at=null;p.original_scheduled_at=slot;
+ p.original_history=Object.fromEntries(Object.entries(r.error_messages).filter(([k])=>k!==HISTORICAL_PROOF));
+ const expired=at+25*3600000;
+ assert.equal(unusedExpiredPreDueQualification(entry(r),at),false);
+ assert.equal(unusedExpiredPreDueQualification(entry(r),expired),true);
+ let row=structuredClone(r),writes=0,fence=false,ledger=[];
+ const deps={read:async()=>entry(row),claim:async()=>true,release:async()=>{},lock:fn=>fn(),
+   fenceExists:async()=>fence,readLane:async()=>({ok:true,lane:{content_profile_id:profile,platform:"youtube"},recent_reservations:ledger}),
+   rest:async(q,o)=>{assert.equal(q,"rpc/studio_3159_archive_unused_predue_qualification");assert.deepEqual(o.body.p_expected,row);
+     writes++;row={...row,error_messages:row.error_messages[HISTORICAL_PROOF].original_history};return [{id:row.id}];}};
+ fence=true;assert.ok((await archiveUnusedPreDueQualification({},id,{now:()=>expired},deps)).skipped);
+ fence=false;ledger=[{platform_output_record_id:id}];assert.ok((await archiveUnusedPreDueQualification({},id,{now:()=>expired},deps)).skipped);
+ ledger=[];assert.equal((await archiveUnusedPreDueQualification({},id,{now:()=>expired},deps)).status,"expired_qualification_archived");
+ assert.equal(writes,1);assert.equal(row.scheduled_post_date,slot);assert.equal(row.studio_scheduled_at,null);assert.equal(row.error_messages[HISTORICAL_PROOF],undefined);
+});
+
 test("#3159 profile wave never overlaps the shared Factory profile lease or special recovery",()=>{
  const make=(i,p,eligible=true)=>({id:"rec"+String(i).repeat(14),entry:{profileId:"rec"+String(p).repeat(14)},eligible});
  const candidates=[make(1,1),make(2,1),make(3,2),make(4,3,false),make(5,3),make(6,4),make(7,5)];
  assert.deepEqual(selectMaeProfileWave(candidates,x=>x.eligible).map(x=>x.id),[candidates[0],candidates[2],candidates[4],candidates[5]].map(x=>x.id));
  assert.deepEqual(selectMaeProfileWave([candidates[3],...candidates],x=>x.eligible),[]);
  assert.equal(selectMaeProfileWave(candidates,x=>x.eligible,2).length,2);
+});
+
+test("#3159 opt-in cron launches independent profiles once, with no serial tail on ambiguity",async()=>{
+ const ps=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"];
+ const entries=new Map(),objects=new Map(),attempts=[];
+ for(let i=0;i<5;i++){
+  const row=fixture(),rid="rec"+String(i+1).repeat(14),p=ps[i%4];
+  row.airtable_record_id=rid;row.id="11111111-1111-4111-8111-11111111111"+(i+1);row.output_number=6100+i;
+  const proof=row.error_messages[HISTORICAL_PROOF];
+  proof.output_record_id=rid;proof.profile_record_id=p;proof.media=historicalSnapshot(row);
+  const e=entry(row);e.record.id=rid;e.profileId=p;e.record.fields.Content_Profile=[p];entries.set(rid,e);
+ }
+ let active=0,peak=0;
+ const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,
+  put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+ const env={STUDIO_MEDIA:bucket,STUDIO_3096_HISTORICAL_MAE_ENABLED:"true",STUDIO_3159_MAE_PROFILE_WAVE_ENABLED:"true"};
+ const deps={horizonDays:30,now:()=>at,sourceOk:()=>true,healthy:()=>true,
+  read:async ids=>new Map(ids.filter(x=>entries.has(x)).map(x=>[x,entries.get(x)])),laneEnabled:()=>true,
+  rest:async q=>q.includes("error_messages->"+HISTORICAL_PROOF+"=not.is.null")?[...entries.keys()].map(airtable_record_id=>({airtable_record_id})):[],
+  readLane:async ({content_profile_id,platform})=>({ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id,platform:platform.toLowerCase()},recent_reservations:[]}),
+  recover:async rid=>{attempts.push(rid);active++;peak=Math.max(peak,active);await Promise.resolve();active--;if(rid==="rec"+"2".repeat(14))throw Error("ambiguous_commit");return {rescheduled:true,scheduled_for:"2026-12-01T12:00:00Z"};}};
+ const result=await runOutageMaeRebookCron(env,deps);
+ assert.equal(result.profile_wave,true);assert.equal(result.profile_wave_width,4);assert.equal(peak,4);
+ assert.equal(attempts.length,4);assert.equal(new Set(attempts.map(x=>entries.get(x).profileId)).size,4);
+ assert.equal(result.committed_count,3);assert.equal(result.batch_attempts.filter(x=>x.status==="transaction_unconfirmed_no_replay").length,1);
+ await runOutageMaeRebookCron(env,deps);assert.equal(attempts.length,4);
 });
