@@ -1008,3 +1008,5 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-11-30 UTC — Studio UI 0.6.1124-ideas-action-grid: owner-approved compact Current Ideas layout; Status column Hold/Auto segmented mode radios, separate lifecycle badge, color-coded 2x2 actions. Preserve exact existing eligibility, photo watch, deletion confirmation, promotion and publication safeguards. Protected Pages deployment and live BUILD_ID verification required.
 
 2026-11-30 UTC — Studio UI 0.6.1125-ideas-mode-slider: clear sliding mode selection, no duplicate On Hold badge, truthful legacy unset and visible Auto eligibility reason. Existing server mode eligibility, acquisition/lifecycle holds, exact PATCH, media and publishing safeguards unchanged. Protected Pages deployment and live BUILD_ID verification required.
+
+2026-12-02 UTC — Studio UI 0.6.1126-factory-health-profile: #3743 selected-profile Factory Quality Agent refresh; scoped read-only census and independent unavailable status. Protected deployment and live API verification required.
