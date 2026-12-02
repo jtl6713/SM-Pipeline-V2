@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -357,4 +357,24 @@ test("pre-deadline correction requires distinct original future evidence and pre
  ]){const changed=structuredClone(r);mutate(changed);assert.equal(historicalEvidence(entry(changed),at).ok,false);}
  assert.equal(historicalEvidence(e,Date.parse(slot)-5*60000).ok,false);
  assert.equal(historicalEvidence(e,Date.parse(slot)+5*60000).ok,false);
+});
+
+test("expired unused preventive proof is archived only after exact no-ledger and no-fence verification",async()=>{
+ const r=fixture(),slot="2026-11-30T17:30:00Z",p=r.error_messages[HISTORICAL_PROOF];
+ r.scheduled_post_date=slot;r.studio_scheduled_at=null;r.youtube_scheduled_publish_at=null;
+ delete r.error_messages.Publish_Attempt_Count;
+ p.scope_source="predue_canonical_future";p.original_studio_scheduled_at=null;p.original_scheduled_at=slot;
+ p.original_history=Object.fromEntries(Object.entries(r.error_messages).filter(([k])=>k!==HISTORICAL_PROOF));
+ const expired=at+25*3600000;
+ assert.equal(unusedExpiredPreDueQualification(entry(r),at),false);
+ assert.equal(unusedExpiredPreDueQualification(entry(r),expired),true);
+ let row=structuredClone(r),writes=0,fence=false,ledger=[];
+ const deps={read:async()=>entry(row),claim:async()=>true,release:async()=>{},lock:fn=>fn(),
+   fenceExists:async()=>fence,readLane:async()=>({ok:true,lane:{content_profile_id:profile,platform:"youtube"},recent_reservations:ledger}),
+   rest:async(q,o)=>{assert.equal(q,"rpc/studio_3159_archive_unused_predue_qualification");assert.deepEqual(o.body.p_expected,row);
+     writes++;row={...row,error_messages:row.error_messages[HISTORICAL_PROOF].original_history};return [{id:row.id}];}};
+ fence=true;assert.ok((await archiveUnusedPreDueQualification({},id,{now:()=>expired},deps)).skipped);
+ fence=false;ledger=[{platform_output_record_id:id}];assert.ok((await archiveUnusedPreDueQualification({},id,{now:()=>expired},deps)).skipped);
+ ledger=[];assert.equal((await archiveUnusedPreDueQualification({},id,{now:()=>expired},deps)).status,"expired_qualification_archived");
+ assert.equal(writes,1);assert.equal(row.scheduled_post_date,slot);assert.equal(row.studio_scheduled_at,null);assert.equal(row.error_messages[HISTORICAL_PROOF],undefined);
 });
