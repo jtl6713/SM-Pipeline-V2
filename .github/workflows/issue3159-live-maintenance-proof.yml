@@ -1,5 +1,7 @@
 name: Issue 3159 live maintenance proof
 on:
+  pull_request:
+    paths: ['.github/workflows/issue3159-live-maintenance-proof.yml']
   push:
     branches: [main]
     paths: ['.github/workflows/issue3159-live-maintenance-proof.yml']
@@ -9,9 +11,35 @@ on:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('3159-live-proof-pr-{0}', github.event.pull_request.number) || '3159-live-maintenance-proof' }}
+  cancel-in-progress: false
 jobs:
+  parser-contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify actual maintenance lease result envelope
+        run: |
+          python - <<'PY'
+          import ast,re
+          from pathlib import Path
+          s=Path('.github/workflows/issue3159-live-maintenance-proof.yml').read_text()
+          blocks=re.findall(r"(?ms)^\s*python - <<'PY'\n(.*?)^\s*PY$",s)
+          block=blocks[-1]
+          import textwrap
+          tree=ast.parse(textwrap.dedent(block))
+          fn=next(x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=='qualification_receipt')
+          ns={};exec(compile(ast.Module(body=[fn],type_ignores=[]),'fixture','exec'),ns)
+          get=ns['qualification_receipt']; q={'status':'qualification_heartbeat_fresh','alert':False}
+          assert get({'status':'returned','result':{'qualification':q}})==q
+          assert get({'status':'busy','qualification':q}) is None
+          assert get({'status':'returned','result':None}) is None
+          assert get({'status':'returned','qualification':q}) is None
+          PY
   observe:
-    if: github.repository == 'jtl6713/SM-Pipeline-V2' && (github.event_name == 'push' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && contains(github.event.workflow_run.head_commit.message, '3159 MAE runtime and operations proof')))
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && (github.event_name == 'push' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && contains(github.event.workflow_run.head_commit.message, '3159 MAE runtime and operations proof')))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -36,6 +64,10 @@ jobs:
           lines=data.splitlines()
           matches=[]
           allowed=('3159 staged maintenance','3159 outage MAE','3159 staged fresh video','3159 staged gallery','3159 staged public receipt reconciliation','3159 staged R4 admission','3159 staged Quality handoff','3159_PREDUE_READINESS','3159_QUALIFICATION_HEARTBEAT')
+          def qualification_receipt(body):
+              if body.get('status')!='returned' or not isinstance(body.get('result'),dict): return None
+              q=body['result'].get('qualification')
+              return q if isinstance(q,dict) else None
           decoder=json.JSONDecoder()
           pos=0
           cron_events=0
@@ -71,7 +103,7 @@ jobs:
                       if isinstance(body.get('tasks'),dict):
                           safe['tasks']={k:{'status':v.get('status'),'count':v.get('count')} for k,v in body['tasks'].items() if isinstance(v,dict) and re.fullmatch(r'[a-z_]{1,40}',k) and v.get('status') in ('returned','unavailable')}
                       if label=='3159_PREDUE_READINESS':
-                          q=body.get('qualification')
+                          q=qualification_receipt(body)
                           if isinstance(q,dict):
                               safe['qualification']={k:v for k,v in q.items() if k in ('status','reason','workflow_run','source_commit','recorded_at','observed_at','checked_at','alert','selected','inspected','qualification_writes','age_minutes','publication_authorized','output_writes','provider_writes') and (type(v) in (int,bool) or isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.:+ -]{1,100}',v))}
                       if label=='3159 outage MAE':
