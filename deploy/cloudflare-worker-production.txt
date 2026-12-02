@@ -1911,3 +1911,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-02: #3096 exact three NYC owner-reviewed video approval validator release; migration applied, original eight retained, no scheduler binding/flag changes. PR #3740.
 
 2026-12-02 UTC — #3743 selected-profile Factory Quality Agent API: isolate batch/census reads, project exact authorized-profile counts, preserve unknown states. Protected Worker deployment and live verification required.
+
+2026-12-02: #3096 #10711 exact approved native-gallery MAE admission release; #3747 green, production migration verified, existing first-send and reservation safeguards preserved.
