@@ -76,10 +76,27 @@ test("renderer QA detects missing capability and configuration; accepts only bou
   assert.equal((await runRenderHousekeepingEvidence({readHealth:async()=>base})).status,"private_temp_configuration_blocked");
   base.cleanup.privateRenderTempEnabled=true;base.cleanup.cleanupAuthorizationConfigured=true;
   assert.equal((await runRenderHousekeepingEvidence({readHealth:async()=>base})).status,"awaiting_verified_sweep");
-  base.cleanup.lastSweep={privateTempRelease:{scope:"authenticated_private_subprocess_temp",examined:1,released:1,blocked:0,files_removed:2,bytes_removed:7,reasons:{private_temp_released:1}}};
+  base.cleanup.sweepIntervalMs=3600000;
+  base.cleanup.lastSweep={sweptAt:new Date().toISOString(),privateTempRelease:{scope:"authenticated_private_subprocess_temp",examined:1,released:1,blocked:0,files_removed:2,bytes_removed:7,reasons:{private_temp_released:1}}};
   const out=await runRenderHousekeepingEvidence({readHealth:async()=>base});
   assert.equal(out.status,"private_temp_sweep_verified");assert.equal(out.bytes_removed,7);assert.equal(out.deletion_authority,false);
   base.cleanup.lastSweep.privateTempRelease.examined=5;
   const invalid=await runRenderHousekeepingEvidence({readHealth:async()=>base});
   assert.equal(invalid.status,"unavailable");assert.equal(invalid.bytes_removed,0);
+});
+
+test("QA cannot certify autonomous cleanup from empty, stale or replayed sweeps",async()=>{
+  const now=Date.parse("2026-12-01T12:00:00Z");
+  const cleanup={artifactLifecycleV1:true,privateRenderTempV1:true,privateRenderTempEnabled:true,cleanupAuthorizationConfigured:true,sweepIntervalMs:3600000,
+    lastSweep:{sweptAt:new Date(now).toISOString(),privateTempRelease:{scope:"authenticated_private_subprocess_temp",examined:0,released:0,blocked:0,files_removed:0,bytes_removed:0,reasons:{}}}};
+  const run=()=>runRenderHousekeepingEvidence({now,readHealth:async()=>({ok:true,service:"SM Pipeline V2 Remotion Render Server",cleanup})});
+  let out=await run();assert.equal(out.status,"private_temp_idle_no_release_evidence");assert.equal(out.physical_cleanup_verified,false);
+  Object.assign(cleanup.lastSweep.privateTempRelease,{examined:1,released:1,reasons:{private_temp_already_cleaned:1}});
+  out=await run();assert.equal(out.status,"private_temp_no_physical_cleanup_evidence");assert.equal(out.physical_cleanup_verified,false);
+  Object.assign(cleanup.lastSweep.privateTempRelease,{files_removed:1,bytes_removed:42,reasons:{private_temp_released:1}});
+  out=await run();assert.equal(out.physical_cleanup_verified,true);
+  cleanup.lastSweep.sweptAt=new Date(now-3*3600000).toISOString();
+  out=await run();assert.equal(out.status,"private_temp_sweep_stale");assert.equal(out.physical_cleanup_verified,false);
+  cleanup.lastSweep.sweptAt=new Date(now+3600000).toISOString();
+  assert.equal((await run()).status,"unavailable");
 });
