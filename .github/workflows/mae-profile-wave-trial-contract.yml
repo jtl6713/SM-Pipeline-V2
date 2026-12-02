@@ -8,6 +8,7 @@ on:
       - '.github/workflows/deploy-cloudflare-worker-production.yml'
       - '.github/workflows/mae-profile-wave-trial-contract.yml'
       - 'apps/studio-api/overdue-mae-recovery.mjs'
+      - 'apps/studio-api/worker.js'
       - 'apps/studio-api/historical-backlog-mae.test.mjs'
 permissions:
   contents: read
@@ -28,10 +29,14 @@ jobs:
           PYTHONPATH=repair/scripts python - <<'PY'
           import json
           from pathlib import Path
-          from studio_api_binding_contract import mae_profile_wave_manifest_values
+          from studio_api_binding_contract import validate_mae_profile_wave_release
           manifest=json.loads(Path('deploy/mae-profile-wave-3159.json').read_text())
-          assert mae_profile_wave_manifest_values(manifest) == {'STUDIO_3159_MAE_PROFILE_WAVE_ENABLED': str(manifest['enabled']).lower()}
+          assert validate_mae_profile_wave_release(manifest,Path('apps/studio-api/overdue-mae-recovery.mjs').read_text()) is manifest['enabled']
+          worker=Path('apps/studio-api/worker.js').read_text()
+          assert worker.count('profileWaveEnabled:MAE_PROFILE_WAVE_RELEASE.enabled') == 1
+          assert worker.count('profile_wave_release_marker:MAE_PROFILE_WAVE_RELEASE.marker') == 1
           workflow=Path('.github/workflows/deploy-cloudflare-worker-production.yml').read_text()
           assert workflow.count("Path('deploy/mae-profile-wave-3159.json').read_text()") == 2
-          assert 'mae_profile_wave_active_binding_verified=' in workflow
+          assert 'mae_profile_wave_active_source_verified=' in workflow
+          assert 'active_vars.update(wave)' not in workflow
           PY
