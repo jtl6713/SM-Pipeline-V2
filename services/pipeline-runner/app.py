@@ -1294,10 +1294,15 @@ def run_studio_existing_photo_overlay():
     if not isinstance(payload, dict):
         return jsonify({"error": "Valid owner override input required"}), 400
     from studio_library.existing_overlay_override import run_existing_overlay_override
-    if payload.get("action") == "prepare" and (recovery_read_only() or workload_governor.database_circuit_open()):
+    prepare = payload.get("action") == "prepare"
+    if prepare and (recovery_read_only() or workload_governor.admission_paused() or workload_governor.circuit_open()):
         return jsonify({"error": "Photo preparation paused by recovery safeguards"}), 503
     try:
-        return jsonify(run_existing_overlay_override(settings, payload)), 200
+        from contextlib import nullcontext
+        slot = (workload_governor.resource_slot("library_image_upload", limit=1)
+                if prepare and workload_governor.enabled() else nullcontext())
+        with slot:
+            return jsonify(run_existing_overlay_override(settings, payload)), 200
     except ValueError:
         return jsonify({"error": "Exact original or owner authorization could not be verified"}), 409
     except Exception:
