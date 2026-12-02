@@ -1,4 +1,4 @@
-name: Issue 3743 Exact Two NYC Factory Presence Read Only
+name: Issue 3743 Remaining NYC Factory Presence Read Only
 
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
       CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
       CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
     steps:
-      - name: Verify exact two repaired outputs in live Factory without writes
+      - name: Verify remaining TikTok output in live Factory without writes
         shell: bash
         run: |
           set -euo pipefail
@@ -34,7 +34,8 @@ jobs:
           node - <<'NODE'
           const fs=require('fs');
           const response=JSON.parse(fs.readFileSync('/tmp/3743-desk.json','utf8'));
-          const targets=new Map([[10857,'rec8I104V9gQmiOxf'],[10876,'recu4dKOY5gGme2IM']]);
+          // #10876 already passed fresh authenticated Factory approval at 12:25 UTC.
+          const targets=new Map([[10857,'rec8I104V9gQmiOxf']]);
           const rows=Object.entries(response?.lanes || {}).flatMap(([lane,cards])=>
             (Array.isArray(cards)?cards:[]).filter(card=>targets.has(Number(card.output_id)))
             .map(card=>({number:Number(card.output_id),lane,id:card.id,held:card.do_not_publish,review:card.review_status,status:card.output_status,publish:card.publish_status,ready:card.review_package_ready})));
@@ -44,5 +45,5 @@ jobs:
             if(found.length!==1||found[0].lane!=='needs_eyes'||found[0].id!==id||found[0].held!==false||found[0].review!=='Review Sent'||found[0].status!=='Ready for Review'||found[0].publish!=='Not Ready'||found[0].ready===false)
               throw Error('Exact repaired output #'+number+' not review-ready in live Factory; do not claim completion');
           }
-          console.log('FACTORY_3743_BOTH_NEEDS_EYES=PASS');
+          console.log('FACTORY_3743_TIKTOK_NEEDS_EYES=PASS');
           NODE
