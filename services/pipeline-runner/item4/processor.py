@@ -1046,8 +1046,32 @@ def _process_preview_pending(
             suffix = f".{ext}" if ext else ".bin"
 
     key = r2.preview_key(production_request_id, transfer_id, suffix)
-    r2.put_object(key, preview_bytes, content_type)
     preview_url = r2.preview_url(key)
+    if not preview_bytes:
+        raise RuntimeError("Empty Item4 preview cannot be marked Ready")
+    uploaded = r2.put_object(key, preview_bytes, content_type)
+    if (not isinstance(uploaded, dict) or uploaded.get("ok") is not True
+            or uploaded.get("key") != key or uploaded.get("public_url") != preview_url
+            or ("size" in uploaded and uploaded["size"] != len(preview_bytes))):
+        raise RuntimeError("Item4 preview upload receipt unverified")
+    # The producer knows the submitted bytes, not the full shared consumer set.
+    # This is provenance only; it never permits deletion or retirement.
+    lifecycle = {
+        "schema_version": 1,
+        "producer": "item4.preview",
+        "artifact_class": "shared_derivative",
+        "retention_state": "protected_pending_dependency_verification",
+        "provider": "r2",
+        "provider_key": key,
+        "production_request_record_id": production_request_id,
+        "transfer_id": transfer_id,
+        "source_drive_file_id": drive_id,
+        "output_sha256": hashlib.sha256(preview_bytes).hexdigest(),
+        "output_bytes": len(preview_bytes),
+        "content_type": content_type,
+        "upload_receipt_verified": True,
+        "provider_bytes_verified": False,
+    }
     client.update_record(
         MEDIA_TRANSFER_QUEUE_TABLE,
         record_id,
@@ -1055,6 +1079,7 @@ def _process_preview_pending(
             "Preview_Status": "Ready",
             "Preview_R2_Key": key,
             "Preview_URL": preview_url,
+            "Preview_Artifact_Lifecycle": lifecycle,
             "Preview_Error": None,
             "Preview_Ready_At": _now_iso(),
         },
