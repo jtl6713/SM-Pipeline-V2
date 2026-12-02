@@ -7888,6 +7888,9 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
             ? { override_asset_id: record.id, override_revision: f(record, "Asset_Revision") } : {}),
           ...(ownerMayOverride(authorization) && ["preparing","runner_preparing","prepared"].includes(f(record, "Existing_Overlay_Override")?.state)
             ? { override_pending: true } : {}),
+          ...(ownerMayOverride(authorization) && f(record, "Existing_Overlay_Override")?.state==="prepared"
+              && f(record, "Existing_Overlay_Override")?.actor===authorization.user.record_id
+            ? { override_resume_asset_id:record.id } : {}),
         });
       }
       continue;
