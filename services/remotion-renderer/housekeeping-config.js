@@ -23,7 +23,10 @@ function readCredentials(file){
 function configureRenderer(root,env=process.env,platform=process.platform){
     if(platform!=='win32'||path.basename(root).toLowerCase()!=='remotion_renderer'||path.basename(path.dirname(root)).toLowerCase()!=='services')return false;
     const file=path.join(path.dirname(root),'pipeline-runner','service','.env.remotion-housekeeping');
-    if(!fs.existsSync(file))return false;
+    if(!fs.existsSync(file)){
+        env.REMOTION_PRIVATE_RENDER_TEMP='0';
+        return false;
+    }
     const data=readCredentials(file);
     if(!data||(env.REMOTION_ADMISSION_TOKEN&&env.REMOTION_ADMISSION_TOKEN!==data.admission)||(env.REMOTION_CLEANUP_TOKEN&&env.REMOTION_CLEANUP_TOKEN!==data.cleanup)){
         delete env.REMOTION_ADMISSION_TOKEN;
