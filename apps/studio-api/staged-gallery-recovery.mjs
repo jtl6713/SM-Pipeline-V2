@@ -33,8 +33,17 @@ export function stagedGalleryCandidate(entry, now, marker=null) {
       !entry.profileUuid || !idOk(entry.profileId) || !r.content_item_id ||
       !Number.isFinite(now)) return reject("identity");
   const ig = r.platform==="Instagram" && r.platform_output_type==="Instagram Carousel" && r.studio_output_type==="Carousel";
+  // FB0 itself resolves a previously unset native photo-set mode, AFTER
+  // its final-approved slide preflight. Do not require that result as a
+  // prerequisite for entering FB0. Only an explicitly configured collage
+  // with no prior stage entry may use this path; continuations still
+  // require the actual resolved mode. No mode mutation in this selector.
+  const fbMode=r.fb_image_publish_mode, resolved=r.fb_resolved_publish_mode;
+  const explicitCollage=fbMode==="Multi-Photo Collage";
+  const preparedCollage=resolved==="Multi-Photo Collage"&&(fbMode==null||fbMode===""||explicitCollage);
+  const needsFb0Mode=!marker&&resolved==null&&explicitCollage&&r.fb_publish_status==="Ready for Assets";
   const fb = r.platform==="Facebook" && r.platform_output_type==="Facebook Photo Set" &&
-    r.studio_output_type==="Multi-Image Post" && r.fb_resolved_publish_mode==="Multi-Photo Collage";
+    r.studio_output_type==="Multi-Image Post" && (preparedCollage||needsFb0Mode);
   if ((!ig&&!fb) || r.render_status!=="Native Photo Route" ||
       r.review_status!=="Approved" || r.output_status!=="Approved for Publishing" ||
       r.publish_method!=="Automated" || r.do_not_publish!==false || r.auto_publish_enabled!==true ||
@@ -259,8 +268,10 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
   const load=async id=>{
     const entry=await read(id);
     if(!entry?.row)return null;
-    const route=await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)+"&select=id,fb_resolved_publish_mode,updated_at&limit=2");
+    const route=await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)+"&select=id,fb_image_publish_mode,fb_resolved_publish_mode,updated_at&limit=2");
     if(!Array.isArray(route)||route.length!==1||route[0].id!==entry.row.id||route[0].updated_at!==entry.row.updated_at)return null;
+    if(!Object.hasOwn(route[0],"fb_image_publish_mode")||!Object.hasOwn(route[0],"fb_resolved_publish_mode"))return null;
+    entry.row.fb_image_publish_mode=route[0].fb_image_publish_mode;
     entry.row.fb_resolved_publish_mode=route[0].fb_resolved_publish_mode;
     return entry;
   };
