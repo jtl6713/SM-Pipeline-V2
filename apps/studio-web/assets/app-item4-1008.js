@@ -290,6 +290,7 @@
   let pipelineContentRecords = [];
   let pipelineScheduleGridRecords = [];
   let pipelineScheduleGridOpen = false;
+  let pipelineScheduleGridVerified = false;
   let pipelineScheduleBlackoutHoursOpen = false;
   let pipelineScheduleGridAnchorDate = null;
   let pipelineScheduleGridLoadGeneration = 0;
@@ -353,7 +354,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1126-factory-health-profile";
+  const BUILD_ID = "item4-0.6.1127-pipeline-calendar-view";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -741,7 +742,7 @@
       clearProfileScopedFeedback();
       pipelineOutputs = [];
       pipelineContentRecords = [];
-      pipelineScheduleGridRecords = [];
+      resetPipelineCalendarWorkspace();
       pipelineListExceptionScope = false;
       pipelineListUnverified = true;
       pipelineTiktokUrlDrafts.clear();
@@ -1033,6 +1034,7 @@
     if (next === "support") $("studioHelpLink")?.setAttribute("aria-current", "page");
     else $("studioHelpLink")?.removeAttribute("aria-current");
     if (next === "outputs") {
+      setPipelineWorkspace("list");
       const requestedFilter = String(options.pipelineFilter || "").trim();
       pipelineViewFilter = requestedFilter || "all";
       if (previous !== "outputs") {
@@ -1077,6 +1079,51 @@
 
   document.querySelectorAll("[data-refresh]").forEach((button) => {
     button.addEventListener("click", () => loadPage(button.dataset.refresh, true));
+  });
+
+  function pipelineWorkspaceIsCalendar() {
+    return $("page-outputs")?.dataset.pipelineWorkspace === "calendar";
+  }
+
+  function resetPipelineCalendarWorkspace() {
+    pipelineScheduleGridLoadGeneration += 1;
+    pipelineScheduleGridVerified = false;
+    pipelineScheduleGridRecords = [];
+    pipelineScheduleGridAnchorDate = null;
+    pipelineScheduleSelectedOutputId = "";
+    pipelineScheduleDragOutputId = "";
+    const grid = $("pipelineScheduleGrid");
+    if (grid) grid.innerHTML = '<div class="empty">Loading schedule…</div>';
+    const summary = $("pipelineScheduleGridSummary");
+    if (summary) summary.textContent = "Loading the next seven days…";
+    setPipelineScheduleGridMessage("");
+  }
+
+  function setPipelineWorkspace(view = "list") {
+    const page = $("page-outputs");
+    if (!page) return;
+    const next = view === "calendar" ? "calendar" : "list";
+    if (page.dataset.pipelineWorkspace !== next) {
+      resetPipelineCalendarWorkspace();
+      pipelineOwnerActionRequestGeneration += 1;
+      pipelineListUnverified = true;
+      updatePipelineApproveAllButton();
+    }
+    page.dataset.pipelineWorkspace = next;
+    pipelineScheduleGridOpen = next === "calendar";
+    $("pipelineScheduleOverview")?.classList.toggle("pipeline-schedule-collapsed", !pipelineScheduleGridOpen);
+    page.querySelectorAll("[data-pipeline-workspace-view]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.pipelineWorkspaceView === next));
+    });
+  }
+
+  document.querySelectorAll("[data-pipeline-workspace-view]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const next = button.dataset.pipelineWorkspaceView;
+      if ($("page-outputs")?.dataset.pipelineWorkspace === next) return;
+      setPipelineWorkspace(next);
+      loadPage("outputs");
+    });
   });
 
   $("pipelineContentPrev")?.addEventListener("click", () => {
@@ -24678,35 +24725,36 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function loadPipelineScheduleGridWindow(message = "", options = {}) {
+    if (!pipelineWorkspaceIsCalendar()) return;
+    const profileAtRequest = selectedProfileId;
     const generation = ++pipelineScheduleGridLoadGeneration;
-    if (message) setPipelineScheduleGridMessage(message);
+    const isCurrent = () => pipelineWorkspaceIsCalendar()
+      && generation === pipelineScheduleGridLoadGeneration
+      && profileAtRequest === selectedProfileId;
+    if (message) {
+      pipelineScheduleGridVerified = false;
+      setPipelineScheduleGridMessage(message);
+    }
     try {
       const result = await api(pipelineScheduleGridApiPath({ fresh: Boolean(options?.fresh) }), { timeoutMs: 15000, retries: 1 });
-      if (generation !== pipelineScheduleGridLoadGeneration) return;
-      pipelineScheduleGridRecords = mergeCalendarYouTubePublishedRows(result?.records || []);
-      renderPipelineScheduleGrid(pipelineScheduleGridRecords, String(result?.schedule_error || ""));
-      const selected = (pipelineOutputs || []).find((row) => row.id === pipelineScheduleSelectedOutputId);
+      if (!isCurrent()) return;
+      if (result?.read_source !== "supabase" || !Array.isArray(result.records) || result.schedule_error) {
+        throw new Error("Authoritative schedule unavailable. No schedule changes are enabled.");
+      }
+      pipelineScheduleGridRecords = result.records;
+      pipelineScheduleGridVerified = true;
+      renderPipelineScheduleGrid(pipelineScheduleGridRecords);
+      const selected = pipelineScheduleGridRecords.find((row) => row.id === pipelineScheduleSelectedOutputId);
       if (selected) {
         setPipelineScheduleGridMessage(
           `Selected Platform Output ${pipelineScheduleEntryOutputId(selected)}. Choose a future slot in ${pipelineScheduleWindowLabel()}.`
         );
-      } else if (message) {
-        setPipelineScheduleGridMessage("");
-      }
+      } else if (message) setPipelineScheduleGridMessage("");
     } catch (error) {
-      if (generation !== pipelineScheduleGridLoadGeneration) return;
-      const fallback = mergeCalendarYouTubePublishedRows((pipelineOutputs || []).filter((row) => {
-        const effective = studioEffectiveScheduleIso(row);
-        if (!effective || row?.do_not_publish) return false;
-        if (creativeIsPublished(row)) {
-          if (pipelineRecordIsScheduled(row)) return true;
-          const ms = Date.parse(effective);
-          return !Number.isFinite(ms) || ms <= Date.now();
-        }
-        return true;
-      }));
-      pipelineScheduleGridRecords = fallback;
-      renderPipelineScheduleGrid(fallback, error?.message || "Schedule view unavailable");
+      if (!isCurrent()) return;
+      pipelineScheduleGridVerified = false;
+      pipelineScheduleGridRecords = [];
+      renderPipelineScheduleGrid([], error?.message || "Schedule view unavailable");
       setPipelineScheduleGridMessage(error?.message || "Could not load that 7-day window.", true);
     }
   }
@@ -24808,8 +24856,8 @@ function timedScriptAssetLabel(asset, index) {
     const helper = globalThis.PipelineScheduleGrid;
     const recordId = String(record?.id || "").trim();
     if (!recordId) return "";
-    const fullRecord = (pipelineOutputs || []).find((row) => row.id === recordId) || record;
-    const canMove = creativeCanSetSchedule(fullRecord);
+    const fullRecord = record;
+    const canMove = pipelineScheduleGridVerified && fullRecord.do_not_publish === false && creativeCanSetSchedule(fullRecord);
     const pending = pipelineScheduleMovePending.has(recordId);
     const selected = pipelineScheduleSelectedOutputId === recordId;
     const platform = String(record?.platform || fullRecord?.platform || "Platform").trim() || "Platform";
@@ -24863,19 +24911,20 @@ function timedScriptAssetLabel(asset, index) {
 
   async function savePipelineScheduleFromGrid(outputId, scheduleIso) {
     const id = String(outputId || "").trim();
-    const record = (pipelineOutputs || []).find((row) => row.id === id);
+    const record = pipelineScheduleGridRecords.find((row) => row.id === id);
+    const profileAtRequest = selectedProfileId;
     const stamp = Date.parse(scheduleIso || "");
-    if (!id || !record || !creativeCanSetSchedule(record)) {
+    if (!pipelineWorkspaceIsCalendar() || !pipelineScheduleGridVerified || !id || !record || record.do_not_publish !== false || !creativeCanSetSchedule(record)) {
       setPipelineScheduleGridMessage("That output cannot be rescheduled from the calendar.", true);
       return;
     }
-    if (!Number.isFinite(stamp) || stamp <= Date.now()) {
-      setPipelineScheduleGridMessage("Choose a future 30-minute slot.", true);
+    if (!Number.isFinite(stamp) || stamp <= Date.now() || pipelineScheduleIsBlackout(new Date(stamp).toISOString(), workingStudioTimeZone())) {
+      setPipelineScheduleGridMessage("Choose a future 30-minute slot outside blackout hours.", true);
       return;
     }
     if (pipelineScheduleMovePending.has(id)) return;
 
-    const priorIso = pipelineRecordScheduleIso(record);
+    const priorIso = studioEffectiveScheduleIso(record);
     if (priorIso && Math.abs(Date.parse(priorIso) - stamp) < 60000) {
       setPipelineScheduleGridMessage(`Platform Output ${pipelineScheduleEntryOutputId(record)} is already in that slot.`);
       return;
@@ -24900,6 +24949,7 @@ function timedScriptAssetLabel(asset, index) {
         method: "POST",
         body: JSON.stringify(pipelineSchedulePostBody(new Date(stamp).toISOString(), { manual_schedule_override: true })),
       });
+      if (profileAtRequest !== selectedProfileId) return;
       const saved = result?.record || { ...record, scheduled_post_date: new Date(stamp).toISOString() };
       applySavedPipelineSchedule(saved);
       if (activeCreativeOutput?.id === id) {
@@ -24926,9 +24976,11 @@ function timedScriptAssetLabel(asset, index) {
       finalMessage = error.message || "Could not save the schedule. The output stayed in its previous slot.";
     } finally {
       pipelineScheduleMovePending.delete(id);
-      pipelineScheduleDragOutputId = "";
-      renderPipelineScheduleGrid(pipelineScheduleGridRecords);
-      setPipelineScheduleGridMessage(finalMessage, finalError);
+      if (profileAtRequest === selectedProfileId && pipelineWorkspaceIsCalendar()) {
+        pipelineScheduleDragOutputId = "";
+        renderPipelineScheduleGrid(pipelineScheduleGridRecords);
+        setPipelineScheduleGridMessage(finalMessage, finalError);
+      }
     }
   }
 
@@ -24944,7 +24996,7 @@ function timedScriptAssetLabel(asset, index) {
         if (!id || button.classList.contains("is-locked")) return;
         pipelineScheduleSelectedOutputId = id;
         syncPipelineScheduleSelectionVisual(target);
-        const record = (pipelineOutputs || []).find((row) => row.id === id);
+        const record = pipelineScheduleGridRecords.find((row) => row.id === id);
         setPipelineScheduleGridMessage(`Selected Platform Output ${pipelineScheduleEntryOutputId(record)}. Click a future slot or drag it there.`);
       });
       button.addEventListener("dragstart", (event) => {
@@ -25019,7 +25071,7 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function pipelineScheduleRecordVisible(record) {
-    const fullRecord = (pipelineOutputs || []).find((row) => row?.id === record?.id) || record;
+    const fullRecord = record;
     if (fullRecord?.do_not_publish) return false;
     // Published YouTube uploads with a future YouTube_Scheduled_Publish_At are
     // intentionally visible: YouTube already has the asset, but the public release
@@ -25052,6 +25104,7 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function renderPipelineScheduleGrid(records = pipelineScheduleGridRecords, error = "") {
+    if (!pipelineWorkspaceIsCalendar()) return;
     const target = $("pipelineScheduleGrid");
     const summary = $("pipelineScheduleGridSummary");
     const panel = $("pipelineScheduleOverview");
@@ -25059,7 +25112,9 @@ function timedScriptAssetLabel(asset, index) {
     const helper = globalThis.PipelineScheduleGrid;
     if (!target || !helper?.sevenDayWindow || !helper?.aggregate || !helper?.slotDate || !helper?.slotKey) return;
 
-    ensurePipelineBulkRegenerateControl();
+    if (pipelineScheduleGridVerified) ensurePipelineBulkRegenerateControl();
+    const regenerate = $("pipelineScheduleBulkRegenerate");
+    if (regenerate) regenerate.hidden = !pipelineScheduleGridVerified;
     bindPipelineSchedulePlatformFilters();
     // Render the same anchored window used by Previous/Next 7 days and the schedule-grid API.
     // Using new Date() here reset only the visible headers back to the current week after navigation.
@@ -25071,7 +25126,7 @@ function timedScriptAssetLabel(asset, index) {
     const rangeLabel = pipelineScheduleWindowLabel(windowValue);
     if (summary) {
       summary.textContent = error
-        ? `${total} scheduled in the loaded Pipeline rows · schedule service retrying · ${rangeLabel} · ${timezone}`
+        ? `Schedule unavailable · retrying · ${rangeLabel} · ${timezone}`
         : `${total} scheduled output${total === 1 ? "" : "s"} · ${rangeLabel} · ${timezone} · blackout hours ${pipelineScheduleBlackoutHoursOpen ? "shown" : "collapsed"} (10:30 PM–3:30 AM, off limits)`;
     }
 
@@ -25123,7 +25178,7 @@ function timedScriptAssetLabel(asset, index) {
           isPast ? "is-past" : "",
           isBlackout ? "is-blackout" : "",
         ].filter(Boolean).join(" ");
-        const interactive = !isPast && !isBlackout;
+        const interactive = pipelineScheduleGridVerified && !isPast && !isBlackout;
         const aria = isBlackout
           ? `Off limits: ${date.toLocaleString(undefined, { timeZone: workingStudioTimeZone(), weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} (10:30 PM–3:30 AM local)`
           : `Schedule selected output for ${date.toLocaleString(undefined, { timeZone: workingStudioTimeZone(), weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
@@ -25162,7 +25217,7 @@ function timedScriptAssetLabel(asset, index) {
 
   function pipelineScheduleGridApiPath(options = {}) {
     const windowValue = pipelineScheduleWindow();
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ source: "supabase" });
     if (windowValue) {
       params.set("start", windowValue.now.toISOString());
       params.set("end", windowValue.end.toISOString());
@@ -25368,10 +25423,11 @@ function timedScriptAssetLabel(asset, index) {
     const start = new Date(platformCalendarWeek.start.getTime() - padding);
     const end = new Date(platformCalendarWeek.end.getTime() + padding);
     try {
-      const params = new URLSearchParams({ start: start.toISOString(), end: end.toISOString() });
+      const params = new URLSearchParams({ start: start.toISOString(), end: end.toISOString(), source: "supabase" });
       const result = await api(`/api/outputs/schedule-grid?${params.toString()}`);
       if (token !== platformCalendarLoadToken || !platformCalendarOutputId) return;
-      platformCalendarRecords = mergeCalendarYouTubePublishedRows(result?.records || []);
+      if (result?.read_source !== "supabase" || !Array.isArray(result.records)) throw new Error("Authoritative platform calendar unavailable");
+      platformCalendarRecords = result.records;
       renderPlatformScheduleCalendar({ scrollToHour: 0 });
       updatePlatformCalendarSelection();
     } catch (error) {
@@ -25665,6 +25721,11 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function refreshPipelineOutputs({ silent = false, force = false } = {}) {
+    if (pipelineWorkspaceIsCalendar()) {
+      if (silent && !force && (pipelineScheduleDragOutputId || pipelineScheduleMovePending.size)) return;
+      await loadPipelineScheduleGridWindow(silent ? "" : "Loading scheduling calendar…", { fresh: force });
+      return;
+    }
     const target = $("outputsList");
     if (!target) return;
     if (silent && pipelinePollInFlight && !force) return;
@@ -25708,8 +25769,6 @@ function timedScriptAssetLabel(asset, index) {
       setPipelineLiveHint("Refreshing…");
     }
     try {
-      const scheduleGeneration = pipelineScheduleGridLoadGeneration;
-      const schedulePath = pipelineScheduleGridApiPath();
       const settled = (promise) => promise.then(
         (value) => ({ ok: true, value }),
         (error) => ({ ok: false, error }),
@@ -25747,7 +25806,6 @@ function timedScriptAssetLabel(asset, index) {
       // latest outputs from other content groups into the requested page.
       const latestPromise = settled(Promise.resolve({ records: [] }));
       const fullPromise = settled(api(pipelineContentPageApiPath(), { timeoutMs: 20000, retries: 1 }));
-      const schedulePromise = settled(Promise.resolve({ records: [] }));
       const latestSettled = await latestPromise;
       if (profileAtRequest !== selectedProfileId) return;
       const latestRows = latestSettled.ok && Array.isArray(latestSettled.value?.records)
@@ -25760,25 +25818,15 @@ function timedScriptAssetLabel(asset, index) {
         pipelineListUnverified = true;
         setPipelineLiveHint("Newest outputs checked live · loading full Pipeline…");
       }
-      const [outputsSettled, scheduleSettled] = await Promise.all([fullPromise, schedulePromise]);
-      if (profileAtRequest !== selectedProfileId || pageScopeAtRequest !== pipelineContentPageScope()) return;
+      const outputsSettled = await fullPromise;
+      if (pipelineWorkspaceIsCalendar() || profileAtRequest !== selectedProfileId || pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
       if (!outputsSettled.ok && !latestRows.length) throw outputsSettled.error || new Error("Outputs unavailable");
       const outputsResult = outputsSettled.ok ? outputsSettled.value : { records: [], stale: true };
       const contentResult = { records: Array.isArray(outputsResult.content_groups) ? outputsResult.content_groups : [] };
-      const scheduleResult = scheduleSettled.ok
-        ? scheduleSettled.value
-        : { records: [], schedule_error: scheduleSettled.error?.message || "Schedule view unavailable" };
       if (!Array.isArray(outputsResult?.records)) throw new Error("Pipeline API returned no verified output list");
       const records = outputsSettled.ok ? outputsResult.records : mergePipelineFreshOutputs(pipelineOutputs, latestRows);
       if (outputsResult.refreshing && !records.length) throw new Error("Pipeline is still loading");
       const contentRecords = contentResult?.records || [];
-      const scheduleError = String(scheduleResult?.schedule_error || (!scheduleSettled.ok ? (scheduleSettled.error?.message || "Schedule view unavailable") : ""));
-      if (scheduleGeneration === pipelineScheduleGridLoadGeneration) {
-        pipelineScheduleGridRecords = scheduleError
-          ? records.filter((row) => String(row?.scheduled_post_date || "").trim())
-          : (scheduleResult?.records || []);
-        renderPipelineScheduleGrid(pipelineScheduleGridRecords, scheduleError);
-      }
       const unchanged = !force
         && silent
         && target.querySelector("table")
@@ -25862,7 +25910,6 @@ function timedScriptAssetLabel(asset, index) {
       // Nothing verified yet. Do not invent rows from the Home snapshot.
       pipelineOutputs = [];
       pipelineContentRecords = [];
-      pipelineScheduleGridRecords = [];
       updatePipelineQuickTabs([]);
       updatePipelineApproveAllButton();
       const stillLoading = /timed out|still loading|signal timed|abort/i.test(message);
