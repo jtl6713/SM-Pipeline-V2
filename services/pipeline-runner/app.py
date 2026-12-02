@@ -1578,6 +1578,8 @@ def main() -> None:
     start_native_gallery_consumer(settings)  # explicitly opt-in C5/C6; fail closed
     from quality_agent.artifact_release import start_consumer as start_artifact_release_consumer
     start_artifact_release_consumer()  # Windows canonical runtime only; record-only receipts
+    from studio_produce.predue_watchdog import start_consumer as start_predue_watchdog
+    start_predue_watchdog()  # opt-in; same qualification lease and pinned local source
     app.run(host=settings["host"], port=settings["port"], debug=False)
 
 
