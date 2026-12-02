@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,preduePriorReservation} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -439,4 +439,18 @@ test("preventive planning uses configured 30, 60 and 90 day bounds",()=>{
      assert.equal(planHistoricalMae(e,{...ctx,horizonDays:horizon-30}).ok,false);}
  }
  assert.equal(planHistoricalMae(e,{...context,horizonDays:91}).ok,false);
+});
+
+test("expired proof selection excludes known ledger, fence and unavailable authority without blocking an independent candidate",()=>{
+ const a=entry(fixture()),b=entry(fixture());
+ b.row.airtable_record_id="recBBBBBBBBBBBBBB";
+ const base={ok:true,lane:{content_profile_id:profile,platform:"youtube"},recent_reservations:[{platform_output_record_id:a.row.airtable_record_id}]};
+ assert.equal(expiredPreDueLaneClear(a,base,false),false);
+ assert.equal(expiredPreDueLaneClear(b,base,false),true);
+ for(const bad of [null,{...base,bypass:true},{...base,quarantine:{}},{...base,lock:{owner_operation_id:"busy"}},{...base,lane:{content_profile_id:"wrong",platform:"youtube"}},{...base,recent_reservations:null},{...base,active_reservation:{platform_output_record_id:b.row.airtable_record_id}}]){
+  assert.equal(expiredPreDueLaneClear(b,bad,false),false);
+ }
+ assert.equal(expiredPreDueLaneClear(b,base,true),false);
+ assert.equal(expiredPreDueLaneClear(b,base,undefined),false);
+ assert.equal([a,b].find(e=>expiredPreDueLaneClear(e,base,false)).row.airtable_record_id,b.row.airtable_record_id);
 });
