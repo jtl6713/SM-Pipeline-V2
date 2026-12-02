@@ -188,6 +188,7 @@ jobs:
           node --test apps/studio-api/engagement-auth-recovery.test.mjs
           node --test apps/studio-api/idea-list-authoritative-fresh.test.mjs
           node --test apps/studio-api/production-photo-wait-visibility.test.mjs
+          node --test apps/studio-api/idea-library-restriction-display.test.mjs
           node --test apps/studio-api/production-content-linked-outputs.test.mjs
           node --test apps/studio-api/production-request-suggested-platforms-fallback.test.mjs
           node --test apps/studio-api/failed-output-monitor.test.mjs
