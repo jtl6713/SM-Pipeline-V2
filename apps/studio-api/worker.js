@@ -4824,6 +4824,22 @@ export default {
         .then(results => console.info("A3_AUTONOMOUS_3437", JSON.stringify(results)))
         .catch(error => console.warn("A3_AUTONOMOUS_3437 deferred", String(error?.message || error).slice(0,160))));
     }
+    // #3743: use the existing Quality maintenance lease before the guarded
+    // scheduler return. Never run during outage, pause or circuit-open state.
+    const galleryHandoffHealthy = () => !windowsOutageState().active && !windowsOutageProductionPaused()
+      && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
+      && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()
+      && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true"
+      && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true"
+      && env.QUALITY_GALLERY_HANDOFF_3743_DISABLED !== "true";
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 3
+        && env.STUDIO_MEDIA && Number.isFinite(scheduledAt) && scheduledAt<=Date.now()
+        && Date.now()-scheduledAt<60000 && galleryHandoffHealthy()) {
+      ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"quality",()=>runQualityGalleryHandoff(env),
+        {healthy:galleryHandoffHealthy})
+        .then(receipt=>console.info("QA_NATIVE_GALLERY_HANDOFF_3743",JSON.stringify(receipt)))
+        .catch(()=>console.warn("QA_NATIVE_GALLERY_HANDOFF_3743_UNAVAILABLE")));
+    }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {
       const fastQuality = !windowsOutageState().active && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true" && !!env.STUDIO_MEDIA;
@@ -5064,18 +5080,6 @@ export default {
           JSON.stringify(receipt)),
       }).catch(error=>console.warn("QA_FACTORY_HANDOFF_E2E_UNAVAILABLE",
         String(error?.message||error).slice(0,200))));
-    }
-    // #3743: independently detect incomplete native review packages and
-    // repair at most one already verified stale handoff. No creative or
-    // approval mutation; normal operation only, below the outage early return.
-    if (collectorCron === "* * * * *" && collectorMinute % 5 === 3
-        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
-        && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true"
-        && env.QUALITY_GALLERY_HANDOFF_3743_DISABLED !== "true"
-        && !recoverySupabaseCircuitOpen()) {
-      ctx.waitUntil(runQualityGalleryHandoff(env)
-        .then(receipt=>console.info("QA_NATIVE_GALLERY_HANDOFF_3743",JSON.stringify(receipt)))
-        .catch(()=>console.warn("QA_NATIVE_GALLERY_HANDOFF_3743_UNAVAILABLE")));
     }
     // #3498: bounded read-only lifecycle telemetry, no deletion authority.
     // Stagger from the five-minute handoff probe; existing production and
