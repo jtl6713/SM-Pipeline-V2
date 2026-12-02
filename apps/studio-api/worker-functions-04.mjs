@@ -11071,9 +11071,6 @@ async function exceptionRecoveryReadAuthenticatedProvider(env,row) {
   let source;
   try {source=await exceptionRecoveryReadVerifiedOutput(env,row.id);}
   catch {return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"authoritative_profile_unavailable"};}
-  // The interactive authenticated GET receives the raw Airtable lookup;
-  // the background reconciler already receives the normalized record.
-  // Neither may skip the fresh output-to-content identity comparison.
   if(contentIdForRecoveryOutput(row)!==contentIdForRecoveryOutput(source.row))
     return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"output_content_changed_before_provider_get"};
   const comparableRow=withVerifiedRecoveryProfile(row,{ok:true,profile_id:source.profile_id});
@@ -11101,12 +11098,6 @@ async function exceptionRecoveryReadAuthenticatedProvider(env,row) {
       ["YOUTUBE_UPLOAD_SERVICE_URL","YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET","YOUTUBE_CHANNEL_ID"],source.profile,
       {requireSupabase:true});
   }catch {return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"profile_settings_unavailable"};}
-  // The deployment may keep the uploader authentication key in the existing
-  // global Pipeline Setting rather than a Worker binding. This key is only
-  // transport authentication: destination URL and channel remain scoped.
-  // The uploader's shared transport key is global, not a city destination.
-  // Resolve it directly from the canonical Supabase Pipeline Settings row if
-  // the scoped bulk resolver omitted it. Do not query legacy Airtable.
   let transportKey=String(settings.YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET ||
     env.YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET || "").trim();
   if(!transportKey) {
