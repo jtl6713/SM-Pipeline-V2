@@ -1,0 +1,37 @@
+name: MAE Profile Wave Trial Contract
+on:
+  pull_request:
+    paths:
+      - 'deploy/mae-profile-wave-3159.json'
+      - 'repair/scripts/studio_api_binding_contract.py'
+      - 'repair/scripts/studio_api_binding_contract_test.py'
+      - '.github/workflows/deploy-cloudflare-worker-production.yml'
+      - '.github/workflows/mae-profile-wave-trial-contract.yml'
+      - 'apps/studio-api/overdue-mae-recovery.mjs'
+      - 'apps/studio-api/historical-backlog-mae.test.mjs'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate binding and runtime contracts without production access
+        run: |
+          set -euo pipefail
+          PYTHONPATH=repair/scripts python -m unittest studio_api_binding_contract_test studio_api_rollback_lifecycle_test
+          node --test apps/studio-api/historical-backlog-mae.test.mjs
+          PYTHONPATH=repair/scripts python - <<'PY'
+          import json
+          from pathlib import Path
+          from studio_api_binding_contract import mae_profile_wave_manifest_values
+          manifest=json.loads(Path('deploy/mae-profile-wave-3159.json').read_text())
+          assert mae_profile_wave_manifest_values(manifest) == {'STUDIO_3159_MAE_PROFILE_WAVE_ENABLED': str(manifest['enabled']).lower()}
+          workflow=Path('.github/workflows/deploy-cloudflare-worker-production.yml').read_text()
+          assert workflow.count("Path('deploy/mae-profile-wave-3159.json').read_text()") == 2
+          assert 'mae_profile_wave_active_binding_verified=' in workflow
+          PY
