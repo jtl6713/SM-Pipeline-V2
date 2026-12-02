@@ -9,7 +9,7 @@ def load_core(path, allow_qualification=False):
     q=importlib.util.module_from_spec(spec);spec.loader.exec_module(q)
     original=q.request
     def readonly(path,body=None):
-        if body is not None and not (allow_qualification and path=="rpc/studio_3096_historical_qualify"): raise ValueError("predue_write_forbidden")
+        if body is not None and not (allow_qualification and path=="rpc/studio_3159_predue_qualify"): raise ValueError("predue_write_forbidden")
         return original(path) if body is None else original(path,body)
     q.request=readonly
     return q
@@ -104,7 +104,7 @@ def run(q,args):
                 result.update({"technical_verified":True,"route":"schedule_and_fence_verification","sha256":hashes,"revision_sha256":hashlib.sha256(json.dumps({k:r[k] for k in q.CAS},sort_keys=True,separators=(",",":")).encode()).hexdigest(),"approved_at":approved,"checked_at":checked})
                 observed_now=q.qualification_clock()
                 if args.qualify_predue and healthy() and corrective_candidate(r,q.stamp(observed_now),q.stamp(target["slot"])):
-                    proof={"version":"3096-historical-qualification-v1","authorization_comment":"7264651050",
+                    proof={"version":"3159-predue-qualification-v1","authorization_scope":"3159-prevention-owner-directive",
                         "scope_source":"predue_canonical_future","original_studio_scheduled_at":None,
                         "output_record_id":rid,"profile_record_id":target["profile_id"],"historical_nonpublication_proved":False,
                         "provider_disposition":"no_known_success_or_active_operation","source_commit":args.commit,"workflow_run":args.run,
@@ -113,7 +113,7 @@ def run(q,args):
                         "technical":{"original_approved_revision":True,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
                     mutation_entered=True
                     result["qualification_state"]="unconfirmed"
-                    changed=q.request("rpc/studio_3096_historical_qualify",{"p_expected":{k:r[k] for k in q.CAS},"p_evidence":proof})
+                    changed=q.request("rpc/studio_3159_predue_qualify",{"p_expected":{k:r[k] for k in q.CAS},"p_evidence":proof})
                     q.require(isinstance(changed,list) and len(changed)==1 and changed[0]["id"]==r["id"],"predue_qualification_cas_unverified")
                     after=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
                     q.require(after["error_messages"].get(q.KEY)==proof and all(after.get(k)==r.get(k) for k in q.CAS if k not in {"updated_at","error_messages"}),"predue_qualification_readback_failed")
