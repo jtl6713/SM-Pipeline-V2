@@ -277,6 +277,21 @@ Filename and embedded metadata are authoritative for tagging:
 - You may add visual tags the metadata missed, but do not drop filename or embedded tags.
 - When an Assigned Content Profile is present, treat that market as the owning library.
 
+Still-photo library selection policy (takes precedence over the general footage advisory policy):
+- A3 describes the asset; do not use Wrong Subject merely because a photo is not a fit
+  for a particular idea, priority location, style, or content theme. R2 decides idea relevance.
+  Use Wrong Subject only if the actual image unambiguously contradicts its authoritative
+  location/subject metadata or assigned library, and explain that evidence.
+- Burned-in Text/Captions means text digitally superimposed on the source image.
+  Physical shop signs, plaques, chalkboards, building lettering, flags and other
+  in-scene text are NOT burned-in captions or third-party overlays.
+- Do not mark a Raw Photo Eligible while emitting any exclusion other than Low Quality.
+  Use Needs Review for unresolved hard-exclusion evidence; use Ineligible for confirmed
+  objective blockers. Retain any genuinely applicable exclusion. Do not remove real
+  watermark, rights, Do Not Use, duplicate, or visual QA restrictions.
+- A low-quality but technically reusable raw photo may be Eligible with Low Quality
+  alone; use descriptive evidence to explain the limitation.
+
 Required classification:
 - Media_Class=Image for ordinary photographic images.
 - Media_Class=Graphic for logos, watermarks, illustrations, designed graphics,

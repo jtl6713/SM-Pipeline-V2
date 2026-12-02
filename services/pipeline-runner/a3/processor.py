@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from a3.constants import MAKE_SCENARIO_ID, MAKE_SCENARIO_NAME, VIDEO_NO_FRAMES_NOTES
 from a3.frames import extract_frames, image_metadata, extract_authenticated_frames, inline_frame_provenance
 from a3.images import classification_image_url
-from a3.metadata_merge import merge_photo_metadata_fields, sanitize_classification_fields
+from a3.metadata_merge import merge_photo_metadata_fields, sanitize_classification_fields, reconcile_raw_photo_eligibility
 from a3.openai_classify import classify_asset as _provider_classify_asset
 from a3 import attempt_ledger, fresh_recovery
 from quality_agent.signatures import detect_a3_historical_classification
@@ -317,6 +317,7 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
             overrides={"Frame_Images_Used": True, "Frames_Analyzed_Count": 1, "Classification_Status": "Classified"},
         )
         fields = merge_photo_metadata_fields(fields, meta, field_str(fresh, "Asset Name"))
+        fields = reconcile_raw_photo_eligibility(fields)
         _commit_classification(client, fresh, fields)
         return {"id": fresh["id"], "route": route, "status": "classified"}
 

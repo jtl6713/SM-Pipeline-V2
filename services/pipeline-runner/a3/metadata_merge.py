@@ -149,3 +149,21 @@ def merge_photo_metadata_fields(
         merged["Evidence_From_Metadata"] = f"{merged_evidence}; {prior_evidence}".strip("; ").strip()
     merged["Metadata_Used"] = True
     return merged
+
+
+def reconcile_raw_photo_eligibility(fields: dict[str, Any]) -> dict[str, Any]:
+    """Never persist Eligible with a hard photo exclusion. Preserve the evidence.
+
+    This does not adjudicate visual evidence or clear any reason/hold; conflicting
+    provider outputs need review. Low Quality alone remains a manual choice.
+    """
+    result = dict(fields)
+    if str(result.get("Asset_Role") or "").strip().casefold() != "raw photo":
+        return result
+    if str(result.get("Raw_Source_Eligibility") or "").strip().casefold() != "eligible":
+        return result
+    reasons = split_list(result.get("Exclusion_Reasons"))
+    if any(reason.casefold() != "low quality" for reason in reasons):
+        result["Raw_Source_Eligibility"] = "Needs Review"
+        logging.getLogger(__name__).warning("QA_A3_RAW_PHOTO_EXCLUSION_CONFLICT_3780 reasons=%s", reasons)
+    return result
