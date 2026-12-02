@@ -27,7 +27,7 @@ jobs:
           from pathlib import Path
           s=Path('.github/workflows/issue3159-live-maintenance-proof.yml').read_text()
           blocks=re.findall(r"(?ms)^\s*python - <<'PY'\n(.*?)^\s*PY$",s)
-          block=next(x for x in blocks if 'def qualification_receipt' in x)
+          block=blocks[-1]
           import textwrap
           tree=ast.parse(textwrap.dedent(block))
           fn=next(x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=='qualification_receipt')
