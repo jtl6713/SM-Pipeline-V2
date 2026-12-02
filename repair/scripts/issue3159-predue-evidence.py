@@ -4,12 +4,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
-def load_core(path, allow_qualification=False):
+def load_core(path, allow_qualification=False, allow_heartbeat=False):
     spec=importlib.util.spec_from_file_location("qualification",path)
     q=importlib.util.module_from_spec(spec);spec.loader.exec_module(q)
     original=q.request
     def readonly(path,body=None):
-        if body is not None and not (allow_qualification and path=="rpc/studio_3159_predue_qualify"): raise ValueError("predue_write_forbidden")
+        if body is not None and not ((allow_qualification and path=="rpc/studio_3159_predue_qualify") or (allow_heartbeat and path=="rpc/studio_3159_record_predue_heartbeat")): raise ValueError("predue_write_forbidden")
         return original(path) if body is None else original(path,body)
     q.request=readonly
     return q
@@ -57,6 +57,18 @@ def worklist(rows,now,limit=12):
             result.extend(group[k:]+group[:k])
     return result[:limit]
 
+def record_heartbeat(q,args,observed,state,selected=None,inspected=None,writes=None):
+    payload={"p_workflow_run":args.run,"p_source_commit":args.commit,"p_observed_at":observed,"p_state":state,
+        "p_selected":selected,"p_inspected":inspected,"p_qualification_writes":writes}
+    rows=q.request("rpc/studio_3159_record_predue_heartbeat",payload)
+    phase="started" if state=="started" else "finished"
+    q.require(isinstance(rows,list) and len(rows)==1,"durable_qualification_heartbeat_unconfirmed")
+    row=rows[0]
+    q.require(row["workflow_run"]==args.run and row["source_commit"]==args.commit and row["phase"]==phase and row["state"]==state
+        and q.stamp(row["observed_at"])==q.stamp(observed)
+        and row["selected"]==selected and row["inspected"]==inspected and row["qualification_writes"]==writes,
+        "durable_qualification_heartbeat_readback_failed")
+
 def run(q,args):
     from dotenv import load_dotenv
     load_dotenv(q.BASE/".env",override=False);q.bootstrap_port();sys.path.insert(0,str(q.BASE))
@@ -69,6 +81,7 @@ def run(q,args):
     h=requests.get("http://127.0.0.1:3350/health",timeout=15).json()
     q.require(h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_runner_output_read_source")=="supabase","canonical_runner_unverified")
     observed=q.qualification_clock();now=q.stamp(observed)
+    if args.durable_heartbeat:record_heartbeat(q,args,observed,'started')
     profiles=q.request("content_profiles?"+urlencode({"select":"id,airtable_record_id","airtable_record_id":"in.("+",".join(sorted(q.PROFILES))+")","active":"eq.true","limit":"5"}))
     q.require(len(profiles)==4 and {p["airtable_record_id"] for p in profiles}==q.PROFILES,"profile_scope_invalid")
     byid={p["id"]:p["airtable_record_id"] for p in profiles}
@@ -126,11 +139,15 @@ def run(q,args):
                 result.update({"reason":"bounded_verification_failed_"+type(e).__name__,"route":"verification_required"})
             outcomes.append(result)
             if mutation_entered and result.get("qualification_state")!="committed":break
+    if args.durable_heartbeat:
+        state="unconfirmed" if any(o.get("qualification_state")=="unconfirmed" for o in outcomes) else "complete" if len(outcomes)==len(targets) else "partial"
+        record_heartbeat(q,args,observed,state,len(targets),len(outcomes),qualification_writes)
     print("ISSUE3159_PREDUE_EVIDENCE="+json.dumps({"observed_at":observed,"source_commit":args.commit,"workflow_run":args.run,"candidate_count":len(rows),"selected":len(targets),"outcomes":outcomes,"output_writes":qualification_writes,"qualification_writes":qualification_writes,"provider_writes":0,"schedule_writes":0,"publication_authorized":False},separators=(",",":")))
 
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--core",required=True);p.add_argument("--commit");p.add_argument("--run");p.add_argument("--self-test",action="store_true");p.add_argument("--qualify-predue",action="store_true");a=p.parse_args()
-    q=load_core(a.core,allow_qualification=a.qualify_predue and not a.self_test)
+    p=argparse.ArgumentParser();p.add_argument("--core",required=True);p.add_argument("--commit");p.add_argument("--run");p.add_argument("--self-test",action="store_true");p.add_argument("--qualify-predue",action="store_true");p.add_argument("--durable-heartbeat",action="store_true");a=p.parse_args()
+    if a.durable_heartbeat and not a.qualify_predue: p.error("durable heartbeat requires activated qualification")
+    q=load_core(a.core,allow_qualification=a.qualify_predue and not a.self_test,allow_heartbeat=a.durable_heartbeat and not a.self_test)
     if a.self_test:
         q.selftest()
         # Future verification is explicitly opt-in and still excludes changed

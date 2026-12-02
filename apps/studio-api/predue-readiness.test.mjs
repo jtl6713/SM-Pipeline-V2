@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {classifyPreDue,preDueTick,runPreDueReadiness,PRE_DUE_KEY,runPreDueCrossingEvidence,PRE_DUE_CROSSING_KEY} from "./predue-readiness.mjs";
+import {classifyPreDue,preDueTick,runPreDueReadiness,PRE_DUE_KEY,runPreDueCrossingEvidence,PRE_DUE_CROSSING_KEY,classifyQualificationHeartbeat,runQualificationWatchdog,PRE_DUE_HEARTBEAT_KEY} from "./predue-readiness.mjs";
 const at=Date.parse("2026-12-01T22:09:00Z"),due=new Date(at+3600000).toISOString();
 const row={airtable_record_id:"rec00000000000001",output_number:1,content_profile_id:"profile",platform:"Instagram",platform_output_type:"Instagram Reel",review_status:"Approved",output_status:"Approved for Publishing",do_not_publish:false,auto_publish_enabled:true,publish_status:"Ready to Schedule",scheduled_post_date:due,studio_scheduled_at:due,final_file_url:"present"};
 test("lead time and independent risk flags never imply publish readiness",()=>{
@@ -56,4 +56,23 @@ test("deadline crossings preserve exact identity, distinguish Home parity and ad
  const gap=await runPreDueCrossingEvidence({...args,read:async()=>[]});
  assert.equal(gap.coverage,"gap_before_window");
  assert.equal(gap.all_arrivals_proved,false);
+});
+
+test("independent heartbeat distinguishes zero-work success, stale, stalled, partial and ambiguous qualification",async()=>{
+ const event={workflow_run:"42",source_commit:"a".repeat(40),phase:"finished",state:"complete",observed_at:new Date(at-60000).toISOString(),recorded_at:new Date(at).toISOString(),selected:0,inspected:0,qualification_writes:0};
+ assert.equal(classifyQualificationHeartbeat([event],at).status,"qualification_heartbeat_fresh");
+ assert.equal(classifyQualificationHeartbeat([event],at+76*60000).status,"qualification_heartbeat_stale");
+ const start={...event,phase:"started",state:"started",selected:null,inspected:null,qualification_writes:null};
+ assert.equal(classifyQualificationHeartbeat([start],at).status,"qualification_running");
+ assert.equal(classifyQualificationHeartbeat([start],at+21*60000).status,"qualification_heartbeat_stalled");
+ assert.equal(classifyQualificationHeartbeat([{...event,state:"partial",selected:12,inspected:4}],at).status,"qualification_partial");
+ assert.equal(classifyQualificationHeartbeat([{...event,state:"unconfirmed"}],at).status,"qualification_unconfirmed");
+ assert.equal(classifyQualificationHeartbeat([{...event,selected:12}],at).alert,true);
+ assert.equal(classifyQualificationHeartbeat([],at).alert,true);
+ let receipt;
+ const args={now:()=>at,healthy:()=>true,read:async q=>{assert.match(q,/studio_3159_predue_heartbeat\?/);return [event];},bucket:{put:async(k,v)=>{assert.equal(k,PRE_DUE_HEARTBEAT_KEY);receipt=JSON.parse(v);return {};}}};
+ assert.equal((await runQualificationWatchdog(args)).alert,false);
+ assert.equal(receipt.publication_authorized,false);
+ assert.equal((await runQualificationWatchdog({...args,read:async()=>{throw Error("unavailable");}})).alert,true);
+ assert.equal(receipt.reason,"canonical_heartbeat_read_failed");
 });

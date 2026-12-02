@@ -4,7 +4,7 @@ on:
     paths: ['repair/scripts/issue3159-predue-evidence.py','repair/scripts/issue3159-predue-heartbeat.py','repair/scripts/issue3096-historical-qualify.py','.github/workflows/issue3159-predue-evidence.yml']
   push:
     branches: [main]
-    paths: ['repair/scripts/issue3159-predue-evidence.py','.github/workflows/issue3159-predue-evidence.yml','deploy/3159-predue-qualification-enabled.txt']
+    paths: ['repair/scripts/issue3159-predue-evidence.py','.github/workflows/issue3159-predue-evidence.yml','deploy/3159-predue-qualification-enabled.txt','deploy/3159-predue-durable-heartbeat-enabled.txt']
   workflow_dispatch:
   workflow_run:
     workflows: ['Issue 3159 ten-minute governed recovery sweep']
@@ -88,6 +88,8 @@ jobs:
               cmd+=f"${var}=Join-Path $env:TEMP 'predue-{run}-{var}.py';Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -OutFile ${var} -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath ${var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
           marker=pathlib.Path('deploy/3159-predue-qualification-enabled.txt')
           mode=' --qualify-predue' if marker.is_file() and marker.read_text().strip()=='3159-predue-correction-v1' else ''
+          heartbeat_marker=pathlib.Path('deploy/3159-predue-durable-heartbeat-enabled.txt')
+          if mode and heartbeat_marker.is_file() and heartbeat_marker.read_text().strip()=='3159-durable-heartbeat-v1': mode+=' --durable-heartbeat'
           pathlib.Path('/tmp/qualification-mode.txt').write_text('enabled' if mode else 'disabled')
           cmd+=f"try{{& python -u $audit --core $core --commit '{sha}' --run '{run}'{mode};if($LASTEXITCODE -ne 0){{throw 'audit_failed'}}}}finally{{Remove-Item -LiteralPath $core,$audit -Force -ErrorAction SilentlyContinue}}"
           pathlib.Path('/tmp/request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
