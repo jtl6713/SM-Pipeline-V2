@@ -590,6 +590,8 @@ test("#3096 approved reservation read preserves exact Factory projection in one 
   const actual=(await factorySupabaseReservationRows(env,[IDS[0]],{rest:async q=>{queries.push(q);return [structuredClone(joined)];}})).get(IDS[0]);
   assert.equal(queries.length,1);
   assert.match(queries[0],/content_items!platform_outputs_content_item_id_fkey/);
+  assert.match(queries[0],/[,=]fb_image_publish_mode,/);
+  assert.ok(mock.calls.some(x=>x.path.endsWith("/platform_outputs")&&new URLSearchParams(x.query).get("select")?.split(",").includes("fb_image_publish_mode")),"legacy publisher read must include explicitly approved FB mode");
   assert.match(queries[0],/content_profiles!platform_outputs_content_profile_id_fkey/);
   assert.match(queries[0],/content_profiles!content_items_content_profile_id_fkey/);
   for (const key of ["row","record","profileId","profileUuid","profileTimeZone"])assert.deepEqual(actual[key],legacy[key],key);
