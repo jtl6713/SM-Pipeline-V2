@@ -1,0 +1,66 @@
+name: Issue 3498 renderer final drain safety
+on:
+  pull_request:
+    paths: ['deploy/local-services/Deploy-SMService.ps1','.github/workflows/issue3498-renderer-final-drain.yml']
+  push:
+    branches: [main]
+    paths: ['deploy/local-services/Deploy-SMService.ps1','.github/workflows/issue3498-renderer-final-drain.yml']
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify final drain guards on both deployment paths
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $file='deploy/local-services/Deploy-SMService.ps1'
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
+          if($errors.Count){throw 'PowerShell parse failure'}
+          $s=Get-Content $file -Raw
+          $normal=$s.Split("Write-Step '5/8  Stop only the selected service'")[1]
+          $rollback=$s.Split('if ($RollbackLatest) {')[1]
+          foreach($part in @($normal,$rollback)){
+            $guard=$part.IndexOf("if ("+'$Service'+" -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }")
+            $stop=$part.IndexOf('Stop-LocalService -Config $Config')
+            if($guard -lt 0 -or $stop -lt 0 -or $guard -ge $stop){throw 'final drain missing before stop'}
+          }
+          $fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-RemotionDeploymentDrain'},$true)
+          if(-not $fn){throw 'missing drain function'}
+          Invoke-Expression $fn.Extent.Text
+          $RemotionControlledBootstrap=$true
+          $PipelineRoot='fixture'
+          function Get-Content { @('PIPELINE_RUNNER_SHARED_SECRET=fixture') }
+          function Join-Path { param($Path,$ChildPath) "$Path/$ChildPath" }
+          function Invoke-WebRequest { @{StatusCode=$script:publicCode} }
+          function Invoke-RestMethod {
+            param($Uri)
+            if($Uri -match '3350'){return @{ok=$true}}
+            return $script:health
+          }
+          function Get-RunnerDeploymentDrainCounts { @{active_jobs=$script:runnerJobs} }
+          function Expect-Blocked($message){
+            $caught=$false
+            try{Assert-RemotionDeploymentDrain}catch{if($_.Exception.Message -notmatch $message){throw};$caught=$true}
+            if(-not $caught){throw "unexpected allowance: $message"}
+          }
+          $script:publicCode=503;$script:runnerJobs=0
+          $script:health=@{ok=$true;version='2026-11-30-3498-render-artifact-fence-v1';remotionJobs=@();remotionActiveRenders=0;remotionInFlightJobs=0;remotionPreparingJobs=0;remotionQueuedRenders=0;admissionFence=@{version=1;admissionClosed=$true;admittedOperationsDrained=$true;activeAcceptedOperations=0;remainingMs=60000}}
+          Assert-RemotionDeploymentDrain
+          $script:health.admissionFence.admissionClosed=$false
+          Expect-Blocked 'local renderer admission fence'
+          $script:health.admissionFence.admissionClosed=$true
+          $script:health.admissionFence.remainingMs=1000
+          Expect-Blocked 'local renderer admission fence'
+          $script:health.admissionFence.remainingMs=60000
+          $script:health.remotionJobs=@(@{jobId='fixture'})
+          Expect-Blocked 'consumer jobs remain'
+          $script:health.remotionJobs=@()
+          $script:runnerJobs=1
+          Expect-Blocked 'runner workloads not drained'
+          $script:runnerJobs=0;$script:publicCode=404
+          Expect-Blocked 'public renderer admission fence'
+          Write-Output 'REMOTION3498_FINAL_DRAIN_CONTRACT_PASS'
