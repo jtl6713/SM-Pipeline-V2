@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1127-pipeline-calendar-view";
+  const BUILD_ID = "item4-0.6.1128-idea-library-restrictions";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3922,6 +3922,7 @@
     const pickerWasOpen = sameIdea && picker && !picker.hidden;
     const preservedSelected = pickerWasOpen ? new Set(ideaLibrarySelected) : null;
     const preservedItems = pickerWasOpen ? ideaLibraryPickerItems.slice() : null;
+    const preservedRestrictions = pickerWasOpen ? ideaLibraryRestrictionPack : null;
     const preservedSuggested = pickerWasOpen ? new Set(ideaLibrarySuggestedIds) : null;
     const preservedSeeded = pickerWasOpen ? ideaLibrarySeeded : false;
     const preservedSearch = pickerWasOpen ? String($("ideaLibrarySearch")?.value || "") : "";
@@ -4027,6 +4028,7 @@
     restoreIdeaLibraryPickerAfterDrawerUpdate(idea, pickerWasOpen ? {
       selected: preservedSelected,
       items: preservedItems,
+      restrictions: preservedRestrictions,
       suggested: preservedSuggested,
       seeded: preservedSeeded,
       search: preservedSearch,
@@ -16249,6 +16251,7 @@ function timedScriptAssetLabel(asset, index) {
   };
 
   let ideaLibraryPickerItems = [];
+  let ideaLibraryRestrictionPack = null;
   let ideaLibrarySelected = new Set();
   let ideaLibrarySuggestedIds = new Set();
   let ideaLibrarySeeded = false;
@@ -16258,6 +16261,7 @@ function timedScriptAssetLabel(asset, index) {
 
   function resetIdeaLibraryPicker() {
     ideaLibraryPickerItems = [];
+    ideaLibraryRestrictionPack = null;
     ideaLibrarySelected = new Set();
     ideaLibrarySuggestedIds = new Set();
     ideaLibrarySeeded = false;
@@ -16280,6 +16284,7 @@ function timedScriptAssetLabel(asset, index) {
       // photos the operator just unchecked even though photo listening is paused.
       ideaLibrarySelected = new Set(preserved.selected || []);
       ideaLibraryPickerItems = preserved.items || [];
+      ideaLibraryRestrictionPack = preserved.restrictions || null;
       ideaLibrarySuggestedIds = preserved.suggested || new Set();
       ideaLibrarySeeded = Boolean(preserved.seeded);
       ideaLibraryPickerTouched = true;
@@ -16358,6 +16363,11 @@ function timedScriptAssetLabel(asset, index) {
     return {
       suggested: Array.isArray(result?.suggested) ? result.suggested : [],
       matches: Array.isArray(result?.matches) ? result.matches : [],
+      restrictions: Array.isArray(result?.restricted) ? {
+        items: result.restricted, count: Number(result.restricted_count) || 0,
+        selectableCount: Number(result.selectable_count) || 0,
+        mayBeTruncated: result.search_scan_may_be_truncated === true,
+      } : null,
     };
   }
 
@@ -16480,6 +16490,10 @@ function timedScriptAssetLabel(asset, index) {
       "data-library-id",
       { flat: operatorSearch }
     );
+    if (operatorSearch && ideaLibraryRestrictionPack?.items?.length) {
+      const restricted = ideaLibraryRestrictionPack.items;
+      grid.insertAdjacentHTML("beforeend", `<div class="idea-library-block"><p class="idea-library-section">Restricted matches — unavailable for selection</p><ul>${restricted.map(item => `<li>${escapeHtml(String(item.name || "Unnamed asset"))}: ${escapeHtml((Array.isArray(item.reasons) ? item.reasons : []).join("; ") || "Review required")}</li>`).join("")}</ul></div>`);
+    }
     if (hint) {
       const checked = ideaLibrarySelected.size;
       const suggested = ideaLibrarySuggestedIds.size;
@@ -16490,6 +16504,11 @@ function timedScriptAssetLabel(asset, index) {
           : (suggested
             ? `${suggested} suggested. ${checked} checked. Uncheck to drop, search to add.`
             : `No place match yet. ${checked} checked. Search the Drive library and check photos or clips to add.`));
+      if (operatorSearch && ideaLibraryRestrictionPack) {
+        const pack = ideaLibraryRestrictionPack;
+        const truncated = pack.mayBeTruncated || pack.selectableCount > ideaLibraryPickerItems.length || pack.count > pack.items.length;
+        hint.textContent = `${ideaLibraryPickerItems.length} selectable · ${pack.items.length} restricted shown for “${searchValue}”. ${checked} checked.${truncated ? " Results may be incomplete; narrow your search." : ""}`;
+      }
     }
     syncIdeaLibraryContinue();
     item4BindClipPlayers(grid);
@@ -16528,6 +16547,7 @@ function timedScriptAssetLabel(asset, index) {
       ? new Set()
       : new Set(suggested.map((item) => item.id).filter(Boolean));
     ideaLibraryPickerItems = quoted.items;
+    ideaLibraryRestrictionPack = operatorSearch ? (ideaPack.restrictions || null) : null;
     ideaLibrarySelected = seedLibrarySelection(
       ideaLibrarySelected,
       (operatorSearch || quoted.phrase) ? [] : suggested,
@@ -16537,7 +16557,7 @@ function timedScriptAssetLabel(asset, index) {
     );
     ideaLibrarySeeded = true;
     renderIdeaLibraryPicker();
-    if (!ideaLibraryPickerItems.length) {
+    if (!ideaLibraryPickerItems.length && !ideaLibraryRestrictionPack?.items?.length) {
       const detail = suggestionError?.message || browseError?.message || (q
         ? `No classified Drive photos or clips matched “${q}”.`
         : "No classified Drive photos or clips were returned for this profile.");
