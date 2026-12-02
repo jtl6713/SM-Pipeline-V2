@@ -4,7 +4,7 @@ on:
     paths: ['repair/scripts/issue3159-predue-evidence.py','repair/scripts/issue3096-historical-qualify.py','.github/workflows/issue3159-predue-evidence.yml']
   push:
     branches: [main]
-    paths: ['repair/scripts/issue3159-predue-evidence.py','.github/workflows/issue3159-predue-evidence.yml']
+    paths: ['repair/scripts/issue3159-predue-evidence.py','.github/workflows/issue3159-predue-evidence.yml','deploy/3159-predue-qualification-enabled.txt']
   workflow_dispatch:
   schedule:
     - cron: '23 * * * *'
@@ -60,7 +60,10 @@ jobs:
           for var,path in [('core','repair/scripts/issue3096-historical-qualify.py'),('audit','repair/scripts/issue3159-predue-evidence.py')]:
               digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
               cmd+=f"${var}=Join-Path $env:TEMP 'predue-{run}-{var}.py';Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -OutFile ${var} -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath ${var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
-          cmd+=f"try{{& python -u $audit --core $core --commit '{sha}' --run '{run}';if($LASTEXITCODE -ne 0){{throw 'audit_failed'}}}}finally{{Remove-Item -LiteralPath $core,$audit -Force -ErrorAction SilentlyContinue}}"
+          marker=pathlib.Path('deploy/3159-predue-qualification-enabled.txt')
+          mode=' --qualify-predue' if marker.is_file() and marker.read_text().strip()=='3159-predue-correction-v1' else ''
+          pathlib.Path('/tmp/qualification-mode.txt').write_text('enabled' if mode else 'disabled')
+          cmd+=f"try{{& python -u $audit --core $core --commit '{sha}' --run '{run}'{mode};if($LASTEXITCODE -ne 0){{throw 'audit_failed'}}}}finally{{Remove-Item -LiteralPath $core,$audit -Force -ErrorAction SilentlyContinue}}"
           pathlib.Path('/tmp/request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
           PY
           job=''
@@ -83,7 +86,11 @@ jobs:
           lines=[l for l in job.get('log','').splitlines() if l.startswith('ISSUE3159_PREDUE_EVIDENCE=')]
           assert job['status']=='ok' and len(lines)==1
           result=json.loads(lines[0].split('=',1)[1])
-          assert result['output_writes']==result['provider_writes']==result['schedule_writes']==0 and result['publication_authorized'] is False and len(result['outcomes'])<=12
+          assert result['provider_writes']==result['schedule_writes']==0 and result['publication_authorized'] is False and len(result['outcomes'])<=12
+          mode=pathlib.Path('/tmp/qualification-mode.txt').read_text()
+          assert result['output_writes']==result['qualification_writes']==sum(o.get('qualification_state')=='committed' for o in result['outcomes'])<=12
+          if mode!='enabled': assert result['output_writes']==0
+          assert not any(o.get('qualification_state')=='unconfirmed' for o in result['outcomes']), 'qualification outcome requires reconciliation'
           pathlib.Path('/tmp/evidence.json').write_text(json.dumps(result))
           print(lines[0])
           PY
