@@ -1025,8 +1025,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   if(!await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour}))return {status:"budget_used",...diagnostics};
   const attempt=async (candidate)=>{
     try{
-      const preventive=isPreDueQualification(candidate.entry.row.error_messages?.[HISTORICAL_PROOF]);
-      const result=await recover(candidate.id,{horizonDays:preventive?Math.min(horizonDays,30):horizonDays,now,outageUnattempted:!candidate.historical,historicalBacklog:generalizedFor(candidate.entry)});
+      const result=await recover(candidate.id,{horizonDays,now,outageUnattempted:!candidate.historical,historicalBacklog:generalizedFor(candidate.entry)});
       return {status:result.rescheduled===true?"rescheduled":"deferred",id:candidate.id,output:candidate.entry.row.output_number,reason:result.skipped||null,scheduled_for:result.scheduled_for||null};
     }catch(error){return {status:"transaction_unconfirmed_no_replay",id:candidate.id,output:candidate.entry.row.output_number,...outageMaeSafeFailure(error)};}
   };

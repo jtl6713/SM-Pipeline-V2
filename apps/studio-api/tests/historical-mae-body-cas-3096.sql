@@ -113,13 +113,18 @@ SELECT 'canonical historical observation clock contract passed' AS result;
 
 -- Permanent pre-deadline correction: future proof is distinct, no changes to historical paths.
 \ir ../migrations/20261202_predue_qualification_3159.sql
+-- Isolated canonical Pipeline Settings fixture (production table already exists).
+CREATE TABLE public.engagement_settings(airtable_record_id text,payload jsonb);
+GRANT SELECT,UPDATE ON public.engagement_settings TO service_role;
+INSERT INTO public.engagement_settings VALUES ('recHorizonFixture', '{"source":"pipeline","Setting_Name":"STUDIO_SCHEDULE_HORIZON_DAYS","Setting_Value":"30","Active":true}');
+\ir ../migrations/20261202_predue_configured_horizon_3159.sql
 UPDATE public.platform_outputs SET scheduled_post_date=now()+interval '2 hours',
  studio_scheduled_at=NULL,youtube_scheduled_publish_at=NULL,updated_at=now()-interval '1 hour',
  error_messages=jsonb_build_object('Review_Decision_At',now()-interval '3 hours','Studio_Publish_Dispatch_Count',1,
  'Studio_Publish_Dispatch_At',now()-interval '2 hours');
 SET ROLE service_role;
 DO $predue$
-DECLARE expected jsonb; proof jsonb; pending jsonb; receipt jsonb; patch jsonb; n integer;
+DECLARE expected jsonb; proof jsonb; pending jsonb; receipt jsonb; patch jsonb; n integer; h integer; selected timestamptz; trial jsonb; trial_receipt jsonb;
  keys constant text[]:=ARRAY['id','airtable_record_id','content_profile_id','content_item_id','platform','platform_output_type','updated_at','output_status','review_status','publish_status','publish_method','do_not_publish','auto_publish_enabled','test_run_id','scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','published_at','platform_post_url','platform_publish_response','publish_next_retry_at','asset_set_revision','error_messages','render_status','final_file_url','publish_asset_url','publish_hold_reason','publish_hold_released_at','publish_hold_set_at','output_number','content_item_airtable_id','studio_output_type','aspect_ratio','output_title','output_caption','studio_preview_url','selected_assets','render_clip_list','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode','platform_publish_response_text','publish_retry_eligible','ig_carousel_status','fb_publish_status','tiktok_draft_status','youtube_stage','assets_ready_count'];
  k constant text:='Studio_3096_Historical_MAE_Receipt';
 BEGIN
@@ -153,6 +158,27 @@ BEGIN
  IF n<>0 THEN RAISE EXCEPTION 'scope rewrite admitted'; END IF;
  SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,patch);
  IF n<>0 THEN RAISE EXCEPTION 'historical RPC admitted future reservation'; END IF;
+ -- Exact database CAS, not just the helper: reject beyond configured bound,
+ -- accept within 30/60/90, and restore only the isolated fixture between trials.
+ FOREACH h IN ARRAY ARRAY[30,60,90] LOOP
+  UPDATE public.engagement_settings SET payload=jsonb_set(payload,'{Setting_Value}',to_jsonb(h::text));
+  IF public.studio_3159_predue_horizon_days()<>h THEN RAISE EXCEPTION 'configured horizon % not honored',h; END IF;
+  selected:=now()+make_interval(days=>h+1);
+  trial_receipt:=jsonb_set(receipt,'{scheduled_for}',to_jsonb(selected));
+  trial:=patch||jsonb_build_object('scheduled_post_date',selected,'studio_scheduled_at',selected,'youtube_scheduled_publish_at',selected,'error_messages',(expected->'error_messages')||jsonb_build_object(k,trial_receipt));
+  SELECT count(*) INTO n FROM public.studio_3159_predue_mae_body_cas(expected,trial);
+  IF n<>0 THEN RAISE EXCEPTION 'out-of-horizon reservation admitted at % days',h; END IF;
+  selected:=now()+make_interval(days=>h-1);
+  trial_receipt:=jsonb_set(receipt,'{scheduled_for}',to_jsonb(selected));
+  trial:=patch||jsonb_build_object('scheduled_post_date',selected,'studio_scheduled_at',selected,'youtube_scheduled_publish_at',selected,'error_messages',(expected->'error_messages')||jsonb_build_object(k,trial_receipt));
+  SELECT count(*) INTO n FROM public.studio_3159_predue_mae_body_cas(expected,trial);
+  IF n<>1 THEN RAISE EXCEPTION 'in-horizon reservation rejected at % days',h; END IF;
+  UPDATE public.platform_outputs SET scheduled_post_date=(expected->>'scheduled_post_date')::timestamptz,studio_scheduled_at=NULL,youtube_scheduled_publish_at=NULL,updated_at=(expected->>'updated_at')::timestamptz,error_messages=expected->'error_messages';
+ END LOOP;
+ UPDATE public.engagement_settings SET payload=jsonb_set(payload,'{Setting_Value}','"120"');
+ IF public.studio_3159_predue_horizon_days()<>90 THEN RAISE EXCEPTION 'maximum horizon not enforced'; END IF;
+ UPDATE public.engagement_settings SET payload=jsonb_set(payload,'{Setting_Value}','"invalid"');
+ IF public.studio_3159_predue_horizon_days()<>30 THEN RAISE EXCEPTION 'invalid horizon fallback not enforced'; END IF;
  SELECT count(*) INTO n FROM public.studio_3159_predue_mae_body_cas(expected,patch);
  IF n<>1 THEN RAISE EXCEPTION 'predue original-slot reservation CAS failed'; END IF;
  SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO pending FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
@@ -165,7 +191,10 @@ BEGIN
  THEN RAISE EXCEPTION 'predue approval or slot preservation failed'; END IF;
 END $predue$;
 RESET ROLE;
-SELECT 'pre-deadline distinct future qualification and original-slot CAS contracts passed' AS result;
+DO $horizon_grants$ BEGIN
+ IF has_function_privilege('anon','public.studio_3159_predue_horizon_days()','EXECUTE') OR has_function_privilege('authenticated','public.studio_3159_predue_horizon_days()','EXECUTE') OR NOT has_function_privilege('service_role','public.studio_3159_predue_horizon_days()','EXECUTE') THEN RAISE EXCEPTION 'horizon helper grant drift'; END IF;
+END $horizon_grants$;
+SELECT 'pre-deadline distinct future qualification, configured horizon and original-slot CAS contracts passed' AS result;
 
 -- Expired unused proof archive: a synthetic old proof is placed in the fixture
 -- to simulate elapsed wall time; production qualification still rejects stale evidence.
