@@ -1,18 +1,29 @@
-"""#3159 pre-due technical evidence only. No output writes, provider calls or scheduling."""
+"""#3159 pre-due audit; optional protected CAS evidence only, never scheduling or provider writes."""
 import argparse, hashlib, importlib.util, json, os, re, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
-def load_core(path):
+def load_core(path, allow_qualification=False):
     spec=importlib.util.spec_from_file_location("qualification",path)
     q=importlib.util.module_from_spec(spec);spec.loader.exec_module(q)
     original=q.request
     def readonly(path,body=None):
-        if body is not None: raise ValueError("predue_write_forbidden")
-        return original(path)
+        if body is not None and not (allow_qualification and path=="rpc/studio_3096_historical_qualify"): raise ValueError("predue_write_forbidden")
+        return original(path) if body is None else original(path,body)
     q.request=readonly
     return q
+
+def corrective_candidate(r,now,due):
+    b=r.get("error_messages") or {}
+    if r.get("studio_scheduled_at") is not None or r.get("publish_hold_set_at") or r.get("publish_hold_released_at") or r.get("publish_retry_eligible") is False:return False
+    if not now+30*60<due<=now+48*3600 or b.get("SM_Factory_Supabase_Approval_Receipt") is not None:return False
+    if str(b.get("Studio_Publish_Dispatch_Note") or "").lower().startswith("held until "):return False
+    if any(b.get(k) not in (None,"") for k in ("Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At","Publish_Error_Stage","Publish_Error_Message","Manual_Completion_Status")):return False
+    if any(re.search(r"attempt_count$",k,re.I) and v is not None and str(v)!="" and not re.fullmatch(r"0+",str(v)) for k,v in b.items()):return False
+    d=b.get("Studio_Publish_Dispatch_At")
+    if d and datetime.fromisoformat(d.replace("Z","+00:00")).timestamp()>now-3600:return False
+    return True
 
 def route(reason):
     if reason in {"original_gallery_manifest_missing","gallery_slide_count","gallery_approval_identity_order_changed","gallery_owned_variant_lineage_unverified","gallery_geometry_invalid","gallery_source_ownership_unverified","original_drive_public_bytes_differ","approved_target_duration_mismatch","required_audio_missing","required_audio_silent_or_unverified","approved_geometry_invalid","media_modified_after_approval"}:
@@ -70,11 +81,11 @@ def run(q,args):
         data=json.loads(path.read_text(encoding="utf-8-sig"));q.require(isinstance(data,list),"jobstore_shape_unverified");jobs.extend(data)
     q.require(len(jobs)<=100000,"jobstore_row_budget")
     serialized=[json.dumps(j,separators=(",",":")) for j in jobs]
-    g=GoogleDriveClient();outcomes=[];started=time.monotonic()
+    g=GoogleDriveClient();outcomes=[];started=time.monotonic();qualification_writes=0
     with resource_slot("recovery_media_stage",key="issue3159-predue-evidence",limit=1,wait_seconds=0):
         for t in targets:
             if time.monotonic()-started>600 or not healthy():break
-            rid=t["airtable_record_id"];result={"output":t["output_number"],"record_id":rid,"slot":t["scheduled_post_date"],"technical_verified":False}
+            rid=t["airtable_record_id"];result={"output":t["output_number"],"record_id":rid,"slot":t["scheduled_post_date"],"technical_verified":False};mutation_entered=False
             try:
                 r=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
                 target={"record_id":rid,"output":t["output_number"],"profile_id":byid[t["content_profile_id"]],"platform":t["platform"],"slot":t["scheduled_post_date"]}
@@ -91,16 +102,35 @@ def run(q,args):
                 q.require(all(latest.get(k)==r.get(k) for k in q.CAS),"canonical_revision_changed")
                 q.require(q.stamp(q.qualification_clock())<q.stamp(target["slot"]),"not_exact_upcoming_slot")
                 result.update({"technical_verified":True,"route":"schedule_and_fence_verification","sha256":hashes,"revision_sha256":hashlib.sha256(json.dumps({k:r[k] for k in q.CAS},sort_keys=True,separators=(",",":")).encode()).hexdigest(),"approved_at":approved,"checked_at":checked})
+                observed_now=q.qualification_clock()
+                if args.qualify_predue and healthy() and corrective_candidate(r,q.stamp(observed_now),q.stamp(target["slot"])):
+                    proof={"version":"3096-historical-qualification-v1","authorization_comment":"7264651050",
+                        "scope_source":"predue_canonical_future","original_studio_scheduled_at":None,
+                        "output_record_id":rid,"profile_record_id":target["profile_id"],"historical_nonpublication_proved":False,
+                        "provider_disposition":"no_known_success_or_active_operation","source_commit":args.commit,"workflow_run":args.run,
+                        "checked_at":observed_now,"original_scheduled_at":r["scheduled_post_date"],"original_approval_at":approved,
+                        "media":{k:r[k] for k in q.MEDIA},"original_history":r["error_messages"],
+                        "technical":{"original_approved_revision":True,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
+                    mutation_entered=True
+                    result["qualification_state"]="unconfirmed"
+                    changed=q.request("rpc/studio_3096_historical_qualify",{"p_expected":{k:r[k] for k in q.CAS},"p_evidence":proof})
+                    q.require(isinstance(changed,list) and len(changed)==1 and changed[0]["id"]==r["id"],"predue_qualification_cas_unverified")
+                    after=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
+                    q.require(after["error_messages"].get(q.KEY)==proof and all(after.get(k)==r.get(k) for k in q.CAS if k not in {"updated_at","error_messages"}),"predue_qualification_readback_failed")
+                    qualification_writes+=1
+                    result["qualification_state"]="committed"
+                    result["route"]="guarded_atomic_schedule_correction"
             except ValueError as e:
                 result.update({"reason":str(e),"route":route(str(e))})
             except Exception as e:
                 result.update({"reason":"bounded_verification_failed_"+type(e).__name__,"route":"verification_required"})
             outcomes.append(result)
-    print("ISSUE3159_PREDUE_EVIDENCE="+json.dumps({"observed_at":observed,"source_commit":args.commit,"workflow_run":args.run,"candidate_count":len(rows),"selected":len(targets),"outcomes":outcomes,"output_writes":0,"provider_writes":0,"schedule_writes":0,"publication_authorized":False},separators=(",",":")))
+            if mutation_entered and result.get("qualification_state")!="committed":break
+    print("ISSUE3159_PREDUE_EVIDENCE="+json.dumps({"observed_at":observed,"source_commit":args.commit,"workflow_run":args.run,"candidate_count":len(rows),"selected":len(targets),"outcomes":outcomes,"output_writes":qualification_writes,"qualification_writes":qualification_writes,"provider_writes":0,"schedule_writes":0,"publication_authorized":False},separators=(",",":")))
 
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--core",required=True);p.add_argument("--commit");p.add_argument("--run");p.add_argument("--self-test",action="store_true");a=p.parse_args()
-    q=load_core(a.core)
+    p=argparse.ArgumentParser();p.add_argument("--core",required=True);p.add_argument("--commit");p.add_argument("--run");p.add_argument("--self-test",action="store_true");p.add_argument("--qualify-predue",action="store_true");a=p.parse_args()
+    q=load_core(a.core,allow_qualification=a.qualify_predue and not a.self_test)
     if a.self_test:
         q.selftest()
         # Future verification is explicitly opt-in and still excludes changed
@@ -122,6 +152,11 @@ if __name__=="__main__":
         missing_video={**same,"final_file_url":None}
         assert worklist([missing_video],at)==[missing_video]
         assert route("known_remote_or_active_operation")=="provider_reconciliation"
+        future={**row,"studio_scheduled_at":None}
+        assert corrective_candidate(future,at,q.stamp(slot))
+        assert not corrective_candidate({**future,"studio_scheduled_at":slot},at,q.stamp(slot))
+        assert not corrective_candidate({**future,"error_messages":{"Publish_Attempt_Count":1}},at,q.stamp(slot))
+        assert not corrective_candidate({**future,"error_messages":{"Studio_Publish_Dispatch_Note":"held until "+slot}},at,q.stamp(slot))
         try:q.request("forbidden",{})
         except ValueError as e:assert str(e)=="predue_write_forbidden"
         else:raise AssertionError("mutation allowed")
