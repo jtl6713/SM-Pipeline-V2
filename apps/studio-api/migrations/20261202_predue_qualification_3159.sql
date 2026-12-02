@@ -89,8 +89,12 @@ CREATE TABLE IF NOT EXISTS public.studio_3159_predue_qualification_archive(
  proof jsonb NOT NULL, PRIMARY KEY(output_id,checked_at)
 );
 ALTER TABLE public.studio_3159_predue_qualification_archive ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.studio_3159_predue_qualification_archive FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON public.studio_3159_predue_qualification_archive FROM PUBLIC,anon,authenticated,service_role;
 GRANT SELECT,INSERT ON public.studio_3159_predue_qualification_archive TO service_role;
+DROP POLICY IF EXISTS predue_archive_service_select ON public.studio_3159_predue_qualification_archive;
+CREATE POLICY predue_archive_service_select ON public.studio_3159_predue_qualification_archive FOR SELECT TO service_role USING (true);
+DROP POLICY IF EXISTS predue_archive_service_insert ON public.studio_3159_predue_qualification_archive;
+CREATE POLICY predue_archive_service_insert ON public.studio_3159_predue_qualification_archive FOR INSERT TO service_role WITH CHECK (true);
 CREATE OR REPLACE FUNCTION public.studio_3159_archive_unused_predue_qualification(p_expected jsonb)
 RETURNS TABLE(id uuid) LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $archive$
 DECLARE expected_keys constant text[]:=ARRAY['id','airtable_record_id','content_profile_id','content_item_id','platform','platform_output_type','updated_at','output_status','review_status','publish_status','publish_method','do_not_publish','auto_publish_enabled','test_run_id','scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','published_at','platform_post_url','platform_publish_response','publish_next_retry_at','asset_set_revision','error_messages','render_status','final_file_url','publish_asset_url','publish_hold_reason','publish_hold_released_at','publish_hold_set_at','output_number','content_item_airtable_id','studio_output_type','aspect_ratio','output_title','output_caption','studio_preview_url','selected_assets','render_clip_list','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode','platform_publish_response_text','publish_retry_eligible','ig_carousel_status','fb_publish_status','tiktok_draft_status','youtube_stage','assets_ready_count'];
