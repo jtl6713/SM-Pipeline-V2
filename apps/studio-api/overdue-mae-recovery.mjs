@@ -544,6 +544,16 @@ export function unusedExpiredPreDueQualification(entry,at){
    historicalSafety(entry,at).ok&&generalizedHistoricalEvidence(entry,checked).ok&&
    r.studio_scheduled_at==null&&!r.error_messages[HISTORICAL_RECEIPT];
 }
+// Selection-only guard: avoid consuming the immutable tick on an expired proof
+// already known to have a reservation/fence. The existing locked CAS rechecks
+// all of these conditions independently; this helper never authorizes a write.
+export function expiredPreDueLaneClear(entry,status,fenced){
+ const row=entry?.row;
+ return !!row&&status?.ok===true&&!status.bypass&&!status.quarantine&&!status.lock?.owner_operation_id&&
+   status.lane?.content_profile_id===entry.profileId&&status.lane?.platform===row.platform.toLowerCase()&&
+   status.active_reservation?.platform_output_record_id!==row.airtable_record_id&&Array.isArray(status.recent_reservations)&&
+   !status.recent_reservations.some(x=>x.platform_output_record_id===row.airtable_record_id)&&fenced===false;
+}
 export async function archiveUnusedPreDueQualification(env,id,{now=Date.now}={},deps={}){
  const bucket=env.STUDIO_MEDIA,read=deps.read||(async()=>(await factorySupabaseReservationRows(env,[id])).get(id));
  const rest=deps.rest||((q,o)=>supabaseRest(env,q,o));
@@ -711,7 +721,15 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
     for(const id of ids.slice(offset,offset+20)){
       const entry=entries.get(id),historical=historicalFor(entry),evidence=evidenceFor(entry,at);
       if(!evidence.ok){
-        if(!expiredPreDue&&env.STUDIO_3159_PREDUE_CORRECTION_DISABLED!=="true"&&unusedExpiredPreDueQualification(entry,at))expiredPreDue=id;
+        if(!expiredPreDue&&env.STUDIO_3159_PREDUE_CORRECTION_DISABLED!=="true"&&unusedExpiredPreDueQualification(entry,at)){
+          try{
+            const row=entry.row,key=entry.profileId+"::"+row.platform;
+            if(!laneCache.has(key))laneCache.set(key,await readLane({content_profile_id:entry.profileId,platform:row.platform}));
+            const fenced=!!await bucket.get("studio/state/initial-publish-fence/v1/"+id+".json");
+            if(expiredPreDueLaneClear(entry,laneCache.get(key),fenced))expiredPreDue=id;
+            else recordDiagnostic(entry,"predue_expired_provider_or_ledger_unverified");
+          }catch{recordDiagnostic(entry,"predue_expired_authority_unavailable");}
+        }
         recordDiagnostic(entry,evidence.reason);continue;
       }
       const selector=selectorFor(entry);
