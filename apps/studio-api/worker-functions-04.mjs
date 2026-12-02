@@ -19199,12 +19199,12 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
   }
   const profile = await resolveWorkingContentProfile(env, authorization, requestedProfileId(url, null));
   if (!profile?.id) throw new HttpError(400, "Choose a content profile");
-  return respond(request, env, await factoryProfileBatchStatus({
-    url,env,profileId:profile.id,readBatch:factoryBatchRead,listBatches:factoryBatchList,
-    needsAttention:factoryBatchNeedsAttention,readClaim:factoryBatchReadProfileClaim,
-    summary:factoryBatchSummary,signals:factoryBatchQualitySignals,rollout:factoryBatchRolloutPolicy,
-    loadCensus:loadStudioFailedOutputSnapshot,
-  }));
+  return respond(request, env, {
+    ...await factoryProfileBatchStatus({url,profileId:profile.id,readExact:requestId=>factoryBatchRead(env.STUDIO_MEDIA, profile.id, requestId),
+      readLatest:()=>factoryBatchList(env.STUDIO_MEDIA,profile.id,{limit:40}),needsAttention:factoryBatchNeedsAttention,readClaim:()=>factoryBatchReadProfileClaim(env.STUDIO_MEDIA,profile.id),summary:factoryBatchSummary,signals:factoryBatchQualitySignals,loadCensus:o=>loadStudioFailedOutputSnapshot(env,o)}),
+    approvals_enabled: factoryBatchRolloutPolicy(env, profile.id).enabled,
+    rollout: factoryBatchRolloutPolicy(env, profile.id),
+  });
 }
 /*__STUDIO_WORKER_END:factoryBatchStatusRoute__*/
 
