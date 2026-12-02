@@ -24,6 +24,9 @@ export function overlayOnlyHold(row,profileId) {
       m.drive_access_status!=="Private" || !["Owned","Licensed","Public Domain","Cleared"].includes(m.rights_status) ||
       !["Ineligible","Needs Review"].includes(m.raw_source_eligibility) ||
       !match || m.existing_overlay_override || !str(row.updated_at) ||
+      !/-AssetIntake$/.test(str(m.intake_batch_id)) ||
+      !["Classified","Needs Classification","Classification Error"].includes(m.classification_status) ||
+      (m.intake_source_drive_id && m.intake_source_drive_id!==row.google_drive_file_id) ||
       /fill-crop|__\d+x\d+__/i.test(str(row.asset_name))) return false;
   const why=reasons(m);
   return why.length===1 && (
@@ -41,7 +44,8 @@ export function overrideReviewFields(fields,profileId) {
       content_profile_airtable_id:fields?.Content_Profile?.[0],drive_access_status:fields?.Drive_Access_Status,
       rights_status:fields?.Rights_Status,raw_source_eligibility:fields?.Raw_Source_Eligibility,
       potential_match_notes:fields?.Potential_Match_Notes,exclusion_reasons:fields?.Exclusion_Reasons,
-      existing_overlay_override:fields?.Existing_Overlay_Override,
+      existing_overlay_override:fields?.Existing_Overlay_Override,intake_batch_id:fields?.Intake_Batch_ID,
+      classification_status:fields?.Classification_Status,intake_source_drive_id:fields?.Intake_Source_Drive_ID,
     }
   },profileId);
 }
@@ -78,10 +82,10 @@ export async function executeOwnerPhotoOverride(env,{assetId,profileId,profileNa
   const validated=validateOwnerOverrideInput(input);
   const {row,scope}=await readOverrideAsset(env,{assetId,profileId},deps.rest);
   if (!overlayOnlyHold(row,profileId)||row.updated_at!==validated.revision) throw fail(409,"Screening hold or asset revision changed; reopen the review");
-  const original=await deps.loadOriginal(row);
-  if (!original?.bytes || original.bytes.byteLength!==Number(row.file_size_bytes) ||
-      str(original.mime).toLowerCase()!==str(row.mime_type).toLowerCase() ||
-      await sha256Hex(original.bytes)!==validated.sourceSha)
+  const original=await deps.review(row);
+  if (original?.source_drive_id!==row.google_drive_file_id || Number(original?.file_size_bytes)!==Number(row.file_size_bytes) ||
+      str(original?.mime_type).toLowerCase()!==str(row.mime_type).toLowerCase() ||
+      original.sha256!==validated.sourceSha)
     throw fail(409,"Original bytes changed or could not be verified; review again");
   const audit={version:1,state:"preparing",actor:authorization.user.record_id,at:new Date().toISOString(),
     reason:validated.reason,rights_confirmed:true,asset_id:assetId,profile_id:profileId,
@@ -95,14 +99,15 @@ export async function executeOwnerPhotoOverride(env,{assetId,profileId,profileNa
     throw fail(409,"Override claim not confirmed");
   let result;
   try {
-    result=await deps.prepare({filename:str(row.asset_name),bytes:original.bytes,contentType:original.mime,
-      profileName,skipSourceMaster:true,overrideOverlayHold:true});
+    result=await deps.prepare({asset_id:assetId,profile_id:profileId,profile_name:profileName,
+      expected_sha256:validated.sourceSha,source_drive_id:row.google_drive_file_id});
   } catch {
     throw fail(503,"Override authorization saved; Drive preparation is unconfirmed. Original remains held; do not repeat the upload.");
   }
   const newId=str(result?.google_drive_file_id), outputMime=str(result?.mime_type), size=Number(result?.file_size_bytes);
   const chicago=/^chicagoshining/i.test(str(profileName).replace(/[^a-z0-9]/gi,""));
   if(!result?.provenance_screen?.operator_override||result.provenance_screen.decision!=="clean"||
+      result.source_drive_id!==row.google_drive_file_id||result.source_sha256!==validated.sourceSha||
       !DRIVE_ID.test(newId)||newId===row.google_drive_file_id||!PHOTO.test(outputMime)||!(size>0&&size<=MAX)||
       (chicago&&result.watermarked!==true))
     throw fail(503,"Override preparation returned incomplete evidence; original remains held for reconciliation");
@@ -110,8 +115,14 @@ export async function executeOwnerPhotoOverride(env,{assetId,profileId,profileNa
     prepared_mime:outputMime,prepared_bytes:size,watermarked:result.watermarked===true};
   // Preserve exact source master and historical screening. Use normal A3
   // classification for prepared bytes; never manufacture a classified result.
-  const prior=row.metadata;
-  const metadata={...prior,existing_overlay_override:completed,
+  const verified=(await readOverrideAsset(env,{assetId,profileId},deps.rest)).row;
+  const durable=verified.metadata?.existing_overlay_override;
+  if(verified.do_not_use!==true||verified.google_drive_file_id!==row.google_drive_file_id||
+      durable?.state!=="prepared"||durable.prepared_drive_id!==newId||durable.source_sha256!==validated.sourceSha||
+      durable.actor!==audit.actor||durable.original_revision!==audit.original_revision)
+    throw fail(409,"Prepared source receipt could not be reconciled; original remains held");
+  const prior=verified.metadata;
+  const metadata={...prior,existing_overlay_override:{...durable,...completed},
     intake_source_drive_id:prior.intake_source_drive_id||row.google_drive_file_id,
     drive_access_status:"Public",classification_status:"Needs Classification",
     classification_execution_state:"queued",raw_source_eligibility:"Eligible",exclusion_reasons:[],
@@ -119,7 +130,7 @@ export async function executeOwnerPhotoOverride(env,{assetId,profileId,profileNa
     asset_description:[str(prior.asset_description),chicago?"[watermarked:"+profileName+"] Source master Drive ID: "+row.google_drive_file_id:"Original master Drive ID: "+row.google_drive_file_id].filter(Boolean).join("\n")};
   const url="https://drive.google.com/uc?export=download&id="+newId;
   metadata.google_drive_url=url;
-  const saved=await cas(env,deps.rest,scope,claimed,{google_drive_file_id:newId,google_drive_url:url,
+  const saved=await cas(env,deps.rest,scope,verified,{google_drive_file_id:newId,google_drive_url:url,
     mime_type:outputMime,file_extension:outputMime.split("/")[1]==="jpeg"?"jpg":outputMime.split("/")[1],
     file_size_bytes:size,do_not_use:false,metadata});
   if(saved.do_not_use!==false||saved.google_drive_file_id!==newId||
