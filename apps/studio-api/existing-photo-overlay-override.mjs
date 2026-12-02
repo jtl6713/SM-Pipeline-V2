@@ -79,8 +79,14 @@ async function cas(env,rest,scope,row,patch) {
 }
 export async function executeOwnerPhotoOverride(env,{assetId,profileId,profileName,authorization,input},deps) {
   if (!ownerMayOverride(authorization)) throw fail(403,"Owner permission is required");
-  const validated=validateOwnerOverrideInput(input);
   const {row,scope}=await readOverrideAsset(env,{assetId,profileId},deps.rest);
+  if(input?.resume_prepared===true){
+    const receipt=row.metadata?.existing_overlay_override;
+    if(receipt?.state!=="prepared"||receipt.actor!==authorization.user.record_id)
+      throw fail(409,"No exact prepared override is available for this owner");
+    return finishPreparedOwnerOverride(env,{assetId,profileId,profileName,row,scope,receipt},deps);
+  }
+  const validated=validateOwnerOverrideInput(input);
   if (!overlayOnlyHold(row,profileId)||row.updated_at!==validated.revision) throw fail(409,"Screening hold or asset revision changed; reopen the review");
   const original=await deps.review(row);
   if (original?.source_drive_id!==row.google_drive_file_id || Number(original?.file_size_bytes)!==Number(row.file_size_bytes) ||
@@ -111,18 +117,30 @@ export async function executeOwnerPhotoOverride(env,{assetId,profileId,profileNa
       !DRIVE_ID.test(newId)||newId===row.google_drive_file_id||!PHOTO.test(outputMime)||!(size>0&&size<=MAX)||
       (chicago&&result.watermarked!==true))
     throw fail(503,"Override preparation returned incomplete evidence; original remains held for reconciliation");
-  const completed={...audit,state:"completed",prepared_drive_id:newId,prepared_at:new Date().toISOString(),
-    prepared_mime:outputMime,prepared_bytes:size,watermarked:result.watermarked===true};
-  // Preserve exact source master and historical screening. Use normal A3
-  // classification for prepared bytes; never manufacture a classified result.
   const verified=(await readOverrideAsset(env,{assetId,profileId},deps.rest)).row;
   const durable=verified.metadata?.existing_overlay_override;
-  if(verified.do_not_use!==true||verified.google_drive_file_id!==row.google_drive_file_id||
-      durable?.state!=="prepared"||durable.prepared_drive_id!==newId||durable.source_sha256!==validated.sourceSha||
-      durable.actor!==audit.actor||durable.original_revision!==audit.original_revision)
+  if(durable?.state!=="prepared"||durable.prepared_drive_id!==newId||durable.source_sha256!==validated.sourceSha||
+      durable.actor!==audit.actor||durable.original_revision!==audit.original_revision||
+      durable.prepared_mime!==outputMime||Number(durable.prepared_bytes)!==size)
     throw fail(409,"Prepared source receipt could not be reconciled; original remains held");
-  const prior=verified.metadata;
-  const metadata={...prior,existing_overlay_override:{...durable,...completed},
+  return finishPreparedOwnerOverride(env,{assetId,profileId,profileName,row:verified,scope,receipt:durable},deps);
+}
+
+async function finishPreparedOwnerOverride(env,{assetId,profileId,profileName,row,scope,receipt},deps){
+  const prior=row.metadata||{}, durable=receipt;
+  const newId=str(durable.prepared_drive_id), outputMime=str(durable.prepared_mime), size=Number(durable.prepared_bytes);
+  const chicago=/^chicagoshining/i.test(str(profileName).replace(/[^a-z0-9]/gi,""));
+  const withoutReceipt={...row,metadata:{...prior,existing_overlay_override:null}};
+  if(!overlayOnlyHold(withoutReceipt,profileId)||durable.state!=="prepared"||durable.asset_id!==assetId||
+      durable.profile_id!==profileId||durable.rights_confirmed!==true||durable.source_drive_id!==row.google_drive_file_id||
+      durable.original_note!==prior.potential_match_notes||JSON.stringify(durable.original_exclusions)!==JSON.stringify(prior.exclusion_reasons)||
+      durable.original_rights!==prior.rights_status||!DRIVE_ID.test(newId)||newId===row.google_drive_file_id||
+      !/^[a-f0-9]{64}$/.test(str(durable.prepared_sha256))||!PHOTO.test(outputMime)||!(size>0&&size<=MAX)||
+      (chicago&&durable.watermarked!==true))
+    throw fail(409,"Prepared receipt or original screening changed; hold retained");
+  // Preserve exact source master and historical screening. Use normal A3
+  // classification for prepared bytes; never manufacture a classified result.
+  const metadata={...prior,existing_overlay_override:{...durable,state:"completed",completed_at:new Date().toISOString()},
     intake_source_drive_id:prior.intake_source_drive_id||row.google_drive_file_id,
     drive_access_status:"Public",classification_status:"Needs Classification",
     classification_execution_state:"queued",raw_source_eligibility:"Eligible",exclusion_reasons:[],
@@ -130,7 +148,7 @@ export async function executeOwnerPhotoOverride(env,{assetId,profileId,profileNa
     asset_description:[str(prior.asset_description),chicago?"[watermarked:"+profileName+"] Source master Drive ID: "+row.google_drive_file_id:"Original master Drive ID: "+row.google_drive_file_id].filter(Boolean).join("\n")};
   const url="https://drive.google.com/uc?export=download&id="+newId;
   metadata.google_drive_url=url;
-  const saved=await cas(env,deps.rest,scope,verified,{google_drive_file_id:newId,google_drive_url:url,
+  const saved=await cas(env,deps.rest,scope,row,{google_drive_file_id:newId,google_drive_url:url,
     mime_type:outputMime,file_extension:outputMime.split("/")[1]==="jpeg"?"jpg":outputMime.split("/")[1],
     file_size_bytes:size,do_not_use:false,metadata});
   if(saved.do_not_use!==false||saved.google_drive_file_id!==newId||
