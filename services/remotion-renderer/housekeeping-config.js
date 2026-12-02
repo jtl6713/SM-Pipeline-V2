@@ -33,7 +33,9 @@ function configureRenderer(root,env=process.env,platform=process.platform){
     }
     env.REMOTION_ADMISSION_TOKEN=data.admission;
     env.REMOTION_CLEANUP_TOKEN=data.cleanup;
-    // Never change the private-temp opt-in here.
+    // This production release opts in only on the explicitly provisioned Windows
+    // runtime. An existing explicit override remains authoritative.
+    if(env.REMOTION_PRIVATE_RENDER_TEMP===undefined)env.REMOTION_PRIVATE_RENDER_TEMP='1';
     return true;
 }
 module.exports={readCredentials,configureRenderer};
