@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ownerMayOverride, overlayOnlyHold, validateOwnerOverrideInput, executeOwnerPhotoOverride, sha256Hex } from "./existing-photo-overlay-override.mjs";
+import { ownerMayOverride, overlayOnlyHold, validateOwnerOverrideInput, executeOwnerPhotoOverride, sha256Hex, ownerOverrideReceiptCurrent } from "./existing-photo-overlay-override.mjs";
 const id="recGenevaPhoto03", profile="recChicago12345", drive="sourceOriginal03", prepared="preparedPhoto03";
 const owner={authenticated:true,authorized:true,role:"Owner",permissions:{tenant_admin:true,production_configure:true},user:{record_id:"recOwner123"}};
 const bytes=new TextEncoder().encode("original photo fixture").buffer;
@@ -25,7 +25,7 @@ test("review, explicit rights, and reason required",()=>{
   assert.throws(()=>validateOwnerOverrideInput({confirmed:true,rights_confirmed:false,reason:"test reason",source_sha256:"a".repeat(64),expected_revision:"rev"}));
   assert.throws(()=>validateOwnerOverrideInput({confirmed:true,rights_confirmed:true,reason:"short",source_sha256:"a".repeat(64),expected_revision:"rev"}));
 });
-async function fixture({mismatch=false,prepareError=false}={}){
+async function fixture({mismatch=false,prepareError=false,lostAfterPrepare=false}={}){
   let current=row(),uploads=0,patches=0;
   const sha=await sha256Hex(bytes);
   const input={confirmed:true,rights_confirmed:true,reason:"Owner reviewed rights",source_sha256:mismatch?"a".repeat(64):sha,expected_revision:current.updated_at};
@@ -39,9 +39,10 @@ async function fixture({mismatch=false,prepareError=false}={}){
     assert.equal(opts.source_drive_id,drive);assert.equal(opts.expected_sha256,sha);assert.equal(opts.asset_id,id);assert.equal(opts.profile_id,profile);
     if(prepareError)throw new Error("lost response");
     current={...current,updated_at:"2026-12-02T12:01:00.000Z",metadata:{...current.metadata,existing_overlay_override:{...current.metadata.existing_overlay_override,state:"prepared",prepared_drive_id:prepared,prepared_sha256:"b".repeat(64),prepared_mime:"image/webp",prepared_bytes:bytes.byteLength,watermarked:true}}};
+    if(lostAfterPrepare)throw new Error("response lost after durable receipt");
     return {source_drive_id:drive,source_sha256:sha,google_drive_file_id:prepared,mime_type:"image/webp",file_size_bytes:bytes.byteLength,watermarked:true,provenance_screen:{operator_override:true,decision:"clean"}};
   }};
-  const run=()=>executeOwnerPhotoOverride({}, {assetId:id,profileId:profile,profileName:"ChicagoShining",authorization:owner,input},deps);
+  const run=(custom=input)=>executeOwnerPhotoOverride({}, {assetId:id,profileId:profile,profileName:"ChicagoShining",authorization:owner,input:custom},deps);
   return {run,get:()=>({current,uploads,patches})};
 }
 test("exact reviewed bytes, one claim, normal preparation and same record readback",async()=>{
@@ -58,4 +59,17 @@ test("changed source or unconfirmed preparation cannot release or duplicate uplo
   const lost=await fixture({prepareError:true});await assert.rejects(lost.run(),/unconfirmed/);
   assert.equal(lost.get().current.do_not_use,true);assert.equal(lost.get().current.metadata.existing_overlay_override.state,"preparing");
   await assert.rejects(lost.run(),/changed/);assert.equal(lost.get().uploads,1);
+});
+
+test("durably prepared result can be finished without another Drive upload",async()=>{
+  const f=await fixture({lostAfterPrepare:true});await assert.rejects(f.run(),/unconfirmed/);
+  assert.equal(f.get().current.metadata.existing_overlay_override.state,"prepared");
+  const done=await f.run({resume_prepared:true});assert.equal(done.ok,true);assert.equal(f.get().uploads,1);
+  assert.equal(f.get().current.do_not_use,false);
+});
+test("completed receipt must match exact source and size",()=>{
+  const r={id,fields:{"Google Drive File ID":prepared,Content_Profile:[profile],File_Size_Bytes:1024,
+    Potential_Match_Notes:"QA-ASSET-THIRD-PARTY-OVERLAY: OPERATOR_OVERRIDE; prepared_drive_id="+prepared+"; evidence",
+    Existing_Overlay_Override:{state:"completed",asset_id:id,profile_id:profile,rights_confirmed:true,prepared_drive_id:prepared,prepared_bytes:1024,prepared_sha256:"b".repeat(64)}}};
+  assert.equal(ownerOverrideReceiptCurrent(r),true);r.fields.File_Size_Bytes=1025;assert.equal(ownerOverrideReceiptCurrent(r),false);
 });
