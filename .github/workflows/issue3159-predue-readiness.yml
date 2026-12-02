@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'apps/studio-api/predue-readiness*'
+      - 'apps/studio-api/migrations/20261202_predue_heartbeat_3159.sql'
+      - 'apps/studio-api/tests/predue-heartbeat-3159.sql'
       - 'apps/studio-api/normal-capacity-maintenance*'
       - 'apps/studio-api/worker.js'
       - '.github/workflows/issue3159-predue-readiness.yml'
@@ -11,9 +13,27 @@ permissions:
 jobs:
   contract:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: heartbeat_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d heartbeat_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - run: node --test apps/studio-api/predue-readiness.test.mjs apps/studio-api/normal-capacity-maintenance.test.mjs
+      - name: Isolated heartbeat grants and append-only contract
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: fixture-only
+          PGDATABASE: heartbeat_fixture
+        run: psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/predue-heartbeat-3159.sql
