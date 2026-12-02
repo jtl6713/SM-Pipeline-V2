@@ -162,3 +162,49 @@ BEGIN
 END $predue$;
 RESET ROLE;
 SELECT 'pre-deadline distinct future qualification and original-slot CAS contracts passed' AS result;
+
+-- Expired unused proof archive: a synthetic old proof is placed in the fixture
+-- to simulate elapsed wall time; production qualification still rejects stale evidence.
+UPDATE public.platform_outputs SET scheduled_post_date=now()+interval '2 hours',studio_scheduled_at=NULL,
+ youtube_scheduled_publish_at=NULL,updated_at=now()-interval '25 hours',
+ error_messages=jsonb_build_object('Review_Decision_At',now()-interval '27 hours','Studio_Publish_Dispatch_Count',1,
+ 'Studio_Publish_Dispatch_At',now()-interval '26 hours');
+DO $archive_fixture$
+DECLARE proof jsonb; row_json jsonb;
+BEGIN
+ SELECT to_jsonb(o) INTO row_json FROM public.platform_outputs o;
+ proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
+ 'scope_source','predue_canonical_future','original_studio_scheduled_at',NULL,
+ 'output_record_id','recAAAAAAAAAAAAAA','profile_record_id','recT2rbKX3MF7cVFU','checked_at',now()-interval '25 hours',
+ 'original_scheduled_at',row_json->>'scheduled_post_date','original_approval_at',row_json->'error_messages'->>'Review_Decision_At',
+ 'source_commit',repeat('a',40),'workflow_run','123456789','historical_nonpublication_proved',false,
+ 'provider_disposition','no_known_success_or_active_operation',
+ 'technical',jsonb_build_object('original_approved_revision',true,'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',jsonb_build_array(repeat('b',64))),
+ 'original_history',row_json->'error_messages',
+ 'media',(SELECT jsonb_object_agg(x,row_json->x) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) x));
+ UPDATE public.platform_outputs SET error_messages=error_messages||jsonb_build_object('Studio_3096_Historical_Qualification',proof);
+ IF has_function_privilege('anon','public.studio_3159_archive_unused_predue_qualification(jsonb)','EXECUTE')
+ OR has_table_privilege('authenticated','public.studio_3159_predue_qualification_archive','SELECT')
+ THEN RAISE EXCEPTION 'archive privilege drift'; END IF;
+END $archive_fixture$;
+SET ROLE service_role;
+DO $archive_test$
+DECLARE expected jsonb; proof jsonb; n integer;
+ keys constant text[]:=ARRAY['id','airtable_record_id','content_profile_id','content_item_id','platform','platform_output_type','updated_at','output_status','review_status','publish_status','publish_method','do_not_publish','auto_publish_enabled','test_run_id','scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','published_at','platform_post_url','platform_publish_response','publish_next_retry_at','asset_set_revision','error_messages','render_status','final_file_url','publish_asset_url','publish_hold_reason','publish_hold_released_at','publish_hold_set_at','output_number','content_item_airtable_id','studio_output_type','aspect_ratio','output_title','output_caption','studio_preview_url','selected_assets','render_clip_list','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode','platform_publish_response_text','publish_retry_eligible','ig_carousel_status','fb_publish_status','tiktok_draft_status','youtube_stage','assets_ready_count'];
+BEGIN
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ proof:=expected->'error_messages'->'Studio_3096_Historical_Qualification';
+ SELECT count(*) INTO n FROM public.studio_3159_archive_unused_predue_qualification(expected-'updated_at');
+ IF n<>0 THEN RAISE EXCEPTION 'incomplete archive CAS admitted'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3159_archive_unused_predue_qualification(expected);
+ IF n<>1 THEN RAISE EXCEPTION 'expired proof archive failed'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.studio_3159_predue_qualification_archive a WHERE a.proof=proof AND a.output_record_id='recAAAAAAAAAAAAAA')
+ OR NOT EXISTS(SELECT 1 FROM public.platform_outputs o WHERE o.error_messages=proof->'original_history'
+ AND o.scheduled_post_date=(proof->>'original_scheduled_at')::timestamptz AND o.studio_scheduled_at IS NULL
+ AND o.review_status='Approved' AND o.published_at IS NULL)
+ THEN RAISE EXCEPTION 'expired qualification evidence or original state lost'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3159_archive_unused_predue_qualification(expected);
+ IF n<>0 THEN RAISE EXCEPTION 'archive replay admitted'; END IF;
+END $archive_test$;
+RESET ROLE;
+SELECT 'expired unused qualification archive preserves original state and evidence' AS result;
