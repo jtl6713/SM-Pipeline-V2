@@ -51,9 +51,14 @@ test("ambiguous write remains durably reserved; no repeated mutation",async()=>{
  const h=harness({ambiguous:true});assert.equal((await runQualityGalleryHandoff({},h.opts)).status,"unverified");assert.equal(h.writes.length,1);
  assert.equal((await runQualityGalleryHandoff({},h.opts)).status,"checked");assert.equal(h.writes.length,1);
 });
-test("normal protected Worker cadence calls guarded gallery recovery; outage early return remains intact",async()=>{
+test("guarded scheduler and ordinary Worker use same healthy Quality maintenance lane",async()=>{
  const s=await readFile(new URL("./worker.js",import.meta.url),"utf8");
  assert.match(s,/import \{runQualityGalleryHandoff\} from "\.\/quality-gallery-handoff-3743\.mjs"/);
  assert.match(s,/QUALITY_GALLERY_HANDOFF_3743_DISABLED/);
  assert.match(s,/runQualityGalleryHandoff\(env\)/);
+ const lane=s.slice(s.indexOf("// #3743: use the existing Quality maintenance lease"),s.indexOf("// #3159: emergency scheduler containment"));
+ assert.match(lane,/!windowsOutageState\(\)\.active && !windowsOutageProductionPaused\(\)/);
+ assert.match(lane,/!recoverySupabaseCircuitOpen\(\)/);
+ assert.match(lane,/runNormalCapacityMaintenance\(env.STUDIO_MEDIA,"quality"/);
+ assert.match(lane,/Date.now\(\)-scheduledAt<60000/);
 });
