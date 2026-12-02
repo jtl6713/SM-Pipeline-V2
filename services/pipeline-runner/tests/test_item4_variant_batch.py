@@ -173,6 +173,7 @@ def test_persistent_cache_skips_transform_and_source_download(monkeypatch):
         "Source_Asset_ID": "asset-one", "Source_R2_Key": "revision-one",
         "Source_Size_Bytes": 45232, "Content_Profile": [{"id": "recProfile"}],
         "Target_File_Name": "asset__fill-crop-v2.jpg", "Drive_File_ID": "cachedDrive",
+        "Transfer_Status": "Ready",
         "Media_Asset_Record_ID": "recMedia",
     })
     client = FakeClient()
@@ -246,3 +247,64 @@ def test_governed_multi_ratio_group_drains_without_nested_transfer_leases(monkey
     # A repeated drain must not process the same canonical Ready rows again.
     assert p.process_drain(production_request_record_id="recPilsen",
                            photo_workers=1, max_followup=0)["processed_count"] == 0
+
+
+def test_ambiguous_cache_binding_never_falls_through_to_upload(monkeypatch):
+    import pytest
+    from item4 import processor as p
+    row = _variant_row("new", "source", "9:16")
+    cached = _variant_row("cached", "source", "9:16")
+    monkeypatch.setattr(p.governor, "enabled", lambda: False)
+    monkeypatch.setattr(p, "_claim_row", lambda *a: None)
+    monkeypatch.setattr(p, "_find_persistent_variant", lambda *a: cached)
+    def lost_response(*args):
+        raise TimeoutError("canonical Ready response lost")
+    monkeypatch.setattr(p, "_apply_cached_variant", lost_response)
+    class NoPhysicalWrites:
+        def download_file(self, *args):
+            pytest.fail("ambiguous cache binding must never regenerate")
+        def upload_file(self, *args):
+            pytest.fail("ambiguous cache binding must never create Drive object")
+        def render(self, *args, **kwargs):
+            pytest.fail("ambiguous cache binding must never render")
+    io = NoPhysicalWrites()
+    with pytest.raises(TimeoutError, match="response lost"):
+        p.process_variant_group(object(), io, io, [row])
+
+
+def test_unverified_cache_read_is_not_a_miss(monkeypatch):
+    import pytest
+    from item4 import processor as p
+    row = _variant_row("new", "source", "9:16")
+    row["fields"]["Source_Asset_ID"] = "asset-one"
+    class Unavailable:
+        def list_records(self, *args, **kwargs):
+            raise TimeoutError("canonical read unavailable")
+    monkeypatch.setattr(p.governor, "enabled", lambda: True)
+    with pytest.raises(p.governor.AdmissionDeferred, match="lookup unverified"):
+        p._find_persistent_variant(Unavailable(), row)
+    monkeypatch.setattr(p.governor, "enabled", lambda: False)
+    with pytest.raises(TimeoutError):
+        p._find_persistent_variant(Unavailable(), row)
+
+
+def test_cache_rejects_wrong_status_source_ratio_folder_or_test_scope(monkeypatch):
+    from item4 import processor as p
+    row = _variant_row("new", "source", "9:16")
+    row["fields"].update({"Source_Asset_ID": "asset-one", "Source_Size_Bytes": 123})
+    prior = _variant_row("prior", "source", "9:16")
+    prior["fields"].update({"Source_Asset_ID": "asset-one", "Source_Size_Bytes": 123,
+        "Transfer_Status": "Ready", "Drive_File_ID": "verified-drive", "Media_Asset_Record_ID": "recMedia",
+        "Target_File_Name": "asset__" + p.VARIANT_RECIPE_VERSION + ".jpg"})
+    class Client:
+        def list_records(self, *args, **kwargs):
+            return [prior]
+    monkeypatch.setattr(p, "_production_profile", lambda *a: ("recProfile", "Chicago"))
+    assert p._find_persistent_variant(Client(), row) is prior
+    for field, bad in [("Transfer_Status", "Pending"), ("Asset_Kind", "Master Original"),
+                       ("Source_Drive_File_ID", "other"), ("Aspect_Ratio", "4:5"),
+                       ("Target_Drive_Folder_ID", "other"), ("Test_Run_ID", "test-only")]:
+        before = prior["fields"].get(field)
+        prior["fields"][field] = bad
+        assert p._find_persistent_variant(Client(), row) is None
+        prior["fields"][field] = before
