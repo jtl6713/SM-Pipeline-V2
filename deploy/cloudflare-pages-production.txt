@@ -1012,3 +1012,5 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-12-02 UTC — Studio UI 0.6.1126-factory-health-profile: #3743 selected-profile Factory Quality Agent refresh; scoped read-only census and independent unavailable status. Protected deployment and live API verification required.
 
 2026-12-02 UTC — Studio UI 0.6.1127-pipeline-calendar-view: default Content List; opt-in independent profile calendar, canonical schedule reads, mobile selector and pagination regressions. Verify Worker strict calendar route before Pages custom-domain BUILD_ID. No scheduling or publication actions during deployment.
+
+2026-12-02 UTC — #3780 Studio UI 0.6.1128-idea-library-restrictions, merged #3782. Protected Worker source including the restricted search response deployed and active-source checked in 46962474655 (#3788). Show explicit restricted matches separately, retain no auto-selection or hold changes. Verify live custom-domain BUILD_ID; authenticated Geneva picker acceptance and existing-asset owner override remain open. No publish or promotion actions.
