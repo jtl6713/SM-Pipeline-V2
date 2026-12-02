@@ -56,7 +56,24 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
         assert.ok(result.contentControls.every(rect =>
           rect.width > 0 && rect.height > 0 && rect.left >= -1 && rect.right <= width + 1),
           `${name} ${width}: content pagination and local-date controls stay within viewport`);
-        console.log(`PASS ${name} ${width}px: title, headings, column alignment`);
+        for (const view of ['list', 'calendar']) {
+          const selector = page.locator('[data-pipeline-workspace-view="' + view + '"]');
+          assert.ok(await selector.isVisible(), name + ' ' + width + ': workspace selector visible');
+          const rect = await selector.boundingBox();
+          assert.ok(rect.x >= -1 && rect.x + rect.width <= width + 1, 'workspace selector fits viewport');
+        }
+        await page.evaluate(() => {
+          const host = document.querySelector('#page-outputs');
+          host.dataset.pipelineWorkspace = 'calendar';
+          document.querySelector('#pipelineScheduleOverview').classList.remove('pipeline-schedule-collapsed');
+        });
+        assert.ok(await page.locator('#pipelineScheduleOverview').isVisible(), 'calendar view visible');
+        assert.ok(!(await page.locator('#pipelineContentControls').isVisible()), 'calendar hides list controls');
+        assert.ok(!(await page.locator('#pipelineContentListPanel').isVisible()), 'calendar hides content list');
+        await page.evaluate(() => { document.querySelector('#page-outputs').dataset.pipelineWorkspace = 'list'; });
+        assert.ok(await page.locator('#pipelineContentControls').isVisible(), 'list restored');
+        assert.ok(!(await page.locator('#pipelineScheduleOverview').isVisible()), 'calendar hidden on list');
+        console.log(`PASS ${name} ${width}px: title, headings, column alignment, workspace views`);
         const views = page.locator('[data-pipeline-workspace-view]');
         assert.equal(await views.count(), 2);
         assert.equal(await views.nth(0).getAttribute('aria-pressed'), 'true');
