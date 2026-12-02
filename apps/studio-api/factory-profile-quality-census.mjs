@@ -31,3 +31,34 @@ export function factoryProfileQualityCensus(snapshot, profileId) {
   }
   return {output_failures,approved_past_due};
 }
+
+/** Preserve exact batch semantics; monitor requests independently settle the
+ * batch ledger and canonical census without masking either source's outage. */
+export async function factoryProfileBatchStatus({url,env,profileId,readBatch,listBatches,needsAttention,readClaim,summary,signals,rollout,loadCensus}) {
+  const requestId = String(url.searchParams.get("request_id") || "").trim();
+  const quality = !requestId && url.searchParams.get("quality_only") === "1";
+  const batchRead = async () => {
+    const job = requestId
+      ? await readBatch(env.STUDIO_MEDIA, profileId, requestId)
+      : (await listBatches(env.STUDIO_MEDIA, profileId, {limit:40}))[0] || null;
+    const claim = job && needsAttention(job) ? await readClaim(env.STUDIO_MEDIA, profileId) : null;
+    return {...summary(job,{claim}),quality_signals:signals(job,Date.now(),claim)};
+  };
+  const policy=rollout(env,profileId);
+  if (!quality) return {...await batchRead(),approvals_enabled:policy.enabled,rollout:policy};
+  const [batchResult,censusResult]=await Promise.allSettled([
+    batchRead(),
+    Promise.resolve().then(()=>loadCensus(env,{fresh:url.searchParams.get("fresh_output_failures")==="1"})),
+  ]);
+  if (batchResult.status==="rejected")
+    console.warn("Factory profile batch monitor unavailable",String(batchResult.reason?.name||"unknown"));
+  if (censusResult.status==="rejected")
+    console.warn("Factory profile census unavailable",String(censusResult.reason?.name||"unknown"));
+  const snapshot=censusResult.status==="fulfilled"?censusResult.value:null;
+  const batch=batchResult.status==="fulfilled"?{...batchResult.value,quality_status:"ok"}:{
+    quality_status:"partial",batch_monitor_status:"unavailable",
+    job_id:null,total:null,pending_count:null,failed_count:null,quality_signals:[],
+  };
+  return {...batch,ok:true,scope:"profile",profile_id:profileId,
+    ...factoryProfileQualityCensus(snapshot,profileId),approvals_enabled:policy.enabled,rollout:policy};
+}
