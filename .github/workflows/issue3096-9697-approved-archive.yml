@@ -60,6 +60,29 @@ jobs:
             fi
           done
           echo 'Ops authentication unavailable';exit 1
+      - name: Reconcile previous exact terminal archive attempt
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 75 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" 'https://ops.chicagoshining.com/api/jobs/df307fbf-292f-432d-a665-92d510e48571' -o /tmp/previous-archive-job.json
+          python3 - <<'PY'
+          import json,re,os
+          from pathlib import Path
+          j=json.loads(Path('/tmp/previous-archive-job.json').read_text())['job']
+          assert j['id']=='df307fbf-292f-432d-a665-92d510e48571' and j['status']=='ok'
+          frames=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVES=(\{[^\r\n]+\})\s*$',j['log'])
+          assert len(frames)==1
+          e=json.loads(frames[0]);assert e['canonical_writes']==e['provider_writes']==e['schedule_writes']==0 and e['candidates_bound'] is False
+          assert len(e['outcomes'])==1 and e['outcomes'][0]['output']==9697 and e['outcomes'][0]['verified'] is False
+          reserved=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVE_RESERVED=(\{[^\r\n]+\})\s*$',j['log'])
+          assert len(reserved)<=1
+          rid=''
+          if reserved:
+              r=json.loads(reserved[0]);assert r['output']==9697 and r['sha256']=='98a4cd159be8c546b5ff9c5a63efb78d10e0197c92fe470cb6a59180041508c5'
+              rid=r['file_id'];assert re.fullmatch(r'[A-Za-z0-9_-]{15,}',rid)
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('PRIOR_ARCHIVE_ID='+rid+'\n')
+          print('prior_exact_archive_reservation_found='+str(bool(rid)))
+          PY
       - name: Pin fixed scope and reviewed sources
         shell: bash
         run: |
@@ -76,7 +99,10 @@ jobs:
               url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
               cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
               cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
-          cmd+="try{& python $mediaScript --qualifier $mediaQualifier --duration $mediaDuration --audio $mediaAudio;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
+          prior=os.environ.get('PRIOR_ARCHIVE_ID','')
+          assert not prior or all(c.isalnum() or c in '_-' for c in prior)
+          extra=f" --prior-reserved-id '{prior}'" if prior else ""
+          cmd+="try{& python $mediaScript --qualifier $mediaQualifier --duration $mediaDuration --audio $mediaAudio"+extra+";if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
           cmd+="finally{Remove-Item -LiteralPath $mediaScript,$mediaQualifier,$mediaDuration,$mediaAudio -Force -ErrorAction SilentlyContinue}"
           pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
           PY
@@ -120,7 +146,7 @@ jobs:
           obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
           frames=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVES=(\{[^\r\n]+\})\s*$',log)
           if frames:
-              evidence=json.loads(frames[-1]);assert len(evidence['outcomes'])==1 and {row['output'] for row in evidence['outcomes']}=={9697} and evidence['candidates_bound']==False and all(row.get('verified') is True and row.get('approval_comment')=='7352691426' for row in evidence['outcomes'])
+              evidence=json.loads(frames[-1]);print("ISSUE3096_9697_ARCHIVE_RESULT="+json.dumps(evidence,separators=(",",":")));assert len(evidence['outcomes'])==1 and {row['output'] for row in evidence['outcomes']}=={9697} and evidence['candidates_bound']==False and all(row.get('verified') is True and row.get('approval_comment')=='7352691426' for row in evidence['outcomes'])
               assert evidence['canonical_writes']==evidence['provider_writes']==evidence['schedule_writes']==0
               pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
               for row in evidence['outcomes']:print('ISSUE3096_9697_ARCHIVE_OUTCOME='+json.dumps(row,separators=(',',':')))
