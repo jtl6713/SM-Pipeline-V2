@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {factoryProfileQualityCensus} from "./factory-profile-quality-census.mjs";
+import {factoryProfileQualityCensus,factoryProfileBatchStatus} from "./factory-profile-quality-census.mjs";
 import fs from "node:fs";
 const a="recAAAAAAAAAAAAAA", b="recBBBBBBBBBBBBBB";
 const item=(profile_id,record_id)=>({profile_id,record_id});
@@ -33,15 +33,46 @@ test("partial recovery ledger does not fabricate recovered totals",()=>{
   assert.equal(r.output_failures.verification_recovery.counts.recovered_automatically,null);
   assert.equal(r.output_failures.verification_recovery.counts.pending_verification,1);
 });
-test("profile monitor is wired behind resolved profile and independent reads",()=>{
+test("profile monitor is wired behind resolved profile",()=>{
   const source=fs.readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
   const start=source.indexOf("export async function factoryBatchStatusRoute");
   const end=source.indexOf("/*__STUDIO_WORKER_END:factoryBatchStatusRoute__*/",start);
   const route=source.slice(start,end);
   const scoped=route.slice(route.lastIndexOf("const profile = await resolveWorkingContentProfile"));
-  assert.match(scoped,/quality_only/);
-  assert.match(scoped,/Promise\.allSettled/);
-  assert.match(scoped,/factoryProfileQualityCensus\(snapshot, profile\.id\)/);
-  assert.match(scoped,/fresh_output_failures/);
-  assert.match(scoped,/batch_monitor_status: "unavailable"/);
+  assert.match(scoped,/factoryProfileBatchStatus/);
+  assert.match(scoped,/profileId:profile\.id/);
+  assert.match(scoped,/loadCensus:loadStudioFailedOutputSnapshot/);
+});
+const dependencies=(url,overrides={})=>({
+  url:new URL("https://studio.example/api/factory/approval-batches?"+url),env:{STUDIO_MEDIA:{}},profileId:a,
+  readBatch:async(_bucket,_profile,id)=>({id}),listBatches:async()=>[{id:"latest"}],
+  needsAttention:()=>false,readClaim:async()=>null,summary:job=>({job_id:job?.id||null,total:2,pending_count:0,failed_count:0}),
+  signals:()=>[],rollout:()=>({enabled:true}),loadCensus:async()=>({...census([item(a,"a")]),approved_past_due:census([])}),
+  ...overrides,
+});
+test("profile health refresh forwards fresh flag and retains scoped census if R2 fails",async()=>{
+  let fresh=false;
+  const r=await factoryProfileBatchStatus(dependencies("quality_only=1&fresh_output_failures=1",{
+    listBatches:async()=>{throw Error("R2 unavailable")},
+    loadCensus:async(_env,opts)=>{fresh=opts.fresh;return {...census([item(a,"a"),item(b,"b")]),approved_past_due:census([])}},
+  }));
+  assert.equal(fresh,true);
+  assert.equal(r.quality_status,"partial");
+  assert.equal(r.batch_monitor_status,"unavailable");
+  assert.equal(r.pending_count,null);
+  assert.equal(r.output_failures.count,1);
+  assert.equal(r.approved_past_due.count,0);
+});
+test("profile health retains batch when census fails and exact batch route stays unchanged",async()=>{
+  let scans=0;
+  const fail=async()=>{scans++;throw Error("census unavailable")};
+  const r=await factoryProfileBatchStatus(dependencies("quality_only=1",{loadCensus:fail}));
+  assert.equal(r.job_id,"latest");
+  assert.equal(r.quality_status,"ok");
+  assert.equal(r.output_failures.count,null);
+  assert.equal(r.approved_past_due.count,null);
+  const exact=await factoryProfileBatchStatus(dependencies("quality_only=1&request_id=exact",{loadCensus:fail}));
+  assert.equal(exact.job_id,"exact");
+  assert.equal(exact.output_failures,undefined);
+  assert.equal(scans,1);
 });
