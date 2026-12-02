@@ -8,7 +8,7 @@ import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
 import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./worker-functions-02.mjs";
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
-import { runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
+import { runOutageMaeRebookCron, MAE_PROFILE_WAVE_RELEASE } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
@@ -5037,8 +5037,8 @@ export default {
           }
           if (maintenance !== "daily") {
             await task("outage_mae_rebooking", async () => {
-              const result = await runOutageMaeRebookCron(env,{horizonDays:await nycGalleryScheduleHorizonDays(env)});
-              console.info("3159 outage MAE",JSON.stringify(result));
+              const result = await runOutageMaeRebookCron(env,{horizonDays:await nycGalleryScheduleHorizonDays(env),profileWaveEnabled:MAE_PROFILE_WAVE_RELEASE.enabled});
+              console.info("3159 outage MAE",JSON.stringify({...result,profile_wave_release_marker:MAE_PROFILE_WAVE_RELEASE.marker}));
               return result;
             });
           }
