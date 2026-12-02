@@ -110,3 +110,55 @@ BEGIN
 END $clock$;
 RESET ROLE;
 SELECT 'canonical historical observation clock contract passed' AS result;
+
+-- Permanent pre-deadline correction: future proof is distinct, no changes to historical paths.
+\ir ../migrations/20261202_predue_qualification_3159.sql
+UPDATE public.platform_outputs SET scheduled_post_date=now()+interval '2 hours',
+ studio_scheduled_at=NULL,youtube_scheduled_publish_at=NULL,updated_at=now()-interval '1 hour',
+ error_messages=jsonb_build_object('Review_Decision_At',now()-interval '3 hours','Studio_Publish_Dispatch_Count',1,
+ 'Studio_Publish_Dispatch_At',now()-interval '2 hours');
+SET ROLE service_role;
+DO $predue$
+DECLARE expected jsonb; proof jsonb; pending jsonb; receipt jsonb; patch jsonb; n integer;
+ keys constant text[]:=ARRAY['id','airtable_record_id','content_profile_id','content_item_id','platform','platform_output_type','updated_at','output_status','review_status','publish_status','publish_method','do_not_publish','auto_publish_enabled','test_run_id','scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','published_at','platform_post_url','platform_publish_response','publish_next_retry_at','asset_set_revision','error_messages','render_status','final_file_url','publish_asset_url','publish_hold_reason','publish_hold_released_at','publish_hold_set_at','output_number','content_item_airtable_id','studio_output_type','aspect_ratio','output_title','output_caption','studio_preview_url','selected_assets','render_clip_list','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode','platform_publish_response_text','publish_retry_eligible','ig_carousel_status','fb_publish_status','tiktok_draft_status','youtube_stage','assets_ready_count'];
+ k constant text:='Studio_3096_Historical_MAE_Receipt';
+BEGIN
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
+ 'scope_source','predue_canonical_future','original_studio_scheduled_at',NULL,
+ 'output_record_id','recAAAAAAAAAAAAAA','profile_record_id','recT2rbKX3MF7cVFU','checked_at',now(),
+ 'original_scheduled_at',expected->>'scheduled_post_date','original_approval_at',expected->'error_messages'->>'Review_Decision_At',
+ 'source_commit',repeat('a',40),'workflow_run','123456789','historical_nonpublication_proved',false,
+ 'provider_disposition','no_known_success_or_active_operation',
+ 'technical',jsonb_build_object('original_approved_revision',true,'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',jsonb_build_array(repeat('b',64))),
+ 'original_history',expected->'error_messages',
+ 'media',(SELECT jsonb_object_agg(x,expected->x) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) x));
+ IF NOT public.studio_3159_predue_proof_valid(proof) OR public.studio_3159_predue_proof_valid(jsonb_set(proof,'{original_history,Publish_Attempt_Count}','1')) THEN RAISE EXCEPTION 'predue proof guard failed'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,proof-'scope_source');
+ IF n<>0 THEN RAISE EXCEPTION 'ordinary historical proof admitted future slot'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,proof);
+ IF n<>1 THEN RAISE EXCEPTION 'predue qualification CAS failed'; END IF;
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ receipt:=jsonb_build_object('version','3096-historical-mae-v1','state','pending_commit','authorization_comment','7264651050',
+ 'scope_source','predue_canonical_future','output_record_id','recAAAAAAAAAAAAAA','profile_record_id','recT2rbKX3MF7cVFU','platform','YouTube','output_type','YouTube Short',
+ 'qualification_run','123456789','qualification_commit',repeat('a',40),'original_scheduled_at',proof->>'original_scheduled_at',
+ 'original_approval_at',proof->>'original_approval_at','reservation_id','synthetic-reservation','owner_operation_id','synthetic-operation',
+ 'fencing_generation',7,'planned_at',now(),'scheduled_for',expected->>'scheduled_post_date','time_zone','America/Chicago');
+ patch:=jsonb_build_object('scheduled_post_date',receipt->>'scheduled_for','studio_scheduled_at',receipt->>'scheduled_for',
+ 'youtube_scheduled_publish_at',receipt->>'scheduled_for','updated_at',now(),
+ 'error_messages',(expected->'error_messages')||jsonb_build_object(k,receipt));
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,jsonb_set(patch,ARRAY['error_messages',k],receipt-'scope_source'));
+ IF n<>0 THEN RAISE EXCEPTION 'scope rewrite admitted'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,patch);
+ IF n<>1 THEN RAISE EXCEPTION 'predue original-slot reservation CAS failed'; END IF;
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO pending FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ patch:=jsonb_set(patch,ARRAY['error_messages',k,'state'],'"committed"');
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(pending,patch);
+ IF n<>1 THEN RAISE EXCEPTION 'predue committed CAS failed'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.platform_outputs o WHERE o.error_messages->k->>'state'='committed'
+ AND o.error_messages->k->>'scope_source'='predue_canonical_future'
+ AND o.scheduled_post_date=o.studio_scheduled_at AND o.review_status='Approved' AND o.published_at IS NULL)
+ THEN RAISE EXCEPTION 'predue approval or slot preservation failed'; END IF;
+END $predue$;
+RESET ROLE;
+SELECT 'pre-deadline distinct future qualification and original-slot CAS contracts passed' AS result;
