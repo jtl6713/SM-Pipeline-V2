@@ -41,20 +41,20 @@ test("profile monitor is wired behind resolved profile",()=>{
   const scoped=route.slice(route.lastIndexOf("const profile = await resolveWorkingContentProfile"));
   assert.match(scoped,/factoryProfileBatchStatus/);
   assert.match(scoped,/profileId:profile\.id/);
-  assert.match(scoped,/loadCensus:loadStudioFailedOutputSnapshot/);
+  assert.match(scoped,/loadCensus:o=>loadStudioFailedOutputSnapshot\(env,o\)/);
 });
 const dependencies=(url,overrides={})=>({
-  url:new URL("https://studio.example/api/factory/approval-batches?"+url),env:{STUDIO_MEDIA:{}},profileId:a,
-  readBatch:async(_bucket,_profile,id)=>({id}),listBatches:async()=>[{id:"latest"}],
+  url:new URL("https://studio.example/api/factory/approval-batches?"+url),profileId:a,
+  readExact:async id=>({id}),readLatest:async()=>[{id:"latest"}],
   needsAttention:()=>false,readClaim:async()=>null,summary:job=>({job_id:job?.id||null,total:2,pending_count:0,failed_count:0}),
-  signals:()=>[],rollout:()=>({enabled:true}),loadCensus:async()=>({...census([item(a,"a")]),approved_past_due:census([])}),
+  signals:()=>[],loadCensus:async()=>({...census([item(a,"a")]),approved_past_due:census([])}),
   ...overrides,
 });
 test("profile health refresh forwards fresh flag and retains scoped census if R2 fails",async()=>{
   let fresh=false;
   const r=await factoryProfileBatchStatus(dependencies("quality_only=1&fresh_output_failures=1",{
-    listBatches:async()=>{throw Error("R2 unavailable")},
-    loadCensus:async(_env,opts)=>{fresh=opts.fresh;return {...census([item(a,"a"),item(b,"b")]),approved_past_due:census([])}},
+    readLatest:async()=>{throw Error("R2 unavailable")},
+    loadCensus:async(opts)=>{fresh=opts.fresh;return {...census([item(a,"a"),item(b,"b")]),approved_past_due:census([])}},
   }));
   assert.equal(fresh,true);
   assert.equal(r.quality_status,"partial");
