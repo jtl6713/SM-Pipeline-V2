@@ -16475,6 +16475,21 @@ function timedScriptAssetLabel(asset, index) {
     if (selectNone) selectNone.checked = ideaLibrarySelected.size === 0;
   }
 
+  async function finishPreparedExistingIdeaPhoto(item, button) {
+    const ideaId=activeIdea?.id;
+    if(!ideaId||!item?.override_resume_asset_id)return;
+    button.disabled=true;
+    try {
+      const path="/api/ideas/"+encodeURIComponent(ideaId)+"/library-overlay-override/"+encodeURIComponent(item.override_resume_asset_id);
+      const result=await api(path,{method:"POST",retries:1,body:JSON.stringify({resume_prepared:true})});
+      if(activeIdea?.id===ideaId){
+        setManageMessage(result.message||"Prepared override saved.");
+        await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
+      }
+    } catch(error){setManageMessage(error?.message||"Prepared override could not be confirmed","error-text");}
+    finally{button.disabled=false;}
+  }
+
   async function reviewAndOverrideExistingIdeaPhoto(item, button) {
     const ideaId = activeIdea?.id;
     if (!ideaId || !item?.override_asset_id || !item?.override_revision) return;
@@ -16548,8 +16563,9 @@ function timedScriptAssetLabel(asset, index) {
     );
     if (operatorSearch && ideaLibraryRestrictionPack?.items?.length) {
       const restricted = ideaLibraryRestrictionPack.items;
-      grid.insertAdjacentHTML("beforeend", `<div class="idea-library-block"><p class="idea-library-section">Restricted matches — unavailable for selection</p><ul>${restricted.map((item,i) => `<li>${escapeHtml(String(item.name || "Unnamed asset"))}: ${escapeHtml((Array.isArray(item.reasons) ? item.reasons : []).join("; ") || "Review required")} ${item.override_pending ? `<span>Override preparation unconfirmed — review required</span>` : item.override_asset_id ? `<button type="button" data-overlay-review-index="${i}">Review / Override</button>` : ""}</li>`).join("")}</ul></div>`);
+      grid.insertAdjacentHTML("beforeend", `<div class="idea-library-block"><p class="idea-library-section">Restricted matches — unavailable for selection</p><ul>${restricted.map((item,i) => `<li>${escapeHtml(String(item.name || "Unnamed asset"))}: ${escapeHtml((Array.isArray(item.reasons) ? item.reasons : []).join("; ") || "Review required")} ${item.override_resume_asset_id ? `<button type="button" data-overlay-finish-index="${i}">Finish prepared override</button>` : item.override_pending ? `<span>Override preparation unconfirmed — review required</span>` : item.override_asset_id ? `<button type="button" data-overlay-review-index="${i}">Review / Override</button>` : ""}</li>`).join("")}</ul></div>`);
       grid.querySelectorAll("[data-overlay-review-index]").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();void reviewAndOverrideExistingIdeaPhoto(restricted[Number(button.dataset.overlayReviewIndex)],button);}));
+      grid.querySelectorAll("[data-overlay-finish-index]").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();void finishPreparedExistingIdeaPhoto(restricted[Number(button.dataset.overlayFinishIndex)],button);}));
     }
     if (hint) {
       const checked = ideaLibrarySelected.size;
