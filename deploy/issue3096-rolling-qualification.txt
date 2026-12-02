@@ -18,3 +18,5 @@
 2026-12-01 12:52Z #3096 fresh Home61, 22 morning-dated overdue arrivals; run reviewed rolling qualification with expanded recent priority and unchanged 50-output total limit. No direct schedule/provider writes.
 
 2026-12-01 15:45Z — #3096 rerun protected rolling qualification for six newly missed morning slots #6274/#6278/#6453/#6511/#6553/#6557 and other eligible candidates. Last Home 48, six October-approved rows no current attempt or saved publication receipt, still overdue at 15:44Z. Existing 50-output inspection budget, owner policy, original media/ownership/quality/local provider reconciliation, exact CAS and live durable MAE fences unchanged. No direct schedule edits or provider calls.
+
+2026-12-02 UTC — #3096 qualify #5769/#7843/#7868 after confirmed production binding at 06:56:32Z, prior 06:48Z duration failures predate corrections. Preserve all existing qualification/first-send fencing and atomic MAE rules. Owner approval7336955093; deploy46827088755 success.
