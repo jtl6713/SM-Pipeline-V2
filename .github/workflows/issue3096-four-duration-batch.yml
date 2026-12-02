@@ -1,0 +1,127 @@
+name: Issue 3096 four duration repair candidates
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3096-four-duration-batch.py'
+      - '.github/workflows/issue3096-four-duration-batch.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3096-four-duration-batch.py'
+      - '.github/workflows/issue3096-four-duration-batch.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('issue3096-four-duration-ci-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify fixed scope without production access
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+          python3 repair/scripts/issue3096-11195-duration-candidate.py --synthetic
+          python3 -m py_compile repair/scripts/issue3096-four-duration-batch.py
+          python3 repair/scripts/issue3096-four-duration-batch.py --self-test
+          python3 - <<'PY'
+          import ast,pathlib
+          s=pathlib.Path('repair/scripts/issue3096-four-duration-batch.py').read_text()
+          ast.parse(s)
+          for forbidden in ('requests.post','requests.patch','requests.delete','media_publish','rpc/'):
+              assert forbidden not in s
+          for required in ('resource_slot','preflight','canonical_revision_changed','verify_audio_retention','narration_exceeds_safe_target_candidate','candidates_bound'):
+              assert required in s
+          PY
+  prepare-separate-review-candidates:
+    if: github.event_name == 'push'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate existing Ops runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/media-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/media-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "MEDIA_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Ops authentication unavailable';exit 1
+      - name: Pin fixed scope and reviewed sources
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
+          paths=['repair/scripts/issue3096-four-duration-batch.py','repair/scripts/issue3096-historical-qualify.py','repair/scripts/issue3096-11195-duration-candidate.py','repair/scripts/issue3096-ten-final-audio-probes.py']
+          names=['$mediaScript','$mediaQualifier','$mediaDuration','$mediaAudio']
+          cmd="$ErrorActionPreference='Stop';"
+          for path,name in zip(paths,names):
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              cmd+=f"{name}=Join-Path $env:TEMP '{pathlib.Path(path).name}';"
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
+              cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
+              cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+="try{& python $mediaScript --qualifier $mediaQualifier --duration $mediaDuration --audio $mediaAudio;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
+          cmd+="finally{Remove-Item -LiteralPath $mediaScript,$mediaQualifier,$mediaDuration,$mediaAudio -Force -ErrorAction SilentlyContinue}"
+          pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+      - name: Check exact media and stage separate media review candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          admitted=false
+          for attempt in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/media-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $MEDIA_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/media-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]];then admitted=true;break;fi
+            if [[ "$code" != 409 ]];then echo "Media admission unconfirmed ($code); no replay";exit 2;fi
+            sleep 12
+          done
+          [[ "$admitted" == true ]] || exit 2
+          job=$(jq -er '.job.id // .jobId' /tmp/media-start.json)
+          for poll in $(seq 1 650); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json
+            state=$(jq -r '.job.status // empty' /tmp/media-status.json)
+            if [[ "$state" == ok || "$state" == failed ]];then
+              python3 - <<'PY'
+          import json,pathlib,re
+          obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
+          frames=re.findall(r'(?m)^ISSUE3096_FOUR_DURATION_CANDIDATES=(\{[^\r\n]+\})\s*$',log)
+          if frames:
+              evidence=json.loads(frames[-1]);assert len(evidence['outcomes'])==4 and {row['output'] for row in evidence['outcomes']}=={1792,1810,9697,9698} and evidence['candidates_bound']==False
+              assert evidence['canonical_writes']==evidence['provider_writes']==evidence['schedule_writes']==0
+              pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
+              for row in evidence['outcomes']:print('ISSUE3096_FOUR_DURATION_CANDIDATE='+json.dumps(row,separators=(',',':')))
+          else:
+              for line in log.splitlines()[-15:]:
+                  if not re.search(r'Bearer |TOKEN|SECRET|Authorization',line,re.I):print(re.sub(r'[A-Za-z0-9_./+=-]{40,}','[redacted]',line))
+              raise SystemExit('Terminal media evidence missing; do not replay')
+          PY
+              [[ "$state" == ok ]] || exit 3
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Media status unknown; no replay';exit 4
+      - name: Retain measured original media evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-four-duration-batch
+          path: /tmp/media-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
