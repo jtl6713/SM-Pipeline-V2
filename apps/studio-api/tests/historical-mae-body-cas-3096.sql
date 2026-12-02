@@ -191,9 +191,9 @@ BEGIN
  THEN RAISE EXCEPTION 'predue approval or slot preservation failed'; END IF;
 END $predue$;
 RESET ROLE;
-DO $ BEGIN
+DO $horizon_grants$ BEGIN
  IF has_function_privilege('anon','public.studio_3159_predue_horizon_days()','EXECUTE') OR has_function_privilege('authenticated','public.studio_3159_predue_horizon_days()','EXECUTE') OR NOT has_function_privilege('service_role','public.studio_3159_predue_horizon_days()','EXECUTE') THEN RAISE EXCEPTION 'horizon helper grant drift'; END IF;
-END $;
+END $horizon_grants$;
 SELECT 'pre-deadline distinct future qualification, configured horizon and original-slot CAS contracts passed' AS result;
 
 -- Expired unused proof archive: a synthetic old proof is placed in the fixture
