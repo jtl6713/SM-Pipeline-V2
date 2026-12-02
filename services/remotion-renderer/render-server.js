@@ -12,6 +12,7 @@ const {createAdmissionFence,authorized:authorizeDrain} = require('./remotion-adm
 const { authoritativeRenderPlan } = require('./authoritative-duration');
 const { verifyFirstFrame } = require('./first-frame-verify');
 
+require('./housekeeping-config').configureRenderer(__dirname);
 const app = express();
 
 const PORT = Number(process.env.PORT || 3333);
