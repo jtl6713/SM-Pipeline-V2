@@ -10,6 +10,9 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
+from quality_agent.housekeeping_config import configure_runner
+configure_runner(Path(__file__).resolve().parent)
+
 
 StageStatus = Literal["ok", "skipped", "deferred", "not_implemented", "error"]
 
