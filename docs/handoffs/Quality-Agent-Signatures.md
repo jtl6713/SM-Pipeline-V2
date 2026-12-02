@@ -1,5 +1,20 @@
 # Quality Agent Signature Catalog
 
+## QA-NATIVE-GALLERY-MISSING-APPROVED-MANIFEST-3096 — Approved native gallery has no canonical render/selection manifest
+
+**Verified recovery (Dec 2, 2026):** #9332, #9930, #9939, #9940, NYC; protected original-media proof run 46899669686 verified all 16 approved linked images. PR #3769 (23/23 CI) and release #3770 deployed via 46902430163, active Worker bundle verified. At 08:31:46 Chicago time all four had 4 restored manifest entries, matching future typed schedule clocks and committed MAE receipts (generations 104, 93, 94, 105). No new creative approval or provider POST was performed. See #3096 comment 7348752922. Not yet public publication.
+
+### Detect before due; repair in batches
+
+- Detect approved Instagram Carousel / Facebook Photo Set with contiguous Final Approved linked slides, but absent selected_assets/render_clip_list or missing original source linkage. Inspect near-term approved inventory before schedule expires. Group by defect, owner/profile and platform; keep one active writer/lease per output. Distinguish incomplete counts, stale crop holds, missing configured Facebook mode and prior provider attempts as separate signatures, not automatic equivalents.
+- Verify original approval and exact slide count, order, final approved URL and SHA-256, full image decode and required aspect ratio; resolve unique active Available owned canonical media asset and exact Drive ID under the same profile. Require verified immutable source lineage and current revision. Preserve original approved creative and order. Missing identity, conflicting source, missing slide or changed creative needs source recovery or genuine Factory review, not guessed replacement. Do not approve a new package on owner's behalf.
+- Use the protected native package validator and existing Quality/Factory repair adapter. Atomic CAS must preserve original approval and unrelated metadata, archive prior state and require exact slide identities. Check live first-send fence, lock, provider receipts and current reservation ledger before any MAE transaction. Prior ambiguous provider attempts need account-scoped GET reconciliation; no blind provider POST. Do not override independent holds or disable states. The deployed gallery-four recovery is an exact historical allowlist, not generic permission to mutate another cohort.
+- For Facebook, require configured approved native collage mode in canonical read; #3769 fixed omitted fb_image_publish_mode projection. #10993 original promoted eight-photo plan and authenticated Factory approval supported an exact mode-only correction (#3771); preserve resolved mode for normal FB0, never guess or convert to a Reel, and reconcile old reservation before rebooking.
+- Where exact evidence permits, use normal atomic MAE scheduling with current capacity, lane and output locks, retry inhibition until durable commit, and canonical readback. Count recovery only after validated package + genuine committed receipt + matching future typed clocks, or independently verified publication. Track actual exits, arrivals and outstanding exceptions; no cosmetic status changes. Monitor newly scheduled delivery and pre-due readiness, not merely successful PRs.
+
+**Implementation status:** Four exact-output recovery path deployed and production-verified. Generalized pre-due signature/detector and autonomous repair adapter for future qualifying galleries still require implementation and live regression acceptance; documentation alone does not establish automatic execution. Existing guardrails remain mandatory.
+
+
 This file is the machine-readable/text companion to `docs/handoffs/Quality-Agent.docx`. Quality Agent checks should consult this catalog when scanning failed, retry-pending, or soon-to-publish outputs.
 
 ## QA-PRODUCTION-STALLED-PENDING-CROPS-v1 — Originals saved; platform crops never attempted (#2873)
