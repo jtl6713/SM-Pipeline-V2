@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { stagedReceiptPatch,runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
+import {FBS4_SCOPE,verifyExactFbs4Receipt,exactFbs4Patch} from "./fbs4-exact-receipt-3096.mjs";
 const now=Date.parse("2026-11-28T15:10:00Z"),id="rec12345678901234",profile="rec12345678901235";
 const fixture=()=>({
  entry:{profileId:profile,row:{id:"uuid",airtable_record_id:id,content_profile_id:"p-uuid",content_item_id:"c-uuid",platform:"Instagram",platform_output_type:"Instagram Carousel",output_status:"Approved for Publishing",review_status:"Approved",publish_status:"Publishing",do_not_publish:false,auto_publish_enabled:true,updated_at:new Date(now-1000).toISOString(),error_messages:{IG_Carousel_Published_Media_ID:"123456789"}}},
@@ -18,7 +19,7 @@ test("only verified exact existing public receipt creates canonical status patch
 test("provider GET failure never writes or retries within hour",async()=>{
  const {entry,source,receipt}=fixture();let gets=0,writes=0;const objects=new Map();
  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {ok:true};}};
- const deps={bucket,now:()=>now,rest:async(q,o)=>{if(o?.method==="PATCH")writes++;return [{airtable_record_id:id}];},read:async()=>entry,readSource:async()=>source,verifyRemote:async()=>{gets++;return {...receipt,verified_public:false};},lock:async(_,fn)=>fn()};
+ const deps={bucket,now:()=>now,rest:async(q,o)=>{if(o?.method==="PATCH")writes++;if(q.includes("publish_status=eq.Publishing"))return [];return [{airtable_record_id:id}];},read:async()=>entry,readSource:async()=>source,verifyRemote:async()=>{gets++;return {...receipt,verified_public:false};},lock:async(_,fn)=>fn()};
  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"unverified_no_write");
  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"no_eligible_receipt");
  assert.equal(gets,1);assert.equal(writes,0);
@@ -27,18 +28,48 @@ test("provider GET failure never writes or retries within hour",async()=>{
 test("#3096 overdue exact saved receipts take precedence over already published metadata repair",async()=>{
  const {entry,source,receipt}=fixture(),oldId="rec12345678901236",objects=new Map(),queries=[],gets=[];
  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
- const deps={bucket,now:()=>now,rest:async(q,o)=>{assert.equal(o?.method,undefined);queries.push(q);return q.includes("output_status=eq.Approved%20for%20Publishing")?[{airtable_record_id:id}]:[{airtable_record_id:oldId}];},
+ const deps={bucket,now:()=>now,rest:async(q,o)=>{assert.equal(o?.method,undefined);queries.push(q);if(q.includes("publish_status=eq.Publishing"))return [];return q.includes("output_status=eq.Approved%20for%20Publishing")?[{airtable_record_id:id}]:[{airtable_record_id:oldId}];},
  read:async k=>{if(k===id)return entry;return {...entry,row:{...entry.row,airtable_record_id:oldId}};},
  readSource:async k=>k===id?source:{...source,row:{...source.row,id:oldId}},
  verifyRemote:async row=>{gets.push(row.id);return {...receipt,verified_public:false};},lock:async(_,fn)=>fn()};
  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"unverified_no_write");
- assert.deepEqual(gets,[id]);assert.equal(queries.length,1);assert.ok(queries[0].includes("scheduled_post_date=lte."));
+ assert.deepEqual(gets,[id]);assert.equal(queries.length,2);assert.ok(queries[1].includes("scheduled_post_date=lte."));
  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"budget_used");assert.deepEqual(gets,[id]);
 });
 test("#3096 unavailable or oversized priority census fails closed before provider GET",async()=>{
  for(const bad of [null,Array.from({length:41},()=>({airtable_record_id:id}))]){
   let gets=0,calls=0;
-  await assert.rejects(runStagedPublicReceiptRecovery({bucket:{},now:()=>now,rest:async()=>{calls++;return bad;},read:async()=>null,readSource:async()=>null,verifyRemote:async()=>{gets++;},lock:async(_,fn)=>fn()}),/inventory_unavailable/);
+  await assert.rejects(runStagedPublicReceiptRecovery({bucket:{},now:()=>now,rest:async(q)=>{if(q.includes("publish_status=eq.Publishing"))return [];calls++;return bad;},read:async()=>null,readSource:async()=>null,verifyRemote:async()=>{gets++;},lock:async(_,fn)=>fn()}),/inventory_unavailable/);
   assert.equal(gets,0);assert.equal(calls,1);
+ }
+});
+
+const fbNow=Date.parse("2026-12-02T22:30:00Z");
+function fbFixture(x=FBS4_SCOPE[0]){
+ const fields={Content_Profile:[x.profile],Platform:"Facebook",Platform_Output_Type:"Facebook Reel",FB_Slideshow_Meta_Video_ID:x.video,Platform_Post_ID:x.video};
+ return {entry:{profileId:x.profile,row:{id:"uuid",airtable_record_id:x.id,output_number:x.n,content_profile_id:x.uuid,content_item_airtable_id:x.item,platform:"Facebook",platform_output_type:"Facebook Reel",output_status:"Approved for Publishing",review_status:"Approved",publish_status:"Publishing",render_status:"Rendered",publish_method:"Automated",auto_publish_enabled:true,publish_retry_eligible:true,do_not_publish:false,fb_publish_status:"Publishing Slideshow Reel",scheduled_post_date:x.slot,studio_scheduled_at:x.slot,error_messages:{FB_Slideshow_Status:"Reel Processing",FB_Slideshow_Meta_Video_ID:x.video,Platform_Post_ID:x.video,Review_Decision_At:x.approval,Publish_Attempt_Count:1,Studio_Publish_Dispatch_Count:2}}},source:{profile_id:x.profile,row:{id:x.id,fields}}};
+}
+test("#3096 exact saved FBS4 reads owner, publication phase, permalink, time and page reel membership; no provider writes",async()=>{
+ for(const x of FBS4_SCOPE){
+  const {entry,source}=fbFixture(x);let calls=[];
+  const get=async(url,opts)=>{assert.equal(opts.method,"GET");assert.equal(opts.redirect,"manual");calls.push(url);
+   const path=new URL(url).pathname;
+   const data=path.endsWith("/video_reels")?{data:[{id:x.video}]}:path.endsWith("/"+x.video)?{id:x.video,status:{video_status:"ready",publishing_phase:{status:"complete"}},permalink_url:"/reel/"+x.video+"/",created_time:x.slot}:{id:"123456789"};
+   return {ok:true,status:200,json:async()=>data};};
+  const receipt=await verifyExactFbs4Receipt(source.row,{settings:{FACEBOOK_PAGE_ACCESS_TOKEN:"test"},expectedPageId:"123456789",fetcher:get,now:()=>fbNow});
+  assert.equal(receipt.verified_public,true);assert.equal(calls.length,3);
+  const patch=exactFbs4Patch(entry,source,receipt,fbNow);assert.equal(patch.ok,true);assert.equal(patch.body.fb_publish_status,"Published");assert.equal(patch.body.error_messages.Publish_Attempt_Count,1);
+  assert.equal(Object.hasOwn(patch.body,"scheduled_post_date"),false);
+  for(const v of [{verified_public:false},{ownership_verified:false},{remote_id:"111111111"},{checked_at:new Date(fbNow-61000).toISOString()}])assert.equal(exactFbs4Patch(entry,source,{...receipt,...v},fbNow).ok,false);
+  for(const v of [{publish_hold_reason:"hold"},{do_not_publish:true},{publish_status:"Ready to Schedule"}])assert.equal(exactFbs4Patch({ ...entry,row:{...entry.row,...v}},source,receipt,fbNow).ok,false);
+ }
+});
+test("#3096 processing or wrong page membership cannot mark a Reel published",async()=>{
+ const x=FBS4_SCOPE[0],{source}=fbFixture(x);
+ for(const state of ["processing","wrong_member"]){
+  const fetcher=async(url)=>{const path=new URL(url).pathname;
+   const data=path.endsWith("/video_reels")?{data:[{id:"987654321"}]}:path.endsWith("/"+x.video)?{id:x.video,status:{video_status:"ready",publishing_phase:{status:state==="processing"?"in_progress":"complete"}},permalink_url:"/reel/"+x.video,created_time:x.slot}:{id:"123456789"};
+   return {ok:true,status:200,json:async()=>data};};
+  assert.equal((await verifyExactFbs4Receipt(source.row,{settings:{FACEBOOK_PAGE_ACCESS_TOKEN:"test"},expectedPageId:"123456789",fetcher,now:()=>fbNow})).verified_public,false);
  }
 });
