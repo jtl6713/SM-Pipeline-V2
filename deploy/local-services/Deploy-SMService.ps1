@@ -618,7 +618,7 @@ function Assert-RemotionDeploymentDrain {
         if ($cred.version -ne 1 -or $cred.admission -cnotmatch '\A[a-f0-9]{64}\z' -or $cred.cleanup -cnotmatch '\A[a-f0-9]{64}\z' -or $cred.admission -ceq $cred.cleanup) { throw 'initial credential bootstrap credentials not verified' }
         # Direct network consumers are not covered by the public ingress gate.
         # Fail closed on any observed remote connection.
-        $direct=@(Get-NetTCPConnection -LocalPort 3333 -State Established -ErrorAction SilentlyContinue | Where-Object {$_.RemoteAddress -notin @('127.0.0.1','::1','::ffff:127.0.0.1')})
+        $direct=@(Get-NetTCPConnection -ErrorAction Stop | Where-Object {$_.LocalPort -eq 3333 -and $_.State -eq 'Established' -and $_.RemoteAddress -notin @('127.0.0.1','::1','::ffff:127.0.0.1')})
         if ($direct.Count -ne 0) { throw 'initial credential bootstrap remote consumer present' }
     } elseif ($h.version -ne '2026-10-28-3129-visual-integrity-guard') {
         if ($h.admissionFence.version -ne 1 -or $h.admissionFence.admissionClosed -ne $true -or
@@ -1228,7 +1228,8 @@ try {
                 $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
                 if($h.ok -ne $true -or $h.version -ne '2026-12-02-3498-private-housekeeping-v1' -or
                     $h.cleanup.privateRenderTempV1 -ne $true -or $h.cleanup.privateRenderTempEnabled -ne $true -or
-                    $h.cleanup.cleanupAuthorizationConfigured -ne $true -or $h.admissionFence.version -ne 1){throw 'private housekeeping first boot unverified'}
+                    $h.cleanup.cleanupAuthorizationConfigured -ne $true -or $h.admissionFence.version -ne 1 -or
+                    $h.admissionFence.admissionClosed -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0){throw 'private housekeeping first boot unverified'}
             }
         }
 
