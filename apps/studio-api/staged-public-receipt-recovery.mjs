@@ -2,11 +2,12 @@
 // schedule, provider retry, or broad legacy mutation callback exists here.
 import { recoveryBlock,receiptBlock,recoverySnapshot } from "./exception-recovery-autonomous.mjs";
 import { overdueMaeExactSelector } from "./overdue-mae-recovery.mjs";
+import { historicalSame } from "./historical-backlog-mae.mjs";
 import {FBS4_SCOPE,fbs4ExactBlock,exactFbs4Patch} from "./fbs4-exact-receipt-3096.mjs";
 const prefix="studio/state/3159-public-receipts/v1/";
 const FIVE=300000,HOUR=3600000;
 const idOk=id=>/^rec[A-Za-z0-9]{14}$/.test(String(id||""));
-const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const same=historicalSame;
 const ms=v=>Date.parse(String(v||""));
 const str=(row,key)=>String(row?.fields?.[key]??"").trim();
 const empty=v=>v==null||v==="";
@@ -76,8 +77,9 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
     .replace("order=updated_at.asc,airtable_record_id.asc","order=scheduled_post_date.asc,airtable_record_id.asc");
   let inspected=0;
   const seen=new Set();
-  const fbs4="platform_outputs?airtable_record_id=in.("+FBS4_SCOPE.map(x=>x.id).join(",")+")&output_status=eq.Approved%20for%20Publishing&publish_status=eq.Publishing&published_at=is.null&select=airtable_record_id&order=scheduled_post_date.asc&limit=3";
-  for(const inventory of [fbs4,priority,query]){
+  const fbs4="platform_outputs?airtable_record_id=in.("+FBS4_SCOPE.map(x=>x.id).join(",")+")&output_status=eq.Approved%20for%20Publishing&publish_status=eq.Publishing&published_at=is.null&select=airtable_record_id&order=scheduled_post_date.asc&limit=4";
+  const recurringFbs4="platform_outputs?platform=eq.Facebook&platform_output_type=eq.Facebook%20Reel&test_run_id=is.null&do_not_publish=eq.false&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_status=eq.Publishing&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(new Date(cutoff).toISOString())+"&error_messages->>FB_Slideshow_Status=eq.Reel%20Processing&error_messages->>FB_Slideshow_Meta_Video_ID=not.is.null&error_messages->>Platform_Post_ID=not.is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=40";
+  for(const inventory of [fbs4,recurringFbs4,priority,query]){
   const rows=await rest(inventory);
   if(!Array.isArray(rows)||rows.length>40)throw Error("staged_receipt_inventory_unavailable");
   for(const item of rows){
