@@ -86,10 +86,11 @@ export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false}={})
 }
 // #3159: distinct provenance for an original future schedule lacking a typed mirror.
 export const PREDUE_SCOPE="predue_canonical_future";
+export const PREDUE_PROOF_VERSION="3159-predue-qualification-v1",PREDUE_RECEIPT_VERSION="3159-predue-mae-v1",PREDUE_AUTHORIZATION="3159-prevention-owner-directive";
 export function isPreDueQualification(p){return p?.scope_source===PREDUE_SCOPE;}
 function preDueProofValid(p){
  const b=p?.original_history,due=ms(p?.original_scheduled_at),checked=ms(p?.checked_at),approved=ms(p?.original_approval_at);
- if(!isPreDueQualification(p)||!Object.hasOwn(p,"original_studio_scheduled_at")||p.original_studio_scheduled_at!==null||
+ if(!isPreDueQualification(p)||p.version!==PREDUE_PROOF_VERSION||p.authorization_scope!==PREDUE_AUTHORIZATION||!Object.hasOwn(p,"original_studio_scheduled_at")||p.original_studio_scheduled_at!==null||
     !b||typeof b!=="object"||Array.isArray(b)||b.SM_Factory_Supabase_Approval_Receipt!=null||
     b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
     !Number.isFinite(checked)||!Number.isFinite(due)||!Number.isFinite(approved)||approved>checked||
@@ -103,7 +104,8 @@ function preDueProofValid(p){
 export function historicalEvidence(entry,nowMs,{committed=false}={}){
  const safe=historicalSafety(entry,nowMs,{allowReleasedStoryRetry:!committed});if(!safe.ok)return safe;
  const r=entry.row,b=r.error_messages,p=b[HISTORICAL_PROOF],receipt=b[HISTORICAL_RECEIPT];
- if(!p||p.version!=="3096-historical-qualification-v1"||p.authorization_comment!==HISTORICAL_AUTHORIZATION||
+ const preventive=isPreDueQualification(p);
+ if(!p||(preventive?(p.version!==PREDUE_PROOF_VERSION||p.authorization_scope!==PREDUE_AUTHORIZATION):(p.version!=="3096-historical-qualification-v1"||p.authorization_comment!==HISTORICAL_AUTHORIZATION))||
     p.output_record_id!==r.airtable_record_id||p.profile_record_id!==entry.profileId||
     p.historical_nonpublication_proved!==false||p.provider_disposition!=="no_known_success_or_active_operation"||
     !/^[a-f0-9]{40}$/.test(p.source_commit||"")||!/^\d+$/.test(p.workflow_run||"")||
@@ -124,15 +126,15 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
    if(receipt||b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
       ms(r.scheduled_post_date)!==ms(p.original_scheduled_at)||
       (isPreDueQualification(p)?(r.studio_scheduled_at!=null||r.publish_hold_set_at||r.publish_hold_released_at||
-        (ms(r.scheduled_post_date)<=nowMs+10*60000&&ms(r.scheduled_post_date)>nowMs-20*60000)):ms(r.scheduled_post_date)>=nowMs)||
+        ms(r.scheduled_post_date)<=nowMs+10*60000):ms(r.scheduled_post_date)>=nowMs)||
       nowMs-ms(p.checked_at)>24*3600000)return deny("historical_original_slot_or_audit_expired");
    return {ok:true,proof:p};
  }
- if(receipt?.version!=="3096-historical-mae-v1"||receipt.state!=="committed"||
-    receipt.authorization_comment!==HISTORICAL_AUTHORIZATION||receipt.output_record_id!==r.airtable_record_id||
+ if((preventive?(receipt?.version!==PREDUE_RECEIPT_VERSION||receipt.authorization_scope!==PREDUE_AUTHORIZATION):(receipt?.version!=="3096-historical-mae-v1"||receipt.authorization_comment!==HISTORICAL_AUTHORIZATION))||receipt.state!=="committed"||
+    receipt.output_record_id!==r.airtable_record_id||
     receipt.profile_record_id!==entry.profileId||receipt.platform!==r.platform||receipt.output_type!==r.platform_output_type||
     receipt.qualification_run!==p.workflow_run||receipt.qualification_commit!==p.source_commit||
-    (isPreDueQualification(p)&&receipt.scope_source!==PREDUE_SCOPE)||
+    (preventive&&(receipt.scope_source!==PREDUE_SCOPE||ms(receipt.planned_at)>=ms(p.original_scheduled_at)-10*60000||ms(receipt.scheduled_for)<ms(p.original_scheduled_at)))||
     ms(receipt.original_scheduled_at)!==ms(p.original_scheduled_at)||receipt.original_approval_at!==p.original_approval_at||
     !has(receipt.reservation_id)||!has(receipt.owner_operation_id)||
     !Number.isSafeInteger(receipt.fencing_generation)||receipt.fencing_generation<1||
@@ -162,7 +164,7 @@ export function planHistoricalMae(entry,ctx){
    leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
  if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS||
    (preventive&&(ms(pick.iso)<original||ms(pick.iso)>nowMs+horizon*86400000)))return deny("historical_no_future_mae_capacity");
- return {ok:true,scheduled_for:pick.iso,receipt:{version:"3096-historical-mae-v1",authorization_comment:HISTORICAL_AUTHORIZATION,
+ return {ok:true,scheduled_for:pick.iso,receipt:{...(preventive?{version:PREDUE_RECEIPT_VERSION,authorization_scope:PREDUE_AUTHORIZATION}:{version:"3096-historical-mae-v1",authorization_comment:HISTORICAL_AUTHORIZATION}),
    output_record_id:entry.row.airtable_record_id,profile_record_id:entry.profileId,platform:entry.row.platform,
    output_type:entry.row.platform_output_type,original_scheduled_at:e.proof.original_scheduled_at,
    original_approval_at:e.proof.original_approval_at,qualification_run:e.proof.workflow_run,qualification_commit:e.proof.source_commit,
