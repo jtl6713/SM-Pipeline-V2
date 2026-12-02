@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {GALLERY_EXPIRED_SCOPE,GALLERY_EXPIRED_PENDING,galleryExpiredEntry,recoverGalleryExpiredMae} from "./gallery-expired-mae.mjs";
+import {GALLERY_EXPIRED_SCOPE,GALLERY_EXPIRED_PENDING,galleryExpiredEntry,recoverGalleryExpiredMae,galleryExpiredPrior,verifyExpiredGalleryBytes} from "./gallery-expired-mae.mjs";
 import {HISTORICAL_MEDIA_KEYS,historicalSnapshot,HISTORICAL_RECEIPT,HISTORICAL_PROOF} from "./historical-backlog-mae.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 const now=()=>Date.parse("2026-12-02T15:27:47.917Z"),archive="Studio_3096_Gallery_Expired_Archived_v1";
@@ -38,3 +38,24 @@ test("all four exact packages archive only after matching committed ledger",asyn
 test("fence, changed child, wrong source or ambiguous commit never rearm",async()=>{for(const opts of [{fenced:true},{wrongChild:true},{wrongOwner:true},{ledger:false}]){const x=GALLERY_EXPIRED_SCOPE[0],f=fixture(x,opts);const o=await recoverGalleryExpiredMae({},x.rid,{horizonDays:30,now},f.deps);assert.equal(o.rescheduled,undefined);assert.equal(f.get().row.publish_retry_eligible,opts.ledger===false?false:x.retry);assert.equal(f.get().row.auto_publish_enabled,opts.ledger===false?false:true);assert.deepEqual(f.phases,opts.ledger===false?["reserve"]:[]);}});
 
 test("original explicit FB mode is preserved, absent or conflicting mode fails closed",()=>{for(const x of GALLERY_EXPIRED_SCOPE.filter(v=>v.platform==="Facebook")){assert.equal(galleryExpiredEntry(make(x),now()).ok,true);for(const change of [r=>r.fb_image_publish_mode=null,r=>r.fb_image_publish_mode="Slideshow Reel",r=>r.fb_resolved_publish_mode="Slideshow Reel",r=>r.studio_output_type="Reel"]){const e=make(x);change(e.row);assert.equal(galleryExpiredEntry(e,now()).ok,false);}}});
+
+
+test("missing/changed prior booking and changed public bytes cannot enter reserve",async()=>{
+ for(const x of GALLERY_EXPIRED_SCOPE){
+  const f=fixture(x);
+  const lane=await f.deps.readLane();
+  assert.ok(galleryExpiredPrior(f.get(),lane));
+  assert.equal(galleryExpiredPrior(f.get(),{...lane,recent_reservations:[]}),null);
+  assert.equal(galleryExpiredPrior(f.get(),{...lane,quarantine:{reason:"ambiguous"}}),null);
+  assert.equal(galleryExpiredPrior(f.get(),{...lane,recent_reservations:[{...lane.recent_reservations[0],scheduled_iso:"2026-12-03T00:00:00.000Z"}]}),null);
+  f.deps.verifyBytes=async()=>false;
+  const result=await recoverGalleryExpiredMae({},x.rid,{horizonDays:30,now},f.deps);
+  assert.equal(result.rescheduled,undefined);assert.deepEqual(f.phases,[]);
+ }
+ const bytes=new Uint8Array(128).fill(7);
+ const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+ const x={slides:[{url:"https://example.invalid/approved.jpg",sha256:digest}]};
+ const response=()=>new Response(bytes,{headers:{"content-type":"image/jpeg","content-length":String(bytes.length)}});
+ assert.equal(await verifyExpiredGalleryBytes(x,async()=>response()),true);
+ assert.equal(await verifyExpiredGalleryBytes({slides:[{...x.slides[0],sha256:"0".repeat(64)}]},async()=>response()),false);
+});
