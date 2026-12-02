@@ -54,6 +54,7 @@ import { FB3_ACTION, RECEIPT_REPAIR_ACTION, executeFb3AdminRecovery, executeAppr
 import { actionApprovalAudit, actionOutcomeAudit } from "./exception-recovery-action-audit.mjs";
 import { exceptionRecoveryMutationsEnabled } from "./exception-recovery-rollout.mjs";
 import { verifyAuthenticatedYouTubeReceipt, verifyAuthenticatedInstagramReceipt } from "./exception-recovery-authenticated-receipt.mjs";
+import {FBS4_SCOPE,verifyExactFbs4Receipt} from "./fbs4-exact-receipt-3096.mjs";
 import { contentIdForRecoveryOutput, verifyRecoveryProfileChain, withVerifiedRecoveryProfile, verifiedRecoveryChannelId } from "./exception-recovery-profile-chain.mjs";
 import { runPublicationRecovery, publicationRecoveryStatus, readRecoveryState, recoveryStateKey } from "./exception-recovery-background.mjs";
 import { recoveryAuditFields, normalizeRecoveryHistory } from "./exception-recovery-history.mjs";
@@ -11090,6 +11091,14 @@ async function exceptionRecoveryReadAuthenticatedProvider(env,row) {
       return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"instagram_profile_account_setting_conflict"};
     return verifyAuthenticatedInstagramReceipt(source.row,{
       settings:scoped,expectedAccountId:scoped.INSTAGRAM_BUSINESS_ACCOUNT_ID});
+  }
+  if(String(f(source.row,"Platform")||"")==="Facebook"&&FBS4_SCOPE.some(x=>x.id===source.row.id)) {
+    let scoped;
+    try { scoped=await studioActivePipelineSettings(env,["FACEBOOK_PAGE_ID","FACEBOOK_PAGE_ACCESS_TOKEN","FACEBOOK_GRAPH_API_VERSION"],source.profile,{requireSupabase:true}); }
+    catch {return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"fbs4_profile_settings_unavailable"};}
+    const direct=String(f(source.profile,"Facebook_Page_ID")||"").trim();
+    if(direct&&direct!==String(scoped.FACEBOOK_PAGE_ID||"").trim())return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"fbs4_profile_page_setting_conflict"};
+    return verifyExactFbs4Receipt(source.row,{settings:scoped,expectedPageId:scoped.FACEBOOK_PAGE_ID});
   }
   if(String(f(source.row,"Platform")||"")!=="YouTube")
     return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"provider_not_enabled"};
