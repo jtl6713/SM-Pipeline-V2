@@ -51,12 +51,34 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
         assert.equal(result.rowDisplay, 'table-row', `${name} ${width}: native heading row`);
         assert.ok(result.alignment && result.sameRow, `${name} ${width}: headings align with columns`);
         assert.ok(result.titleHeight > 0, `${name} ${width}: page title visible`);
-        assert.ok(result.calendarHidden, `${name} ${width}: legacy weekly calendar hidden`);
+        assert.ok(result.calendarHidden, `${name} ${width}: calendar hidden in default Content List`);
         assert.equal(result.defaultPageSize, '10', `${name} ${width}: 10 content groups per page by default`);
         assert.ok(result.contentControls.every(rect =>
           rect.width > 0 && rect.height > 0 && rect.left >= -1 && rect.right <= width + 1),
           `${name} ${width}: content pagination and local-date controls stay within viewport`);
         console.log(`PASS ${name} ${width}px: title, headings, column alignment`);
+        const views = page.locator('[data-pipeline-workspace-view]');
+        assert.equal(await views.count(), 2);
+        assert.equal(await views.nth(0).getAttribute('aria-pressed'), 'true');
+        assert.equal(await views.nth(1).getAttribute('aria-pressed'), 'false');
+        for (const control of await views.all()) {
+          const rect = await control.boundingBox();
+          assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= width + 1,
+            name + ' ' + width + ': workspace control fits viewport');
+        }
+        // This fixture intentionally removes app scripts; exercise the real CSS
+        // state contract separately from the JavaScript wiring unit regression.
+        await page.locator('#page-outputs').evaluate(el => { el.dataset.pipelineWorkspace = 'calendar'; });
+        assert.ok(await page.locator('#pipelineScheduleOverview').isVisible(), 'calendar visible in calendar view');
+        assert.ok(!(await page.locator('#pipelineContentControls').isVisible()), 'pagination hidden in calendar view');
+        assert.ok(!(await page.locator('#pipelineContentListPanel').isVisible()), 'content list hidden in calendar view');
+        const calendarBox = await page.locator('#pipelineScheduleOverview').boundingBox();
+        assert.ok(calendarBox && calendarBox.x >= -1 && calendarBox.x + calendarBox.width <= width + 1,
+          name + ' ' + width + ': calendar view fits viewport');
+        await page.locator('#page-outputs').evaluate(el => { el.dataset.pipelineWorkspace = 'list'; });
+        assert.ok(await page.locator('#pipelineContentControls').isVisible(), 'pagination restored');
+        assert.ok(!(await page.locator('#pipelineScheduleOverview').isVisible()), 'calendar hidden after return to list');
+
 
         await page.evaluate(() => {
           document.querySelector('#page-outputs').classList.remove('active');
