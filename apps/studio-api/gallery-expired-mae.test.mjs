@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {GALLERY_EXPIRED_SCOPE,GALLERY_EXPIRED_PENDING,galleryExpiredEntry,recoverGalleryExpiredMae,galleryExpiredPrior,verifyExpiredGalleryBytes} from "./gallery-expired-mae.mjs";
+import {GALLERY_EXPIRED_SCOPE,GALLERY_EXPIRED_PENDING,galleryExpiredEntry,recoverGalleryExpiredMae,galleryExpiredPrior,galleryExpiredBooking,verifyExpiredGalleryBytes} from "./gallery-expired-mae.mjs";
 import {HISTORICAL_MEDIA_KEYS,historicalSnapshot,HISTORICAL_RECEIPT,HISTORICAL_PROOF} from "./historical-backlog-mae.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 const now=()=>Date.parse("2026-12-02T15:27:47.917Z"),archive="Studio_3096_Gallery_Expired_Archived_v1";
@@ -12,12 +12,12 @@ function make(x){
  error_messages:{Review_Decision_At:x.approval,Studio_Publish_Dispatch_Count:x.dispatch_count,...(x.old_historical?{[HISTORICAL_RECEIPT]:{state:"committed",reservation_id:x.rid+"::old",fencing_generation:1,scheduled_for:x.slot},[HISTORICAL_PROOF]:{old:true}}:{}),...(x.note==null?{}:{Studio_Publish_Dispatch_Note:x.note}),...(x.attempts==null?{}:{Publish_Attempt_Count:x.attempts}),...(x.parent?{IG_Carousel_Parent_Container_ID:x.parent,IG_Carousel_Parent_Response_JSON:{id:x.parent,status:"FINISHED"}}:{})}});
  return {row:r,record:{id:x.rid,fields:{}},profileId:x.profile,profileUuid:x.uuid,profileTimeZone:x.tz};
 }
-function fixture(x,{fenced=false,ledger=true,wrongChild=false,wrongOwner=false}={}){
+function fixture(x,{fenced=false,ledger=true,wrongChild=false,wrongOwner=false,noPrior=false}={}){
  let e=make(x),p,committed=false,phases=[];
  let slides=x.slides.map((v,i)=>({airtable_record_id:v.id,current_order:i+1,deleted_from_carousel:false,ig_child_container_id:v.child,fields:{"Platform Output":[x.rid],PO_Output_ID:[x.n],"Slide Number":i+1,"Final Image URL":clips(x)[i].url,Asset_4x5_Public_URL:clips(x)[i].url,Asset_4x5_Public_Status:"Ready","Review Status":"Final Approved",Shared_Asset_Approved:true,Asset_4x5_File_URL:"https://drive.google.com/file/d/"+v.drive+"/view",...(x.reconstruct?{}:{"Google Drive File ID":v.drive,Asset_Family_Key:v.family}),...(v.child?{IG_Child_Container_ID:v.child,IG_Child_Container_Status:"IN_PROGRESS"}:{})}}));
  if(wrongChild)slides[0].ig_child_container_id="unexpected";
  const assets=x.slides.map(v=>({airtable_record_id:v.family,active:true,do_not_use:false,asset_status:"Available",google_drive_file_id:v.drive,metadata:{rights_status:"Owned",content_profile_airtable_id:wrongOwner?"wrong":x.profile}}));
- const lane=()=>({ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:x.profile,platform:x.platform.toLowerCase()},lock:{},recent_reservations:committed&&ledger?[{reservation_id:p.reservation_id,platform_output_record_id:x.rid,fencing_generation:7,output_type:x.type,content_item_id:x.item,scheduled_iso:p.scheduled_for,committed_timestamp:new Date(now()+1).toISOString()}]:[{reservation_id:x.rid+"::old",platform_output_record_id:x.rid,fencing_generation:1,output_type:x.type,content_item_id:x.item,scheduled_iso:x.slot,committed_timestamp:new Date(Date.parse(x.slot)-60000).toISOString()}]});
+ const lane=()=>({ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:x.profile,platform:x.platform.toLowerCase()},lock:{},recent_reservations:committed&&ledger?[{reservation_id:p.reservation_id,platform_output_record_id:x.rid,fencing_generation:7,output_type:x.type,content_item_id:x.item,scheduled_iso:p.scheduled_for,committed_timestamp:new Date(now()+1).toISOString()}]:noPrior?[]:[{reservation_id:x.rid+"::old",platform_output_record_id:x.rid,fencing_generation:1,output_type:x.type,content_item_id:x.item,scheduled_iso:x.slot,committed_timestamp:new Date(Date.parse(x.slot)-60000).toISOString()}]});
  const deps={read:async()=>structuredClone(e),readLane:async()=>lane(),claim:async()=>true,release:async()=>{},lock:fn=>fn(),fence:async()=>fenced,enabled:()=>true,verifyBytes:async()=>true,
  rest:async(q,o)=>{if(q.startsWith("carousel_slides?"))return structuredClone(slides);if(q.startsWith("media_assets?"))return structuredClone(assets);if(!q.startsWith("rpc/"))return [];const {p_expected_bag,p_phase,p_receipt}=o.body;assert.deepEqual(p_expected_bag,e.row.error_messages);phases.push(p_phase);
  const r=e.row;
@@ -27,7 +27,7 @@ function fixture(x,{fenced=false,ledger=true,wrongChild=false,wrongOwner=false}=
  slides=slides.map((s,i)=>({...s,ig_child_container_id:null,fields:{...Object.fromEntries(Object.entries(s.fields).filter(([k])=>!k.startsWith("IG_Child_Container_"))),"Google Drive File ID":x.slides[i].drive,Asset_Family_Key:x.slides[i].family}}));
  r.publish_status="Ready to Schedule";r.ig_carousel_status=x.platform==="Instagram"?"Ready for Asset Prep":null;
  r.error_messages={...b,[HISTORICAL_RECEIPT]:p_receipt,[HISTORICAL_PROOF]:{version:"3096-historical-qualification-v1",authorization_comment:"7264651050",output_record_id:x.rid,profile_record_id:x.profile,checked_at:"2026-12-02T15:26:47.917Z",original_scheduled_at:x.slot,original_approval_at:x.approval,source_commit:p_receipt.qualification_commit,workflow_run:p_receipt.qualification_run,historical_nonpublication_proved:false,provider_disposition:"no_known_success_or_active_operation",technical:{original_approved_revision:true,full_decode:true,geometry_duration_audio:true,source_ownership:true,sha256:x.hashes},media:historicalSnapshot(r),original_history:b}};r.publish_retry_eligible=true;r.auto_publish_enabled=true;}return [{id:x.id}];},
- atomic:async(args,cbs)=>{const owner_operation_id="expired-gallery-mae-3096:"+x.rid+":"+x.hashes[0],reservation_id=scheduleReservationId(x.rid,owner_operation_id),fencing_generation=7;assert.equal(args.owner_operation_id,owner_operation_id);
+ atomic:async(args,cbs)=>{const owner_operation_id="expired-gallery-mae-3096:"+x.rid+":"+x.hashes[0],reservation_id=scheduleReservationId(x.rid,owner_operation_id),fencing_generation=7;assert.equal(args.owner_operation_id,owner_operation_id);if(noPrior)assert.equal(args.expired_gallery_prior_reservation,null);
  const plan=await cbs.plan({token:{platform_output_record_id:x.rid,owner_operation_id},reservation_id,fencing_generation,expired_gallery_prior_verified:true,occupied_reservations:[]});await cbs.write(plan,{});assert.equal(e.row.publish_retry_eligible,false);assert.equal(e.row.auto_publish_enabled,false);await cbs.verify();committed=true;return {atomic_schedule:true,commit:true,reservation_id,fencing_generation};}};
  return {deps,phases,get:()=>e};
 }
@@ -58,4 +58,18 @@ test("missing/changed prior booking and changed public bytes cannot enter reserv
  const response=()=>new Response(bytes,{headers:{"content-type":"image/jpeg","content-length":String(bytes.length)}});
  assert.equal(await verifyExpiredGalleryBytes(x,async()=>response()),true);
  assert.equal(await verifyExpiredGalleryBytes({slides:[{...x.slides[0],sha256:"0".repeat(64)}]},async()=>response()),false);
+});
+
+test("exact three absent-ledger galleries recover; known prior, wrong lane and quarantine fail closed",async()=>{
+ for(const x of GALLERY_EXPIRED_SCOPE){
+  const f=fixture(x,{noPrior:true});const lane=await f.deps.readLane();
+  assert.equal(galleryExpiredBooking(f.get(),lane).ok,!x.old_historical);
+  assert.equal(galleryExpiredBooking(f.get(),{...lane,recent_reservations:null}).ok,false);
+  assert.equal(galleryExpiredBooking(f.get(),{...lane,active_reservation:{committed:false}}).ok,false);
+  assert.equal(galleryExpiredBooking(f.get(),{...lane,quarantine:{reason:"unknown"}}).ok,false);
+  assert.equal(galleryExpiredBooking(f.get(),{...lane,lock:{owner_operation_id:"other"}}).ok,false);
+  assert.equal(galleryExpiredBooking(f.get(),{...lane,recent_reservations:[{platform_output_record_id:x.rid,scheduled_iso:"wrong"}]}).ok,false);
+  const out=await recoverGalleryExpiredMae({},x.rid,{horizonDays:30,now},f.deps);
+  assert.equal(out.rescheduled,!x.old_historical||undefined);assert.deepEqual(f.phases,x.old_historical?[]:["reserve","finalize"]);
+ }
 });

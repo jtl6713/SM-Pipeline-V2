@@ -459,9 +459,9 @@ export class ScheduleReservationLane {
     const expiredGallery=Object.hasOwn(payload,"expired_gallery_prior_reservation");
     if(expiredGallery){
       const x=EXPIRED_GALLERY_PRIOR_SCOPE[op.platform_output_record_id],p=payload.expired_gallery_prior_reservation;
-      if(Object.hasOwn(payload,"predue_prior_reservation")||!x||!p||
+      if(Object.hasOwn(payload,"predue_prior_reservation")||!x||(p===null?op.platform_output_record_id==="recQidcyvqmvpwGv7":!p)||
         lane.content_profile_id!==x[0]||lane.platform!==x[1]||op.output_type!==x[2]||op.content_item_id!==x[3]||
-        p.scheduled_iso!==x[4]||Date.parse(x[4])>nowMs-EXPIRED_GALLERY_MIN_AGE_MS||
+        (p!==null&&p.scheduled_iso!==x[4])||Date.parse(x[4])>nowMs-EXPIRED_GALLERY_MIN_AGE_MS||
         !op.owner_operation_id.startsWith("expired-gallery-mae-3096:"+op.platform_output_record_id+":"))
         throw authorityError(409,"expired_gallery_scope_unverified","Exact expired gallery prior booking required");
     }
@@ -634,9 +634,9 @@ export class ScheduleReservationLane {
         action: "reserve",
         ...(preduePriorVerified&&payload.predue_prior_reservation?{predue_preserve_iso:normalizeIso(payload.predue_prior_reservation.scheduled_iso)}:{}),
         ...(expiredGallery&&preduePriorVerified?{
-          expired_gallery_prior_iso:normalizeIso(payload.expired_gallery_prior_reservation.scheduled_iso),
-          expired_gallery_prior_reservation_id:payload.expired_gallery_prior_reservation.reservation_id,
-          expired_gallery_prior_generation:payload.expired_gallery_prior_reservation.fencing_generation
+          expired_gallery_prior_iso:normalizeIso(EXPIRED_GALLERY_PRIOR_SCOPE[op.platform_output_record_id][4]),
+          expired_gallery_prior_reservation_id:payload.expired_gallery_prior_reservation?.reservation_id??null,
+          expired_gallery_prior_generation:payload.expired_gallery_prior_reservation?.fencing_generation??null
         }:{}),
         selected_iso: null,
         previous_iso: null,

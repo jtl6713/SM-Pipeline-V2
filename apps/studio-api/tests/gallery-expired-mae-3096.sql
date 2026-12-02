@@ -12,6 +12,7 @@ GRANT SELECT,UPDATE ON public.carousel_slides TO service_role;
 -- Match independently verified production service_role permissions for SELECT FOR SHARE.
 GRANT SELECT,UPDATE ON public.media_assets TO service_role;
 \ir ../migrations/20261202_gallery_expired_mae_3096.sql
+\ir ../migrations/20261202_gallery_expired_no_prior_3096.sql
 SET timezone='UTC';
 -- Existing rows are synthetic test fixtures only.
 DELETE FROM public.platform_outputs;
@@ -55,6 +56,12 @@ BEGIN
   SELECT * INTO STRICT old FROM public.platform_outputs p WHERE p.id=(t->>'id')::uuid;
   op:='expired-gallery-mae-3096:'||(t->>'rid')||':'||(t->'hashes'->>0);
   receipt:=jsonb_build_object('version','3096-historical-mae-v1','state','pending_commit','authorization_comment','7264651050','output_record_id',t->>'rid','profile_record_id',t->>'profile','platform',t->>'platform','output_type',t->>'type','qualification_run',t->>'run','qualification_commit',t->>'commit','prior_reservation',jsonb_build_object('reservation_id',(t->>'rid')||'::old','fencing_generation',1,'scheduled_iso',t->>'slot','committed_timestamp',now()-interval '2 hours'),'historical_nonpublication_proved',false,'original_approval_at',t->>'approval','original_scheduled_at',t->>'slot','planned_at',now(),'scheduled_for',now()+interval '2 hours','time_zone',t->>'tz','owner_operation_id',op,'reservation_id',(t->>'rid')||'::'||op,'fencing_generation',7);
+  IF (t->>'old_historical')::boolean THEN
+   SELECT count(*) INTO n FROM public.studio_3096_gallery_expired_mae_cas(old.id,old.updated_at,old.error_messages,'reserve',jsonb_set(receipt,'{prior_reservation}','null'));
+   IF n<>0 THEN RAISE EXCEPTION 'known prior receipt cannot disappear'; END IF;
+  ELSE
+   receipt:=jsonb_set(receipt,'{prior_reservation}','null');
+  END IF;
   SELECT count(*) INTO n FROM public.studio_3096_gallery_expired_mae_cas(old.id,old.updated_at,old.error_messages,'finalize',jsonb_set(receipt,'{state}','"committed"'));
   IF n<>0 THEN RAISE EXCEPTION 'unreserved finalize admitted'; END IF;
   UPDATE public.carousel_slides SET fields=fields||'{"FB_Photo_ID":"known"}' WHERE fields->'PO_Output_ID' @> jsonb_build_array(old.output_number) AND current_order=1;
