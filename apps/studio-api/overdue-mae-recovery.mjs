@@ -7,7 +7,7 @@ import {AUDIO_SEVEN_SCOPE,audioSevenEntry,audioSevenLaneAvailable,recoverAudioSe
 import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
 import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
-import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,isPreDueQualification } from "./historical-backlog-mae.mjs";
+import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,isPreDueQualification,historicalSafety } from "./historical-backlog-mae.mjs";
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
 import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -527,6 +527,47 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now,historic
 
 // Up to two sequential distinct-lane reservations per five-minute window, no provider calls. The exact
 // original authenticated approval is retained; pending commits are never replayed.
+// An unused expired preventive proof must not strand an output outside both
+// normal eligibility and the rolling historical qualification process.
+// Archive it only under the existing leases, exact CAS, and no ledger/fence.
+export function unusedExpiredPreDueQualification(entry,at){
+ const r=entry?.row,p=r?.error_messages?.[HISTORICAL_PROOF],checked=ms(p?.checked_at);
+ return isPreDueQualification(p)&&Number.isFinite(checked)&&at-checked>24*3600000&&
+   historicalSafety(entry,at).ok&&generalizedHistoricalEvidence(entry,checked).ok&&
+   r.studio_scheduled_at==null&&!r.error_messages[HISTORICAL_RECEIPT];
+}
+export async function archiveUnusedPreDueQualification(env,id,{now=Date.now}={},deps={}){
+ const bucket=env.STUDIO_MEDIA,read=deps.read||(async()=>(await factorySupabaseReservationRows(env,[id])).get(id));
+ const rest=deps.rest||((q,o)=>supabaseRest(env,q,o));
+ const claim=deps.claim||((p,o,at)=>factoryBatchLock(bucket,p,o,at));
+ const release=deps.release||((p,o)=>factoryBatchUnlock(bucket,p,o));
+ const lock=deps.lock||(fn=>withOutputApprovalLock(bucket,id,fn));
+ const lane=deps.readLane||(args=>readScheduleReservationLane(env,args));
+ const fence=deps.fenceExists||(key=>bucket.get(key));
+ const before=await read(),owner="predue-expired-"+crypto.randomUUID();
+ if(!RECORD_ID.test(id)||before?.row?.airtable_record_id!==id||!unusedExpiredPreDueQualification(before,now()))
+   return skip(id,"predue_expired_proof_not_exact");
+ if(!await claim(before.profileId,owner,now()))return skip(id,"overdue_mae_factory_profile_busy");
+ try{return await lock(async()=>{
+  const e=await read(),row=e?.row;
+  if(!unusedExpiredPreDueQualification(e,now())||!historicalSame(row,before.row))return skip(id,"predue_expired_revision_changed");
+  const status=await lane({content_profile_id:e.profileId,platform:row.platform});
+  if(status?.ok!==true||status.bypass||status.quarantine||status.lock?.owner_operation_id||
+     status.lane?.content_profile_id!==e.profileId||status.lane?.platform!==row.platform.toLowerCase()||
+     status.active_reservation?.platform_output_record_id===id||!Array.isArray(status.recent_reservations)||
+     status.recent_reservations.some(x=>x.platform_output_record_id===id)||
+     await fence("studio/state/initial-publish-fence/v1/"+id+".json"))
+    return skip(id,"predue_expired_provider_or_ledger_unverified");
+  if(HISTORICAL_CAS_KEYS.some(k=>!Object.hasOwn(row,k)))return skip(id,"predue_expired_projection_incomplete");
+  const result=await rest("rpc/studio_3159_archive_unused_predue_qualification",{method:"POST",
+    body:{p_expected:Object.fromEntries(HISTORICAL_CAS_KEYS.map(k=>[k,row[k]]))},headers:{Prefer:"return=representation"}});
+  if(!Array.isArray(result)||result.length!==1||result[0].id!==row.id)throw Error("overdue_mae_predue_archive_unconfirmed");
+  const after=(await read())?.row;
+  const expected={...row,error_messages:row.error_messages[HISTORICAL_PROOF].original_history};
+  for(const k of HISTORICAL_CAS_KEYS)if(k!=="updated_at"&&!historicalSame(after?.[k],expected[k]))throw Error("overdue_mae_predue_archive_readback_failed");
+  return {id,status:"expired_qualification_archived",output:row.output_number,schedule_writes:0,provider_writes:0};
+ });}finally{await release(before.profileId,owner);}
+}
 export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now()),finalizePending=(id,opts)=>finalizeHistoricalPendingMae(env,id,opts)}={}) {
   const maxBatch=env.STUDIO_3159_MAE_SINGLE_TRANSACTION==="true"?1:env.STUDIO_3096_MAE_BATCH_DISABLED==="true"?2:8;
   const scanLimit=120;
@@ -577,8 +618,12 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       if(env.STUDIO_3159_PREDUE_CORRECTION_DISABLED!=="true"){
         const pq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&scheduled_post_date=gt."+encodeURIComponent(new Date(at+10*60000).toISOString())+
           "&error_messages->"+HISTORICAL_PROOF+"->>scope_source=eq.predue_canonical_future&error_messages->"+HISTORICAL_RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=21";
-        const candidates=await rest(pq);if(!Array.isArray(candidates)||candidates.length>20)throw Error("predue_inventory_unverified");
-        preDue=candidates;
+        const candidates=await rest(pq.replace("limit=21","limit=81"));if(!Array.isArray(candidates)||candidates.length>81)throw Error("predue_inventory_unverified");
+        // Exact row admission does not depend on inventory completeness. Keep a
+        // near-deadline prefix plus rotating candidates so blocked rows cannot starve the lane.
+        const bounded=candidates.slice(0,80), urgent=bounded.slice(0,10), remaining=bounded.slice(10);
+        const cursor=remaining.length?Math.floor(at/300000)*10%remaining.length:0;
+        preDue=urgent.concat(remaining.slice(cursor),remaining.slice(0,cursor)).slice(0,20);
       }
     }catch{archiveInventoryAvailable=false;}
   }
@@ -637,13 +682,16 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   // rereads canonical state and the lane after the previous commit; the
   // reservation engine acquires its own exclusive lane lease and rereads occupancy.
   const archiveSerialDrain=env.STUDIO_3096_ARCHIVE_SERIAL_DRAIN_DISABLED!=="true"&&maxBatch===8;
-  let selectedRecovery=null;
+  let selectedRecovery=null,expiredPreDue=null;
   const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
   for(let offset=0;offset<ids.length;offset+=20){
     const entries=await read(ids.slice(offset,offset+20));
     for(const id of ids.slice(offset,offset+20)){
       const entry=entries.get(id),historical=historicalFor(entry),evidence=evidenceFor(entry,at);
-      if(!evidence.ok){recordDiagnostic(entry,evidence.reason);continue;}
+      if(!evidence.ok){
+        if(!expiredPreDue&&env.STUDIO_3159_PREDUE_CORRECTION_DISABLED!=="true"&&unusedExpiredPreDueQualification(entry,at))expiredPreDue=id;
+        recordDiagnostic(entry,evidence.reason);continue;
+      }
       const selector=selectorFor(entry);
       if(!selector.ok){recordDiagnostic(entry,selector.reason);continue;}
       if(!laneEnabled(entry.profileId,entry.row.platform)){
@@ -695,6 +743,11 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       const result=await reconcileQuarantine(id,{now,historicalBacklog:selectedRecovery.historicalBacklog});
       return {...result,output:entry.row.output_number,...diagnostics};
     }catch{return {status:"reconciliation_deferred",reason:"exact_reservation_reconciliation_unverified",output:entry.row.output_number,...diagnostics};}
+  }
+  if(!selected&&expiredPreDue){
+    if(!await claim(prefix+"tick/"+slot+".json",{id:expiredPreDue,slot}))return {status:"budget_used",...diagnostics};
+    try{return {...diagnostics,...await archiveUnusedPreDueQualification(env,expiredPreDue,{now},{rest,read:async()=> (await read([expiredPreDue])).get(expiredPreDue),readLane})};}
+    catch(error){return {status:"transaction_unconfirmed_no_replay",...diagnostics,...outageMaeSafeFailure(error)};}
   }
   // Exact five audited terminal YT0 packages are still disabled. Only use
   // the same global tick once ordinary historical candidates are exhausted.
