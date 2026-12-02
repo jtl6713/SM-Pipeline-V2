@@ -189,18 +189,18 @@ BEGIN
 END $archive_fixture$;
 SET ROLE service_role;
 DO $archive_test$
-DECLARE expected jsonb; proof jsonb; n integer;
+DECLARE expected jsonb; expected_proof jsonb; n integer;
  keys constant text[]:=ARRAY['id','airtable_record_id','content_profile_id','content_item_id','platform','platform_output_type','updated_at','output_status','review_status','publish_status','publish_method','do_not_publish','auto_publish_enabled','test_run_id','scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','published_at','platform_post_url','platform_publish_response','publish_next_retry_at','asset_set_revision','error_messages','render_status','final_file_url','publish_asset_url','publish_hold_reason','publish_hold_released_at','publish_hold_set_at','output_number','content_item_airtable_id','studio_output_type','aspect_ratio','output_title','output_caption','studio_preview_url','selected_assets','render_clip_list','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode','platform_publish_response_text','publish_retry_eligible','ig_carousel_status','fb_publish_status','tiktok_draft_status','youtube_stage','assets_ready_count'];
 BEGIN
  SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
- proof:=expected->'error_messages'->'Studio_3096_Historical_Qualification';
+ expected_proof:=expected->'error_messages'->'Studio_3096_Historical_Qualification';
  SELECT count(*) INTO n FROM public.studio_3159_archive_unused_predue_qualification(expected-'updated_at');
  IF n<>0 THEN RAISE EXCEPTION 'incomplete archive CAS admitted'; END IF;
  SELECT count(*) INTO n FROM public.studio_3159_archive_unused_predue_qualification(expected);
  IF n<>1 THEN RAISE EXCEPTION 'expired proof archive failed'; END IF;
- IF NOT EXISTS(SELECT 1 FROM public.studio_3159_predue_qualification_archive a WHERE a.proof=proof AND a.output_record_id='recAAAAAAAAAAAAAA')
- OR NOT EXISTS(SELECT 1 FROM public.platform_outputs o WHERE o.error_messages=proof->'original_history'
- AND o.scheduled_post_date=(proof->>'original_scheduled_at')::timestamptz AND o.studio_scheduled_at IS NULL
+ IF NOT EXISTS(SELECT 1 FROM public.studio_3159_predue_qualification_archive a WHERE a.proof=expected_proof AND a.output_record_id='recAAAAAAAAAAAAAA')
+ OR NOT EXISTS(SELECT 1 FROM public.platform_outputs o WHERE o.error_messages=expected_proof->'original_history'
+ AND o.scheduled_post_date=(expected_proof->>'original_scheduled_at')::timestamptz AND o.studio_scheduled_at IS NULL
  AND o.review_status='Approved' AND o.published_at IS NULL)
  THEN RAISE EXCEPTION 'expired qualification evidence or original state lost'; END IF;
  SELECT count(*) INTO n FROM public.studio_3159_archive_unused_predue_qualification(expected);
