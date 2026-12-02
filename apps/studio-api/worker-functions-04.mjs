@@ -1,4 +1,5 @@
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
+import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
 import {ordinaryTikTokSchedule} from "./staged-fresh-video-policy.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
@@ -19198,13 +19199,9 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
   }
   const profile = await resolveWorkingContentProfile(env, authorization, requestedProfileId(url, null));
   if (!profile?.id) throw new HttpError(400, "Choose a content profile");
-  const requestId = String(url.searchParams.get("request_id") || "").trim();
-  const job = requestId
-    ? await factoryBatchRead(env.STUDIO_MEDIA, profile.id, requestId)
-    : (await factoryBatchList(env.STUDIO_MEDIA, profile.id, { limit: 40 }))[0] || null;
-  const claim = job && factoryBatchNeedsAttention(job) ? await factoryBatchReadProfileClaim(env.STUDIO_MEDIA, profile.id) : null;
   return respond(request, env, {
-    ...factoryBatchSummary(job, { claim }), quality_signals: factoryBatchQualitySignals(job, Date.now(), claim),
+    ...await factoryProfileBatchStatus({url,profileId:profile.id,readExact:requestId=>factoryBatchRead(env.STUDIO_MEDIA, profile.id, requestId),
+      readLatest:()=>factoryBatchList(env.STUDIO_MEDIA,profile.id,{limit:40}),needsAttention:factoryBatchNeedsAttention,readClaim:()=>factoryBatchReadProfileClaim(env.STUDIO_MEDIA,profile.id),summary:factoryBatchSummary,signals:factoryBatchQualitySignals,loadCensus:o=>loadStudioFailedOutputSnapshot(env,o)}),
     approvals_enabled: factoryBatchRolloutPolicy(env, profile.id).enabled,
     rollout: factoryBatchRolloutPolicy(env, profile.id),
   });
