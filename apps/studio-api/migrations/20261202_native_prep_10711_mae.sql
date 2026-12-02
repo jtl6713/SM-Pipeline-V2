@@ -114,7 +114,7 @@ BEGIN
  OR p_receipt->>'owner_operation_id' IS DISTINCT FROM ('native-prep-mae-3096:'||(s->>'rid')||':'||(s->'hashes'->>0))
  OR p_receipt->>'reservation_id' IS DISTINCT FROM ((s->>'rid')||'::'||(p_receipt->>'owner_operation_id'))
  OR coalesce(p_receipt->>'fencing_generation','') !~ '^[1-9][0-9]*$'
- OR nullif(p_receipt->>'planned_at','') IS NULL OR (p_receipt->>'planned_at')::timestamptz<coalesce(s->>'checked_at',coalesce(s->>'checked_at','2026-12-01T04:42:01.0002965Z'))::timestamptz
+ OR nullif(p_receipt->>'planned_at','') IS NULL OR (p_receipt->>'planned_at')::timestamptz<coalesce(s->>'checked_at','2026-12-01T04:42:01.0002965Z')::timestamptz
  OR (p_receipt->>'planned_at')::timestamptz>now() THEN RETURN; END IF;
  clock_at:=(p_receipt->>'scheduled_for')::timestamptz;
  IF clock_at IS NULL OR clock_at<=now()+interval '30 minutes' THEN RETURN; END IF;
@@ -133,7 +133,7 @@ BEGIN
    OR old.scheduled_post_date IS DISTINCT FROM clock_at OR old.studio_scheduled_at IS DISTINCT FROM clock_at THEN RETURN; END IF;
   bag:=old.error_messages-pending_key;
   proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
-    'output_record_id',old.airtable_record_id,'profile_record_id',s->>'profile','checked_at','2026-12-01T04:42:01.0002965Z',
+    'output_record_id',old.airtable_record_id,'profile_record_id',s->>'profile','checked_at',coalesce(s->>'checked_at','2026-12-01T04:42:01.0002965Z'),
     'original_scheduled_at',s->>'slot','original_approval_at',s->>'approval','source_commit',coalesce(s->>'qualification_commit','b45986a158172918bd28d5f81b52b988c4d1ab35'),'workflow_run',coalesce(s->>'qualification_run','46577399068'),
     'historical_nonpublication_proved',false,'provider_disposition','no_known_success_or_active_operation',
     'technical',jsonb_build_object('original_approved_revision',NOT coalesce((s->>'reviewed')::boolean,false),'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',s->'hashes') || CASE WHEN coalesce((s->>'reviewed')::boolean,false) THEN jsonb_build_object('owner_reviewed_repair',bag->'Studio_3096_10711_Owner_Reviewed_Slide_v1','provider_run',s->>'provider_run','provider_status',s->>'provider_status') ELSE '{}'::jsonb END,
