@@ -23,7 +23,7 @@ jobs:
           s=Path('.github/workflows/issue3096-seven-target-runtime-proof.yml').read_text()
           assert "timeout -s INT 370s" in s
           assert "target={10014,10993,11129,11130,6280,6560,6948}" in s
-          assert "wrangler tail" in s and "wrangler deploy" not in s
+          assert "/.bin/wrangler tail" in s and ("wrangler"+" deploy") not in s
           PY
   observe:
     if: github.event_name == 'push' && github.repository == 'jtl6713/SM-Pipeline-V2'
