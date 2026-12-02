@@ -1,0 +1,32 @@
+name: Issue 3498 Runner process identity safety
+on:
+  pull_request:
+    paths: ['deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Start-ChicagoShiningHidden.ps1','.github/workflows/issue3498-runner-process-identity.yml']
+  push:
+    branches: [main]
+    paths: ['deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Start-ChicagoShiningHidden.ps1','.github/workflows/issue3498-runner-process-identity.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Parse both scripts and exercise stop identity contract without touching processes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($file in @('deploy/local-services/Deploy-SMService.ps1','deploy/local-services/Start-ChicagoShiningHidden.ps1')){
+            $t=$null;$e=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$t,[ref]$e)
+            if($e.Count){throw 'invalid Powershell syntax'}
+          }
+          $d=Get-Content 'deploy/local-services/Deploy-SMService.ps1' -Raw
+          $s=Get-Content 'deploy/local-services/Start-ChicagoShiningHidden.ps1' -Raw
+          foreach($required in @('multiple runner listener owners','runner runtime identity unverified','runner launcher identity changed','runner exact process termination failed','Port $port is still listening after stop attempt')){
+            if(-not $d.Contains($required)){throw "missing stop guard: $required"}
+          }
+          foreach($required in @('runner listener is not owned by this launch','$child.ParentProcessId -ne $p.Id','$child.CreationDate -lt $p.StartTime.AddSeconds(-1)')){
+            if(-not $s.Contains($required)){throw "missing startup guard: $required"}
+          }
+          Write-Output 'RUNNER3498_STATIC_IDENTITY_CONTRACT=PASS'
