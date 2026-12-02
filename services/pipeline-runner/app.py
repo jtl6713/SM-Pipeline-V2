@@ -1111,6 +1111,8 @@ def run_studio_music_library_delete():
 
 @app.get("/jobs/studio-existing-photo-review/<file_id>")
 def studio_existing_photo_review(file_id: str):
+    if not str(settings.get("pipeline_runner_shared_secret") or "").strip():
+        return jsonify({"error": "Original review unavailable"}), 503
     # Private exact-source review: only the authenticated Studio service may
     # request bytes; Studio independently authorizes the owner and asset profile.
     denied, status = _verify_secret()
@@ -1292,6 +1294,8 @@ def run_studio_existing_photo_overlay():
     if not isinstance(payload, dict):
         return jsonify({"error": "Valid owner override input required"}), 400
     from studio_library.existing_overlay_override import run_existing_overlay_override
+    if payload.get("action") == "prepare" and (recovery_read_only() or workload_governor.database_circuit_open()):
+        return jsonify({"error": "Photo preparation paused by recovery safeguards"}), 503
     try:
         return jsonify(run_existing_overlay_override(settings, payload)), 200
     except ValueError:
