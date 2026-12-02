@@ -116,6 +116,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     factory_batch_id: clean(args.factory_batch_id, 180) || null,
     output_type: clean(args.output_type || args.platform_output_type, 120) || null,
     content_item_id: clean(args.content_item_id, 128) || null,
+    ...(Object.hasOwn(args,"predue_prior_reservation")?{predue_prior_reservation:args.predue_prior_reservation}:{}),
   };
 
   let phase = "acquire";
@@ -199,6 +200,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
       token,
       fencing_generation: token.fencing_generation,
       reservation_id: token.reservation_id,
+      predue_prior_verified: acquired.predue_prior_verified===true,
       occupied_reservations: Array.isArray(acquired.occupied_reservations)
         ? acquired.occupied_reservations
         : [],

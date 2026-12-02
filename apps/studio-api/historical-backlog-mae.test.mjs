@@ -3,7 +3,7 @@ import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-v
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,preduePriorReservation} from "./historical-backlog-mae.mjs";
 import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
@@ -355,6 +355,15 @@ test("pre-deadline correction requires distinct original future evidence and pre
    x=>{x.error_messages.Studio_Publish_Dispatch_Note="held until "+slot;x.error_messages[HISTORICAL_PROOF].original_history.Studio_Publish_Dispatch_Note="held until "+slot;},
    x=>{x.error_messages.SM_Factory_Supabase_Approval_Receipt={authority:"supabase"};x.error_messages[HISTORICAL_PROOF].original_history.SM_Factory_Supabase_Approval_Receipt={authority:"supabase"};}
  ]){const changed=structuredClone(r);mutate(changed);assert.equal(historicalEvidence(entry(changed),at).ok,false);}
+ const nonstandard="2026-11-30T17:40:00Z";
+ const rr=structuredClone(r);rr.scheduled_post_date=nonstandard;rr.error_messages[HISTORICAL_PROOF].original_scheduled_at=nonstandard;
+ assert.equal(planHistoricalMae(entry(rr),context).scheduled_for,"2026-11-30T17:40:00.000Z");
+ const prior={reservation_id:id+"::original",fencing_generation:2,scheduled_iso:slot,committed_timestamp:new Date(at-86400000).toISOString(),platform_output_record_id:id,output_type:r.platform_output_type,content_item_id:r.content_item_airtable_id};
+ const status={ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:profile,platform:"youtube"},recent_reservations:[prior]};
+ assert.equal(preduePriorReservation(e,status).ok,true);
+ for(const bad of [{...prior,scheduled_iso:nonstandard},{...prior,content_item_id:"wrong"},{...prior,fencing_generation:0}])assert.equal(preduePriorReservation(e,{...status,recent_reservations:[bad]}).ok,false);
+ assert.equal(preduePriorReservation(e,{...status,quarantine:{}}).ok,false);
+ assert.equal(planHistoricalMae(e,{...context,priorReservationVerified:true,platformOccupiedMs:[Date.parse(slot)]}).reason,"predue_prior_slot_conflict_or_expired");
  assert.equal(historicalEvidence(e,Date.parse(slot)-5*60000).ok,false);
  assert.equal(historicalEvidence(e,Date.parse(slot)+5*60000).ok,false);
 });

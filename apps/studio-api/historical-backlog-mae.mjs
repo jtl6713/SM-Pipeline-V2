@@ -4,7 +4,7 @@ import {ownerReviewedMediaValid} from "./owner-reviewed-media-3096.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 // #3096: owner-authorized rolling recovery of previously approved missed slots; never a new approval.
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
-import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS,maeScheduleConflicts,maeIsPriorityLocalTime,maeIsBlackoutLocalTime } from "./mae-schedule.mjs";
+import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS,maeScheduleConflicts,maeIsBlackoutLocalTime,maeZonedDateTimeParts,MAE_PRIORITY_SCHEDULE_WINDOWS } from "./mae-schedule.mjs";
 export const HISTORICAL_PROOF="Studio_3096_Historical_Qualification";
 export const HISTORICAL_RECEIPT="Studio_3096_Historical_MAE_Receipt";
 export const HISTORICAL_AUTHORIZATION="7264651050";
@@ -146,6 +146,35 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
    return deny("historical_mae_commit_unverified");
  return {ok:true,proof:p,receipt};
 }
+// A recent occupancy is only a candidate for same-slot repair. The durable
+// authority must prove the full prior committed ledger atomically at acquire.
+export function preduePriorReservation(entry,status){
+ const r=entry?.row, lane=status?.lane;
+ if(!r||status?.ok!==true||status.schema!=="studio.schedule-reservation-lane.1"||
+    status.bypass||status.quarantine||status.lock?.owner_operation_id||
+    lane?.content_profile_id!==entry.profileId||lane.platform!==String(r.platform).toLowerCase()||
+    !Array.isArray(status.recent_reservations))return deny("predue_existing_or_unverified_reservation");
+ const hits=status.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
+ const active=status.active_reservation;
+ if(hits.length===0)return active?.platform_output_record_id===r.airtable_record_id?
+    deny("predue_existing_or_unverified_reservation"):{ok:true,prior:null};
+ const p=hits[0];
+ if(hits.length!==1||!Number.isSafeInteger(p.fencing_generation)||p.fencing_generation<1||
+    typeof p.reservation_id!=="string"||!p.reservation_id.startsWith(r.airtable_record_id+"::")||
+    p.reservation_id===scheduleReservationId(r.airtable_record_id,"predue-mae-3159:"+r.airtable_record_id+":"+String(r.scheduled_post_date))||
+    p.output_type!==r.platform_output_type||p.content_item_id!==r.content_item_airtable_id||
+    !p.content_item_id||ms(p.scheduled_iso)!==ms(r.scheduled_post_date)||!Number.isFinite(ms(p.committed_timestamp))||
+    (active?.platform_output_record_id===r.airtable_record_id&&
+      (active.reservation_id!==p.reservation_id||active.committed!==true)))
+   return deny("predue_existing_or_unverified_reservation");
+ return {ok:true,prior:{reservation_id:p.reservation_id,fencing_generation:p.fencing_generation,
+   scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp}};
+}
+function originalPriorityWindow(msValue,zone){
+ const p=maeZonedDateTimeParts(new Date(msValue),zone),minute=p.hour*60+p.minute;
+ const minutes=s=>{const [h,m]=s.split(":").map(Number);return h*60+m;};
+ return MAE_PRIORITY_SCHEDULE_WINDOWS.some(w=>{const [from,to]=w.split("-").map(minutes);return minute>=from&&minute<=to;});
+}
 export function planHistoricalMae(entry,ctx){
  const e=historicalEvidence(entry,ctx?.nowMs);if(!e.ok)return e;
  const {nowMs,timeZone,horizonDays,laneOccupiedMs,platformOccupiedMs,occupancyComplete}=ctx;
@@ -157,10 +186,12 @@ export function planHistoricalMae(entry,ctx){
  const horizon=preventive?Math.min(horizonDays,30):horizonDays;
  // Reserve the original slot only with sufficient lead and no competing occupancy.
  const keep=preventive&&original>nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS&&
-   original<=nowMs+horizon*86400000&&maeIsPriorityLocalTime(original,timeZone)&&
+   original<=nowMs+horizon*86400000&&(ctx.priorReservationVerified===true||originalPriorityWindow(original,timeZone))&&
    !maeIsBlackoutLocalTime(original,timeZone)&&!maeScheduleConflicts(original,platformOccupiedMs)&&
    !maeScheduleConflicts(original,laneOccupiedMs);
- const pick=keep?{ok:true,iso:new Date(original).toISOString()}:maeScheduleNextSlot({now:new Date(preventive?Math.max(nowMs,original):nowMs),timeZone,horizonDays:horizon,laneOccupiedMs,platformOccupiedMs,
+ // Existing committed occupancy may only be repaired in place; never move it.
+ if(preventive&&ctx.priorReservationVerified===true&&!keep)return deny("predue_prior_slot_conflict_or_expired");
+ const pick=keep?{ok:true,iso:new Date(original).toISOString()}:maeScheduleNextSlot({now:new Date(preventive?Math.max(nowMs,original-HISTORICAL_MAE_RECOVERY_LEAD_MS):nowMs),timeZone,horizonDays:horizon,laneOccupiedMs,platformOccupiedMs,
    leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
  if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS||
    (preventive&&(ms(pick.iso)<original||ms(pick.iso)>nowMs+horizon*86400000)))return deny("historical_no_future_mae_capacity");

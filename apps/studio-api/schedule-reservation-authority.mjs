@@ -537,6 +537,31 @@ export class ScheduleReservationLane {
         }
       }
 
+      // Exact pre-due repair may preserve an existing slot only if the full
+      // previous ledger still proves that same committed booking under this transaction.
+      let preduePriorVerified=false;
+      if(Object.hasOwn(payload,"predue_prior_reservation")){
+        const expected=payload.predue_prior_reservation;
+        const hits=meta.recent_reservations.filter(x=>x.platform_output_record_id===op.platform_output_record_id);
+        if(expected===null){
+          if(hits.length)throw authorityError(409,"predue_prior_changed","Prior occupancy appeared before acquisition");
+        }else{
+          const p=hits[0];
+          if(!expected||hits.length!==1||p.reservation_id!==expected.reservation_id||p.reservation_id===op.reservation_id||
+            p.fencing_generation!==expected.fencing_generation||p.scheduled_iso!==expected.scheduled_iso||
+            p.committed_timestamp!==expected.committed_timestamp||p.output_type!==op.output_type||p.content_item_id!==op.content_item_id)
+            throw authorityError(409,"predue_prior_changed","Prior occupancy changed before acquisition");
+          const full=await this._readReservation(storage,p.reservation_id);
+          if(full?.committed!==true||![SCHEDULE_RESERVATION_STATES.COMMITTED,SCHEDULE_RESERVATION_STATES.RELEASED,SCHEDULE_RESERVATION_STATES.RECONCILED].includes(full.state)||
+            full.reservation_id!==p.reservation_id||full.fencing_generation!==p.fencing_generation||
+            full.platform_output_record_id!==op.platform_output_record_id||full.content_profile_id!==lane.content_profile_id||full.platform!==lane.platform||
+            full.output_type!==op.output_type||full.content_item_id!==op.content_item_id||full.action==="vacate"||
+            normalizeIso(full.authoritative_iso)!==normalizeIso(p.scheduled_iso)||normalizeIso(full.scheduled_iso)!==normalizeIso(p.scheduled_iso)||
+            full.committed_timestamp!==p.committed_timestamp)
+            throw authorityError(409,"predue_prior_unverified","Full prior committed ledger could not be verified");
+        }
+        preduePriorVerified=true;
+      }
       const generation = Math.max(0, Number(meta.generation) || 0) + 1;
       const attemptCount = Math.max(0, Number(existingReservation?.attempt_count) || 0) + 1;
       const acquiredAt = nowIso(nowMs);
@@ -574,6 +599,7 @@ export class ScheduleReservationLane {
         fencing_generation: generation,
         state: SCHEDULE_RESERVATION_STATES.ACQUIRED,
         action: "reserve",
+        ...(preduePriorVerified&&payload.predue_prior_reservation?{predue_preserve_iso:normalizeIso(payload.predue_prior_reservation.scheduled_iso)}:{}),
         selected_iso: null,
         previous_iso: null,
         authoritative_iso: null,
@@ -598,6 +624,7 @@ export class ScheduleReservationLane {
           reservation_id: op.reservation_id,
           lease_expiration_timestamp: newLock.lease_expiration_timestamp,
           lock: publicLock(newLock, nowMs),
+          predue_prior_verified: preduePriorVerified,
           occupied_reservations: committedOccupancy(meta, op.platform_output_record_id),
         },
       };
@@ -651,6 +678,8 @@ export class ScheduleReservationLane {
       const token = this._requireOwner(meta, payload, nowMs);
       const reservation = await this._readReservation(storage, token.reservation_id);
       if (!reservation) throw authorityError(409, "reservation_missing", "Durable reservation ledger entry is missing");
+      if(reservation.predue_preserve_iso&&(action!=="move"||selectedIso!==reservation.predue_preserve_iso||previousIso!==reservation.predue_preserve_iso))
+        throw authorityError(409,"predue_prior_slot_change","Prior committed booking must be preserved in place");
       const next = {
         ...reservation,
         state: SCHEDULE_RESERVATION_STATES.RESERVING,

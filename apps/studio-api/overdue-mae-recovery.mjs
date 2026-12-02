@@ -7,7 +7,7 @@ import {AUDIO_SEVEN_SCOPE,audioSevenEntry,audioSevenLaneAvailable,recoverAudioSe
 import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
 import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
-import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,isPreDueQualification,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION } from "./historical-backlog-mae.mjs";
+import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION } from "./historical-backlog-mae.mjs";
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
 import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -255,23 +255,24 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
       const fenceKey = "studio/state/initial-publish-fence/v1/"+id+".json";
       if (await (deps.fenceExists || (key=>bucket.get(key)))(fenceKey))
         return skip(id,"prior_fenced_dispatch_requires_provider_reconciliation");
+      let priorReservation=null;
       if(preventive){
         const status=await (deps.readLane||((args)=>readScheduleReservationLane(env,args)))({content_profile_id:current.profileId,platform:row.platform});
-        if(status?.ok!==true||status.bypass||status.quarantine||status.lock?.owner_operation_id||
-           status.lane?.content_profile_id!==current.profileId||status.lane?.platform!==row.platform.toLowerCase()||
-           !Array.isArray(status.recent_reservations)||status.recent_reservations.some(x=>x.platform_output_record_id===id)||
-           status.active_reservation?.platform_output_record_id===id)
-          return skip(id,"predue_existing_or_unverified_reservation");
+        const candidate=preduePriorReservation(current,status);
+        if(!candidate.ok)return skip(id,candidate.reason);
+        priorReservation=candidate.prior;
       }
       let planned = null, original = null;
       const result = await atomic({
         content_profile_id:current.profileId, platform:row.platform,
         output_type:row.platform_output_type, platform_output_record_id:id,
         content_item_id:row.content_item_airtable_id || null,
+        ...(preventive?{predue_prior_reservation:priorReservation}:{}),
         owner_operation_id:historicalBacklog?(preventive?"predue-mae-3159:":"historical-mae-3096:")+id+":"+String(row.scheduled_post_date):(outageUnattempted===true?"outage-mae-3159:":"overdue-mae-3096:")+id+":"+String(row.scheduled_post_date),
       },{
         legacy:async()=>{throw Error("overdue_mae_atomic_lane_required");},
-        plan:async({occupied_reservations=[],token,reservation_id,fencing_generation})=>{
+        plan:async({occupied_reservations=[],token,reservation_id,fencing_generation,predue_prior_verified})=>{
+          if(preventive&&predue_prior_verified!==true)throw Error("predue_prior_reservation_not_verified_under_lane");
           const entry = await read();
           original = entry?.row;
           if (!original || original.id !== row.id || original.updated_at !== row.updated_at
@@ -292,6 +293,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
           const at = now(), occupied=[], lane=[];
           const laneKey = maeScheduleLaneKey(original.platform,original.platform_output_type);
           let complete=false;
+          const occupiedKeys=new Set();
           for(let offset=0;offset<3000;offset+=500){
             const query="platform_outputs?content_profile_id=eq."+encodeURIComponent(entry.profileUuid)
               +"&platform=eq."+encodeURIComponent(original.platform)
@@ -305,6 +307,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
               if(other.airtable_record_id===id)continue;
               const t=ms(other.scheduled_post_date);
               if(!Number.isFinite(t))throw Error("overdue_mae_invalid_occupancy");
+              occupiedKeys.add(other.airtable_record_id+"::"+t);
               occupied.push(t);
               if(maeScheduleLaneKey(original.platform,other.platform_output_type)===laneKey)lane.push(t);
             }
@@ -316,10 +319,14 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
             if(other.platform_output_record_id===id)continue;
             const t=ms(other.scheduled_iso);
             if(!Number.isFinite(t))throw Error("overdue_mae_invalid_durable_occupancy");
-            occupied.push(t);
+            // The same canonical output and same durable slot are one post, not two.
+            // A differing timestamp remains an independent blocker.
+            const key=other.platform_output_record_id+"::"+t;
+            if(occupiedKeys.has(key))continue;
+            occupiedKeys.add(key);occupied.push(t);
             if(maeScheduleLaneKey(original.platform,other.output_type)===laneKey)lane.push(t);
           }
-          const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete};
+          const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete,priorReservationVerified:preventive&&priorReservation!==null&&predue_prior_verified===true};
           planned=historicalBacklog?planHistoricalMae(entry,planningContext):outageUnattempted===true?planOutageUnattemptedMaeReschedule(entry,planningContext):planAuditedEarlyHoldMaeReschedule(entry.record,planningContext);
           if(!planned.ok)throw Error(planned.reason);
           // Bind pending and committed evidence to the same durable operation.
@@ -718,8 +725,9 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
         catch{laneCache.set(laneKey,null);}
       }
       const currentLane=laneCache.get(laneKey);
-      if(isPreDueQualification(entry.row.error_messages?.[HISTORICAL_PROOF])&&(!Array.isArray(currentLane?.recent_reservations)||currentLane.recent_reservations.some(x=>x.platform_output_record_id===id)||currentLane.active_reservation?.platform_output_record_id===id)){
-        recordDiagnostic(entry,"predue_existing_or_unverified_reservation");continue;
+      if(isPreDueQualification(entry.row.error_messages?.[HISTORICAL_PROOF])){
+        const prior=preduePriorReservation(entry,currentLane);
+        if(!prior.ok){recordDiagnostic(entry,prior.reason);continue;}
       }
       const observation=outageMaeLaneObservation(entry,currentLane,generalizedFor(entry)?"generalized":historical);
       const {reason:laneReason,...laneDetails}=observation;
