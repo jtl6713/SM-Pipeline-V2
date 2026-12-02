@@ -17,17 +17,25 @@ const eq=(k,v)=>k+"=eq."+encodeURIComponent(v);
 const one=a=>Array.isArray(a)&&a.length===1?a[0]:null;
 const remoteKeys=["Platform_Post_ID","Platform_Media_ID","Manual_Published_URL","TikTok_Draft_Publish_ID","TikTok_Draft_Response_JSON","TikTok_Draft_Delivered_At","TikTok_Draft_Email_Sent_At","Publish_Locked_By","Publish_Locked_At","Replace_Transaction_ID","Replace_Fingerprint"];
 const allowedMissing=(v,expected)=>v==null||v===""||v===expected;
-export function planApprovedPhotoRouteRepair(entry,now=Date.now()){
+export function planApprovedPhotoRouteRepair(entry,now=Date.now(),{preventive=false}={}){
  const r=entry?.row,f=entry?.record?.fields||{},b=r?.error_messages||{},a=b[receiptKey],p=a?.tiktok_photo_package;
  if(!r||!rec(r.airtable_record_id)||!r.id||!r.updated_at||r.platform!=="TikTok"||r.platform_output_type!=="TikTok Slideshow"||
     r.publish_method!=="Automated"||r.render_status!=="Native Photo Route"||r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
-    !["Failed","Ready to Schedule","Ready to Publish"].includes(r.publish_status)||
-    !["Failed","Retry Pending","Needs Asset Repair"].includes(r.tiktok_draft_status)||
-    !["TTD0_ROUTE","TTD0_ASSETS"].includes(b.Publish_Error_Stage)||
+    (preventive?(!["Ready to Schedule","Ready to Publish"].includes(r.publish_status)||
+      ![null,undefined,"","Waiting for Schedule","Ready for Assets","Not Selected"].includes(r.tiktok_draft_status)||
+      r.publish_retry_eligible===false||r.publish_next_retry_at||
+      (r.image_output_selected!=null&&r.image_output_selected!==true)||
+      [b.Publish_Error_Stage,b.Publish_Error_Message,b.Studio_Publish_Dispatch_At,b.Studio_Publish_Dispatch_Note,b.Publish_Started_At,b.Last_Publish_Attempt_At,b.Manual_Completion_Status,b.Manual_Fallback_Required,
+       b.TikTok_Draft_Status,b.TikTok_Draft_Last_Checked_At,b.TikTok_Draft_Poll_Attempt_Count].some(present)||
+      Number(b.Studio_Publish_Dispatch_Count||0)!==0||Number(b.Publish_Attempt_Count||0)!==0):
+      (!["Failed","Ready to Schedule","Ready to Publish"].includes(r.publish_status)||
+      !["Failed","Retry Pending","Needs Asset Repair"].includes(r.tiktok_draft_status)||
+      !["TTD0_ROUTE","TTD0_ASSETS"].includes(b.Publish_Error_Stage)))||
     r.do_not_publish!==false||r.auto_publish_enabled!==true||r.test_run_id||r.publish_hold_reason||r.publish_hold_set_at||r.publish_hold_released_at||
     r.published_at||r.platform_post_url||r.platform_publish_response||r.platform_publish_response_text||
     !Number.isFinite(Date.parse(r.scheduled_post_date))||Date.parse(r.scheduled_post_date)<=now+900000||
     Date.parse(r.scheduled_post_date)!==Date.parse(r.studio_scheduled_at)||
+    (preventive&&Date.parse(r.scheduled_post_date)>now+48*3600000)||
     !same(f[receiptKey],a)||!p||b[key]||remoteKeys.some(k=>present(f[k])||present(b[k]))||
     renderingReviewHoldPresent(k=>f[k]??b[k])||b.SM_2618_Creative_QA_Hold?.publishing_permitted===false||
     Date.parse(a.scheduled_for)!==Date.parse(r.scheduled_post_date)||!Number.isFinite(Date.parse(a.approved_at))||
@@ -51,11 +59,14 @@ export function planApprovedPhotoRouteRepair(entry,now=Date.now()){
 export async function repairApprovedPhotoRoute(env,rid,{
  rest=(q,o)=>supabaseRest(env,q,o),read=async()=> (await factorySupabaseReservationRows(env,[rid],{rest})).get(rid),
  lock=fn=>withOutputApprovalLock(env.STUDIO_MEDIA,rid,fn),
- verify=entry=>verifyOrdinaryTikTokPhotoPackage(entry,{rest}),now=Date.now
+ verify=entry=>verifyOrdinaryTikTokPhotoPackage(entry,{rest}),now=Date.now,preventive=false,
+ fence=()=>env.STUDIO_MEDIA.get("studio/state/initial-publish-fence/v1/"+rid+".json")
 }={}){
  if(!rec(rid))return no("invalid_identity");
+ if(preventive&&env.STUDIO_3159_PREDUE_PHOTO_REPAIR_DISABLED==="true")return no("predue_repair_disabled");
  return lock(async()=>{
-  const before=await read(),plan=planApprovedPhotoRouteRepair(before,now());
+  if(preventive&&await fence())return no("prior_first_send_fence");
+  const before=await read(),plan=planApprovedPhotoRouteRepair(before,now(),{preventive});
   if(!plan)return no("no_exact_current_approval_or_missing_metadata");
   const r=before.row,ids=plan.clips.map(c=>c[1]);
   const assets=await rest("media_assets?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,google_drive_file_id,active,do_not_use,metadata&limit="+(ids.length+1));
@@ -64,12 +75,14 @@ export async function repairApprovedPhotoRoute(env,rid,{
     return a?.active===true&&a.do_not_use===false&&a.google_drive_file_id===c[2]&&a.metadata?.rights_status==="Owned"&&a.metadata?.content_profile_airtable_id===before.profileId;
   }))return no("source_ownership_unverified");
   if(!await verify(plan.projected))return no("approved_photo_bytes_or_claim_unverified");
-  const latest=await read(),next=planApprovedPhotoRouteRepair(latest,now());
+  const latest=await read(),next=planApprovedPhotoRouteRepair(latest,now(),{preventive});
   if(!next||!same(latest,before))return no("revision_changed");
   const claims=await rest("tiktok_handoff_claims?"+eq("output_record_id",rid)+"&select=output_record_id&limit=2");
   if(!Array.isArray(claims)||claims.length)return no("prior_handoff_claim");
+  if(preventive&&await fence())return no("prior_first_send_fence");
   const at=new Date(now()).toISOString();
   const receipt={version:"3466-approved-photo-route-v1",at,approval_request:r.error_messages[receiptKey].request_id,
+    ...(preventive?{mode:"predue_metadata_only"}:{}),
     output_record_id:rid,prior_fields:Object.fromEntries(Object.keys(plan.fields).map(k=>[k,r[k]??null])),
     prior_image_mode:r.error_messages.Image_Publish_Mode??null,prior_image_type:r.error_messages.Image_Output_Type??null,
     original_schedule:r.scheduled_post_date,provider_writes:0,rearm_authorized:false};
