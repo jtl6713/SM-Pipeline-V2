@@ -1109,6 +1109,37 @@ def run_studio_music_library_delete():
     return jsonify(result), 200
 
 
+@app.get("/jobs/studio-existing-photo-review/<file_id>")
+def studio_existing_photo_review(file_id: str):
+    # Private exact-source review: only the authenticated Studio service may
+    # request bytes; Studio independently authorizes the owner and asset profile.
+    denied, status = _verify_secret()
+    if denied is not None:
+        return denied, status
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,256}", file_id):
+        return jsonify({"error": "Invalid Drive file ID"}), 400
+    try:
+        drive = GoogleDriveClient()
+        meta = drive.get_file(file_id, fields="id,mimeType,size,trashed")
+        mime = str(meta.get("mimeType") or "").lower()
+        size = int(meta.get("size") or 0)
+        if (meta.get("id") != file_id or meta.get("trashed") is True or
+                mime not in {"image/jpeg", "image/png", "image/webp", "image/gif",
+                             "image/avif", "image/bmp", "image/x-ms-bmp"} or
+                not 0 < size <= 25 * 1024 * 1024):
+            return jsonify({"error": "Original is not an available bounded photo"}), 409
+        content, actual_mime = drive.download_file(file_id)
+        if len(content) != size or str(actual_mime).split(";")[0].strip().lower() != mime:
+            return jsonify({"error": "Original changed during review"}), 409
+        return Response(content, mimetype=mime, headers={
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
+    except Exception:
+        logger.exception("Existing photo review could not verify original")
+        return jsonify({"error": "Original could not be verified"}), 503
+
+
 @app.post("/jobs/studio-asset-library")
 def run_studio_asset_library():
     error_response, status = _verify_secret()
