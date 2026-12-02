@@ -1279,6 +1279,28 @@ def get_studio_asset_library_job(job_id: str):
     return jsonify(job), 200
 
 
+@app.post("/jobs/studio-existing-photo-overlay")
+def run_studio_existing_photo_overlay():
+    # Unlike the legacy optional-secret routes, this authority is fail-closed
+    # if the shared secret is not configured.
+    if not str(settings.get("pipeline_runner_shared_secret") or "").strip():
+        return jsonify({"error": "Owner override unavailable"}), 503
+    denied, status = _verify_secret()
+    if denied is not None:
+        return denied, status
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Valid owner override input required"}), 400
+    from studio_library.existing_overlay_override import run_existing_overlay_override
+    try:
+        return jsonify(run_existing_overlay_override(settings, payload)), 200
+    except ValueError:
+        return jsonify({"error": "Exact original or owner authorization could not be verified"}), 409
+    except Exception:
+        logger.exception("studio-existing-photo-overlay failed; held original preserved")
+        return jsonify({"error": "Photo preparation could not be confirmed; review status before retry"}), 503
+
+
 @app.post("/jobs/studio-asset-watermark")
 def run_studio_asset_watermark():
     error_response, status = _verify_secret()
