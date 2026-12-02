@@ -87,6 +87,8 @@ OPTIONAL_BINDINGS = {
     # Historical MAE remains governed by the reviewed release manifest; this
     # allows only the exact binding type, not activation or arbitrary flags.
     "STUDIO_3096_HISTORICAL_MAE_ENABLED": "plain_text",
+    # Separate owner-approved bounded profile-wave trial. Exact value is manifest-controlled.
+    "STUDIO_3159_MAE_PROFILE_WAVE_ENABLED": "plain_text",
     # Exact, disabled-by-default Chicago review pilot bindings deployed as
     # Cloudflare secret_text; no arbitrary new binding names or types allowed.
     "RENDERING_REVIEW_ATTEMPT_COMMIT_ENABLED": "secret_text",
@@ -384,6 +386,17 @@ def historical_mae_manifest_values(manifest):
             or type(manifest.get("enabled")) is not bool):
         raise SystemExit("Historical MAE release manifest invalid")
     return {"STUDIO_3096_HISTORICAL_MAE_ENABLED": "true" if manifest["enabled"] else "false"}
+
+
+def mae_profile_wave_manifest_values(manifest):
+    """Exact #3159 trial; false restores the existing serial policy."""
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema", "authorization_comment", "enabled"}
+            or manifest.get("schema") != "3159-mae-profile-wave-trial-v1"
+            or manifest.get("authorization_comment") != "7319929759"
+            or type(manifest.get("enabled")) is not bool):
+        raise SystemExit("MAE profile wave trial manifest invalid")
+    return {"STUDIO_3159_MAE_PROFILE_WAVE_ENABLED": "true" if manifest["enabled"] else "false"}
 
 
 def validate_idea_mode_release(manifest, source):
