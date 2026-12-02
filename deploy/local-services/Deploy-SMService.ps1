@@ -600,6 +600,40 @@ function Stop-LocalService {
         if (-not $listenerPid) { continue }
 
         $killPid = $listenerPid
+        if ($Service -eq 'pipeline-runner') {
+            # Scope termination to the identified Python Runner listener and,
+            # only when proven, its exact venv launcher. Never chase a new PID
+            # or terminate an unrelated process that acquires the port.
+            $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+            if (-not $proc -or $proc.Name -ne 'python.exe' -or
+                ([string]$proc.CommandLine -notmatch '(^|[\\/\s"])app\.py([\s"]|$)') -or
+                ([string]$proc.CommandLine -notmatch 'pipeline-runner' -and
+                 [string]$proc.ExecutablePath -notmatch 'pipeline-runner')) {
+                throw 'runner listener process identity unverified; stop deferred'
+            }
+            $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ParentProcessId)" -ErrorAction SilentlyContinue
+            $expectedLauncher = Join-Path (Join-Path $PipelineRoot $Config.RuntimePath) '.venv\Scripts\python.exe'
+            if ($parent -and $parent.Name -eq 'python.exe' -and
+                $parent.ExecutablePath -eq $expectedLauncher -and $parent.CreationDate -le $proc.CreationDate) {
+                $killPid = [int]$parent.ProcessId
+            }
+            $ownerNow = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+            if (-not $ownerNow -or $ownerNow.CreationDate -ne $proc.CreationDate) {
+                throw 'runner listener identity changed; stop deferred'
+            }
+            $stillOwner = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop | Where-Object {$_.OwningProcess -eq $listenerPid})
+            if ($stillOwner.Count -eq 0) { throw 'runner port ownership changed; stop deferred' }
+            if ($killPid -ne $listenerPid) {
+                $parentNow = Get-CimInstance Win32_Process -Filter "ProcessId=$killPid" -ErrorAction Stop
+                if (-not $parentNow -or $parentNow.CreationDate -ne $parent.CreationDate -or $parentNow.ExecutablePath -ne $expectedLauncher) {
+                    throw 'runner launcher identity changed; stop deferred'
+                }
+            }
+            $terminated = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID',"$killPid",'/T','/F') -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+            Write-Host ("runner_stop_listener_pid={0} launcher_pid={1} exit_code={2}" -f $listenerPid,$killPid,$terminated.ExitCode)
+            if ($terminated.ExitCode -ne 0) { throw 'runner exact process termination failed; stop deferred' }
+            continue
+        }
         try {
             $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
             $parentPid = [int]$proc.ParentProcessId
