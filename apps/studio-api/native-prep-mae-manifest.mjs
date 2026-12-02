@@ -1,4 +1,4 @@
-// Exact ten approved, media-verified native galleries; do not broaden.
+// Exact approved native galleries and authenticated crop repairs.
 export const NATIVE_PREP_SCOPE=Object.freeze([
   {
     "n": 10639,
@@ -299,5 +299,79 @@ export const NATIVE_PREP_SCOPE=Object.freeze([
     "qualification_commit": "f1fcb7cafc22b45554408be19e2429a10e536b18",
     "provider_run": "46831665169",
     "provider_status": "no_text_match_in_recent_history_no_negative_proof"
+  },
+  {
+    "n": 11129,
+    "rid": "recbzkRN1wyWoBjOn",
+    "id": "cad1583f-6ceb-4522-8f5b-bd73383fe10f",
+    "uuid": "3d0d5221-9e53-4513-972c-67b70963a97d",
+    "item": "recMX8tNjBxznRjRW",
+    "platform": "Instagram",
+    "type": "Instagram Carousel",
+    "slot": "2026-11-30T09:31:00.000Z",
+    "secondary": "2026-11-30T09:31:00.000Z",
+    "approval": "2026-11-24T06:02:30.202Z",
+    "stable": "21fb9af448b6c453cd1abd899274d955",
+    "bag": "406ea47c3064ec8535d1626e20007e20",
+    "count": 4,
+    "note": null,
+    "attempts": null,
+    "dispatch_count": null,
+    "slide_hash": "616bb12d3235025da5fdfb24fb4208b9",
+    "factory_approval": "2026-11-24T05:44:27.946Z",
+    "hold": "Missing plan crop for this output.",
+    "held": "2026-11-24T03:46:25.885Z",
+    "released": "2026-11-24T05:12:35.423Z",
+    "profile": "recT2rbKX3MF7cVFU",
+    "tz": "America/Chicago",
+    "hashes": [
+      "db183aa47ea85e602d0fc8abc30862534d03a956c5d4136749f06fa38a7df8f5",
+      "d284a9815d0096ce401b2ea3f72186d915def6607e45e15556b8649347f30315",
+      "905909916f4a09c2531ecee534cd7aa16b537668d94903e77e8a135abe4befd7",
+      "c3a9a3838a2a140eeec7f6e7089b57726fb3e70194bc7099cd710c57be3f9449"
+    ],
+    "checked_at": "2026-12-02T12:10:48.770Z",
+    "qualification_run": "46878368561",
+    "qualification_commit": "f47c892da0e4fc819b5a4608fee06a28dc802f87",
+    "provider_run": "46878368632",
+    "crop": true,
+    "provider_status": "no_text_match_in_recent_history_no_negative_proof"
+  },
+  {
+    "n": 11130,
+    "rid": "recpycdsTXLBTD5s6",
+    "id": "b599cef6-9863-4d11-8760-6d820718d53e",
+    "uuid": "3d0d5221-9e53-4513-972c-67b70963a97d",
+    "item": "recMX8tNjBxznRjRW",
+    "platform": "Facebook",
+    "type": "Facebook Photo Set",
+    "slot": "2026-12-01T04:06:00.000Z",
+    "secondary": "2026-12-01T04:06:00.000Z",
+    "approval": "2026-11-24T06:02:21.837Z",
+    "stable": "99bf383afbecf1c800e532a904b1395b",
+    "bag": "83ea0a26591698b170bb88bae7cff0ba",
+    "count": 4,
+    "note": null,
+    "attempts": null,
+    "dispatch_count": null,
+    "slide_hash": "f80d8aec237851ca2a471521651d9a24",
+    "factory_approval": "2026-11-24T05:44:44.978Z",
+    "hold": "Missing plan crop for this output.",
+    "held": "2026-11-24T03:46:25.907Z",
+    "released": "2026-11-24T04:57:04.655Z",
+    "profile": "recT2rbKX3MF7cVFU",
+    "tz": "America/Chicago",
+    "hashes": [
+      "db183aa47ea85e602d0fc8abc30862534d03a956c5d4136749f06fa38a7df8f5",
+      "d284a9815d0096ce401b2ea3f72186d915def6607e45e15556b8649347f30315",
+      "905909916f4a09c2531ecee534cd7aa16b537668d94903e77e8a135abe4befd7",
+      "c3a9a3838a2a140eeec7f6e7089b57726fb3e70194bc7099cd710c57be3f9449"
+    ],
+    "checked_at": "2026-12-02T12:10:48.770Z",
+    "qualification_run": "46878368561",
+    "qualification_commit": "f47c892da0e4fc819b5a4608fee06a28dc802f87",
+    "provider_run": "46878368632",
+    "crop": true,
+    "provider_status": "provider_scan_incomplete_no_negative_proof"
   }
 ]);
