@@ -124,7 +124,7 @@ DECLARE expected jsonb; proof jsonb; pending jsonb; receipt jsonb; patch jsonb; 
  k constant text:='Studio_3096_Historical_MAE_Receipt';
 BEGIN
  SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
- proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
+ proof:=jsonb_build_object('version','3159-predue-qualification-v1','authorization_scope','3159-prevention-owner-directive',
  'scope_source','predue_canonical_future','original_studio_scheduled_at',NULL,
  'output_record_id','recAAAAAAAAAAAAAA','profile_record_id','recT2rbKX3MF7cVFU','checked_at',now(),
  'original_scheduled_at',expected->>'scheduled_post_date','original_approval_at',expected->'error_messages'->>'Review_Decision_At',
@@ -134,12 +134,14 @@ BEGIN
  'original_history',expected->'error_messages',
  'media',(SELECT jsonb_object_agg(x,expected->x) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) x));
  IF NOT public.studio_3159_predue_proof_valid(proof) OR public.studio_3159_predue_proof_valid(jsonb_set(proof,'{original_history,Publish_Attempt_Count}','1')) THEN RAISE EXCEPTION 'predue proof guard failed'; END IF;
- SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,proof-'scope_source');
- IF n<>0 THEN RAISE EXCEPTION 'ordinary historical proof admitted future slot'; END IF;
  SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,proof);
+ IF n<>0 THEN RAISE EXCEPTION 'ordinary historical RPC admitted future proof'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3159_predue_qualify(expected,proof-'scope_source');
+ IF n<>0 THEN RAISE EXCEPTION 'future RPC admitted unscoped proof'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3159_predue_qualify(expected,proof);
  IF n<>1 THEN RAISE EXCEPTION 'predue qualification CAS failed'; END IF;
  SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
- receipt:=jsonb_build_object('version','3096-historical-mae-v1','state','pending_commit','authorization_comment','7264651050',
+ receipt:=jsonb_build_object('version','3159-predue-mae-v1','state','pending_commit','authorization_scope','3159-prevention-owner-directive',
  'scope_source','predue_canonical_future','output_record_id','recAAAAAAAAAAAAAA','profile_record_id','recT2rbKX3MF7cVFU','platform','YouTube','output_type','YouTube Short',
  'qualification_run','123456789','qualification_commit',repeat('a',40),'original_scheduled_at',proof->>'original_scheduled_at',
  'original_approval_at',proof->>'original_approval_at','reservation_id','synthetic-reservation','owner_operation_id','synthetic-operation',
@@ -147,13 +149,15 @@ BEGIN
  patch:=jsonb_build_object('scheduled_post_date',receipt->>'scheduled_for','studio_scheduled_at',receipt->>'scheduled_for',
  'youtube_scheduled_publish_at',receipt->>'scheduled_for','updated_at',now(),
  'error_messages',(expected->'error_messages')||jsonb_build_object(k,receipt));
- SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,jsonb_set(patch,ARRAY['error_messages',k],receipt-'scope_source'));
+ SELECT count(*) INTO n FROM public.studio_3159_predue_mae_body_cas(expected,jsonb_set(patch,ARRAY['error_messages',k],receipt-'scope_source'));
  IF n<>0 THEN RAISE EXCEPTION 'scope rewrite admitted'; END IF;
  SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,patch);
+ IF n<>0 THEN RAISE EXCEPTION 'historical RPC admitted future reservation'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3159_predue_mae_body_cas(expected,patch);
  IF n<>1 THEN RAISE EXCEPTION 'predue original-slot reservation CAS failed'; END IF;
  SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO pending FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
  patch:=jsonb_set(patch,ARRAY['error_messages',k,'state'],'"committed"');
- SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(pending,patch);
+ SELECT count(*) INTO n FROM public.studio_3159_predue_mae_body_cas(pending,patch);
  IF n<>1 THEN RAISE EXCEPTION 'predue committed CAS failed'; END IF;
  IF NOT EXISTS(SELECT 1 FROM public.platform_outputs o WHERE o.error_messages->k->>'state'='committed'
  AND o.error_messages->k->>'scope_source'='predue_canonical_future'
@@ -173,7 +177,7 @@ DO $archive_fixture$
 DECLARE proof jsonb; row_json jsonb;
 BEGIN
  SELECT to_jsonb(o) INTO row_json FROM public.platform_outputs o;
- proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
+ proof:=jsonb_build_object('version','3159-predue-qualification-v1','authorization_scope','3159-prevention-owner-directive',
  'scope_source','predue_canonical_future','original_studio_scheduled_at',NULL,
  'output_record_id','recAAAAAAAAAAAAAA','profile_record_id','recT2rbKX3MF7cVFU','checked_at',now()-interval '25 hours',
  'original_scheduled_at',row_json->>'scheduled_post_date','original_approval_at',row_json->'error_messages'->>'Review_Decision_At',
