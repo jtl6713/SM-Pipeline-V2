@@ -599,6 +599,7 @@ export class ScheduleReservationLane {
         fencing_generation: generation,
         state: SCHEDULE_RESERVATION_STATES.ACQUIRED,
         action: "reserve",
+        ...(preduePriorVerified&&payload.predue_prior_reservation?{predue_preserve_iso:normalizeIso(payload.predue_prior_reservation.scheduled_iso)}:{}),
         selected_iso: null,
         previous_iso: null,
         authoritative_iso: null,
@@ -677,6 +678,8 @@ export class ScheduleReservationLane {
       const token = this._requireOwner(meta, payload, nowMs);
       const reservation = await this._readReservation(storage, token.reservation_id);
       if (!reservation) throw authorityError(409, "reservation_missing", "Durable reservation ledger entry is missing");
+      if(reservation.predue_preserve_iso&&(action!=="move"||selectedIso!==reservation.predue_preserve_iso||previousIso!==reservation.predue_preserve_iso))
+        throw authorityError(409,"predue_prior_slot_change","Prior committed booking must be preserved in place");
       const next = {
         ...reservation,
         state: SCHEDULE_RESERVATION_STATES.RESERVING,
