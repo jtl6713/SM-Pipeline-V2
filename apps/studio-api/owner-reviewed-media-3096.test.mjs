@@ -1,8 +1,8 @@
 import test from "node:test";import assert from "node:assert/strict";
 import {OWNER_REVIEWED_KEY as KEY,OWNER_REVIEWED_SCOPE as SCOPE,ownerReviewedMediaValid as valid} from "./owner-reviewed-media-3096.mjs";
 function fixture(id){
- const s=SCOPE.targets[id],archives=s.output===5197?[]:s.sha256.map((sha,i)=>({sha256:sha,file_id:"owner-approved-file-"+i}));
- const a={version:"3096-owner-reviewed-media-v1",approval_comment:SCOPE.approval_comment,review_provenance:SCOPE.review_provenance,
+ const s=SCOPE.targets[id],archives=s.output===5197?[]:s.sha256.map((sha,i)=>({sha256:sha,file_id:s.archive_file_id||"owner-approved-file-"+i}));
+ const a={version:"3096-owner-reviewed-media-v1",approval_comment:s.approval_comment||SCOPE.approval_comment,review_provenance:SCOPE.review_provenance,
   output_record_id:id,candidate_bound:true,media_sha256:s.sha256,original_approval_at:"2026-11-19T12:00:00Z",original_scheduled_at:"2026-11-20T12:00:00Z",
   owner_accepted_at:"2026-11-30T04:20:00Z",source_verified_at:"2026-11-30T04:30:00Z",archives,original_final_file_url:"https://drive.google.com/file/d/original/view"};
  const r={airtable_record_id:id,output_number:s.output,platform:s.platform,platform_output_type:s.type,error_messages:{[KEY]:a},
@@ -11,7 +11,7 @@ function fixture(id){
  const p={original_approval_at:a.original_approval_at,original_scheduled_at:a.original_scheduled_at,checked_at:"2026-11-30T04:35:00Z",technical:{original_approved_revision:false,sha256:s.sha256,owner_reviewed_repair:structuredClone(a)}};
  return {r,p};
 }
-test("exact eight owner approvals admit their bound media with original historical lineage",()=>{
+test("exact eleven owner approvals admit their bound media with original historical lineage",()=>{
  for(const id of Object.keys(SCOPE.targets)){const {r,p}=fixture(id);assert.equal(valid(r,p),true,id);}
 });
 test("wrong approval, media revision, source archive, output, count and original lineage reject",()=>{
@@ -23,6 +23,10 @@ test("wrong approval, media revision, source archive, output, count and original
   if(SCOPE.targets[id].count)mutations.push(x=>x.r.selected_clip_count=11,x=>x.r.render_clip_list.reverse(),x=>x.r.error_messages[KEY].archives.pop());
   else mutations.push(x=>x.r.final_file_url="https://drive.google.com/file/d/different/view");
   for(const mutate of mutations){const x=fixture(id);mutate(x);assert.equal(valid(x.r,x.p),false,id);}
+ }
+ for(const id of ["recRcxOgEgGsGWZaL","recvGSzv5KLcJJrNe","rec0fA7mO3IO3PqqP"]){
+  const x=fixture(id);x.r.error_messages[KEY].archives[0].file_id="different";x.r.final_file_url="https://drive.google.com/file/d/different/view";x.p.technical.owner_reviewed_repair=structuredClone(x.r.error_messages[KEY]);assert.equal(valid(x.r,x.p),false,id);
+  const y=fixture(id);y.r.error_messages[KEY].approval_comment=SCOPE.approval_comment;y.p.technical.owner_reviewed_repair=structuredClone(y.r.error_messages[KEY]);assert.equal(valid(y.r,y.p),false,id);
  }
  assert.equal(valid(fixture(Object.keys(SCOPE.targets)[0]).r,{}),false);
  assert.equal(valid({airtable_record_id:"recAAAAAAAAAAAAAA"},{}),false);
