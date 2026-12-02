@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -377,4 +377,38 @@ test("expired unused preventive proof is archived only after exact no-ledger and
  fence=false;ledger=[{platform_output_record_id:id}];assert.ok((await archiveUnusedPreDueQualification({},id,{now:()=>expired},deps)).skipped);
  ledger=[];assert.equal((await archiveUnusedPreDueQualification({},id,{now:()=>expired},deps)).status,"expired_qualification_archived");
  assert.equal(writes,1);assert.equal(row.scheduled_post_date,slot);assert.equal(row.studio_scheduled_at,null);assert.equal(row.error_messages[HISTORICAL_PROOF],undefined);
+});
+
+test("#3159 profile wave never overlaps the shared Factory profile lease or special recovery",()=>{
+ const make=(i,p,eligible=true)=>({id:"rec"+String(i).repeat(14),entry:{profileId:"rec"+String(p).repeat(14)},eligible});
+ const candidates=[make(1,1),make(2,1),make(3,2),make(4,3,false),make(5,3),make(6,4),make(7,5)];
+ assert.deepEqual(selectMaeProfileWave(candidates,x=>x.eligible).map(x=>x.id),[candidates[0],candidates[2],candidates[4],candidates[5]].map(x=>x.id));
+ assert.deepEqual(selectMaeProfileWave([candidates[3],...candidates],x=>x.eligible),[]);
+ assert.equal(selectMaeProfileWave(candidates,x=>x.eligible,2).length,2);
+});
+
+test("#3159 opt-in cron launches independent profiles once, with no serial tail on ambiguity",async()=>{
+ const ps=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"];
+ const entries=new Map(),objects=new Map(),attempts=[];
+ for(let i=0;i<5;i++){
+  const row=fixture(),rid="rec"+String(i+1).repeat(14),p=ps[i%4];
+  row.airtable_record_id=rid;row.id="11111111-1111-4111-8111-11111111111"+(i+1);row.output_number=6100+i;
+  const proof=row.error_messages[HISTORICAL_PROOF];
+  proof.output_record_id=rid;proof.profile_record_id=p;proof.media=historicalSnapshot(row);
+  const e=entry(row);e.record.id=rid;e.profileId=p;e.record.fields.Content_Profile=[p];entries.set(rid,e);
+ }
+ let active=0,peak=0;
+ const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,
+  put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+ const env={STUDIO_MEDIA:bucket,STUDIO_3096_HISTORICAL_MAE_ENABLED:"true",STUDIO_3159_MAE_PROFILE_WAVE_ENABLED:"true"};
+ const deps={horizonDays:30,now:()=>at,sourceOk:()=>true,healthy:()=>true,
+  read:async ids=>new Map(ids.filter(x=>entries.has(x)).map(x=>[x,entries.get(x)])),laneEnabled:()=>true,
+  rest:async q=>q.includes("error_messages->"+HISTORICAL_PROOF+"=not.is.null")?[...entries.keys()].map(airtable_record_id=>({airtable_record_id})):[],
+  readLane:async ({content_profile_id,platform})=>({ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id,platform:platform.toLowerCase()},recent_reservations:[]}),
+  recover:async rid=>{attempts.push(rid);active++;peak=Math.max(peak,active);await Promise.resolve();active--;if(rid==="rec"+"2".repeat(14))throw Error("ambiguous_commit");return {rescheduled:true,scheduled_for:"2026-12-01T12:00:00Z"};}};
+ const result=await runOutageMaeRebookCron(env,deps);
+ assert.equal(result.profile_wave,true);assert.equal(result.profile_wave_width,4);assert.equal(peak,4);
+ assert.equal(attempts.length,4);assert.equal(new Set(attempts.map(x=>entries.get(x).profileId)).size,4);
+ assert.equal(result.committed_count,3);assert.equal(result.batch_attempts.filter(x=>x.status==="transaction_unconfirmed_no_replay").length,1);
+ await runOutageMaeRebookCron(env,deps);assert.equal(attempts.length,4);
 });
