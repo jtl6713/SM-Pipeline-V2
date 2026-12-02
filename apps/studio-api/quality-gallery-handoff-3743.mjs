@@ -17,7 +17,7 @@ const bagOf=row=>row?.error_messages||{};
 const gallery=row=>(row?.platform==="Instagram"&&row.platform_output_type==="Instagram Carousel"&&row.studio_output_type==="Carousel")||(row?.platform==="Facebook"&&row.platform_output_type==="Facebook Photo Set"&&row.studio_output_type==="Multi-Image Post");
 const noAuthority=row=>{
   const bag=bagOf(row);
-  return row.do_not_publish!==false||row.auto_publish_enabled!==false||row.publish_retry_eligible===true||
+  return row.do_not_publish!==false||row.auto_publish_enabled!==false||row.publish_retry_eligible===true||row.production_approved_at||
     ["test_run_id","scheduled_post_date","studio_scheduled_at","youtube_scheduled_publish_at","published_at","platform_post_url","platform_publish_response","platform_publish_response_text","publish_asset_url"].some(k=>Boolean(row[k]))||
     ["Studio_Render_Review_Hold_Active","Factory_Review_Handoff_Safety_Hold_At","SM_2618_Creative_QA_Hold","SM_Factory_Held_Review_Receipt","Publish_Locked_By","IG_Carousel_Parent_Container_ID","IG_Carousel_Published_Media_ID","FB_Photo_ID","IG_Child_Container_ID"].some(k=>Boolean(bag[k]))||
     bag.SM_NYC_Creative_Copy_Repair_20261122?.media_replacement_in_progress===true||
@@ -75,7 +75,7 @@ export async function runQualityGalleryHandoff(env,{
   // prepared-revision query so unresolved legacy creative cannot starve repair.
   const [sample,candidates]=await Promise.all([
     read("platform_outputs?"+TYPES+"&"+STATE+"&select=airtable_record_id,output_number,selected_clip_count,error_messages,review_status,output_status,render_status,publish_status,do_not_publish,auto_publish_enabled&order=updated_at.desc&limit="+n),
-    read("platform_outputs?"+TYPES+"&"+STATE+"&error_messages->"+KEY+"->>complete=eq.true&or=(review_status.is.null,review_status.eq.,review_status.eq.Pending,review_status.eq.Pending%20Review)&select="+FIELDS+"&order=updated_at.asc&limit="+n),
+    read("platform_outputs?"+TYPES+"&"+STATE+"&error_messages->"+KEY+"->>complete=eq.true&or=(review_status.is.null,review_status.eq.Pending,review_status.eq.Pending%20Review)&select="+FIELDS+"&order=updated_at.asc&limit="+n),
   ]);
   if(!Array.isArray(sample)||sample.length>n||!Array.isArray(candidates)||candidates.length>n)return result("unavailable","bounded_inventory_unavailable");
   const findings=[];
