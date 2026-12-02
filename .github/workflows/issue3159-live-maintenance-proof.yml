@@ -97,7 +97,7 @@ jobs:
                       except (ValueError,TypeError): continue
                       if not isinstance(body,dict): continue
                       safe={}
-                      for key in ('status','reason','target','stage','output','inspected','scheduled_for','cadence','admitted'):
+                      for key in ('status','reason','target','stage','output','inspected','scheduled_for','cadence','admitted','committed_count'):
                           value=body.get(key)
                           if isinstance(value,(int,bool)) or isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9_.:+ -]{1,100}',value): safe[key]=value
                       if isinstance(body.get('tasks'),dict):
@@ -117,7 +117,7 @@ jobs:
                           candidates=body.get('candidate_diagnostics')
                           if isinstance(candidates,list):
                               safe['candidate_diagnostics']=[]
-                              for c in candidates[:100]:
+                              for c in candidates[:120]:
                                   if not isinstance(c,dict) or type(c.get('output')) is not int or c['output']<=0: continue
                                   reason=c.get('reason')
                                   if not isinstance(reason,str) or not re.fullmatch(r'[a-z0-9_]{1,90}',reason): continue
@@ -126,7 +126,7 @@ jobs:
                                   if type(c.get('generation')) is int: row['generation']=c['generation']
                                   for k in ('exact_active','exact_committed','quarantined','checked_this_hour'):
                                       if type(c.get(k)) is bool: row[k]=c[k]
-                                  if c['output'] in (5724,5727,7763,7836,10014,6884,6816): safe['candidate_diagnostics'].append(row)
+                                  if c['output'] in (7776,5779,5724,5727,7763,7836,10014,6884,6816): safe['candidate_diagnostics'].append(row)
                           if isinstance(body.get('phase'),str) and re.fullmatch(r'[a-z_]{1,40}',body['phase']): safe['phase']=body['phase']
                       matches.append({'lane':label,'result':safe})
                       break
