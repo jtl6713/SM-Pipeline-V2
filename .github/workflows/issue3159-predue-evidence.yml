@@ -1,15 +1,20 @@
 name: Issue 3159 upcoming technical evidence
 on:
   pull_request:
-    paths: ['repair/scripts/issue3159-predue-evidence.py','repair/scripts/issue3096-historical-qualify.py','.github/workflows/issue3159-predue-evidence.yml']
+    paths: ['repair/scripts/issue3159-predue-evidence.py','repair/scripts/issue3159-predue-heartbeat.py','repair/scripts/issue3096-historical-qualify.py','.github/workflows/issue3159-predue-evidence.yml']
   push:
     branches: [main]
     paths: ['repair/scripts/issue3159-predue-evidence.py','.github/workflows/issue3159-predue-evidence.yml','deploy/3159-predue-qualification-enabled.txt']
   workflow_dispatch:
+  workflow_run:
+    workflows: ['Issue 3159 ten-minute governed recovery sweep']
+    types: [completed]
+    branches: [main]
   schedule:
     - cron: '23 * * * *'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('issue3159-predue-ci-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
   cancel-in-progress: false
@@ -21,9 +26,29 @@ jobs:
       - run: |
           python3 -m py_compile repair/scripts/issue3159-predue-evidence.py repair/scripts/issue3096-historical-qualify.py
           python3 repair/scripts/issue3159-predue-evidence.py --core repair/scripts/issue3096-historical-qualify.py --self-test
-  evidence:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+          python3 repair/scripts/issue3159-predue-heartbeat.py --self-test
+  cadence:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'schedule'))
     needs: static
+    runs-on: ubuntu-latest
+    outputs:
+      admit: ${{ steps.gate.outputs.admit }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check last actual qualification before fallback
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT_NAME" == workflow_run ]]; then
+            python3 repair/scripts/issue3159-predue-heartbeat.py --gate
+          else
+            echo 'admit=true' >> "$GITHUB_OUTPUT"
+          fi
+  evidence:
+    if: needs.cadence.outputs.admit == 'true'
+    needs: [static, cadence]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -33,6 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Pin and run bounded read-only source through existing Ops
+        id: qualification
         shell: bash
         run: |
           set -euo pipefail
@@ -90,12 +116,21 @@ jobs:
           mode=pathlib.Path('/tmp/qualification-mode.txt').read_text()
           assert result['output_writes']==result['qualification_writes']==sum(o.get('qualification_state')=='committed' for o in result['outcomes'])<=12
           if mode!='enabled': assert result['output_writes']==0
-          assert not any(o.get('qualification_state')=='unconfirmed' for o in result['outcomes']), 'qualification outcome requires reconciliation'
           pathlib.Path('/tmp/evidence.json').write_text(json.dumps(result))
+          assert not any(o.get('qualification_state')=='unconfirmed' for o in result['outcomes']), 'qualification outcome requires reconciliation'
           print(lines[0])
           PY
+      - name: Validate exact qualification heartbeat
+        if: always()
+        env:
+          QUALIFICATION_SUCCEEDED: ${{ steps.qualification.outcome == 'success' }}
+        run: python3 repair/scripts/issue3159-predue-heartbeat.py --evidence /tmp/evidence.json --output /tmp/predue-heartbeat.json --succeeded "$QUALIFICATION_SUCCEEDED"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: predue-evidence
-          path: /tmp/evidence.json
+          path: |
+            /tmp/evidence.json
+            /tmp/predue-heartbeat.json
+          if-no-files-found: error
           retention-days: 30
