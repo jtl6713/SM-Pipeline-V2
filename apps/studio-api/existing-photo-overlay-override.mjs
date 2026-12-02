@@ -49,6 +49,16 @@ export function overrideReviewFields(fields,profileId) {
     }
   },profileId);
 }
+export function ownerOverrideReceiptCurrent(record) {
+  const f=record?.fields||{}, receipt=f.Existing_Overlay_Override;
+  if (!receipt) return true; // Existing upload path and non-overridden photos unchanged.
+  return receipt.state==="completed" && receipt.asset_id===record.id && receipt.rights_confirmed===true
+    && receipt.prepared_drive_id===f["Google Drive File ID"]
+    && Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1&&f.Content_Profile[0]===receipt.profile_id
+    && Number(receipt.prepared_bytes)===Number(f.File_Size_Bytes)
+    && /^[a-f0-9]{64}$/.test(str(receipt.prepared_sha256))
+    && str(f.Potential_Match_Notes).startsWith("QA-ASSET-THIRD-PARTY-OVERLAY: OPERATOR_OVERRIDE; prepared_drive_id="+receipt.prepared_drive_id+";");
+}
 export async function sha256Hex(bytes) {
   return [...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))].map(v=>v.toString(16).padStart(2,"0")).join("");
 }
