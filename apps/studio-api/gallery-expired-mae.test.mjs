@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {GALLERY_EXPIRED_SCOPE,GALLERY_EXPIRED_PENDING,galleryExpiredEntry,recoverGalleryExpiredMae,galleryExpiredPrior,galleryExpiredBooking,verifyExpiredGalleryBytes} from "./gallery-expired-mae.mjs";
+import {GALLERY_EXPIRED_SCOPE,GALLERY_EXPIRED_PENDING,galleryExpiredEntry,recoverGalleryExpiredMae,galleryExpiredPrior,galleryExpiredBooking,selectExpiredGalleryCandidates,expiredGalleryPrewriteDeferral,verifyExpiredGalleryBytes} from "./gallery-expired-mae.mjs";
 import {HISTORICAL_MEDIA_KEYS,historicalSnapshot,HISTORICAL_RECEIPT,HISTORICAL_PROOF} from "./historical-backlog-mae.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 const now=()=>Date.parse("2026-12-02T15:27:47.917Z"),archive="Studio_3096_Gallery_Expired_Archived_v1";
@@ -72,4 +72,25 @@ test("exact three absent-ledger galleries recover; known prior, wrong lane and q
   const out=await recoverGalleryExpiredMae({},x.rid,{horizonDays:30,now},f.deps);
   assert.equal(out.rescheduled,!x.old_historical||undefined);assert.deepEqual(f.phases,x.old_historical?[]:["reserve","finalize"]);
  }
+});
+
+test("one exact gallery read failure cannot suppress the other approved candidates",async()=>{
+ const good=new Map(GALLERY_EXPIRED_SCOPE.map(x=>[x.rid,make(x)]));
+ const broken=GALLERY_EXPIRED_SCOPE[0];
+ const out=await selectExpiredGalleryCandidates({at:now(),read:async ids=>{
+   if(ids.length>1||ids[0]===broken.rid)throw Error("read unavailable");
+   return new Map(ids.map(id=>[id,good.get(id)]));
+ },laneEnabled:()=>true,fence:async()=>false,checked:async()=>false,readLane:async ({content_profile_id,platform})=>({
+   ok:true,schema:"studio.schedule-reservation-lane.1",
+   lane:{content_profile_id,platform:platform.toLowerCase()},lock:null,recent_reservations:[]
+ })});
+ assert.equal(out.candidates.length,3);
+ assert.deepEqual(out.reasons[0],{output:broken.n,reason:"gallery_expired_exact_read_unavailable"});
+ assert.ok(out.candidates.every(c=>!c.x.old_historical));
+});
+test("one prewrite refusal can advance siblings; pending and uncertain commits cannot",()=>{
+ const g={state:"bound"};
+ assert.equal(expiredGalleryPrewriteDeferral(g,{status:"deferred",reason:"gallery_expired_provider_or_package_unverified"}),true);
+ for(const state of ["pending_commit",null])assert.equal(expiredGalleryPrewriteDeferral({state},{status:"deferred",reason:"gallery_expired_profile_busy"}),false);
+ for(const reason of ["gallery_expired_durable_commit_unverified","gallery_expired_pending_state_changed","gallery_expired_provider_fence_present","unknown"])assert.equal(expiredGalleryPrewriteDeferral(g,{status:"deferred",reason}),false);
 });
