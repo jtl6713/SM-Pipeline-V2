@@ -3,7 +3,7 @@ import {FB0_DISABLED_SCOPE,fb0DisabledEntry,fb0DisabledLaneAvailable,recoverFb0D
 import {IG401_FIVE_SCOPE,ig401FiveEntry,ig401FiveLaneAvailable,recoverIg401FiveMae} from "./ig401-five-mae.mjs";
 import {GALLERY_SEVEN_SCOPE,gallerySevenEntry,gallerySevenLaneAvailable,recoverGallerySevenMae} from "./gallery-seven-mae.mjs";
 import {GALLERY_FOUR_SCOPE,galleryFourEntry,galleryFourLaneAvailable,recoverGalleryFourMae} from "./gallery-four-mae.mjs";
-import {GALLERY_EXPIRED_SCOPE,galleryExpiredEntry,galleryExpiredLaneAvailable,recoverGalleryExpiredMae} from "./gallery-expired-mae.mjs";
+import {selectExpiredGalleryCandidates,expiredGalleryPrewriteDeferral,recoverGalleryExpiredMae} from "./gallery-expired-mae.mjs";
 import {GALLERY_10014_SCOPE,gallery10014Entry,gallery10014LaneAvailable,recoverGallery10014Mae} from "./gallery-10014-mae.mjs";
 import {AUDIO_SEVEN_SCOPE,audioSevenEntry,audioSevenLaneAvailable,recoverAudioSevenMae} from "./audio-seven-mae.mjs";
 import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
@@ -793,6 +793,31 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
     try{return {...diagnostics,...await archiveUnusedPreDueQualification(env,expiredPreDue,{now},{rest,read:async()=> (await read([expiredPreDue])).get(expiredPreDue),readLane})};}
     catch(error){return {status:"transaction_unconfirmed_no_replay",...diagnostics,...outageMaeSafeFailure(error)};}
   }
+  // #3096: prioritize already-qualified expired gallery packages ahead of
+  // exhausted historical fallback cohorts, without preempting ordinary MAE.
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_GALLERY_EXPIRED_RECOVERY_DISABLED!=="true"&&healthy()){
+    const {candidates,reasons}=await selectExpiredGalleryCandidates({
+      at,read,readLane,laneEnabled,
+      fence:id=>bucket.get("studio/state/initial-publish-fence/v1/"+id+".json"),
+      checked:id=>bucket.get(prefix+"checked/"+id+"/"+hour+".json")
+    });
+    diagnostics.gallery_expired_selection=reasons;
+    for(const row of reasons)candidate_diagnostics.push(row);
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverGalleryExpiredMae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);
+          if(out.rescheduled!==true&&!expiredGalleryPrewriteDeferral(g,out))break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_expired_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
+  }
   // Exact five audited terminal YT0 packages are still disabled. Only use
   // the same global tick once ordinary historical candidates are exhausted.
   // Pending writes are never replayed: only the matching durable ledger can
@@ -1011,33 +1036,6 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
         }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
       }
       return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_four_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
-    }
-  }
-  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_GALLERY_EXPIRED_RECOVERY_DISABLED!=="true"&&healthy()){
-    const candidates=[];
-    try{
-      const entries=await read(GALLERY_EXPIRED_SCOPE.map(x=>x.rid));
-      for(const x of GALLERY_EXPIRED_SCOPE){
-        const entry=entries.get(x.rid),g=galleryExpiredEntry(entry,at);
-        if(!g.ok||!laneEnabled(x.profile,x.platform)||await bucket.get("studio/state/initial-publish-fence/v1/"+x.rid+".json"))continue;
-        const lane=await readLane({content_profile_id:x.profile,platform:x.platform});
-        if(g.state==="pending_commit"?(ms(g.receipt.scheduled_for)>at+30*60000&&historicalLedgerMatches(entry,lane,g.receipt)):
-          (galleryExpiredLaneAvailable(entry,lane)&&!await bucket.get(prefix+"checked/"+x.rid+"/"+hour+".json")))candidates.push({x,g});
-      }
-    }catch{/* Do not consume global tick on an incomplete exact read. */candidates.length=0;}
-    candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
-    if(candidates.length){
-      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
-      const outcomes=[],started=now();
-      for(const {x,g} of candidates.slice(0,maxBatch)){
-        if(!healthy()||now()-started>45000)break;
-        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
-        try{
-          const out=await recoverGalleryExpiredMae(env,x.rid,{horizonDays,now});
-          outcomes.push(out);if(out.rescheduled!==true)break;
-        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
-      }
-      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_expired_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
     }
   }
   if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_GALLERY_10014_RECOVERY_DISABLED!=="true"&&healthy()){

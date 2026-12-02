@@ -205,3 +205,44 @@ export async function recoverGalleryExpiredMae(env,id,{horizonDays,now=Date.now}
    return finish();
  });}finally{await release(owner);}
 }
+
+/** Each immutable candidate independently proves eligibility. A single failed
+ * canonical read must not suppress another exact approved gallery. No writes. */
+export async function selectExpiredGalleryCandidates({at,read,readLane,laneEnabled,fence,checked}){
+ const candidates=[],reasons=[];
+ let entries=null;
+ try{entries=await read(GALLERY_EXPIRED_SCOPE.map(x=>x.rid));}catch{/* independently retry exact reads */}
+ for(const x of GALLERY_EXPIRED_SCOPE){
+   let reason="gallery_expired_selected";
+   try{
+     const entry=entries?.get(x.rid)??(await read([x.rid])).get(x.rid);
+     const g=galleryExpiredEntry(entry,at);
+     if(!g.ok)reason=g.reason;
+     else if(!laneEnabled(x.profile,x.platform))reason="gallery_expired_lane_disabled";
+     else if(await fence(x.rid))reason="gallery_expired_initial_fence";
+     else{
+       const lane=await readLane({content_profile_id:x.profile,platform:x.platform});
+       if(g.state==="pending_commit"){
+         if(ms(g.receipt.scheduled_for)<=at+30*60000||!historicalLedgerMatches(entry,lane,g.receipt))
+           reason="gallery_expired_pending_ledger_unverified";
+         else candidates.push({x,g});
+       }else if(!galleryExpiredLaneAvailable(entry,lane))reason="gallery_expired_prior_or_lane_unverified";
+       else if(await checked(x.rid))reason="gallery_expired_checked_this_hour";
+       else candidates.push({x,g});
+     }
+   }catch{reason="gallery_expired_exact_read_unavailable";}
+   reasons.push({output:x.n,reason});
+ }
+ candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
+ return {candidates,reasons};
+}
+/** Only known prewrite returns can permit a different output to proceed.
+ * Never continue after a pending/ambiguous transaction, thrown error, or
+ * unverified commit. Each next output reacquires its own existing leases. */
+export function expiredGalleryPrewriteDeferral(g,out){
+ return g?.state==="bound"&&out?.status==="deferred"&&[
+  "gallery_expired_atomic_lane_unavailable","gallery_expired_profile_busy",
+  "gallery_expired_scope_or_revision_changed","gallery_expired_original_slot_or_proof_changed",
+  "gallery_expired_provider_or_package_unverified","gallery_expired_prior_ledger_unverified"
+ ].includes(out.reason);
+}
