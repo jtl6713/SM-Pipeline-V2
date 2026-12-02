@@ -93,9 +93,27 @@ jobs:
           done
           [[ "$admitted" == true ]] || exit 2
           job=$(jq -er '.job.id // .jobId' /tmp/media-start.json)
+          [[ "$job" =~ ^[A-Za-z0-9_-]{1,120}$ ]] || { echo 'Invalid exact Ops job identity';exit 2; }
+          echo "ISSUE3096_9697_OPS_JOB_ID=$job"
+          # Once admitted, retry only GETs for this exact saved job. The same
+          # existing Ops serialization and recovery_media_stage resource slot
+          # prevent a second concurrent archive job; the script checks the
+          # unique deterministic filename and verifies any already-created bytes.
+          poll_errors=0
           for poll in $(seq 1 650); do
-            curl -fsS --max-time 30 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json
-            state=$(jq -r '.job.status // empty' /tmp/media-status.json)
+            if ! curl -fsS --max-time 75 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json; then
+              poll_errors=$((poll_errors+1))
+              if ((poll_errors>=8));then echo 'Existing archive job status unavailable; do not replay';exit 4;fi
+              sleep 5
+              continue
+            fi
+            if ! state=$(jq -er '.job.status // empty' /tmp/media-status.json);then
+              poll_errors=$((poll_errors+1))
+              if ((poll_errors>=8));then echo 'Existing archive job response invalid; do not replay';exit 4;fi
+              sleep 5
+              continue
+            fi
+            poll_errors=0
             if [[ "$state" == ok || "$state" == failed ]];then
               python3 - <<'PY'
           import json,pathlib,re
