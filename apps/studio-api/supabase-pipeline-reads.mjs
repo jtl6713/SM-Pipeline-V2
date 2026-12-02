@@ -1025,6 +1025,11 @@ export function airtableShapedLibraryAssetFromSupabase(row) {
       Duration_Seconds: projectedMediaDuration(row, meta),
       Intake_Date: meta.intake_date || null,
       Intake_Batch_ID: meta.intake_batch_id || null,
+      Potential_Match_Notes: meta.potential_match_notes || null,
+      Intake_Source_Drive_ID: meta.intake_source_drive_id || null,
+      Asset_Record_ID: row.airtable_record_id,
+      Asset_Revision: row.updated_at || null,
+      Existing_Overlay_Override: meta.existing_overlay_override || null,
     },
   };
 }
