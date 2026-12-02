@@ -4774,12 +4774,13 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       throw new Error("Profiles overview ideas exceeded complete-scan safety ceiling");
     }
 
+    const reviewInventory = observation ? new Map() : await readHomeFactoryReviewInventory(env, outputRows, {read:path=>supabaseRest(env,path,{signal,headers:pageHeaders})});
     const shapeOutput = (row) => {
       const flat = flattenOutputRow(row);
       if (!flat.content_profile_airtable_id) {
         flat.content_profile_airtable_id = airtableByUuid.get(row.content_profile_id) || null;
       }
-      return airtableShapedOutputFromSupabase(flat);
+      return projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flat),reviewInventory);
     };
     const normalizeIdeaLinks = (linked) => {
       if (Array.isArray(linked)) return linked;
@@ -5019,6 +5020,21 @@ export async function readFactoryNativeSlideInventory(env, parents, { read = pat
     }
   }
   return result;
+}
+
+// Home must consume the same exact gallery inventory as Factory rather than
+// deriving eligibility from a compact preview and selected count. A failed
+// inventory read cannot publish a verified zero to a Home snapshot.
+export async function readHomeFactoryReviewInventory(env, rows, options={}) {
+  const result=await readFactoryNativeSlideInventory(env,rows,options);
+  if ([...result.values()].some(item=>!item.verified && /temporarily unavailable/i.test(item.reason||""))) {
+    throw new Error("Home Factory review inventory unavailable; retain the last verified snapshot");
+  }
+  return result;
+}
+export function projectHomeFactoryReviewInventory(record,inventory) {
+  const evidence=inventory.get(record?.id);
+  return evidence ? {...record,fields:{...record.fields,SM_Factory_Native_Gallery_Inventory_2890:evidence}} : record;
 }
 
 export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120 } = {}) {
@@ -9131,7 +9147,8 @@ export async function listProfileSummaryRecords(env, tableId, options = {}) {
         + `&select=${OUTPUT_SELECT}&order=output_number.desc`,
       { pageSize: 1000, maxRows: limit },
     );
-    return (rows || []).map((row) => airtableShapedOutputFromSupabase(flattenOutputRow(row))).filter((row) => row?.id);
+    const inventory=await readHomeFactoryReviewInventory(env,rows);
+    return (rows || []).map((row) => projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flattenOutputRow(row)),inventory)).filter((row) => row?.id);
   }
   if (String(tableId) === ideaTable) {
     const rows = await supabaseRestAll(
@@ -9165,10 +9182,11 @@ export async function readProfileSummaryDirtyBatch(env, kind, ids) {
       env,
       `platform_outputs?airtable_record_id=in.(${quoted})&select=${OUTPUT_SELECT}`,
     );
+  const inventory=kind==="idea" ? new Map() : await readHomeFactoryReviewInventory(env,rows);
   const shaped = (Array.isArray(rows) ? rows : []).map((row) => (
     kind === "idea"
       ? airtableShapedIdeaFromSupabase(flattenIdeaRow(row))
-      : airtableShapedOutputFromSupabase(flattenOutputRow(row))
+      : projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flattenOutputRow(row)),inventory)
   )).filter((row) => row?.id);
   if (!Array.isArray(rows)) return null;
   return shaped;
