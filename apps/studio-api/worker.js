@@ -29,6 +29,7 @@ import {
   runQualityFactoryHandoffCron,
 } from "./quality-factory-handoff-cron.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
+import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
@@ -5063,6 +5064,18 @@ export default {
           JSON.stringify(receipt)),
       }).catch(error=>console.warn("QA_FACTORY_HANDOFF_E2E_UNAVAILABLE",
         String(error?.message||error).slice(0,200))));
+    }
+    // #3743: independently detect incomplete native review packages and
+    // repair at most one already verified stale handoff. No creative or
+    // approval mutation; normal operation only, below the outage early return.
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 3
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true"
+        && env.QUALITY_GALLERY_HANDOFF_3743_DISABLED !== "true"
+        && !recoverySupabaseCircuitOpen()) {
+      ctx.waitUntil(runQualityGalleryHandoff(env)
+        .then(receipt=>console.info("QA_NATIVE_GALLERY_HANDOFF_3743",JSON.stringify(receipt)))
+        .catch(()=>console.warn("QA_NATIVE_GALLERY_HANDOFF_3743_UNAVAILABLE")));
     }
     // #3498: bounded read-only lifecycle telemetry, no deletion authority.
     // Stagger from the five-minute handoff probe; existing production and
