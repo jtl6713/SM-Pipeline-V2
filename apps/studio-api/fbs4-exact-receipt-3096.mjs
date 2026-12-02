@@ -88,3 +88,14 @@ export function exactFbs4Patch(entry,source,receipt,now){
   FB_Publish_Status:"Published",FB_Slideshow_Status:"Published",Platform_Post_ID:x.video,SM_3159_Verified_Public_Receipt:evidence};
  return {ok:true,body:{output_status:"Published",publish_status:"Published",published_at:receipt.published_at,platform_post_url:url,publish_retry_eligible:false,fb_publish_status:"Published",updated_at:new Date(now).toISOString(),error_messages:bag}};
 }
+
+export function isExactFbs4(row){return val(row,"Platform")==="Facebook"&&scope.has(row.id);}
+export async function readExactFbs4(env,source,readSettings){
+ const no=evidence=>({verified_public:false,verified_delivery:false,ownership_verified:false,evidence});
+ let settings;
+ try{settings=await readSettings(env,["FACEBOOK_PAGE_ID","FACEBOOK_PAGE_ACCESS_TOKEN","FACEBOOK_GRAPH_API_VERSION"],source.profile,{requireSupabase:true});}
+ catch{return no("fbs4_profile_settings_unavailable");}
+ const direct=val(source.profile,"Facebook_Page_ID");
+ if(direct&&direct!==String(settings.FACEBOOK_PAGE_ID||"").trim())return no("fbs4_profile_page_setting_conflict");
+ return verifyExactFbs4Receipt(source.row,{settings,expectedPageId:settings.FACEBOOK_PAGE_ID});
+}
