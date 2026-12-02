@@ -671,6 +671,8 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Exclusion_Reasons"] = meta.get("exclusion_reasons")
         if meta.get("potential_match_notes") is not None and "Potential_Match_Notes" not in shaped["fields"]:
             shaped["fields"]["Potential_Match_Notes"] = meta.get("potential_match_notes")
+        if isinstance(meta.get("existing_overlay_override"), dict):
+            shaped["fields"]["Existing_Overlay_Override"] = meta["existing_overlay_override"]
         if meta.get("search_keywords") is not None and "Search_Keywords" not in shaped["fields"]:
             shaped["fields"]["Search_Keywords"] = meta.get("search_keywords")
         if meta.get("ai_tags") is not None and "AI_Tags" not in shaped["fields"]:
