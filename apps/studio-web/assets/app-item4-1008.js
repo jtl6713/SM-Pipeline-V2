@@ -291,6 +291,7 @@
   let pipelineScheduleGridRecords = [];
   let pipelineScheduleGridOpen = false;
   let pipelineScheduleGridVerified = false;
+  let pipelineScheduleSelectedRecord = null;
   let pipelineScheduleBlackoutHoursOpen = false;
   let pipelineScheduleGridAnchorDate = null;
   let pipelineScheduleGridLoadGeneration = 0;
@@ -1090,6 +1091,7 @@
     pipelineScheduleGridVerified = false;
     pipelineScheduleGridRecords = [];
     pipelineScheduleGridAnchorDate = null;
+    pipelineScheduleSelectedRecord = null;
     pipelineScheduleSelectedOutputId = "";
     pipelineScheduleDragOutputId = "";
     const grid = $("pipelineScheduleGrid");
@@ -24744,7 +24746,9 @@ function timedScriptAssetLabel(asset, index) {
       pipelineScheduleGridRecords = result.records;
       pipelineScheduleGridVerified = true;
       renderPipelineScheduleGrid(pipelineScheduleGridRecords);
-      const selected = pipelineScheduleGridRecords.find((row) => row.id === pipelineScheduleSelectedOutputId);
+      const selectedCurrent = pipelineScheduleGridRecords.find((row) => row.id === pipelineScheduleSelectedOutputId);
+      if (selectedCurrent) pipelineScheduleSelectedRecord = selectedCurrent;
+      const selected = pipelineScheduleSelectedRecord;
       if (selected) {
         setPipelineScheduleGridMessage(
           `Selected Platform Output ${pipelineScheduleEntryOutputId(selected)}. Choose a future slot in ${pipelineScheduleWindowLabel()}.`
@@ -24754,6 +24758,8 @@ function timedScriptAssetLabel(asset, index) {
       if (!isCurrent()) return;
       pipelineScheduleGridVerified = false;
       pipelineScheduleGridRecords = [];
+      pipelineScheduleSelectedRecord = null;
+      pipelineScheduleSelectedOutputId = "";
       renderPipelineScheduleGrid([], error?.message || "Schedule view unavailable");
       setPipelineScheduleGridMessage(error?.message || "Could not load that 7-day window.", true);
     }
@@ -24911,7 +24917,8 @@ function timedScriptAssetLabel(asset, index) {
 
   async function savePipelineScheduleFromGrid(outputId, scheduleIso) {
     const id = String(outputId || "").trim();
-    const record = pipelineScheduleGridRecords.find((row) => row.id === id);
+    const record = pipelineScheduleGridRecords.find((row) => row.id === id)
+      || (pipelineScheduleSelectedRecord?.id === id ? pipelineScheduleSelectedRecord : null);
     const profileAtRequest = selectedProfileId;
     const stamp = Date.parse(scheduleIso || "");
     if (!pipelineWorkspaceIsCalendar() || !pipelineScheduleGridVerified || !id || !record || record.do_not_publish !== false || !creativeCanSetSchedule(record)) {
@@ -24951,6 +24958,7 @@ function timedScriptAssetLabel(asset, index) {
       });
       if (profileAtRequest !== selectedProfileId) return;
       const saved = result?.record || { ...record, scheduled_post_date: new Date(stamp).toISOString() };
+      pipelineScheduleSelectedRecord = saved;
       applySavedPipelineSchedule(saved);
       if (activeCreativeOutput?.id === id) {
         activeCreativeOutput = { ...activeCreativeOutput, ...saved };
@@ -24997,6 +25005,7 @@ function timedScriptAssetLabel(asset, index) {
         pipelineScheduleSelectedOutputId = id;
         syncPipelineScheduleSelectionVisual(target);
         const record = pipelineScheduleGridRecords.find((row) => row.id === id);
+        pipelineScheduleSelectedRecord = record || null;
         setPipelineScheduleGridMessage(`Selected Platform Output ${pipelineScheduleEntryOutputId(record)}. Click a future slot or drag it there.`);
       });
       button.addEventListener("dragstart", (event) => {
@@ -25006,6 +25015,7 @@ function timedScriptAssetLabel(asset, index) {
         }
         pipelineScheduleDragOutputId = id;
         pipelineScheduleSelectedOutputId = id;
+        pipelineScheduleSelectedRecord = pipelineScheduleGridRecords.find(row => row.id === id) || null;
         button.classList.add("is-dragging");
         syncPipelineScheduleSelectionVisual(target);
         if (event.dataTransfer) {
@@ -25112,9 +25122,10 @@ function timedScriptAssetLabel(asset, index) {
     const helper = globalThis.PipelineScheduleGrid;
     if (!target || !helper?.sevenDayWindow || !helper?.aggregate || !helper?.slotDate || !helper?.slotKey) return;
 
-    if (pipelineScheduleGridVerified) ensurePipelineBulkRegenerateControl();
+    // Bulk regeneration derives its scope from the paginated content list;
+    // do not expose that partial-scope action in the independent calendar.
     const regenerate = $("pipelineScheduleBulkRegenerate");
-    if (regenerate) regenerate.hidden = !pipelineScheduleGridVerified;
+    if (regenerate) regenerate.hidden = true;
     bindPipelineSchedulePlatformFilters();
     // Render the same anchored window used by Previous/Next 7 days and the schedule-grid API.
     // Using new Date() here reset only the visible headers back to the current week after navigation.
