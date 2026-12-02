@@ -182,11 +182,3 @@ if __name__ == "__main__":
     # reviewed activation release records successful MAE evidence and authorizes launch.
     print("trial3159=PREPARATION_ONLY_NO_PRODUCTION_EXECUTION",flush=True)
     sys.exit(1)
-    # Retain the exact reviewed trial/rollback logic for offline fixtures.
-    try: main()
-    except (Rejected,Ambiguous) as e:
-        print("trial3159_stop="+str(e),flush=True)
-        sys.exit(1)
-    except Exception:
-        print("trial3159_stop=unexpected_failure_reconcile",flush=True)
-        sys.exit(1)
