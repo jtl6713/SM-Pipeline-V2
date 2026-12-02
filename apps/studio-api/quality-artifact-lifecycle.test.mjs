@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
-import {classifyArtifactLifecycle,runArtifactLifecycleCensus,shouldRunArtifactLifecycleCensus,runPrivateFrameEvidenceCensus,runHistoricalDerivativeReconciliation,runRenderHousekeepingEvidence} from "./quality-artifact-lifecycle.mjs";
+import {classifyArtifactLifecycle,runArtifactLifecycleCensus,shouldRunArtifactLifecycleCensus,runPrivateFrameEvidenceCensus,runHistoricalDerivativeReconciliation,runRenderHousekeepingEvidence,runSharedPreviewEvidenceCensus} from "./quality-artifact-lifecycle.mjs";
 const row={id:"fixture",google_drive_file_id:"derivative",file_size_bytes:123,active:true,do_not_use:false,
   created_at:"2026-11-29T12:00:00Z",metadata:{studio_transfer_id:"ITEM4-VARIANT-fixture",
   artifact_lifecycle_v1:{schema_version:1,producer:"item4.platform_variant",artifact_class:"shared_derivative",
@@ -99,4 +99,34 @@ test("QA cannot certify autonomous cleanup from empty, stale or replayed sweeps"
   out=await run();assert.equal(out.status,"private_temp_sweep_stale");assert.equal(out.physical_cleanup_verified,false);
   cleanup.lastSweep.sweptAt=new Date(now+3600000).toISOString();
   assert.equal((await run()).status,"unavailable");
+});
+
+
+test("shared preview census separates valid provenance from legacy and conflicting aliases",async()=>{
+  const key="studio/previews/item4/recRequest/ITEM4-VARIANT-test.jpg";
+  const payload={preview_status:"Ready",preview_r2_key:key,preview_url:"https://media.chicagoshining.com/"+key,
+    transfer_id:"ITEM4-VARIANT-test",production_request_record_id:"recRequest",drive_file_id:"drive1"};
+  const lifecycle={schema_version:1,producer:"item4.preview",artifact_class:"shared_derivative",
+    retention_state:"protected_pending_dependency_verification",provider:"r2",provider_key:key,
+    transfer_id:payload.transfer_id,production_request_record_id:payload.production_request_record_id,
+    source_drive_file_id:"drive1",output_sha256:"a".repeat(64),output_bytes:123,content_type:"image/jpeg",
+    upload_receipt_verified:true,provider_bytes_verified:false};
+  const row=(id,p)=>({airtable_record_id:id,status:"Ready",payload:p});
+  const rows=[row("rec1",{...payload,preview_artifact_lifecycle_v1:lifecycle}),
+    row("rec2",{...payload,preview_artifact_lifecycle_v1:{...lifecycle,output_sha256:"b".repeat(64)}}),
+    row("rec3",payload),row("rec4",{...payload,preview_artifact_lifecycle_v1:{...lifecycle,source_drive_file_id:"other"}})];
+  let calls=0;
+  const result=await runSharedPreviewEvidenceCensus({read:async path=>{calls++;assert.match(path,/^studio_media_transfer_queue\?/);assert.match(path,/limit=24$/);return rows;}});
+  assert.equal(calls,1);assert.equal(result.status,"preview_provenance_inconsistent");
+  assert.equal(result.valid_receipts,2);assert.equal(result.legacy_missing,1);assert.equal(result.invalid_receipts,1);
+  assert.equal(result.distinct_keys,1);assert.equal(result.aliased_rows,4);assert.equal(result.conflicting_keys,1);
+  assert.equal(result.protected,4);assert.equal(result.deleted,0);assert.equal(result.deletion_authority,false);
+  assert.equal(result.provider_bytes_verified,0);assert.equal(result.consumer_release_verified,0);
+  const valid=await runSharedPreviewEvidenceCensus({read:async()=>[rows[0]]});
+  assert.equal(valid.status,"preview_provenance_observed");
+  const legacy=await runSharedPreviewEvidenceCensus({read:async()=>[rows[2]]});
+  assert.equal(legacy.status,"preview_provenance_not_observed");
+  for(const invalid of [async()=>[rows[0],rows[0]],async()=>Array(25).fill(rows[0]),async()=>{throw Error("unavailable");}]){
+    assert.equal((await runSharedPreviewEvidenceCensus({read:invalid})).status,"unavailable");
+  }
 });
