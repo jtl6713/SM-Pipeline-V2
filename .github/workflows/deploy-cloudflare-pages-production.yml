@@ -36,6 +36,7 @@ jobs:
           node --check apps/studio-web/assets/profile-admin-creative.js
           node apps/studio-web/ui-release-contract.mjs
           node --test apps/studio-web/ui-release-contract.test.mjs apps/studio-web/pages-production-deploy-contract.test.mjs
+          node --test apps/studio-api/idea-library-restriction-display.test.mjs
 
 
       - name: Verify Pipeline headings on phone, tablet and desktop
