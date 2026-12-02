@@ -4,7 +4,7 @@ import {ownerReviewedMediaValid} from "./owner-reviewed-media-3096.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 // #3096: owner-authorized rolling recovery of previously approved missed slots; never a new approval.
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
-import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
+import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS,maeScheduleConflicts,maeIsPriorityLocalTime,maeIsBlackoutLocalTime } from "./mae-schedule.mjs";
 export const HISTORICAL_PROOF="Studio_3096_Historical_Qualification";
 export const HISTORICAL_RECEIPT="Studio_3096_Historical_MAE_Receipt";
 export const HISTORICAL_AUTHORIZATION="7264651050";
@@ -84,6 +84,22 @@ export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false}={})
    return deny("historical_media_not_ready");
  return {ok:true};
 }
+// #3159: distinct provenance for an original future schedule lacking a typed mirror.
+export const PREDUE_SCOPE="predue_canonical_future";
+export function isPreDueQualification(p){return p?.scope_source===PREDUE_SCOPE;}
+function preDueProofValid(p){
+ const b=p?.original_history,due=ms(p?.original_scheduled_at),checked=ms(p?.checked_at),approved=ms(p?.original_approval_at);
+ if(!isPreDueQualification(p)||!Object.hasOwn(p,"original_studio_scheduled_at")||p.original_studio_scheduled_at!==null||
+    !b||typeof b!=="object"||Array.isArray(b)||b.SM_Factory_Supabase_Approval_Receipt!=null||
+    b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
+    !Number.isFinite(checked)||!Number.isFinite(due)||!Number.isFinite(approved)||approved>checked||
+    due<=checked+30*60000||due>checked+48*3600000||p.technical?.original_approved_revision!==true||
+    /^held until /i.test(String(b.Studio_Publish_Dispatch_Note||""))||
+    ["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At","Publish_Error_Stage","Publish_Error_Message","Manual_Completion_Status"].some(k=>has(b[k]))||
+    Object.entries(b).some(([k,v])=>/attempt_count$/i.test(k)&&has(v)&&!/^0+$/.test(String(v))))return false;
+ const d=b.Studio_Publish_Dispatch_At;
+ return !has(d)||(Number.isFinite(ms(d))&&ms(d)<=checked-3600000);
+}
 export function historicalEvidence(entry,nowMs,{committed=false}={}){
  const safe=historicalSafety(entry,nowMs,{allowReleasedStoryRetry:!committed});if(!safe.ok)return safe;
  const r=entry.row,b=r.error_messages,p=b[HISTORICAL_PROOF],receipt=b[HISTORICAL_RECEIPT];
@@ -92,7 +108,7 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
     p.historical_nonpublication_proved!==false||p.provider_disposition!=="no_known_success_or_active_operation"||
     !/^[a-f0-9]{40}$/.test(p.source_commit||"")||!/^\d+$/.test(p.workflow_run||"")||
     !Number.isFinite(ms(p.checked_at))||ms(p.checked_at)>nowMs||
-    !Number.isFinite(ms(p.original_scheduled_at))||ms(p.original_scheduled_at)>=ms(p.checked_at)||
+    !Number.isFinite(ms(p.original_scheduled_at))||(isPreDueQualification(p)?!preDueProofValid(p):ms(p.original_scheduled_at)>=ms(p.checked_at))||
     !Number.isFinite(ms(p.original_approval_at))||ms(p.original_approval_at)>ms(p.original_scheduled_at)||
     (p.technical?.original_approved_revision!==true&&!ownerReviewedMediaValid(r,p))||p.technical?.full_decode!==true||
     p.technical?.geometry_duration_audio!==true||p.technical?.source_ownership!==true||
@@ -106,7 +122,9 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
  if(!historicalSame(bag,p.original_history))return deny("historical_attempt_history_changed");
  if(!committed){
    if(receipt||b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
-      ms(r.scheduled_post_date)!==ms(p.original_scheduled_at)||ms(r.scheduled_post_date)>=nowMs||
+      ms(r.scheduled_post_date)!==ms(p.original_scheduled_at)||
+      (isPreDueQualification(p)?(r.studio_scheduled_at!=null||r.publish_hold_set_at||r.publish_hold_released_at||
+        (ms(r.scheduled_post_date)<=nowMs+10*60000&&ms(r.scheduled_post_date)>nowMs-20*60000)):ms(r.scheduled_post_date)>=nowMs)||
       nowMs-ms(p.checked_at)>24*3600000)return deny("historical_original_slot_or_audit_expired");
    return {ok:true,proof:p};
  }
@@ -114,6 +132,7 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
     receipt.authorization_comment!==HISTORICAL_AUTHORIZATION||receipt.output_record_id!==r.airtable_record_id||
     receipt.profile_record_id!==entry.profileId||receipt.platform!==r.platform||receipt.output_type!==r.platform_output_type||
     receipt.qualification_run!==p.workflow_run||receipt.qualification_commit!==p.source_commit||
+    (isPreDueQualification(p)&&receipt.scope_source!==PREDUE_SCOPE)||
     ms(receipt.original_scheduled_at)!==ms(p.original_scheduled_at)||receipt.original_approval_at!==p.original_approval_at||
     !has(receipt.reservation_id)||!has(receipt.owner_operation_id)||
     !Number.isSafeInteger(receipt.fencing_generation)||receipt.fencing_generation<1||
@@ -132,14 +151,23 @@ export function planHistoricalMae(entry,ctx){
     [...laneOccupiedMs,...platformOccupiedMs].some(t=>!Number.isFinite(t))||
     timeZone!==maeNormalizeTimeZone(timeZone)||horizonDays!==maeNormalizeHorizonDays(horizonDays))
    return deny("historical_schedule_context_required");
- const pick=maeScheduleNextSlot({now:new Date(nowMs),timeZone,horizonDays,laneOccupiedMs,platformOccupiedMs,
+ const preventive=isPreDueQualification(e.proof), original=ms(e.proof.original_scheduled_at);
+ const horizon=preventive?Math.min(horizonDays,30):horizonDays;
+ // Reserve the original slot only with sufficient lead and no competing occupancy.
+ const keep=preventive&&original>nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS&&
+   original<=nowMs+horizon*86400000&&maeIsPriorityLocalTime(original,timeZone)&&
+   !maeIsBlackoutLocalTime(original,timeZone)&&!maeScheduleConflicts(original,platformOccupiedMs)&&
+   !maeScheduleConflicts(original,laneOccupiedMs);
+ const pick=keep?{ok:true,iso:new Date(original).toISOString()}:maeScheduleNextSlot({now:new Date(preventive?Math.max(nowMs,original):nowMs),timeZone,horizonDays:horizon,laneOccupiedMs,platformOccupiedMs,
    leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
- if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS)return deny("historical_no_future_mae_capacity");
+ if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS||
+   (preventive&&(ms(pick.iso)<original||ms(pick.iso)>nowMs+horizon*86400000)))return deny("historical_no_future_mae_capacity");
  return {ok:true,scheduled_for:pick.iso,receipt:{version:"3096-historical-mae-v1",authorization_comment:HISTORICAL_AUTHORIZATION,
    output_record_id:entry.row.airtable_record_id,profile_record_id:entry.profileId,platform:entry.row.platform,
    output_type:entry.row.platform_output_type,original_scheduled_at:e.proof.original_scheduled_at,
    original_approval_at:e.proof.original_approval_at,qualification_run:e.proof.workflow_run,qualification_commit:e.proof.source_commit,
-   planned_at:new Date(nowMs).toISOString(),scheduled_for:pick.iso,time_zone:timeZone,historical_nonpublication_proved:false}};
+   planned_at:new Date(nowMs).toISOString(),scheduled_for:pick.iso,time_zone:timeZone,historical_nonpublication_proved:false,
+   ...(preventive?{scope_source:PREDUE_SCOPE}:{})}};
 }
 export function historicalLedgerMatches(entry,lane,receipt){
  if(!receipt||receipt.reservation_id!==scheduleReservationId(entry.row.airtable_record_id,receipt.owner_operation_id)||lane?.ok!==true||lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||
