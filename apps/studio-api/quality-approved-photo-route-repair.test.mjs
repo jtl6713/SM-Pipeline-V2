@@ -23,3 +23,18 @@ test("immutable fence blocks before any read or mutation; disabled switch blocks
  assert.equal((await repairApprovedPhotoRoute({},rid,deps)).reason,"prior_first_send_fence");assert.equal(reads,0);
  assert.equal((await repairApprovedPhotoRoute({STUDIO_3159_PREDUE_PHOTO_REPAIR_DISABLED:"true"},rid,deps)).reason,"predue_repair_disabled");
 });
+
+test("exact source, CAS and durable readback correct metadata without schedule or provider writes",async()=>{
+ let e=fixture(),patches=0,reads=0;const original=structuredClone(e.row),a=original.error_messages.SM_Factory_Supabase_Approval_Receipt;
+ const out=await repairApprovedPhotoRoute({},rid,{preventive:true,now:()=>now,lock:fn=>fn(),fence:async()=>null,read:async()=>{reads++;return structuredClone(e);},verify:async projected=>{assert.equal(projected.row.image_count,1);return true;},rest:async(q,opts)=>{
+  if(q.startsWith("media_assets?"))return [{airtable_record_id:asset,active:true,do_not_use:false,google_drive_file_id:drive,metadata:{rights_status:"Owned",content_profile_airtable_id:profile}}];
+  if(q.startsWith("tiktok_handoff_claims?"))return [];
+  assert.equal(opts.method,"PATCH");assert.match(q,/updated_at=eq\./);patches++;
+  const allowed=["image_count","asset_aspect_family","image_output_selected","tiktok_draft_type","error_messages","updated_at"];
+  assert.deepEqual(Object.keys(opts.body).sort(),allowed.sort());
+  assert.deepEqual(opts.body.error_messages.SM_Factory_Supabase_Approval_Receipt,a);
+  Object.assign(e.row,opts.body);return [{id:e.row.id}];
+ }});
+ assert.equal(out.status,"repaired_metadata");assert.equal(patches,1);assert.equal(reads,3);
+ assert.equal(e.row.scheduled_post_date,original.scheduled_post_date);assert.equal(e.row.studio_scheduled_at,original.studio_scheduled_at);assert.equal(e.row.publish_status,original.publish_status);assert.equal(out.publish_actions,0);assert.equal(out.schedule_actions,0);
+});
