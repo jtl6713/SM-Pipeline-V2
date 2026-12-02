@@ -72,5 +72,52 @@ BEGIN
    OR NOT has_function_privilege('service_role',target::oid,'EXECUTE') THEN RAISE EXCEPTION 'historical CAS grant drift: %',target; END IF;
  END LOOP;
 END $patch$;
+
+-- Keep the original proof immutably available when an unused qualification
+-- expires. This prevents a permanently stranded output, without authorizing
+-- another attempt or changing any approval/calendar/provider state.
+CREATE TABLE IF NOT EXISTS public.studio_3159_predue_qualification_archive(
+ output_id uuid NOT NULL, output_record_id text NOT NULL,
+ checked_at timestamptz NOT NULL, archived_at timestamptz NOT NULL,
+ proof jsonb NOT NULL, PRIMARY KEY(output_id,checked_at)
+);
+ALTER TABLE public.studio_3159_predue_qualification_archive ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.studio_3159_predue_qualification_archive FROM PUBLIC,anon,authenticated;
+GRANT SELECT,INSERT ON public.studio_3159_predue_qualification_archive TO service_role;
+CREATE OR REPLACE FUNCTION public.studio_3159_archive_unused_predue_qualification(p_expected jsonb)
+RETURNS TABLE(id uuid) LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $archive$
+DECLARE expected_keys constant text[]:=ARRAY['id','airtable_record_id','content_profile_id','content_item_id','platform','platform_output_type','updated_at','output_status','review_status','publish_status','publish_method','do_not_publish','auto_publish_enabled','test_run_id','scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','published_at','platform_post_url','platform_publish_response','publish_next_retry_at','asset_set_revision','error_messages','render_status','final_file_url','publish_asset_url','publish_hold_reason','publish_hold_released_at','publish_hold_set_at','output_number','content_item_airtable_id','studio_output_type','aspect_ratio','output_title','output_caption','studio_preview_url','selected_assets','render_clip_list','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode','platform_publish_response_text','publish_retry_eligible','ig_carousel_status','fb_publish_status','tiktok_draft_status','youtube_stage','assets_ready_count'];
+ observed public.platform_outputs%ROWTYPE; locked_row public.platform_outputs%ROWTYPE; proof jsonb;
+BEGIN
+ IF jsonb_typeof(p_expected) IS DISTINCT FROM 'object' OR NOT(p_expected ?& expected_keys)
+ OR EXISTS(SELECT 1 FROM jsonb_object_keys(p_expected) k WHERE NOT(k=ANY(expected_keys)))
+ OR octet_length(p_expected::text)>262144 THEN RETURN; END IF;
+ observed:=jsonb_populate_record(NULL::public.platform_outputs,p_expected);
+ IF observed.id IS NULL THEN RETURN; END IF;
+ SELECT o.* INTO locked_row FROM public.platform_outputs o WHERE o.id=observed.id FOR UPDATE;
+ IF NOT FOUND OR EXISTS(SELECT 1 FROM unnest(expected_keys) k WHERE to_jsonb(locked_row)->k IS DISTINCT FROM to_jsonb(observed)->k) THEN RETURN; END IF;
+ proof:=locked_row.error_messages->'Studio_3096_Historical_Qualification';
+ IF NOT public.studio_3159_predue_proof_valid(proof) OR (proof->>'checked_at')::timestamptz>=now()-interval '24 hours'
+ OR locked_row.error_messages ? 'Studio_3096_Historical_MAE_Receipt'
+ OR proof->'original_history' IS DISTINCT FROM locked_row.error_messages-'Studio_3096_Historical_Qualification'
+ OR (proof->>'original_scheduled_at')::timestamptz IS DISTINCT FROM locked_row.scheduled_post_date
+ OR proof->>'output_record_id' IS DISTINCT FROM locked_row.airtable_record_id
+ OR locked_row.studio_scheduled_at IS NOT NULL OR locked_row.publish_hold_set_at IS NOT NULL OR locked_row.publish_hold_released_at IS NOT NULL
+ OR locked_row.publish_hold_reason IS NOT NULL OR locked_row.published_at IS NOT NULL OR locked_row.platform_post_url IS NOT NULL
+ OR locked_row.review_status IS DISTINCT FROM 'Approved' OR locked_row.output_status IS DISTINCT FROM 'Approved for Publishing'
+ OR locked_row.publish_method IS DISTINCT FROM 'Automated' OR locked_row.do_not_publish IS DISTINCT FROM false
+ OR locked_row.auto_publish_enabled IS DISTINCT FROM true OR locked_row.publish_retry_eligible IS FALSE OR locked_row.test_run_id IS NOT NULL
+ OR proof->'media' IS DISTINCT FROM (SELECT jsonb_object_agg(k,to_jsonb(locked_row)->k) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) k)
+ THEN RETURN; END IF;
+ INSERT INTO public.studio_3159_predue_qualification_archive(output_id,output_record_id,checked_at,archived_at,proof)
+ VALUES(locked_row.id,locked_row.airtable_record_id,(proof->>'checked_at')::timestamptz,now(),proof)
+ ON CONFLICT DO NOTHING;
+ IF NOT FOUND THEN RETURN; END IF;
+ RETURN QUERY UPDATE public.platform_outputs o SET error_messages=proof->'original_history',updated_at=now()
+ WHERE o.id=locked_row.id RETURNING o.id;
+END;$archive$;
+REVOKE ALL ON FUNCTION public.studio_3159_archive_unused_predue_qualification(jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_3159_archive_unused_predue_qualification(jsonb) TO service_role;
+
 NOTIFY pgrst,'reload schema';
 COMMIT;
