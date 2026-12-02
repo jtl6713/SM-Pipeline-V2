@@ -1,3 +1,4 @@
+import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
@@ -620,6 +621,7 @@ import {
   libraryProfileScopeFormula,
   resolveLibraryScopeProfileId,
   assetLibraryFilterFormula,
+  promoteStudioAssetToDrive,
   deferItem4MakeHardening,
   item4EnsureR2StudioExactSourceGuard,
   item4EnsureP3StudioSourceAuthority,
@@ -7881,7 +7883,12 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
           (phrase ? libraryNameHasPhrase(f(record, "Asset Name"), phrase)
             : queryTokens.some(token => ideaLibrarySearchHit(ideaLibraryHaystack(record), token)))) {
         restricted.push({ name: String(f(record, "Asset Name") || "Unnamed asset"),
-          reasons: describeRestrictedIdeaAsset(record.fields) });
+          reasons: describeRestrictedIdeaAsset(record.fields),
+          ...(ownerMayOverride(authorization) && overrideReviewFields(record.fields, profileId)
+            ? { override_asset_id: record.id, override_revision: f(record, "Asset_Revision") } : {}),
+          ...(ownerMayOverride(authorization) && f(record, "Existing_Overlay_Override")?.state === "preparing"
+            ? { override_pending: true } : {}),
+        });
       }
       continue;
     }
@@ -7967,6 +7974,55 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
   });
 }
 /*__STUDIO_WORKER_END:getIdeaLibrarySuggestions__*/
+
+export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId) {
+  if (!ownerMayOverride(authorization)) throw new HttpError(403,"Owner permission required");
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env)!=="supabase" || studioPhase6WriteSource(env)!=="supabase")
+    throw new HttpError(503,"Existing photo override requires canonical Supabase storage");
+  const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
+  const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+  const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+  if (!idea || idea.id!==ideaId || !profileId ||
+      firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
+    throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  const profile=await resolveWorkingContentProfile(env,authorization,profileId);
+  if(!profile || profile.id!==profileId)throw new HttpError(403,"Asset profile unavailable");
+  const loadOriginal=async row=>{
+    const runner=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+    const secret=String(env.PIPELINE_RUNNER_SHARED_SECRET||"");
+    if(!runner||!secret)throw new HttpError(503,"Protected original review is unavailable");
+    const res=await fetch(runner+"/jobs/studio-existing-photo-review/"+encodeURIComponent(row.google_drive_file_id),{
+      headers:{"X-Pipeline-Secret":secret},redirect:"error",signal:AbortSignal.timeout(25000),
+    });
+    if(!res.ok)throw new HttpError(503,"Private original could not be verified");
+    const mime=String(res.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
+    if(!/^image\/(jpeg|png|webp|gif|avif|bmp|x-ms-bmp)$/.test(mime))throw new HttpError(409,"Original is not a supported photo");
+    const bytes=await res.arrayBuffer();
+    if(!bytes.byteLength||bytes.byteLength>25*1024*1024||bytes.byteLength!==Number(row.file_size_bytes))
+      throw new HttpError(409,"Original size changed or exceeds limit");
+    return {bytes,mime};
+  };
+  try {
+    if(request.method==="GET"){
+      const {row}=await readOverrideAsset(env,{assetId,profileId},supabaseRest);
+      if(!overlayOnlyHold(row,profileId))throw new HttpError(409,"This asset does not have an overrideable overlay-only hold");
+      const original=await loadOriginal(row);
+      return new Response(original.bytes,{headers:{...corsHeaders(request,env),"Content-Type":original.mime,
+        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+    }
+    if(request.method!=="POST")throw new HttpError(405,"Method not allowed");
+    let input;try{input=await request.json()}catch{throw new HttpError(400,"Valid confirmation required")}
+    const result=await executeOwnerPhotoOverride(env,{assetId,profileId,
+      profileName:String(f(profile,"Profile_Name")||""),authorization,input},{
+      rest:supabaseRest,loadOriginal,prepare:args=>promoteStudioAssetToDrive(env,args),
+    });
+    return respond(request,env,result);
+  } catch(error) {
+    if(error instanceof HttpError)throw error;
+    throw new HttpError(Number(error?.status)||503,Number(error?.status)?error.message:"Existing photo override could not be confirmed");
+  }
+}
+/*__STUDIO_WORKER_END:reviewOrOverrideExistingIdeaPhoto__*/
 
 export function ideaLibraryRejectReason(record, { allowVideo = false, allowLowQuality = false, approvedStoryboard = false } = {}) {
   const mediaClass = String(f(record, "Media_Class") || "").trim().toLowerCase();
