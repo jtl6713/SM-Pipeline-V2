@@ -61,3 +61,42 @@ class TestLocalWatchdog(unittest.TestCase):
         (self.root/w.PACKAGE/w.MANIFEST).write_text(json.dumps(self.manifest))
         with self.assertRaisesRegex(ValueError,"deployment_unverified"):
             w.run_once(self.root,process=lambda *a,**kw:self.fail("child started"))
+
+    def test_protected_release_opt_in_and_host_kill_switch(self):
+        env={"SUPABASE_URL":w.PROJECT}
+        def requested():
+            return w.activation_requested(self.root,environ=env,platform="nt")
+        self.assertFalse(requested())  # old packages remain off
+        self.manifest["local_catchup_enabled"]=True
+        marker=self.root/w.PACKAGE/w.MANIFEST
+        marker.write_text(json.dumps(self.manifest))
+        self.assertTrue(requested())
+        self.assertFalse(w.activation_requested(self.root,environ=env,platform="posix"))
+        env[w.FLAG]="false"
+        self.assertFalse(requested())
+        env[w.FLAG]="invalid"
+        self.assertFalse(requested())
+        env.pop(w.FLAG)
+        self.manifest["qualification_enabled"]=False
+        marker.write_text(json.dumps(self.manifest))
+        self.assertFalse(requested())
+        self.manifest["qualification_enabled"]=True
+        self.manifest["local_catchup_enabled"]="true"
+        marker.write_text(json.dumps(self.manifest))
+        self.assertFalse(requested())
+        marker.write_bytes(b"x"*16385)
+        self.assertFalse(requested())
+        marker.write_text("{broken")
+        self.assertFalse(requested())
+        env[w.FLAG]="true"  # preserve the explicit existing host opt-in
+        self.assertTrue(requested())
+        env["SUPABASE_URL"]="https://wrong.invalid"
+        self.assertFalse(requested())
+
+    def test_release_opt_in_does_not_bypass_deployed_source_fence(self):
+        self.manifest["local_catchup_enabled"]=True
+        (self.root/w.PACKAGE/w.MANIFEST).write_text(json.dumps(self.manifest))
+        (self.root/w.PACKAGE/w.CORE).write_bytes(b"tampered")
+        self.assertTrue(w.activation_requested(self.root,environ={"SUPABASE_URL":w.PROJECT},platform="nt"))
+        with self.assertRaisesRegex(ValueError,"hash_mismatch"):
+            w.run_once(self.root,process=lambda *a,**kw:self.fail("child started"))

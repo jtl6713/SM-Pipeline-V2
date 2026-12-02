@@ -1024,7 +1024,14 @@ try {
         if ($QualificationEnabled) {
             $QualificationEnabled = ((Get-Content -LiteralPath $HeartbeatMarker -Raw).Trim() -eq '3159-durable-heartbeat-v1') -and ((Get-Content -LiteralPath $QualificationMarker -Raw).Trim() -eq '3159-predue-correction-v1')
         }
-        @{schema_version=1;source_commit=$ResolvedCommit;qualification_enabled=[bool]$QualificationEnabled;sha256=$QualificationHashes} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $QualificationDir 'source-manifest.json') -Encoding UTF8
+        # Separate reviewed opt-in: ordinary heartbeat/qualification releases never
+        # implicitly enable the independent Windows consumer.
+        $CatchupMarker = Join-Path $TempWorktree 'deploy\3159-local-qualification-catchup-enabled.txt'
+        $CatchupEnabled = $false
+        if ($QualificationEnabled -and (Test-Path -LiteralPath $CatchupMarker -PathType Leaf)) {
+            $CatchupEnabled = ((Get-Content -LiteralPath $CatchupMarker -Raw).Trim() -ceq '3159-local-catchup-v1')
+        }
+        @{schema_version=1;source_commit=$ResolvedCommit;qualification_enabled=[bool]$QualificationEnabled;local_catchup_enabled=[bool]$CatchupEnabled;sha256=$QualificationHashes} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $QualificationDir 'source-manifest.json') -Encoding UTF8
     }
 
     $SourceFiles = @(Get-DeployableSourceFiles -Root $SourceRoot -RuntimeDirs $Config.RuntimeDirs)
