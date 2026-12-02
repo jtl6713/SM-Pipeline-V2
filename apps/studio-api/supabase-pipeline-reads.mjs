@@ -2448,9 +2448,58 @@ export async function listSupabasePipelineTitleSearch(env, { profileAirtableId, 
   };
 }
 
-export async function listSupabaseScheduleGrid(env, { profileAirtableId, startIso, endIso } = {}) {
+export async function listSupabaseScheduleGrid(env, { profileAirtableId, startIso, endIso, strict = false } = {}) {
   const profileId = await resolveSupabaseProfileId(env, profileAirtableId);
   if (!profileId) return { records: [], profileMissing: true };
+  // The restored workspace reads the complete selected-profile window, not
+  // the content list page or legacy 500-row calendar projection.
+  if (strict) {
+    const start = encodeURIComponent(startIso);
+    const end = encodeURIComponent(endIso);
+    const range = `or=(and(scheduled_post_date.gt.${start},scheduled_post_date.lt.${end}),and(platform.eq.YouTube,youtube_scheduled_publish_at.gt.${start},youtube_scheduled_publish_at.lt.${end}))`;
+    const select = "id,airtable_record_id,output_number,platform,output_title,format,platform_output_type,studio_output_type,scheduled_post_date,youtube_scheduled_publish_at,studio_scheduled_at,publish_status,output_status,review_status,render_status,do_not_publish,published_at,platform_post_url,content_items(airtable_record_id,content_number,content_title)";
+    const rows = [];
+    const size = 500;
+    for (let offset = 0; offset <= 6000; offset += size) {
+      const batch = await supabaseRest(env, `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false&test_run_id=is.null&${range}&select=${select}&order=scheduled_post_date.asc.nullslast,id.asc&limit=${size}&offset=${offset}`);
+      if (!Array.isArray(batch)) throw new Error("Schedule grid returned an invalid page");
+      if (rows.length + batch.length > 6000) throw new Error("Schedule grid exceeds safety ceiling");
+      rows.push(...batch);
+      if (batch.length < size) {
+        const records = rows.map(flattenOutputRow).map(row => {
+          const uploadedYoutube = String(row.platform || "").toLowerCase() === "youtube"
+            && (row.output_status === "Published" || row.publish_status === "Published" || Boolean(row.published_at) || Boolean(row.platform_post_url));
+          const scheduled = uploadedYoutube && row.youtube_scheduled_publish_at
+            ? row.youtube_scheduled_publish_at : row.scheduled_post_date;
+          return {
+            id: row.airtable_record_id || row.id,
+            output_id: row.output_number,
+            platform: row.platform,
+            output_title: row.output_title,
+            content_item_id: row.content_item_airtable_id,
+            content_id: row.content_number,
+            content_title: row.content_title || row.output_title,
+            scheduled_post_date: scheduled,
+            youtube_scheduled_publish_at: row.youtube_scheduled_publish_at,
+            studio_scheduled_at: row.studio_scheduled_at,
+            publish_status: row.publish_status,
+            output_status: row.output_status,
+            review_status: row.review_status,
+            render_status: row.render_status,
+            do_not_publish: row.do_not_publish,
+            published_at: row.published_at,
+            platform_post_url: row.platform_post_url,
+            format: row.format,
+            platform_output_type: row.platform_output_type,
+            studio_output_type: row.studio_output_type,
+          };
+        }).filter(row => row.id && Date.parse(row.scheduled_post_date) > Date.parse(startIso)
+          && Date.parse(row.scheduled_post_date) < Date.parse(endIso));
+        return { profileMissing: false, records: stripDeletedDuplicateOutputRecords(records) };
+      }
+    }
+    throw new Error("Schedule grid completeness could not be verified");
+  }
   const rows = await supabaseRest(
     env,
     `platform_outputs?content_profile_id=eq.${profileId}`

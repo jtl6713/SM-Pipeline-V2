@@ -1874,6 +1874,32 @@ export async function listOutputScheduleGrid(request, env, url, authorization) {
     throw new HttpError(400, "Schedule grid range cannot exceed 8 days");
   }
 
+  // The explicit calendar workspace must never consult the retired Airtable
+  // fallback, including on refresh or after a manual schedule change.
+  if (String(url.searchParams.get("source") || "").trim().toLowerCase() === "supabase") {
+    const read = async () => {
+      const grid = await listSupabaseScheduleGrid(env, {
+        profileAirtableId: profile.id,
+        startIso: new Date(startMs - 1000).toISOString(),
+        endIso: new Date(endMs).toISOString(),
+        strict: true,
+      });
+      if (grid.profileMissing) throw new HttpError(503, "Supabase calendar profile unavailable");
+      return {
+        ok: true,
+        start: new Date(startMs).toISOString(),
+        end: new Date(endMs).toISOString(),
+        records: grid.records,
+        profile: mapStudioContentProfile(profile),
+        read_source: "supabase",
+      };
+    };
+    const fresh = ["1", "true", "yes"].includes(String(url.searchParams.get("fresh") || "").trim().toLowerCase());
+    const body = fresh ? await read()
+      : await studioReadCoalesce(`schedule-grid-supabase:${profile.id}:${startMs}:${endMs}`, 25000, read);
+    return respond(request, env, body);
+  }
+
   // fresh=1 (UI during schedule regen) bypasses Supabase + coalesce so the calendar
   // paints Airtable times that regen just wrote. Supabase write-through can lag.
   const forceFresh = ["1", "true", "yes"].includes(String(url.searchParams.get("fresh") || "").trim().toLowerCase())
