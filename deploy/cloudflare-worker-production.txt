@@ -1914,3 +1914,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-02 UTC — #3743 selected-profile Factory Quality Agent API: isolate batch/census reads, project exact authorized-profile counts, preserve unknown states. Protected Worker deployment and live verification required.
 
 2026-12-02: #3096 #10711 exact approved native-gallery MAE admission release; #3747 green, production migration verified, existing first-send and reservation safeguards preserved.
+
+2026-12-02 UTC — #3159/#3096 deploy merged #3755 (f7a4b6c763dde698d5f882d8174dbfff83075117), all 20 exact-head CI workflows passed. Prevent known blocked expired pre-due proofs from consuming recovery ticks while preserving locked CAS, approval, provider fences, lane leases and reservation authority. Priority live observation: #7776 Chicago Facebook Story due 22:40Z, and #5779 overdue. No direct schedule or output writes; require independent genuine committed MAE receipt and matching canonical clocks.
