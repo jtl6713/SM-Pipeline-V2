@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1128-idea-library-restrictions";
+  const BUILD_ID = "item4-0.6.1129-existing-photo-override";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -16475,6 +16475,62 @@ function timedScriptAssetLabel(asset, index) {
     if (selectNone) selectNone.checked = ideaLibrarySelected.size === 0;
   }
 
+  async function reviewAndOverrideExistingIdeaPhoto(item, button) {
+    const ideaId = activeIdea?.id;
+    if (!ideaId || !item?.override_asset_id || !item?.override_revision) return;
+    const path = "/api/ideas/" + encodeURIComponent(ideaId) + "/library-overlay-override/" + encodeURIComponent(item.override_asset_id);
+    button.disabled = true;
+    let imageUrl = "";
+    let dialog;
+    try {
+      const response = await fetch(apiBase + withStudioProfile(path), {
+        method:"GET",credentials:"same-origin",cache:"no-store",signal:abortSignalWithTimeout(30000),
+      });
+      const mime = String(response.headers.get("Content-Type") || "").split(";")[0].toLowerCase();
+      if (!response.ok || !/^image\/(jpeg|png|webp|gif|avif|bmp|x-ms-bmp)$/.test(mime))
+        throw new Error("Original review unavailable. No restriction was changed.");
+      const bytes = await response.arrayBuffer();
+      if (!bytes.byteLength || bytes.byteLength > 25*1024*1024) throw new Error("Original is not a bounded photo");
+      const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))].map(v=>v.toString(16).padStart(2,"0")).join("");
+      imageUrl = URL.createObjectURL(new Blob([bytes],{type:mime}));
+      dialog = document.createElement("dialog");
+      dialog.setAttribute("aria-label","Review restricted original");
+      dialog.style.cssText = "max-width:min(92vw,640px);max-height:90vh;overflow:auto;padding:20px;border-radius:12px;color:var(--text,#222);background:var(--surface,#fff);";
+      dialog.innerHTML = '<h3>Review / Override</h3><p></p><img alt="Original photograph" style="width:100%;max-height:42vh;object-fit:contain"><p>This action releases only the recorded visual screening hold on this asset. The original is preserved. Studio will prepare and classify the photo before selection.</p><label>Reason for override<textarea required minlength="8" maxlength="500" rows="3" style="display:block;width:100%"></textarea></label><p><label><input type="checkbox"> I confirm I have permission to use this photograph, including any visible third-party branding.</label></p><p role="status"></p><button type="button" data-cancel>Cancel</button> <button type="button" data-confirm>Confirm override</button>';
+      dialog.querySelector("p").textContent = String(item.name || "") + " — " + (item.reasons || []).join("; ");
+      dialog.querySelector("img").src = imageUrl;
+      const reason = dialog.querySelector("textarea"), rights = dialog.querySelector("input"), confirm = dialog.querySelector("[data-confirm]"), status = dialog.querySelector("[role=status]"), cancel=dialog.querySelector("[data-cancel]");
+      confirm.disabled=true;
+      const ready=()=>{confirm.disabled=!(rights.checked&&reason.value.trim().length>=8&&reason.value.trim().length<=500);};
+      reason.addEventListener("input",ready);rights.addEventListener("change",ready);
+      cancel.addEventListener("click",()=>dialog.close());
+      document.body.appendChild(dialog);
+      await new Promise(resolve=>{
+        dialog.addEventListener("close",resolve,{once:true});
+        confirm.addEventListener("click",async()=>{
+          if(activeIdea?.id!==ideaId||!rights.checked||reason.value.trim().length<8){status.textContent="Reopen the Idea to review this asset.";return;}
+          confirm.disabled=true;cancel.disabled=true;reason.disabled=true;rights.disabled=true;
+          status.textContent="Preparing the verified original…";
+          const guard=e=>e.preventDefault();dialog.addEventListener("cancel",guard);
+          try {
+            const result=await api(path,{method:"POST",retries:1,timeoutMs:180000,body:JSON.stringify({confirmed:true,rights_confirmed:true,reason:reason.value.trim(),expected_revision:item.override_revision,source_sha256:digest})});
+            status.textContent=result.message || "Override saved; classification pending.";
+            if(activeIdea?.id===ideaId)await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
+          } catch(error) {
+            status.textContent=(error?.message||"Override could not be confirmed") + " Refresh the search to check the saved state; do not repeat an unconfirmed preparation.";
+          } finally {
+            dialog.removeEventListener("cancel",guard);cancel.textContent="Close";cancel.disabled=false;
+          }
+        });
+        dialog.showModal();
+      });
+    } catch(error) {
+      setManageMessage(error?.message||"Unable to review the original","error-text");
+    } finally {
+      dialog?.remove();if(imageUrl)URL.revokeObjectURL(imageUrl);button.disabled=false;
+    }
+  }
+
   function renderIdeaLibraryPicker() {
     const grid = $("ideaLibraryGrid");
     const hint = $("ideaLibraryPickerHint");
@@ -16492,7 +16548,8 @@ function timedScriptAssetLabel(asset, index) {
     );
     if (operatorSearch && ideaLibraryRestrictionPack?.items?.length) {
       const restricted = ideaLibraryRestrictionPack.items;
-      grid.insertAdjacentHTML("beforeend", `<div class="idea-library-block"><p class="idea-library-section">Restricted matches — unavailable for selection</p><ul>${restricted.map(item => `<li>${escapeHtml(String(item.name || "Unnamed asset"))}: ${escapeHtml((Array.isArray(item.reasons) ? item.reasons : []).join("; ") || "Review required")}</li>`).join("")}</ul></div>`);
+      grid.insertAdjacentHTML("beforeend", `<div class="idea-library-block"><p class="idea-library-section">Restricted matches — unavailable for selection</p><ul>${restricted.map((item,i) => `<li>${escapeHtml(String(item.name || "Unnamed asset"))}: ${escapeHtml((Array.isArray(item.reasons) ? item.reasons : []).join("; ") || "Review required")} ${item.override_pending ? `<span>Override preparation unconfirmed — review required</span>` : item.override_asset_id ? `<button type="button" data-overlay-review-index="${i}">Review / Override</button>` : ""}</li>`).join("")}</ul></div>`);
+      grid.querySelectorAll("[data-overlay-review-index]").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();void reviewAndOverrideExistingIdeaPhoto(restricted[Number(button.dataset.overlayReviewIndex)],button);}));
     }
     if (hint) {
       const checked = ideaLibrarySelected.size;
