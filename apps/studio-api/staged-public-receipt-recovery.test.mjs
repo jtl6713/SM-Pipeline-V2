@@ -33,7 +33,7 @@ test("#3096 overdue exact saved receipts take precedence over already published 
  readSource:async k=>k===id?source:{...source,row:{...source.row,id:oldId}},
  verifyRemote:async row=>{gets.push(row.id);return {...receipt,verified_public:false};},lock:async(_,fn)=>fn()};
  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"unverified_no_write");
- assert.deepEqual(gets,[id]);assert.equal(queries.length,2);assert.ok(queries[1].includes("scheduled_post_date=lte."));
+ assert.deepEqual(gets,[id]);assert.equal(queries.length,3);assert.ok(queries[2].includes("scheduled_post_date=lte."));
  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"budget_used");assert.deepEqual(gets,[id]);
 });
 test("#3096 unavailable or oversized priority census fails closed before provider GET",async()=>{
@@ -44,7 +44,7 @@ test("#3096 unavailable or oversized priority census fails closed before provide
  }
 });
 
-const fbNow=Date.parse("2026-12-02T22:30:00Z");
+const fbNow=Date.parse("2026-12-02T23:30:00Z");
 function fbFixture(x=FBS4_SCOPE[0]){
  const fields={Content_Profile:[x.profile],Platform:"Facebook",Platform_Output_Type:"Facebook Reel",FB_Slideshow_Meta_Video_ID:x.video,Platform_Post_ID:x.video};
  return {entry:{profileId:x.profile,row:{id:"uuid",airtable_record_id:x.id,output_number:x.n,content_profile_id:x.uuid,content_item_airtable_id:x.item,platform:"Facebook",platform_output_type:"Facebook Reel",output_status:"Approved for Publishing",review_status:"Approved",publish_status:"Publishing",render_status:"Rendered",publish_method:"Automated",auto_publish_enabled:true,publish_retry_eligible:true,do_not_publish:false,fb_publish_status:"Publishing Slideshow Reel",scheduled_post_date:x.slot,studio_scheduled_at:x.slot,error_messages:{FB_Slideshow_Status:"Reel Processing",FB_Slideshow_Meta_Video_ID:x.video,Platform_Post_ID:x.video,Review_Decision_At:x.approval,Publish_Attempt_Count:1,Studio_Publish_Dispatch_Count:2}}},source:{profile_id:x.profile,row:{id:x.id,fields}}};
@@ -71,5 +71,19 @@ test("#3096 processing or wrong page membership cannot mark a Reel published",as
    const data=path.endsWith("/video_reels")?{data:[{id:"987654321"}]}:path.endsWith("/"+x.video)?{id:x.video,status:{video_status:"ready",publishing_phase:{status:state==="processing"?"in_progress":"complete"}},permalink_url:"/reel/"+x.video,created_time:x.slot}:{id:"123456789"};
    return {ok:true,status:200,json:async()=>data};};
   assert.equal((await verifyExactFbs4Receipt(source.row,{settings:{FACEBOOK_PAGE_ACCESS_TOKEN:"test"},expectedPageId:"123456789",fetcher,now:()=>fbNow})).verified_public,false);
+ }
+});
+
+test("#3096 future matching saved Reel uses verified source identity, not hard-coded output list",async()=>{
+ const old=FBS4_SCOPE[0],x={...old,n:12001,id:"rec12345678901238",item:"rec12345678901239",video:"3456789012345678"};
+ const {entry,source}=fbFixture(x);Object.assign(source.row.fields,{Content_Item:[x.item],Output_ID:x.n,Review_Decision_At:x.approval,Scheduled_Post_Date:x.slot,FB_Slideshow_Status:"Reel Processing",Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Status:"Publishing"});
+ const fetcher=async(url,opts)=>{assert.equal(opts.method,"GET");const path=new URL(url).pathname;
+ const data=path.endsWith("/video_reels")?{data:[{id:x.video}]}:path.endsWith("/"+x.video)?{id:x.video,status:{video_status:"ready",publishing_phase:{status:"complete"}},permalink_url:"/reel/"+x.video,created_time:x.slot}:{id:"123456789"};
+ return {ok:true,status:200,json:async()=>data};};
+ const receipt=await verifyExactFbs4Receipt(source.row,{settings:{FACEBOOK_PAGE_ACCESS_TOKEN:"test"},expectedPageId:"123456789",fetcher,now:()=>fbNow});
+ assert.equal(receipt.verified_public,true);
+ assert.equal(exactFbs4Patch(entry,source,receipt,fbNow).ok,true);
+ for(const change of [{Content_Item:["rec12345678901240"]},{Content_Profile:["rec12345678901241"]},{Output_ID:12002},{Scheduled_Post_Date:"2026-12-03T10:00:00Z"},{Review_Decision_At:"2026-12-02T12:00:00Z"},{Platform_Post_ID:"999999999"},{Review_Status:"Rejected"}]){
+  assert.equal(exactFbs4Patch(entry,{...source,row:{...source.row,fields:{...source.row.fields,...change}}},receipt,fbNow).ok,false);
  }
 });

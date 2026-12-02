@@ -1,9 +1,10 @@
-// #3096: three original saved Facebook Reels. GET only, no provider mutation.
+// #3096: verified existing Facebook Reel receipts across four production profiles. GET only.
 // Existing staged receipt scheduler owns the one shared tick and output lock.
 export const FBS4_SCOPE=Object.freeze([
  {n:6280,id:"recX2fAYt7yRQKxKQ",profile:"recF7UAn0LkMZZrWZ",uuid:"aa4b857d-e588-46aa-97ba-77cdd3c25dff",item:"recaf3DmI6ZRPSyTi",video:"2560515601026146",approval:"2026-10-19T19:22:22.301Z",slot:"2026-12-02T13:30:00.000Z"},
  {n:6560,id:"recgFstBJp5oXvxOg",profile:"recF7UAn0LkMZZrWZ",uuid:"aa4b857d-e588-46aa-97ba-77cdd3c25dff",item:"recvWiHGDP6LHMmKO",video:"1194942583202176",approval:"2026-10-19T19:53:13.022Z",slot:"2026-12-02T19:30:00.000Z"},
- {n:6948,id:"rec0vOX47bfL0vZ5h",profile:"recpNlNn6U6eq0M9r",uuid:"65e9071a-d2fd-4898-88a4-111bf8a3bfb5",item:"recZCyrGNrChc4EUb",video:"1693469802158258",approval:"2026-10-20T13:12:09.825Z",slot:"2026-12-02T16:30:00.000Z"}
+ {n:6948,id:"rec0vOX47bfL0vZ5h",profile:"recpNlNn6U6eq0M9r",uuid:"65e9071a-d2fd-4898-88a4-111bf8a3bfb5",item:"recZCyrGNrChc4EUb",video:"1693469802158258",approval:"2026-10-20T13:12:09.825Z",slot:"2026-12-02T16:30:00.000Z"},
+ {n:6959,id:"rec70DG1kSVZsnsHL",profile:"recpNlNn6U6eq0M9r",uuid:"65e9071a-d2fd-4898-88a4-111bf8a3bfb5",item:"recn4lLoxh6PvzIbB",video:"1558585046185494",approval:"2026-10-20T13:12:20.914Z",slot:"2026-12-02T21:30:00.000Z"}
 ]);
 const scope=new Map(FBS4_SCOPE.map(x=>[x.id,x]));
 const ms=v=>Date.parse(String(v??""));
@@ -11,14 +12,33 @@ const sameTime=(a,b)=>Number.isFinite(ms(a))&&ms(a)===ms(b);
 const val=(row,key)=>String(row?.fields?.[key]??"").trim();
 const present=v=>v!=null&&v!==false&&!["","null","{}","[]"].includes(typeof v==="object"?JSON.stringify(v):String(v).trim());
 const deny=reason=>({ok:false,reason});
+const profiles=Object.freeze({"recF7UAn0LkMZZrWZ":"aa4b857d-e588-46aa-97ba-77cdd3c25dff","recpNlNn6U6eq0M9r":"65e9071a-d2fd-4898-88a4-111bf8a3bfb5","recT2rbKX3MF7cVFU":"3d0d5221-9e53-4513-972c-67b70963a97d","recgtK8Z7eNADNtVy":"63c2e81b-0cd1-423d-a033-11366e69bdee"});
+const rid=v=>/^rec[A-Za-z0-9]{14}$/.test(String(v||""));
+// Derive only from the authenticated canonical shaped row. Fixed original
+// canaries remain pinned. A generic candidate requires exact saved IDs,
+// original approval and due schedule, and the current verified content chain.
+function sourceCandidate(s){
+ const pinned=scope.get(s?.id);if(pinned)return pinned;
+ const profile=s?.fields?.Content_Profile,item=s?.fields?.Content_Item;
+ const n=Number(val(s,"Output_ID")),video=val(s,"FB_Slideshow_Meta_Video_ID"),approval=val(s,"Review_Decision_At"),slot=val(s,"Scheduled_Post_Date");
+ if(!rid(s?.id)||!Array.isArray(profile)||profile.length!==1||!Object.hasOwn(profiles,profile[0])||
+  !Array.isArray(item)||item.length!==1||!rid(item[0])||!Number.isSafeInteger(n)||n<=0||
+  !/^\d{6,35}$/.test(video)||val(s,"Platform_Post_ID")!==video||
+  !Number.isFinite(ms(approval))||!Number.isFinite(ms(slot))||ms(approval)>ms(slot)||
+  val(s,"Platform")!=="Facebook"||val(s,"Platform_Output_Type")!=="Facebook Reel"||
+  val(s,"FB_Slideshow_Status")!=="Reel Processing"||val(s,"Review_Status")!=="Approved"||
+  val(s,"Output_Status")!=="Approved for Publishing"||val(s,"Publish_Status")!=="Publishing")return null;
+ return {n,id:s.id,profile:profile[0],uuid:profiles[profile[0]],item:item[0],video,approval,slot};
+}
+
 const exactLink=(value,id)=>{
  try{const u=new URL(String(value||""),"https://www.facebook.com");if(u.protocol!=="https:"||!["facebook.com","www.facebook.com","m.facebook.com"].includes(u.hostname)||u.username||u.password||u.port)return null;
  if(new RegExp("^/reel/"+id+"/?$").test(u.pathname))return u.href;
  return null;}catch{return null;}
 };
 export function fbs4ExactBlock(entry,source,now){
- const r=entry?.row,s=source?.row,b=r?.error_messages,x=scope.get(r?.airtable_record_id);
- if(!x||!b||!s||s.id!==x.id||r.output_number!==x.n||entry.profileId!==x.profile||source.profile_id!==x.profile||s.fields?.Content_Profile?.[0]!==x.profile||
+ const r=entry?.row,s=source?.row,b=r?.error_messages,x=sourceCandidate(s);
+ if(!x||!b||!s||r.airtable_record_id!==x.id||s.id!==x.id||r.output_number!==x.n||entry.profileId!==x.profile||source.profile_id!==x.profile||s.fields?.Content_Profile?.[0]!==x.profile||
   r.content_profile_id!==x.uuid||r.content_item_airtable_id!==x.item||r.platform!=="Facebook"||r.platform_output_type!=="Facebook Reel"||
   val(s,"Platform")!=="Facebook"||val(s,"Platform_Output_Type")!=="Facebook Reel"||
   r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||r.publish_status!=="Publishing"||r.render_status!=="Rendered"||r.publish_method!=="Automated"||
@@ -38,7 +58,7 @@ export function fbs4ExactBlock(entry,source,now){
 // Account-scoped Graph GET only. Exact page membership AND completed publishing
 // phase AND provider-returned concrete permalink/time; ready alone never qualifies.
 export async function verifyExactFbs4Receipt(row,{settings={},expectedPageId,fetcher=fetch,now=Date.now}={}){
- const x=scope.get(row?.id),page=String(expectedPageId||""),token=String(settings.FACEBOOK_PAGE_ACCESS_TOKEN||"").trim();
+ const x=sourceCandidate(row),page=String(expectedPageId||""),token=String(settings.FACEBOOK_PAGE_ACCESS_TOKEN||"").trim();
  const no=evidence=>({verified_public:false,verified_delivery:false,ownership_verified:false,platform:"Facebook",evidence,read_only:true});
  if(!x||row.fields?.Content_Profile?.[0]!==x.profile||val(row,"Platform")!=="Facebook"||
     val(row,"Platform_Output_Type")!=="Facebook Reel"||val(row,"Platform_Post_ID")!==x.video||val(row,"FB_Slideshow_Meta_Video_ID")!==x.video||
@@ -76,7 +96,7 @@ export async function verifyExactFbs4Receipt(row,{settings={},expectedPageId,fet
 }
 export function exactFbs4Patch(entry,source,receipt,now){
  const blocked=fbs4ExactBlock(entry,source,now);if(blocked)return deny(blocked);
- const r=entry.row,x=scope.get(r.airtable_record_id),checked=ms(receipt?.checked_at),published=ms(receipt?.published_at),url=exactLink(receipt?.permalink,x.video);
+ const r=entry.row,x=sourceCandidate(source.row),checked=ms(receipt?.checked_at),published=ms(receipt?.published_at),url=exactLink(receipt?.permalink,x.video);
  if(receipt?.platform!=="Facebook"||receipt.profile_id!==x.profile||receipt.remote_id!==x.video||
     receipt.verified_public!==true||receipt.verified_delivery!==true||receipt.ownership_verified!==true||
     receipt.evidence!=="owned_page_exact_reel_complete_phase_provider_permalink_time"||!/^\d{6,35}$/.test(String(receipt.account_id||""))||
@@ -89,7 +109,7 @@ export function exactFbs4Patch(entry,source,receipt,now){
  return {ok:true,body:{output_status:"Published",publish_status:"Published",published_at:receipt.published_at,platform_post_url:url,publish_retry_eligible:false,fb_publish_status:"Published",updated_at:new Date(now).toISOString(),error_messages:bag}};
 }
 
-export function isExactFbs4(row){return val(row,"Platform")==="Facebook"&&scope.has(row.id);}
+export function isExactFbs4(row){return val(row,"Platform")==="Facebook"&&!!sourceCandidate(row);}
 export async function readExactFbs4(env,source,readSettings){
  const no=evidence=>({verified_public:false,verified_delivery:false,ownership_verified:false,evidence});
  let settings;
