@@ -48,8 +48,9 @@ def test_exact_owner_overlay_receipt_preserves_other_exclusions():
         "Google Drive File ID": "prepared123", "Content_Profile": ["recChicago"],
         "Potential_Match_Notes": "QA-ASSET-THIRD-PARTY-OVERLAY: OPERATOR_OVERRIDE; prepared_drive_id=prepared123; evidence retained.",
         "Existing_Overlay_Override": {"state": "completed", "asset_id": "recGeneva03",
-            "profile_id": "recChicago", "prepared_drive_id": "prepared123", "rights_confirmed": True},
-        "Active": True, "Do_Not_Use": False}}
+            "profile_id": "recChicago", "prepared_drive_id": "prepared123", "rights_confirmed": True,
+            "prepared_bytes": 1024, "prepared_sha256": "a" * 64},
+        "Rights_Status": "Owned", "File_Size_Bytes": 1024, "Active": True, "Do_Not_Use": False}}
     result = respect_owner_overlay_override(fields, current)
     assert result["Exclusion_Reasons"] == ["Low Quality", "Wrong Subject"]
     assert reconcile_raw_photo_eligibility(result)["Raw_Source_Eligibility"] == "Needs Review"
@@ -61,3 +62,8 @@ def test_exact_owner_overlay_receipt_preserves_other_exclusions():
     current["fields"]["Do_Not_Use"] = False
     hard = {**fields, "Raw_Source_Eligibility": "Ineligible"}
     assert respect_owner_overlay_override(hard, current) == hard
+
+    advisory = {**fields, "Raw_Source_Eligibility": "Needs Review", "Exclusion_Reasons": ["Watermarked/Branded"]}
+    assert respect_owner_overlay_override(advisory, current)["Raw_Source_Eligibility"] == "Eligible"
+    current["fields"]["File_Size_Bytes"] = 1025
+    assert respect_owner_overlay_override(advisory, current) == advisory
