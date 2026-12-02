@@ -214,7 +214,7 @@
     const failureMarkup =
       verificationMarkup +
       (censusOk
-        ? '<p class="factory-batch-quality-heading">Unresolved output failures ' + (scopedProfile ? 'for this profile: ' : 'across all profiles: ') +
+        ? '<p class="factory-batch-quality-heading">' + (scopedProfile ? 'Unresolved output failures for this profile: ' : 'Unresolved output failures across all profiles: ') +
           (Number(failures.count) || 0) + '</p>'
         : '<p class="factory-batch-quality-unavailable">Failed-output Quality Agent status unavailable. Unresolved output count is unknown; do not treat this as zero.</p>') +
       recoveryProgressMarkup() +
