@@ -515,6 +515,20 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now,historic
 
 // Up to two sequential distinct-lane reservations per five-minute window, no provider calls. The exact
 // original authenticated approval is retained; pending commits are never replayed.
+// Independent profile locks are stronger than distinct platform lanes: the
+// existing Factory profile claim is shared by all platforms in that profile.
+// The opt-in wave never admits archive-special cases or duplicate profiles.
+export function selectMaeProfileWave(batch,eligible,limit=4){
+  if(!Array.isArray(batch)||!batch.length||!eligible(batch[0]))return [];
+  const profiles=new Set(),ids=new Set(),wave=[];
+  for(const candidate of batch){
+    const profile=candidate?.entry?.profileId,id=candidate?.id;
+    if(!RECORD_ID.test(profile||"")||!RECORD_ID.test(id||"")||profiles.has(profile)||ids.has(id)||!eligible(candidate))continue;
+    profiles.add(profile);ids.add(id);wave.push(candidate);
+    if(wave.length>=Math.min(4,Math.max(1,limit)))break;
+  }
+  return wave;
+}
 export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now()),finalizePending=(id,opts)=>finalizeHistoricalPendingMae(env,id,opts)}={}) {
   const maxBatch=env.STUDIO_3159_MAE_SINGLE_TRANSACTION==="true"?1:env.STUDIO_3096_MAE_BATCH_DISABLED==="true"?2:8;
   const scanLimit=120;
@@ -934,6 +948,40 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   // Start the mutation budget after discovery. Keep the immutable five-minute
   // tick and the same serial lane/transaction guards; discovery is not a write.
   const executionStarted=now();
+  // #3159 controlled opt-in: a single existing immutable tick can launch one
+  // independent transaction per profile. All claims and revalidation happen
+  // before launch; after this wave, never enter the serial tail or replay.
+  // Existing output/profile leases, atomic lane occupancy and CAS remain final
+  // authorities. An ambiguous transaction cannot authorize more work.
+  if(env.STUDIO_3159_MAE_PROFILE_WAVE_ENABLED==="true"&&maxBatch===8){
+    const wave=selectMaeProfileWave(selectedBatch,c=>!c.historical||(generalizedFor(c.entry)&&!historicalReleasedStoryRetry(c.entry.row)));
+    const healthyWindow=()=>sourceOk()&&healthy()&&now()>=executionStarted&&now()-executionStarted<30000&&Math.floor(now()/300000)===slot;
+    if(wave.length>1&&healthyWindow()){
+      const ready=[selected],deferrals=[];
+      for(const candidate of wave.slice(1)){
+        if(!healthyWindow())break;
+        try{
+          const fresh=(await read([candidate.id])).get(candidate.id);
+          if(!fresh||fresh.profileId!==candidate.entry.profileId||fresh.row.platform!==candidate.entry.row.platform||
+             fresh.row.id!==candidate.entry.row.id||fresh.row.updated_at!==candidate.entry.row.updated_at||
+             historicalFor(fresh)!==candidate.historical||!evidenceFor(fresh,now()).ok||!selectorFor(fresh).ok||
+             !laneEnabled(fresh.profileId,fresh.row.platform)||
+             outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform}),generalizedFor(fresh)?"generalized":candidate.historical).reason!=="reservation_lane_available"||
+             await bucket.get("studio/state/initial-publish-fence/v1/"+candidate.id+".json")||!healthyWindow()){
+            deferrals.push({output:candidate.entry.row.output_number,reason:"profile_wave_revalidation_blocked"});continue;
+          }
+          if(!await claim(prefix+"checked/"+candidate.id+"/"+hour+".json",{id:candidate.id,hour}))continue;
+          ready.push({...candidate,entry:fresh});
+        }catch{deferrals.push({output:candidate.entry.row.output_number,reason:"profile_wave_revalidation_unavailable"});break;}
+      }
+      if(!healthyWindow())return {status:"deferred",reason:"profile_wave_window_closed",...diagnostics,committed_count:0,batch_preflight_deferrals:deferrals};
+      // No subsequent transaction starts after these independent admissions.
+      const results=await Promise.all(ready.map(candidate=>attempt(candidate)));
+      return {...results[0],...diagnostics,profile_wave:true,profile_wave_width:ready.length,
+        batch_attempts:results,batch_preflight_deferrals:deferrals,committed_count:results.filter(x=>x.status==="rescheduled").length,
+        discovery_ms:executionStarted-at,execution_budget_ms:30000};
+    }
+  }
   const first=await attempt(selected);
   const response={...first,...diagnostics,discovery_ms:executionStarted-at,committed_count:first.status==="rescheduled"?1:0};
   // One immutable global tick owner, serial transactions: distinct lanes first,

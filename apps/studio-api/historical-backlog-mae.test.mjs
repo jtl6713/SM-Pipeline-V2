@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -333,4 +333,12 @@ test("released Story exception is scheduling-only and exact; committed publishin
  for(const mutate of [r=>r.output_number=11197,r=>r.error_messages.Publish_Started_At="2026-11-01T00:00:00Z",r=>r.error_messages.Studio_3096_Released_Music_Resolution_v1.proof.music_signal_proven=false,r=>r.publish_hold_reason="new hold",r=>r.error_messages[HISTORICAL_PROOF].technical.sha256=["0".repeat(64)]]){
    const changed=structuredClone(row);mutate(changed);assert.equal(historicalEvidence(exact(changed),at).ok,false);
  }
+});
+
+test("#3159 profile wave never overlaps the shared Factory profile lease or special recovery",()=>{
+ const make=(i,p,eligible=true)=>({id:"rec"+String(i).repeat(14),entry:{profileId:"rec"+String(p).repeat(14)},eligible});
+ const candidates=[make(1,1),make(2,1),make(3,2),make(4,3,false),make(5,3),make(6,4),make(7,5)];
+ assert.deepEqual(selectMaeProfileWave(candidates,x=>x.eligible).map(x=>x.id),[candidates[0],candidates[2],candidates[4],candidates[5]].map(x=>x.id));
+ assert.deepEqual(selectMaeProfileWave([candidates[3],...candidates],x=>x.eligible),[]);
+ assert.equal(selectMaeProfileWave(candidates,x=>x.eligible,2).length,2);
 });
