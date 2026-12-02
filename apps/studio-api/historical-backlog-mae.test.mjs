@@ -421,3 +421,22 @@ test("#3159 opt-in cron launches independent profiles once, with no serial tail 
  assert.equal(result.committed_count,3);assert.equal(result.batch_attempts.filter(x=>x.status==="transaction_unconfirmed_no_replay").length,1);
  await runOutageMaeRebookCron(env,deps);assert.equal(attempts.length,4);
 });
+
+test("preventive planning uses configured 30, 60 and 90 day bounds",()=>{
+ const r=fixture(),slot="2026-11-30T17:30:00Z",p=r.error_messages[HISTORICAL_PROOF];
+ r.scheduled_post_date=slot;r.studio_scheduled_at=null;r.youtube_scheduled_publish_at=null;
+ delete r.error_messages.Publish_Attempt_Count;
+ p.scope_source="predue_canonical_future";p.version="3159-predue-qualification-v1";p.authorization_scope="3159-prevention-owner-directive";delete p.authorization_comment;p.original_studio_scheduled_at=null;p.original_scheduled_at=slot;
+ p.original_history=Object.fromEntries(Object.entries(r.error_messages).filter(([k])=>k!==HISTORICAL_PROOF));
+ const e=entry(r);
+ for(const [gapDay,horizon] of [[15,30],[45,60],[75,90]]){
+   // Saturate every other day at hourly intervals; this excludes overflow too.
+   const occupied=Array.from({length:92*24},(_,i)=>at+i*3600000).filter(t=>Math.floor((t-at)/86400000)!==gapDay);
+   const ctx={...context,horizonDays:horizon,platformOccupiedMs:occupied,laneOccupiedMs:occupied};
+   const result=planHistoricalMae(e,ctx);
+   assert.equal(result.ok,true,result.reason);assert.ok(Date.parse(result.scheduled_for)<=at+horizon*86400000);
+   if(horizon>30){assert.ok(Date.parse(result.scheduled_for)>at+(horizon-30)*86400000);
+     assert.equal(planHistoricalMae(e,{...ctx,horizonDays:horizon-30}).ok,false);}
+ }
+ assert.equal(planHistoricalMae(e,{...context,horizonDays:91}).ok,false);
+});
