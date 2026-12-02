@@ -2,6 +2,7 @@
 // schedule, provider retry, or broad legacy mutation callback exists here.
 import { recoveryBlock,receiptBlock,recoverySnapshot } from "./exception-recovery-autonomous.mjs";
 import { overdueMaeExactSelector } from "./overdue-mae-recovery.mjs";
+import {FBS4_SCOPE,fbs4ExactBlock,exactFbs4Patch} from "./fbs4-exact-receipt-3096.mjs";
 const prefix="studio/state/3159-public-receipts/v1/";
 const FIVE=300000,HOUR=3600000;
 const idOk=id=>/^rec[A-Za-z0-9]{14}$/.test(String(id||""));
@@ -11,6 +12,7 @@ const str=(row,key)=>String(row?.fields?.[key]??"").trim();
 const empty=v=>v==null||v==="";
 export function stagedReceiptPatch(entry,source,receipt,now){
   const r=entry?.row,s=source?.row;
+  if(r?.platform==="Facebook")return exactFbs4Patch(entry,source,receipt,now);
   const deny=reason=>({ok:false,reason});
   if(!r||!s||!idOk(r.airtable_record_id)||s.id!==r.airtable_record_id||
     entry.profileId!==source.profile_id||s.fields?.Content_Profile?.[0]!==entry.profileId||
@@ -74,7 +76,8 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
     .replace("order=updated_at.asc,airtable_record_id.asc","order=scheduled_post_date.asc,airtable_record_id.asc");
   let inspected=0;
   const seen=new Set();
-  for(const inventory of [priority,query]){
+  const fbs4="platform_outputs?airtable_record_id=in.("+FBS4_SCOPE.map(x=>x.id).join(",")+")&output_status=eq.Approved%20for%20Publishing&publish_status=eq.Publishing&published_at=is.null&select=airtable_record_id&order=scheduled_post_date.asc&limit=3";
+  for(const inventory of [fbs4,priority,query]){
   const rows=await rest(inventory);
   if(!Array.isArray(rows)||rows.length>40)throw Error("staged_receipt_inventory_unavailable");
   for(const item of rows){
@@ -88,7 +91,7 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
       result=await lock(id,async()=>{
         const entry=await read(id),source=await readSource(id);
         if(!entry?.row||source?.row?.id!==id||entry.profileId!==source.profile_id)return {status:"skipped"};
-        const block=recoveryBlock(source.row,now());
+        const block=entry.row.platform==="Facebook"?fbs4ExactBlock(entry,source,now()):recoveryBlock(source.row,now());
         if(block)return {status:"skipped",reason:block};
         if(entry.row.output_status==="Published"&&entry.row.publish_status==="Published"&&entry.row.published_at&&entry.row.platform_post_url)
           return {status:"skipped"};
