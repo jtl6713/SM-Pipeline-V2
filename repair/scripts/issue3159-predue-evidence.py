@@ -14,6 +14,11 @@ def load_core(path, allow_qualification=False, allow_heartbeat=False):
     q.request=readonly
     return q
 
+def approved_caption_ready(r):
+    # Match historicalSafety's downstream nonblank output_caption contract.
+    # Do not substitute parent text or generate a new, unapproved caption.
+    return isinstance(r.get("output_caption"),str) and bool(r["output_caption"].strip())
+
 def corrective_candidate(r,now,due):
     b=r.get("error_messages") or {}
     if r.get("studio_scheduled_at") is not None or r.get("publish_hold_set_at") or r.get("publish_hold_released_at") or r.get("publish_retry_eligible") is False:return False
@@ -30,7 +35,7 @@ def route(reason):
         return "quality_media_repair"
     if reason in {"known_remote_or_active_operation","saved_response_requires_reconciliation","local_provider_operation_requires_reconciliation","recent_operation_requires_reconciliation","rolling_tiktok_handoff_requires_reconciliation","rolling_tiktok_existing_handoff_requires_reconciliation","rolling_manual_completion","provider_cooldown"}:
         return "provider_reconciliation"
-    if reason in {"original_approval_invalid","original_approval_timestamp_required","frozen_identity_changed","canonical_revision_changed","not_exact_upcoming_slot","original_parent_identity_changed","hold_disable_or_publication","independent_quality_or_provider_hold"}:
+    if reason in {"approved_caption_missing","original_approval_invalid","original_approval_timestamp_required","frozen_identity_changed","canonical_revision_changed","not_exact_upcoming_slot","original_parent_identity_changed","hold_disable_or_publication","independent_quality_or_provider_hold"}:
         return "approval_or_schedule_owner"
     return "verification_required"
 
@@ -165,6 +170,7 @@ def run_admitted(q,args,healthy,observed,GoogleDriveClient):
             parent=q.one("content_items",{"id":"eq."+r["content_item_id"]},"id,airtable_record_id,extras")
             q.require(r.get("content_item_airtable_id")==parent["airtable_record_id"],"original_parent_identity_changed")
             q.require(r["render_status"] in {"Rendered","Native Photo Route"},"media_not_ready")
+            q.require(approved_caption_ready(r),"approved_caption_missing")
             hashes=q.gallery(r,g,target["profile_id"]) if r["render_status"]=="Native Photo Route" else q.video(r,parent,g,approved)
             latest=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
             q.require(all(latest.get(k)==r.get(k) for k in q.CAS),"canonical_revision_changed")
@@ -218,6 +224,10 @@ if __name__=="__main__":
             except ValueError:pass
             else:raise AssertionError("unsafe future evidence candidate admitted")
         assert route("approved_target_duration_mismatch")=="quality_media_repair"
+        assert route("approved_caption_missing")=="approval_or_schedule_owner"
+        for caption in (None,""," \t\n"):
+            assert not approved_caption_ready({"output_caption":caption})
+        assert approved_caption_ready({"output_caption":"Approved original caption"})
         same={"scheduled_post_date":slot,"studio_scheduled_at":"2026-12-02T12:00:00+00:00","platform_output_type":"YouTube Short","final_file_url":"present"}
         assert worklist([same],at)==[]
         missing={**same,"platform_output_type":"Facebook Photo Set","selected_assets":None,"render_clip_list":None}
