@@ -1,3 +1,4 @@
+import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
@@ -7868,11 +7869,22 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     ),
   });
   const ranked = [];
+  const restricted = [];
   for (const record of records) {
     if (candidateOnly && firstLinkedRecordId(f(record, "Content_Profile")) !== profileId) continue;
     const eligible = ideaLibraryIsEligibleImage(record, { allowLowQuality: true })
       || (includeVideo && ideaLibraryIsEligibleVideo(record));
-    if (!eligible) continue;
+    if (!eligible) {
+      // Exact authorized candidate scope, explicit operator search only. Never return
+      // these records as selectable matches or expose their media URLs/identifiers.
+      if (candidateOnly && operatorSearch &&
+          (phrase ? libraryNameHasPhrase(f(record, "Asset Name"), phrase)
+            : queryTokens.some(token => ideaLibrarySearchHit(ideaLibraryHaystack(record), token)))) {
+        restricted.push({ name: String(f(record, "Asset Name") || "Unnamed asset"),
+          reasons: describeRestrictedIdeaAsset(record.fields) });
+      }
+      continue;
+    }
     if (phrase) {
       const name = f(record, "Asset Name");
       if (!libraryNameHasPhrase(name, phrase)) continue;
@@ -7943,6 +7955,12 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
       scan_limit: scanLimit,
       place_filter_active: !operatorSearch && filterKeys.length > 0,
     },
+    ...(candidateOnly && operatorSearch ? {
+      restricted_count: restricted.length,
+      restricted: restricted.sort((a, b) => libraryNameSort(a.name, b.name)).slice(0, 200),
+      selectable_count: ranked.length,
+      search_scan_may_be_truncated: records.length >= scanLimit,
+    } : {}),
     // Typed search never auto-suggests — every hit is an unchecked match for the operator.
     suggested: operatorSearch ? [] : capped.filter((row) => row.preselected),
     matches: operatorSearch ? capped : capped.filter((row) => !row.preselected),
