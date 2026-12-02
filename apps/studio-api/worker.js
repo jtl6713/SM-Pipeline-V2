@@ -11,7 +11,7 @@ import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 import { runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
-import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence} from "./predue-readiness.mjs";
+import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
@@ -4927,11 +4927,14 @@ export default {
           healthy:capacityHealthy(),disabled:env.STUDIO_PREDUE_READINESS_DISABLED==="true"})){
         ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"predue",async()=>{
           const args={read:path=>adminHoldSupabaseRest(env,path),bucket:env.STUDIO_MEDIA,healthy:capacityHealthy};
+          let qualification;
+          try{qualification=await runQualificationWatchdog(args);}catch{qualification={status:"unavailable",alert:true,reason:"watchdog_failed"};}
+          if(qualification.alert)console.warn("3159_QUALIFICATION_HEARTBEAT",JSON.stringify(qualification));
           const readiness=await runPreDueReadiness(args);
           // Same lease; one extra narrow scalar read, no provider or output writes.
           let crossing;
           try{crossing=await runPreDueCrossingEvidence(args);}catch{crossing={status:"unavailable",reason:"crossing_read_failed"};}
-          return {...readiness,crossing};
+          return {...readiness,crossing,qualification};
         },{healthy:capacityHealthy}).then(result=>console.info("3159_PREDUE_READINESS",JSON.stringify(result)))
           .catch(()=>console.warn("3159_PREDUE_READINESS unavailable")));
       }
