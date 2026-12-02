@@ -275,6 +275,20 @@ while ((Get-Date) -lt $deadline) {
     try {
         $resp = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 2
         if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 300) {
+            if ($Service -eq 'pipeline-runner') {
+                # A Python venv launcher may spawn a separate listener. An
+                # incumbent or orphan must never satisfy the new launch's health.
+                $p.Refresh()
+                if ($p.HasExited) { throw 'runner launch process exited' }
+                $owners = @(Get-NetTCPConnection -LocalPort $cfg.Port -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+                $owned = $owners.Count -eq 1
+                foreach ($owner in $owners) {
+                    $child = Get-CimInstance Win32_Process -Filter "ProcessId=$owner" -ErrorAction Stop
+                    if (-not $child -or $child.CreationDate -lt $p.StartTime.AddSeconds(-1) -or
+                        ($owner -ne $p.Id -and $child.ParentProcessId -ne $p.Id)) { $owned = $false }
+                }
+                if (-not $owned) { throw 'runner listener is not owned by this launch' }
+            }
             $healthy = $true
             break
         }
