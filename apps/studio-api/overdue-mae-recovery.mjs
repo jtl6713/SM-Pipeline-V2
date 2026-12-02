@@ -591,6 +591,7 @@ export async function archiveUnusedPreDueQualification(env,id,{now=Date.now}={},
 // Independent profile locks are stronger than distinct platform lanes: the
 // existing Factory profile claim is shared by all platforms in that profile.
 // The opt-in wave never admits archive-special cases or duplicate profiles.
+export const MAE_PROFILE_WAVE_RELEASE = Object.freeze({enabled:true,marker:"3159-mae-profile-wave-trial-on-v1"});
 export function selectMaeProfileWave(batch,eligible,limit=4){
   if(!Array.isArray(batch)||!batch.length||!eligible(batch[0]))return [];
   const profiles=new Set(),ids=new Set(),wave=[];
@@ -602,7 +603,7 @@ export function selectMaeProfileWave(batch,eligible,limit=4){
   }
   return wave;
 }
-export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now()),finalizePending=(id,opts)=>finalizeHistoricalPendingMae(env,id,opts)}={}) {
+export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled=env.STUDIO_3159_MAE_PROFILE_WAVE_ENABLED==="true",now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now()),finalizePending=(id,opts)=>finalizeHistoricalPendingMae(env,id,opts)}={}) {
   const maxBatch=env.STUDIO_3159_MAE_SINGLE_TRANSACTION==="true"?1:env.STUDIO_3096_MAE_BATCH_DISABLED==="true"?2:8;
   const scanLimit=120;
   const bodyCasFor=row=>env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"&&outageMaeBodyCasSupported(row);
@@ -1111,7 +1112,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   // before launch; after this wave, never enter the serial tail or replay.
   // Existing output/profile leases, atomic lane occupancy and CAS remain final
   // authorities. An ambiguous transaction cannot authorize more work.
-  if(env.STUDIO_3159_MAE_PROFILE_WAVE_ENABLED==="true"&&maxBatch===8){
+  if(profileWaveEnabled===true&&maxBatch===8){
     const wave=selectMaeProfileWave(selectedBatch,c=>!isPreDueQualification(c.entry.row.error_messages?.[HISTORICAL_PROOF])&&(!c.historical||(generalizedFor(c.entry)&&!historicalReleasedStoryRetry(c.entry.row))));
     const healthyWindow=()=>sourceOk()&&healthy()&&now()>=executionStarted&&now()-executionStarted<30000&&Math.floor(now()/300000)===slot;
     if(wave.length>1&&healthyWindow()){
