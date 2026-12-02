@@ -4,7 +4,7 @@ import { ownerMayOverride, overlayOnlyHold, validateOwnerOverrideInput, executeO
 const id="recGenevaPhoto03", profile="recChicago12345", drive="sourceOriginal03", prepared="preparedPhoto03";
 const owner={authenticated:true,authorized:true,role:"Owner",permissions:{tenant_admin:true,production_configure:true},user:{record_id:"recOwner123"}};
 const bytes=new TextEncoder().encode("original photo fixture").buffer;
-const row=()=>({airtable_record_id:id,asset_name:"Geneva 03.webp",active:true,do_not_use:true,asset_status:"Available",media_class:"Image",asset_role:"Raw Photo",mime_type:"image/webp",google_drive_file_id:drive,file_size_bytes:bytes.byteLength,updated_at:"2026-12-02T12:00:00.000Z",metadata:{content_profile_airtable_id:profile,drive_access_status:"Private",rights_status:"Owned",raw_source_eligibility:"Ineligible",exclusion_reasons:["Watermarked/Branded"],potential_match_notes:"QA-ASSET-THIRD-PARTY-OVERLAY: BLOCKED [watermark]; evidence"}});
+const row=()=>({airtable_record_id:id,asset_name:"Geneva 03.webp",active:true,do_not_use:true,asset_status:"Available",media_class:"Image",asset_role:"Raw Photo",mime_type:"image/webp",google_drive_file_id:drive,file_size_bytes:bytes.byteLength,updated_at:"2026-12-02T12:00:00.000Z",metadata:{content_profile_airtable_id:profile,drive_access_status:"Private",rights_status:"Owned",intake_batch_id:"2026-11-29-22-AssetIntake",classification_status:"Needs Classification",raw_source_eligibility:"Ineligible",exclusion_reasons:["Watermarked/Branded"],potential_match_notes:"QA-ASSET-THIRD-PARTY-OVERLAY: BLOCKED [watermark]; evidence"}});
 
 test("only authenticated owner and exact overlay-only profile are allowed",()=>{
   assert.equal(ownerMayOverride(owner),true);
@@ -34,11 +34,12 @@ async function fixture({mismatch=false,prepareError=false}={}){
     assert.equal(options.method,"PATCH");
     assert.ok(path.includes("updated_at=eq."+encodeURIComponent(current.updated_at)));
     current={...current,...options.body};patches++;return [structuredClone(current)];
-  },loadOriginal:async()=>({bytes,mime:"image/webp"}),prepare:async opts=>{
+  },review:async()=>({source_drive_id:drive,file_size_bytes:bytes.byteLength,mime_type:"image/webp",sha256:sha}),prepare:async opts=>{
     uploads++;assert.equal(current.do_not_use,true);assert.equal(current.metadata.existing_overlay_override.state,"preparing");
-    assert.equal(opts.overrideOverlayHold,true);assert.equal(opts.skipSourceMaster,true);
+    assert.equal(opts.source_drive_id,drive);assert.equal(opts.expected_sha256,sha);assert.equal(opts.asset_id,id);assert.equal(opts.profile_id,profile);
     if(prepareError)throw new Error("lost response");
-    return {google_drive_file_id:prepared,mime_type:"image/webp",file_size_bytes:bytes.byteLength,watermarked:true,provenance_screen:{operator_override:true,decision:"clean"}};
+    current={...current,updated_at:"2026-12-02T12:01:00.000Z",metadata:{...current.metadata,existing_overlay_override:{...current.metadata.existing_overlay_override,state:"prepared",prepared_drive_id:prepared,prepared_sha256:"b".repeat(64),prepared_mime:"image/webp",prepared_bytes:bytes.byteLength,watermarked:true}}};
+    return {source_drive_id:drive,source_sha256:sha,google_drive_file_id:prepared,mime_type:"image/webp",file_size_bytes:bytes.byteLength,watermarked:true,provenance_screen:{operator_override:true,decision:"clean"}};
   }};
   const run=()=>executeOwnerPhotoOverride({}, {assetId:id,profileId:profile,profileName:"ChicagoShining",authorization:owner,input},deps);
   return {run,get:()=>({current,uploads,patches})};
