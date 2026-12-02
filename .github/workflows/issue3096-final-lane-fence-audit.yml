@@ -22,7 +22,7 @@ jobs:
           s=Path('.github/workflows/issue3096-final-lane-fence-audit.yml').read_text()
           assert 'initial-publish-fence/v1/' in s
           assert 'STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST' in s
-          assert 'exact_9_scope_required' in s
+          assert 'exact_10_scope_required' in s
           assert 'STUDIO_SCHEDULE_RESERVATIONS' in s
           assert 'read_only' in s
           print('exact_fence_lane_audit_static=PASS')
@@ -66,8 +66,8 @@ jobs:
           assert len(buckets)==1
           enabled=plain.get('STUDIO_SCHEDULE_RESERVATION_AUTHORITY_ENABLED')=='true'
           lanes=set(x.strip() for x in (plain.get('STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST') or '').split(','))
-          exact=[[6619,"recf1almgDV30Tc4q","recpNlNn6U6eq0M9r","instagram"],[10969,"rec1PDreUDoe2AcPV","recpNlNn6U6eq0M9r","tiktok"],[11273,"recxjRtOZuOZ99tbP","recF7UAn0LkMZZrWZ","tiktok"],[11290,"rec3F6LNZkkmK5SSm","recpNlNn6U6eq0M9r","tiktok"],[11297,"recWfsVeWDnoUFak6","recF7UAn0LkMZZrWZ","tiktok"],[11300,"receQNUVE3DTuSXBc","recT2rbKX3MF7cVFU","tiktok"],[11350,"rec6px0VU7uH6fhOv","recT2rbKX3MF7cVFU","tiktok"],[11356,"recjaCnVYiLseBuJc","recgtK8Z7eNADNtVy","tiktok"],[11362,"rec2ZMMGUS5wnBY6A","recpNlNn6U6eq0M9r","tiktok"]]
-          assert len(exact)==9 and len({x[1] for x in exact})==9,'exact_9_scope_required'
+          exact=[[7776,"recgUlap4wGpYuCGA","recT2rbKX3MF7cVFU","facebook"],[6619,"recf1almgDV30Tc4q","recpNlNn6U6eq0M9r","instagram"],[10969,"rec1PDreUDoe2AcPV","recpNlNn6U6eq0M9r","tiktok"],[11273,"recxjRtOZuOZ99tbP","recF7UAn0LkMZZrWZ","tiktok"],[11290,"rec3F6LNZkkmK5SSm","recpNlNn6U6eq0M9r","tiktok"],[11297,"recWfsVeWDnoUFak6","recF7UAn0LkMZZrWZ","tiktok"],[11300,"receQNUVE3DTuSXBc","recT2rbKX3MF7cVFU","tiktok"],[11350,"rec6px0VU7uH6fhOv","recT2rbKX3MF7cVFU","tiktok"],[11356,"recjaCnVYiLseBuJc","recgtK8Z7eNADNtVy","tiktok"],[11362,"rec2ZMMGUS5wnBY6A","recpNlNn6U6eq0M9r","tiktok"]]
+          assert len(exact)==10 and len({x[1] for x in exact})==10,'exact_10_scope_required'
           # Account token cannot read R2 REST objects (403). Resolve the exact
           # production R2 binding and use a short-lived, scoped HEAD-only helper.
           import pathlib,secrets,subprocess,tempfile
@@ -92,7 +92,9 @@ jobs:
                 if(!res.ok)throw Error('lane_unverified');
                 const lane=await res.json();
                 if(lane.ok!==true||lane.schema!=='studio.schedule-reservation-lane.1'||lane.lane?.content_profile_id!==profile||lane.lane?.platform!==platform)throw Error('lane_identity_unverified');
-                rows.push({output:n,fence_observation:h?'present':'not_found',checked_this_hour:!!checked,quarantine:!!lane.quarantine,lane_busy:!!lane.lock?.owner_operation_id,exact_active:lane.active_reservation?.platform_output_record_id===rid,exact_committed:!!lane.recent_reservations?.some(x=>x.platform_output_record_id===rid)});}
+                const exactPrior=(lane.recent_reservations||[]).filter(x=>x.platform_output_record_id===rid);
+                const prior=n===7776?exactPrior.map(x=>({scheduled_iso:typeof x.scheduled_iso==='string'?x.scheduled_iso:null,committed_timestamp:typeof x.committed_timestamp==='string'?x.committed_timestamp:null,fencing_generation:Number.isSafeInteger(x.fencing_generation)?x.fencing_generation:null,output_type_matches:x.output_type==='Facebook Story',content_item_matches:x.content_item_id==='recwG1vBJSayisIrm',reservation_identity_matches:typeof x.reservation_id==='string'&&x.reservation_id.startsWith(rid+'::')})):undefined;
+                rows.push({output:n,prior,fence_observation:h?'present':'not_found',checked_this_hour:!!checked,quarantine:!!lane.quarantine,lane_busy:!!lane.lock?.owner_operation_id,exact_active:lane.active_reservation?.platform_output_record_id===rid,exact_committed:!!lane.recent_reservations?.some(x=>x.platform_output_record_id===rid)});}
               catch{rows.push({output:n,fence_observation:'unverified'});}
             }
             return Response.json({read_only:true,rows},{headers:{'Cache-Control':'no-store'}});
