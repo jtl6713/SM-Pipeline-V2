@@ -27,6 +27,10 @@ export function classifyPreDue(row,at){
   if(Number.isFinite(dispatch)&&dispatch<due-24*HOUR&&attempts===0)reasons.push("historical_dispatch_without_native_attempt");
   if(!Number.isFinite(attempts)||attempts<0||attempts>0)reasons.push("attempt_history_requires_reconciliation");
   if(row.publish_hold_reason)reasons.push("existing_hold");
+  // Independent of clock parity and technical media verification: a blank
+  // canonical approved caption requires approval-owner reconciliation.
+  if(typeof row.output_caption!=="string"||!row.output_caption.trim())
+    reasons.push("approved_caption_missing");
   if(gallery.has(row.platform_output_type)&&(!nonempty(row.selected_assets)||!nonempty(row.render_clip_list)))
     reasons.push("missing_gallery_manifest");
   if(!gallery.has(row.platform_output_type)&&!row.final_file_url&&!row.publish_asset_url)
@@ -45,7 +49,7 @@ export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>f
   const fields=["airtable_record_id","output_number","content_profile_id","platform","platform_output_type","review_status",
     "output_status","do_not_publish","auto_publish_enabled","test_run_id","published_at","platform_post_url","publish_status",
     "scheduled_post_date","studio_scheduled_at","publish_hold_reason","selected_assets","render_clip_list","final_file_url",
-    "publish_asset_url","tiktok_draft_status","dispatch_at:error_messages->>Studio_Publish_Dispatch_At",
+    "publish_asset_url","output_caption","tiktok_draft_status","dispatch_at:error_messages->>Studio_Publish_Dispatch_At",
     "attempt_count:error_messages->>Publish_Attempt_Count","manual_status:error_messages->>Manual_Completion_Status"];
   const query=new URLSearchParams({select:fields.join(","),review_status:"eq.Approved",output_status:"eq.Approved for Publishing",
     do_not_publish:"eq.false",auto_publish_enabled:"eq.true",test_run_id:"is.null",published_at:"is.null",
@@ -57,7 +61,7 @@ export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>f
   const seen=new Set(),items=[];
   for(const row of rows){
     const item=classifyPreDue(row,at);
-    if(!item||seen.has(item.id))return {status:"unavailable",reason:"scope_or_identity_changed"};
+    if(!item||seen.has(item.id)||!Object.hasOwn(row,"output_caption"))return {status:"unavailable",reason:"scope_or_identity_changed"};
     seen.add(item.id);items.push(item);
   }
   const windows={"2h":0,"24h":0,"48h":0},risk_windows={"2h":0,"24h":0,"48h":0},reasons={};
