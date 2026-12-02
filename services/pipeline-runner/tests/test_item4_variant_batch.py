@@ -308,3 +308,51 @@ def test_cache_rejects_wrong_status_source_ratio_folder_or_test_scope(monkeypatc
         prior["fields"][field] = bad
         assert p._find_persistent_variant(Client(), row) is None
         prior["fields"][field] = before
+
+
+def test_shared_preview_provenance_and_exact_upload_receipt():
+    import hashlib
+    import pytest
+    from item4.processor import _process_preview_pending
+    from supabase_pipeline import _queue_row
+    data = b"fixture-image-bytes"
+    row = {"id": "recPreview", "fields": {"Asset_Kind": "Platform Variant",
+        "Drive_File_ID": "drive-source", "Production_Request_Record_ID": "recRequest",
+        "Transfer_ID": "ITEM4-VARIANT-test", "Source_Extension": "jpg"}}
+    class Client:
+        def __init__(self): self.updates = []
+        def update_record(self, table, rid, fields):
+            self.updates.append(fields)
+    class Drive:
+        def download_file(self, fid): return data, "image/jpeg"
+    class R2:
+        def __init__(self, mode): self.mode = mode
+        def preview_key(self, request, transfer, suffix):
+            return f"studio/previews/item4/{request}/{transfer}{suffix}"
+        def preview_url(self, key): return f"https://media.chicagoshining.com/{key}"
+        def put_object(self, key, content, content_type):
+            good = {"ok": True, "key": key, "public_url": self.preview_url(key)}
+            if self.mode == "bad_key": good["key"] = "other"
+            if self.mode == "bad_url": good["public_url"] = "other"
+            if self.mode == "false": good["ok"] = False
+            if self.mode == "bad_size": good["size"] = 1
+            if self.mode == "ambiguous": return {"ok": True}
+            return good
+    for mode in ("bad_key", "bad_url", "false", "bad_size", "ambiguous"):
+        client = Client()
+        with pytest.raises(RuntimeError, match="receipt unverified"):
+            _process_preview_pending(client, Drive(), None, R2(mode), row)
+        assert client.updates == []
+    client = Client()
+    _process_preview_pending(client, Drive(), None, R2("good"), row)
+    assert len(client.updates) == 1
+    fields = client.updates[0]
+    assert fields["Preview_Status"] == "Ready"
+    receipt = fields["Preview_Artifact_Lifecycle"]
+    assert receipt["provider_key"] == fields["Preview_R2_Key"]
+    assert receipt["output_sha256"] == hashlib.sha256(data).hexdigest()
+    assert receipt["output_bytes"] == len(data)
+    assert receipt["retention_state"] == "protected_pending_dependency_verification"
+    assert receipt["upload_receipt_verified"] is True
+    assert receipt["provider_bytes_verified"] is False
+    assert _queue_row({"fields": fields})["payload"]["preview_artifact_lifecycle_v1"] == receipt
