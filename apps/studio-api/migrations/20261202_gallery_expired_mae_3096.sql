@@ -73,7 +73,11 @@ BEGIN
  OR p_receipt->>'platform' IS DISTINCT FROM s->>'platform' OR p_receipt->>'output_type' IS DISTINCT FROM s->>'type'
  OR p_receipt->>'qualification_run' IS DISTINCT FROM s->>'run' OR p_receipt->>'qualification_commit' IS DISTINCT FROM s->>'commit'
  OR p_receipt->'prior_reservation'->>'scheduled_iso' IS DISTINCT FROM s->>'slot'
- OR coalesce(p_receipt->'prior_reservation'->>'fencing_generation','') !~ '^[1-9][0-9]*
+ OR coalesce(p_receipt->'prior_reservation'->>'fencing_generation','') !~ '^[1-9][0-9]*$'
+ OR (p_receipt->'prior_reservation'->>'fencing_generation')::bigint >= (p_receipt->>'fencing_generation')::bigint
+ OR coalesce(p_receipt->'prior_reservation'->>'reservation_id','') NOT LIKE (s->>'rid')||'::%'
+ OR nullif(p_receipt->'prior_reservation'->>'committed_timestamp','') IS NULL
+ OR ((s->>'old_historical')::boolean AND (old.error_messages->receipt_key->>'reservation_id' IS DISTINCT FROM p_receipt->'prior_reservation'->>'reservation_id' OR old.error_messages->receipt_key->>'fencing_generation' IS DISTINCT FROM p_receipt->'prior_reservation'->>'fencing_generation'))
  OR p_receipt->>'historical_nonpublication_proved' IS DISTINCT FROM 'false'
  OR p_receipt->>'original_approval_at' IS DISTINCT FROM s->>'approval'
  OR (p_receipt->>'original_scheduled_at')::timestamptz IS DISTINCT FROM (s->>'slot')::timestamptz
@@ -105,83 +109,6 @@ BEGIN
   proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
     'output_record_id',old.airtable_record_id,'profile_record_id',s->>'profile','checked_at','2026-12-02T15:26:47.917Z',
     'original_scheduled_at',s->>'slot','original_approval_at',s->>'approval','source_commit',s->>'commit','workflow_run',s->>'run',
-    'historical_nonpublication_proved',false,'provider_disposition','no_known_success_or_active_operation',
-    'technical',jsonb_build_object('original_approved_revision',true,'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',s->'hashes'),
-    'media',(SELECT jsonb_object_agg(k,next_media->k) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) k),
-    'original_history',bag);
-  UPDATE public.platform_outputs o SET publish_retry_eligible=true,auto_publish_enabled=true,selected_assets=manifest,render_clip_list=next_render,
-   publish_status='Ready to Schedule',ig_carousel_status=CASE WHEN old.platform='Instagram' THEN 'Ready for Asset Prep' ELSE old.ig_carousel_status END,
-   ig_carousel_child_count=CASE WHEN old.platform='Instagram' THEN slide_count ELSE old.ig_carousel_child_count END,
-   ig_carousel_children_ready_count=CASE WHEN old.platform='Instagram' THEN 0 ELSE old.ig_carousel_children_ready_count END,
-   updated_at=clock_timestamp(),error_messages=bag||jsonb_build_object(proof_key,proof,receipt_key,p_receipt)
-   WHERE o.id=old.id RETURNING o.* INTO updated;
-  IF NOT FOUND OR updated.publish_retry_eligible IS DISTINCT FROM true OR updated.auto_publish_enabled IS DISTINCT FROM true
-   OR updated.selected_assets IS DISTINCT FROM manifest OR updated.render_clip_list IS DISTINCT FROM next_render
-   OR updated.publish_status IS DISTINCT FROM 'Ready to Schedule'
-   OR updated.error_messages IS DISTINCT FROM bag||jsonb_build_object(proof_key,proof,receipt_key,p_receipt)
-   OR (to_jsonb(updated)-ARRAY['selected_assets','render_clip_list','selected_assets_text','render_clip_list_text','publish_status','ig_carousel_status','ig_carousel_child_count','ig_carousel_children_ready_count','publish_retry_eligible','auto_publish_enabled','error_messages','updated_at']) IS DISTINCT FROM
-      (to_jsonb(old)-ARRAY['selected_assets','render_clip_list','selected_assets_text','render_clip_list_text','publish_status','ig_carousel_status','ig_carousel_child_count','ig_carousel_children_ready_count','publish_retry_eligible','auto_publish_enabled','error_messages','updated_at'])
-   OR (old.platform='Instagram' AND (updated.ig_carousel_status IS DISTINCT FROM 'Ready for Asset Prep' OR updated.ig_carousel_child_count IS DISTINCT FROM slide_count OR updated.ig_carousel_children_ready_count IS DISTINCT FROM 0))
-  THEN RAISE EXCEPTION 'gallery finalization invariant changed'; END IF;
-  RETURN QUERY SELECT updated.id;
- ELSE RETURN; END IF;
-END;$fn$;
-REVOKE ALL ON FUNCTION public.studio_3096_gallery_expired_mae_cas(uuid,timestamptz,jsonb,text,jsonb) FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.studio_3096_gallery_expired_mae_cas(uuid,timestamptz,jsonb,text,jsonb) TO service_role;
-NOTIFY pgrst,'reload schema';
-COMMIT;
-
- OR (p_receipt->'prior_reservation'->>'fencing_generation')::bigint >= (p_receipt->>'fencing_generation')::bigint
- OR coalesce(p_receipt->'prior_reservation'->>'reservation_id','') NOT LIKE (s->>'rid')||'::%'
- OR nullif(p_receipt->'prior_reservation'->>'committed_timestamp','') IS NULL
- OR ((s->>'old_historical')::boolean AND (old.error_messages->receipt_key->>'reservation_id' IS DISTINCT FROM p_receipt->'prior_reservation'->>'reservation_id' OR old.error_messages->receipt_key->>'fencing_generation' IS DISTINCT FROM p_receipt->'prior_reservation'->>'fencing_generation'))
- OR p_receipt->>'historical_nonpublication_proved' IS DISTINCT FROM 'false'
- OR p_receipt->>'original_approval_at' IS DISTINCT FROM s->>'approval'
- OR (p_receipt->>'original_scheduled_at')::timestamptz IS DISTINCT FROM (s->>'slot')::timestamptz
- OR p_receipt->>'time_zone' IS DISTINCT FROM s->>'tz'
- OR p_receipt->>'owner_operation_id' IS DISTINCT FROM ('expired-gallery-mae-3096:'||(s->>'rid')||':'||(s->'hashes'->>0))
- OR p_receipt->>'reservation_id' IS DISTINCT FROM ((s->>'rid')||'::'||(p_receipt->>'owner_operation_id'))
- OR coalesce(p_receipt->>'fencing_generation','') !~ '^[1-9][0-9]*$'
- OR nullif(p_receipt->>'planned_at','') IS NULL OR (p_receipt->>'planned_at')::timestamptz<'2026-12-02T15:26:47.917Z'::timestamptz
- OR (p_receipt->>'planned_at')::timestamptz>now() THEN RETURN; END IF;
- clock_at:=(p_receipt->>'scheduled_for')::timestamptz;
- IF clock_at IS NULL OR clock_at<=now()+interval '30 minutes' THEN RETURN; END IF;
- IF p_phase='reserve' THEN
-  IF prior IS NOT NULL OR p_receipt->>'state' IS DISTINCT FROM 'pending_commit'
-   OR old.scheduled_post_date IS DISTINCT FROM (s->>'slot')::timestamptz OR old.scheduled_post_date>=now()
-   OR old.studio_scheduled_at IS DISTINCT FROM (s->>'secondary')::timestamptz
-   OR (p_receipt->>'planned_at')::timestamptz<now()-interval '5 minutes'
-   OR now()>'2026-12-02T15:26:47.917Z'::timestamptz+interval '24 hours' THEN RETURN; END IF;
-  RETURN QUERY UPDATE public.platform_outputs o SET scheduled_post_date=clock_at,studio_scheduled_at=clock_at,auto_publish_enabled=false,publish_retry_eligible=false,
-    updated_at=clock_timestamp(),error_messages=old.error_messages||jsonb_build_object(pending_key,p_receipt)
-    WHERE o.id=old.id RETURNING o.id;
- ELSIF p_phase='finalize' THEN
-  IF prior->>'state' IS DISTINCT FROM 'pending_commit' OR p_receipt->>'state' IS DISTINCT FROM 'committed'
-   OR (prior-'state') IS DISTINCT FROM (p_receipt-'state')
-   OR old.scheduled_post_date IS DISTINCT FROM clock_at OR old.studio_scheduled_at IS DISTINCT FROM clock_at THEN RETURN; END IF;
-  SELECT jsonb_agg(jsonb_build_object('slide_id',cs.airtable_record_id,'order',cs.current_order,'typed_child',cs.ig_child_container_id,'original_fields',cs.fields) ORDER BY cs.current_order) INTO archive_slides FROM public.carousel_slides cs WHERE cs.fields->'PO_Output_ID' @> jsonb_build_array(old.output_number) AND cs.deleted_from_carousel=false;
-  SELECT coalesce(jsonb_object_agg(e.key,e.value),'{}'::jsonb) INTO bag FROM jsonb_each(old.error_messages-pending_key) e WHERE e.key !~ '^IG_Carousel_' AND e.key NOT IN ('Studio_RetryPending_AP3C_SafetyHold_20261121');
-  bag:=bag||jsonb_build_object('Studio_3096_Gallery_Expired_Archived_v1',jsonb_build_object('original_bag',old.error_messages-pending_key,'original_slides',archive_slides,'original_stage',old.ig_carousel_status,'original_publish_status',old.publish_status,'original_retry',s->'retry','original_auto',s->'auto','provider_readonly_run',CASE WHEN (s->>'reconstruct')::boolean THEN NULL ELSE '46659952097' END,'media_run','46899669686','historical_nonpublication_proved',false));
-  IF (s->>'reconstruct')::boolean THEN
-   manifest:=jsonb_build_object('authority','legacy_approved_slide_reconstruction','aspect_ratio','4:5','selected_clip_count',slide_count,'selected_clips',clips,'source_audit_run','46899669686','original_request_association_verified',false,'publication_authorized',false);
-   next_render:=clips;
-  ELSE manifest:=old.selected_assets;next_render:=old.render_clip_list; END IF;
-  FOR v IN SELECT value FROM jsonb_array_elements(s->'slides') LOOP
-   SELECT * INTO STRICT slide FROM public.carousel_slides cs WHERE cs.airtable_record_id=v->>'id' FOR UPDATE;
-   next_fields:=slide.fields;
-   IF old.platform='Instagram' AND v->>'child' IS NOT NULL THEN
-     SELECT coalesce(jsonb_object_agg(e.key,e.value),'{}'::jsonb) INTO next_fields FROM jsonb_each(next_fields) e WHERE e.key !~ '^IG_Child_Container_' AND e.key<>'IG_Carousel_Item_Ready';
-   END IF;
-   IF (s->>'reconstruct')::boolean THEN
-    next_fields:=next_fields||jsonb_build_object('Google Drive File ID',v->>'drive','Asset_Family_Key',v->>'family','Studio_3096_Gallery_Expired_Provenance_v1',jsonb_build_object('audit_run','46899669686','approved_public_sha256',v->>'sha256','drive_sha256',v->>'drive_sha256','publication_authorized',false,'source_request_link_created',false));
-   END IF;
-   UPDATE public.carousel_slides cs SET fields=next_fields,ig_child_container_id=NULL,updated_at=clock_timestamp() WHERE cs.airtable_record_id=v->>'id';
-   IF NOT FOUND THEN RAISE EXCEPTION 'exact gallery slide changed'; END IF;
-  END LOOP;
-  next_media:=to_jsonb(old)||jsonb_build_object('selected_assets',manifest,'render_clip_list',next_render);
-  proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
-    'output_record_id',old.airtable_record_id,'profile_record_id',s->>'profile','checked_at','2026-12-02T15:26:47.917Z',
-    'original_scheduled_at',s->>'slot','original_approval_at',s->>'approval','source_commit','3b02582ec899f7ab27e9672ef3c82652ce3d0edb','workflow_run','46899669686',
     'historical_nonpublication_proved',false,'provider_disposition','no_known_success_or_active_operation',
     'technical',jsonb_build_object('original_approved_revision',true,'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',s->'hashes'),
     'media',(SELECT jsonb_object_agg(k,next_media->k) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) k),
