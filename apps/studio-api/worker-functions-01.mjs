@@ -2950,7 +2950,10 @@ export function mapOutput(record, job = null, queueMeta = null, contentRecord = 
     ? staleInstagramPublishingDisplay(record) : null;
   if (stalePublishDisplay) studioState = stalePublishDisplay.label;
   const studioJob = job && typeof job === "object" ? job : null;
+  const explicitReviewEvidence=f(record,"SM_Factory_Native_Gallery_Inventory_2890")||f(record,"SM_NYC_Creative_Copy_Repair_20261122");
+  const reviewReason=explicitReviewEvidence?evaluateReviewPackage(record).reason:null;
   const mapped = {
+    factory_review_block_reason:["native_slide_inventory_unverified","creative_source_replacement_pending"].includes(reviewReason)?reviewReason:null,
     id: record.id,
     created_at: record.createdTime || f(record, "Created_At") || null,
     output_id: f(record, "Output_ID"),

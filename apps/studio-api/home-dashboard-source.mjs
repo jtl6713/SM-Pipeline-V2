@@ -1,5 +1,5 @@
 // #3289: strict read-only Supabase source. No legacy fallback, writes or job triggers.
-import {supabaseRest,airtableShapedOutputFromSupabase,airtableShapedIdeaFromSupabase,stripDeletedDuplicateOutputRecords} from './supabase-pipeline-reads.mjs';
+import {supabaseRest,airtableShapedOutputFromSupabase,airtableShapedIdeaFromSupabase,stripDeletedDuplicateOutputRecords,readHomeFactoryReviewInventory,projectHomeFactoryReviewInventory} from './supabase-pipeline-reads.mjs';
 import {mapOutput,mapIdea} from './worker-functions-01.mjs';
 import {productionRouting} from './production-mode-policy.mjs';
 import {readDashboardAnalytics,dashboardPublicationEvidence} from './home-dashboard-analytics.mjs';
@@ -52,9 +52,10 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
    strictDashboardScan(get,'platform_outputs?'+scope+'&test_run_id=is.null&or=(output_status.is.null,output_status.neq.Published)&or=(publish_status.is.null,publish_status.neq.Published)&select='+selectedOutputFields,{profileUuid:p.id}),
    strictDashboardScan(get,'idea_candidates?'+scope+'&or=(status.is.null,status.neq.Promoted)&or=(payload-%3E%3EPromoted_Content_Record_ID.is.null,payload-%3E%3EPromoted_Content_Record_ID.eq.)&select='+ideaSelect+ideaProductionModeSelect(env),{profileUuid:p.id})
   ]);
+  const reviewInventory=await readHomeFactoryReviewInventory(env,out,{read:get});
   for(const row of out){
    modeById.set(row.airtable_record_id,dashboardOutputMode(row));
-   outputRows.push(airtableShapedOutputFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id,content_item_airtable_id:row.content_items?.airtable_record_id||null,content_number:row.content_items?.content_number??null,content_title:row.content_items?.content_title||null}));
+   outputRows.push(projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id,content_item_airtable_id:row.content_items?.airtable_record_id||null,content_number:row.content_items?.content_number??null,content_title:row.content_items?.content_title||null}),reviewInventory));
   }
   for(const row of idea){
    const mapped=mapIdea(airtableShapedIdeaFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id}));
