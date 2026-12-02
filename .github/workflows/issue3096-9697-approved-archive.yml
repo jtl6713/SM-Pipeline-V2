@@ -30,8 +30,13 @@ jobs:
           import ast,pathlib
           s=pathlib.Path('repair/scripts/issue3096-9697-approved-archive.py').read_text()
           ast.parse(s)
-          for forbidden in ('requests.post','requests.patch','requests.delete','media_publish','rpc/'):
+          for forbidden in ('requests.patch','requests.delete','media_publish','rpc/'):
               assert forbidden not in s
+          tree=ast.parse(s)
+          posts=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='post']
+          puts=[n for n in ast.walk(tree) if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='put']
+          assert len(posts)==len(puts)==1 and isinstance(posts[0].args[0],ast.Constant) and posts[0].args[0].value=='https://www.googleapis.com/upload/drive/v3/files'
+          assert all(x in s for x in ('prior_size_refusal_not_proven','prior_local_refusal_code_unverified','reserved_file_absence_unverified'))
           for required in ('resource_slot','preflight','canonical_revision_changed','verify_audio_retention','original_target_changed','candidates_bound','archive_readback_changed','7352691426'):
               assert required in s
           PY
@@ -60,6 +65,30 @@ jobs:
             fi
           done
           echo 'Ops authentication unavailable';exit 1
+      - name: Recover prior terminal job exact reserved ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 75 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" 'https://ops.chicagoshining.com/api/jobs/df307fbf-292f-432d-a665-92d510e48571' -o /tmp/prior-9697-job.json
+          python3 - <<'PY'
+          import json,re,os
+          from pathlib import Path
+          job=json.loads(Path('/tmp/prior-9697-job.json').read_text())['job']
+          assert job['id']=='df307fbf-292f-432d-a665-92d510e48571' and job['status']=='ok'
+          log=job['log']
+          def exact(marker):
+              hits=[line[len(marker)+1:] for line in log.splitlines() if line.startswith(marker+'=')]
+              assert len(hits)==1,marker+'_not_unique'
+              return json.loads(hits[0])
+          result=exact('ISSUE3096_9697_ARCHIVES')
+          assert result['canonical_writes']==result['provider_writes']==result['schedule_writes']==0 and result['candidates_bound'] is False
+          assert len(result['outcomes'])==1 and result['outcomes'][0]['output']==9697 and result['outcomes'][0]['verified'] is False and result['outcomes'][0]['reason']=='ValueError'
+          reserved=exact('ISSUE3096_9697_ARCHIVE_RESERVED')
+          assert reserved['output']==9697 and reserved['sha256']=='98a4cd159be8c546b5ff9c5a63efb78d10e0197c92fe470cb6a59180041508c5'
+          fid=reserved['file_id'];assert re.fullmatch(r'[A-Za-z0-9_-]{15,160}',fid)
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('PRIOR_ARCHIVE_ID='+fid+'\n')
+          print('prior_terminal_reserved_identity_verified=true')
+          PY
       - name: Pin fixed scope and reviewed sources
         shell: bash
         run: |
@@ -76,7 +105,7 @@ jobs:
               url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
               cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
               cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
-          cmd+="try{& python $mediaScript --qualifier $mediaQualifier --duration $mediaDuration --audio $mediaAudio;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
+          cmd+="try{& python $mediaScript --qualifier $mediaQualifier --duration $mediaDuration --audio $mediaAudio --resume-id "+os.environ["PRIOR_ARCHIVE_ID"]+";if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
           cmd+="finally{Remove-Item -LiteralPath $mediaScript,$mediaQualifier,$mediaDuration,$mediaAudio -Force -ErrorAction SilentlyContinue}"
           pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
           PY
@@ -120,10 +149,11 @@ jobs:
           obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
           frames=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVES=(\{[^\r\n]+\})\s*$',log)
           if frames:
-              evidence=json.loads(frames[-1]);assert len(evidence['outcomes'])==1 and {row['output'] for row in evidence['outcomes']}=={9697} and evidence['candidates_bound']==False and all(row.get('verified') is True and row.get('approval_comment')=='7352691426' for row in evidence['outcomes'])
+              evidence=json.loads(frames[-1]);assert len(evidence['outcomes'])==1 and {row['output'] for row in evidence['outcomes']}=={9697} and evidence['candidates_bound']==False
               assert evidence['canonical_writes']==evidence['provider_writes']==evidence['schedule_writes']==0
               pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
               for row in evidence['outcomes']:print('ISSUE3096_9697_ARCHIVE_OUTCOME='+json.dumps(row,separators=(',',':')))
+              assert all(row.get('verified') is True and row.get('approval_comment')=='7352691426' for row in evidence['outcomes'])
           else:
               for line in log.splitlines()[-15:]:
                   if not re.search(r'Bearer |TOKEN|SECRET|Authorization',line,re.I):print(re.sub(r'[A-Za-z0-9_./+=-]{40,}','[redacted]',line))
