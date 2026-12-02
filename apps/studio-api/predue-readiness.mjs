@@ -126,3 +126,41 @@ export async function runPreDueCrossingEvidence({read,bucket,now=Date.now,health
   const saved=await bucket.put(PRE_DUE_CROSSING_KEY,JSON.stringify(receipt),{httpMetadata:{contentType:"application/json"}});
   return saved?{...window,status:receipt.status,home_count_parity:false,all_arrivals_proved:false}:{status:"unavailable",reason:"receipt_not_persisted"};
 }
+
+/** Independent Worker observation of actual protected qualification, not
+ * structural readiness or successful scheduling/delivery. No provider calls. */
+export const PRE_DUE_HEARTBEAT_KEY="studio/state/predue-readiness-v1/qualification-heartbeat.json";
+export function classifyQualificationHeartbeat(rows,at){
+ const missing=reason=>({status:"qualification_heartbeat_unverified",reason,alert:true});
+ if(!Array.isArray(rows)||rows.length>1||!Number.isFinite(at))return missing("invalid_readback");
+ if(!rows.length)return missing("no_durable_qualification_event");
+ const r=rows[0],observed=ms(r.observed_at),recorded=ms(r.recorded_at);
+ if(!/^[0-9]{1,20}$/.test(r.workflow_run||"")||!/^[a-f0-9]{40}$/.test(r.source_commit||"")||
+    !Number.isFinite(observed)||!Number.isFinite(recorded)||observed>recorded+5000||recorded-observed>30*60000||recorded>at)
+   return missing("invalid_event_identity_or_clock");
+ const evidence={workflow_run:r.workflow_run,source_commit:r.source_commit,recorded_at:r.recorded_at,
+    observed_at:r.observed_at,age_minutes:Math.floor((at-recorded)/60000)};
+ if(r.phase==="started"&&r.state==="started"&&[r.selected,r.inspected,r.qualification_writes].every(x=>x===null)){
+   const stale=at-recorded>20*60000;
+   return {...evidence,status:stale?"qualification_heartbeat_stalled":"qualification_running",alert:stale};
+ }
+ if(r.phase!=="finished"||!["complete","partial","unconfirmed"].includes(r.state)||
+    ![r.selected,r.inspected,r.qualification_writes].every(Number.isInteger)||r.selected<0||r.selected>12||
+    r.inspected<0||r.inspected>r.selected||r.qualification_writes<0||r.qualification_writes>r.inspected||
+    (r.state==="complete"&&r.inspected!==r.selected)||(r.state==="partial"&&r.inspected>=r.selected))
+   return missing("invalid_terminal_event");
+ const status=r.state==="complete"?(at-recorded>75*60000?"qualification_heartbeat_stale":"qualification_heartbeat_fresh"):"qualification_"+r.state;
+ return {...evidence,status,alert:status!=="qualification_heartbeat_fresh",selected:r.selected,inspected:r.inspected,qualification_writes:r.qualification_writes};
+}
+export async function runQualificationWatchdog({read,bucket,now=Date.now,healthy=()=>false}={}){
+ if(typeof read!=="function"||!bucket?.put||!healthy())return {status:"unavailable",alert:true,reason:"canonical_health_required"};
+ let result;
+ try{
+   const rows=await read("studio_3159_predue_heartbeat?select=workflow_run,source_commit,phase,state,observed_at,recorded_at,selected,inspected,qualification_writes&order=recorded_at.desc,phase.asc,workflow_run.desc&limit=1");
+   result=classifyQualificationHeartbeat(rows,now());
+ }catch{result={status:"qualification_heartbeat_unverified",alert:true,reason:"canonical_heartbeat_read_failed"};}
+ const receipt={...result,checked_at:new Date(now()).toISOString(),publication_authorized:false,output_writes:0,provider_writes:0};
+ if(!healthy())return {status:"unavailable",alert:true,reason:"canonical_health_changed"};
+ const saved=await bucket.put(PRE_DUE_HEARTBEAT_KEY,JSON.stringify(receipt),{httpMetadata:{contentType:"application/json"}});
+ return saved?receipt:{status:"unavailable",alert:true,reason:"watchdog_receipt_not_persisted"};
+}
