@@ -1,7 +1,7 @@
 import {historicalTikTokCatchupScope} from "./tiktok-inbox-schedule.mjs";
 export {historicalTikTokCatchupScope,historicalTikTokCatchupIds} from "./tiktok-inbox-schedule.mjs";
 import {ownerReviewedMediaValid} from "./owner-reviewed-media-3096.mjs";
-import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
+import {scheduleReservationId,priorReservationOutputTypeMatches} from "./schedule-reservation-authority.mjs";
 // #3096: owner-authorized rolling recovery of previously approved missed slots; never a new approval.
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS,maeScheduleConflicts,maeIsBlackoutLocalTime,maeZonedDateTimeParts,MAE_PRIORITY_SCHEDULE_WINDOWS } from "./mae-schedule.mjs";
@@ -162,13 +162,13 @@ export function preduePriorReservation(entry,status){
  if(hits.length!==1||!Number.isSafeInteger(p.fencing_generation)||p.fencing_generation<1||
     typeof p.reservation_id!=="string"||!p.reservation_id.startsWith(r.airtable_record_id+"::")||
     p.reservation_id===scheduleReservationId(r.airtable_record_id,"predue-mae-3159:"+r.airtable_record_id+":"+String(r.scheduled_post_date))||
-    p.output_type!==r.platform_output_type||p.content_item_id!==r.content_item_airtable_id||
+    !priorReservationOutputTypeMatches(lane.platform,p.output_type,r.platform_output_type)||p.content_item_id!==r.content_item_airtable_id||
     !p.content_item_id||ms(p.scheduled_iso)!==ms(r.scheduled_post_date)||!Number.isFinite(ms(p.committed_timestamp))||
     (active?.platform_output_record_id===r.airtable_record_id&&
       (active.reservation_id!==p.reservation_id||active.committed!==true)))
    return deny("predue_existing_or_unverified_reservation");
  return {ok:true,prior:{reservation_id:p.reservation_id,fencing_generation:p.fencing_generation,
-   scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp}};
+   scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp,...(p.output_type!==r.platform_output_type?{prior_output_type:p.output_type}:{})}};
 }
 function originalPriorityWindow(msValue,zone){
  const p=maeZonedDateTimeParts(new Date(msValue),zone),minute=p.hour*60+p.minute;

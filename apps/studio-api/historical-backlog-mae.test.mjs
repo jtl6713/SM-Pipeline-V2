@@ -454,3 +454,14 @@ test("expired proof selection excludes known ledger, fence and unavailable autho
  assert.equal(expiredPreDueLaneClear(b,base,undefined),false);
  assert.equal([a,b].find(e=>expiredPreDueLaneClear(e,base,false)).row.airtable_record_id,b.row.airtable_record_id);
 });
+
+
+test("pre-due prior Story alias is accepted only on the exact Facebook Story lane",()=>{
+ const r=fixture(),slot="2026-11-30T17:40:00Z";r.platform="Facebook";r.platform_output_type="Facebook Story";r.scheduled_post_date=slot;
+ const e=entry(r),prior={reservation_id:id+"::original",fencing_generation:3,scheduled_iso:slot,committed_timestamp:new Date(at-86400000).toISOString(),platform_output_record_id:id,output_type:"Story",content_item_id:r.content_item_airtable_id};
+ const status={ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:profile,platform:"facebook"},recent_reservations:[prior]};
+ const valid=preduePriorReservation(e,status);assert.equal(valid.ok,true);assert.equal(valid.prior.prior_output_type,"Story");
+ for(const bad of [{...prior,output_type:"Reel"},{...prior,output_type:null},{...prior,content_item_id:"wrong"},{...prior,scheduled_iso:"2026-11-30T17:41:00Z"}])assert.equal(preduePriorReservation(e,{...status,recent_reservations:[bad]}).ok,false);
+ const ig=entry({...r,platform:"Instagram",platform_output_type:"Instagram Story"});assert.equal(preduePriorReservation(ig,{...status,lane:{content_profile_id:profile,platform:"instagram"}}).ok,false);
+ assert.equal(preduePriorReservation(entry({...r,platform_output_type:"Facebook Reel"}),status).ok,false);
+});
