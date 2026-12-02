@@ -64,6 +64,10 @@ class RemotionClient:
             return False
         def report(reason: str) -> None:
             logger.info("QA_REMOTION_RELEASE_3498 reason=%s deletion_authority=false", reason)
+        # The persistent credential is host-local, not a public renderer API key.
+        if self._base_url.rstrip("/") != "http://127.0.0.1:3333":
+            report("release_nonlocal_renderer")
+            return False
         url = f"{self._base_url}/cleanup/{job_id}"
         body = {"filename": filename} if filename else {}
         try:
