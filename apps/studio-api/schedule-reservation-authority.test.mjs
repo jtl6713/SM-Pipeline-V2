@@ -530,3 +530,24 @@ test("exact expired gallery prior ledger is immutable and can only move to a ver
  assert.deepEqual(await state.storage.get(key),full);
  const newer=await state.storage.get("reservation:"+next.reservation_id);assert.equal(newer.expired_gallery_prior_reservation_id,original.reservation_id);assert.equal(newer.expired_gallery_prior_generation,1);
 });
+
+test("exact no-prior gallery acquisition rejects a racing prior and requires future move",async()=>{
+ const rid="recX9tOrTfQldqs32",iso="2026-12-02T13:03:00.000Z",future="2026-12-03T16:30:00.000Z";
+ const original={...op(rid,"original-gallery"),content_profile_id:"recgtK8Z7eNADNtVy",platform:"Facebook",output_type:"Facebook Photo Set",content_item_id:"recbxdvQZTDm61Ctq"};
+ const owner="expired-gallery-mae-3096:"+rid+":fixture",next={...original,owner_operation_id:owner,reservation_id:scheduleReservationId(rid,owner),expired_gallery_prior_reservation:null};
+ const f=makeLane();f.setNow(Date.parse("2026-12-02T15:30:00Z"));
+ assert.equal((await post(f.lane,"/acquire",{...next,content_item_id:"wrong"})).body.code,"expired_gallery_scope_unverified");
+ const acq=await post(f.lane,"/acquire",next);assert.equal(acq.status,200);assert.equal(acq.body.expired_gallery_prior_verified,true);
+ const token={...next,fencing_generation:acq.body.fencing_generation};
+ assert.equal((await post(f.lane,"/reserve",{...token,action:"move",previous_iso:iso,selected_iso:iso})).body.code,"expired_gallery_future_move_required");
+ assert.equal((await post(f.lane,"/reserve",{...token,action:"move",previous_iso:iso,selected_iso:future})).status,200);
+ const race=makeLane();race.setNow(Date.parse("2026-12-02T12:00:00Z"));
+ assert.equal((await post(race.lane,"/acquire",original)).status,200);
+ const ot={...original,fencing_generation:1};
+ assert.equal((await post(race.lane,"/reserve",{...ot,selected_iso:iso})).status,200);
+ assert.equal((await post(race.lane,"/begin-verify",ot)).status,200);
+ assert.equal((await post(race.lane,"/commit",{...ot,authoritative_iso:iso})).status,200);
+ assert.equal((await post(race.lane,"/release",ot)).status,200);
+ race.setNow(Date.parse("2026-12-02T15:30:00Z"));
+ assert.equal((await post(race.lane,"/acquire",next)).body.code,"predue_prior_changed");
+});
