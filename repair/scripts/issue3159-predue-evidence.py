@@ -69,6 +69,44 @@ def record_heartbeat(q,args,observed,state,selected=None,inspected=None,writes=N
         and row["selected"]==selected and row["inspected"]==inspected and row["qualification_writes"]==writes,
         "durable_qualification_heartbeat_readback_failed")
 
+# Local execution IDs use a reserved 20-digit 9-prefix namespace, never a
+# fabricated GitHub Actions run ID. Both hosts use the same protected writer.
+LOCAL_RUN_RE = re.compile(r"9[0-9]{19}")
+
+def catchup_decision(rows, now):
+    """Safe retry only before an admitted run or after an unambiguous finish."""
+    if not isinstance(rows,list) or len(rows)>1:
+        return "invalid_heartbeat"
+    if not rows:
+        return "missing"
+    r=rows[0]
+    if not isinstance(r,dict):
+        return "invalid_heartbeat"
+    try:
+        observed=datetime.fromisoformat(r["observed_at"].replace("Z","+00:00")).timestamp()
+        recorded=datetime.fromisoformat(r["recorded_at"].replace("Z","+00:00")).timestamp()
+    except (KeyError,TypeError,ValueError,AttributeError,OverflowError):
+        return "invalid_heartbeat"
+    if not re.fullmatch(r"[0-9]{1,20}",str(r.get("workflow_run",""))) or not re.fullmatch(r"[a-f0-9]{40}",str(r.get("source_commit",""))):
+        return "invalid_heartbeat"
+    age=now-recorded
+    if age<0 or observed>recorded+5 or recorded-observed>1800:
+        return "invalid_heartbeat"
+    state,phase=r.get("state"),r.get("phase")
+    counts=[r.get(k) for k in ("selected","inspected","qualification_writes")]
+    if phase=="started" and state=="started" and counts==[None,None,None]:
+        return "stalled_requires_reconciliation" if age>20*60 else "running"
+    if phase!="finished" or state not in ("complete","partial","unconfirmed") or any(type(x) is not int for x in counts):
+        return "invalid_heartbeat"
+    selected,inspected,writes=counts
+    if not 0<=writes<=inspected<=selected<=12:
+        return "invalid_heartbeat"
+    if state=="unconfirmed":
+        return "unconfirmed_requires_reconciliation"
+    if state=="complete":
+        return ("stale" if age>75*60 else "fresh") if inspected==selected else "invalid_heartbeat"
+    return ("partial_retry" if age>=30*60 else "partial_cooldown") if inspected<selected else "invalid_heartbeat"
+
 def run(q,args):
     from dotenv import load_dotenv
     load_dotenv(q.BASE/".env",override=False);q.bootstrap_port();sys.path.insert(0,str(q.BASE))
@@ -80,7 +118,25 @@ def run(q,args):
     q.require(healthy(),"governor_unavailable")
     h=requests.get("http://127.0.0.1:3350/health",timeout=15).json()
     q.require(h.get("ok") is True and h.get("studio_write_source")=="supabase" and h.get("studio_runner_output_read_source")=="supabase","canonical_runner_unverified")
-    observed=q.qualification_clock();now=q.stamp(observed)
+    # The exact same cross-process governor lease covers admission, heartbeat
+    # and all qualification writes for both GitHub/Ops and local recovery.
+    # An unavailable lease must never overwrite another owner's liveness.
+    with resource_slot("recovery_media_stage",key="issue3159-predue-evidence",limit=1,wait_seconds=0):
+        q.require(healthy(),"governor_unavailable_after_admission")
+        observed=q.qualification_clock()
+        if args.durable_heartbeat:
+            rows=q.request("studio_3159_predue_heartbeat?select=workflow_run,source_commit,phase,state,observed_at,recorded_at,selected,inspected,qualification_writes&order=recorded_at.desc,phase.asc,workflow_run.desc&limit=1")
+            decision=catchup_decision(rows,q.stamp(observed))
+            if args.catch_up and decision not in ("missing","stale","partial_retry"):
+                print("ISSUE3159_LOCAL_CATCHUP="+json.dumps({"status":"not_admitted","reason":decision},separators=(",",":")))
+                return
+            # The normal Actions owner must not supersede an unknown local
+            # predecessor either. A fresh/complete normal cadence is allowed.
+            q.require(decision not in ("invalid_heartbeat","running","stalled_requires_reconciliation","unconfirmed_requires_reconciliation"),"prior_qualification_requires_reconciliation")
+        run_admitted(q,args,healthy,observed,GoogleDriveClient)
+
+def run_admitted(q,args,healthy,observed,GoogleDriveClient):
+    now=q.stamp(observed)
     if args.durable_heartbeat:record_heartbeat(q,args,observed,'started')
     profiles=q.request("content_profiles?"+urlencode({"select":"id,airtable_record_id","airtable_record_id":"in.("+",".join(sorted(q.PROFILES))+")","active":"eq.true","limit":"5"}))
     q.require(len(profiles)==4 and {p["airtable_record_id"] for p in profiles}==q.PROFILES,"profile_scope_invalid")
@@ -95,58 +151,58 @@ def run(q,args):
     q.require(len(jobs)<=100000,"jobstore_row_budget")
     serialized=[json.dumps(j,separators=(",",":")) for j in jobs]
     g=GoogleDriveClient();outcomes=[];started=time.monotonic();qualification_writes=0
-    with resource_slot("recovery_media_stage",key="issue3159-predue-evidence",limit=1,wait_seconds=0):
-        for t in targets:
-            if time.monotonic()-started>600 or not healthy():break
-            rid=t["airtable_record_id"];result={"output":t["output_number"],"record_id":rid,"slot":t["scheduled_post_date"],"technical_verified":False};mutation_entered=False
-            try:
-                r=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
-                target={"record_id":rid,"output":t["output_number"],"profile_id":byid[t["content_profile_id"]],"platform":t["platform"],"slot":t["scheduled_post_date"]}
-                q.require(r["content_profile_id"]==t["content_profile_id"],"frozen_identity_changed")
-                checked=q.qualification_clock()
-                approved=q.preflight(r,target,target["profile_id"],q.stamp(checked),upcoming_evidence_only=True)
-                q.rolling_preflight(r)
-                q.require(not any(rid in j for j in serialized),"local_provider_operation_requires_reconciliation")
-                parent=q.one("content_items",{"id":"eq."+r["content_item_id"]},"id,airtable_record_id,extras")
-                q.require(r.get("content_item_airtable_id")==parent["airtable_record_id"],"original_parent_identity_changed")
-                q.require(r["render_status"] in {"Rendered","Native Photo Route"},"media_not_ready")
-                hashes=q.gallery(r,g,target["profile_id"]) if r["render_status"]=="Native Photo Route" else q.video(r,parent,g,approved)
-                latest=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
-                q.require(all(latest.get(k)==r.get(k) for k in q.CAS),"canonical_revision_changed")
-                q.require(q.stamp(q.qualification_clock())<q.stamp(target["slot"]),"not_exact_upcoming_slot")
-                result.update({"technical_verified":True,"route":"schedule_and_fence_verification","sha256":hashes,"revision_sha256":hashlib.sha256(json.dumps({k:r[k] for k in q.CAS},sort_keys=True,separators=(",",":")).encode()).hexdigest(),"approved_at":approved,"checked_at":checked})
-                observed_now=q.qualification_clock()
-                if args.qualify_predue and healthy() and corrective_candidate(r,q.stamp(observed_now),q.stamp(target["slot"])):
-                    proof={"version":"3159-predue-qualification-v1","authorization_scope":"3159-prevention-owner-directive",
-                        "scope_source":"predue_canonical_future","original_studio_scheduled_at":None,
-                        "output_record_id":rid,"profile_record_id":target["profile_id"],"historical_nonpublication_proved":False,
-                        "provider_disposition":"no_known_success_or_active_operation","source_commit":args.commit,"workflow_run":args.run,
-                        "checked_at":observed_now,"original_scheduled_at":r["scheduled_post_date"],"original_approval_at":approved,
-                        "media":{k:r[k] for k in q.MEDIA},"original_history":r["error_messages"],
-                        "technical":{"original_approved_revision":True,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
-                    mutation_entered=True
-                    result["qualification_state"]="unconfirmed"
-                    changed=q.request("rpc/studio_3159_predue_qualify",{"p_expected":{k:r[k] for k in q.CAS},"p_evidence":proof})
-                    q.require(isinstance(changed,list) and len(changed)==1 and changed[0]["id"]==r["id"],"predue_qualification_cas_unverified")
-                    after=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
-                    q.require(after["error_messages"].get(q.KEY)==proof and all(after.get(k)==r.get(k) for k in q.CAS if k not in {"updated_at","error_messages"}),"predue_qualification_readback_failed")
-                    qualification_writes+=1
-                    result["qualification_state"]="committed"
-                    result["route"]="guarded_atomic_schedule_correction"
-            except ValueError as e:
-                result.update({"reason":str(e),"route":route(str(e))})
-            except Exception as e:
-                result.update({"reason":"bounded_verification_failed_"+type(e).__name__,"route":"verification_required"})
-            outcomes.append(result)
-            if mutation_entered and result.get("qualification_state")!="committed":break
+    for t in targets:
+        if time.monotonic()-started>600 or not healthy():break
+        rid=t["airtable_record_id"];result={"output":t["output_number"],"record_id":rid,"slot":t["scheduled_post_date"],"technical_verified":False};mutation_entered=False
+        try:
+            r=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
+            target={"record_id":rid,"output":t["output_number"],"profile_id":byid[t["content_profile_id"]],"platform":t["platform"],"slot":t["scheduled_post_date"]}
+            q.require(r["content_profile_id"]==t["content_profile_id"],"frozen_identity_changed")
+            checked=q.qualification_clock()
+            approved=q.preflight(r,target,target["profile_id"],q.stamp(checked),upcoming_evidence_only=True)
+            q.rolling_preflight(r)
+            q.require(not any(rid in j for j in serialized),"local_provider_operation_requires_reconciliation")
+            parent=q.one("content_items",{"id":"eq."+r["content_item_id"]},"id,airtable_record_id,extras")
+            q.require(r.get("content_item_airtable_id")==parent["airtable_record_id"],"original_parent_identity_changed")
+            q.require(r["render_status"] in {"Rendered","Native Photo Route"},"media_not_ready")
+            hashes=q.gallery(r,g,target["profile_id"]) if r["render_status"]=="Native Photo Route" else q.video(r,parent,g,approved)
+            latest=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
+            q.require(all(latest.get(k)==r.get(k) for k in q.CAS),"canonical_revision_changed")
+            q.require(q.stamp(q.qualification_clock())<q.stamp(target["slot"]),"not_exact_upcoming_slot")
+            result.update({"technical_verified":True,"route":"schedule_and_fence_verification","sha256":hashes,"revision_sha256":hashlib.sha256(json.dumps({k:r[k] for k in q.CAS},sort_keys=True,separators=(",",":")).encode()).hexdigest(),"approved_at":approved,"checked_at":checked})
+            observed_now=q.qualification_clock()
+            if args.qualify_predue and healthy() and corrective_candidate(r,q.stamp(observed_now),q.stamp(target["slot"])):
+                proof={"version":"3159-predue-qualification-v1","authorization_scope":"3159-prevention-owner-directive",
+                    "scope_source":"predue_canonical_future","original_studio_scheduled_at":None,
+                    "output_record_id":rid,"profile_record_id":target["profile_id"],"historical_nonpublication_proved":False,
+                    "provider_disposition":"no_known_success_or_active_operation","source_commit":args.commit,"workflow_run":args.run,
+                    "checked_at":observed_now,"original_scheduled_at":r["scheduled_post_date"],"original_approval_at":approved,
+                    "media":{k:r[k] for k in q.MEDIA},"original_history":r["error_messages"],
+                    "technical":{"original_approved_revision":True,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
+                mutation_entered=True
+                result["qualification_state"]="unconfirmed"
+                changed=q.request("rpc/studio_3159_predue_qualify",{"p_expected":{k:r[k] for k in q.CAS},"p_evidence":proof})
+                q.require(isinstance(changed,list) and len(changed)==1 and changed[0]["id"]==r["id"],"predue_qualification_cas_unverified")
+                after=q.one("platform_outputs",{"airtable_record_id":"eq."+rid})
+                q.require(after["error_messages"].get(q.KEY)==proof and all(after.get(k)==r.get(k) for k in q.CAS if k not in {"updated_at","error_messages"}),"predue_qualification_readback_failed")
+                qualification_writes+=1
+                result["qualification_state"]="committed"
+                result["route"]="guarded_atomic_schedule_correction"
+        except ValueError as e:
+            result.update({"reason":str(e),"route":route(str(e))})
+        except Exception as e:
+            result.update({"reason":"bounded_verification_failed_"+type(e).__name__,"route":"verification_required"})
+        outcomes.append(result)
+        if mutation_entered and result.get("qualification_state")!="committed":break
     if args.durable_heartbeat:
         state="unconfirmed" if any(o.get("qualification_state")=="unconfirmed" for o in outcomes) else "complete" if len(outcomes)==len(targets) else "partial"
         record_heartbeat(q,args,observed,state,len(targets),len(outcomes),qualification_writes)
     print("ISSUE3159_PREDUE_EVIDENCE="+json.dumps({"observed_at":observed,"source_commit":args.commit,"workflow_run":args.run,"candidate_count":len(rows),"selected":len(targets),"outcomes":outcomes,"output_writes":qualification_writes,"qualification_writes":qualification_writes,"provider_writes":0,"schedule_writes":0,"publication_authorized":False},separators=(",",":")))
 
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("--core",required=True);p.add_argument("--commit");p.add_argument("--run");p.add_argument("--self-test",action="store_true");p.add_argument("--qualify-predue",action="store_true");p.add_argument("--durable-heartbeat",action="store_true");a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--core",required=True);p.add_argument("--commit");p.add_argument("--run");p.add_argument("--self-test",action="store_true");p.add_argument("--qualify-predue",action="store_true");p.add_argument("--durable-heartbeat",action="store_true");p.add_argument("--catch-up",action="store_true");a=p.parse_args()
     if a.durable_heartbeat and not a.qualify_predue: p.error("durable heartbeat requires activated qualification")
+    if a.catch_up and (not a.durable_heartbeat or not a.qualify_predue or not LOCAL_RUN_RE.fullmatch(a.run or "") or a.self_test): p.error("local catch-up requires reserved execution identity and active heartbeat")
     q=load_core(a.core,allow_qualification=a.qualify_predue and not a.self_test,allow_heartbeat=a.durable_heartbeat and not a.self_test)
     if a.self_test:
         q.selftest()
@@ -169,6 +225,20 @@ if __name__=="__main__":
         missing_video={**same,"final_file_url":None}
         assert worklist([missing_video],at)==[missing_video]
         assert route("known_remote_or_active_operation")=="provider_reconciliation"
+        event={"workflow_run":"42","source_commit":"a"*40,"phase":"finished","state":"complete","observed_at":slot,"recorded_at":slot,"selected":0,"inspected":0,"qualification_writes":0}
+        t0=q.stamp(slot)
+        assert catchup_decision([],t0)=="missing"
+        assert catchup_decision([event],t0+75*60)=="fresh"
+        assert catchup_decision([event],t0+75*60+1)=="stale"
+        partial={**event,"state":"partial","selected":12,"inspected":4,"qualification_writes":2}
+        assert catchup_decision([partial],t0+1799)=="partial_cooldown"
+        assert catchup_decision([partial],t0+1800)=="partial_retry"
+        assert catchup_decision([{**event,"state":"unconfirmed"}],t0+9999)=="unconfirmed_requires_reconciliation"
+        assert catchup_decision([{**event,"phase":"started","state":"started","selected":None,"inspected":None,"qualification_writes":None}],t0+1201)=="stalled_requires_reconciliation"
+        assert catchup_decision([{**event,"inspected":2}],t0+9999)=="invalid_heartbeat"
+        assert catchup_decision([event],t0-1)=="invalid_heartbeat"
+        assert LOCAL_RUN_RE.fullmatch("90000000000000000001")
+        assert not LOCAL_RUN_RE.fullmatch("46806897391")
         future={**row,"studio_scheduled_at":None}
         assert corrective_candidate(future,at,q.stamp(slot))
         assert not corrective_candidate({**future,"studio_scheduled_at":slot},at,q.stamp(slot))

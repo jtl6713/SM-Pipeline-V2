@@ -1005,6 +1005,28 @@ try {
         throw "Required service startup file is missing at approved commit: $($Config.StartFile)"
     }
 
+    # Package the exact qualification implementation from this isolated approved
+    # commit, rather than downloading scripts at watchdog execution time.
+    if ($Service -eq 'pipeline-runner') {
+        $QualificationDir = Join-Path $SourceRoot 'qualification_runtime'
+        New-Item -ItemType Directory -Force -Path $QualificationDir | Out-Null
+        $QualificationHashes = @{}
+        foreach ($Name in @('issue3159-predue-evidence.py','issue3096-historical-qualify.py')) {
+            $InputFile = Join-Path (Join-Path $TempWorktree 'repair\scripts') $Name
+            if (-not (Test-Path -LiteralPath $InputFile -PathType Leaf)) { throw "Missing qualification source: $Name" }
+            $OutputFile = Join-Path $QualificationDir $Name
+            Copy-Item -LiteralPath $InputFile -Destination $OutputFile -Force
+            $QualificationHashes[$Name] = (Get-FileHash -LiteralPath $OutputFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        $HeartbeatMarker = Join-Path $TempWorktree 'deploy\3159-predue-durable-heartbeat-enabled.txt'
+        $QualificationMarker = Join-Path $TempWorktree 'deploy\3159-predue-qualification-enabled.txt'
+        $QualificationEnabled = (Test-Path -LiteralPath $HeartbeatMarker -PathType Leaf) -and (Test-Path -LiteralPath $QualificationMarker -PathType Leaf)
+        if ($QualificationEnabled) {
+            $QualificationEnabled = ((Get-Content -LiteralPath $HeartbeatMarker -Raw).Trim() -eq '3159-durable-heartbeat-v1') -and ((Get-Content -LiteralPath $QualificationMarker -Raw).Trim() -eq '3159-predue-correction-v1')
+        }
+        @{schema_version=1;source_commit=$ResolvedCommit;qualification_enabled=[bool]$QualificationEnabled;sha256=$QualificationHashes} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $QualificationDir 'source-manifest.json') -Encoding UTF8
+    }
+
     $SourceFiles = @(Get-DeployableSourceFiles -Root $SourceRoot -RuntimeDirs $Config.RuntimeDirs)
     if ($SourceFiles.Count -eq 0) { throw 'No deployable source files found.' }
 
