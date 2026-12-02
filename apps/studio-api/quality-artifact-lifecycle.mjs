@@ -148,9 +148,10 @@ export async function runHistoricalDerivativeReconciliation({read,logger=()=>{},
 /** The renderer owns physical private scratch and its immutable journal.
  * QA reads only aggregate status from its known health authority, never a
  * URL taken from an asset row; do not start a render or call a delete route. */
-export async function runRenderHousekeepingEvidence({readHealth,logger=()=>{}}={}) {
+export async function runRenderHousekeepingEvidence({readHealth,logger=()=>{},now=Date.now()}={}) {
   const out={signature:"QA-RENDER-HOUSEKEEPING-3498",status:"unavailable",scope:"renderer_private_temp_release",
     supported:false,enabled:false,authorization_configured:false,observed_sweep:false,
+    sweep_age_ms:null,physical_cleanup_verified:false,
     examined:0,released:0,blocked:0,files_removed:0,bytes_removed:0,reasons:{},deletion_authority:false};
   try{
     if(typeof readHealth!=="function")throw Error("health_reader_missing");
@@ -167,6 +168,11 @@ export async function runRenderHousekeepingEvidence({readHealth,logger=()=>{}}={
     if(!obj(s)||s.scope!=="authenticated_private_subprocess_temp"){
       out.status="awaiting_verified_sweep";logger(out);return out;
     }
+    const at=Date.parse(c.lastSweep.sweptAt);
+    const interval=c.sweepIntervalMs;
+    if(!Number.isSafeInteger(interval)||interval<60000||interval>86400000||!Number.isFinite(at)||!Number.isFinite(now)||at>now+60000)throw Error("invalid_sweep_time");
+    out.sweep_age_ms=Math.max(0,now-at);
+    if(out.sweep_age_ms>2*interval+300000){out.status="private_temp_sweep_stale";logger(out);return out;}
     for(const k of ["examined","released","blocked","files_removed","bytes_removed"])
       if(!Number.isSafeInteger(s[k])||s[k]<0)throw Error("invalid_sweep_count");
     if(s.examined>4||s.released+s.blocked!==s.examined)throw Error("invalid_sweep_scope");
@@ -177,7 +183,10 @@ export async function runRenderHousekeepingEvidence({readHealth,logger=()=>{}}={
     if(Object.values(out.reasons).reduce((a,b)=>a+b,0)!==s.examined)throw Error("invalid_reason_total");
     for(const k of ["examined","released","blocked","files_removed","bytes_removed"])out[k]=s[k];
     out.observed_sweep=true;
-    out.status=s.blocked>0?"private_temp_release_blocked":"private_temp_sweep_verified";
-  }catch{out.status="unavailable";out.observed_sweep=false;out.examined=out.released=out.blocked=out.files_removed=out.bytes_removed=0;out.reasons={};}
+    const actual=s.reasons?.private_temp_released||0;
+    if(actual>s.released||(s.files_removed===0&&s.bytes_removed>0)||(!actual&&!s.blocked&&(s.files_removed||s.bytes_removed)))throw Error("invalid_physical_evidence");
+    out.physical_cleanup_verified=s.blocked===0&&actual>0&&s.files_removed>0;
+    out.status=s.blocked>0?"private_temp_release_blocked":out.physical_cleanup_verified?"private_temp_sweep_verified":s.examined===0?"private_temp_idle_no_release_evidence":"private_temp_no_physical_cleanup_evidence";
+  }catch{out.status="unavailable";out.observed_sweep=false;out.physical_cleanup_verified=false;out.examined=out.released=out.blocked=out.files_removed=out.bytes_removed=0;out.reasons={};}
   logger(out);return out;
 }
