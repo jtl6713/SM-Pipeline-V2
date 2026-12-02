@@ -124,12 +124,15 @@ def run(q,args):
     with resource_slot("recovery_media_stage",key="issue3159-predue-evidence",limit=1,wait_seconds=0):
         q.require(healthy(),"governor_unavailable_after_admission")
         observed=q.qualification_clock()
-        if args.catch_up:
+        if args.durable_heartbeat:
             rows=q.request("studio_3159_predue_heartbeat?select=workflow_run,source_commit,phase,state,observed_at,recorded_at,selected,inspected,qualification_writes&order=recorded_at.desc,phase.asc,workflow_run.desc&limit=1")
             decision=catchup_decision(rows,q.stamp(observed))
-            if decision not in ("missing","stale","partial_retry"):
+            if args.catch_up and decision not in ("missing","stale","partial_retry"):
                 print("ISSUE3159_LOCAL_CATCHUP="+json.dumps({"status":"not_admitted","reason":decision},separators=(",",":")))
                 return
+            # The normal Actions owner must not supersede an unknown local
+            # predecessor either. A fresh/complete normal cadence is allowed.
+            q.require(decision not in ("invalid_heartbeat","running","stalled_requires_reconciliation","unconfirmed_requires_reconciliation"),"prior_qualification_requires_reconciliation")
         run_admitted(q,args,healthy,observed,GoogleDriveClient)
 
 def run_admitted(q,args,healthy,observed,GoogleDriveClient):
