@@ -33,3 +33,10 @@ test("wrong approval, media revision, source archive, output, count and original
 });
 
 
+
+test("#9697 exact reviewed media rejects another output's approval and archive",()=>{
+ const id="rechzj3ciSq5yPR47",x=fixture(id),a=x.r.error_messages[KEY];
+ assert.equal(SCOPE.targets[id].seconds,15);assert.equal(valid(x.r,x.p),true);
+ a.approval_comment="7336955093";x.p.technical.owner_reviewed_repair=structuredClone(a);
+ assert.equal(valid(x.r,x.p),false);
+});
