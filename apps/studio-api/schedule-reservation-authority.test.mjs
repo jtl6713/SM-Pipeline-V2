@@ -423,3 +423,37 @@ test("exact recovery target CAS rejects changed generation or output before fenc
   assert.equal(final.status,200);assert.equal(final.body.committed,false);
   assert.equal((await get(lane)).body.quarantine,null);
 });
+
+test("pre-due acquire re-verifies full prior ledger and cannot move or vacate it",async()=>{
+ const {lane,state}=makeLane(),iso="2026-10-18T10:40:00.000Z";
+ const original={...op("recOutA","op-a"),output_type:"TikTok Video",content_item_id:"recContentA"};
+ await post(lane,"/acquire",original);
+ await post(lane,"/reserve",{...original,fencing_generation:1,selected_iso:iso});
+ await post(lane,"/begin-verify",{...original,fencing_generation:1});
+ await post(lane,"/commit",{...original,fencing_generation:1,authoritative_iso:iso});
+ await post(lane,"/release",{...original,fencing_generation:1});
+ const prior=(await get(lane)).body.recent_reservations[0];
+ const next={...op("recOutA","predue-new"),output_type:original.output_type,content_item_id:original.content_item_id};
+ const p={reservation_id:prior.reservation_id,fencing_generation:prior.fencing_generation,scheduled_iso:prior.scheduled_iso,committed_timestamp:prior.committed_timestamp};
+ for(const expected of [null,{...p,fencing_generation:2},{...p,scheduled_iso:"2026-10-18T10:41:00.000Z"}]){
+  const result=await post(lane,"/acquire",{...next,predue_prior_reservation:expected});
+  assert.equal(result.body.code,"predue_prior_changed");
+ }
+ const key="reservation:"+prior.reservation_id,full=await state.storage.get(key);
+ await state.storage.put(key,{...full,committed:false});
+ assert.equal((await post(lane,"/acquire",{...next,predue_prior_reservation:p})).body.code,"predue_prior_unverified");
+ await state.storage.put(key,full);
+ const acquired=await post(lane,"/acquire",{...next,predue_prior_reservation:p});
+ assert.equal(acquired.status,200);assert.equal(acquired.body.predue_prior_verified,true);
+ const fenced={...next,fencing_generation:acquired.body.fencing_generation};
+ assert.equal((await post(lane,"/reserve",{...fenced,action:"move",previous_iso:iso,selected_iso:"2026-10-19T10:40:00.000Z"})).body.code,"predue_prior_slot_change");
+ assert.equal((await post(lane,"/reserve",{...fenced,action:"vacate",previous_iso:iso})).body.code,"predue_prior_slot_change");
+ assert.equal((await post(lane,"/reserve",{...fenced,action:"move",previous_iso:iso,selected_iso:iso})).status,200);
+ assert.equal((await get(lane)).body.recent_reservations[0].reservation_id,original.reservation_id);
+ await post(lane,"/begin-verify",fenced);
+ assert.equal((await post(lane,"/commit",{...fenced,authoritative_iso:iso})).status,200);
+ await post(lane,"/release",fenced);
+ const recent=(await get(lane)).body.recent_reservations;
+ assert.equal(recent.length,1);assert.equal(recent[0].scheduled_iso,iso);assert.equal(recent[0].reservation_id,next.reservation_id);
+ assert.deepEqual(await state.storage.get(key),full);
+});
