@@ -1,0 +1,467 @@
+{
+  "schema": "3096-owner-batch-v1",
+  "targets": [
+    {
+      "output_number": 1023,
+      "airtable_record_id": "rec8okeb4bPKvt6FP",
+      "row_hash": "8e2fe544abef5640833b8aea600a1d39",
+      "slide_hash": "534cf8555a15ec864a9f962707982914",
+      "slides": [
+        {
+          "order": 1,
+          "id": "reczWYbv4WJTWfWiF",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/0.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 2,
+          "id": "recxlFNxOvjgnUyrH",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/1.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 3,
+          "id": "recbx86dupJHlBnTU",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/2.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 4,
+          "id": "recc7yULgUGggn9r0",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/3.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 5,
+          "id": "recD8wE5z7gjvnmIO",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/4.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 6,
+          "id": "recmlsGLq0R6TlDCT",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/5.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 7,
+          "id": "recVTafrByKMfFlpj",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/6.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 8,
+          "id": "recB1PXZBrehna2bK",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/7.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 9,
+          "id": "rec3pAUa4xT7qIXJ3",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/8.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 10,
+          "id": "recyYdVjsXmn6RW76",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/9.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 11,
+          "id": "recLk8NalSxKd9R9C",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/10.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 12,
+          "id": "reciOFKGEXvhsvWDA",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/11.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 13,
+          "id": "rec23TYR97U1G62Ei",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/12.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 14,
+          "id": "recUrMvckO6iyElCk",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/13.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 15,
+          "id": "recxDFeX9qn91KC0b",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/14.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 16,
+          "id": "recLJRNZb62TRKSuE",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/rec8okeb4bPKvt6FP/15.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        }
+      ]
+    },
+    {
+      "output_number": 1076,
+      "airtable_record_id": "recsq0S1FeqDP0pZb",
+      "row_hash": "307143b4df05074db85424c896f700a9",
+      "slide_hash": "af20ae53ae52a9594966d01bc3319346",
+      "slides": [
+        {
+          "order": 1,
+          "id": "recWAe35hkUG2NJJE",
+          "url": "https://media.chicagoshining.com/studio/previews/watermarked/recsq0S1FeqDP0pZb/0.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 2,
+          "id": "recP5wpIGflG5xObH",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/1.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 3,
+          "id": "recAN8qPqJPZZmo7F",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/2.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 4,
+          "id": "rec8ouPKGEx4YWJnJ",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/3.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 5,
+          "id": "recdIpgAYK35o7YHT",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/4.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 6,
+          "id": "recIywf498CD45K3o",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/5.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 7,
+          "id": "recLHpIXIHtDif4AX",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/6.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 8,
+          "id": "recSzi2VjHqjcGEm5",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/7.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 9,
+          "id": "recmRTbWCnsSp2NNh",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/8.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 10,
+          "id": "recK0UGBdC9fdETpa",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/9.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 11,
+          "id": "recioU2Bsn28ciBac",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/10.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 12,
+          "id": "recLz3T4A6xH1TqF8",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/11.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 13,
+          "id": "recl5D6iN60hhDluV",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/12.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 14,
+          "id": "recX1a7YXcnFUkwOu",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/13.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 15,
+          "id": "rec8qfMY8ieNyujIY",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/14.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 16,
+          "id": "recedT140obAxVauO",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/15.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 17,
+          "id": "recJN70bv7ji8nUx1",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/16.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        },
+        {
+          "order": 18,
+          "id": "recPBUgmZswbyj16I",
+          "url": "https://media.chicagoshining.com/studio/previews/lettered/recsq0S1FeqDP0pZb/17.jpg",
+          "family": null,
+          "drive": null,
+          "sha": null,
+          "package_sha": null,
+          "actor": null
+        }
+      ]
+    },
+    {
+      "output_number": 11129,
+      "airtable_record_id": "recbzkRN1wyWoBjOn",
+      "row_hash": "9ae2426696dbcc5a93bda4eee58e6d6c",
+      "slide_hash": "616bb12d3235025da5fdfb24fb4208b9",
+      "slides": [
+        {
+          "order": 1,
+          "id": "sb-native:2294:11129:01",
+          "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-01-db183aa47ea85e60.jpg",
+          "family": "rec8UDjEJjh6lu5Nb",
+          "drive": "1ppf6XelsbB2G060nr2SQAeL6b_Nbcoi1",
+          "sha": "db183aa47ea85e602d0fc8abc30862534d03a956c5d4136749f06fa38a7df8f5",
+          "package_sha": "470a14f96c45967a54d23b6389af2dd2d05091710ff2d7079b1bccfdcc9880f1",
+          "actor": "recaKAksAFrEv21RO"
+        },
+        {
+          "order": 2,
+          "id": "sb-native:2294:11129:02",
+          "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-02-d284a9815d0096ce.jpg",
+          "family": "recWVBThDDGnKH2rF",
+          "drive": "1n8GWsMndV-_wn9Ehx9EBJ58WnPUr1bGZ",
+          "sha": "d284a9815d0096ce401b2ea3f72186d915def6607e45e15556b8649347f30315",
+          "package_sha": "470a14f96c45967a54d23b6389af2dd2d05091710ff2d7079b1bccfdcc9880f1",
+          "actor": "recaKAksAFrEv21RO"
+        },
+        {
+          "order": 3,
+          "id": "sb-native:2294:11129:03",
+          "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-03-905909916f4a09c2.jpg",
+          "family": "rec2twK3DYhBN5CE8",
+          "drive": "1mkueYT43c2CaaWqEhtjIYu8ZMMC913yf",
+          "sha": "905909916f4a09c2531ecee534cd7aa16b537668d94903e77e8a135abe4befd7",
+          "package_sha": "470a14f96c45967a54d23b6389af2dd2d05091710ff2d7079b1bccfdcc9880f1",
+          "actor": "recaKAksAFrEv21RO"
+        },
+        {
+          "order": 4,
+          "id": "sb-native:2294:11129:04",
+          "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-04-c3a9a3838a2a140e.jpg",
+          "family": "rec9VI6eslgaHJEhU",
+          "drive": "1CuY46c2vdeBJbWcFesYYog8rJBc-EqEC",
+          "sha": "c3a9a3838a2a140eeec7f6e7089b57726fb3e70194bc7099cd710c57be3f9449",
+          "package_sha": "470a14f96c45967a54d23b6389af2dd2d05091710ff2d7079b1bccfdcc9880f1",
+          "actor": "recaKAksAFrEv21RO"
+        }
+      ]
+    },
+    {
+      "output_number": 11130,
+      "airtable_record_id": "recpycdsTXLBTD5s6",
+      "row_hash": "893be838fc7006c1a1e774ad68eabbfa",
+      "slide_hash": "f80d8aec237851ca2a471521651d9a24",
+      "slides": [
+        {
+          "order": 1,
+          "id": "sb-native:2294:11130:01",
+          "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-01-db183aa47ea85e60.jpg",
+          "family": "rec8UDjEJjh6lu5Nb",
+          "drive": "1ppf6XelsbB2G060nr2SQAeL6b_Nbcoi1",
+          "sha": "db183aa47ea85e602d0fc8abc30862534d03a956c5d4136749f06fa38a7df8f5",
+          "package_sha": "b0440d5ab27549eae43e147a1579dc007cbd5598e4d816e75fe868de2abe796f",
+          "actor": "recaKAksAFrEv21RO"
+        },
+        {
+          "order": 2,
+          "id": "sb-native:2294:11130:02",
+          "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-02-d284a9815d0096ce.jpg",
+          "family": "recWVBThDDGnKH2rF",
+          "drive": "1n8GWsMndV-_wn9Ehx9EBJ58WnPUr1bGZ",
+          "sha": "d284a9815d0096ce401b2ea3f72186d915def6607e45e15556b8649347f30315",
+          "package_sha": "b0440d5ab27549eae43e147a1579dc007cbd5598e4d816e75fe868de2abe796f",
+          "actor": "recaKAksAFrEv21RO"
+        },
+        {
+          "order": 3,
+          "id": "sb-native:2294:11130:03",
+          "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-03-905909916f4a09c2.jpg",
+          "family": "rec2twK3DYhBN5CE8",
+          "drive": "1mkueYT43c2CaaWqEhtjIYu8ZMMC913yf",
+          "sha": "905909916f4a09c2531ecee534cd7aa16b537668d94903e77e8a135abe4befd7",
+          "package_sha": "b0440d5ab27549eae43e147a1579dc007cbd5598e4d816e75fe868de2abe796f",
+          "actor": "recaKAksAFrEv21RO"
+        },
+        {
+          "order": 4,
+          "id": "sb-native:2294:11130:04",
+          "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-04-c3a9a3838a2a140e.jpg",
+          "family": "rec9VI6eslgaHJEhU",
+          "drive": "1CuY46c2vdeBJbWcFesYYog8rJBc-EqEC",
+          "sha": "c3a9a3838a2a140eeec7f6e7089b57726fb3e70194bc7099cd710c57be3f9449",
+          "package_sha": "b0440d5ab27549eae43e147a1579dc007cbd5598e4d816e75fe868de2abe796f",
+          "actor": "recaKAksAFrEv21RO"
+        }
+      ]
+    }
+  ],
+  "already_published": [
+    1078
+  ],
+  "future": [
+    10182
+  ],
+  "separate_checks": [
+    11194,
+    10152
+  ]
+}
