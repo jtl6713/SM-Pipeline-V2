@@ -47,6 +47,19 @@ export const SCHEDULE_RESERVATION_STATES = Object.freeze({
   RECONCILED: "Reconciled",
 });
 
+// #3096: pilot scope for the four already-approved, media-repaired native
+// galleries with expired canonical slots. Only the recovery caller may use
+// this contract after independent canonical/media/provider-fence preflight.
+// A verified ledger permits a new MAE reservation, never provider publication.
+const EXPIRED_GALLERY_PRIOR_SCOPE = Object.freeze({
+  recQidcyvqmvpwGv7: ["recgtK8Z7eNADNtVy","facebook","Facebook Photo Set","recpmZx0XrDTP2Ry4","2026-12-02T00:27:00.000Z"],
+  recX9tOrTfQldqs32: ["recgtK8Z7eNADNtVy","facebook","Facebook Photo Set","recbxdvQZTDm61Ctq","2026-12-02T13:03:00.000Z"],
+  recbzkRN1wyWoBjOn: ["recT2rbKX3MF7cVFU","instagram","Instagram Carousel","recMX8tNjBxznRjRW","2026-11-30T09:31:00.000Z"],
+  recpycdsTXLBTD5s6: ["recT2rbKX3MF7cVFU","facebook","Facebook Photo Set","recMX8tNjBxznRjRW","2026-12-01T04:06:00.000Z"],
+});
+const EXPIRED_GALLERY_MIN_AGE_MS = 60*60*1000;
+const EXPIRED_GALLERY_FUTURE_LEAD_MS = 30*60*1000;
+
 const PREWRITE_STATES = new Set([
   SCHEDULE_RESERVATION_STATES.ACQUIRED,
   SCHEDULE_RESERVATION_STATES.RESERVING,
@@ -443,6 +456,15 @@ export class ScheduleReservationLane {
     const lane = laneDescriptor(payload);
     const op = operationDescriptor(payload);
     const leaseMs = boundedLeaseMs(payload.lease_ms);
+    const expiredGallery=Object.hasOwn(payload,"expired_gallery_prior_reservation");
+    if(expiredGallery){
+      const x=EXPIRED_GALLERY_PRIOR_SCOPE[op.platform_output_record_id],p=payload.expired_gallery_prior_reservation;
+      if(Object.hasOwn(payload,"predue_prior_reservation")||!x||!p||
+        lane.content_profile_id!==x[0]||lane.platform!==x[1]||op.output_type!==x[2]||op.content_item_id!==x[3]||
+        p.scheduled_iso!==x[4]||Date.parse(x[4])>nowMs-EXPIRED_GALLERY_MIN_AGE_MS||
+        !op.owner_operation_id.startsWith("expired-gallery-mae-3096:"+op.platform_output_record_id+":"))
+        throw authorityError(409,"expired_gallery_scope_unverified","Exact expired gallery prior booking required");
+    }
     const result = await this._transaction(async (storage) => {
       const meta = await this._readMeta(storage);
       assertLane(meta, lane);
@@ -548,8 +570,8 @@ export class ScheduleReservationLane {
       // Exact pre-due repair may preserve an existing slot only if the full
       // previous ledger still proves that same committed booking under this transaction.
       let preduePriorVerified=false;
-      if(Object.hasOwn(payload,"predue_prior_reservation")){
-        const expected=payload.predue_prior_reservation;
+      if(expiredGallery||Object.hasOwn(payload,"predue_prior_reservation")){
+        const expected=expiredGallery?payload.expired_gallery_prior_reservation:payload.predue_prior_reservation;
         const hits=meta.recent_reservations.filter(x=>x.platform_output_record_id===op.platform_output_record_id);
         if(expected===null){
           if(hits.length)throw authorityError(409,"predue_prior_changed","Prior occupancy appeared before acquisition");
@@ -611,6 +633,11 @@ export class ScheduleReservationLane {
         state: SCHEDULE_RESERVATION_STATES.ACQUIRED,
         action: "reserve",
         ...(preduePriorVerified&&payload.predue_prior_reservation?{predue_preserve_iso:normalizeIso(payload.predue_prior_reservation.scheduled_iso)}:{}),
+        ...(expiredGallery&&preduePriorVerified?{
+          expired_gallery_prior_iso:normalizeIso(payload.expired_gallery_prior_reservation.scheduled_iso),
+          expired_gallery_prior_reservation_id:payload.expired_gallery_prior_reservation.reservation_id,
+          expired_gallery_prior_generation:payload.expired_gallery_prior_reservation.fencing_generation
+        }:{}),
         selected_iso: null,
         previous_iso: null,
         authoritative_iso: null,
@@ -635,7 +662,8 @@ export class ScheduleReservationLane {
           reservation_id: op.reservation_id,
           lease_expiration_timestamp: newLock.lease_expiration_timestamp,
           lock: publicLock(newLock, nowMs),
-          predue_prior_verified: preduePriorVerified,
+          predue_prior_verified: !expiredGallery&&preduePriorVerified,
+          expired_gallery_prior_verified: expiredGallery&&preduePriorVerified,
           occupied_reservations: committedOccupancy(meta, op.platform_output_record_id),
         },
       };
@@ -691,6 +719,8 @@ export class ScheduleReservationLane {
       if (!reservation) throw authorityError(409, "reservation_missing", "Durable reservation ledger entry is missing");
       if(reservation.predue_preserve_iso&&(action!=="move"||selectedIso!==reservation.predue_preserve_iso||previousIso!==reservation.predue_preserve_iso))
         throw authorityError(409,"predue_prior_slot_change","Prior committed booking must be preserved in place");
+      if(reservation.expired_gallery_prior_iso&&(action!=="move"||previousIso!==reservation.expired_gallery_prior_iso||Date.parse(selectedIso)<=nowMs+EXPIRED_GALLERY_FUTURE_LEAD_MS))
+        throw authorityError(409,"expired_gallery_future_move_required","Move the exact expired booking only to a future slot with sufficient lead");
       const next = {
         ...reservation,
         state: SCHEDULE_RESERVATION_STATES.RESERVING,
