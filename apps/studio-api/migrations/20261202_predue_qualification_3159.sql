@@ -1,12 +1,14 @@
 -- #3159: bounded pre-deadline qualification is distinct from historical recovery.
--- This changes only date/provenance predicates in the installed service-only CAS
--- functions. Preserve all later hold, exact revision, approval and media guards.
+-- Clone the reviewed installed service-only CAS guards into separately named
+-- future-only functions. The two overdue-only functions remain byte-identical.
 BEGIN;
 CREATE OR REPLACE FUNCTION public.studio_3159_predue_proof_valid(proof jsonb)
 RETURNS boolean LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path='' AS $fn$
 DECLARE bag jsonb:=proof->'original_history'; due timestamptz; checked timestamptz; approved timestamptz; dispatch timestamptz;
 BEGIN
  IF proof->>'scope_source' IS DISTINCT FROM 'predue_canonical_future'
+ OR proof->>'version' IS DISTINCT FROM '3159-predue-qualification-v1'
+ OR proof->>'authorization_scope' IS DISTINCT FROM '3159-prevention-owner-directive'
  OR proof->'original_studio_scheduled_at' IS DISTINCT FROM 'null'::jsonb
  OR jsonb_typeof(bag) IS DISTINCT FROM 'object'
  OR (bag->'SM_Factory_Supabase_Approval_Receipt' IS NOT NULL AND bag->'SM_Factory_Supabase_Approval_Receipt'<>'null'::jsonb)
@@ -27,49 +29,54 @@ END;$fn$;
 REVOKE ALL ON FUNCTION public.studio_3159_predue_proof_valid(jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_3159_predue_proof_valid(jsonb) TO service_role;
 DO $patch$
-DECLARE target regprocedure; def text; before_guard text; after_guard text;
+DECLARE source regprocedure; target regprocedure; original_def text; def text; old_name text; new_name text;
  old_date constant text:=$s$(proof->>'original_scheduled_at')::timestamptz>=(proof->>'checked_at')::timestamptz$s$;
- new_date constant text:=$s$(CASE WHEN proof->>'scope_source'='predue_canonical_future'
-   THEN NOT public.studio_3159_predue_proof_valid(proof)
-   ELSE (proof->>'original_scheduled_at')::timestamptz>=(proof->>'checked_at')::timestamptz END)$s$;
+ new_date constant text:='NOT public.studio_3159_predue_proof_valid(proof)';
  old_slot constant text:='locked_row.scheduled_post_date>=now()';
- qualify_slot constant text:=$s$(CASE WHEN proof->>'scope_source'='predue_canonical_future'
-   THEN locked_row.studio_scheduled_at IS NOT NULL OR locked_row.publish_hold_set_at IS NOT NULL OR locked_row.publish_hold_released_at IS NOT NULL
+ qualify_slot constant text:=$s$(locked_row.studio_scheduled_at IS NOT NULL OR locked_row.publish_hold_set_at IS NOT NULL OR locked_row.publish_hold_released_at IS NOT NULL
      OR locked_row.publish_retry_eligible IS FALSE OR locked_row.scheduled_post_date<=now()+interval '30 minutes'
-     OR locked_row.scheduled_post_date>now()+interval '48 hours'
-   ELSE locked_row.scheduled_post_date>=now() END)$s$;
- reserve_slot constant text:=$s$(CASE WHEN proof->>'scope_source'='predue_canonical_future'
-   THEN locked_row.studio_scheduled_at IS NOT NULL OR locked_row.publish_hold_set_at IS NOT NULL OR locked_row.publish_hold_released_at IS NOT NULL
-     OR locked_row.publish_retry_eligible IS FALSE
-     OR (locked_row.scheduled_post_date<=now()+interval '10 minutes' AND locked_row.scheduled_post_date>now()-interval '20 minutes')
+     OR locked_row.scheduled_post_date>now()+interval '48 hours')$s$;
+ reserve_slot constant text:=$s$(locked_row.studio_scheduled_at IS NOT NULL OR locked_row.publish_hold_set_at IS NOT NULL OR locked_row.publish_hold_released_at IS NOT NULL
+     OR locked_row.publish_retry_eligible IS FALSE OR locked_row.scheduled_post_date<=now()+interval '10 minutes'
      OR proposed.scheduled_post_date<locked_row.scheduled_post_date
-     OR proposed.scheduled_post_date>now()+interval '30 days'
-   ELSE locked_row.scheduled_post_date>=now() END)$s$;
+     OR proposed.scheduled_post_date>now()+interval '30 days')$s$;
  old_receipt constant text:=$s$receipt->>'qualification_commit' IS DISTINCT FROM proof->>'source_commit'$s$;
  new_receipt constant text:=$s$receipt->>'qualification_commit' IS DISTINCT FROM proof->>'source_commit'
- OR (proof->>'scope_source'='predue_canonical_future' AND receipt->>'scope_source' IS DISTINCT FROM 'predue_canonical_future')$s$;
+ OR receipt->>'scope_source' IS DISTINCT FROM 'predue_canonical_future'
+ OR (receipt->>'planned_at')::timestamptz>=(proof->>'original_scheduled_at')::timestamptz-interval '10 minutes'$s$;
 BEGIN
- FOREACH target IN ARRAY ARRAY[
+ FOREACH source IN ARRAY ARRAY[
   'public.studio_3096_historical_qualify(jsonb,jsonb)'::regprocedure,
   'public.studio_3096_historical_mae_body_cas(jsonb,jsonb)'::regprocedure
  ] LOOP
-  def:=pg_get_functiondef(target::oid);
-  IF position(new_date in def)=0 THEN
-   IF (length(def)-length(replace(def,old_date,'')))<>length(old_date)
+  original_def:=pg_get_functiondef(source::oid);def:=original_def;
+  IF (length(def)-length(replace(def,old_date,'')))<>length(old_date)
    OR (length(def)-length(replace(def,old_slot,'')))<>length(old_slot)
-   THEN RAISE EXCEPTION 'unexpected historical CAS baseline: %',target; END IF;
-   def:=replace(def,old_date,new_date);
-   IF target='public.studio_3096_historical_qualify(jsonb,jsonb)'::regprocedure THEN
-    def:=replace(def,old_slot,qualify_slot);
-   ELSE
-    IF (length(def)-length(replace(def,old_receipt,'')))<>length(old_receipt)
-    THEN RAISE EXCEPTION 'unexpected historical receipt baseline: %',target; END IF;
-    def:=replace(replace(def,old_slot,reserve_slot),old_receipt,new_receipt);
-   END IF;
-   EXECUTE def;
+   OR position('3096-historical-qualification-v1' in def)=0
+   OR position('7264651050' in def)=0
+  THEN RAISE EXCEPTION 'unexpected historical CAS baseline: %',source; END IF;
+  IF source='public.studio_3096_historical_qualify(jsonb,jsonb)'::regprocedure THEN
+   old_name:='studio_3096_historical_qualify';new_name:='studio_3159_predue_qualify';
+   def:=replace(def,old_slot,qualify_slot);
+  ELSE
+   old_name:='studio_3096_historical_mae_body_cas';new_name:='studio_3159_predue_mae_body_cas';
+   IF (length(def)-length(replace(def,old_receipt,'')))<>length(old_receipt) OR position('3096-historical-mae-v1' in def)=0
+   THEN RAISE EXCEPTION 'unexpected historical receipt baseline: %',source; END IF;
+   def:=replace(replace(def,old_slot,reserve_slot),old_receipt,new_receipt);
   END IF;
-  IF has_function_privilege('anon',target::oid,'EXECUTE') OR has_function_privilege('authenticated',target::oid,'EXECUTE')
-   OR NOT has_function_privilege('service_role',target::oid,'EXECUTE') THEN RAISE EXCEPTION 'historical CAS grant drift: %',target; END IF;
+  IF position('FUNCTION public.'||old_name||'(' in def)=0 THEN RAISE EXCEPTION 'unexpected function header: %',source; END IF;
+  def:=replace(def,'FUNCTION public.'||old_name||'(','FUNCTION public.'||new_name||'(');
+  def:=replace(replace(replace(replace(replace(def,old_date,new_date),
+   '3096-historical-qualification-v1','3159-predue-qualification-v1'),
+   '3096-historical-mae-v1','3159-predue-mae-v1'),
+   'authorization_comment','authorization_scope'),'7264651050','3159-prevention-owner-directive');
+  EXECUTE def;
+  EXECUTE format('REVOKE ALL ON FUNCTION public.%I(jsonb,jsonb) FROM PUBLIC,anon,authenticated',new_name);
+  EXECUTE format('GRANT EXECUTE ON FUNCTION public.%I(jsonb,jsonb) TO service_role',new_name);
+  target:=to_regprocedure('public.'||new_name||'(jsonb,jsonb)');
+  IF target IS NULL OR pg_get_functiondef(source::oid) IS DISTINCT FROM original_def
+   OR has_function_privilege('anon',target::oid,'EXECUTE') OR has_function_privilege('authenticated',target::oid,'EXECUTE')
+   OR NOT has_function_privilege('service_role',target::oid,'EXECUTE') THEN RAISE EXCEPTION 'historical source or future CAS grant drift: %',source; END IF;
  END LOOP;
 END $patch$;
 
@@ -97,7 +104,7 @@ BEGIN
  SELECT o.* INTO locked_row FROM public.platform_outputs o WHERE o.id=observed.id FOR UPDATE;
  IF NOT FOUND OR EXISTS(SELECT 1 FROM unnest(expected_keys) k WHERE to_jsonb(locked_row)->k IS DISTINCT FROM to_jsonb(observed)->k) THEN RETURN; END IF;
  proof:=locked_row.error_messages->'Studio_3096_Historical_Qualification';
- IF NOT public.studio_3159_predue_proof_valid(proof) OR (proof->>'checked_at')::timestamptz>=now()-interval '24 hours'
+ IF NOT public.studio_3159_predue_proof_valid(proof) OR ((proof->>'checked_at')::timestamptz>=now()-interval '24 hours' AND locked_row.scheduled_post_date>now()-interval '20 minutes')
  OR locked_row.error_messages ? 'Studio_3096_Historical_MAE_Receipt'
  OR proof->'original_history' IS DISTINCT FROM locked_row.error_messages-'Studio_3096_Historical_Qualification'
  OR (proof->>'original_scheduled_at')::timestamptz IS DISTINCT FROM locked_row.scheduled_post_date
