@@ -10,6 +10,7 @@
 
     [switch]$Yes,
     [switch]$RemotionControlledBootstrap,
+    [switch]$RemotionInitialCredentialBootstrap,
 
     [string]$PipelineRoot = 'D:\Content Creation\ChicagoShining Pipeline',
 
@@ -69,6 +70,8 @@ $ServiceMap = @{
             'render-assets',
             'render-props',
             'artifact-release-receipts-v1',
+            'managed-render-temp-v1',
+            'managed-render-temp-ledger-v1',
             'renders',
             'output',
             'outputs',
@@ -597,8 +600,27 @@ function Assert-RemotionDeploymentDrain {
     catch { if ($_.Exception.Response) { $gateCode=[int]$_.Exception.Response.StatusCode } }
     if ($gateCode -ne 503) { throw 'public renderer admission fence not verified' }
     $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
-    if ($h.ok -ne $true -or $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1') -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
-    if ($h.version -eq '2026-11-30-3498-render-artifact-fence-v1') {
+    if ($h.ok -ne $true -or $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1') -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
+    if ($RemotionInitialCredentialBootstrap) {
+        # One-time compatibility path for the exact previously controlled
+        # pre-credential renderer. Never applies to a later release or rollback.
+        # Both upstream gates and all final drain checks remain mandatory.
+        if ($RollbackLatest -or $h.version -ne '2026-11-30-3498-render-artifact-fence-v1' -or
+            $h.cleanup.privateRenderTempV1 -eq $true -or $h.cleanup.cleanupAuthorizationConfigured -eq $true -or
+            $h.admissionFence.version -ne 1 -or $h.admissionFence.admissionClosed -ne $false -or
+            $null -eq $h.admissionFence.activeAcceptedOperations -or $h.admissionFence.activeAcceptedOperations -ne 0) { throw 'initial credential bootstrap runtime not verified' }
+        $rendererRoot=Join-Path $PipelineRoot 'Services\Remotion_Renderer'
+        $old=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw | ConvertFrom-Json
+        if ($old.deployed_commit -ne '06239743feef92055b58f58752ebbc75c97f417f') { throw 'initial credential bootstrap manifest not verified' }
+        $credentialPath=Join-Path $PipelineRoot 'Services\pipeline-runner\service\.env.remotion-housekeeping'
+        if ((Get-Item -LiteralPath $credentialPath).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'initial credential bootstrap credential identity not verified' }
+        $cred=Get-Content -LiteralPath $credentialPath -Raw | ConvertFrom-Json
+        if ($cred.version -ne 1 -or $cred.admission -cnotmatch '\A[a-f0-9]{64}\z' -or $cred.cleanup -cnotmatch '\A[a-f0-9]{64}\z' -or $cred.admission -ceq $cred.cleanup) { throw 'initial credential bootstrap credentials not verified' }
+        # Direct network consumers are not covered by the public ingress gate.
+        # Fail closed on any observed remote connection.
+        $direct=@(Get-NetTCPConnection -ErrorAction Stop | Where-Object {$_.LocalPort -eq 3333 -and $_.State -eq 'Established' -and $_.RemoteAddress -notin @('127.0.0.1','::1','::ffff:127.0.0.1')})
+        if ($direct.Count -ne 0) { throw 'initial credential bootstrap remote consumer present' }
+    } elseif ($h.version -ne '2026-10-28-3129-visual-integrity-guard') {
         if ($h.admissionFence.version -ne 1 -or $h.admissionFence.admissionClosed -ne $true -or
             $h.admissionFence.admittedOperationsDrained -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0 -or
             $h.admissionFence.remainingMs -lt 30000) { throw 'local renderer admission fence not verified' }
@@ -1200,6 +1222,15 @@ try {
         Wait-ServiceHealth -Config $Config -Seconds $healthSeconds
         if ($Service -eq 'pipeline-runner') {
             Assert-PipelineRunnerHealthVersion -RuntimeRoot $RuntimeRoot -PublicUrl $Config.PublicUrl
+        }
+        if ($Service -eq 'remotion-renderer' -and $RemotionInitialCredentialBootstrap) {
+            foreach($url in @('http://127.0.0.1:3333/health','https://render.chicagoshining.com/health')){
+                $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
+                if($h.ok -ne $true -or $h.version -ne '2026-12-02-3498-private-housekeeping-v1' -or
+                    $h.cleanup.privateRenderTempV1 -ne $true -or $h.cleanup.privateRenderTempEnabled -ne $true -or
+                    $h.cleanup.cleanupAuthorizationConfigured -ne $true -or $h.admissionFence.version -ne 1 -or
+                    $h.admissionFence.admissionClosed -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0){throw 'private housekeeping first boot unverified'}
+            }
         }
 
         Write-Step '8/8  Record exact deployed Git commit'

@@ -5,7 +5,7 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const {readCredentials,configureRenderer}=require('./housekeeping-config');
-test('shared credential file is bounded, independent and cannot enable cleanup',()=>{
+test('shared credentials enable provisioned runtime only and preserve explicit disable',()=>{
     const dir=fs.mkdtempSync(path.join(os.tmpdir(),'housekeeping3498-'));
     try{
         const services=path.join(dir,'Services');
@@ -22,6 +22,12 @@ test('shared credential file is bounded, independent and cannot enable cleanup',
         assert.equal(env.REMOTION_ADMISSION_TOKEN,a);
         assert.equal(env.REMOTION_CLEANUP_TOKEN,c);
         assert.equal(env.REMOTION_PRIVATE_RENDER_TEMP,'0');
+        const provisioned={};
+        assert.equal(configureRenderer(root,provisioned,'win32'),true);
+        assert.equal(provisioned.REMOTION_PRIVATE_RENDER_TEMP,'1');
+        const nonWindows={};
+        assert.equal(configureRenderer(root,nonWindows,'linux'),false);
+        assert.equal(nonWindows.REMOTION_PRIVATE_RENDER_TEMP,undefined);
         env.REMOTION_ADMISSION_TOKEN='c'.repeat(64);
         assert.equal(configureRenderer(root,env,'win32'),false);
         assert.equal(env.REMOTION_ADMISSION_TOKEN,undefined);

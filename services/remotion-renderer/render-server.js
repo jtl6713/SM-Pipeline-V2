@@ -12,7 +12,7 @@ const {createAdmissionFence,authorized:authorizeDrain} = require('./remotion-adm
 const { authoritativeRenderPlan } = require('./authoritative-duration');
 const { verifyFirstFrame } = require('./first-frame-verify');
 
-require('./housekeeping-config').configureRenderer(__dirname);
+const housekeepingConfigured = require('./housekeeping-config').configureRenderer(__dirname);
 const app = express();
 
 const PORT = Number(process.env.PORT || 3333);
@@ -24,7 +24,7 @@ const DEFAULT_MUSIC_END_FADE_SECONDS = 0.5;
 const PIPELINE_RUNNER_INTERNAL_URL = String(
     process.env.PIPELINE_RUNNER_INTERNAL_URL || 'http://127.0.0.1:3350'
 ).replace(/\/$/, '');
-const SERVICE_VERSION = '2026-11-30-3498-render-artifact-fence-v1';
+const SERVICE_VERSION = '2026-12-02-3498-private-housekeeping-v1';
 const PROJECT_DIR = __dirname;
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const OUT_DIR = path.join(PROJECT_DIR, 'out');
@@ -52,6 +52,14 @@ app.use(express.json({ limit: '100mb' }));
 
 const jobs = new Map();
 const admissionFence = createAdmissionFence();
+// Controlled cutover can start the new listener closed before it accepts work.
+// The owner value is ephemeral, not a credential; the normal authenticated
+// end route releases the lease. Ordinary boots have no bootstrap owner.
+const bootstrapAdmissionOwner = process.env.REMOTION_BOOTSTRAP_ADMISSION_OWNER;
+if (bootstrapAdmissionOwner !== undefined) {
+    if (!housekeepingConfigured || !admissionFence.begin(bootstrapAdmissionOwner))
+        throw Error('controlled_first_boot_admission_unverified');
+}
 // Token is independent of cleanup authority. No configured secret = no control.
 app.post('/admin/admission-fence', (req,res)=>{
     if(!authorizeDrain(req.headers.authorization, process.env.REMOTION_ADMISSION_TOKEN))return res.status(403).json({ok:false});
