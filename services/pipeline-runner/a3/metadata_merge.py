@@ -167,3 +167,24 @@ def reconcile_raw_photo_eligibility(fields: dict[str, Any]) -> dict[str, Any]:
         result["Raw_Source_Eligibility"] = "Needs Review"
         logging.getLogger(__name__).warning("QA_A3_RAW_PHOTO_EXCLUSION_CONFLICT_3780 reasons=%s", reasons)
     return result
+
+
+def respect_owner_overlay_override(fields: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+    """Preserve an exact owner-approved visual advisory, not independent restrictions."""
+    current = record.get("fields") or {}
+    receipt = current.get("Existing_Overlay_Override")
+    if not isinstance(receipt, dict) or receipt.get("state") != "completed":
+        return fields
+    prepared = str(receipt.get("prepared_drive_id") or "")
+    if (not prepared or prepared != str(current.get("Google Drive File ID") or "")
+            or receipt.get("asset_id") != record.get("id")
+            or receipt.get("rights_confirmed") is not True
+            or receipt.get("profile_id") not in (current.get("Content_Profile") or [])
+            or current.get("Do_Not_Use") is True or current.get("Active") is False
+            or not str(current.get("Potential_Match_Notes") or "").startswith(
+                "QA-ASSET-THIRD-PARTY-OVERLAY: OPERATOR_OVERRIDE; prepared_drive_id=" + prepared + ";")
+            or fields.get("Asset_Role") != "Raw Photo"
+            or fields.get("Raw_Source_Eligibility") != "Eligible"):
+        return fields
+    reasons = split_list(fields.get("Exclusion_Reasons"))
+    return {**fields, "Exclusion_Reasons": [r for r in reasons if r.casefold() != "watermarked/branded"]}
