@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('issue3096-11194-sibling-ci-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
+  group: ${{ github.event_name == 'pull_request' && format('issue3096-11194-sibling-ci-{0}', github.event.pull_request.number) || 'issue3096-11194-sibling-proof-production' }}
   cancel-in-progress: false
 jobs:
   static-safety:
