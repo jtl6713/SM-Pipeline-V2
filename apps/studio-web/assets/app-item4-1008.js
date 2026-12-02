@@ -291,6 +291,7 @@
   let pipelineScheduleGridRecords = [];
   let pipelineScheduleGridOpen = false;
   let pipelineScheduleGridVerified = false;
+  let platformCalendarVerified = false;
   let pipelineScheduleSelectedRecord = null;
   let pipelineScheduleBlackoutHoursOpen = false;
   let pipelineScheduleGridAnchorDate = null;
@@ -25317,7 +25318,7 @@ function timedScriptAssetLabel(asset, index) {
         ? "Overnight blackout: 10:30 PM–3:30 AM local is shaded and not available."
         : (spacing?.message || "");
     }
-    if (save) save.disabled = past || blackout;
+    if (save) save.disabled = !platformCalendarVerified || past || blackout;
     if (rerender) renderPlatformScheduleCalendar();
   }
 
@@ -25429,6 +25430,10 @@ function timedScriptAssetLabel(asset, index) {
     const helper = globalThis.PlatformScheduleCalendar;
     if (!helper || !platformCalendarWeek || !platformCalendarOutputId) return;
     const token = ++platformCalendarLoadToken;
+    platformCalendarVerified = false;
+    platformCalendarRecords = [];
+    const save = $("platformCalendarSave");
+    if (save) save.disabled = true;
     renderPlatformScheduleCalendar({ loading: true });
     const padding = helper.DEFAULT_WARNING_MS || (3 * 60 * 60 * 1000);
     const start = new Date(platformCalendarWeek.start.getTime() - padding);
@@ -25439,6 +25444,7 @@ function timedScriptAssetLabel(asset, index) {
       if (token !== platformCalendarLoadToken || !platformCalendarOutputId) return;
       if (result?.read_source !== "supabase" || !Array.isArray(result.records)) throw new Error("Authoritative platform calendar unavailable");
       platformCalendarRecords = result.records;
+      platformCalendarVerified = true;
       renderPlatformScheduleCalendar({ scrollToHour: 0 });
       updatePlatformCalendarSelection();
     } catch (error) {
@@ -25471,6 +25477,7 @@ function timedScriptAssetLabel(asset, index) {
 
   function closePlatformScheduleCalendar() {
     platformCalendarLoadToken += 1;
+    platformCalendarVerified = false;
     platformCalendarOutputId = null;
     platformCalendarPlatform = "";
     platformCalendarWeek = null;
@@ -25496,7 +25503,7 @@ function timedScriptAssetLabel(asset, index) {
     const record = activePlatformCalendarRecord();
     const save = $("platformCalendarSave");
     const message = $("platformCalendarMessage");
-    if (!id || !record || !platformCalendarSelectedIso || Date.parse(platformCalendarSelectedIso) <= Date.now()) return;
+    if (!platformCalendarVerified || !id || !record || !platformCalendarSelectedIso || Date.parse(platformCalendarSelectedIso) <= Date.now() || pipelineScheduleIsBlackout(platformCalendarSelectedIso, workingStudioTimeZone())) return;
     if (save) save.disabled = true;
     if (message) message.textContent = "Saving schedule…";
     try {
