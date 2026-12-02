@@ -29,7 +29,7 @@ import {
   runQualityFactoryHandoffCron,
 } from "./quality-factory-handoff-cron.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
-import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence } from "./quality-artifact-lifecycle.mjs";
+import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
 import { loadAuthoritativeFactoryCorrection } from "./factory-correction-authority.mjs";
@@ -5080,6 +5080,10 @@ export default {
       // Hourly backlog and renderer evidence, separate from the 15-minute
       // new-producer census. No provider mutation from this listener.
       if(collectorMinute===11){
+        ctx.waitUntil(runSharedPreviewEvidenceCensus({
+          read:path=>adminHoldSupabaseRest(env,path),
+          logger:receipt=>console.info("QA_SHARED_PREVIEW_3498",JSON.stringify(receipt)),
+        }).catch(()=>console.warn("QA_SHARED_PREVIEW_3498_UNAVAILABLE")));
         ctx.waitUntil(runHistoricalDerivativeReconciliation({
           read:path=>adminHoldSupabaseRest(env,path),
           logger:receipt=>console.info("QA_HISTORICAL_DERIVATIVE_3498",JSON.stringify(receipt)),
