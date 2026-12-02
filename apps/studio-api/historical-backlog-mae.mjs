@@ -183,7 +183,8 @@ export function planHistoricalMae(entry,ctx){
     timeZone!==maeNormalizeTimeZone(timeZone)||horizonDays!==maeNormalizeHorizonDays(horizonDays))
    return deny("historical_schedule_context_required");
  const preventive=isPreDueQualification(e.proof), original=ms(e.proof.original_scheduled_at);
- const horizon=preventive?Math.min(horizonDays,30):horizonDays;
+ // The caller has already validated the active shared MAE horizon (1–90).
+ const horizon=horizonDays;
  // Reserve the original slot only with sufficient lead and no competing occupancy.
  const keep=preventive&&original>nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS&&
    original<=nowMs+horizon*86400000&&(ctx.priorReservationVerified===true||originalPriorityWindow(original,timeZone))&&
