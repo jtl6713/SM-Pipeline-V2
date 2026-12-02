@@ -225,6 +225,6 @@ test("Generate Ideas clears stale Manual_Idea_Batch locks", () => {
 test("outage MAE maintenance uses the actual imported schedule horizon helper",()=>{
   const source=fs.readFileSync(path.join(here,"worker.js"),"utf8");
   assert.match(source,/import \{ studioScheduleHorizonDays as nycGalleryScheduleHorizonDays \} from/);
-  assert.match(source,/runOutageMaeRebookCron\(env,\{horizonDays:await nycGalleryScheduleHorizonDays\(env\)\}\)/);
+  assert.match(source,/runOutageMaeRebookCron\(env,\{horizonDays:await nycGalleryScheduleHorizonDays\(env\),profileWaveEnabled:MAE_PROFILE_WAVE_RELEASE\.enabled\}\)/);
   assert.doesNotMatch(source,/runOutageMaeRebookCron\(env,\{horizonDays:await studioScheduleHorizonDays\(env\)/);
 });
