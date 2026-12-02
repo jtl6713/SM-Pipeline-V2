@@ -33,7 +33,14 @@ jobs:
           Invoke-Expression $fn.Extent.Text
           $RemotionControlledBootstrap=$true
           $PipelineRoot='fixture'
-          function Get-Content { @('PIPELINE_RUNNER_SHARED_SECRET=fixture') }
+          function Get-Content {
+            param($LiteralPath,[switch]$Raw)
+            if($LiteralPath -match 'smv2-deployment'){return (@{deployed_commit=$script:priorCommit}|ConvertTo-Json -Compress)}
+            if($LiteralPath -match 'env.remotion-housekeeping'){return (@{version=1;admission=('a'*64);cleanup=('b'*64)}|ConvertTo-Json -Compress)}
+            @('PIPELINE_RUNNER_SHARED_SECRET=fixture')
+          }
+          function Get-Item { @{Attributes=[IO.FileAttributes]::Normal} }
+          function Get-NetTCPConnection { return $script:connections }
           function Join-Path { param($Path,$ChildPath) "$Path/$ChildPath" }
           function Invoke-WebRequest { @{StatusCode=$script:publicCode} }
           function Invoke-RestMethod {
@@ -63,4 +70,24 @@ jobs:
           Expect-Blocked 'runner workloads not drained'
           $script:runnerJobs=0;$script:publicCode=404
           Expect-Blocked 'public renderer admission fence'
+          $script:publicCode=503;$script:runnerJobs=0;$script:connections=@()
+          $script:health.cleanup=@{privateRenderTempV1=$false;cleanupAuthorizationConfigured=$false}
+          $script:health.admissionFence.admissionClosed=$false
+          $script:health.admissionFence.activeAcceptedOperations=0
+          $script:priorCommit='06239743feef92055b58f58752ebbc75c97f417f'
+          $RemotionInitialCredentialBootstrap=$true
+          Assert-RemotionDeploymentDrain
+          $script:priorCommit='a'*40
+          Expect-Blocked 'bootstrap manifest'
+          $script:priorCommit='06239743feef92055b58f58752ebbc75c97f417f'
+          $script:health.admissionFence.activeAcceptedOperations=1
+          Expect-Blocked 'bootstrap runtime'
+          $script:health.admissionFence.activeAcceptedOperations=0
+          $script:connections=@(@{LocalPort=3333;State='Established';RemoteAddress='192.0.2.1'})
+          Expect-Blocked 'remote consumer present'
+          $script:connections=@()
+          $script:health.version='2026-12-02-3498-private-housekeeping-v1'
+          Expect-Blocked 'bootstrap runtime'
+          $RemotionInitialCredentialBootstrap=$false
+          Expect-Blocked 'local renderer admission fence'
           Write-Output 'REMOTION3498_FINAL_DRAIN_CONTRACT_PASS'
