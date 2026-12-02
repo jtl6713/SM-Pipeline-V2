@@ -336,7 +336,7 @@ test("released Story exception is scheduling-only and exact; committed publishin
 });
 
 test("pre-deadline correction requires distinct original future evidence and preserves original slot when possible",()=>{
- const r=fixture(),slot="2026-11-30T16:30:00Z",p=r.error_messages[HISTORICAL_PROOF];
+ const r=fixture(),slot="2026-11-30T17:30:00Z",p=r.error_messages[HISTORICAL_PROOF];
  r.scheduled_post_date=slot;r.studio_scheduled_at=null;r.youtube_scheduled_publish_at=null;
  delete r.error_messages.Publish_Attempt_Count;
  p.scope_source="predue_canonical_future";p.original_studio_scheduled_at=null;p.original_scheduled_at=slot;
