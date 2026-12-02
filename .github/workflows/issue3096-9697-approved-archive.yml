@@ -70,7 +70,20 @@ jobs:
           from pathlib import Path
           j=json.loads(Path('/tmp/previous-archive-job.json').read_text())['job']
           assert j['id']=='df307fbf-292f-432d-a665-92d510e48571' and j['status']=='ok'
-          frames=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVES=(\{[^\r\n]+\})\s*
+          frames=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVES=(\{[^\r\n]+\})\s*$',j['log'])
+          assert len(frames)==1
+          e=json.loads(frames[0]);assert e['canonical_writes']==e['provider_writes']==e['schedule_writes']==0 and e['candidates_bound'] is False
+          assert len(e['outcomes'])==1 and e['outcomes'][0]['output']==9697 and e['outcomes'][0]['verified'] is False
+          reserved=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVE_RESERVED=(\{[^\r\n]+\})\s*$',j['log'])
+          assert len(reserved)<=1
+          rid=''
+          if reserved:
+              r=json.loads(reserved[0]);assert r['output']==9697 and r['sha256']=='98a4cd159be8c546b5ff9c5a63efb78d10e0197c92fe470cb6a59180041508c5'
+              rid=r['file_id'];assert re.fullmatch(r'[A-Za-z0-9_-]{15,}',rid)
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('PRIOR_ARCHIVE_ID='+rid+'\n')
+          print('prior_exact_archive_reservation_found='+str(bool(rid)))
+          PY
+      - name: Pin fixed scope and reviewed sources
         shell: bash
         run: |
           python3 - <<'PY'
@@ -134,185 +147,6 @@ jobs:
           frames=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVES=(\{[^\r\n]+\})\s*$',log)
           if frames:
               evidence=json.loads(frames[-1]);print("ISSUE3096_9697_ARCHIVE_RESULT="+json.dumps(evidence,separators=(",",":")));assert len(evidence['outcomes'])==1 and {row['output'] for row in evidence['outcomes']}=={9697} and evidence['candidates_bound']==False and all(row.get('verified') is True and row.get('approval_comment')=='7352691426' for row in evidence['outcomes'])
-              assert evidence['canonical_writes']==evidence['provider_writes']==evidence['schedule_writes']==0
-              pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
-              for row in evidence['outcomes']:print('ISSUE3096_9697_ARCHIVE_OUTCOME='+json.dumps(row,separators=(',',':')))
-          else:
-              for line in log.splitlines()[-15:]:
-                  if not re.search(r'Bearer |TOKEN|SECRET|Authorization',line,re.I):print(re.sub(r'[A-Za-z0-9_./+=-]{40,}','[redacted]',line))
-              raise SystemExit('Terminal media evidence missing; do not replay')
-          PY
-              [[ "$state" == ok ]] || exit 3
-              exit 0
-            fi
-            sleep 3
-          done
-          echo 'Media status unknown; no replay';exit 4
-      - name: Retain measured original media evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: issue3096-9697-approved-archive
-          path: /tmp/media-evidence.json
-          retention-days: 30
-          if-no-files-found: warn
-,j['log'])
-          assert len(frames)==1
-          e=json.loads(frames[0]);assert e['canonical_writes']==e['provider_writes']==e['schedule_writes']==0 and e['candidates_bound'] is False
-          assert len(e['outcomes'])==1 and e['outcomes'][0]['output']==9697 and e['outcomes'][0]['verified'] is False
-          reserved=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVE_RESERVED=(\{[^\r\n]+\})\s*
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import hashlib,json,os,pathlib
-          commit=os.environ['GITHUB_SHA']
-          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
-          paths=['repair/scripts/issue3096-9697-approved-archive.py','repair/scripts/issue3096-historical-qualify.py','repair/scripts/issue3096-11195-duration-candidate.py','repair/scripts/issue3096-ten-final-audio-probes.py']
-          names=['$mediaScript','$mediaQualifier','$mediaDuration','$mediaAudio']
-          cmd="$ErrorActionPreference='Stop';"
-          for path,name in zip(paths,names):
-              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
-              cmd+=f"{name}=Join-Path $env:TEMP '{pathlib.Path(path).name}';"
-              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
-              cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
-              cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
-          cmd+="try{& python $mediaScript --qualifier $mediaQualifier --duration $mediaDuration --audio $mediaAudio;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
-          cmd+="finally{Remove-Item -LiteralPath $mediaScript,$mediaQualifier,$mediaDuration,$mediaAudio -Force -ErrorAction SilentlyContinue}"
-          pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
-          PY
-      - name: Archive approved video candidates and verify readback
-        shell: bash
-        run: |
-          set -euo pipefail
-          admitted=false
-          for attempt in $(seq 1 25); do
-            code=$(curl -sS --max-time 30 -o /tmp/media-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $MEDIA_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/media-request.json || true)
-            if [[ "$code" == 200 || "$code" == 202 ]];then admitted=true;break;fi
-            if [[ "$code" != 409 ]];then echo "Media admission unconfirmed ($code); no replay";exit 2;fi
-            sleep 12
-          done
-          [[ "$admitted" == true ]] || exit 2
-          job=$(jq -er '.job.id // .jobId' /tmp/media-start.json)
-          [[ "$job" =~ ^[A-Za-z0-9_-]{1,120}$ ]] || { echo 'Invalid exact Ops job identity';exit 2; }
-          echo "ISSUE3096_9697_OPS_JOB_ID=$job"
-          # Once admitted, retry only GETs for this exact saved job. The same
-          # existing Ops serialization and recovery_media_stage resource slot
-          # prevent a second concurrent archive job; the script checks the
-          # unique deterministic filename and verifies any already-created bytes.
-          poll_errors=0
-          for poll in $(seq 1 650); do
-            if ! curl -fsS --max-time 75 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json; then
-              poll_errors=$((poll_errors+1))
-              if ((poll_errors>=8));then echo 'Existing archive job status unavailable; do not replay';exit 4;fi
-              sleep 5
-              continue
-            fi
-            if ! state=$(jq -er '.job.status // empty' /tmp/media-status.json);then
-              poll_errors=$((poll_errors+1))
-              if ((poll_errors>=8));then echo 'Existing archive job response invalid; do not replay';exit 4;fi
-              sleep 5
-              continue
-            fi
-            poll_errors=0
-            if [[ "$state" == ok || "$state" == failed ]];then
-              python3 - <<'PY'
-          import json,pathlib,re
-          obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
-          frames=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVES=(\{[^\r\n]+\})\s*$',log)
-          if frames:
-              evidence=json.loads(frames[-1]);assert len(evidence['outcomes'])==1 and {row['output'] for row in evidence['outcomes']}=={9697} and evidence['candidates_bound']==False and all(row.get('verified') is True and row.get('approval_comment')=='7352691426' for row in evidence['outcomes'])
-              assert evidence['canonical_writes']==evidence['provider_writes']==evidence['schedule_writes']==0
-              pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
-              for row in evidence['outcomes']:print('ISSUE3096_9697_ARCHIVE_OUTCOME='+json.dumps(row,separators=(',',':')))
-          else:
-              for line in log.splitlines()[-15:]:
-                  if not re.search(r'Bearer |TOKEN|SECRET|Authorization',line,re.I):print(re.sub(r'[A-Za-z0-9_./+=-]{40,}','[redacted]',line))
-              raise SystemExit('Terminal media evidence missing; do not replay')
-          PY
-              [[ "$state" == ok ]] || exit 3
-              exit 0
-            fi
-            sleep 3
-          done
-          echo 'Media status unknown; no replay';exit 4
-      - name: Retain measured original media evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: issue3096-9697-approved-archive
-          path: /tmp/media-evidence.json
-          retention-days: 30
-          if-no-files-found: warn
-,j['log'])
-          assert len(reserved)<=1
-          rid=''
-          if reserved:
-              r=json.loads(reserved[0]);assert r['output']==9697 and r['sha256']=='98a4cd159be8c546b5ff9c5a63efb78d10e0197c92fe470cb6a59180041508c5'
-              rid=r['file_id'];assert re.fullmatch(r'[A-Za-z0-9_-]{15,}',rid)
-          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('PRIOR_ARCHIVE_ID='+rid+'\n')
-          print('prior_exact_archive_reservation_found='+str(bool(rid)))
-          PY
-      - name: Pin fixed scope and reviewed sources
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import hashlib,json,os,pathlib
-          commit=os.environ['GITHUB_SHA']
-          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
-          paths=['repair/scripts/issue3096-9697-approved-archive.py','repair/scripts/issue3096-historical-qualify.py','repair/scripts/issue3096-11195-duration-candidate.py','repair/scripts/issue3096-ten-final-audio-probes.py']
-          names=['$mediaScript','$mediaQualifier','$mediaDuration','$mediaAudio']
-          cmd="$ErrorActionPreference='Stop';"
-          for path,name in zip(paths,names):
-              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
-              cmd+=f"{name}=Join-Path $env:TEMP '{pathlib.Path(path).name}';"
-              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
-              cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
-              cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
-          cmd+="try{& python $mediaScript --qualifier $mediaQualifier --duration $mediaDuration --audio $mediaAudio;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
-          cmd+="finally{Remove-Item -LiteralPath $mediaScript,$mediaQualifier,$mediaDuration,$mediaAudio -Force -ErrorAction SilentlyContinue}"
-          pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
-          PY
-      - name: Archive approved video candidates and verify readback
-        shell: bash
-        run: |
-          set -euo pipefail
-          admitted=false
-          for attempt in $(seq 1 25); do
-            code=$(curl -sS --max-time 30 -o /tmp/media-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $MEDIA_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/media-request.json || true)
-            if [[ "$code" == 200 || "$code" == 202 ]];then admitted=true;break;fi
-            if [[ "$code" != 409 ]];then echo "Media admission unconfirmed ($code); no replay";exit 2;fi
-            sleep 12
-          done
-          [[ "$admitted" == true ]] || exit 2
-          job=$(jq -er '.job.id // .jobId' /tmp/media-start.json)
-          [[ "$job" =~ ^[A-Za-z0-9_-]{1,120}$ ]] || { echo 'Invalid exact Ops job identity';exit 2; }
-          echo "ISSUE3096_9697_OPS_JOB_ID=$job"
-          # Once admitted, retry only GETs for this exact saved job. The same
-          # existing Ops serialization and recovery_media_stage resource slot
-          # prevent a second concurrent archive job; the script checks the
-          # unique deterministic filename and verifies any already-created bytes.
-          poll_errors=0
-          for poll in $(seq 1 650); do
-            if ! curl -fsS --max-time 75 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json; then
-              poll_errors=$((poll_errors+1))
-              if ((poll_errors>=8));then echo 'Existing archive job status unavailable; do not replay';exit 4;fi
-              sleep 5
-              continue
-            fi
-            if ! state=$(jq -er '.job.status // empty' /tmp/media-status.json);then
-              poll_errors=$((poll_errors+1))
-              if ((poll_errors>=8));then echo 'Existing archive job response invalid; do not replay';exit 4;fi
-              sleep 5
-              continue
-            fi
-            poll_errors=0
-            if [[ "$state" == ok || "$state" == failed ]];then
-              python3 - <<'PY'
-          import json,pathlib,re
-          obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
-          frames=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVES=(\{[^\r\n]+\})\s*$',log)
-          if frames:
-              evidence=json.loads(frames[-1]);assert len(evidence['outcomes'])==1 and {row['output'] for row in evidence['outcomes']}=={9697} and evidence['candidates_bound']==False and all(row.get('verified') is True and row.get('approval_comment')=='7352691426' for row in evidence['outcomes'])
               assert evidence['canonical_writes']==evidence['provider_writes']==evidence['schedule_writes']==0
               pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
               for row in evidence['outcomes']:print('ISSUE3096_9697_ARCHIVE_OUTCOME='+json.dumps(row,separators=(',',':')))
