@@ -7,6 +7,7 @@ excluded), retries are claimed transactionally, and provider reads are fresh.
 from __future__ import annotations
 import json,logging,os,re,sqlite3,threading,time,uuid
 from pathlib import Path
+from contextlib import closing
 
 LOG=logging.getLogger("pipeline-runner.quality-artifact-release")
 ROOT=Path(__file__).resolve().parents[1]/"logs"
@@ -37,16 +38,20 @@ def valid(p):
 def connection(path=DB):
     path.parent.mkdir(parents=True,exist_ok=True)
     db=sqlite3.connect(path,timeout=3)
-    db.row_factory=sqlite3.Row
-    db.execute("PRAGMA busy_timeout=3000")
-    db.execute("CREATE TABLE IF NOT EXISTS releases(job TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, next_at REAL NOT NULL, lease_until REAL NOT NULL, token TEXT, created REAL NOT NULL, updated REAL NOT NULL)")
-    return db
+    try:
+        db.row_factory=sqlite3.Row
+        db.execute("PRAGMA busy_timeout=3000")
+        db.execute("CREATE TABLE IF NOT EXISTS releases(job TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, next_at REAL NOT NULL, lease_until REAL NOT NULL, token TEXT, created REAL NOT NULL, updated REAL NOT NULL)")
+        return db
+    except BaseException:
+        db.close()
+        raise
 
 def enqueue(p,path=DB,now=None):
     if not valid(p):raise ValueError("invalid_release_identity")
     now=time.time() if now is None else now
     raw=json.dumps(p,sort_keys=True,separators=(",",":"))
-    with connection(path) as db:
+    with closing(connection(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("INSERT OR IGNORE INTO releases VALUES(?,?,'pending',0,?,0,NULL,?,?)",(p["job_id"],raw,now,now,now))
         prior=db.execute("SELECT payload FROM releases WHERE job=?",(p["job_id"],)).fetchone()
@@ -54,7 +59,7 @@ def enqueue(p,path=DB,now=None):
 
 def claim(path=DB,now=None):
     now=time.time() if now is None else now
-    with connection(path) as db:
+    with closing(connection(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         # Recover expired *record-only* receipts; never retry a physical delete.
         if db.execute("SELECT 1 FROM releases WHERE state='claimed' AND lease_until>? LIMIT 1",(now,)).fetchone():return None
@@ -68,14 +73,14 @@ def settle(job,token,attempts,state,path=DB,now=None):
     now=time.time() if now is None else now
     if state not in ("recorded","protected","pending"):raise ValueError("invalid_release_state")
     retry=now+min(21600,INTERVAL*2**min(max(attempts-1,0),5))
-    with connection(path) as db:
+    with closing(connection(path)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         n=db.execute("UPDATE releases SET state=?,next_at=?,lease_until=0,token=NULL,updated=? WHERE job=? AND state='claimed' AND token=? AND lease_until>?",(state,retry,now,job,token,now)).rowcount
         return n==1
 
 def snapshot(path=DB):
     if not path.exists():return {"pending":0,"claimed":0,"recorded":0,"protected":0}
-    with connection(path) as db:
+    with closing(connection(path)) as db, db:
         out={"pending":0,"claimed":0,"recorded":0,"protected":0}
         for row in db.execute("SELECT state,count(*) n FROM releases GROUP BY state"):
             if row["state"] in out:out[row["state"]]=row["n"]
