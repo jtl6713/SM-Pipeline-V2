@@ -39,7 +39,7 @@ export function assessGalleryHandoff(row) {
       row.aspect_ratio!=="4:5"||!String(row.output_caption||"").trim()||
       !Array.isArray(sel.selected_clips)||sel.selected_clips.length!==row.selected_clip_count||marker.slide_count!==row.selected_clip_count||
       row.selected_clip_count<2||row.selected_clip_count>10||!Array.isArray(row.render_clip_list)||row.render_clip_list.length!==row.selected_clip_count||
-      sel.selected_clips.some((c,i)=>c.order!==i+1||!SHA.test(c.sha256||"")||c.url!==row.render_clip_list[i]?.url||
+      sel.selected_clips.some((c,i)=>!c||c.order!==i+1||!SHA.test(c.sha256||"")||c.url!==row.render_clip_list[i]?.url||
         c.sha256!==row.render_clip_list[i]?.sha256||c.media_asset_record_id!==row.render_clip_list[i]?.media_asset_record_id||
         c.google_drive_file_id!==row.render_clip_list[i]?.google_drive_file_id))return result("blocked","prepared_revision_unverified");
   return result("eligible","verified_package_stale_review_status",{package_sha256:marker.package_sha256,request_id:marker.request_id});
