@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {classifyPreDue,preDueTick,runPreDueReadiness,PRE_DUE_KEY} from "./predue-readiness.mjs";
+import {classifyPreDue,preDueTick,runPreDueReadiness,PRE_DUE_KEY,runPreDueCrossingEvidence,PRE_DUE_CROSSING_KEY} from "./predue-readiness.mjs";
 const at=Date.parse("2026-12-01T22:09:00Z"),due=new Date(at+3600000).toISOString();
 const row={airtable_record_id:"rec00000000000001",output_number:1,content_profile_id:"profile",platform:"Instagram",platform_output_type:"Instagram Reel",review_status:"Approved",output_status:"Approved for Publishing",do_not_publish:false,auto_publish_enabled:true,publish_status:"Ready to Schedule",scheduled_post_date:due,studio_scheduled_at:due,final_file_url:"present"};
 test("lead time and independent risk flags never imply publish readiness",()=>{
@@ -32,4 +32,28 @@ test("worker wiring never dispatches or mutates output schedules",()=>{
  const block=w.split("// #3159 preventive readiness inventory")[1].split("const qualityLanes")[0];
  assert.match(block,/runPreDueReadiness/);assert.match(block,/runNormalCapacityMaintenance/);
  assert.doesNotMatch(block,/studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron|factoryBatchCronResume/);
+});
+
+test("deadline crossings preserve exact identity, distinguish Home parity and advance only on complete observations",async()=>{
+ let prior=null,writes=0,clock=at;
+ const bucket={get:async key=>{assert.equal(key,PRE_DUE_CROSSING_KEY);return prior?{text:async()=>JSON.stringify(prior)}:null;},
+ put:async(key,body)=>{assert.equal(key,PRE_DUE_CROSSING_KEY);prior=JSON.parse(body);writes++;return {etag:"test"};}};
+ const crossed={...row,scheduled_post_date:new Date(at-60000).toISOString(),studio_scheduled_at:null};
+ const args={bucket,now:()=>clock,healthy:()=>true,read:async q=>{assert.match(q,/limit=601/);return [crossed];}};
+ const first=await runPreDueCrossingEvidence(args);
+ assert.equal(first.observed_unresolved_crossings,1);assert.equal(first.coverage,"initial_window");
+ assert.equal(first.home_count_parity,false);assert.equal(first.all_arrivals_proved,false);
+ assert.equal(prior.items[0].clock_matches,false);
+ clock+=15*60000;
+ assert.equal((await runPreDueCrossingEvidence(args)).status,"unavailable"); // original slot cannot be counted twice
+ assert.equal(writes,1);
+ assert.equal((await runPreDueCrossingEvidence({...args,read:async()=>Array(601).fill(crossed)})).status,"unavailable");
+ assert.equal(writes,1);
+ const next=await runPreDueCrossingEvidence({...args,read:async()=>[]});
+ assert.equal(next.coverage,"continuous_scan_windows");assert.equal(next.observed_unresolved_crossings,0);
+ assert.equal(prior.recent_windows.length,2);
+ clock+=61*60000;
+ const gap=await runPreDueCrossingEvidence({...args,read:async()=>[]});
+ assert.equal(gap.coverage,"gap_before_window");
+ assert.equal(gap.all_arrivals_proved,false);
 });
