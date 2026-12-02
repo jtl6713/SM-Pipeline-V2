@@ -133,3 +133,25 @@ test("#3096 exact committed gallery recovery receipt preserves earlier audit and
   }
   assert.equal(stagedGalleryCandidate(e,now+300000).ok,false);
 });
+
+test("explicit approved collage can enter FB0 before mode resolution but never bypass first-send or continuation gates",()=>{
+ const e=fresh(),r=e.row,f=e.record.fields;
+ Object.assign(r,{platform:"Facebook",platform_output_type:"Facebook Photo Set",studio_output_type:"Multi-Image Post",fb_image_publish_mode:"Multi-Photo Collage",fb_resolved_publish_mode:null,fb_publish_status:"Ready for Assets"});
+ Object.assign(f,{Platform:"Facebook",Platform_Output_Type:"Facebook Photo Set",Studio_Output_Type:"Multi-Image Post",FB_Publish_Status:"Ready for Assets"});
+ delete f.IG_Carousel_Status;
+ assert.equal(stagedGalleryCandidate(e,now).stage,"fb0");
+ assert.equal(r.fb_resolved_publish_mode,null,"selector must not manufacture resolved mode");
+ const m=proof(e);
+ assert.equal(stagedGalleryCandidate(e,now,m).ok,false,"a marker is not permission to replay FB0");
+ for(const change of [{fb_image_publish_mode:null},{fb_image_publish_mode:"Slideshow Reel"},{fb_resolved_publish_mode:"Slideshow Reel"},{fb_publish_status:"Ready for Photo Media"},{publish_hold_reason:"owner hold"}]){
+   const x=structuredClone(e);Object.assign(x.row,change);assert.equal(stagedGalleryCandidate(x,now).ok,false,JSON.stringify(change));
+ }
+ const conflict=structuredClone(e);conflict.row.fb_resolved_publish_mode="Multi-Photo Collage";conflict.row.fb_image_publish_mode="Slideshow Reel";
+ assert.equal(stagedGalleryCandidate(conflict,now).ok,false);
+ for(const [key,value] of [["Publish_Attempt_Count",1],["Platform_Post_ID","123456789"],["Studio_Publish_Dispatch_Count",1]]){
+   const x=structuredClone(e);x.record.fields[key]=value;assert.equal(stagedGalleryCandidate(x,now).ok,false,key);
+ }
+ assert.equal(stagedGalleryCandidate(e,now+300001).ok,false,"expired slot remains outside first-send window");
+ r.fb_resolved_publish_mode="Multi-Photo Collage";r.fb_publish_status="Ready for Photo Media";
+ assert.equal(stagedGalleryCandidate(e,now,m).stage,"fb1");
+});
