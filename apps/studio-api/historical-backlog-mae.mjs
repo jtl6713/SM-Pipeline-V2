@@ -4,7 +4,7 @@ import {ownerReviewedMediaValid} from "./owner-reviewed-media-3096.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 // #3096: owner-authorized rolling recovery of previously approved missed slots; never a new approval.
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
-import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS,maeScheduleConflicts,maeIsPriorityLocalTime,maeIsBlackoutLocalTime,maeZonedDateTimeParts,MAE_PRIORITY_SCHEDULE_WINDOWS } from "./mae-schedule.mjs";
+import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS,maeScheduleConflicts,maeIsBlackoutLocalTime,maeZonedDateTimeParts,MAE_PRIORITY_SCHEDULE_WINDOWS } from "./mae-schedule.mjs";
 export const HISTORICAL_PROOF="Studio_3096_Historical_Qualification";
 export const HISTORICAL_RECEIPT="Studio_3096_Historical_MAE_Receipt";
 export const HISTORICAL_AUTHORIZATION="7264651050";
@@ -189,7 +189,8 @@ export function planHistoricalMae(entry,ctx){
    original<=nowMs+horizon*86400000&&(ctx.priorReservationVerified===true||originalPriorityWindow(original,timeZone))&&
    !maeIsBlackoutLocalTime(original,timeZone)&&!maeScheduleConflicts(original,platformOccupiedMs)&&
    !maeScheduleConflicts(original,laneOccupiedMs);
- // Existing committed occupancy may only be repaired in place; never move it.\n if(preventive&&ctx.priorReservationVerified===true&&!keep)return deny("predue_prior_slot_conflict_or_expired");
+ // Existing committed occupancy may only be repaired in place; never move it.
+ if(preventive&&ctx.priorReservationVerified===true&&!keep)return deny("predue_prior_slot_conflict_or_expired");
  const pick=keep?{ok:true,iso:new Date(original).toISOString()}:maeScheduleNextSlot({now:new Date(preventive?Math.max(nowMs,original-HISTORICAL_MAE_RECOVERY_LEAD_MS):nowMs),timeZone,horizonDays:horizon,laneOccupiedMs,platformOccupiedMs,
    leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
  if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS||
