@@ -1,0 +1,49 @@
+name: Issue 3743 Remaining NYC Factory Presence Read Only
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue3743-two-nyc-factory-readonly.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+    steps:
+      - name: Verify remaining TikTok output in live Factory without writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CF_ACCESS_CLIENT_ID" && test -n "$CF_ACCESS_CLIENT_SECRET"
+          BASE=https://studio.chicagoshining.com
+          HEADERS=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          CODE="$(curl -sS -L --max-time 85 -o /tmp/3743-desk.json -w '%{http_code}' "${HEADERS[@]}" -H 'Accept: application/json' "$BASE/api/factory/desk?exact_3743_readonly=$GITHUB_SHA" || true)"
+          echo "studio_factory_readonly_http=$CODE"
+          if [[ "$CODE" != 200 ]]; then
+            echo "::error::Service Access identity cannot inspect authenticated Factory. Do not infer browser-visible queue or bypass operator authentication."
+            exit 2
+          fi
+          node - <<'NODE'
+          const fs=require('fs');
+          const response=JSON.parse(fs.readFileSync('/tmp/3743-desk.json','utf8'));
+          // #10876 already passed fresh authenticated Factory approval at 12:25 UTC.
+          const targets=new Map([[10857,'rec8I104V9gQmiOxf']]);
+          const rows=Object.entries(response?.lanes || {}).flatMap(([lane,cards])=>
+            (Array.isArray(cards)?cards:[]).filter(card=>targets.has(Number(card.output_id)))
+            .map(card=>({number:Number(card.output_id),lane,id:card.id,held:card.do_not_publish,review:card.review_status,status:card.output_status,publish:card.publish_status,ready:card.review_package_ready})));
+          console.log('factory_exact_3743_readonly='+JSON.stringify(rows));
+          for(const [number,id] of targets){
+            const found=rows.filter(r=>r.number===number);
+            if(found.length!==1||found[0].lane!=='needs_eyes'||found[0].id!==id||found[0].held!==false||found[0].review!=='Review Sent'||found[0].status!=='Ready for Review'||found[0].publish!=='Not Ready'||found[0].ready===false)
+              throw Error('Exact repaired output #'+number+' not review-ready in live Factory; do not claim completion');
+          }
+          console.log('FACTORY_3743_TIKTOK_NEEDS_EYES=PASS');
+          NODE
