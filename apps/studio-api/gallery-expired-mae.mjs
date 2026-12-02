@@ -53,7 +53,7 @@ export function galleryExpiredEntry(entry,nowMs=Date.now()){
     s.profile_record_id!==x.profile||s.platform!==x.platform||s.output_type!==x.type||
     s.authorization_comment!=="7264651050"||s.qualification_run!==x.run||
     s.qualification_commit!==x.commit||
-    !s.prior_reservation||s.prior_reservation.scheduled_iso!==x.slot||!Number.isSafeInteger(s.prior_reservation.fencing_generation)||s.prior_reservation.fencing_generation>=s.fencing_generation||s.historical_nonpublication_proved!==false||s.original_approval_at!==x.approval||!same(s.original_scheduled_at,x.slot)||
+    (s.prior_reservation===null?x.old_historical:(!s.prior_reservation||s.prior_reservation.scheduled_iso!==x.slot||!Number.isSafeInteger(s.prior_reservation.fencing_generation)||s.prior_reservation.fencing_generation>=s.fencing_generation))||s.historical_nonpublication_proved!==false||s.original_approval_at!==x.approval||!same(s.original_scheduled_at,x.slot)||
     s.owner_operation_id!==op(x)||s.reservation_id!==scheduleReservationId(x.rid,op(x))||
     !Number.isSafeInteger(s.fencing_generation)||s.fencing_generation<1||s.time_zone!==x.tz||
     !Number.isFinite(ms(s.planned_at))||ms(s.planned_at)<checkedAt||ms(s.planned_at)>nowMs||
@@ -72,7 +72,17 @@ export function galleryExpiredPrior(entry,lane){
  if(x.old_historical&&(!old||old.state!=="committed"||old.reservation_id!==p.reservation_id||old.fencing_generation!==p.fencing_generation||!same(old.scheduled_for,p.scheduled_iso)))return null;
  return {reservation_id:p.reservation_id,fencing_generation:p.fencing_generation,scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp};
 }
-export function galleryExpiredLaneAvailable(entry,lane){return !!galleryExpiredPrior(entry,lane);}
+// A genuinely absent prior is distinct from a mismatched or unverified booking.
+export function galleryExpiredBooking(entry,lane){
+ const prior=galleryExpiredPrior(entry,lane);if(prior)return {ok:true,prior};
+ const x=scope.get(entry?.row?.airtable_record_id);
+ if(!x||x.old_historical||lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1"||
+    lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||lane.active_reservation||
+    lane.lane?.content_profile_id!==x.profile||lane.lane?.platform!==x.platform.toLowerCase()||
+    !Array.isArray(lane.recent_reservations)||lane.recent_reservations.some(r=>r.platform_output_record_id===x.rid))return {ok:false};
+ return {ok:true,prior:null};
+}
+export function galleryExpiredLaneAvailable(entry,lane){return galleryExpiredBooking(entry,lane).ok;}
 export async function verifyExpiredGalleryBytes(x,fetcher=fetch){
  for(const v of x.slides){
    const r=await fetcher(v.url,{redirect:"error",signal:AbortSignal.timeout(12000)});
@@ -147,7 +157,8 @@ export async function recoverGalleryExpiredMae(env,id,{horizonDays,now=Date.now}
      return {status:"rescheduled",output:x.n,id,rescheduled:true,scheduled_for:committed.scheduled_for,committed_count:1};
    };
    if(g.state==="pending_commit")return finish();
-   const prior=galleryExpiredPrior(entry,await readLane());if(!prior)return skip(x,"gallery_expired_prior_ledger_unverified");
+   const booking=galleryExpiredBooking(entry,await readLane());if(!booking.ok)return skip(x,"gallery_expired_prior_ledger_unverified");
+   const prior=booking.prior;
    const original=entry.row;let pending;
    const result=await atomic({content_profile_id:x.profile,platform:x.platform,output_type:x.type,
      platform_output_record_id:id,content_item_id:x.item,owner_operation_id:op(x),expired_gallery_prior_reservation:prior},{
