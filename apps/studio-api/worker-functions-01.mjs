@@ -7886,7 +7886,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
           reasons: describeRestrictedIdeaAsset(record.fields),
           ...(ownerMayOverride(authorization) && overrideReviewFields(record.fields, profileId)
             ? { override_asset_id: record.id, override_revision: f(record, "Asset_Revision") } : {}),
-          ...(ownerMayOverride(authorization) && f(record, "Existing_Overlay_Override")?.state === "preparing"
+          ...(ownerMayOverride(authorization) && ["preparing","runner_preparing","prepared"].includes(f(record, "Existing_Overlay_Override")?.state)
             ? { override_pending: true } : {}),
         });
       }
@@ -8002,6 +8002,19 @@ export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authoriz
       throw new HttpError(409,"Original size changed or exceeds limit");
     return {bytes,mime};
   };
+  const protectedPrepare=async payload=>{
+    const runner=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+    const secret=String(env.PIPELINE_RUNNER_SHARED_SECRET||"");
+    if(!runner||!secret)throw new HttpError(503,"Protected original preparation is unavailable");
+    const response=await fetch(runner+"/jobs/studio-existing-photo-overlay",{
+      method:"POST",headers:{"Content-Type":"application/json","X-Pipeline-Secret":secret},
+      body:JSON.stringify(payload),redirect:"error",signal:AbortSignal.timeout(payload.action==="prepare"?95000:30000),
+    });
+    const result=await response.json().catch(()=>null);
+    if(!response.ok||result?.ok!==true)throw new HttpError(response.status===409?409:503,
+      result?.error||"Protected preparation could not be confirmed");
+    return result;
+  };
   try {
     if(request.method==="GET"){
       const {row}=await readOverrideAsset(env,{assetId,profileId},supabaseRest);
@@ -8014,7 +8027,9 @@ export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authoriz
     let input;try{input=await request.json()}catch{throw new HttpError(400,"Valid confirmation required")}
     const result=await executeOwnerPhotoOverride(env,{assetId,profileId,
       profileName:String(f(profile,"Profile_Name")||""),authorization,input},{
-      rest:supabaseRest,loadOriginal,prepare:args=>promoteStudioAssetToDrive(env,args),
+      rest:supabaseRest,
+      review:row=>protectedPrepare({action:"review",asset_id:row.airtable_record_id,profile_id:profileId}),
+      prepare:args=>protectedPrepare({action:"prepare",...args}),
     });
     return respond(request,env,result);
   } catch(error) {
