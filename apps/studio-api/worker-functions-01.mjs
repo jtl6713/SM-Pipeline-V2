@@ -1,4 +1,4 @@
-import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride } from "./existing-photo-overlay-override.mjs";
+import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
@@ -7595,6 +7595,7 @@ export function ideaLibraryIsEligibleVideo(record) {
 /*__STUDIO_WORKER_END:ideaLibraryIsEligibleVideo__*/
 
 export function ideaLibraryIsEligibleImage(record, { allowLowQuality = false } = {}) {
+  if (!ownerOverrideReceiptCurrent(record)) return false;
   const mediaClass = String(f(record, "Media_Class") || "").trim().toLowerCase();
   const mime = String(f(record, "MIME_Type") || "").trim().toLowerCase();
   const classification = String(f(record, "Classification_Status") || "").trim().toLowerCase();
@@ -8043,6 +8044,7 @@ export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authoriz
 /*__STUDIO_WORKER_END:reviewOrOverrideExistingIdeaPhoto__*/
 
 export function ideaLibraryRejectReason(record, { allowVideo = false, allowLowQuality = false, approvedStoryboard = false } = {}) {
+  if (!ownerOverrideReceiptCurrent(record)) return "Owner overlay override no longer matches the prepared source";
   const mediaClass = String(f(record, "Media_Class") || "").trim().toLowerCase();
   const mime = String(f(record, "MIME_Type") || "").trim().toLowerCase();
   const name = String(f(record, "Asset Name") || record.id);
