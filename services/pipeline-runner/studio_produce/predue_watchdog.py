@@ -32,9 +32,33 @@ PROCESS_TIMEOUT_SECONDS = 15 * 60
 _START_LOCK = threading.Lock()
 _STARTED = False
 
+def activation_requested(root=ROOT, *, environ=None, platform=None):
+    """Protected release opt-in; an explicit host override always wins.
+
+    This startup probe does not authorize work. Every execution still checks
+    the exact deployed commit, managed files and source hashes in load_package.
+    """
+    env = os.environ if environ is None else environ
+    platform = os.name if platform is None else platform
+    if platform != "nt" or env.get("SUPABASE_URL", "").rstrip("/") != PROJECT:
+        return False
+    if FLAG in env:
+        return env[FLAG] == "true"
+    try:
+        with (Path(root) / PACKAGE / MANIFEST).open("rb") as handle:
+            raw = handle.read(16385)
+        if len(raw) > 16384:
+            return False
+        manifest = json.loads(raw.decode("utf-8-sig"))
+        return (isinstance(manifest, dict) and manifest.get("schema_version") == 1
+                and manifest.get("qualification_enabled") is True
+                and manifest.get("local_catchup_enabled") is True)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def enabled():
-    return (os.name == "nt" and os.environ.get(FLAG) == "true"
-            and os.environ.get("SUPABASE_URL","").rstrip("/") == PROJECT)
+    return activation_requested()
 
 def load_package(root):
     root=Path(root).resolve()
