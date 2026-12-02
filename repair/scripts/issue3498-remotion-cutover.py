@@ -12,8 +12,8 @@ opener=build_opener(NoRedirect)
 HOST="render.chicagoshining.com"
 BASE="https://"+HOST
 RULE={"hostname":HOST,"path":"(?i)^/render/?$","service":"http_status:503"}
-LEGACY="2026-10-28-3129-visual-integrity-guard"
-NEW="2026-11-30-3498-render-artifact-fence-v1"
+LEGACY="2026-11-30-3498-render-artifact-fence-v1"
+NEW="2026-12-02-3498-private-housekeeping-v1"
 def req(url,method="GET",token=None,body=None):
  # Match the proven Ops audit transport (curl, no redirects). Never log
  # token values, bodies, raw response or stderr.
@@ -66,7 +66,8 @@ def main():
  def put(cfg):
   code,d=req(endpoint,"PUT",cf,{"config":cfg})
   if code!=200 or d.get("success") is not True:raise RuntimeError("tunnel_update_unverified_"+str(code))
- if health().get("version")!=LEGACY:raise RuntimeError("legacy_version_unverified")
+ before=health()
+ if before.get("version")!=LEGACY or before.get("cleanup",{}).get("privateRenderTempV1") is True:raise RuntimeError("precredential_version_unverified")
  original=get_cfg()
  hits=[x for x in original["ingress"] if x.get("hostname")==HOST]
  if len(hits)!=1 or hits[0].get("path") or hits[0].get("service") not in ("http://localhost:3333","http://127.0.0.1:3333"):
@@ -95,7 +96,10 @@ def main():
    pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
    pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
   pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1}}finally{{Remove-Item -LiteralPath $p0,$p1 -Force -ErrorAction SilentlyContinue}}")
-  code,d=req(ops+"/api/shell","POST",token,{"command":"".join(pieces),"confirm":True})
+  for _ in range(6):
+   code,d=req(ops+"/api/shell","POST",token,{"command":"".join(pieces),"confirm":True})
+   if code!=409:break
+   time.sleep(5)
   if code not in (200,202):raise RuntimeError("ops_submit_"+str(code))
   job=d.get("job",{}).get("id") or d.get("jobId")
   if not isinstance(job,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}",job):raise RuntimeError("ops_job_identity")
@@ -107,8 +111,10 @@ def main():
     if j.get("status") in ("ok","failed"):
      lines=[x for x in str(j.get("log","")).splitlines() if x.startswith("REMOTION3498_")]
      for x in lines:print(x,flush=True)
-     if j.get("status")!="ok" or not any(x.startswith("REMOTION3498_DEPLOY_PASS=") for x in lines) or "REMOTION3498_RUNNER_RELEASE_PASS" not in lines:raise RuntimeError("local_cutover_not_verified")
-     if health().get("version")!=NEW:raise RuntimeError("public_new_version_unverified")
+     if j.get("status")!="ok" or not any(x.startswith("REMOTION3498_DEPLOY_PASS=") for x in lines) or "REMOTION3498_RUNNER_RELEASE_PASS" not in lines or "REMOTION3498_LOCAL_AUTH_GATE_PASS" not in lines:raise RuntimeError("local_cutover_not_verified")
+     h=health()
+     c=h.get("cleanup",{})
+     if h.get("version")!=NEW or c.get("privateRenderTempV1") is not True or c.get("privateRenderTempEnabled") is not True or c.get("cleanupAuthorizationConfigured") is not True or h.get("admissionFence",{}).get("admissionClosed") is not False:raise RuntimeError("public_new_version_unverified")
      break
    time.sleep(4)
   else:raise RuntimeError("ops_terminal_unverified")
