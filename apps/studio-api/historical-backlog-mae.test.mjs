@@ -339,12 +339,12 @@ test("pre-deadline correction requires distinct original future evidence and pre
  const r=fixture(),slot="2026-11-30T17:30:00Z",p=r.error_messages[HISTORICAL_PROOF];
  r.scheduled_post_date=slot;r.studio_scheduled_at=null;r.youtube_scheduled_publish_at=null;
  delete r.error_messages.Publish_Attempt_Count;
- p.scope_source="predue_canonical_future";p.original_studio_scheduled_at=null;p.original_scheduled_at=slot;
+ p.scope_source="predue_canonical_future";p.version="3159-predue-qualification-v1";p.authorization_scope="3159-prevention-owner-directive";delete p.authorization_comment;p.original_studio_scheduled_at=null;p.original_scheduled_at=slot;
  p.original_history=Object.fromEntries(Object.entries(r.error_messages).filter(([k])=>k!==HISTORICAL_PROOF));
  const e=entry(r);
  assert.equal(historicalEvidence(e,at).ok,true);
  const plan=planHistoricalMae(e,context);assert.equal(plan.ok,true,plan.reason);
- assert.equal(plan.receipt.scope_source,"predue_canonical_future");assert.equal(plan.scheduled_for,slot.replace("Z",".000Z"));
+ assert.equal(plan.receipt.scope_source,"predue_canonical_future");assert.equal(plan.receipt.version,"3159-predue-mae-v1");assert.equal(plan.scheduled_for,slot.replace("Z",".000Z"));
  const collision=planHistoricalMae(e,{...context,platformOccupiedMs:[Date.parse(slot)]});
  assert.equal(collision.ok,true,collision.reason);assert.ok(Date.parse(collision.scheduled_for)>Date.parse(slot));
  for(const mutate of [
@@ -363,7 +363,7 @@ test("expired unused preventive proof is archived only after exact no-ledger and
  const r=fixture(),slot="2026-11-30T17:30:00Z",p=r.error_messages[HISTORICAL_PROOF];
  r.scheduled_post_date=slot;r.studio_scheduled_at=null;r.youtube_scheduled_publish_at=null;
  delete r.error_messages.Publish_Attempt_Count;
- p.scope_source="predue_canonical_future";p.original_studio_scheduled_at=null;p.original_scheduled_at=slot;
+ p.scope_source="predue_canonical_future";p.version="3159-predue-qualification-v1";p.authorization_scope="3159-prevention-owner-directive";delete p.authorization_comment;p.original_studio_scheduled_at=null;p.original_scheduled_at=slot;
  p.original_history=Object.fromEntries(Object.entries(r.error_messages).filter(([k])=>k!==HISTORICAL_PROOF));
  const expired=at+25*3600000;
  assert.equal(unusedExpiredPreDueQualification(entry(r),at),false);
