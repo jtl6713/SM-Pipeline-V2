@@ -1,5 +1,5 @@
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
-import { factoryProfileQualityCensus } from "./factory-profile-quality-census.mjs";
+import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
 import {ordinaryTikTokSchedule} from "./staged-fresh-video-policy.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
@@ -19199,49 +19199,12 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
   }
   const profile = await resolveWorkingContentProfile(env, authorization, requestedProfileId(url, null));
   if (!profile?.id) throw new HttpError(400, "Choose a content profile");
-  const requestId = String(url.searchParams.get("request_id") || "").trim();
-  // The Operations monitor must use its resolved profile, never return
-  // another profile's census, and never turn a failed read into a zero.
-  // Keep exact batch recovery requests on the original route.
-  if (!requestId && url.searchParams.get("quality_only") === "1") {
-    const [batchResult, censusResult] = await Promise.allSettled([
-      (async () => {
-        const job = (await factoryBatchList(env.STUDIO_MEDIA, profile.id, { limit: 40 }))[0] || null;
-        const claim = job && factoryBatchNeedsAttention(job)
-          ? await factoryBatchReadProfileClaim(env.STUDIO_MEDIA, profile.id) : null;
-        return { ...factoryBatchSummary(job, { claim }),
-          quality_signals: factoryBatchQualitySignals(job, Date.now(), claim),
-          quality_status: "ok" };
-      })(),
-      loadStudioFailedOutputSnapshot(env, {
-        fresh: url.searchParams.get("fresh_output_failures") === "1",
-      }),
-    ]);
-    if (batchResult.status === "rejected")
-      console.warn("Factory profile batch monitor unavailable", String(batchResult.reason?.name || "unknown"));
-    if (censusResult.status === "rejected")
-      console.warn("Factory profile census unavailable", String(censusResult.reason?.name || "unknown"));
-    const snapshot = censusResult.status === "fulfilled" ? censusResult.value : null;
-    const batch = batchResult.status === "fulfilled" ? batchResult.value : {
-      quality_status: "partial", batch_monitor_status: "unavailable",
-      job_id: null, total: null, pending_count: null, failed_count: null, quality_signals: [],
-    };
-    return respond(request, env, {
-      ...batch, ok: true, scope: "profile", profile_id: profile.id,
-      ...factoryProfileQualityCensus(snapshot, profile.id),
-      approvals_enabled: factoryBatchRolloutPolicy(env, profile.id).enabled,
-      rollout: factoryBatchRolloutPolicy(env, profile.id),
-    });
-  }
-  const job = requestId
-    ? await factoryBatchRead(env.STUDIO_MEDIA, profile.id, requestId)
-    : (await factoryBatchList(env.STUDIO_MEDIA, profile.id, { limit: 40 }))[0] || null;
-  const claim = job && factoryBatchNeedsAttention(job) ? await factoryBatchReadProfileClaim(env.STUDIO_MEDIA, profile.id) : null;
-  return respond(request, env, {
-    ...factoryBatchSummary(job, { claim }), quality_signals: factoryBatchQualitySignals(job, Date.now(), claim),
-    approvals_enabled: factoryBatchRolloutPolicy(env, profile.id).enabled,
-    rollout: factoryBatchRolloutPolicy(env, profile.id),
-  });
+  return respond(request, env, await factoryProfileBatchStatus({
+    url,env,profileId:profile.id,readBatch:factoryBatchRead,listBatches:factoryBatchList,
+    needsAttention:factoryBatchNeedsAttention,readClaim:factoryBatchReadProfileClaim,
+    summary:factoryBatchSummary,signals:factoryBatchQualitySignals,rollout:factoryBatchRolloutPolicy,
+    loadCensus:loadStudioFailedOutputSnapshot,
+  }));
 }
 /*__STUDIO_WORKER_END:factoryBatchStatusRoute__*/
 
