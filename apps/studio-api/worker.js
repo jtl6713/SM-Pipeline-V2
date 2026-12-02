@@ -29,6 +29,7 @@ import {
   runQualityFactoryHandoffCron,
 } from "./quality-factory-handoff-cron.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
+import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
@@ -4822,6 +4823,22 @@ export default {
       ctx.waitUntil(studioHealStaleLibraryClassification(env, { limit: 5 })
         .then(results => console.info("A3_AUTONOMOUS_3437", JSON.stringify(results)))
         .catch(error => console.warn("A3_AUTONOMOUS_3437 deferred", String(error?.message || error).slice(0,160))));
+    }
+    // #3743: use the existing Quality maintenance lease before the guarded
+    // scheduler return. Never run during outage, pause or circuit-open state.
+    const galleryHandoffHealthy = () => !windowsOutageState().active && !windowsOutageProductionPaused()
+      && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
+      && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()
+      && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true"
+      && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true"
+      && env.QUALITY_GALLERY_HANDOFF_3743_DISABLED !== "true";
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 3
+        && env.STUDIO_MEDIA && Number.isFinite(scheduledAt) && scheduledAt<=Date.now()
+        && Date.now()-scheduledAt<60000 && galleryHandoffHealthy()) {
+      ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"quality",()=>runQualityGalleryHandoff(env),
+        {healthy:galleryHandoffHealthy})
+        .then(receipt=>console.info("QA_NATIVE_GALLERY_HANDOFF_3743",JSON.stringify(receipt)))
+        .catch(()=>console.warn("QA_NATIVE_GALLERY_HANDOFF_3743_UNAVAILABLE")));
     }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {
