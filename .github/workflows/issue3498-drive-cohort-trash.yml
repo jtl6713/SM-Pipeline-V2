@@ -1,5 +1,5 @@
 name: Issue 3498 approved Drive duplicate cohort
-# Resume the unchanged approved manifest from the durable checkpoint after batch 119.
+# Owner authorized completion of the remaining 96 files; recompute exact durable checkpoint, never assume missing batches.
 on:
   schedule:
     - cron: '23 * * * *'
@@ -70,6 +70,7 @@ jobs:
             for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
               [[ -n "$candidate" ]] || continue
               code=$(curl -sS --connect-timeout 10 --max-time 20 -o /tmp/checkpoint-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              echo "checkpoint_catalog_http=$code"
               if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/checkpoint-catalog.json >/dev/null; then
                 selected="$candidate"; break
               fi
@@ -77,7 +78,7 @@ jobs:
             [[ -z "$selected" ]] || break
             sleep 10
           done
-          test -n "$selected"
+          if [[ -z "$selected" ]]; then echo "checkpoint_auth_unavailable"; exit 1; fi
           echo "::add-mask::$selected"
           python3 - <<'PY'
           import hashlib,json,os,re
