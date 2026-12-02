@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'services/pipeline-runner/quality_agent/housekeeping_config.py'
+      - 'services/pipeline-runner/quality_agent/artifact_release.py'
+      - 'services/pipeline-runner/tests/test_artifact_release_3498.py'
+      - 'services/pipeline-runner/tests/test_remotion_release_observability_3498.py'
       - 'services/pipeline-runner/config.py'
       - 'services/pipeline-runner/render/remotion_client.py'
       - 'services/pipeline-runner/tests/test_housekeeping_config_3498.py'
@@ -28,7 +31,7 @@ jobs:
       - run: python -m pip install pytest requests
       - name: Runner tests (fixtures only)
         working-directory: services/pipeline-runner
-        run: python -m pytest -q tests/test_housekeeping_config_3498.py tests/test_artifact_release_3498.py
+        run: python -m pytest -q tests/test_housekeeping_config_3498.py tests/test_artifact_release_3498.py tests/test_remotion_release_observability_3498.py
       - run: node --test services/remotion-renderer/housekeeping-config.test.js
       - name: Exercise ACL and nonrotation in isolated temporary Windows fixture
         shell: pwsh
