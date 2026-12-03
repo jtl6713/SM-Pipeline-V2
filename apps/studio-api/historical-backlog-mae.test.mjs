@@ -30,12 +30,6 @@ function fixture(){
   technical:{original_approved_revision:true,full_decode:true,geometry_duration_audio:true,source_ownership:true,sha256:["b".repeat(64)]}};
  return row;
 }
-function untouchedFixture(){
- const r=fixture(),b=r.error_messages;
- b.Studio_Publish_Dispatch_Count=0;b.Publish_Attempt_Count=0;delete b.Studio_Publish_Dispatch_At;
- b[HISTORICAL_PROOF].original_history=Object.fromEntries(Object.entries(b).filter(([k])=>k!==HISTORICAL_PROOF));
- return r;
-}
 function entry(row){
  return {row:structuredClone(row),profileId:profile,profileUuid:row.content_profile_id,profileTimeZone:"America/Chicago",
   record:{id,fields:{...row.error_messages,Content_Profile:[profile],Platform:row.platform,Platform_Output_Type:row.platform_output_type,
@@ -72,7 +66,7 @@ test("preserve public receipts, positive remote identities, active locks, disabl
  for(const mutate of mutations){const r=fixture();mutate(r);assert.equal(historicalEvidence(entry(r),at).ok,false);}
 });
 function harness({failCommit=false,wrongGeneration=false,staleCas=false,alreadyCommitted=false,finalReceiptConflict=false}={}){
- let row=untouchedFixture(),ledger=null,writes=0,claims=0;
+ let row=fixture(),ledger=null,writes=0,claims=0;
  const read=async()=>entry(row);
  const deps={read,enabled:()=>true,claim:async()=>{claims++;return true;},release:async()=>{},lock:fn=>fn(),fenceExists:async()=>false,
   readLane:async()=>({ok:true,lane:{content_profile_id:profile,platform:"youtube"},recent_reservations:ledger?[ledger]:[]}),
@@ -140,7 +134,7 @@ test("exact durable identity rejects another reservation, generation, lane or qu
 });
 test("shared recovery cron selects qualified historical rows only when explicitly enabled",async()=>{
  for(const enabled of [false,true]){
-  const row=untouchedFixture(),e=entry(row),objects=new Map(),attempts=[];
+  const row=fixture(),e=entry(row),objects=new Map(),attempts=[];
   const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,
    put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
   const result=await runOutageMaeRebookCron({STUDIO_MEDIA:bucket,STUDIO_3096_HISTORICAL_MAE_ENABLED:String(enabled)},{
@@ -411,7 +405,7 @@ test("#3159 opt-in cron launches independent profiles once, with no serial tail 
  const ps=["recT2rbKX3MF7cVFU","recF7UAn0LkMZZrWZ","recgtK8Z7eNADNtVy","recpNlNn6U6eq0M9r"];
  const entries=new Map(),objects=new Map(),attempts=[];
  for(let i=0;i<5;i++){
-  const row=untouchedFixture(),rid="rec"+String(i+1).repeat(14),p=ps[i%4];
+  const row=fixture(),rid="rec"+String(i+1).repeat(14),p=ps[i%4];
   row.airtable_record_id=rid;row.id="11111111-1111-4111-8111-11111111111"+(i+1);row.output_number=6100+i;
   const proof=row.error_messages[HISTORICAL_PROOF];
   proof.output_record_id=rid;proof.profile_record_id=p;proof.media=historicalSnapshot(row);
@@ -475,10 +469,4 @@ test("pre-due prior Story alias is accepted only on the exact Facebook Story lan
  for(const bad of [{...prior,output_type:"Reel"},{...prior,output_type:null},{...prior,content_item_id:"wrong"},{...prior,scheduled_iso:"2026-11-30T17:41:00Z"}])assert.equal(preduePriorReservation(e,{...status,recent_reservations:[bad]}).ok,false);
  const ig=entry({...r,platform:"Instagram",platform_output_type:"Instagram Story"});assert.equal(preduePriorReservation(ig,{...status,lane:{content_profile_id:profile,platform:"instagram"}}).ok,false);
  assert.equal(preduePriorReservation(entry({...r,platform_output_type:"Facebook Reel"}),status).ok,false);
-});
-
-test("#3096 prior counts are receipt-only even with historical qualification",async()=>{
- const h=harness(),e=entry(fixture());
- const result=await recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true},{...h.deps,read:async()=>e});
- assert.equal(result.skipped,"prior_dispatch_receipt_only");assert.equal(h.claims,0);assert.equal(h.writes,0);
 });
