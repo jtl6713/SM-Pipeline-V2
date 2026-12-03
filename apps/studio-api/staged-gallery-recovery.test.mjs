@@ -39,6 +39,16 @@ test("gallery reservation must be uniquely committed to exact output, content, l
  assert.equal(committedGalleryReservation(e,lane),true);
  for(const platform of ["facebook","Instagram",""])assert.equal(committedGalleryReservation(e,{...lane,lane:{...lane.lane,platform}}),false);
  for(const change of [{bypass:true},{quarantine:{reason:"unknown"}},{recent_reservations:[]},{recent_reservations:[res,res]},{recent_reservations:[{...res,scheduled_iso:new Date(now).toISOString()}]},{recent_reservations:[{...res,content_item_id:"wrong"}]}])assert.equal(committedGalleryReservation(e,{...lane,...change}),false);
+ const durable=fresh(),due=durable.row.scheduled_post_date;
+ durable.record.fields.SM_Factory_Supabase_Approval_Receipt={authority:"supabase",actor_provenance:"authenticated_factory_submission",approval_actor_record_id:profile,request_id:"request",output_record_id:id,profile_record_id:profile,scheduled:true,published:false,approved_at:new Date(Date.parse(due)-10000).toISOString(),scheduled_for:due};
+ const open={ok:true,lane:{content_profile_id:profile,platform:"instagram"},recent_reservations:[]};
+ assert.equal(committedGalleryReservation(durable,open),true);
+ const occupied={...open,recent_reservations:[{...res,platform_output_record_id:"rec12345678901299",scheduled_iso:due}]};
+ assert.equal(committedGalleryReservation(durable,occupied),false);
+ const dispatched=structuredClone(durable);dispatched.record.fields.Studio_Publish_Dispatch_Count=1;
+ assert.equal(committedGalleryReservation(dispatched,open),false);
+ const locked={...open,lock:{owner_operation_id:"busy"}};
+ assert.equal(committedGalleryReservation(durable,locked),false);
 });
 test("new owner and historical hold conflicts fail closed",()=>{
  const e=fresh(),m=proof(e);e.row.ig_carousel_status="Publishing";e.record.fields.IG_Carousel_Published_Media_ID="123456789";

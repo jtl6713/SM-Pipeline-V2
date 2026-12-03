@@ -210,7 +210,16 @@ export function committedGalleryReservation(entry,lane){
      !Array.isArray(lane.recent_reservations))return false;
   if(r.error_messages?.[HISTORICAL_RECEIPT])return historicalLedgerMatches(entry,lane,r.error_messages[HISTORICAL_RECEIPT]);
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
-  if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane);
+  if(matches.length===0){
+    if(originalLegacyScheduleAuthority(entry,lane))return true;
+    // The lane only keeps recent reservations. An untouched authenticated
+    // original slot stays the authority after its reservation scrolls off,
+    // unless another reservation still occupies that exact time.
+    const due=ms(r.scheduled_post_date);
+    return durableOriginalGallery(entry,due)&&!lane.lock?.owner_operation_id&&
+      !(lane.active_reservation&&lane.active_reservation.committed!==true)&&
+      !lane.recent_reservations.some(x=>ms(x.scheduled_iso)===due);
+  }
   return matches.length===1&&matches[0].output_type===r.platform_output_type&&
     matches[0].content_item_id===r.content_item_airtable_id&&
     ms(matches[0].scheduled_iso)===ms(r.scheduled_post_date)&&
