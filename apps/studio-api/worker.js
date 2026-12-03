@@ -5063,7 +5063,7 @@ export default {
           }
           if (maintenance !== "daily") {
             await task("outage_mae_rebooking", async () => {
-              const result = await runOutageMaeRebookCron(env,{horizonDays:await nycGalleryScheduleHorizonDays(env),profileWaveEnabled:MAE_PROFILE_WAVE_RELEASE.enabled});
+              const result = await runOutageMaeRebookCron(env,{horizonDays:await nycGalleryScheduleHorizonDays(env),profileWaveEnabled:MAE_PROFILE_WAVE_RELEASE.enabled,untouchedOnly:true});
               console.info("3159 outage MAE",JSON.stringify({...result,profile_wave_release_marker:MAE_PROFILE_WAVE_RELEASE.marker}));
               return result;
             });

@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,preduePriorReservation} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear} from "./overdue-mae-recovery.mjs";
+import {maeUntouchedForNewMove,recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -469,4 +469,25 @@ test("pre-due prior Story alias is accepted only on the exact Facebook Story lan
  for(const bad of [{...prior,output_type:"Reel"},{...prior,output_type:null},{...prior,content_item_id:"wrong"},{...prior,scheduled_iso:"2026-11-30T17:41:00Z"}])assert.equal(preduePriorReservation(e,{...status,recent_reservations:[bad]}).ok,false);
  const ig=entry({...r,platform:"Instagram",platform_output_type:"Instagram Story"});assert.equal(preduePriorReservation(ig,{...status,lane:{content_profile_id:profile,platform:"instagram"}}).ok,false);
  assert.equal(preduePriorReservation(entry({...r,platform_output_type:"Facebook Reel"}),status).ok,false);
+});
+
+test("#3096 production MAE leaves counted/noted historical rows unchanged",async()=>{
+ const h=harness(),original=structuredClone(h.row);
+ assert.equal(maeUntouchedForNewMove(await h.read()),false);
+ const result=await recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true,untouchedOnly:true},h.deps);
+ assert.equal(result.skipped,"prior_dispatch_receipt_only");assert.equal(h.writes,0);assert.equal(h.claims,0);assert.deepEqual(h.row,original);
+ const objects=new Map(),attempts=[];
+ const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{objects.set(k,v);return {};}};
+ const scan=await runOutageMaeRebookCron({STUDIO_MEDIA:bucket,STUDIO_3096_HISTORICAL_MAE_ENABLED:"true"},{
+  untouchedOnly:true,horizonDays:30,now:()=>at,sourceOk:()=>true,healthy:()=>true,read:async()=>new Map([[id,entry(original)]]),laneEnabled:()=>true,
+  rest:async q=>q.includes("error_messages->"+HISTORICAL_PROOF+"=not.is.null")?[{airtable_record_id:id}]:[],
+  readLane:async()=>{throw Error("must not read lane for touched output");},recover:async(...args)=>{attempts.push(args);throw Error("must not move");}
+ });
+ assert.equal(scan.status,"no_eligible_missed_video");assert.equal(scan.blocked.prior_dispatch_receipt_only,1);assert.equal(attempts.length,0);assert.equal(objects.size,0);
+ const untouched=entry(fixture());untouched.row.error_messages={};untouched.record.fields={};
+ assert.equal(maeUntouchedForNewMove(untouched),true);
+ for(const [k,v] of [["Studio_Publish_Dispatch_Count",1],["Studio_Publish_Dispatch_Note","held"],["Publish_Attempt_Count",1],["Last_Publish_Attempt_At","2026-12-01"],["YouTube_Video_ID","remote"]]){
+  const a=structuredClone(untouched);a.row.error_messages[k]=v;assert.equal(maeUntouchedForNewMove(a),false);
+  const b=structuredClone(untouched);b.record.fields[k]=v;assert.equal(maeUntouchedForNewMove(b),false);
+ }
 });
