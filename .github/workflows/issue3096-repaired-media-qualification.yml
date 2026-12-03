@@ -12,7 +12,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: issue3159-p0-meta-provider-history-getonly
+  # Isolate hermetic PR checks; preserve the shared protected production lock.
+  group: ${{ github.event_name == 'pull_request' && format('issue3096-repaired-media-qualification-ci-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
   cancel-in-progress: false
 jobs:
   static-safety:
