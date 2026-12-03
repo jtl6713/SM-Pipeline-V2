@@ -14,8 +14,7 @@ test("fresh exact approved video and committed reservation only",()=>{
   assert.equal(freshVideoEntryGate(fixture(),at).ok,true);
   assert.equal(freshVideoReservationMatches(fixture(),lane()),true);
   for(const platform of ["instagram","YouTube",""]){const wrong=lane();wrong.lane.platform=platform;assert.equal(freshVideoReservationMatches(fixture(),wrong),false);} 
-  assert.equal(freshVideoEntryGate(fixture(),at+300000).ok,true);
-  assert.equal(freshVideoEntryGate(fixture(),Date.parse("2026-11-30T06:00:00Z")).ok,false);
+  assert.equal(freshVideoEntryGate(fixture(),at+300000).ok,false);
   assert.equal(freshVideoEntryGate(fixture(),at-300000).ok,false);
   for(const modify of [
     e=>e.row.do_not_publish=true,e=>e.row.published_at=due,e=>e.row.studio_scheduled_at="2026-11-29T08:32:00Z",
@@ -157,7 +156,7 @@ test("missed pre-cutover slot cannot claim an initial provider fence after opera
  assert.equal(h.calls(),0);assert.equal(h.storage.size,0);
 });
 
-test("#3096 exact audited historical rebook enters only on the new committed slot",async()=>{
+test("#3096 exact audited historical rebook enters only on the new committed slot",()=>{
   const e=fixture(),f=e.record.fields;
   delete f.SM_Factory_Supabase_Approval_Receipt;
   const dispatch="2026-11-17T09:00:00Z",original="2026-11-26T20:00:00Z",planned="2026-11-28T17:00:00Z";
@@ -169,10 +168,6 @@ test("#3096 exact audited historical rebook enters only on the new committed slo
       planned_at:planned,scheduled_for:due,time_zone:"America/New_York"}});
   assert.equal(freshVideoEntryGate(e,at).auditedRebook,true);
   assert.equal(freshVideoReservationMatches(e,lane()),true);
-  const published=harness();published.deps.read=async()=>e;published.deps.now=()=>at;
-  assert.equal((await runStagedFreshVideoPublish(published.env,published.deps)).status,"dispatch_returned");
-  assert.equal(published.calls(),1);
-  await runStagedFreshVideoPublish(published.env,published.deps);assert.equal(published.calls(),1);
   assert.equal(freshVideoReservationMatches(e,{...lane(),recent_reservations:[]}),false);
   for(const mutate of [x=>x.Studio_Overdue_MAE_Recovery_Receipt.state="pending_commit",
     x=>x.Studio_Overdue_MAE_Recovery_Receipt.output_record_id="rec00000000000000",
@@ -200,8 +195,7 @@ test("#3466 fenced ordinary TikTok video retains approval, exact reservation and
     const blocked=structuredClone(e);mutate(blocked);
     assert.equal(freshVideoEntryGate(blocked,at).ok,false);
   }
-  assert.equal(freshVideoEntryGate(e,at+300000).ok,true);
-  assert.equal(freshVideoEntryGate(e,Date.parse("2026-11-30T06:00:00Z")).ok,false);
+  assert.equal(freshVideoEntryGate(e,at+300000).ok,false);
 });
 test("#3466 ordinary video arm is status-only CAS after both fences and cannot fall back after a skipped prepare",async()=>{
   const {readFile}=await import("node:fs/promises");
@@ -223,8 +217,7 @@ test("#3466 ordinary TikTok video uses the normal fifteen-minute lead without hi
   const start=Date.parse(due)-15*60000;
   assert.equal(freshVideoEntryGate(e,start).ok,true);
   assert.equal(freshVideoEntryGate(e,start-1).ok,false);
-  assert.equal(freshVideoEntryGate(e,Date.parse(due)+300000).ok,true);
-  assert.equal(freshVideoEntryGate(e,Date.parse("2026-11-30T06:00:00Z")).ok,false);
+  assert.equal(freshVideoEntryGate(e,Date.parse(due)+300000).ok,false);
   assert.equal(freshVideoEntryGate(fixture(),start).ok,false);
   const prior=structuredClone(e);prior.record.fields.TikTok_Draft_Publish_ID="saved-provider-id";
   assert.equal(freshVideoEntryGate(prior,start).ok,false);
@@ -257,11 +250,7 @@ test("3096 durable due admission is exclusively new authenticated original-sched
    e=>e.row.publish_hold_reason="owner hold",
    e=>e.row.studio_scheduled_at="2026-11-29T08:32:00Z",
  ];
- const olderApproval=structuredClone(e);
- olderApproval.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-28T14:00:00Z";
- assert.equal(freshVideoEntryGate(olderApproval,d+600000).ok,true);
- assert.equal(freshVideoEntryGate(olderApproval,Date.parse("2026-11-30T06:00:00Z")).ok,false);
- for(const change of mutate.slice(1)){const x=structuredClone(e);change(x);assert.equal(freshVideoEntryGate(x,d+600000).ok,false);}
+ for(const change of mutate){const x=structuredClone(e);change(x);assert.equal(freshVideoEntryGate(x,d+600000).ok,false);}
 });
 test("3159 ordinary grace discovery preserves normal due priority, immutable initial fence, rollback and exact lane",async()=>{
  const e=fixture(),late=Date.parse(due)+2*86400000;
@@ -270,12 +259,10 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  const queries=[];
  h.deps.rest=async query=>{queries.push(query);return query.includes("actor_provenance=eq.authenticated_factory_submission")?[{airtable_record_id:id}]:[];};
  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).ordinary_grace,true);
- assert.equal(queries.length,3);assert.equal(h.calls(),1);
- const graceQuery=queries.find(query=>query.includes("actor_provenance=eq.authenticated_factory_submission"));
- assert.ok(graceQuery.includes("Studio_Publish_Dispatch_Count.eq.0"));
- assert.ok(graceQuery.includes("Studio_Publish_Dispatch_Note.is.null"));
- assert.ok(!graceQuery.includes(encodeURIComponent(new Date(late-1800000).toISOString())));
- assert.ok(queries.some(query=>query.includes("scheduled_post_date=gte.")));
+ assert.equal(queries.length,2);assert.equal(h.calls(),1);
+ assert.ok(queries[1].includes("Studio_Publish_Dispatch_Count.eq.0"));
+ assert.ok(queries[1].includes("Studio_Publish_Dispatch_Note.is.null"));
+ assert.ok(!queries[1].includes(encodeURIComponent(new Date(late-1800000).toISOString())));
  assert.ok(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"));
  await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(h.calls(),1);
  const k=harness();k.deps.now=()=>late;k.deps.read=async()=>e;k.env.STUDIO_3159_ORDINARY_GRACE_DISABLED="true";

@@ -5,7 +5,6 @@ import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
-import { scheduledDayStillOpen } from "./same-day-publish-grace.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { factorySupabaseApprovalRows, nativeGalleryInitialReadiness } from "./factory-supabase-approval.mjs";
@@ -151,14 +150,7 @@ export function stagedGalleryCandidate(entry, now, marker=null) {
     const generalized=gate.eligible&&gate.reason==="qualified_historical_mae_recovery"&&historicalEvidence(entry,now,{committed:true}).ok;
     const originalHold=gate.eligible&&gate.reason==="original_scheduled_hold_first_publish"&&exactOriginalScheduledHold(record);
     const auditedRebook=gate.eligible&&gate.reason==="audited_pre_schedule_hold_first_publish"&&val(record,"Studio_Overdue_MAE_Recovery_Receipt")?.state==="committed";
-    const untouchedSameDay=scheduledDayStillOpen(due, now)
-      && Number(val(record,"Studio_Publish_Dispatch_Count")||0)===0
-      && Number(val(record,"Publish_Attempt_Count")||0)===0
-      && !present(val(record,"Studio_Publish_Dispatch_Note"))
-      && !present(val(record,"Studio_Publish_Dispatch_At"))
-      && !present(val(record,"Publish_Error_Stage"))
-      && !present(val(record,"Publish_Error_Message"));
-    const durableDue=durableOriginalGallery(entry,due)||untouchedSameDay;
+    const durableDue=durableOriginalGallery(entry,due);
     if ((now-due>FIVE&&!durableDue) || r.platform_post_url || r.platform_publish_response && Object.keys(r.platform_publish_response).length ||
         (!generalized&&Number(val(record,"Publish_Attempt_Count")||0)!==0) ||
         !gate.eligible || !(gate.reason==="fresh_approved_due_unattempted" || originalHold || auditedRebook || generalized) ||

@@ -6,7 +6,6 @@ import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historica
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
-import { scheduledDayStillOpen } from "./same-day-publish-grace.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
 export const FRESH_VIDEO_TICK_PREFIX = "studio/state/3159-gallery-v1/tick/";
@@ -72,17 +71,10 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const originalHold=exactOriginalScheduledHold(record);
   const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs),ordinaryTiktok=ordinaryTikTokSchedule(record);
   const ordinaryVideo=ordinaryFreshVideoSchedule(record);
-  // Untouched rows stay eligible until the Chicago day of the slot ends.
-  // A 5-minute lookback was dropping them into Past Due with no second try.
-  const recoveryReceipt=[HISTORICAL_RECEIPT,"Studio_3096_Historical_Qualification","Studio_Overdue_MAE_Recovery_Receipt","SM_3159_Outage_MAE_Receipt",REVIEWED_REPAIR_KEY,"Studio_Archived_Hold_Evidence_3096","Studio_Early_Hold_Recovery_Proof"].some(key=>f[key]!=null);
-  const sameDayUntouched=scheduledDayStillOpen(due, nowMs)&&!recoveryReceipt
-    && !has(f.Studio_Publish_Dispatch_At)&&Number(f.Studio_Publish_Dispatch_Count||0)===0
-    && Number(f.Publish_Attempt_Count||0)===0&&!has(f.Studio_Publish_Dispatch_Note)
-    && !has(f.Publish_Error_Stage)&&!has(f.Publish_Error_Message);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!sameDayUntouched&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;
@@ -105,10 +97,9 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     const approved=ms(a.approved_at);
     const actorVerified=a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id);
     const legacy=a.actor_provenance==null&&a.approval_actor_record_id==null&&approved<LEGACY_APPROVAL_CUTOFF;
-    const qualifiedAfterSlot=sameDayUntouched&&approved<=nowMs;
     if(a.authority!=="supabase"||a.scheduled!==true||a.published!==false||
       a.output_record_id!==record.id||a.profile_record_id!==profile||
-      (!actorVerified&&!legacy)||!has(a.request_id)||!Number.isFinite(approved)||(!qualifiedAfterSlot&&approved>due)||
+      (!actorVerified&&!legacy)||!has(a.request_id)||!Number.isFinite(approved)||approved>due||
       (ms(a.scheduled_for)!==due&&!(rebook?.state==="committed"&&ms(rebook.scheduled_for)===due)))
       return no("exact_factory_approval_required");
     if(Number.isFinite(release)&&approved<release)return no("approval_predates_hold_release");

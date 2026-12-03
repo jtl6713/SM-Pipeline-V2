@@ -18,16 +18,22 @@ const approved = {
   final_file_url: "https://media.example/video.mp4",
 };
 
-test("a missed slot stays in Past Due and is retryable only while the publisher will send it", () => {
-  const row = { ...approved, scheduled_post_date: today };
+test("a missed slot stays in Past Due and is retryable only inside the live five-minute window", () => {
+  const late = { ...approved, scheduled_post_date: today };
   assert.equal(scheduledDayStillOpen(Date.parse(today), now), true);
+  assert.equal(sameDayMissSignature(late, now), "");
+  assert.equal(retryableToday(late, now), false);
+  assert.equal(homeApprovedExceptionKind(late, now), "approved_past_due");
+  const freshDue = new Date(now - 60_000).toISOString();
+  const row = { ...approved, scheduled_post_date: freshDue };
   assert.equal(sameDayMissSignature(row, now), "same_day_slot_miss");
   assert.equal(retryableToday(row, now), true);
-  assert.equal(homeApprovedExceptionKind(row, now), "approved_past_due");
   assert.ok(homeOverdueDueAt(row, now) > 0);
   const counts = homeApprovedCalendarCounts([row], now);
   assert.equal(counts.past_due, 1);
   assert.equal(counts.retryable_today, 1);
+  assert.equal(homeApprovedCalendarCounts([late], now).past_due, 1);
+  assert.equal(homeApprovedCalendarCounts([late], now).retryable_today, 0);
   assert.equal(homeApprovedCalendarCounts([row], Date.parse("2026-12-04T06:00:00Z")).retryable_today, 0);
 });
 
@@ -36,7 +42,13 @@ test("defects and prior attempts stay in the Past Due census and are not retryab
     ...approved, scheduled_post_date: today,
     SM_Factory_Supabase_Approval_Receipt: { approved_at: "2026-12-03T17:00:00Z" },
   };
-  assert.equal(sameDayMissSignature(lateMedia, now), "media_ready_after_slot");
+  assert.equal(sameDayMissSignature(lateMedia, now), "");
+  const freshLateMedia = {
+    ...lateMedia,
+    scheduled_post_date: new Date(now - 60_000).toISOString(),
+    SM_Factory_Supabase_Approval_Receipt: { approved_at: new Date(now - 30_000).toISOString() },
+  };
+  assert.equal(sameDayMissSignature(freshLateMedia, now), "media_ready_after_slot");
   assert.equal(homeApprovedExceptionKind(lateMedia, now), "approved_past_due");
   const rebooked = {
     ...approved, scheduled_post_date: today,

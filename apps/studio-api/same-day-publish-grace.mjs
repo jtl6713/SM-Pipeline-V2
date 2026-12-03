@@ -64,16 +64,20 @@ const BLOCKING_RECEIPTS = [
   "Studio_Early_Hold_Recovery_Proof",
 ];
 
+/** Fresh video admission on main is five minutes. Do not call a later row retryable. */
+const FRESH_DISPATCH_WINDOW_MS = 5 * 60 * 1000;
+
 /**
- * A same-day miss the fresh publisher will still send.
- * Past Due stays on the row. This is only the retryable-today subset:
+ * A missed slot the fresh publisher will still send.
+ * Past Due stays on the row. This subset is the live five-minute window only:
  * untouched, no provider id, no prior dispatch, no error, no historical receipt.
- * Duration mismatches, unreadied galleries, holds, and committed historical
- * attempts stay in the census because the publisher still refuses them.
+ * Committed historical videos are #3829's dispatcher, not this count.
+ * Duration mismatches, unreadied galleries, holds, and prior attempts stay
+ * in the census because this publisher still refuses them.
  */
 export function sameDayMissSignature(row, now = Date.now()) {
   const due = Date.parse(String(read(row, "scheduled_post_date", "Scheduled_Post_Date") || ""));
-  if (!scheduledDayStillOpen(due, now) || hasRemote(row)) return "";
+  if (!scheduledDayStillOpen(due, now) || now - due >= FRESH_DISPATCH_WINDOW_MS || hasRemote(row)) return "";
   const stage = String(read(row, "publish_error_stage", "Publish_Error_Stage") || "");
   const message = String(read(row, "publish_error_message", "Publish_Error_Message") || "");
   const note = String(read(row, "studio_publish_dispatch_note", "Studio_Publish_Dispatch_Note") || "").trim();
