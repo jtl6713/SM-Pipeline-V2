@@ -35,3 +35,15 @@ test("Restricted candidate results are isolated from selection and automatic sug
   assert.ok(web.includes("ideaLibraryRestrictionPack = operatorSearch ?"));
   assert.ok(web.includes("!ideaLibraryPickerItems.length && !ideaLibraryRestrictionPack?.items?.length"));
 });
+
+
+test("typed candidate search explicitly includes active held records and places them above the selectable grid", () => {
+  const worker = readFileSync(new URL("./worker-functions-01.mjs", import.meta.url), "utf8");
+  assert.ok(worker.includes("includeActiveHeld: candidateOnly && operatorSearch"));
+  assert.ok(worker.includes("includeActiveHeld: canonicalOnly && includeActiveHeld"));
+  const reads = readFileSync(new URL("./supabase-pipeline-reads.mjs", import.meta.url), "utf8");
+  assert.ok(reads.includes('includeActiveHeld ? "active=eq.true"'));
+  assert.ok(reads.includes("Restricted media search requires an exact scoped profile"));
+  const web = readFileSync(new URL("../studio-web/assets/app-item4-1008.js", import.meta.url), "utf8");
+  assert.match(web, /insertAdjacentHTML\("afterbegin", `<div class="idea-library-block"><p class="idea-library-section">Restricted matches/);
+});

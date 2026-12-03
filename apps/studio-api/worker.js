@@ -740,6 +740,7 @@ import {
   ideaLibraryHasToken,
   getMediaLibraryStills,
   getIdeaLibrarySuggestions,
+  reviewOrOverrideExistingIdeaPhoto,
   attachItem4LibraryAssets,
   studioHealRfrMissingDeliverable,
   buildItem4OutputPlan,
@@ -1062,6 +1063,7 @@ export default {
       const isVibeCutPlanRoute = url.pathname === "/api/vibe-cut/plan";
       const isVibeCutAnotherRoute = url.pathname === "/api/vibe-cut/another";
       const isIdeaLibrarySuggestionsRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/library-suggestions$/.test(url.pathname);
+      const ideaLibraryOverrideMatch = /^\/api\/ideas\/(rec[A-Za-z0-9]+)\/library-overlay-override\/(rec[A-Za-z0-9]+)$/.exec(url.pathname);
       const isIdeaProductionRequestRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/production-request$/.test(url.pathname);
       const isIdeaGenerateRoute = url.pathname === "/api/ideas/generate";
       const isScriptedShortProposeRoute = url.pathname === "/api/scripted-short/propose";
@@ -1334,6 +1336,7 @@ export default {
         isScriptedShortAcceptWrite ||
         (storyboardHandoffMatch && request.method === "POST") ||
         (isStoryFirstSceneMediaRoute && request.method === "POST") ||
+        (ideaLibraryOverrideMatch && request.method === "POST") ||
         isIdeaEditRoute ||
         isIdeaDeleteRoute ||
         isIdeaHoldWrite ||
@@ -4160,6 +4163,12 @@ export default {
         return anotherVibeCutRoute(request, env, authorization);
       }
 
+      if (ideaLibraryOverrideMatch) {
+        requirePermission(authorization,"production_configure");
+        if(request.method==="POST")assertWriteRequest(request,env);
+        return await reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaLibraryOverrideMatch[1],ideaLibraryOverrideMatch[2]);
+      }
+
       if (isIdeaLibrarySuggestionsRoute) {
         requirePermission(authorization, "production_configure");
         return await getIdeaLibrarySuggestions(request, env, url, authorization);
@@ -6943,6 +6952,7 @@ const IDEA_LIBRARY_NAMED_PLACES = [
 /*__STUDIO_WORKER_EXTRACT:mapIdeaLibraryAsset__*/
 /*__STUDIO_WORKER_EXTRACT:getMediaLibraryStills__*/
 /*__STUDIO_WORKER_EXTRACT:getIdeaLibrarySuggestions__*/
+/*__STUDIO_WORKER_EXTRACT:reviewOrOverrideExistingIdeaPhoto__*/
 /*__STUDIO_WORKER_EXTRACT:ideaLibraryRejectReason__*/
 /*__STUDIO_WORKER_EXTRACT:studioProfileRequiresChicagoWatermark__*/
 /*__STUDIO_WORKER_EXTRACT:item4ProductionProfileRecord__*/

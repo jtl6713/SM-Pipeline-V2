@@ -265,6 +265,14 @@ Return only valid JSON with exactly this object shape:
 
 
 def image_prompt(record: dict[str, Any], *, image_metadata: Any) -> str:
+    from a3.metadata_merge import verified_owner_overlay_receipt
+    override_guidance = (
+        "An exact owner-approved overlay receipt applies to this prepared photograph. "
+        "Describe visible branding or watermark in evidence, but do not exclude this raw photo "
+        "solely for the reviewed overlay. Keep all independent technical, rights, duplicate, "
+        "subject and other safety restrictions. This is not a claim that the image has no watermark."
+        if verified_owner_overlay_receipt(record) else ""
+    )
     return f"""Classify one ChicagoShining image, photo, logo, watermark, thumbnail,
 graphic, or reference image using metadata and the supplied image.
 
@@ -276,6 +284,8 @@ Filename and embedded metadata are authoritative for tagging:
   in Search_Keywords and AI_Tags instead of replacing them with invented synonyms.
 - You may add visual tags the metadata missed, but do not drop filename or embedded tags.
 - When an Assigned Content Profile is present, treat that market as the owning library.
+
+{override_guidance}
 
 Still-photo library selection policy (takes precedence over the general footage advisory policy):
 - A3 describes the asset; do not use Wrong Subject merely because a photo is not a fit

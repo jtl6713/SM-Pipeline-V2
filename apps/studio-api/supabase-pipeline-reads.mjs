@@ -1021,6 +1021,11 @@ export function airtableShapedLibraryAssetFromSupabase(row) {
       Duration_Seconds: projectedMediaDuration(row, meta),
       Intake_Date: meta.intake_date || null,
       Intake_Batch_ID: meta.intake_batch_id || null,
+      Potential_Match_Notes: meta.potential_match_notes || null,
+      Intake_Source_Drive_ID: meta.intake_source_drive_id || null,
+      Asset_Record_ID: row.airtable_record_id,
+      Asset_Revision: row.updated_at || null,
+      Existing_Overlay_Override: meta.existing_overlay_override || null,
     },
   };
 }
@@ -1076,6 +1081,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
   query = "",
   searchTokens = null,
   classificationPending = false,
+  includeActiveHeld = false,
   kind = "",
   needsProfile = false,
   profileId = "",
@@ -1117,12 +1123,14 @@ export async function listSupabaseAssetLibraryRecords(env, {
     };
   }
 
+  if (includeActiveHeld && (classificationPending || needsProfile || !/^rec[A-Za-z0-9]+$/.test(String(profileId || ""))))
+    throw new Error("Restricted media search requires an exact scoped profile");
   const filters = [
     "media_class=in.(Image,Graphic,Video)",
     "or=(asset_role.is.null,asset_role.eq.,asset_role.neq.Music)",
     "asset_name=not.ilike.*fill-crop*",
     // Keep explicitly retired assets available by ID, but not in ordinary browse.
-    "or=(active.is.null,active.eq.true,do_not_use.is.null,do_not_use.eq.false)",
+    includeActiveHeld ? "active=eq.true" : "or=(active.is.null,active.eq.true,do_not_use.is.null,do_not_use.eq.false)",
   ];
   if (classificationPending) {
     filters.push("active=eq.true", "do_not_use=not.is.true",

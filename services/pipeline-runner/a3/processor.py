@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from a3.constants import MAKE_SCENARIO_ID, MAKE_SCENARIO_NAME, VIDEO_NO_FRAMES_NOTES
 from a3.frames import extract_frames, image_metadata, extract_authenticated_frames, inline_frame_provenance
 from a3.images import classification_image_url
-from a3.metadata_merge import merge_photo_metadata_fields, sanitize_classification_fields, reconcile_raw_photo_eligibility
+from a3.metadata_merge import merge_photo_metadata_fields, sanitize_classification_fields, reconcile_raw_photo_eligibility, respect_owner_overlay_override, verified_owner_overlay_receipt
 from a3.openai_classify import classify_asset as _provider_classify_asset
 from a3 import attempt_ledger, fresh_recovery
 from quality_agent.signatures import detect_a3_historical_classification
@@ -297,6 +297,24 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
         )
         return {"id": fresh["id"], "route": route, "status": "unsupported"}
     if route == "image":
+        override = field(fresh, "Existing_Overlay_Override")
+        if isinstance(override, dict) and override.get("state") == "completed":
+            import hashlib
+            from integrations.google_drive import GoogleDriveClient
+            receipt = verified_owner_overlay_receipt(fresh)
+            valid = False
+            if receipt:
+                content, _ = GoogleDriveClient().download_file(receipt["prepared_drive_id"])
+                valid = (len(content) == int(receipt["prepared_bytes"])
+                         and hashlib.sha256(content).hexdigest() == receipt["prepared_sha256"])
+            if not valid:
+                _commit_classification(client, fresh, {
+                    "Do_Not_Use": True,
+                    "Raw_Source_Eligibility": "Needs Review",
+                    "Classification_Status": "Classification Error",
+                    "Potential_Match_Notes": "QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW [none]; prepared source no longer matches owner override receipt",
+                })
+                return {"id": fresh["id"], "route": route, "status": "review"}
         meta = {}
         if not a3_needs_jpeg_preview(
             field_str(fresh, "MIME_Type"),
@@ -317,6 +335,7 @@ def _classify_one_body(client: AirtableClient, record: dict[str, Any]) -> dict[s
             overrides={"Frame_Images_Used": True, "Frames_Analyzed_Count": 1, "Classification_Status": "Classified"},
         )
         fields = merge_photo_metadata_fields(fields, meta, field_str(fresh, "Asset Name"))
+        fields = respect_owner_overlay_override(fields, fresh)
         fields = reconcile_raw_photo_eligibility(fields)
         _commit_classification(client, fresh, fields)
         return {"id": fresh["id"], "route": route, "status": "classified"}
