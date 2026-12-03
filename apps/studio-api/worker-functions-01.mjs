@@ -1,4 +1,4 @@
-import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent } from "./existing-photo-overlay-override.mjs";
+import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent, protectedPhotoRunnerFetch } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
@@ -7998,33 +7998,40 @@ export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authoriz
     const runner=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
     const secret=String(env.PIPELINE_RUNNER_SHARED_SECRET||"");
     if(!runner||!secret)throw new HttpError(503,"Protected original review is unavailable");
-    const res=await fetch(runner+"/jobs/studio-existing-photo-review/"+encodeURIComponent(row.google_drive_file_id),{
-      headers:{"X-Pipeline-Secret":secret},redirect:"error",signal:AbortSignal.timeout(25000),
+    return protectedPhotoRunnerFetch(runner+"/jobs/studio-existing-photo-review/"+encodeURIComponent(row.google_drive_file_id),{
+      headers:{"X-Pipeline-Secret":secret},
+    },25000,async res=>{
+      if(!res.ok)throw new HttpError(503,"Private original could not be verified (Runner HTTP "+res.status+")");
+      const mime=String(res.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
+      if(!/^image\/(jpeg|png|webp|gif|avif|bmp|x-ms-bmp)$/.test(mime)||mime!==String(row.mime_type||"").toLowerCase())throw new HttpError(409,"Original is not a supported photo");
+      const bytes=await res.arrayBuffer();
+      if(!bytes.byteLength||bytes.byteLength>25*1024*1024||bytes.byteLength!==Number(row.file_size_bytes))
+        throw new HttpError(409,"Original size changed or exceeds limit");
+      return {bytes,mime};
     });
-    if(!res.ok)throw new HttpError(503,"Private original could not be verified (Runner HTTP "+res.status+")");
-    const mime=String(res.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
-    if(!/^image\/(jpeg|png|webp|gif|avif|bmp|x-ms-bmp)$/.test(mime))throw new HttpError(409,"Original is not a supported photo");
-    const bytes=await res.arrayBuffer();
-    if(!bytes.byteLength||bytes.byteLength>25*1024*1024||bytes.byteLength!==Number(row.file_size_bytes))
-      throw new HttpError(409,"Original size changed or exceeds limit");
-    return {bytes,mime};
   };
   const protectedPrepare=async payload=>{
     const runner=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
     const secret=String(env.PIPELINE_RUNNER_SHARED_SECRET||"");
     if(!runner||!secret)throw new HttpError(503,"Protected original preparation is unavailable");
-    const response=await fetch(runner+"/jobs/studio-existing-photo-overlay",{
+    return protectedPhotoRunnerFetch(runner+"/jobs/studio-existing-photo-overlay",{
       method:"POST",headers:{"Content-Type":"application/json","X-Pipeline-Secret":secret},
-      body:JSON.stringify(payload),redirect:"error",signal:AbortSignal.timeout(payload.action==="prepare"?95000:30000),
+      body:JSON.stringify(payload),
+    },payload.action==="prepare"?95000:30000,async response=>{
+      const result=await response.json().catch(()=>null);
+      if(!response.ok||result?.ok!==true)throw new HttpError(response.status===409?409:503,
+        result?.error||"Protected preparation could not be confirmed");
+      return result;
     });
-    const result=await response.json().catch(()=>null);
-    if(!response.ok||result?.ok!==true)throw new HttpError(response.status===409?409:503,
-      result?.error||"Protected preparation could not be confirmed");
-    return result;
   };
   try {
     if(request.method==="GET"){
-      const {row}=await readOverrideAsset(env,{assetId,profileId},supabaseRest);
+      let row;
+      try { ({row}=await readOverrideAsset(env,{assetId,profileId},supabaseRest)); }
+      catch(error) {
+        if(error?.status===404)throw new HttpError(404,"Asset not found in the authorized profile");
+        throw new HttpError(503,"Protected photo canonical lookup failed");
+      }
       if(!overlayOnlyHold(row,profileId))throw new HttpError(409,"This asset does not have an overrideable overlay-only hold");
       const original=await loadOriginal(row);
       return new Response(original.bytes,{headers:{...corsHeaders(request,env),"Content-Type":original.mime,

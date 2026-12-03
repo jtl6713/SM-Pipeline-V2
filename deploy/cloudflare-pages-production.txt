@@ -1,3 +1,4 @@
+2026-12-03 UTC — #3780 retry UI 0.6.1129 after private transport hardening; require verified exact-commit Worker.
 2026-12-03 UTC — #3780 retry UI 0.6.1129 with corrected release contract test; retain same-commit Worker gate.
 2026-12-03 UTC — #3780 verified Geneva owner override release; UI 0.6.1129; require same-commit Worker verified before Pages upload.
 Deploy manual media authority fix 2026-10-04. UI 0.6.475 / API 0.10.438. Preserve operator deletes, selection and order. 38 targeted tests passed.

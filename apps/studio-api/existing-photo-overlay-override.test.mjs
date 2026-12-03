@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ownerMayOverride, overlayOnlyHold, validateOwnerOverrideInput, executeOwnerPhotoOverride, sha256Hex, ownerOverrideReceiptCurrent } from "./existing-photo-overlay-override.mjs";
+import { ownerMayOverride, overlayOnlyHold, validateOwnerOverrideInput, executeOwnerPhotoOverride, sha256Hex, ownerOverrideReceiptCurrent, protectedPhotoRunnerFetch } from "./existing-photo-overlay-override.mjs";
 const id="recGenevaPhoto03", profile="recChicago12345", drive="sourceOriginal03", prepared="preparedPhoto03";
 const owner={authenticated:true,authorized:true,role:"Owner",permissions:{tenant_admin:true,production_configure:true},user:{record_id:"recOwner123"}};
 const bytes=new TextEncoder().encode("original photo fixture").buffer;
@@ -86,4 +86,19 @@ test("Geneva 01 legacy dated classified private QA review is overrideable withou
     {potential_match_notes:"QA-ASSET-THIRD-PARTY-OVERLAY: BLOCKED [watermark]; evidence",exclusion_reasons:["Watermarked/Branded"]}]){
     assert.equal(overlayOnlyHold({...legacy,metadata:{...legacy.metadata,...change}},profile),false);
   }
+});
+
+test("protected preview transport returns bytes and refuses redirects without forwarding secrets",async()=>{
+  const url="https://runner.example/jobs/studio-existing-photo-review/example";
+  let calls=0;
+  const request=async(_url,init)=>{
+    calls++;assert.equal(_url,url);assert.equal(init.redirect,"manual");assert.equal(init.headers["X-Pipeline-Secret"],"fixture");
+    assert.ok(init.signal instanceof AbortSignal);
+    return new Response(bytes,{headers:{"Content-Type":"image/webp"}});
+  };
+  const output=await protectedPhotoRunnerFetch(url,{headers:{"X-Pipeline-Secret":"fixture"}},1000,r=>r.arrayBuffer(),request);
+  assert.deepEqual(new Uint8Array(output),new Uint8Array(bytes));assert.equal(calls,1);
+  await assert.rejects(protectedPhotoRunnerFetch(url,{},1000,()=>assert.fail("redirect must not be consumed"),async()=>new Response(null,{status:302,headers:{Location:"https://elsewhere.example"}})),/redirect refused/);
+  await assert.rejects(protectedPhotoRunnerFetch(url,{},1000,()=>assert.fail(),async()=>{throw new TypeError("fixture network error");}),/transport failed/);
+  await assert.rejects(protectedPhotoRunnerFetch(url,{},1000,async()=>{throw new Error("fixture body error");},async()=>new Response(bytes)),/response read failed/);
 });

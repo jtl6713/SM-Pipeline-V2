@@ -940,6 +940,11 @@ jobs:
                       const runner=/^Private original could not be verified \(Runner HTTP ([1-5][0-9][0-9])\)$/.exec(message);
                       failure=runner?"runner_http_"+runner[1]:({
                         "Protected original review is unavailable":"runner_configuration",
+                        "Protected photo Runner request timed out":"runner_timeout",
+                        "Protected photo Runner transport failed":"runner_transport",
+                        "Protected photo Runner redirect refused":"runner_redirect",
+                        "Protected photo Runner response read failed":"runner_body",
+                        "Protected photo canonical lookup failed":"canonical_lookup",
                         "Existing photo override requires canonical Supabase storage":"canonical_configuration",
                         "Existing photo override could not be confirmed":"unexpected_review_error",
                         "Original size changed or exceeds limit":"source_size",
