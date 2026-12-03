@@ -1,5 +1,15 @@
 # Quality Agent Signature Catalog
 
+## QA-HISTORICAL-COMMITTED-DUE-DISPATCH-3096 — Valid historical MAE booking missed despite retained prior count
+
+**Production verified December 3, 2026:** #3829 and protected #3830 (merge 81e3e5db660d933613f6e397751c264222b0da50, deployment 47211086792) restored the existing staged admission for independently qualified non-TikTok historical video. Canonical readback at 22:21:12Z verified nine Published rows #6298, #6544, #6896, #7674, #7735, #6530, #6296, #6932, #6931 with new publication timestamps and provider IDs, four public Reel URLs and five ephemeral Stories. This is not an independent provider GET audit. Three other #6695/#6886/#7720 were booked into future MAE slots, not published. See #3096 comment 7394103425.
+
+- Detect before due: committed Studio_3096_Historical_MAE_Receipt with matching original proof, scheduled_post_date and studio_scheduled_at; preserved prior dispatch count is expected, not itself an active operation. Monitor exact upcoming records and after the slot, measure actual publication receipt or precise deferral.
+- Run the existing bounded staged non-TikTok video route with exact canonical qualification, original approved revision, exact ledger reservation, destination owner checks, output lease and immutable first-send/tick fences. Same-Chicago-day catchup is bounded; no new schedule or counter reset. Never admit a pending/changed receipt, active/ambiguous operation, independent hold, saved remote identity or cooldown. Do not bypass ordinary TikTok handoff or native gallery guards.
+- Distinguish a new historical qualification, committed future booking, provider dispatch, canonical Published with provider ID, and independently verified provider publication. Do not close an exception solely because its date changed.
+- If prior count admission is blocked again on an exact otherwise eligible committed row, report the precise gate and source commit, repair the shared route through protected CI/deployment, and prove real same-slot publication. Do not hide missed slots in Home.
+- Regression: historical-backlog-mae.test.mjs exercises the real staged dispatcher with valid committed proof, exact reservation, changed media, disabled late catchup and cross-tick replay refusal. Quality Agent and Becky should use this signature in recurring scans; automated catalog consumption and live independent provider receipt verification remain separate acceptance gates.
+
 ## QA-NATIVE-GALLERY-MISSING-APPROVED-MANIFEST-3096 — Approved native gallery has no canonical render/selection manifest
 
 **Verified recovery (Dec 2, 2026):** #9332, #9930, #9939, #9940, NYC; protected original-media proof run 46899669686 verified all 16 approved linked images. PR #3769 (23/23 CI) and release #3770 deployed via 46902430163, active Worker bundle verified. At 08:31:46 Chicago time all four had 4 restored manifest entries, matching future typed schedule clocks and committed MAE receipts (generations 104, 93, 94, 105). No new creative approval or provider POST was performed. See #3096 comment 7348752922. Not yet public publication.
