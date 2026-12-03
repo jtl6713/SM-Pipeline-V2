@@ -12,7 +12,7 @@ const ui = fs.readFileSync(path.join(root, "apps/studio-web/assets/all-profiles-
 const index = fs.readFileSync(path.join(root, "apps/studio-web/index.html"), "utf8");
 const at = Date.parse("2026-10-20T12:00:00Z");
 const stampFuture = "2026-10-20T12:01:00Z";
-const stampPast = "2026-10-20T11:59:00Z";
+const stampPast = "2026-10-19T15:00:00Z";
 const approved = (platform, date, type="Reel") => ({
   id: "rec12345678901234", platform, platform_output_type:type,
   review_status:"Approved", studio_state:"Scheduled",
@@ -36,7 +36,7 @@ test("calendar breakdown counts individual approved future outputs, including tw
   assert.equal(c.slots.Instagram.length,2);
 });
 
-test("same approved output moves from future to past due as clock passes without Airtable write", () => {
+test("same approved output becomes past due when its timestamp passes", () => {
   const rows=[approved("Miami",stampFuture),approved("Instagram",stampFuture)];
   assert.equal(homeApprovedCalendarCounts(rows,at).future,1);
   assert.equal(homeApprovedCalendarCounts(rows,at+60000).future,0);

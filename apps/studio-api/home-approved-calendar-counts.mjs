@@ -1,4 +1,5 @@
 import { homeApprovedUnpublished, homeApprovedExceptionKind, homeOutputContribution, homeOverdueDueAt, HOME_PLATFORMS } from "./profile-summary-classification.mjs";
+import { retryableToday } from "./same-day-publish-grace.mjs";
 import { isTikTokEmailedManualHandoff } from "./tiktok-emailed-handoff.mjs";
 
 // Calendar uses Scheduled_Post_Date, never dispatch status or provisional approval.
@@ -9,6 +10,7 @@ export function homeApprovedCalendarCounts(outputs, now = Date.now(), { includeE
   const slots = Object.fromEntries(HOME_PLATFORMS.map((platform) => [platform, []]));
   const awaiting_by_platform = Object.fromEntries(HOME_PLATFORMS.map((platform) => [platform, 0]));
   let missing = 0;
+  let retryable = 0;
   const exceptionIds = includeExceptionIds ? { approved_past_due: [], approved_missing_date: [] } : null;
   for (const row of outputs || []) {
     if (!HOME_PLATFORMS.includes(row?.platform)) continue;
@@ -31,8 +33,9 @@ export function homeApprovedCalendarCounts(outputs, now = Date.now(), { includeE
     const stamp = Date.parse(String(row.scheduled_post_date || ""));
     if (!Number.isFinite(stamp) || stamp <= 0) continue;
     // Past Due is the overdue receipt clock, not every approved date that has passed.
-    if (stamp <= now && !homeOverdueDueAt(row)) continue;
+    if (stamp <= now && !homeOverdueDueAt(row, now)) continue;
     slots[row.platform].push(stamp);
+    if (stamp <= now && retryableToday(row, now)) retryable += 1;
     if (exceptionIds && stamp <= now) exceptionIds.approved_past_due.push(row.id);
   }
   for (const platform of HOME_PLATFORMS) slots[platform].sort((a, b) => a - b);
@@ -48,7 +51,7 @@ export function homeApprovedCalendarCounts(outputs, now = Date.now(), { includeE
     platform, future_by_platform[platform] + awaiting_by_platform[platform],
   ]));
   return {
-    slots, future_by_platform, future, past_due, missing_date: missing,
+    slots, future_by_platform, future, past_due, retryable_today: retryable, missing_date: missing,
     awaiting_by_platform, awaiting, pipeline_by_platform,
     pipeline_total: future + awaiting,
     ...(exceptionIds ? { exception_ids: exceptionIds } : {}),

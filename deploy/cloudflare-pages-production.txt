@@ -1,3 +1,5 @@
+2026-12-03 UTC — UI 0.6.1134-retryable-today-census: Past Due keeps every missed slot. retryable_today counts only the live five-minute fresh window. Worker 0.10.1089-retryable-today-census. Hard-refresh and confirm the footer says UI build 0.6.1134-retryable-today-census.
+
 2026-12-03 UTC — UI 0.6.1133-start-request-field: Start a request opens its prefilled field above the sticky footer so it can be typed in. Hard-refresh and confirm the footer says UI build 0.6.1133-start-request-field.
 2026-12-03 UTC — UI 0.6.1130-publication-health-3096: surface actual gallery receipt blocker and durable Home Past Due alarm. #3811 30/30 exact-head CI, protected Worker release 47059499683 succeeded with active source and authenticated Home refresh. Preserve existing Home counts and all publishing protections. Verify custom-domain build and asset identity.
 2026-12-03 UTC — #3780 retry UI 0.6.1129 with corrected release contract test; retain same-commit Worker gate.

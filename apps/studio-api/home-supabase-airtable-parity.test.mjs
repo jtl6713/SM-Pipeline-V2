@@ -54,15 +54,21 @@ test("display metrics match the Home UI calendar math for Pipeline and Past Due"
     approval: 2,
     awaiting_final_by_platform: { Facebook: 1, Instagram: 1, TikTok: 0, YouTube: 0 },
     approved_calendar_slots: {
-      Facebook: [NOW - 60_000, NOW + 60_000],
+      Facebook: [Date.parse("2026-11-08T18:00:00.000Z"), NOW + 60_000],
       Instagram: [NOW + 120_000],
       TikTok: [],
-      YouTube: [NOW - 30_000],
+      YouTube: [Date.parse("2026-11-08T17:00:00.000Z")],
     },
   });
   const metrics = homeOverviewDisplayMetrics(sample, NOW);
   assert.equal(metrics.approved_future, 2); // FB future + IG future
-  assert.equal(metrics.approved_past_due, 2); // FB past + YT past
+  assert.equal(metrics.approved_past_due, 2); // FB past + YT past, both the previous Chicago day
+  const sameDay = row("recChicago0000002", {
+    approved_calendar_slots: {
+      Facebook: [NOW - 60_000], Instagram: [], TikTok: [], YouTube: [],
+    },
+  });
+  assert.equal(homeOverviewDisplayMetrics(sameDay, NOW).approved_past_due, 1);
   assert.equal(metrics["pipeline.Facebook"], 2); // 1 future slot + 1 awaiting
   assert.equal(metrics["pipeline.Instagram"], 2); // 1 future slot + 1 awaiting
   assert.equal(metrics.pipeline_total, 4); // 2 future + 2 awaiting

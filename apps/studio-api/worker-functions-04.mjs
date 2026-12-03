@@ -5820,6 +5820,7 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       approved_future_by_platform: calendar.future_by_platform,
       approved_future: calendar.future,
       approved_past_due: calendar.past_due,
+      retryable_today: calendar.retryable_today,
       approved_missing_date: calendar.missing_date,
       approved_calendar_slots: calendar.slots,
       ...(options.observation ? { exception_ids: {
