@@ -35,12 +35,12 @@ export const untouchedGalleryInitial=record=>{
   !present(f.Publish_Error_Stage)&&!present(f.Publish_Error_Message);
 };
 const rowCursor=r=>idOk(r?.airtable_record_id)&&Number.isFinite(ms(r.scheduled_post_date))?
- {id:r.airtable_record_id,due:new Date(ms(r.scheduled_post_date)).toISOString()}:null;
+ {id:r.airtable_record_id,due:String(r.scheduled_post_date)}:null;
 export function galleryDiscoveryPath(cutoff,at,cursor=null){
  const from=new Date(cutoff).toISOString(),to=new Date(at).toISOString();
  const valid=cursor&&idOk(cursor.id)&&Number.isFinite(ms(cursor.due))&&ms(cursor.due)>cutoff&&ms(cursor.due)<=at;
- const next=valid?"&or=(scheduled_post_date.lt."+encodeURIComponent(new Date(ms(cursor.due)).toISOString())+
-  ",and(scheduled_post_date.eq."+encodeURIComponent(new Date(ms(cursor.due)).toISOString())+",airtable_record_id.lt."+cursor.id+"))":"";
+ const next=valid?"&or=(scheduled_post_date.lt."+encodeURIComponent(cursor.due)+
+  ",and(scheduled_post_date.eq."+encodeURIComponent(cursor.due)+",airtable_record_id.lt."+cursor.id+"))":"";
  return "platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Native%20Photo%20Route&published_at=is.null&publish_hold_reason=is.null&platform_post_url=is.null&studio_scheduled_at=not.is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&platform_output_type=in.(Instagram%20Carousel,Facebook%20Photo%20Set)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+next+"&select=airtable_record_id,output_number,scheduled_post_date&order=scheduled_post_date.desc,airtable_record_id.desc&limit="+PAGE_SIZE;
 }
 export function nextGalleryDiscoveryCursor(list){
