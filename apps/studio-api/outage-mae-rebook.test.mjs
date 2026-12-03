@@ -381,7 +381,7 @@ test("#3096 archival held-until and archived last schedule are independent posit
     x=>x.row.error_messages.Studio_Overdue_MAE_Recovery_Receipt={state:"pending_commit"},
   ]){const copy=structuredClone(e);mutate(copy);assert.equal(archivedHoldMaeEvidence(copy,nowMs).ok,false);}
 });
-test("#3096 historical and modern candidates use same immutable tick and existing atomic operation",async()=>{
+test("#3096 touched archived candidate does not claim a new MAE tick",async()=>{
   const e=archivedFixture(),id=e.record.id,objects=new Map(),attempts=[];
   const result=await runOutageMaeRebookCron({STUDIO_MEDIA:{get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}}},{
     horizonDays:30,now:()=>nowMs,sourceOk:()=>true,
@@ -389,9 +389,10 @@ test("#3096 historical and modern candidates use same immutable tick and existin
     read:async()=>new Map([[id,e]]),laneEnabled:()=>true,readLane:async()=>freeLane,
     recover:async (rid,opts)=>{attempts.push({rid,outage:opts.outageUnattempted});return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};}
   });
-  assert.equal(result.status,"rescheduled");
-  assert.deepEqual(attempts,[{rid:id,outage:false}]);
-  assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
+  assert.equal(result.status,"no_eligible_missed_video");
+  assert.equal(result.blocked.prior_dispatch_receipt_only,1);
+  assert.equal(attempts.length,0);
+  assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,0);
 });
 
 
@@ -448,7 +449,7 @@ test("#3096 archived Facebook Reel local readiness is not a remote operation",()
 });
 
 
-test("#3096 archive-only serial lane reuse preserves global tick, exact row and lane fences",async()=>{
+test("#3096 touched archive cohorts never enter serial lane reuse under the owner rule",async()=>{
   for(const scenario of ["success","rollback","disabled","changed","quarantined","ambiguous","expired","fenced","slow_archive","slow_rollback","slow_expired","slow_circuit"]){
     const entries=new Map(),objects=new Map(),attempts=[],reads=[];
     for(let n=1;n<=10;n++){
@@ -475,15 +476,12 @@ test("#3096 archive-only serial lane reuse preserves global tick, exact row and 
         return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};
       }finally{active--;}}};
     const result=await runOutageMaeRebookCron(env,deps);
-    const expected=["success","slow_archive"].includes(scenario)?8:scenario==="slow_rollback"?5:["slow_expired","slow_circuit"].includes(scenario)?3:scenario==="ambiguous"?2:1;
-    assert.equal(attempts.length,expected,scenario);
-    assert.equal(new Set(attempts).size,expected,scenario);
-    assert.equal(result.committed_count,scenario==="ambiguous"?1:expected,scenario);
-    assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
-    if(["success","slow_archive"].includes(scenario))assert.ok(reads.length>=8,"fresh lane read before every additional commit");
-    if(scenario==="slow_archive"||scenario==="slow_rollback")assert.equal(result.execution_budget_ms,scenario==="slow_archive"?60000:30000);
+    assert.equal(attempts.length,0,scenario);
+    assert.equal(result.status,"no_eligible_missed_video",scenario);
+    assert.equal(result.blocked.prior_dispatch_receipt_only,10,scenario);
+    assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,0);
     clock=nowMs;await runOutageMaeRebookCron(env,deps);
-    assert.equal(attempts.length,expected,"no replay "+scenario);
+    assert.equal(attempts.length,0,"no replay "+scenario);
   }
 });
 
@@ -507,7 +505,7 @@ test("#3096 exact explicit Story hold, never inferred archive provenance",()=>{
     const e=explicitStoryFixture();mutate(e);assert.equal(explicitStoryHoldMaeEvidence(e,nowMs).ok,false);
   }
 });
-test("#3096 explicit Story shares the immutable atomic MAE tick",async()=>{
+test("#3096 touched explicit Story remains receipt-only",async()=>{
   const e=explicitStoryFixture(),id=e.record.id,objects=new Map(),attempts=[];
   const result=await runOutageMaeRebookCron({STUDIO_MEDIA:{get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}}},{
     horizonDays:30,now:()=>nowMs,sourceOk:()=>true,
@@ -515,7 +513,8 @@ test("#3096 explicit Story shares the immutable atomic MAE tick",async()=>{
     read:async()=>new Map([[id,e]]),laneEnabled:()=>true,readLane:async()=>freeLane,
     recover:async(rid,opts)=>{attempts.push({rid,outage:opts.outageUnattempted});return {rescheduled:true,scheduled_for:"2026-11-29T14:00:00Z"};}
   });
-  assert.equal(result.status,"rescheduled");
-  assert.deepEqual(attempts,[{rid:id,outage:false}]);
-  assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
+  assert.equal(result.status,"no_eligible_missed_video");
+  assert.equal(result.blocked.prior_dispatch_receipt_only,1);
+  assert.equal(attempts.length,0);
+  assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,0);
 });

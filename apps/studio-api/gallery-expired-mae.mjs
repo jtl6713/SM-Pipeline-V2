@@ -224,7 +224,7 @@ export async function recoverGalleryExpiredMae(env,id,{horizonDays,now=Date.now}
 
 /** Each immutable candidate independently proves eligibility. A single failed
  * canonical read must not suppress another exact approved gallery. No writes. */
-export async function selectExpiredGalleryCandidates({at,read,readLane,laneEnabled,fence,checked}){
+export async function selectExpiredGalleryCandidates({at,read,readLane,laneEnabled,fence,checked,allowNew=()=>true}){
  const candidates=[],reasons=[];
  let entries=null;
  try{entries=await read(GALLERY_EXPIRED_SCOPE.map(x=>x.rid));}catch{/* independently retry exact reads */}
@@ -234,6 +234,7 @@ export async function selectExpiredGalleryCandidates({at,read,readLane,laneEnabl
      const entry=entries?.get(x.rid)??(await read([x.rid])).get(x.rid);
      const g=galleryExpiredEntry(entry,at);
      if(!g.ok)reason=g.reason;
+     else if(g.state==="bound"&&!allowNew(entry))reason="prior_dispatch_receipt_only";
      else if(!laneEnabled(x.profile,x.platform))reason="gallery_expired_lane_disabled";
      else if(await fence(x.rid))reason="gallery_expired_initial_fence";
      else{
