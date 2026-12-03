@@ -87,18 +87,25 @@ export function galleryReadyCountRepairPlan(entry,slides,now,scope=GALLERY_EXPIR
  return stagedGalleryCandidate(hypothetical,now).ok?{scope:x,count:x.count}:null;
 }
 const gallerySlidesPath=output=>"carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."+encodeURIComponent(JSON.stringify([output]))+"&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=current_order.asc,airtable_record_id.asc&limit=12";
-async function repairGalleryReadyCount(entry,slides,at,{load,rest,bucket,verifyBytes}){
- const plan=galleryReadyCountRepairPlan(entry,slides,at);if(!plan)return null;
+export async function repairGalleryReadyCount(entry,slides,at,{load,rest,bucket,verifyBytes,phase=()=>{},beforeWrite=()=>{},scope=GALLERY_EXPIRED_SCOPE}){
+ phase("readiness_plan");
+ const plan=galleryReadyCountRepairPlan(entry,slides,at,scope);if(!plan)return null;
  const id=entry.row.airtable_record_id;
- if(await bucket.get(markerKey(id))||!await verifyBytes(plan.scope))return {status:"skipped",reason:"exact_approved_gallery_bytes_or_fence_unverified"};
+ phase("readiness_fence_read");
+ if(await bucket.get(markerKey(id)))return {status:"skipped",reason:"exact_approved_gallery_bytes_or_fence_unverified"};
+ phase("readiness_cdn_verify");
+ if(!await verifyBytes(plan.scope))return {status:"skipped",reason:"exact_approved_gallery_bytes_or_fence_unverified"};
+ phase("readiness_authority_reread");
  const latest=await load(id),freshSlides=await rest(gallerySlidesPath(entry.row.output_number));
  if(!latest||!same(latest.row,entry.row)||!same(latest.record.fields,entry.record.fields)||!same(freshSlides,slides)||
-    !galleryReadyCountRepairPlan(latest,freshSlides,at)||await bucket.get(markerKey(id)))return {status:"blocked",reason:"gallery_readiness_authority_changed"};
+    !galleryReadyCountRepairPlan(latest,freshSlides,at,scope)||await bucket.get(markerKey(id)))return {status:"blocked",reason:"gallery_readiness_authority_changed"};
  const r=entry.row;
  if(!present(r.updated_at))return {status:"blocked",reason:"gallery_readiness_cas_version_missing"};
  const selector="platform_outputs?id=eq."+encodeURIComponent(r.id)+"&airtable_record_id=eq."+id+"&updated_at=eq."+encodeURIComponent(r.updated_at)+"&assets_ready_count=is.null&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&do_not_publish=eq.false&auto_publish_enabled=eq.true&publish_hold_reason=is.null&published_at=is.null&platform_post_url=is.null";
- const updated=await rest(selector,{method:"PATCH",body:{assets_ready_count:plan.count},headers:{Prefer:"return=representation"}});
+ phase("readiness_count_cas");beforeWrite();
+ const updated=await rest(selector,{method:"PATCH",body:{assets_ready_count:plan.count,updated_at:new Date(at).toISOString()},headers:{Prefer:"return=representation"}});
  if(!Array.isArray(updated)||updated.length!==1||updated[0].id!==r.id)return {status:"blocked",reason:"gallery_readiness_cas_unconfirmed"};
+ phase("readiness_count_readback");
  const check=await load(id),omit=o=>Object.fromEntries(Object.entries(o||{}).filter(([k])=>!["assets_ready_count","updated_at"].includes(k)));
  if(!check||check.row.assets_ready_count!==plan.count||!same(omit(check.row),omit(r)))return {status:"blocked",reason:"gallery_readiness_readback_unconfirmed"};
  return {status:"readiness_repaired",output:r.output_number,assets_ready_count:plan.count,reason:"original_approved_bytes_verified"};
@@ -389,8 +396,8 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
           if(!marker&&entry?.row?.assets_ready_count==null&&[11129,11130].includes(entry?.row?.output_number)&&env.STUDIO_3096_GALLERY_READY_COUNT_DISABLED!=="true"){
             phase="readiness_package_read";
             const slides=await rest(gallerySlidesPath(entry.row.output_number));
-            phase="readiness_repair";mayHaveWritten=true;
-            const repaired=await repairGalleryReadyCount(entry,slides,now(),{load,rest,bucket,verifyBytes});
+            const repaired=await repairGalleryReadyCount(entry,slides,now(),{load,rest,bucket,verifyBytes,
+              phase:value=>{phase=value;},beforeWrite:()=>{mayHaveWritten=true;}});
             if(repaired)return repaired;
           }
           return {status:"skipped",reason:decision.reason};
