@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stagedGalleryCandidate,GALLERY_STAGE_CUTOFF,committedGalleryReservation,exactGalleryFinalizationReadback,galleryCanaryCanAdvance,advanceVerifiedGalleryCanary,galleryDiscoveryPath,nextGalleryDiscoveryCursor,untouchedGalleryInitial,runStagedGalleryRecovery,galleryReadyCountRepairPlan } from "./staged-gallery-recovery.mjs";
+import { stagedGalleryCandidate,GALLERY_STAGE_CUTOFF,committedGalleryReservation,exactGalleryFinalizationReadback,galleryCanaryCanAdvance,advanceVerifiedGalleryCanary,galleryDiscoveryPath,nextGalleryDiscoveryCursor,untouchedGalleryInitial,runStagedGalleryRecovery,galleryReadyCountRepairPlan,repairGalleryReadyCount } from "./staged-gallery-recovery.mjs";
 const id="rec12345678901234", profile="rec12345678901235";
 const now=GALLERY_STAGE_CUTOFF+600000;
 const fresh=()=>({profileId:profile,profileUuid:"profile-uuid",row:{airtable_record_id:id,content_item_id:"content",platform:"Instagram",platform_output_type:"Instagram Carousel",studio_output_type:"Carousel",render_status:"Native Photo Route",review_status:"Approved",output_status:"Approved for Publishing",publish_status:"Ready to Publish",publish_method:"Automated",do_not_publish:false,auto_publish_enabled:true,scheduled_post_date:new Date(now-1000).toISOString(),studio_scheduled_at:new Date(now-1000).toISOString(),asset_set_revision:"r1"},record:{id,fields:{Platform:"Instagram",Platform_Output_Type:"Instagram Carousel",Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Status:"Ready to Publish",Do_Not_Publish:false,Auto_Publish_Enabled:true,Scheduled_Post_Date:new Date(now-1000).toISOString(),Image_Count:4,Assets_Ready_Count:4,Output_Caption:"Verified gallery",IG_Carousel_Status:"Ready for Asset Prep"}}});
@@ -208,7 +208,7 @@ test("#3096 skipped full page advances discovery without provider or output muta
  const again=await runStagedGalleryRecovery({STUDIO_MEDIA:bucket},deps);assert.equal(again.inspected,12);
 });
 
-test("#3096 missing readiness repair requires exact original receipt, package and unchanged scope",()=>{
+test("#3096 missing readiness repair requires exact original receipt, package and unchanged scope",async()=>{
  const e=fresh(),r=e.row,f=e.record.fields,d=Date.parse(r.scheduled_post_date);
  const slides=Array.from({length:4},(_,i)=>{const n=i+1;return {airtable_record_id:"slide"+n,current_order:n,deleted_from_carousel:false,fields:{"Slide Number":n,"Platform Output":[id],PO_Output_ID:[11129],"Final Image URL":"https://media.chicagoshining.com/studio/previews/fixture/"+n+".jpg",Asset_4x5_Public_URL:"https://media.chicagoshining.com/studio/previews/fixture/"+n+".jpg","Google Drive File ID":"fixtureDriveSource"+n,Asset_Family_Key:"rec"+String(12345678901240+n),Shared_Asset_Approved:true,Asset_4x5_Public_Status:"Ready","Approved For Final":true}}});
  const manifest=slides.map(s=>({order:s.current_order,url:s.fields["Final Image URL"],googleDriveFileId:s.fields["Google Drive File ID"],mediaAssetRecordId:s.fields.Asset_Family_Key}));
@@ -219,6 +219,15 @@ test("#3096 missing readiness repair requires exact original receipt, package an
  assert.equal(galleryReadyCountRepairPlan(e,slides,now+86400000,scope).count,4);
  for(const change of [x=>x.row.assets_ready_count=3,x=>x.row.publish_hold_reason="hold",x=>x.record.fields.Studio_Publish_Dispatch_Count=1,x=>x.record.fields.Studio_Publish_Dispatch_Note="attempt",x=>x.record.fields.SM_Factory_Supabase_Approval_Receipt=null,x=>x.row.studio_scheduled_at=null]){const x=structuredClone(e);change(x);assert.equal(galleryReadyCountRepairPlan(x,slides,now+86400000,scope),null);}
  const wrong=structuredClone(slides);wrong[0].fields.FB_Photo_ID="123";assert.equal(galleryReadyCountRepairPlan(e,wrong,now+86400000,scope),null);
+ // The byte verifier may throw (network/timeout), but no write has begun.
+ const phases=[];let writes=0;
+ r.updated_at="stamp";
+ const deps={scope,bucket:{get:async()=>null},load:async()=>structuredClone(e),rest:async(_path,opt)=>{if(opt?.method==="PATCH"){writes++;throw Error("ambiguous PATCH");}return structuredClone(slides);},onPhase:(name,mayWrite=false)=>phases.push([name,mayWrite])};
+ await assert.rejects(repairGalleryReadyCount(e,slides,now+86400000,{...deps,verifyBytes:async()=>{throw Error("timeout");}}),/timeout/);
+ assert.deepEqual(phases,[["readiness_plan",false],["readiness_byte_validation",false]]);assert.equal(writes,0);
+ phases.length=0;
+ await assert.rejects(repairGalleryReadyCount(e,slides,now+86400000,{...deps,verifyBytes:async()=>true}),/ambiguous PATCH/);
+ assert.deepEqual(phases.at(-1),["readiness_cas",true]);assert.equal(writes,1);
 });
 
 test("#3096 pre-admission read failure does not prevent the next gallery inspection",async()=>{
