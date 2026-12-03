@@ -24,7 +24,12 @@ export function overlayOnlyHold(row,profileId) {
       m.drive_access_status!=="Private" || !["Owned","Licensed","Public Domain","Cleared"].includes(m.rights_status) ||
       !["Ineligible","Needs Review"].includes(m.raw_source_eligibility) ||
       !match || m.existing_overlay_override || !str(row.updated_at) ||
-      !/-AssetIntake$/.test(str(m.intake_batch_id)) ||
+      // Older classified private intake holds can predate batch-ID persistence.
+      // Only a dated, classified QA review with no recorded batch qualifies;
+      // an explicitly different batch or any independent exclusion still fails.
+      !(/-AssetIntake$/.test(str(m.intake_batch_id)) ||
+        (!str(m.intake_batch_id) && match[1].toUpperCase()==="REVIEW" &&
+          m.classification_status==="Classified" && Number.isFinite(Date.parse(str(m.intake_date))))) ||
       !["Classified","Needs Classification","Classification Error"].includes(m.classification_status) ||
       (m.intake_source_drive_id && m.intake_source_drive_id!==row.google_drive_file_id) ||
       /fill-crop|__\d+x\d+__/i.test(str(row.asset_name))) return false;
@@ -46,6 +51,7 @@ export function overrideReviewFields(fields,profileId) {
       potential_match_notes:fields?.Potential_Match_Notes,exclusion_reasons:fields?.Exclusion_Reasons,
       existing_overlay_override:fields?.Existing_Overlay_Override,intake_batch_id:fields?.Intake_Batch_ID,
       classification_status:fields?.Classification_Status,intake_source_drive_id:fields?.Intake_Source_Drive_ID,
+      intake_date:fields?.Intake_Date,
     }
   },profileId);
 }
