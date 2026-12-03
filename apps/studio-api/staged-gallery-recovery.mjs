@@ -7,7 +7,8 @@ import { originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { inspectNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
-import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
+import { factorySupabaseApprovalRows, nativeGalleryInitialReadiness } from "./factory-supabase-approval.mjs";
+import { GALLERY_EXPIRED_SCOPE, verifyExpiredGalleryBytes } from "./gallery-expired-mae.mjs";
 import { supabaseRest, studioWriteSource, studioSupabaseConfigured, readSupabaseContentProfile, listSupabasePipelineSettingsByNames } from "./supabase-pipeline-reads.mjs";
 import { pipelineStageBackend, studioFacebookGraphPublishHeld, studioPromoteDuePublishStatus } from "./worker-functions-01.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
@@ -66,6 +67,41 @@ function durableOriginalGallery(entry,due){
     !present(f.Platform_Post_ID)&&!present(f.Platform_Media_ID)&&!present(f.IG_Carousel_Parent_Container_ID)&&
     !present(f.IG_Carousel_Published_Media_ID)&&!r.platform_post_url&&
     !(r.platform_publish_response&&Object.keys(r.platform_publish_response).length);
+}
+// Only the two exact previously approved four-slide packages have protected
+// full-byte SHA256 evidence for this repair. Restore only derived readiness.
+export function galleryReadyCountRepairPlan(entry,slides,now,scope=GALLERY_EXPIRED_SCOPE){
+ const r=entry?.row,f=entry?.record?.fields||{},x=scope.find(x=>[11129,11130].includes(x.n)&&x.rid===r?.airtable_record_id);
+ if(!x||r.id!==x.id||r.output_number!==x.n||entry.profileId!==x.profile||entry.profileUuid!==x.uuid||r.content_item_airtable_id!==x.item||
+  r.platform!==x.platform||r.platform_output_type!==x.type||r.assets_ready_count!=null||r.image_count!==x.count||r.selected_clip_count!==x.count||
+  ms(r.scheduled_post_date)!==ms(x.slot)||ms(r.studio_scheduled_at)!==ms(x.secondary)||
+  !durableOriginalGallery(entry,ms(r.scheduled_post_date))||!untouchedGalleryInitial(entry.record)||
+  f.Review_Decision_At!==x.approval||r.publish_hold_reason||
+  (r.publish_hold_set_at&&(!r.publish_hold_released_at||ms(r.publish_hold_released_at)<ms(r.publish_hold_set_at)))||
+  (r.publish_hold_released_at&&ms(f.SM_Factory_Supabase_Approval_Receipt.approved_at)<ms(r.publish_hold_released_at)))return null;
+ const proof=inspectNativeGalleryPublicationPackage(r,slides);
+ if(!proof.eligible||!proof.applicable||proof.slide_count!==x.count||!Array.isArray(x.slides)||x.slides.length!==x.count||
+  slides.some((s,i)=>{const a=x.slides[i],b=s.fields||{};return s.airtable_record_id!==a.id||b["Final Image URL"]!==a.url||b["Google Drive File ID"]!==a.drive||b.Asset_Family_Key!==a.family||!(/^[a-f0-9]{64}$/.test(a.sha256))||["IG_Child_Container_ID","FB_Photo_ID","IG_Child_Container_Response_JSON","FB_Photo_Response_JSON"].some(k=>present(b[k])&&!["{}","[]"].includes(String(b[k])));}))return null;
+ try{if(nativeGalleryInitialReadiness(r,proof).assets_ready_count!==x.count)return null;}catch{return null;}
+ const hypothetical={...entry,row:{...r,assets_ready_count:x.count},record:{...entry.record,fields:{...f,Assets_Ready_Count:x.count}}};
+ return stagedGalleryCandidate(hypothetical,now).ok?{scope:x,count:x.count}:null;
+}
+const gallerySlidesPath=output=>"carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."+encodeURIComponent(JSON.stringify([output]))+"&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=current_order.asc,airtable_record_id.asc&limit=12";
+async function repairGalleryReadyCount(entry,slides,at,{load,rest,bucket,verifyBytes}){
+ const plan=galleryReadyCountRepairPlan(entry,slides,at);if(!plan)return null;
+ const id=entry.row.airtable_record_id;
+ if(await bucket.get(markerKey(id))||!await verifyBytes(plan.scope))return {status:"skipped",reason:"exact_approved_gallery_bytes_or_fence_unverified"};
+ const latest=await load(id),freshSlides=await rest(gallerySlidesPath(entry.row.output_number));
+ if(!latest||!same(latest.row,entry.row)||!same(latest.record.fields,entry.record.fields)||!same(freshSlides,slides)||
+    !galleryReadyCountRepairPlan(latest,freshSlides,at)||await bucket.get(markerKey(id)))return {status:"blocked",reason:"gallery_readiness_authority_changed"};
+ const r=entry.row;
+ if(!present(r.updated_at))return {status:"blocked",reason:"gallery_readiness_cas_version_missing"};
+ const selector="platform_outputs?id=eq."+encodeURIComponent(r.id)+"&airtable_record_id=eq."+id+"&updated_at=eq."+encodeURIComponent(r.updated_at)+"&assets_ready_count=is.null&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&do_not_publish=eq.false&auto_publish_enabled=eq.true&publish_hold_reason=is.null&published_at=is.null&platform_post_url=is.null";
+ const updated=await rest(selector,{method:"PATCH",body:{assets_ready_count:plan.count},headers:{Prefer:"return=representation"}});
+ if(!Array.isArray(updated)||updated.length!==1||updated[0].id!==r.id)return {status:"blocked",reason:"gallery_readiness_cas_unconfirmed"};
+ const check=await load(id),omit=o=>Object.fromEntries(Object.entries(o||{}).filter(([k])=>!["assets_ready_count","updated_at"].includes(k)));
+ if(!check||check.row.assets_ready_count!==plan.count||!same(omit(check.row),omit(r)))return {status:"blocked",reason:"gallery_readiness_readback_unconfirmed"};
+ return {status:"readiness_repaired",output:r.output_number,assets_ready_count:plan.count,reason:"original_approved_bytes_verified"};
 }
 export function stagedGalleryCandidate(entry, now, marker=null) {
   const r=entry?.row, record=entry?.record;
@@ -290,6 +326,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
   lock=(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
   pulse=(stage,record)=>pulses[stage](env,record),
   promote=record=>studioPromoteDuePublishStatus(env,record),
+  verifyBytes=scope=>verifyExpiredGalleryBytes(scope),
   reservation=(entry)=>readScheduleReservationLane(env,{content_profile_id:entry.profileId,platform:entry.row.platform}),
   owner=(entry,decision)=>verifyGalleryOwner(env,entry,decision),
   sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
@@ -343,7 +380,14 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
         const marker=await getMarker(bucket,markerKey(id));
         if(!marker&&!untouchedGalleryInitial(entry?.record))return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
         const decision=stagedGalleryCandidate(entry,now(),marker);
-        if(!decision.ok)return {status:"skipped",reason:decision.reason};
+        if(!decision.ok){
+          if(!marker&&entry?.row?.assets_ready_count==null&&[11129,11130].includes(entry?.row?.output_number)&&env.STUDIO_3096_GALLERY_READY_COUNT_DISABLED!=="true"){
+            const slides=await rest(gallerySlidesPath(entry.row.output_number));
+            const repaired=await repairGalleryReadyCount(entry,slides,now(),{load,rest,bucket,verifyBytes});
+            if(repaired)return repaired;
+          }
+          return {status:"skipped",reason:decision.reason};
+        }
         if(decision.initial&&decision.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
         const r=entry.row;
         if(!committedGalleryReservation(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
