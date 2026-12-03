@@ -73,3 +73,17 @@ test("completed receipt must match exact source and size",()=>{
     Existing_Overlay_Override:{state:"completed",asset_id:id,profile_id:profile,rights_confirmed:true,prepared_drive_id:prepared,prepared_bytes:1024,prepared_sha256:"b".repeat(64)}}};
   assert.equal(ownerOverrideReceiptCurrent(r),true);r.fields.File_Size_Bytes=1025;assert.equal(ownerOverrideReceiptCurrent(r),false);
 });
+
+
+test("Geneva 01 legacy dated classified private QA review is overrideable without inventing a batch",()=>{
+  const legacy=row();
+  Object.assign(legacy.metadata,{intake_batch_id:null,intake_date:"2026-11-30T04:40:34.970Z",
+    classification_status:"Classified",exclusion_reasons:["Other"],
+    potential_match_notes:"QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW [none]; Visual screening unavailable or inconclusive; frames_checked=0"});
+  assert.equal(overlayOnlyHold(legacy,profile),true);
+  for(const change of [{intake_date:null},{intake_batch_id:"unrelated-batch"},
+    {classification_status:"Needs Classification"},{exclusion_reasons:["Other","Rights/Permission"]},
+    {potential_match_notes:"QA-ASSET-THIRD-PARTY-OVERLAY: BLOCKED [watermark]; evidence",exclusion_reasons:["Watermarked/Branded"]}]){
+    assert.equal(overlayOnlyHold({...legacy,metadata:{...legacy.metadata,...change}},profile),false);
+  }
+});
