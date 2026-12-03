@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1130-publication-health-3096";
+  const BUILD_ID = "item4-0.6.1133-start-request-field";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -5064,6 +5064,13 @@
       if (ezWizardBusy) return;
       showEzPortal();
     });
+    document.addEventListener("toggle", (event) => {
+      const details = event.target;
+      if (!(details instanceof HTMLDetailsElement) || !details.open) return;
+      if (!details.matches(".az-optional-fields, .ez-option-group, #ezAdvancedOptions, .timed-script-scene")) return;
+      const field = details.querySelector("textarea, input:not([type=hidden])");
+      requestAnimationFrame(() => scrollStudioControlIntoReach(field));
+    }, true);
     showEzPortal({ silent: true });
   }
 
@@ -7050,7 +7057,11 @@ function timedScriptAssetLabel(asset, index) {
     syncEzStructureCounts();
     syncEzIdeaIdentityFields();
     loadEzAudioOptions().catch(() => {});
-    setTimeout(() => $("ezIdeaTitle")?.focus(), 0);
+    setTimeout(() => {
+      const title = $("ezIdeaTitle");
+      title?.focus();
+      scrollStudioControlIntoReach(title);
+    }, 0);
   }
 
   function enterEzIdeaPath() {
@@ -9076,6 +9087,24 @@ function timedScriptAssetLabel(asset, index) {
     });
   }
 
+  function studioControlReachDelta(rect, viewportHeight, footerHeight) {
+    const bottomLimit = viewportHeight - footerHeight - 16;
+    const topLimit = 72;
+    if (rect.bottom > bottomLimit) return rect.bottom - bottomLimit;
+    if (rect.top < topLimit) return rect.top - topLimit;
+    return 0;
+  }
+
+  function scrollStudioControlIntoReach(el) {
+    if (!el || typeof el.getBoundingClientRect !== "function") return;
+    const footer = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--studio-footer-height")) || 72;
+    const delta = studioControlReachDelta(el.getBoundingClientRect(), window.innerHeight, footer);
+    if (!delta) return;
+    el.scrollIntoView({ block: "center", inline: "nearest" });
+    const overlap = studioControlReachDelta(el.getBoundingClientRect(), window.innerHeight, footer);
+    if (overlap > 0) window.scrollBy(0, overlap);
+  }
+
   function ezWizardShowForm(html, onSubmit) {
     const form = $("ezWizardForm");
     if (!form) return;
@@ -9085,6 +9114,8 @@ function timedScriptAssetLabel(asset, index) {
       event.preventDefault();
       onSubmit(new FormData(form));
     };
+    const field = form.querySelector("input:not([type=hidden]), textarea");
+    requestAnimationFrame(() => scrollStudioControlIntoReach(field));
   }
 
   function ezWizardHideForm() {
