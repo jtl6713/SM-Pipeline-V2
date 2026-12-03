@@ -89,16 +89,24 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
     }catch{console.warn("3159 ordinary grace discovery unavailable");}
   }
   const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list,...grace];
-  const seen=new Set(),ordinaryResults=[];
+  const seen=new Set(),ordinaryResults=[],deferrals=[];
   for(const item of candidates){
     if(seen.has(item.airtable_record_id))continue;
     seen.add(item.airtable_record_id);
     const id=item.airtable_record_id;
     if(!validId(id))continue;
-    let outcome;
+    let outcome,phase="approval_lease",mayHaveWritten=false;
+    let output=null;
     try{
       outcome=await lock(id,async()=>{
-        const entry=await read(id),gate=freshVideoEntryGate(entry,now());
+        phase="canonical_read";
+        const entry=await read(id);output=entry?.row?.output_number??null;
+        const f=entry?.record?.fields||{};
+        // #3096: prior counted/noted dispatch is receipt-only.
+        if(Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
+          String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim())
+          return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
+        const gate=freshVideoEntryGate(entry,now());
         if(!gate.ok)return {status:"skipped",reason:gate.reason};
         if(now()-gate.due>=300000&&gate.ordinaryVideo&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED==="true")return {status:"skipped",reason:"ordinary_grace_disabled"};
         if(Boolean(gate.ordinaryTiktok)!==ordinaryOnly)return {status:"skipped",reason:"separate_ordinary_tiktok_lane"};
@@ -109,10 +117,14 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         const laneTick=ordinaryOnly?ordinaryTikTokTickKey(slot,entry.profileId,entry.row.platform_output_type):tick;
         if(ordinaryOnly&&await bucket.get(laneTick))return {status:"skipped",reason:"ordinary_lane_busy"};
         if(target(entry)!==gate.target||!gate.backends.every(backend))return {status:"skipped",reason:"native_python_route_unverified"};
+        phase="reservation_read";
         if(!freshVideoReservationMatches(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
+        phase="fence_read";
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
         if(await bucket.get(key))return {status:"skipped",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
+        phase="destination_read";
         if(!await owner(entry,gate))return {status:"skipped",reason:"provider_owner_unverified"};
+        phase="authority_reread";
         const latest=await read(id),latestGate=freshVideoEntryGate(latest,now());
         if(!latestGate.ok||latestGate.due<=cutoff||!same(entry.row,latest.row)||entry.profileId!==latest.profileId||
           !freshVideoReservationMatches(latest,await reservation(latest))||target(latest)!==latestGate.target||
@@ -122,21 +134,30 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         if(!ordinaryOnly&&Math.floor(enteredAt/300000)!==slot)return {status:"deferred",reason:"tick_changed"};
         const claimSlot=ordinaryOnly?Math.floor(enteredAt/300000):slot;
         const claimKey=ordinaryOnly?ordinaryTikTokTickKey(claimSlot,entry.profileId,entry.row.platform_output_type):laneTick;
+        phase="tick_claim";mayHaveWritten=true;
         if(!await claim(bucket,claimKey,{id,stage:"fresh-video-initial",slot:claimSlot}))return {status:ordinaryOnly?"skipped":"budget_used"};
         if(ordinaryOnly)usedLanes.add(lane);
         const marker=freshVideoMarker(latest,latestGate,enteredAt,budgetIndex);
+        phase="initial_fence_claim";
         if(!await claim(bucket,key,marker))return {status:"blocked",reason:"initial_fence_unverified"};
         // Never erase the marker, even if the remote response or stamp is lost.
+        phase="provider_dispatch";
         const result=await dispatch(latest,marker);
+        phase="dispatch_stamp";
         await stamp(latest,result);
         return {status:result?.ok===false?"dispatch_unconfirmed_no_replay":"dispatch_returned",
           ...(latestGate.ordinaryVideo&&enteredAt-latestGate.due>=300000?{ordinary_grace:true,late_ms:enteredAt-latestGate.due}:{}),
           output:latest.row.output_number,target:latestGate.target,skipped:result?.skipped||null};
       });
-    }catch{return {status:"dispatch_unconfirmed_no_replay"};}
+    }catch(error){
+      const reason=phase==="approval_lease"&&error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"approval_lease_busy":phase+"_unavailable";
+      if(mayHaveWritten)return {status:"dispatch_unconfirmed_no_replay",reason,output};
+      outcome={status:"skipped",reason};
+    }
+    if(outcome.status==="skipped"&&deferrals.length<20)deferrals.push({output,reason:outcome.reason||"candidate_unverified"});
     if(ordinaryOnly){if(outcome.status!=="skipped")ordinaryResults.push(outcome);continue;}
     if(outcome.status!=="skipped")return outcome;
   }
-  if(ordinaryOnly)return {status:"ordinary_tiktok_scan",inspected:list.length,results:ordinaryResults};
-  return {status:usedLanes.size?"budget_used":"no_eligible_fresh_video",inspected:list.length};
+  if(ordinaryOnly)return {status:"ordinary_tiktok_scan",inspected:list.length,results:ordinaryResults,deferrals};
+  return {status:usedLanes.size?"budget_used":"no_eligible_fresh_video",inspected:list.length,deferrals};
 }
