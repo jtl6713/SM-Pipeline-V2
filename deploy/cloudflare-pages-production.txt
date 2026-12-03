@@ -1,3 +1,4 @@
+2026-12-03 UTC — UI 0.6.1130-publication-health-3096: surface actual gallery receipt blocker and durable Home Past Due alarm. #3811 30/30 exact-head CI, protected Worker release 47059499683 succeeded with active source and authenticated Home refresh. Preserve existing Home counts and all publishing protections. Verify custom-domain build and asset identity.
 2026-12-03 UTC — #3780 retry UI 0.6.1129 with corrected release contract test; retain same-commit Worker gate.
 2026-12-03 UTC — #3780 verified Geneva owner override release; UI 0.6.1129; require same-commit Worker verified before Pages upload.
 Deploy manual media authority fix 2026-10-04. UI 0.6.475 / API 0.10.438. Preserve operator deletes, selection and order. 38 targeted tests passed.
