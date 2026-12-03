@@ -27,6 +27,19 @@ def _now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _legacy_review_intake(metadata, match):
+    """Accept only dated older classified QA-review records without a batch."""
+    if (str(metadata.get("intake_batch_id") or "").strip()
+            or not match or match[1].upper() != "REVIEW"
+            or metadata.get("classification_status") != "Classified"):
+        return False
+    try:
+        datetime.fromisoformat(str(metadata.get("intake_date") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
 def _held(row, profile_id):
     m = row.get("metadata") or {}
     match = _SCREEN.match(str(m.get("potential_match_notes") or ""))
@@ -45,7 +58,8 @@ def _held(row, profile_id):
         and m.get("rights_status") in {"Owned", "Licensed", "Public Domain", "Cleared"}
         and m.get("raw_source_eligibility") in {"Ineligible", "Needs Review"}
         and m.get("classification_status") in {"Classified", "Needs Classification", "Classification Error"}
-        and str(m.get("intake_batch_id") or "").endswith("-AssetIntake")
+        and (str(m.get("intake_batch_id") or "").endswith("-AssetIntake")
+             or _legacy_review_intake(m, match))
         and (not m.get("intake_source_drive_id") or m["intake_source_drive_id"] == row["google_drive_file_id"])
         and not re.search(r"fill-crop|__\d+x\d+__", str(row.get("asset_name") or ""), re.I)
         and row.get("updated_at")
