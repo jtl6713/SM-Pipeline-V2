@@ -94,3 +94,20 @@ test("one prewrite refusal can advance siblings; pending and uncertain commits c
  for(const state of ["pending_commit",null])assert.equal(expiredGalleryPrewriteDeferral({state},{status:"deferred",reason:"gallery_expired_profile_busy"}),false);
  for(const reason of ["gallery_expired_durable_commit_unverified","gallery_expired_pending_state_changed","gallery_expired_provider_fence_present","unknown"])assert.equal(expiredGalleryPrewriteDeferral(g,{status:"deferred",reason}),false);
 });
+
+test("released lock's retained unrelated committed reservation is idle, not a live owner",async()=>{
+ for(const x of GALLERY_EXPIRED_SCOPE.filter(x=>!x.old_historical)){
+  const f=fixture(x,{noPrior:true}),lane=await f.deps.readLane();
+  const other="recAAAAAAAAAAAAAA",rid=other+"::completed-operation";
+  const active={reservation_id:rid,platform_output_record_id:other,content_profile_id:x.profile,platform:x.platform.toLowerCase(),fencing_generation:17,state:"Released",committed:true};
+  const lock={reservation_id:rid,owner_operation_id:null,platform_output_record_id:null,fencing_generation:17,state:"Released",external_commit_possible:false,lease_expired:true};
+  const released={...lane,lock,active_reservation:active};
+  assert.deepEqual(galleryExpiredBooking(f.get(),released),{ok:true,prior:null});
+  for(const patch of [{state:"Verifying"},{committed:false},{fencing_generation:16},{platform_output_record_id:x.rid},{content_profile_id:"other"},{reservation_id:"different"}])
+   assert.equal(galleryExpiredBooking(f.get(),{...released,active_reservation:{...active,...patch}}).ok,false);
+  for(const patch of [{owner_operation_id:"other"},{state:"Recovery Required"},{external_commit_possible:true},{lease_expired:false},{fencing_generation:16},{reservation_id:"different"},{platform_output_record_id:other}])
+   assert.equal(galleryExpiredBooking(f.get(),{...released,lock:{...lock,...patch}}).ok,false);
+  assert.equal(galleryExpiredBooking(f.get(),{...released,recent_reservations:[{platform_output_record_id:x.rid}]}).ok,false);
+  assert.equal(galleryExpiredBooking(f.get(),{...released,quarantine:{reason:"ambiguous"}}).ok,false);
+ }
+});

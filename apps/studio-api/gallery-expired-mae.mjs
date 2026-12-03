@@ -72,12 +72,28 @@ export function galleryExpiredPrior(entry,lane){
  if(x.old_historical&&(!old||old.state!=="committed"||old.reservation_id!==p.reservation_id||old.fencing_generation!==p.fencing_generation||!same(old.scheduled_for,p.scheduled_iso)))return null;
  return {reservation_id:p.reservation_id,fencing_generation:p.fencing_generation,scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp};
 }
+// The authority's _release deliberately keeps reservation_id on the cleared
+// lock. _status returns that historical reservation object, even though the
+// lane has no owner. Only the exact terminal, unrelated, committed release
+// shape is idle evidence. Never ignore a live, ambiguous, target-specific,
+// mismatched, or uncommitted reservation; atomic acquisition rechecks absence.
+function galleryReleasedUnrelated(x,lane){
+ const lock=lane?.lock,r=lane?.active_reservation;
+ return !!(r&&lock&&lock.owner_operation_id===null&&lock.platform_output_record_id===null&&
+   lock.state==="Released"&&lock.external_commit_possible===false&&lock.lease_expired===true&&
+   r.committed===true&&r.state==="Released"&&r.content_profile_id===x.profile&&
+   r.platform===x.platform.toLowerCase()&&typeof r.platform_output_record_id==="string"&&
+   /^rec[A-Za-z0-9]{14}$/.test(r.platform_output_record_id)&&r.platform_output_record_id!==x.rid&&
+   typeof r.reservation_id==="string"&&r.reservation_id.startsWith(r.platform_output_record_id+"::")&&
+   r.reservation_id===lock.reservation_id&&Number.isSafeInteger(r.fencing_generation)&&
+   r.fencing_generation>0&&r.fencing_generation===lock.fencing_generation);
+}
 // A genuinely absent prior is distinct from a mismatched or unverified booking.
 export function galleryExpiredBooking(entry,lane){
  const prior=galleryExpiredPrior(entry,lane);if(prior)return {ok:true,prior};
  const x=scope.get(entry?.row?.airtable_record_id);
  if(!x||x.old_historical||lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1"||
-    lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||lane.active_reservation||
+    lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||(lane.active_reservation&&!galleryReleasedUnrelated(x,lane))||
     lane.lane?.content_profile_id!==x.profile||lane.lane?.platform!==x.platform.toLowerCase()||
     !Array.isArray(lane.recent_reservations)||lane.recent_reservations.some(r=>r.platform_output_record_id===x.rid))return {ok:false};
  return {ok:true,prior:null};
