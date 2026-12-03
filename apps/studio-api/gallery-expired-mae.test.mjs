@@ -60,6 +60,25 @@ test("missing/changed prior booking and changed public bytes cannot enter reserv
  assert.equal(await verifyExpiredGalleryBytes({slides:[{...x.slides[0],sha256:"0".repeat(64)}]},async()=>response()),false);
 });
 
+test("approved gallery byte proof works without AbortSignal.timeout and retains redirect, length, MIME and exact hash guards",async t=>{
+ const bytes=new Uint8Array(128).fill(17);
+ const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+ const x={slides:[{url:"https://example.invalid/approved.jpg",sha256}]};
+ t.mock.method(AbortSignal,"timeout",()=>{throw Error("runtime timeout API unavailable");});
+ const good=()=>new Response(bytes,{headers:{"content-type":"image/jpeg","content-length":"128"}});
+ assert.equal(await verifyExpiredGalleryBytes(x,async(url,options)=>{
+   assert.equal(url,x.slides[0].url);assert.equal(options.redirect,"error");
+   assert.ok(options.signal instanceof AbortSignal);assert.equal(options.signal.aborted,false);return good();
+ }),true);
+ for(const response of [
+   new Response(bytes,{status:302,headers:{"content-type":"image/jpeg","content-length":"128"}}),
+   new Response(bytes,{headers:{"content-type":"text/html","content-length":"128"}}),
+   new Response(bytes,{headers:{"content-type":"image/jpeg","content-length":"129"}}),
+   new Response(bytes,{headers:{"content-type":"image/jpeg"}}),
+   {ok:true,redirected:true,headers:new Headers({"content-type":"image/jpeg","content-length":"128"}),arrayBuffer:async()=>bytes.buffer}
+ ])assert.equal(await verifyExpiredGalleryBytes(x,async()=>response),false);
+ await assert.rejects(verifyExpiredGalleryBytes(x,async()=>{throw Error("transport unavailable");}),/transport unavailable/);
+});
 test("exact three absent-ledger galleries recover; known prior, wrong lane and quarantine fail closed",async()=>{
  for(const x of GALLERY_EXPIRED_SCOPE){
   const f=fixture(x,{noPrior:true});const lane=await f.deps.readLane();

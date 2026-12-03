@@ -101,12 +101,18 @@ export function galleryExpiredBooking(entry,lane){
 export function galleryExpiredLaneAvailable(entry,lane){return galleryExpiredBooking(entry,lane).ok;}
 export async function verifyExpiredGalleryBytes(x,fetcher=fetch){
  for(const v of x.slides){
-   const r=await fetcher(v.url,{redirect:"error",signal:AbortSignal.timeout(12000)});
-   if(!r.ok||String(r.headers.get("content-type")||"").split(";")[0].trim().toLowerCase()!=="image/jpeg")return false;
-   const size=Number(r.headers.get("content-length"));if(!Number.isFinite(size)||size<100||size>12*1024*1024)return false;
-   const bytes=await r.arrayBuffer();if(bytes.byteLength!==size)return false;
-   const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
-   if(hash!==v.sha256)return false;
+   // Keep the deadline through body consumption. The Worker runtime may not
+   // expose AbortSignal.timeout even when AbortController is available.
+   const controller=new AbortController();
+   const timer=setTimeout(()=>controller.abort(),12000);
+   try{
+     const r=await fetcher(v.url,{redirect:"error",signal:controller.signal});
+     if(controller.signal.aborted||!r.ok||r.redirected||String(r.headers.get("content-type")||"").split(";")[0].trim().toLowerCase()!=="image/jpeg")return false;
+     const size=Number(r.headers.get("content-length"));if(!Number.isFinite(size)||size<100||size>12*1024*1024)return false;
+     const bytes=await r.arrayBuffer();if(controller.signal.aborted||bytes.byteLength!==size)return false;
+     const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+     if(controller.signal.aborted||hash!==v.sha256)return false;
+   }finally{clearTimeout(timer);}
  }
  return true;
 }
