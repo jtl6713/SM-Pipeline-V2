@@ -155,3 +155,17 @@ test("explicit approved collage can enter FB0 before mode resolution but never b
  r.fb_resolved_publish_mode="Multi-Photo Collage";r.fb_publish_status="Ready for Photo Media";
  assert.equal(stagedGalleryCandidate(e,now,m).stage,"fb1");
 });
+
+
+test("#3096 exact untouched gallery retains due eligibility beyond one hour; prior dispatch never gains late admission",()=>{
+ const e=fresh(),f=e.record.fields,d=Date.parse(e.row.scheduled_post_date),late=d+86400000;
+ f.SM_Factory_Supabase_Approval_Receipt={authority:"supabase",actor_provenance:"authenticated_factory_submission",approval_actor_record_id:profile,request_id:"request",output_record_id:id,profile_record_id:profile,scheduled:true,published:false,approved_at:new Date(d-10000).toISOString(),scheduled_for:e.row.scheduled_post_date};
+ assert.equal(stagedGalleryCandidate(e,late).durableDue,true);
+ for(const [key,value] of [["Studio_Publish_Dispatch_Count",1],["Studio_Publish_Dispatch_Note","overdue-rescue: graph_failed"],["Publish_Attempt_Count",1],["Publish_Error_Stage","graph_failed"],["Platform_Post_ID","123456789"],["IG_Carousel_Parent_Container_ID","123456789"]]){
+  const x=structuredClone(e);x.record.fields[key]=value;assert.equal(stagedGalleryCandidate(x,late).ok,false,key);
+ }
+ const missing=structuredClone(e);delete missing.record.fields.SM_Factory_Supabase_Approval_Receipt;assert.equal(stagedGalleryCandidate(missing,late).ok,false);
+ const m={...proof(e),started_ms:late,durable_due:true};e.row.ig_carousel_status="Assets Ready";
+ assert.equal(stagedGalleryCandidate(e,late+86400000,m).stage,"ap1c");
+ assert.equal(stagedGalleryCandidate(e,late+86400000,{...m,durable_due:false}).ok,false);
+});

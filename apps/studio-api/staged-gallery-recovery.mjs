@@ -15,7 +15,7 @@ import { verifyAuthenticatedInstagramReceipt } from "./exception-recovery-authen
 import { studioPublishDispatchTarget, studioPulseAp0c, studioPulseAp1c, studioPulseAp2c, studioPulseAp3c, studioPulseAp3p, studioPulseAp4c, studioPulseAp5c, studioPulseFb0, studioPulseFb1, studioPulseFb2, studioPulseFb3 } from "./worker-functions-03.mjs";
 
 export const GALLERY_STAGE_CUTOFF = Date.parse("2026-11-28T15:45:00Z");
-const FIVE = 300000, HOUR = 3600000;
+const FIVE = 300000;
 const idOk = id => /^rec[A-Za-z0-9]{14}$/.test(String(id||""));
 const ms = v => Date.parse(String(v||""));
 const val = (r,k) => r?.fields?.[k];
@@ -26,6 +26,22 @@ const prefix = "studio/state/3159-gallery-v1/";
 const pulses = {ap0c:studioPulseAp0c,ap1c:studioPulseAp1c,ap2c:studioPulseAp2c,ap3c:studioPulseAp3c,ap3p:studioPulseAp3p,ap4c:studioPulseAp4c,ap5c:studioPulseAp5c,fb0:studioPulseFb0,fb1:studioPulseFb1,fb2:studioPulseFb2,fb3:studioPulseFb3};
 const polls = new Set(["ap2c","ap3p"]);
 const canaryKey=prefix+"single-canary.json";
+// #3096: only an exact authenticated original approval with no dispatch
+// evidence can acquire a new gallery fence after the short legacy window.
+function durableOriginalGallery(entry,due){
+  const r=entry?.row, f=entry?.record?.fields||{}, a=f.SM_Factory_Supabase_Approval_Receipt;
+  return a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&
+    idOk(a.approval_actor_record_id)&&present(a.request_id)&&a.output_record_id===entry.record.id&&
+    a.profile_record_id===entry.profileId&&a.scheduled===true&&a.published===false&&
+    Number.isFinite(ms(a.approved_at))&&ms(a.approved_at)<=due&&ms(a.scheduled_for)===due&&
+    ms(f.Scheduled_Post_Date)===due&&ms(r.studio_scheduled_at)===due&&
+    Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0&&
+    !present(f.Studio_Publish_Dispatch_At)&&!present(f.Studio_Publish_Dispatch_Note)&&
+    !present(f.Publish_Error_Stage)&&!present(f.Publish_Error_Message)&&
+    !present(f.Platform_Post_ID)&&!present(f.Platform_Media_ID)&&!present(f.IG_Carousel_Parent_Container_ID)&&
+    !present(f.IG_Carousel_Published_Media_ID)&&!r.platform_post_url&&
+    !(r.platform_publish_response&&Object.keys(r.platform_publish_response).length);
+}
 export function stagedGalleryCandidate(entry, now, marker=null) {
   const r=entry?.row, record=entry?.record;
   const reject = reason => ({ok:false,reason});
@@ -53,7 +69,7 @@ export function stagedGalleryCandidate(entry, now, marker=null) {
       renderingReviewHoldPresent(k=>val(record,k))) return reject("not_current_approved_native_gallery");
   const due=ms(r.scheduled_post_date);
   if (!Number.isFinite(due) || due!==ms(r.studio_scheduled_at) ||
-      due<=GALLERY_STAGE_CUTOFF || due>now || now-due>HOUR) return reject("outside_fresh_gallery_cohort");
+      due<=GALLERY_STAGE_CUTOFF || due>now) return reject("outside_fresh_gallery_cohort");
   if (r.publish_next_retry_at && (!Number.isFinite(ms(r.publish_next_retry_at)) || ms(r.publish_next_retry_at)>now))
     return reject("cooldown");
   // No lock age guessing, automatic retry/reset or old attempt reopening.
@@ -66,17 +82,18 @@ export function stagedGalleryCandidate(entry, now, marker=null) {
     const generalized=gate.eligible&&gate.reason==="qualified_historical_mae_recovery"&&historicalEvidence(entry,now,{committed:true}).ok;
     const originalHold=gate.eligible&&gate.reason==="original_scheduled_hold_first_publish"&&exactOriginalScheduledHold(record);
     const auditedRebook=gate.eligible&&gate.reason==="audited_pre_schedule_hold_first_publish"&&val(record,"Studio_Overdue_MAE_Recovery_Receipt")?.state==="committed";
-    if (now-due>FIVE || r.platform_post_url || r.platform_publish_response && Object.keys(r.platform_publish_response).length ||
+    const durableDue=durableOriginalGallery(entry,due);
+    if ((now-due>FIVE&&!durableDue) || r.platform_post_url || r.platform_publish_response && Object.keys(r.platform_publish_response).length ||
         (!generalized&&Number(val(record,"Publish_Attempt_Count")||0)!==0) ||
         !gate.eligible || !(gate.reason==="fresh_approved_due_unattempted" || originalHold || auditedRebook || generalized) ||
         (Number(val(record,"Studio_Publish_Dispatch_Count")||0)!==0&&!originalHold&&!auditedRebook&&!generalized))
       return reject("not_fresh_first_dispatch");
-    return {ok:true,stage:ig?"ap0c":"fb0",due,initial:true,...(originalHold?{originalHold:true}:{}),...(auditedRebook?{auditedRebook:true}:{}),...(generalized?{historicalRecovery:true}:{})};
+    return {ok:true,stage:ig?"ap0c":"fb0",due,initial:true,...(durableDue?{durableDue:true}:{}),...(originalHold?{originalHold:true}:{}),...(auditedRebook?{auditedRebook:true}:{}),...(generalized?{historicalRecovery:true}:{})};
   }
   if (marker.version!=="3159-gallery-v1" || marker.output_record_id!==record.id ||
       marker.profile_id!==entry.profileId || marker.due_ms!==due ||
       marker.asset_revision!==(r.asset_set_revision??null) ||
-      !Number.isFinite(marker.started_ms) || marker.started_ms<due || marker.started_ms-due>FIVE ||
+      !Number.isFinite(marker.started_ms) || marker.started_ms<due || (marker.started_ms-due>FIVE&&marker.durable_due!==true) ||
       marker.started_ms>now) return reject("continuation_identity_unverified");
   if (!["Ready to Publish","Publishing"].includes(r.publish_status)) return reject("continuation_status");
   const status=ig?r.ig_carousel_status:r.fb_publish_status;
@@ -260,10 +277,11 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
   const canaryObject=await bucket.get(canaryKey);
   const canary=canaryObject?JSON.parse(await canaryObject.text()):null;
   if(canary && (!idOk(canary.id)||canary.version!==1))return {status:"blocked",reason:"canary_identity_unverified"};
-  // Only indexed recent due slots, never the historic backlog or blank slots.
+  // Keep due slots since the protected outage cutoff discoverable; the exact
+  // receipt, existing canary, reservation and provider fences still govern admission.
   const cutoff=windowsOutageFreshCutoff(GALLERY_STAGE_CUTOFF);
-  const from=new Date(Math.max(at-HOUR,GALLERY_STAGE_CUTOFF)).toISOString(),to=new Date(at).toISOString();
-  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&platform_output_type=in.(Instagram%20Carousel,Facebook%20Photo%20Set)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=12");
+  const from=new Date(cutoff).toISOString(),to=new Date(at).toISOString();
+  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&publish_hold_reason=is.null&platform_post_url=is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&platform_output_type=in.(Instagram%20Carousel,Facebook%20Photo%20Set)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=12");
   if(!Array.isArray(list))throw Error("staged_gallery_inventory_unavailable");
   const load=async id=>{
     const entry=await read(id);
@@ -327,7 +345,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
           if(!admitted)return {status:"blocked",reason:"single_canary_already_reserved"};
           const proof={version:"3159-gallery-v1",output_record_id:id,profile_id:entry.profileId,due_ms:decision.due,
             asset_revision:r.asset_set_revision??null,package_sha256:hash,started_ms:now(),account:evidence.account,
-            state:"dispatch_entered",...(decision.originalHold?{original_scheduled_hold:true}:{}),...(decision.auditedRebook?{audited_mae_rebook:true}:{}),requires_provider_reconciliation_before_reentry:true};
+            state:"dispatch_entered",...(decision.durableDue?{durable_due:true}:{}),...(decision.originalHold?{original_scheduled_hold:true}:{}),...(decision.auditedRebook?{audited_mae_rebook:true}:{}),requires_provider_reconciliation_before_reentry:true};
           if(!await claim(bucket,markerKey(id),proof))return {status:"blocked",reason:"initial_fence_unverified"};
           if(r.publish_status!=="Ready to Publish")await promote(entry.record);
           const latest=await load(id);

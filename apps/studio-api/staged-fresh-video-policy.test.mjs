@@ -233,11 +233,10 @@ test("#3466 ordinary TikTok video uses the normal fifteen-minute lead without hi
   await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(h.calls(),1);
 });
 
-test("3159 thirty-minute grace is exclusively new authenticated original-schedule non-TikTok first-send",()=>{
+test("3096 durable due admission is exclusively new authenticated original-schedule non-TikTok first-send",()=>{
  const e=fixture(),a=e.record.fields.SM_Factory_Supabase_Approval_Receipt,d=Date.parse(due);
  a.approved_at="2026-11-29T06:30:00Z";
- for(const offset of [0,300000,1799999])assert.equal(freshVideoEntryGate(e,d+offset).ordinaryVideo,true);
- assert.equal(freshVideoEntryGate(e,d+1800000).ok,false);
+ for(const offset of [0,300000,1799999,1800000,86400000,7*86400000])assert.equal(freshVideoEntryGate(e,d+offset).ordinaryVideo,true);
  assert.equal(freshVideoEntryGate(e,d-1).ok,false);
  const mutate=[
    e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-28T14:00:00Z",
@@ -245,6 +244,7 @@ test("3159 thirty-minute grace is exclusively new authenticated original-schedul
    e=>e.record.fields.SM_3159_Outage_MAE_Receipt={state:"committed"},
    e=>e.record.fields.Studio_3096_Historical_Qualification={},
    e=>e.record.fields.Studio_Publish_Dispatch_Count=1,
+   e=>e.record.fields.Studio_Publish_Dispatch_Note="overdue-rescue: graph_failed",
    e=>e.record.fields.Publish_Attempt_Count=1,
    e=>e.record.fields.Platform_Post_ID="already-sent",
    e=>e.row.publish_hold_reason="owner hold",
@@ -253,13 +253,16 @@ test("3159 thirty-minute grace is exclusively new authenticated original-schedul
  for(const change of mutate){const x=structuredClone(e);change(x);assert.equal(freshVideoEntryGate(x,d+600000).ok,false);}
 });
 test("3159 ordinary grace discovery preserves normal due priority, immutable initial fence, rollback and exact lane",async()=>{
- const e=fixture(),late=Date.parse(due)+600000;
+ const e=fixture(),late=Date.parse(due)+2*86400000;
  e.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-29T06:30:00Z";
  const h=harness();h.deps.now=()=>late;h.deps.read=async()=>e;
  const queries=[];
  h.deps.rest=async query=>{queries.push(query);return query.includes("actor_provenance=eq.authenticated_factory_submission")?[{airtable_record_id:id}]:[];};
  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).ordinary_grace,true);
  assert.equal(queries.length,2);assert.equal(h.calls(),1);
+ assert.ok(queries[1].includes("Studio_Publish_Dispatch_Count.eq.0"));
+ assert.ok(queries[1].includes("Studio_Publish_Dispatch_Note.is.null"));
+ assert.ok(!queries[1].includes(encodeURIComponent(new Date(late-1800000).toISOString())));
  assert.ok(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"));
  await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(h.calls(),1);
  const k=harness();k.deps.now=()=>late;k.deps.read=async()=>e;k.env.STUDIO_3159_ORDINARY_GRACE_DISABLED="true";
