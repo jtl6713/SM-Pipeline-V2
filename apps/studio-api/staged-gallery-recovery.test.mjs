@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stagedGalleryCandidate,GALLERY_STAGE_CUTOFF,committedGalleryReservation,exactGalleryFinalizationReadback,galleryCanaryCanAdvance,advanceVerifiedGalleryCanary } from "./staged-gallery-recovery.mjs";
+import { stagedGalleryCandidate,GALLERY_STAGE_CUTOFF,committedGalleryReservation,exactGalleryFinalizationReadback,galleryCanaryCanAdvance,advanceVerifiedGalleryCanary,galleryDiscoveryPath,nextGalleryDiscoveryCursor,untouchedGalleryInitial } from "./staged-gallery-recovery.mjs";
 const id="rec12345678901234", profile="rec12345678901235";
 const now=GALLERY_STAGE_CUTOFF+600000;
 const fresh=()=>({profileId:profile,profileUuid:"profile-uuid",row:{airtable_record_id:id,content_item_id:"content",platform:"Instagram",platform_output_type:"Instagram Carousel",studio_output_type:"Carousel",render_status:"Native Photo Route",review_status:"Approved",output_status:"Approved for Publishing",publish_status:"Ready to Publish",publish_method:"Automated",do_not_publish:false,auto_publish_enabled:true,scheduled_post_date:new Date(now-1000).toISOString(),studio_scheduled_at:new Date(now-1000).toISOString(),asset_set_revision:"r1"},record:{id,fields:{Platform:"Instagram",Platform_Output_Type:"Instagram Carousel",Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Status:"Ready to Publish",Do_Not_Publish:false,Auto_Publish_Enabled:true,Scheduled_Post_Date:new Date(now-1000).toISOString(),Image_Count:4,Assets_Ready_Count:4,Output_Caption:"Verified gallery",IG_Carousel_Status:"Ready for Asset Prep"}}});
@@ -168,4 +168,19 @@ test("#3096 exact untouched gallery retains due eligibility beyond one hour; pri
  const m={...proof(e),started_ms:late,durable_due:true};e.row.ig_carousel_status="Assets Ready";
  assert.equal(stagedGalleryCandidate(e,late+86400000,m).stage,"ap1c");
  assert.equal(stagedGalleryCandidate(e,late+86400000,{...m,durable_due:false}).ok,false);
+});
+
+test("#3096 discovery uses newest-first stable keyset pages and no old attempted rows",()=>{
+ const cutoff=GALLERY_STAGE_CUTOFF,at=now+86400000;
+ const rows=Array.from({length:12},(_,i)=>({airtable_record_id:"rec"+String(12345678901234-i),scheduled_post_date:new Date(at-i*1000).toISOString(),output_number:42-i}));
+ const path=galleryDiscoveryPath(cutoff,at);
+ assert.ok(path.includes("order=scheduled_post_date.desc,airtable_record_id.desc"));
+ assert.ok(path.includes("Studio_Publish_Dispatch_Note.is.null"));
+ assert.ok(path.includes("Studio_Publish_Dispatch_Count.eq.0"));
+ const cursor=nextGalleryDiscoveryCursor(rows);assert.equal(cursor.id,rows.at(-1).airtable_record_id);
+ const next=galleryDiscoveryPath(cutoff,at,cursor);assert.ok(next.includes("scheduled_post_date.lt."));assert.ok(next.includes("airtable_record_id.lt."+cursor.id));
+ assert.equal(nextGalleryDiscoveryCursor(rows.slice(0,11)),null);
+ assert.equal(galleryDiscoveryPath(cutoff,at,{id:"bad",due:rows[0].scheduled_post_date}),path);
+ assert.equal(untouchedGalleryInitial({fields:{}}),true);
+ for(const fields of [{Studio_Publish_Dispatch_Count:1},{Studio_Publish_Dispatch_Note:"prior"},{Publish_Attempt_Count:1},{Publish_Error_Stage:"failure"}])assert.equal(untouchedGalleryInitial({fields}),false);
 });

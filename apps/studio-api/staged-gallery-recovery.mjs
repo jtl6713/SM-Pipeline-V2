@@ -26,6 +26,31 @@ const prefix = "studio/state/3159-gallery-v1/";
 const pulses = {ap0c:studioPulseAp0c,ap1c:studioPulseAp1c,ap2c:studioPulseAp2c,ap3c:studioPulseAp3c,ap3p:studioPulseAp3p,ap4c:studioPulseAp4c,ap5c:studioPulseAp5c,fb0:studioPulseFb0,fb1:studioPulseFb1,fb2:studioPulseFb2,fb3:studioPulseFb3};
 const polls = new Set(["ap2c","ap3p"]);
 const canaryKey=prefix+"single-canary.json";
+const discoveryKey=prefix+"discovery-cursor-3096.json";
+const PAGE_SIZE=12;
+export const untouchedGalleryInitial=record=>{
+ const f=record?.fields||{};
+ return Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0&&
+  !present(f.Studio_Publish_Dispatch_At)&&!present(f.Studio_Publish_Dispatch_Note)&&
+  !present(f.Publish_Error_Stage)&&!present(f.Publish_Error_Message);
+};
+const rowCursor=r=>idOk(r?.airtable_record_id)&&Number.isFinite(ms(r.scheduled_post_date))?
+ {id:r.airtable_record_id,due:new Date(ms(r.scheduled_post_date)).toISOString()}:null;
+export function galleryDiscoveryPath(cutoff,at,cursor=null){
+ const from=new Date(cutoff).toISOString(),to=new Date(at).toISOString();
+ const valid=cursor&&idOk(cursor.id)&&Number.isFinite(ms(cursor.due))&&ms(cursor.due)>cutoff&&ms(cursor.due)<=at;
+ const next=valid?"&or=(scheduled_post_date.lt."+encodeURIComponent(new Date(ms(cursor.due)).toISOString())+
+  ",and(scheduled_post_date.eq."+encodeURIComponent(new Date(ms(cursor.due)).toISOString())+",airtable_record_id.lt."+cursor.id+"))":"";
+ return "platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Native%20Photo%20Route&published_at=is.null&publish_hold_reason=is.null&platform_post_url=is.null&studio_scheduled_at=not.is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&platform_output_type=in.(Instagram%20Carousel,Facebook%20Photo%20Set)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+next+"&select=airtable_record_id,output_number,scheduled_post_date&order=scheduled_post_date.desc,airtable_record_id.desc&limit="+PAGE_SIZE;
+}
+export function nextGalleryDiscoveryCursor(list){
+ return Array.isArray(list)&&list.length===PAGE_SIZE?rowCursor(list.at(-1)):null;
+}
+async function saveGalleryDiscoveryCursor(bucket,previous,list,at){
+ if(previous&&!previous.etag)return false;
+ const next={version:1,observedAt:at,cursor:nextGalleryDiscoveryCursor(list)};
+ return !!await bucket.put(discoveryKey,JSON.stringify(next),{onlyIf:previous?{etagMatches:previous.etag}:{etagDoesNotMatch:"*"},httpMetadata:{contentType:"application/json"}});
+}
 // #3096: only an exact authenticated original approval with no dispatch
 // evidence can acquire a new gallery fence after the short legacy window.
 function durableOriginalGallery(entry,due){
@@ -280,9 +305,12 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
   // Keep due slots since the protected outage cutoff discoverable; the exact
   // receipt, existing canary, reservation and provider fences still govern admission.
   const cutoff=windowsOutageFreshCutoff(GALLERY_STAGE_CUTOFF);
-  const from=new Date(cutoff).toISOString(),to=new Date(at).toISOString();
-  const list=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&publish_hold_reason=is.null&platform_post_url=is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&platform_output_type=in.(Instagram%20Carousel,Facebook%20Photo%20Set)&scheduled_post_date=gt."+encodeURIComponent(from)+"&scheduled_post_date=lte."+encodeURIComponent(to)+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=12");
-  if(!Array.isArray(list))throw Error("staged_gallery_inventory_unavailable");
+  const cursorObject=await bucket.get(discoveryKey);
+  let cursor=null;
+  if(cursorObject){try{const prior=JSON.parse(await cursorObject.text());if(prior?.version===1&&Number.isFinite(prior.observedAt)&&prior.observedAt<=at)cursor=prior.cursor;}catch{/* reset discovery only */}}
+  const list=await rest(galleryDiscoveryPath(cutoff,at,cursor));
+  if(!Array.isArray(list)||list.length>PAGE_SIZE||list.some(r=>!rowCursor(r)||!Number.isSafeInteger(r.output_number))||
+     new Set(list.map(r=>r.airtable_record_id)).size!==list.length)throw Error("staged_gallery_inventory_unavailable");
   const load=async id=>{
     const entry=await read(id);
     if(!entry?.row)return null;
@@ -304,6 +332,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
     }
   }
   const continuing=canary&&!previousVerified;
+  const diagnostics=[];
   for(const candidate of (continuing?[{airtable_record_id:canary.id}]:list)) {
     const id=candidate.airtable_record_id;
     if(!idOk(id))continue;
@@ -312,6 +341,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
       outcome=await lock(id,async()=>{
         const entry=await load(id);
         const marker=await getMarker(bucket,markerKey(id));
+        if(!marker&&!untouchedGalleryInitial(entry?.record))return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
         const decision=stagedGalleryCandidate(entry,now(),marker);
         if(!decision.ok)return {status:"skipped",reason:decision.reason};
         if(decision.initial&&decision.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
@@ -373,6 +403,8 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
     }catch{ return {status:"stage_unconfirmed",reason:"read_or_stage_failed_no_replay"}; }
     if(outcome.status!=="skipped")return outcome;
     if(continuing)return {status:"blocked",reason:outcome.reason||"active_gallery_receipt_pending"};
+    diagnostics.push({output:candidate.output_number,reason:outcome.reason||"candidate_unverified"});
   }
-  return {status:"no_eligible_gallery",inspected:list.length};
+  const advanced=await saveGalleryDiscoveryCursor(bucket,cursorObject,list,at).catch(()=>false);
+  return {status:"no_eligible_gallery",inspected:list.length,cursor_advanced:advanced,candidates:diagnostics};
 }
