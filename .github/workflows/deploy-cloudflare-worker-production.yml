@@ -102,6 +102,19 @@ jobs:
           test "$snapshot_code" = "401"
           jq -e '.error=="Invalid pipeline secret"' /tmp/governor-snapshot-denied.json >/dev/null
           echo 'qa_runner_workload_snapshot_live_and_auth_gated=PASS'
+      - name: Verify existing photo override Runner routes before dependent Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq '0.6.1129-existing-photo-override' apps/studio-web/index.html; then exit 0; fi
+          review=$(curl -sS --max-time 20 -o /tmp/overlay-review-denied.json -w '%{http_code}' 'https://pipeline.chicagoshining.com/jobs/studio-existing-photo-review/fixtureNotARealDriveId')
+          prepare=$(curl -sS --max-time 20 -o /tmp/overlay-prepare-denied.json -w '%{http_code}' -X POST 'https://pipeline.chicagoshining.com/jobs/studio-existing-photo-overlay' -H 'Content-Type: application/json' --data '{}')
+          test "$review" = 401
+          test "$prepare" = 401
+          jq -e '.error=="Invalid pipeline secret"' /tmp/overlay-review-denied.json /tmp/overlay-prepare-denied.json >/dev/null
+          node --test apps/studio-api/existing-photo-overlay-override.test.mjs apps/studio-api/idea-library-restriction-display.test.mjs
+          echo 'existing_photo_runner_auth_gate=PASS'
+
       - name: Verify exact Quality Agent runner route and focused tests
         shell: bash
         run: |
@@ -851,6 +864,7 @@ jobs:
               const qualityFacebookPreview = url.pathname === "/$TOKEN/quality-facebook-preview";
               const previewOutputId = String(url.searchParams.get("output_id") || "");
               if (qualityFacebookPreview && !/^rec[A-Za-z0-9]+$/.test(previewOutputId)) return new Response("Invalid output", {status:400});
+              const genevaPicker = url.pathname === "/$TOKEN/geneva-picker-3780" && request.method === "GET";
               const ideaModeCapability = url.pathname === "/$TOKEN/idea-mode-capability" && request.method === "GET";
               const overview = url.pathname === "/$TOKEN/overview";
               const overviewRefresh = url.pathname === "/$TOKEN/overview-refresh";
@@ -858,9 +872,10 @@ jobs:
               const readyProductionDiagnostic = url.pathname === "/$TOKEN/ready-production-diagnostic";
               const summary = url.pathname === "/$TOKEN/summary";
               const summaryReconcile = url.pathname === "/$TOKEN/summary-reconcile";
-              if (url.pathname !== "/$TOKEN" && !ideaModeCapability && !factoryStatus && !factoryDesk && !pilsenPreview && !chicagoCanary && !globalCanary && !failedOutputCensus && !qualityFacebookPreview && !overview && !overviewRefresh && !overviewStatus && !readyProductionDiagnostic && !summary && !summaryReconcile && !reviewSessions && !reviewQueue && !scriptedFeedbackProbe && !qaCatalog && !qaRuns && !qaUnauthenticated && !qaNativeRun && !qaWorkload) return new Response("Not found", {status:404});
+              if (url.pathname !== "/$TOKEN" && !genevaPicker && !ideaModeCapability && !factoryStatus && !factoryDesk && !pilsenPreview && !chicagoCanary && !globalCanary && !failedOutputCensus && !qualityFacebookPreview && !overview && !overviewRefresh && !overviewStatus && !readyProductionDiagnostic && !summary && !summaryReconcile && !reviewSessions && !reviewQueue && !scriptedFeedbackProbe && !qaCatalog && !qaRuns && !qaUnauthenticated && !qaNativeRun && !qaWorkload) return new Response("Not found", {status:404});
               const generation = String(url.searchParams.get("generation") || "");
-              const path = ideaModeCapability ? "/api/production-mode/capabilities"
+              const path = genevaPicker ? "/api/ideas/rec9892fa65d1ab7e/library-suggestions?q=Geneva&include=video&candidate_only=1"
+                : ideaModeCapability ? "/api/production-mode/capabilities"
                 : qaWorkload ? "/api/admin/qa/workload"
                 : qaNativeRun ? "/api/admin/qa/quality-native-repair/run"
                 : qaCatalog || qaUnauthenticated ? "/api/admin/qa/catalog"
@@ -901,6 +916,26 @@ jobs:
                   : ((overviewRefresh || summaryReconcile) ? "{}" : undefined),
               });
               const response = await env.STUDIO_API.fetch(internal);
+              if (genevaPicker) {
+                const d=await response.json().catch(()=>({}));
+                const matches=Array.isArray(d.matches)?d.matches:[];
+                const restricted=Array.isArray(d.restricted)?d.restricted:[];
+                const expected={"reckqZvBihxyeGv8J":"Geneva Illinois 01.JPG","reccdK6BiRZy6586i":"Geneva Illinois 03.WEBP"};
+                const reviewable=Object.entries(expected).every(([id,name])=>restricted.some(x=>x.name===name&&x.override_asset_id===id&&x.override_revision));
+                const selectableNames=matches.map(x=>x.name);
+                const six=[2,4,5,6,7,8].every(n=>selectableNames.some(name=>String(name).toLowerCase().startsWith("geneva illinois 0"+n+".")));
+                const noRestrictedSelected=matches.every(x=>!Object.hasOwn(expected,x.id));
+                const previews=[];
+                if(reviewable){
+                  for(const id of Object.keys(expected)){
+                    const preview=await env.STUDIO_API.fetch(new Request("https://studio.chicagoshining.com/api/ideas/rec9892fa65d1ab7e/library-overlay-override/"+id,{headers}));
+                    const mime=preview.headers.get("Content-Type")||"";
+                    const size=(await preview.arrayBuffer()).byteLength;
+                    previews.push({http:preview.status,image:mime.startsWith("image/"),nonempty:size>0});
+                  }
+                }
+                return Response.json({http:response.status,ok:d.ok===true,selectable:matches.length,restricted:restricted.length,reviewable,six,noRestrictedSelected,previews},{headers:{"Cache-Control":"no-store"}});
+              }
               if (pilsenPreview) {
                 const d=await response.json().catch(()=>({}));
                 const slides=Array.isArray(d.slides)?d.slides:[];
@@ -996,6 +1031,23 @@ jobs:
               echo "global_production_mode_live_capabilities=PASS"
             fi
           fi
+
+      - name: Verify live Geneva eight-result owner picker and private reviews
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BEFORE_SHA"
+          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-03 UTC — #3780 verified Geneva owner override release' >/dev/null; then exit 0; fi
+          SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain.json)
+          TOKEN=$(cat /tmp/verify-token.txt)
+          BASE="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN"
+          curl -fsS --max-time 100 "$BASE/geneva-picker-3780" -o /tmp/geneva-picker-proof.json
+          jq -c . /tmp/geneva-picker-proof.json
+          jq -e '.http==200 and .ok and .selectable==6 and .restricted==2 and .six and .reviewable and .noRestrictedSelected and (.previews|length)==2 and all(.previews[]; .http==200 and .image and .nonempty)' /tmp/geneva-picker-proof.json >/dev/null
+          echo 'LIVE_GENEVA_8_RESULTS_BOTH_OWNER_REVIEWS=PASS'
 
       - name: Verify exact live Pilsen TikTok Creative photo package through authenticated service binding
         if: github.event_name == 'push'

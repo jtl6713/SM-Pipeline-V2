@@ -253,8 +253,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! grep -Fq '0.6.1111-owner-manual-action-3255' apps/studio-web/index.html; then exit 0; fi
-          for attempt in $(seq 1 36); do
+          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override' apps/studio-web/index.html; then exit 0; fi
+          for attempt in $(seq 1 60); do
             state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
               --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
             if [[ "$state" == "success" ]]; then
