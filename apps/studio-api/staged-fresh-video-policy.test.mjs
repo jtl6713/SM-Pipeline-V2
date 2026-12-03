@@ -259,7 +259,11 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  const queries=[];
  h.deps.rest=async query=>{queries.push(query);return query.includes("actor_provenance=eq.authenticated_factory_submission")?[{airtable_record_id:id}]:[];};
  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).ordinary_grace,true);
- assert.equal(queries.length,2);assert.equal(h.calls(),1);
+ assert.equal(queries.length,3);assert.equal(h.calls(),1);
+ assert.ok(queries[2].includes("Studio_3096_Historical_MAE_Receipt->>state=eq.committed"));
+ assert.ok(queries[2].includes("scheduled_post_date=gte."));
+ assert.ok(queries[2].includes("studio_scheduled_at=not.is.null"));
+ assert.ok(queries[2].endsWith("&limit=20"));
  assert.ok(queries[1].includes("Studio_Publish_Dispatch_Count.eq.0"));
  assert.ok(queries[1].includes("Studio_Publish_Dispatch_Note.is.null"));
  assert.ok(!queries[1].includes(encodeURIComponent(new Date(late-1800000).toISOString())));
