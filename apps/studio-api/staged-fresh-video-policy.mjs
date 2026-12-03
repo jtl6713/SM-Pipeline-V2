@@ -6,6 +6,7 @@ import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historica
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
+import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
 export const FRESH_VIDEO_TICK_PREFIX = "studio/state/3159-gallery-v1/tick/";
@@ -58,6 +59,18 @@ export function ordinaryFreshVideoSchedule(record){
      "Studio_Archived_Hold_Evidence_3096","Studio_Early_Hold_Recovery_Proof"].every(k=>f[k]==null)&&
     !has(f.Studio_Publish_Dispatch_At)&&!has(f.Studio_Publish_Dispatch_Note)&&Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0;
 }
+// #3096: exact committed historical non-TikTok video may catch its already-due slot
+// during the same Chicago day, never acquire a new schedule or override a fence.
+export function historicalCatchupDayStart(nowMs){
+  const p=maeZonedDateTimeParts(new Date(nowMs),"America/Chicago");
+  return maeZonedWallToUtcMs(p.year,p.month,p.day,0,0,"America/Chicago");
+}
+function committedHistoricalSameDay(record,due,nowMs){
+  const f=record?.fields||{};
+  return ["Facebook","Instagram","YouTube"].includes(f.Platform)&&
+    f[HISTORICAL_RECEIPT]?.state==="committed"&&Number.isFinite(due)&&Number.isFinite(nowMs)&&
+    due<=nowMs&&due>=historicalCatchupDayStart(nowMs)&&historicalRecordEvidence(record,nowMs).ok;
+}
 export function freshVideoRecordGate(record,nowMs=Date.now()){
   const f=record?.fields||{},route=routes.get(f.Platform_Output_Type),due=ms(f.Scheduled_Post_Date);
   const nativePhoto=f.Platform_Output_Type==="TikTok Slideshow",ordinaryPhoto=nativePhoto?ordinaryTikTokPhotoCount(record):0;
@@ -71,10 +84,11 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const originalHold=exactOriginalScheduledHold(record);
   const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs),ordinaryTiktok=ordinaryTikTokSchedule(record);
   const ordinaryVideo=ordinaryFreshVideoSchedule(record);
+  const committedCatchup=committedHistoricalSameDay(record,due,nowMs);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!committedCatchup&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;

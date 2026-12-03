@@ -1,12 +1,12 @@
 import {runScheduledTikTokInventory} from "./scheduled-tiktok-inventory.mjs";
 import {readTikTokMilestoneHealth} from "./scheduled-tiktok-health.mjs";
-import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
+import {historicalTikTokCatchupIds,HISTORICAL_RECEIPT} from "./historical-backlog-mae.mjs";
 import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
 import {verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner} from "./ordinary-tiktok-photo-guard.mjs";
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
 import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
-import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,freshVideoTickBudget,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,freshVideoTickBudget,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS,historicalCatchupDayStart } from "./staged-fresh-video-policy.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
@@ -88,7 +88,18 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
       if(Array.isArray(rows)&&rows.length<=20)grace=rows;
     }catch{console.warn("3159 ordinary grace discovery unavailable");}
   }
-  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list,...grace];
+  // Separate bounded late scan; normal currently-due inventory remains first.
+  let committedLate=[];
+  if(!ordinaryOnly&&env.STUDIO_3096_HISTORICAL_CATCHUP_DISABLED!=="true"){
+    try{
+      const start=new Date(Math.max(cutoff+1,historicalCatchupDayStart(at))).toISOString();
+      if(Date.parse(start)<=Date.parse(from)){
+        const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&studio_scheduled_at=not.is.null&scheduled_post_date=gte."+encodeURIComponent(start)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&error_messages->"+HISTORICAL_RECEIPT+"->>state=eq.committed&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+        if(Array.isArray(rows)&&rows.length<=20)committedLate=rows;
+      }
+    }catch{console.warn("3096 committed historical catchup discovery unavailable");}
+  }
+  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list,...committedLate,...grace];
   const seen=new Set(),ordinaryResults=[],deferrals=[];
   for(const item of candidates){
     if(seen.has(item.airtable_record_id))continue;
@@ -102,12 +113,18 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         phase="canonical_read";
         const entry=await read(id);output=entry?.row?.output_number??null;
         const f=entry?.record?.fields||{};
-        // #3096: prior counted/noted dispatch is receipt-only.
-        if(Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
-          String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim())
-          return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
+        // The previous count-only rule stranded otherwise fully qualified committed
+        // historical bookings. Admit ONLY the independently validated canonical
+        // historical proof for non-TikTok video; exact ledger and immutable
+        // operation fences below still apply before dispatch.
         const gate=freshVideoEntryGate(entry,now());
+        const prior=Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
+          String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim();
+        const historical=gate.ok&&gate.historicalRecovery===true&&["Facebook","Instagram","YouTube"].includes(entry?.row?.platform);
+        if(prior&&!historical)return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
         if(!gate.ok)return {status:"skipped",reason:gate.reason};
+        if(historical&&now()-gate.due>=300000&&env.STUDIO_3096_HISTORICAL_CATCHUP_DISABLED==="true")
+          return {status:"skipped",reason:"historical_catchup_disabled"};
         if(now()-gate.due>=300000&&gate.ordinaryVideo&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED==="true")return {status:"skipped",reason:"ordinary_grace_disabled"};
         if(Boolean(gate.ordinaryTiktok)!==ordinaryOnly)return {status:"skipped",reason:"separate_ordinary_tiktok_lane"};
         if(gate.photoCount&&!gate.ordinaryPhoto&&!nativeEnabled)return {status:"skipped",reason:"restored_native_photo_disabled"};
@@ -127,6 +144,8 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         phase="authority_reread";
         const latest=await read(id),latestGate=freshVideoEntryGate(latest,now());
         if(!latestGate.ok||latestGate.due<=cutoff||!same(entry.row,latest.row)||entry.profileId!==latest.profileId||
+          (historical&&(!latestGate.historicalRecovery||!same(entry.record.fields,latest.record.fields)))||
+          (historical&&now()-latestGate.due>=300000&&env.STUDIO_3096_HISTORICAL_CATCHUP_DISABLED==="true")||
           !freshVideoReservationMatches(latest,await reservation(latest))||target(latest)!==latestGate.target||
           !latestGate.backends.every(backend))return {status:"skipped",reason:"authority_changed_before_dispatch"};
         if(latestGate.photoCount&&((!latestGate.ordinaryPhoto&&!nativeEnabled)||!await photoReady(latest,latestGate)))return {status:"skipped",reason:"exact_native_photo_bytes_or_claim_unverified"};

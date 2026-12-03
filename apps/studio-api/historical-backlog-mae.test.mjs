@@ -105,6 +105,32 @@ test("general historical recovery uses original atomic owner, full-body CAS and 
  const changed=await h.read();changed.record.fields.Publish_Attempt_Count++;
  assert.equal(assessFreshSupabasePublish(changed.record,{nowMs:due}).eligible,false);
 });
+test("#3096 committed qualified historical video reaches the real staged dispatcher once after a missed slot",async()=>{
+ const h=harness();const result=await recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true},h.deps);
+ const due=Date.parse(result.scheduled_for),e=await h.read(),lane=await h.deps.readLane();
+ assert.equal(freshVideoEntryGate(e,due+600000).historicalRecovery,true);
+ assert.equal(freshVideoReservationMatches(e,lane),true);
+ assert.equal(freshVideoEntryGate(e,due+86400000).ok,false);
+ function runtime({badLedger=false,changed=false,disabled=false}={}){
+  const storage=new Map();let sends=0,clock=due+600000;
+  const bucket={get:async k=>storage.has(k)?{text:async()=>storage.get(k)}:null,
+    put:async(k,v)=>{if(storage.has(k))return null;storage.set(k,v);return {key:k};}};
+  const env={STUDIO_MEDIA:bucket,...(disabled?{STUDIO_3096_HISTORICAL_CATCHUP_DISABLED:"true"}:{})};
+  const deps={now:()=>clock,rest:async q=>q.includes("->"+HISTORICAL_RECEIPT+"->>state=eq.committed")?[{airtable_record_id:id}]:[],
+    read:async()=>{const v=await h.read();if(changed)v.row.output_caption="changed";return v;},
+    reservation:async()=>badLedger?{...lane,recent_reservations:[]}:lane,lock:async(_id,fn)=>fn(),target:()=>"YT0",backend:()=>true,
+    owner:()=>true,dispatch:async()=>{sends++;return {ok:true};},stamp:async()=>{},sourceOk:()=>true};
+  return {env,deps,storage,sends:()=>sends,nextTick:()=>{clock+=300000;}};
+ }
+ const good=runtime();
+ assert.equal((await runStagedFreshVideoPublish(good.env,good.deps)).status,"dispatch_returned");
+ assert.equal(good.sends(),1);good.nextTick();
+ await runStagedFreshVideoPublish(good.env,good.deps);assert.equal(good.sends(),1);
+ for(const options of [{badLedger:true},{changed:true},{disabled:true}]){
+  const bad=runtime(options);await runStagedFreshVideoPublish(bad.env,bad.deps);
+  assert.equal(bad.sends(),0);assert.equal(bad.storage.size,0);
+ }
+});
 test("ambiguous commits, CAS conflicts and mismatched generations never finalize or replay",async()=>{
  for(const flags of [{failCommit:true},{wrongGeneration:true},{staleCas:true},{alreadyCommitted:true}]){
   const h=harness(flags);
