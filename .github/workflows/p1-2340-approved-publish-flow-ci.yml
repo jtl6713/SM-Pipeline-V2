@@ -6,6 +6,8 @@ on:
       - 'apps/studio-api/staged-fresh-video-policy.mjs'
       - 'apps/studio-api/staged-fresh-video-policy.test.mjs'
       - 'apps/studio-api/staged-fresh-video-publish.mjs'
+      - 'apps/studio-api/staged-gallery-recovery.mjs'
+      - 'apps/studio-api/staged-gallery-recovery.test.mjs'
       - 'apps/studio-api/outage-mae-rebook.mjs'
       - 'apps/studio-api/outage-mae-rebook.test.mjs'
       - 'apps/studio-api/overdue-mae-recovery.mjs'
@@ -23,6 +25,8 @@ on:
       - 'apps/studio-api/staged-fresh-video-policy.mjs'
       - 'apps/studio-api/staged-fresh-video-policy.test.mjs'
       - 'apps/studio-api/staged-fresh-video-publish.mjs'
+      - 'apps/studio-api/staged-gallery-recovery.mjs'
+      - 'apps/studio-api/staged-gallery-recovery.test.mjs'
       - 'apps/studio-api/outage-mae-rebook.mjs'
       - 'apps/studio-api/outage-mae-rebook.test.mjs'
       - 'apps/studio-api/overdue-mae-recovery.mjs'
@@ -50,10 +54,11 @@ jobs:
           node --check apps/studio-api/outage-mae-rebook.mjs
           node --check apps/studio-api/staged-fresh-video-policy.mjs
           node --check apps/studio-api/staged-fresh-video-publish.mjs
+          node --check apps/studio-api/staged-gallery-recovery.mjs
           node --check apps/studio-api/overdue-mae-recovery.mjs
           node --check apps/studio-api/supabase-pipeline-reads.mjs
           node --check apps/studio-api/worker-functions-03.mjs
           node --check apps/studio-api/worker-functions-04.mjs
           node --check apps/studio-api/worker.js
       - name: Reject ambiguous replays, assert Supabase and durable at-most-once fencing
-        run: node --test apps/studio-api/approved-publish-flow.test.mjs apps/studio-api/approved-publish-flow-contract.test.mjs apps/studio-api/approved-past-due-supabase-triage-contract.test.mjs apps/studio-api/outage-mae-rebook.test.mjs apps/studio-api/staged-fresh-video-policy.test.mjs
+        run: node --test apps/studio-api/approved-publish-flow.test.mjs apps/studio-api/approved-publish-flow-contract.test.mjs apps/studio-api/approved-past-due-supabase-triage-contract.test.mjs apps/studio-api/outage-mae-rebook.test.mjs apps/studio-api/staged-fresh-video-policy.test.mjs apps/studio-api/staged-gallery-recovery.test.mjs

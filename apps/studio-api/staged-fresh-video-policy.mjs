@@ -42,9 +42,9 @@ export function ordinaryTikTokTickKey(slot,profile,type){
  if(!Number.isInteger(slot)||!id(profile)||!["TikTok Video","TikTok Slideshow"].includes(type))throw Error("invalid_ordinary_tiktok_lane");
  return "studio/state/tiktok-ordinary/v1/tick/"+slot+"/"+profile+"/"+(type==="TikTok Video"?"video":"photo")+".json";
 }
-// #3159 owner-approved ordinary first-send grace. No old reservations,
+// #3096 durable ordinary first-send eligibility. No old reservations,
 // historical recovery, previous attempt, hold-release reconstruction or
-// provider identity becomes eligible merely because of the longer window.
+// provider identity becomes eligible merely because the due window elapsed.
 export const ORDINARY_FRESH_VIDEO_GRACE_MS=30*60000;
 export function ordinaryFreshVideoSchedule(record){
   const f=record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt,due=ms(f.Scheduled_Post_Date),approved=ms(a?.approved_at);
@@ -56,7 +56,7 @@ export function ordinaryFreshVideoSchedule(record){
     Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&ms(a.scheduled_for)===due&&ms(f.Studio_Scheduled_At)===due&&
     [HISTORICAL_RECEIPT,"Studio_3096_Historical_Qualification","Studio_Overdue_MAE_Recovery_Receipt","SM_3159_Outage_MAE_Receipt",REVIEWED_REPAIR_KEY,
      "Studio_Archived_Hold_Evidence_3096","Studio_Early_Hold_Recovery_Proof"].every(k=>f[k]==null)&&
-    !has(f.Studio_Publish_Dispatch_At)&&Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0;
+    !has(f.Studio_Publish_Dispatch_At)&&!has(f.Studio_Publish_Dispatch_Note)&&Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0;
 }
 export function freshVideoRecordGate(record,nowMs=Date.now()){
   const f=record?.fields||{},route=routes.get(f.Platform_Output_Type),due=ms(f.Scheduled_Post_Date);
@@ -74,7 +74,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&nowMs-due>=(ordinaryVideo?ORDINARY_FRESH_VIDEO_GRACE_MS:300000))))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;
