@@ -6952,6 +6952,7 @@ const IDEA_LIBRARY_NAMED_PLACES = [
 /*__STUDIO_WORKER_EXTRACT:mapIdeaLibraryAsset__*/
 /*__STUDIO_WORKER_EXTRACT:getMediaLibraryStills__*/
 /*__STUDIO_WORKER_EXTRACT:getIdeaLibrarySuggestions__*/
+/*__STUDIO_WORKER_EXTRACT:reviewOrOverrideExistingIdeaPhoto__*/
 /*__STUDIO_WORKER_EXTRACT:ideaLibraryRejectReason__*/
 /*__STUDIO_WORKER_EXTRACT:studioProfileRequiresChicagoWatermark__*/
 /*__STUDIO_WORKER_EXTRACT:item4ProductionProfileRecord__*/
