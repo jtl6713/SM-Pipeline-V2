@@ -8,13 +8,6 @@ import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approv
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
-// Set before render, then left in place after the file exists. It is not a publish block.
-export const STALE_PRERENDER_MUSIC_HOLD = "Music duration not verified; repair before rendering.";
-export function renderedDespiteStaleMusicHold(row) {
-  return String(row?.publish_hold_reason || "") === STALE_PRERENDER_MUSIC_HOLD
-    && row?.render_status === "Rendered"
-    && String(row?.final_file_url || "").trim() !== "";
-}
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
 export const FRESH_VIDEO_TICK_PREFIX = "studio/state/3159-gallery-v1/tick/";
 export const FRESH_VIDEO_MAX_PER_TICK=4;
@@ -143,7 +136,7 @@ export function freshVideoEntryGate(entry,nowMs=Date.now()){
     r.auto_publish_enabled!==true||r.publish_method!=="Automated"||r.render_status!==(g.photoCount?"Native Photo Route":"Rendered")||
     r.platform!==record.fields.Platform||r.platform_output_type!==record.fields.Platform_Output_Type||
     r.output_status!=="Approved for Publishing"||r.review_status!=="Approved"||
-    r.published_at||r.platform_post_url||(r.publish_hold_reason&&!renderedDespiteStaleMusicHold(r))||
+    r.published_at||r.platform_post_url||r.publish_hold_reason||
     r.platform_publish_response&&Object.keys(r.platform_publish_response).length||
     ms(r.scheduled_post_date)!==g.due||(ms(r.studio_scheduled_at)!==g.due&&!(g.originalHold&&!has(r.studio_scheduled_at)))||
     (r.platform==="YouTube"&&ms(r.youtube_scheduled_publish_at)!==g.due)||
