@@ -1,7 +1,8 @@
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
-import { refreshDashboardCache } from "./home-dashboard-cache.mjs";
+import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
+import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth } from "./publication-health-3096.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
 import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
 import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
@@ -4048,7 +4049,13 @@ export default {
 
       if (url.pathname === "/api/profiles/overview") {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
-        return profilesOverview(request, env, authorization, ctx);
+        const response=await profilesOverview(request, env, authorization, ctx);
+        if(!response.ok)return response;
+        try{
+          const body=await response.clone().json();
+          const health=await readPublicationHealth(env.STUDIO_MEDIA,(body.records||[]).map(row=>row.id));
+          return health?respond(request,env,{...body,publication_health:health},response.status):response;
+        }catch{return response;}
       }
 
       if (url.pathname === "/api/dashboard") {
@@ -4804,6 +4811,9 @@ export default {
           return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};
         });
         await refreshDashboardCache(env, profiles);
+        const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
+        const health=await recordPastDueHealth(env.STUDIO_MEDIA,head);
+        console.info("HOME_PAST_DUE_HEALTH_3096",JSON.stringify(health));
       })().catch(error => console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160))));
     }
     // #3334: candidate-only listening has its own bounded scheduler owner.
@@ -4893,9 +4903,16 @@ export default {
         // Stage 3B: one independently fenced native-gallery active at a time.
         // The next output is admitted only after exact prior public receipt proof.
         if (collectorMinute % 5 === 0) {
+          const galleryObservedAt=Date.now();
           ctx.waitUntil(runStagedGalleryRecovery(env)
-            .then(result=>console.info("3159 staged gallery",JSON.stringify(result)))
-            .catch(()=>console.warn("3159 staged gallery unavailable")));
+            .then(async result=>{
+              console.info("3159 staged gallery",JSON.stringify(result));
+              await recordGalleryHealth(env.STUDIO_MEDIA,result,galleryObservedAt).catch(()=>console.warn("3096 gallery health write unavailable"));
+            })
+            .catch(async()=>{
+              console.warn("3159 staged gallery unavailable");
+              await recordGalleryHealth(env.STUDIO_MEDIA,{status:"unavailable"},galleryObservedAt).catch(()=>{});
+            }));
         }
         // Stage 3A: preserve independent exact existing receipt reconciliation.
         if (collectorMinute % 5 === 4) {

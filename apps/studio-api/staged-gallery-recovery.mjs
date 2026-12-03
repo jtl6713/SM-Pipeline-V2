@@ -372,6 +372,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
       });
     }catch{ return {status:"stage_unconfirmed",reason:"read_or_stage_failed_no_replay"}; }
     if(outcome.status!=="skipped")return outcome;
+    if(continuing)return {status:"blocked",reason:outcome.reason||"active_gallery_receipt_pending"};
   }
   return {status:"no_eligible_gallery",inspected:list.length};
 }
