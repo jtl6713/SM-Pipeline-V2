@@ -248,6 +248,7 @@ test("3096 durable due admission is exclusively new authenticated original-sched
    e=>e.record.fields.Publish_Attempt_Count=1,
    e=>e.record.fields.Platform_Post_ID="already-sent",
    e=>e.row.publish_hold_reason="owner hold",
+   e=>e.row.publish_hold_reason="Music duration not verified; repair before rendering.",
    e=>e.row.studio_scheduled_at="2026-11-29T08:32:00Z",
  ];
  for(const change of mutate){const x=structuredClone(e);change(x);assert.equal(freshVideoEntryGate(x,d+600000).ok,false);}
@@ -265,6 +266,10 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  assert.ok(queries[2].includes("studio_scheduled_at=not.is.null"));
  assert.ok(queries[2].endsWith("&limit=20"));
  assert.ok(queries[1].includes("Studio_Publish_Dispatch_Count.eq.0"));
+ assert.ok(queries[1].includes("publish_hold_reason=is.null"));
+ assert.ok(queries[2].includes("publish_hold_reason=is.null"));
+ assert.ok(!queries[1].includes("Music%20duration"));
+ assert.ok(!queries[2].includes("Music%20duration"));
  assert.ok(queries[1].includes("Studio_Publish_Dispatch_Note.is.null"));
  assert.ok(!queries[1].includes(encodeURIComponent(new Date(late-1800000).toISOString())));
  assert.ok(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"));
