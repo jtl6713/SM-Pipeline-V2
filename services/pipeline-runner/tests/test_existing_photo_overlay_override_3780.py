@@ -96,3 +96,22 @@ def test_changed_digest_or_independent_restriction_cannot_upload(fixture):
         prepare()
     assert uploads == []
     assert row["do_not_use"] is True
+
+
+def test_dated_legacy_review_without_batch_is_allowed_but_other_holds_are_not(fixture):
+    row, uploads, digest, call, authorize, prepare = fixture
+    m = row["metadata"]
+    m.update(intake_batch_id=None, intake_date="2026-11-30T04:40:34.970Z",
+             classification_status="Classified", exclusion_reasons=["Other"],
+             potential_match_notes="QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW [none]; Visual screening unavailable or inconclusive; frames_checked=0")
+    assert call("review")["sha256"] == digest
+    for key, value in (("intake_date", None), ("intake_batch_id", "unrelated-batch"),
+                       ("classification_status", "Needs Classification"),
+                       ("exclusion_reasons", ["Other", "Rights/Permission"])):
+        old = m[key]
+        m[key] = value
+        with pytest.raises(ValueError):
+            call("review")
+        m[key] = old
+    assert uploads == []
+    assert row["do_not_use"] is True
