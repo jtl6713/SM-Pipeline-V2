@@ -268,16 +268,54 @@ function recoveryHarness({existingFence=false,failCommit=false,changed=false,pro
   };
   return {id,events,writes,entry,deps};
 }
-test("#3096 owner rule keeps previously attempted early holds receipt-only before any atomic write",async()=>{
- for(const flags of [{},{existingFence:true},{profileBusy:true},{missingIdentity:true},{wrongGeneration:true},{failCommit:true},{changed:true}]){
-  const h=recoveryHarness(flags);
-  const before=h.entry().row;
+test("#3096 exact atomic recovery reserves then independently confirms committed future MAE slot",async()=>{
+  const h=recoveryHarness();
   const result=await recoverAuditedOverdueMae({},h.id,{horizonDays:30,now:()=>nowMs},h.deps);
-  assert.equal(result.skipped,"prior_dispatch_receipt_only");
-  assert.deepEqual(h.entry().row,before);
-  assert.equal(h.events.length,0);
-  assert.equal(h.writes.length,0);
- }
+  assert.equal(result.rescheduled,true);
+  assert.equal(result.scheduled_for,"2026-11-21T10:30:00.000Z");
+  assert.deepEqual(h.events,["profile_claim","output_lock","atomic_reserve","atomic_commit","profile_release"]);
+  assert.equal(h.writes.length,2);
+  const first=h.writes[0].error_messages.Studio_Overdue_MAE_Recovery_Receipt;
+  const second=h.writes[1].error_messages.Studio_Overdue_MAE_Recovery_Receipt;
+  assert.equal(first.state,"pending_commit");assert.equal(second.state,"committed");
+  assert.equal(h.entry().row.error_messages.Studio_Publish_Dispatch_Count,1);
+  assert.equal(h.entry().row.review_status,"Approved");
+  assert.equal(assessFreshSupabasePublish(h.entry().record,{nowMs:Date.parse(result.scheduled_for)}).eligible,true);
+  for(const patch of h.writes)for(const field of ["review_status","output_status","publish_status","auto_publish_enabled","do_not_publish","published_at","platform_post_url"])
+    assert.ok(!(field in patch),field);
+});
+test("#3096 receipts bind the exact reservation and reject missing or mismatched generations",async()=>{
+  const good=recoveryHarness();
+  await recoverAuditedOverdueMae({},good.id,{horizonDays:30,now:()=>nowMs},good.deps);
+  const [pending,committed]=good.writes.map(p=>p.error_messages.Studio_Overdue_MAE_Recovery_Receipt);
+  assert.equal(pending.reservation_id,committed.reservation_id);
+  assert.equal(pending.fencing_generation,7);
+  assert.equal(committed.fencing_generation,7);
+  assert.equal(pending.owner_operation_id,committed.owner_operation_id);
+  assert.ok(pending.reservation_id.endsWith(pending.owner_operation_id));
+  const missing=recoveryHarness({missingIdentity:true});
+  await assert.rejects(recoverAuditedOverdueMae({},missing.id,{horizonDays:30,now:()=>nowMs},missing.deps),/reservation_identity_required/);
+  assert.equal(missing.writes.length,0);
+  const wrong=recoveryHarness({wrongGeneration:true});
+  await assert.rejects(recoverAuditedOverdueMae({},wrong.id,{horizonDays:30,now:()=>nowMs},wrong.deps),/reservation_commit_unverified/);
+  assert.equal(wrong.writes.length,1);
+  assert.equal(wrong.entry().row.error_messages.Studio_Overdue_MAE_Recovery_Receipt.state,"pending_commit");
+});
+
+test("#3096 recovery never replays a prior dispatch or an ambiguous schedule transaction",async()=>{
+  for(const flags of [{existingFence:true},{profileBusy:true}]){
+    const h=recoveryHarness(flags);const result=await recoverAuditedOverdueMae({},h.id,{horizonDays:30,now:()=>nowMs},h.deps);
+    assert.ok(result.skipped);assert.equal(h.writes.length,0);
+  }
+  const ambiguous=recoveryHarness({failCommit:true});
+  await assert.rejects(()=>recoverAuditedOverdueMae({},ambiguous.id,{horizonDays:30,now:()=>nowMs},ambiguous.deps),/test_commit_failed/);
+  assert.equal(ambiguous.writes.length,1);
+  assert.equal(ambiguous.entry().row.error_messages.Studio_Overdue_MAE_Recovery_Receipt.state,"pending_commit");
+  assert.equal(assessFreshSupabasePublish(ambiguous.entry().record,{nowMs:Date.parse(ambiguous.entry().row.scheduled_post_date)}).eligible,false);
+  const conflict=recoveryHarness({changed:true});
+  await assert.rejects(()=>recoverAuditedOverdueMae({},conflict.id,{horizonDays:30,now:()=>nowMs},conflict.deps),/schedule_cas_not_verified/);
+  assert.equal(conflict.writes.length,1);
+  assert.equal(conflict.entry().row.error_messages.Studio_Overdue_MAE_Recovery_Receipt,undefined);
 });
 
 test("#3159 original Facebook partial Page side-effects survive new approval and zero counters", () => {
