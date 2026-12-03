@@ -13,6 +13,7 @@ GRANT SELECT,UPDATE ON public.carousel_slides TO service_role;
 GRANT SELECT,UPDATE ON public.media_assets TO service_role;
 \ir ../migrations/20261202_gallery_expired_mae_3096.sql
 \ir ../migrations/20261202_gallery_expired_no_prior_3096.sql
+\ir ../migrations/20261203_gallery_expired_evidence_renewal_3096.sql
 SET timezone='UTC';
 -- Existing rows are synthetic test fixtures only.
 DELETE FROM public.platform_outputs;
@@ -44,7 +45,7 @@ BEGIN
   def:=replace(def,t->>'bag',md5(o.error_messages::text));
   def:=replace(def,t->>'slide_hash',(SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY s.current_order,s.airtable_record_id)::text) FROM public.carousel_slides s WHERE s.fields->'PO_Output_ID' @> jsonb_build_array(o.output_number)));
  END LOOP;
- def:=replace(def,'2026-12-02T15:26:47.917Z',to_char(now()-interval '1 minute','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
+ def:=replace(def,'2026-12-03T23:01:00.000Z',to_char(now()-interval '1 minute','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
  EXECUTE def;
 END $setup$;
 SET ROLE service_role;
