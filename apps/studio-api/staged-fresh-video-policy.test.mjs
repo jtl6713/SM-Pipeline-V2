@@ -251,6 +251,12 @@ test("3096 durable due admission is exclusively new authenticated original-sched
    e=>e.row.studio_scheduled_at="2026-11-29T08:32:00Z",
  ];
  for(const change of mutate){const x=structuredClone(e);change(x);assert.equal(freshVideoEntryGate(x,d+600000).ok,false);}
+ const renderedHold=structuredClone(e);
+ renderedHold.row.publish_hold_reason="Music duration not verified; repair before rendering.";
+ assert.equal(freshVideoEntryGate(renderedHold,d+600000).ok,true);
+ const unfinished=structuredClone(renderedHold);
+ unfinished.row.final_file_url="";
+ assert.equal(freshVideoEntryGate(unfinished,d+600000).ok,false);
 });
 test("3159 ordinary grace discovery preserves normal due priority, immutable initial fence, rollback and exact lane",async()=>{
  const e=fixture(),late=Date.parse(due)+2*86400000;
@@ -265,6 +271,8 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  assert.ok(queries[2].includes("studio_scheduled_at=not.is.null"));
  assert.ok(queries[2].endsWith("&limit=20"));
  assert.ok(queries[1].includes("Studio_Publish_Dispatch_Count.eq.0"));
+ assert.ok(queries[1].includes("publish_hold_reason.eq.Music%20duration%20not%20verified%3B%20repair%20before%20rendering."));
+ assert.ok(queries[2].includes("publish_hold_reason.eq.Music%20duration%20not%20verified%3B%20repair%20before%20rendering."));
  assert.ok(queries[1].includes("Studio_Publish_Dispatch_Note.is.null"));
  assert.ok(!queries[1].includes(encodeURIComponent(new Date(late-1800000).toISOString())));
  assert.ok(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"));
