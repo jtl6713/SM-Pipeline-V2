@@ -1081,6 +1081,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
   query = "",
   searchTokens = null,
   classificationPending = false,
+  includeActiveHeld = false,
   kind = "",
   needsProfile = false,
   profileId = "",
@@ -1122,12 +1123,14 @@ export async function listSupabaseAssetLibraryRecords(env, {
     };
   }
 
+  if (includeActiveHeld && (classificationPending || needsProfile || !/^rec[A-Za-z0-9]+$/.test(String(profileId || ""))))
+    throw new Error("Restricted media search requires an exact scoped profile");
   const filters = [
     "media_class=in.(Image,Graphic,Video)",
     "or=(asset_role.is.null,asset_role.eq.,asset_role.neq.Music)",
     "asset_name=not.ilike.*fill-crop*",
     // Keep explicitly retired assets available by ID, but not in ordinary browse.
-    "or=(active.is.null,active.eq.true,do_not_use.is.null,do_not_use.eq.false)",
+    includeActiveHeld ? "active=eq.true" : "or=(active.is.null,active.eq.true,do_not_use.is.null,do_not_use.eq.false)",
   ];
   if (classificationPending) {
     filters.push("active=eq.true", "do_not_use=not.is.true",

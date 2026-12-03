@@ -7730,6 +7730,7 @@ async function listIdeaLibraryMediaRecords(env, {
   profileId = "",
   filterFormula = null,
   canonicalOnly = false,
+  includeActiveHeld = false,
 } = {}) {
   if (preferSupabaseIdeaLibraryMedia(env)) {
     try {
@@ -7739,6 +7740,7 @@ async function listIdeaLibraryMediaRecords(env, {
         searchTokens,
         kind,
         profileId,
+        includeActiveHeld: canonicalOnly && includeActiveHeld,
         sortField: "Added_At",
         sortDirection: "desc",
       });
@@ -7862,6 +7864,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     kind: includeVideo ? "" : "photo",
     profileId: profileId || "",
     canonicalOnly: candidateOnly,
+    includeActiveHeld: candidateOnly && operatorSearch,
     filterFormula: combineAirtableFormulas(
       phrase
         ? ideaLibraryNamePhraseFormula(phrase, { includeVideo })
