@@ -76,6 +76,9 @@ jobs:
                       body={'status':'unavailable'} if suffix=='unavailable' else {}
                   if not isinstance(body,dict):continue
                   safe={k:v for k,v in body.items() if k in ('status','reason','stage','output','inspected','skipped') and (type(v) in (int,bool) or isinstance(v,str) and re.fullmatch(r'[a-zA-Z0-9_ .:-]{1,120}',v))}
+                  candidates=body.get('candidates')
+                  if isinstance(candidates,list):
+                      safe['candidates']=[{'output':x['output'],'reason':x['reason']} for x in candidates[:12] if isinstance(x,dict) and type(x.get('output')) is int and isinstance(x.get('reason'),str) and re.fullmatch(r'[a-zA-Z0-9_:-]{1,120}',x['reason'])]
                   if not safe:continue
                   print('ISSUE3096_GALLERY='+json.dumps(safe,separators=(',',':')),flush=True);hits+=1
           print('ISSUE3096_GALLERY_TAIL='+json.dumps({'cron_events':cron,'gallery_events':hits,'read_only':True,'provider_writes':0,'output_writes':0}))
