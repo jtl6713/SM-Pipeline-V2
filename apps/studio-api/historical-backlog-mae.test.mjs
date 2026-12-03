@@ -189,7 +189,7 @@ test("rolling qualification accepts missed slots after the old fixed cutoff, not
  }
 });
 
-test("#3466 exact committed original TikTok video can enter inbox early only within the one-time scope",async()=>{
+test("#3466 historical qualification remains readable but #3096 prior dispatch blocks fresh TikTok create",async()=>{
  const row=fixture(),rid="recd1eWOYqgcw16Xi",pr="recgtK8Z7eNADNtVy",
   slot="2027-01-07T16:30:00Z",clock=Date.parse("2026-11-30T16:10:00Z"),
   original="2026-11-30T10:30:00Z",approved="2026-10-20T02:00:39.531Z",
@@ -240,8 +240,13 @@ test("#3466 exact committed original TikTok video can enter inbox early only wit
  const deps={now:()=>clock,rest:async()=>[],read:async r=>r===rid?makeEntry():null,
   reservation:async()=>lane,lock:async(_id,fn)=>fn(),target:()=> "TTD0",backend:()=>true,owner:()=>true,
   dispatch:async(_entry,marker)=>{assert.equal(marker.tiktok_inbox_catchup_3466,true);sends++;return {ok:true};},stamp:async()=>{},sourceOk:()=>true};
- const first=await runStagedFreshVideoPublish({STUDIO_MEDIA:bucket},deps);assert.equal(first.status,"dispatch_returned");
- await runStagedFreshVideoPublish({STUDIO_MEDIA:bucket},deps);assert.equal(sends,1);
+ // Owner #3096 rule supersedes historical first-send exceptions: retain
+ // qualification and booking evidence, but never create with a prior count.
+ const first=await runStagedFreshVideoPublish({STUDIO_MEDIA:bucket},deps);
+ assert.equal(first.status,"no_eligible_fresh_video");
+ assert.equal(first.deferrals[0].reason,"prior_attempt_or_dispatch_note");
+ await runStagedFreshVideoPublish({STUDIO_MEDIA:bucket},deps);assert.equal(sends,0);
+ assert.equal(storage.size,0);
 });
 
 function historicalQuarantineFixture(){

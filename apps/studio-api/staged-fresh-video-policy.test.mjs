@@ -272,3 +272,18 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  assert.equal((await runStagedFreshVideoPublish(j.env,j.deps)).status,"no_eligible_fresh_video");
  assert.equal(j.calls(),0);
 });
+
+test("#3096 lease contention and failed candidate reads do not starve untouched video",async()=>{
+ const h=harness(),bad="recEEEEEEEEEEEEEE",busy="recFFFFFFFFFFFFFF";
+ h.deps.rest=async()=>[busy,bad,id].map(airtable_record_id=>({airtable_record_id}));
+ h.deps.lock=async(rid,fn)=>{if(rid===busy)throw Object.assign(Error("busy"),{code:"OUTPUT_APPROVAL_LOCK_BUSY"});return fn();};
+ h.deps.read=async rid=>{if(rid===bad)throw Error("unavailable");return fixture();};
+ assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+ assert.equal(h.calls(),1);assert.equal(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+bad+".json"),false);
+});
+test("#3096 never enter fresh video dispatch with any recorded dispatch note or counter",async()=>{
+ for(const fields of [{Studio_Publish_Dispatch_Count:1},{Studio_Publish_Dispatch_Note:"held until "+due},{Studio_Publish_Dispatch_At:due}]){
+  const h=harness();h.deps.read=async()=>{const e=fixture();Object.assign(e.record.fields,fields);return e;};
+  const result=await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(result.status,"no_eligible_fresh_video");assert.equal(result.deferrals[0].reason,"prior_attempt_or_dispatch_note");assert.equal(h.calls(),0);assert.equal(h.storage.size,0);
+ }
+});

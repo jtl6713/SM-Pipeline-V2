@@ -373,16 +373,23 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
   for(const candidate of (continuing?[{airtable_record_id:canary.id}]:list)) {
     const id=candidate.airtable_record_id;
     if(!idOk(id))continue;
-    let outcome;
+    let outcome,phase="approval_lease",mayHaveWritten=false;
+    let output=candidate.output_number??null;
     try {
       outcome=await lock(id,async()=>{
+        phase="canonical_read";
         const entry=await load(id);
+        output=entry?.row?.output_number??output;
+        phase="fence_read";
         const marker=await getMarker(bucket,markerKey(id));
+        if(marker&&!continuing)return {status:"skipped",reason:"existing_gallery_fence_requires_reconciliation"};
         if(!marker&&!untouchedGalleryInitial(entry?.record))return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
         const decision=stagedGalleryCandidate(entry,now(),marker);
         if(!decision.ok){
           if(!marker&&entry?.row?.assets_ready_count==null&&[11129,11130].includes(entry?.row?.output_number)&&env.STUDIO_3096_GALLERY_READY_COUNT_DISABLED!=="true"){
+            phase="readiness_package_read";
             const slides=await rest(gallerySlidesPath(entry.row.output_number));
+            phase="readiness_repair";mayHaveWritten=true;
             const repaired=await repairGalleryReadyCount(entry,slides,now(),{load,rest,bucket,verifyBytes});
             if(repaired)return repaired;
           }
@@ -390,29 +397,37 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
         }
         if(decision.initial&&decision.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
         const r=entry.row;
+        phase="reservation_read";
         if(!committedGalleryReservation(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
         if(!backendOk(r.platform)||studioPublishDispatchTarget(entry.record)?.target!==(r.platform==="Instagram"?"AP0C":"FB0"))
           return {status:"skipped",reason:"native_python_route_unverified"};
+        phase="package_fingerprint";
         const hash=await fingerprint(entry);
         if(marker&&marker.package_sha256!==hash)return {status:"skipped",reason:"package_revision_changed"};
+        phase="slide_read";
         const slides=await rest("carousel_slides?deleted_from_carousel=eq.false&fields->PO_Output_ID=cs."+encodeURIComponent(JSON.stringify([r.output_number]))+"&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=current_order.asc,airtable_record_id.asc&limit=12");
         const verified=inspectNativeGalleryPublicationPackage(r,slides);
         if(!verified.eligible||!verified.applicable)return {status:"skipped",reason:verified.reason};
         if(decision.initial&&slides.some(s=>["IG_Child_Container_ID","FB_Photo_ID","IG_Child_Container_Response_JSON","FB_Photo_Response_JSON"].some(k=>present(s.fields?.[k])&& !["{}","[]"].includes(String(s.fields[k])))))
           return {status:"skipped",reason:"saved_child_evidence"};
+        phase="destination_read";
         const evidence=await owner(entry,decision);
         if(!evidence?.account||marker&&marker.account!==evidence.account)return {status:"skipped",reason:"owner_or_destination_unverified"};
         if(continuing&&canary.account!==evidence.account)return {status:"blocked",reason:"canary_destination_changed"};
+        phase="authority_reread";
         const latestBefore=await load(id);
         if(!latestBefore||!same(latestBefore.row,r)||await fingerprint(latestBefore)!==hash||
            !committedGalleryReservation(latestBefore,await reservation(latestBefore)))return {status:"blocked",reason:"authority_changed_before_stage"};
+        phase="stage_fence_read";
         const stageKey=prefix+id+"/"+decision.stage+".json";
         if(!decision.initial&&!polls.has(decision.stage)&&await bucket.get(stageKey))return {status:"skipped",reason:"stage_already_entered_reconcile"};
         const slot=Math.floor(now()/FIVE);
         // Atomic global one-stage budget across isolates. No releasing on timeout.
+        phase="tick_claim";mayHaveWritten=true;
         if(!await claim(bucket,prefix+"tick/"+slot+".json",{id,stage:decision.stage,slot}))return {status:"budget_used"};
         if(decision.initial){
           const next={version:1,id,account:evidence.account,at:now()};
+          phase="canary_claim";
           const admitted=canary
             ? previousVerified&&await advanceVerifiedGalleryCanary(bucket,canaryKey,canaryObject,canary,next)
             : await claim(bucket,canaryKey,next);
@@ -420,7 +435,9 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
           const proof={version:"3159-gallery-v1",output_record_id:id,profile_id:entry.profileId,due_ms:decision.due,
             asset_revision:r.asset_set_revision??null,package_sha256:hash,started_ms:now(),account:evidence.account,
             state:"dispatch_entered",...(decision.durableDue?{durable_due:true}:{}),...(decision.originalHold?{original_scheduled_hold:true}:{}),...(decision.auditedRebook?{audited_mae_rebook:true}:{}),requires_provider_reconciliation_before_reentry:true};
+          phase="initial_fence_claim";
           if(!await claim(bucket,markerKey(id),proof))return {status:"blocked",reason:"initial_fence_unverified"};
+          phase="status_promotion";
           if(r.publish_status!=="Ready to Publish")await promote(entry.record);
           const latest=await load(id);
           if(!latest||latest.row.publish_status!=="Ready to Publish"||await fingerprint(latest)!==hash||
@@ -433,6 +450,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
         // general publisher call. Runner retains exact stage eligibility.
         // For finalization the provider evidence was obtained from the exact
         // owned remote ID before the existing status-only Runner call.
+        phase="provider_stage";
         const result=await pulse(decision.stage,entry.record);
         if(evidence.receipt){
           const after=await load(id),v=after?.row;
@@ -444,7 +462,13 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
         return {status:result?.ok===false?"stage_unconfirmed":"stage_returned",stage:decision.stage,output:r.output_number,
           skipped:!!result?.skipped};
       });
-    }catch{ return {status:"stage_unconfirmed",reason:"read_or_stage_failed_no_replay"}; }
+    }catch(error){
+      const reason=phase==="approval_lease"&&error?.code==="OUTPUT_APPROVAL_LOCK_BUSY"?"approval_lease_busy":phase+"_unavailable";
+      // Before any admission/repair write, an unrelated candidate must not
+      // monopolize discovery. A continuing canary or ambiguous write stops.
+      if(continuing||mayHaveWritten)return {status:"stage_unconfirmed",reason,output};
+      outcome={status:"skipped",reason};
+    }
     if(outcome.status!=="skipped")return outcome;
     if(continuing)return {status:"blocked",reason:outcome.reason||"active_gallery_receipt_pending"};
     diagnostics.push({output:candidate.output_number,reason:outcome.reason||"candidate_unverified"});

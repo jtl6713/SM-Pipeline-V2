@@ -220,3 +220,11 @@ test("#3096 missing readiness repair requires exact original receipt, package an
  for(const change of [x=>x.row.assets_ready_count=3,x=>x.row.publish_hold_reason="hold",x=>x.record.fields.Studio_Publish_Dispatch_Count=1,x=>x.record.fields.Studio_Publish_Dispatch_Note="attempt",x=>x.record.fields.SM_Factory_Supabase_Approval_Receipt=null,x=>x.row.studio_scheduled_at=null]){const x=structuredClone(e);change(x);assert.equal(galleryReadyCountRepairPlan(x,slides,now+86400000,scope),null);}
  const wrong=structuredClone(slides);wrong[0].fields.FB_Photo_ID="123";assert.equal(galleryReadyCountRepairPlan(e,wrong,now+86400000,scope),null);
 });
+
+test("#3096 pre-admission read failure does not prevent the next gallery inspection",async()=>{
+ const at=Date.parse("2026-12-03T12:00:00Z"),rows=[{airtable_record_id:id,output_number:101,scheduled_post_date:new Date(at-1000).toISOString()},{airtable_record_id:"rec12345678901236",output_number:100,scheduled_post_date:new Date(at-2000).toISOString()}];
+ let reads=0,writes=0;
+ const bucket={get:async()=>null,put:async()=>{writes++;return {etag:"x"};}};
+ const result=await runStagedGalleryRecovery({STUDIO_MEDIA:bucket},{now:()=>at,sourceOk:()=>true,rest:async path=>path.includes("order=scheduled_post_date.desc")?rows:[{id:"uuid",updated_at:"stamp",fb_image_publish_mode:null,fb_resolved_publish_mode:null}],lock:async(_id,fn)=>fn(),read:async rid=>{reads++;if(rid===id)throw Error("read failed");const e=fresh();e.record.id=rid;e.row.airtable_record_id=rid;e.row.id="uuid";e.row.updated_at="stamp";e.record.fields.Studio_Publish_Dispatch_Count=1;return e;},pulse:async()=>{throw Error("no pulse");}});
+ assert.equal(reads,2);assert.equal(result.status,"no_eligible_gallery");assert.deepEqual(result.candidates,[{output:101,reason:"canonical_read_unavailable"},{output:100,reason:"prior_attempt_or_dispatch_note"}]);assert.equal(writes,1);
+});
