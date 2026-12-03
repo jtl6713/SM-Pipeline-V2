@@ -8001,7 +8001,7 @@ export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authoriz
     const res=await fetch(runner+"/jobs/studio-existing-photo-review/"+encodeURIComponent(row.google_drive_file_id),{
       headers:{"X-Pipeline-Secret":secret},redirect:"error",signal:AbortSignal.timeout(25000),
     });
-    if(!res.ok)throw new HttpError(503,"Private original could not be verified");
+    if(!res.ok)throw new HttpError(503,"Private original could not be verified (Runner HTTP "+res.status+")");
     const mime=String(res.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
     if(!/^image\/(jpeg|png|webp|gif|avif|bmp|x-ms-bmp)$/.test(mime))throw new HttpError(409,"Original is not a supported photo");
     const bytes=await res.arrayBuffer();

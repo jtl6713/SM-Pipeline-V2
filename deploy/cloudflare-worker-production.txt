@@ -1,3 +1,4 @@
+2026-12-03 UTC — #3780 verified Geneva owner override release retry; report bounded preview failure category; still require both authenticated originals.
 2026-12-03 UTC — #3780 verified Geneva owner override release; exact owner GET-only 6 selectable + 2 restricted with both private reviews; no override or publication.
 2026-12-02 UTC — #3743 Home/Factory native gallery review parity: shared exact inventory and explicit creative replacement checks; unavailable inventory must retain last verified snapshot. No data mutations or publication approval. Protected deployment and parity verification required.
 #3096 support exact owner-reviewed media after approval7268839157; preserve historical lineage, locks and provider guards.

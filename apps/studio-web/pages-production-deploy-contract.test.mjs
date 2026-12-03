@@ -26,7 +26,9 @@ test("Owner action Pages release cannot precede the exact Worker deployment", ()
   const upload = workflow.indexOf("Deploy staged files to existing Pages production branch");
   assert.ok(guard >= 0 && upload > guard);
   const section = workflow.slice(guard, upload);
-  assert.match(section, /0\.6\.1111-owner-manual-action-3255/);
+  assert.ok(section.includes(String.raw`0\.6\.1111-owner-manual-action-3255`));
+  assert.ok(section.includes(String.raw`0\.6\.1129-existing-photo-override`));
+  assert.match(section, /grep -Eq/);
   assert.match(section, /commits\/\$GITHUB_SHA\/status/);
   assert.match(section, /production\/studio-api-worker/);
   assert.match(section, /\[\[ "\$state" == "success" \]\]/);
