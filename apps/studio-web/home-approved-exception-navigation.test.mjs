@@ -21,6 +21,7 @@ test("Home approved exceptions distinguish invalid, past-due, and future dates",
   assert.equal(classify({ ...base, scheduled_at: "2026-10-22T18:00:00Z" }, now), "approved_missing_date");
   assert.equal(classify({ ...base, scheduled_post_date: "2026-10-21T18:00:00Z" }, now), "approved_past_due");
   assert.equal(classify({ ...base, scheduled_post_date: "2026-10-20T18:00:00Z" }, now), "approved_past_due");
+  assert.equal(classify({ ...base, scheduled_post_date: "2026-10-21T18:00:00Z", platform_post_id: "123" }, now), "approved_past_due");
   assert.equal(classify({ ...base, scheduled_post_date: "2026-10-22T18:00:00Z" }, now), "");
 });
 

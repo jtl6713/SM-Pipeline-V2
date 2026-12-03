@@ -6,6 +6,7 @@ import {verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner} from "./ordi
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
 import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
+import { chicagoDayStartMs } from "./same-day-publish-grace.mjs";
 import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,freshVideoTickBudget,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS } from "./staged-fresh-video-policy.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -80,6 +81,16 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   // Keep the original fresh/historical scan first. A separately bounded
   // durable due scan only adds authenticated original approvals; it cannot
   // displace the ordinary due slots or expand any historical/TikTok route.
+  // Today's untouched videos go first. The historical grace scan is oldest-20
+  // and was letting the current Chicago day miss its slots.
+  let today=[];
+  if(!ordinaryOnly){
+    try{
+      const start=new Date(chicagoDayStartMs(at)).toISOString();
+      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&scheduled_post_date=gte."+encodeURIComponent(start)+"&scheduled_post_date=lte."+encodeURIComponent(to)+"&studio_scheduled_at=not.is.null&platform_post_url=is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+      if(Array.isArray(rows)&&rows.length<=20)today=rows;
+    }catch{console.warn("same-day video discovery unavailable");}
+  }
   let grace=[];
   if(!ordinaryOnly&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED!=="true"){
     try{
@@ -88,7 +99,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
       if(Array.isArray(rows)&&rows.length<=20)grace=rows;
     }catch{console.warn("3159 ordinary grace discovery unavailable");}
   }
-  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list,...grace];
+  const candidates=[...today,...catchupIds.map(id=>({airtable_record_id:id})),...list,...grace];
   const seen=new Set(),ordinaryResults=[],deferrals=[];
   for(const item of candidates){
     if(seen.has(item.airtable_record_id))continue;
@@ -102,11 +113,12 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         phase="canonical_read";
         const entry=await read(id);output=entry?.row?.output_number??null;
         const f=entry?.record?.fields||{};
-        // #3096: prior counted/noted dispatch is receipt-only.
-        if(Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
-          String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim())
-          return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
         const gate=freshVideoEntryGate(entry,now());
+        const priorAttempt=Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
+          String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim();
+        // A committed historical rebook is the one prior-count row allowed to send.
+        // Every other counted, noted, or attempted row stays receipt-only.
+        if(priorAttempt&&!gate.auditedRebook)return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
         if(!gate.ok)return {status:"skipped",reason:gate.reason};
         if(now()-gate.due>=300000&&gate.ordinaryVideo&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED==="true")return {status:"skipped",reason:"ordinary_grace_disabled"};
         if(Boolean(gate.ordinaryTiktok)!==ordinaryOnly)return {status:"skipped",reason:"separate_ordinary_tiktok_lane"};

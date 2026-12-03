@@ -146,7 +146,7 @@ export function homeNonterminalPublishError(row) {
  * This clock-independent candidate supports indexed live overdue evaluation in
  * SQLite even if no Airtable status changes when the deadline passes.
  */
-export function homeOverdueDueAt(row) {
+export function homeOverdueDueAt(row, now = Date.now()) {
   if (!row || row.do_not_publish || isTikTokEmailedManualHandoff(row)) return 0;
   if (youtubePublicUploadReceipt(row) || facebookGraphCooldown(row)) return 0;
   if (homeManualPublishHold(row) || homeNonterminalPublishError(row)) return 0;
@@ -228,7 +228,8 @@ export function homeApprovedExceptionKind(row, now = Date.now()) {
   if (isTikTokEmailedManualHandoff(row) || homeManualPublishHold(row) || homeNonterminalPublishError(row)) return "";
   const due = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(due) || due <= 0) return "approved_missing_date";
-  return due <= now ? "approved_past_due" : "";
+  if (due > now) return "";
+  return "approved_past_due";
 }
 
 export function homeIsUnpublishedFailure(row) {
@@ -309,7 +310,7 @@ export function homeOutputContribution(row, now = Date.now()) {
   // Manual Needed; excluding its V6 calendar slot must NOT relabel it missing-date.
   result.approved_missing_date = Number(knownPlatform && result.approved_unpublished
     && !homeApprovedUpcomingAt(row) && !isTikTokEmailedManualHandoff(row));
-  const dueAt = homeOverdueDueAt(row);
+  const dueAt = homeOverdueDueAt(row, now);
   result.overdue_unpublished = Number(dueAt > 0 && dueAt <= now);
   const state = String(row.studio_state || "").trim();
   result.manual_action_required = Number(Boolean(homeOwnerManualActionReason(row)));

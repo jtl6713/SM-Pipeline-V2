@@ -12,7 +12,8 @@ test("only fresh exact approved native slot enters prep",()=>{
  }
  const x=fresh();x.row.scheduled_post_date=x.row.studio_scheduled_at=new Date(GALLERY_STAGE_CUTOFF-1).toISOString();
  assert.equal(stagedGalleryCandidate(x,now).ok,false);
- assert.equal(stagedGalleryCandidate(e,now+300000).ok,false);
+ assert.equal(stagedGalleryCandidate(e,now+300000).ok,true);
+ assert.equal(stagedGalleryCandidate(e,Date.parse("2026-11-29T06:00:00Z")).ok,false);
  e.record.fields.Studio_Publish_Dispatch_Count=1;assert.equal(stagedGalleryCandidate(e,now).ok,false);
 });
 test("continuation requires exact stage-one marker and excludes ambiguous retry",()=>{
@@ -151,7 +152,8 @@ test("explicit approved collage can enter FB0 before mode resolution but never b
  for(const [key,value] of [["Publish_Attempt_Count",1],["Platform_Post_ID","123456789"],["Studio_Publish_Dispatch_Count",1]]){
    const x=structuredClone(e);x.record.fields[key]=value;assert.equal(stagedGalleryCandidate(x,now).ok,false,key);
  }
- assert.equal(stagedGalleryCandidate(e,now+300001).ok,false,"expired slot remains outside first-send window");
+ assert.equal(stagedGalleryCandidate(e,now+300001).ok,true,"untouched gallery stays eligible the rest of the Chicago day");
+ assert.equal(stagedGalleryCandidate(e,Date.parse("2026-11-29T06:00:00Z")).ok,false,"the next Chicago day is outside the first-send window");
  r.fb_resolved_publish_mode="Multi-Photo Collage";r.fb_publish_status="Ready for Photo Media";
  assert.equal(stagedGalleryCandidate(e,now,m).stage,"fb1");
 });
