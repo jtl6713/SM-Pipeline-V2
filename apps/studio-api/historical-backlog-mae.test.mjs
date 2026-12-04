@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,preduePriorReservation} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -516,4 +516,15 @@ test("matching typed clock with stale dispatch proof enters exact preventive MAE
  x=>{x.error_messages.Publish_Attempt_Count=1;x.error_messages[HISTORICAL_PROOF].original_history.Publish_Attempt_Count=1;}]){
  const changed=structuredClone(r);mutate(changed);assert.equal(historicalEvidence(entry(changed),at).ok,false);assert.equal(unusedExpiredPreDueQualification(entry(changed),at+25*3600000),false);
  }
+});
+
+
+test("expired pre-due archives batch under one tick, obey cap, health and ambiguous no-replay",async()=>{
+ const ids=["a","b","c","d","e"],calls=[];
+ const run=await drainExpiredPreDueArchives(ids,{now:()=>at,healthy:()=>true,maxBatch:8,archive:async id=>{calls.push(id);return {status:"expired_qualification_archived",id};}});
+ assert.equal(run.archived_count,5);assert.equal(run.schedule_writes,0);assert.equal(run.provider_writes,0);assert.deepEqual(calls,ids);
+ calls.length=0;const partial=await drainExpiredPreDueArchives(ids,{now:()=>at,healthy:()=>true,maxBatch:8,archive:async id=>{calls.push(id);if(id==="b")throw Error("ambiguous");return {status:"expired_qualification_archived",id};}});
+ assert.equal(partial.status,"transaction_unconfirmed_no_replay");assert.deepEqual(calls,["a","b"]);
+ calls.length=0;await drainExpiredPreDueArchives(ids,{now:()=>at,healthy:()=>calls.length<2,maxBatch:8,archive:async id=>{calls.push(id);return {status:"expired_qualification_archived",id};}});assert.deepEqual(calls,["a","b"]);
+ calls.length=0;await drainExpiredPreDueArchives(ids,{now:()=>at,healthy:()=>true,maxBatch:1,archive:async id=>{calls.push(id);return {status:"expired_qualification_archived",id};}});assert.deepEqual(calls,["a"]);
 });

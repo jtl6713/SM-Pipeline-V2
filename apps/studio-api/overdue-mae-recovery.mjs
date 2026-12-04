@@ -588,6 +588,18 @@ export async function archiveUnusedPreDueQualification(env,id,{now=Date.now}={},
   return {id,status:"expired_qualification_archived",output:row.output_number,schedule_writes:0,provider_writes:0};
  });}finally{await release(before.profileId,owner);}
 }
+// Only one immutable tick owner; each archive repeats exact row/lease/lane/fence
+// checks and uses the existing archive CAS. Stop on any ambiguous mutation.
+export async function drainExpiredPreDueArchives(ids,{now=Date.now,healthy=()=>true,maxBatch=1,archive}){
+ const outcomes=[],started=now();
+ for(const id of [...new Set(ids)].slice(0,Math.min(8,maxBatch))){
+  if(!healthy()||now()-started>=30000)break;
+  try{outcomes.push(await archive(id));}
+  catch(error){return {status:"transaction_unconfirmed_no_replay",archive_outcomes:outcomes,...outageMaeSafeFailure(error)};}
+ }
+ const archived_count=outcomes.filter(o=>o.status==="expired_qualification_archived").length;
+ return {status:archived_count?"expired_qualification_archived":"deferred",archive_outcomes:outcomes,archived_count,schedule_writes:0,provider_writes:0};
+}
 // Independent profile locks are stronger than distinct platform lanes: the
 // existing Factory profile claim is shared by all platforms in that profile.
 // The opt-in wave never admits archive-special cases or duplicate profiles.
@@ -717,19 +729,19 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
   // rereads canonical state and the lane after the previous commit; the
   // reservation engine acquires its own exclusive lane lease and rereads occupancy.
   const archiveSerialDrain=env.STUDIO_3096_ARCHIVE_SERIAL_DRAIN_DISABLED!=="true"&&maxBatch===8;
-  let selectedRecovery=null,expiredPreDue=null;
+  let selectedRecovery=null;const expiredPreDue=[];
   const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
   for(let offset=0;offset<ids.length;offset+=20){
     const entries=await read(ids.slice(offset,offset+20));
     for(const id of ids.slice(offset,offset+20)){
       const entry=entries.get(id),historical=historicalFor(entry),evidence=evidenceFor(entry,at);
       if(!evidence.ok){
-        if(!expiredPreDue&&env.STUDIO_3159_PREDUE_CORRECTION_DISABLED!=="true"&&unusedExpiredPreDueQualification(entry,at)){
+        if(expiredPreDue.length<maxBatch&&env.STUDIO_3159_PREDUE_CORRECTION_DISABLED!=="true"&&unusedExpiredPreDueQualification(entry,at)){
           try{
             const row=entry.row,key=entry.profileId+"::"+row.platform;
             if(!laneCache.has(key))laneCache.set(key,await readLane({content_profile_id:entry.profileId,platform:row.platform}));
             const fenced=!!await bucket.get("studio/state/initial-publish-fence/v1/"+id+".json");
-            if(expiredPreDueLaneClear(entry,laneCache.get(key),fenced))expiredPreDue=id;
+            if(expiredPreDueLaneClear(entry,laneCache.get(key),fenced))expiredPreDue.push(id);
             else recordDiagnostic(entry,"predue_expired_provider_or_ledger_unverified");
           }catch{recordDiagnostic(entry,"predue_expired_authority_unavailable");}
         }
@@ -788,10 +800,9 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
       return {...result,output:entry.row.output_number,...diagnostics};
     }catch{return {status:"reconciliation_deferred",reason:"exact_reservation_reconciliation_unverified",output:entry.row.output_number,...diagnostics};}
   }
-  if(!selected&&expiredPreDue){
-    if(!await claim(prefix+"tick/"+slot+".json",{id:expiredPreDue,slot}))return {status:"budget_used",...diagnostics};
-    try{return {...diagnostics,...await archiveUnusedPreDueQualification(env,expiredPreDue,{now},{rest,read:async()=> (await read([expiredPreDue])).get(expiredPreDue),readLane})};}
-    catch(error){return {status:"transaction_unconfirmed_no_replay",...diagnostics,...outageMaeSafeFailure(error)};}
+  if(!selected&&expiredPreDue.length){
+    if(!await claim(prefix+"tick/"+slot+".json",{id:expiredPreDue[0],slot}))return {status:"budget_used",...diagnostics};
+    return {...diagnostics,...await drainExpiredPreDueArchives(expiredPreDue,{now,healthy,maxBatch,archive:id=>archiveUnusedPreDueQualification(env,id,{now},{rest,read:async()=> (await read([id])).get(id),readLane})})};
   }
   // #3096: prioritize already-qualified expired gallery packages ahead of
   // exhausted historical fallback cohorts, without preempting ordinary MAE.
