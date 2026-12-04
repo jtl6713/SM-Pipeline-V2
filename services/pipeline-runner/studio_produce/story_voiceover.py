@@ -248,6 +248,59 @@ def held_storage_identity(output, parent):
                 "Publish_Attempt_Count", "Studio_Publish_Dispatch_Count")))
 
 
+# Exact owner-approved recovery of the still-unreviewed reserved High Line
+# Stories, verified by protected run 47404334019. A future reservation is
+# not Factory approval. Never admit other dated rows by this exception.
+HIGHLINE_RESERVED_PARENT = "rec8vqR7UnviPMoH7"
+HIGHLINE_RESERVED_DATES = {
+    "recGWbCjBIVt7B7nG": "2026-12-23T19:15:00+00:00",
+    "recLsIWmTB2oKGlNA": "2026-12-22T08:41:00+00:00",
+}
+HIGHLINE_RESERVED_SOURCE = "Tiny blooms, big city. We went hunting for those blink-and-you-miss-it flowers popping along Chicago’s elevated paths and pocket parks—proof that spring sneaks in one petal at a time. Save this for your next walk and tell us where you’re seeing micro-blooms around town. 🌸"
+HIGHLINE_RESERVED_OLD_CAPTION = HIGHLINE_RESERVED_SOURCE.replace(" Save this", "\nSave this") + "\n\n#Chicago #ChooseChicago #The606 #UrbanNature #ChicagoSpring"
+HIGHLINE_RESERVED_CAPTION = "Tiny blooms, big city. Take a closer look at the plantings along New York City's High Line, where nature meets the city above the streets. Save this for your next High Line walk.\n\n#NYC #HighLine #NewYorkCity #UrbanNature #ExploreNYC"
+HIGHLINE_RESERVED_CLIP = ("NYC-Highline-12__9x16__fill-crop-v2.jpg", "recUiKhZfiry6dDET", "5b90302719544db4aa", "1x7TZGT9g_ht4LOIk3KLJKFlwWz_3vyMI")
+
+
+def reserved_highline_identity(output, parent, *, now=None):
+    """Exact unapproved future reservation and source identity; no writes."""
+    from datetime import datetime, timezone
+    ident = output.get("id")
+    if ident not in HIGHLINE_RESERVED_DATES or not parent or parent.get("id") != HIGHLINE_RESERVED_PARENT:
+        return False
+    try:
+        date = datetime.fromisoformat(field_str(output, "Scheduled_Post_Date").replace("Z", "+00:00"))
+        expected = datetime.fromisoformat(HIGHLINE_RESERVED_DATES[ident])
+        if date != expected or date <= (now or datetime.now(timezone.utc)):
+            return False
+    except (ValueError, TypeError):
+        return False
+    manifest = parse_json_field(field(output, "Selected_Assets_JSON")) or {}
+    clips = manifest.get("selected_clips") if isinstance(manifest, dict) else None
+    caption = field_str(output, "Output_Caption").replace("\\n", "\n")
+    return (first_linked_id(field(output,"Content_Item")) == HIGHLINE_RESERVED_PARENT
+        and needs_story_voiceover(output)
+        and field_str(output,"Output_Status") in {"In Production", "Ready for Review"}
+        and field_str(output,"Review_Status") in {"", "Pending Review", "Review Sent"}
+        and field_str(output,"Publish_Status") in {"Ready to Publish", "Not Ready"}
+        and field(output,"Do_Not_Publish") is False
+        and field(output,"Auto_Publish_Enabled") in (None, False)
+        and not any(field_str(output,k) for k in (
+            "Production_Approved_At", "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At",
+            "Published_At", "Platform_Post_ID", "Platform_Post_URL", "Manual_Published_URL",
+            "Platform_Media_ID", "Platform_Publish_Response", "Publish_Started_At",
+            "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At", "Publish_Locked_At",
+            "IG_Story_Container_ID", "IG_Story_Post_ID"))
+        and all(field_str(output,k) in {"", "0"} for k in ("Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
+        and field_str(parent,"Voiceover_Script") == HIGHLINE_RESERVED_SOURCE
+        and caption in (HIGHLINE_RESERVED_OLD_CAPTION, HIGHLINE_RESERVED_CAPTION)
+        and field_str(output,"Output_Hashtags") == caption.rsplit("\n\n",1)[-1]
+        and isinstance(clips,list) and len(clips)==1 and isinstance(clips[0],dict)
+        and tuple(clips[0].get(k) for k in ("asset_name","media_asset_record_id","source_asset_id","google_drive_file_id")) == HIGHLINE_RESERVED_CLIP
+        and str(manifest.get("target_total_frames")) == "300"
+        and field_str(output,"Render_Total_Frames") == "300")
+
+
 def story_sentence_recovery_candidate(output, parent, *, cached_only=False):
     """Only an unapproved, unheld, unstamped Story with newly valid input.
 
@@ -288,8 +341,9 @@ def story_sentence_recovery_candidate(output, parent, *, cached_only=False):
     if (exact_history.get("cached_only_required")
             and output.get("id") in exact_history["outputs"]
             and (not cached_only or field(output, "Do_Not_Publish") is not exact_history["held"]
-                 or field_str(output, "Scheduled_Post_Date")
-                 or field_str(output, "Publish_Status") != "Not Ready")):
+                 or ((field_str(output, "Scheduled_Post_Date")
+                      or field_str(output, "Publish_Status") != "Not Ready")
+                     and not reserved_highline_identity(output, parent)))):
         return False
     if field_str(output, "Remotion_Error_Message") == STORY_VERIFIED_CACHE_ERROR:
         # This failure is retryable only from its own persisted, verified
@@ -401,8 +455,12 @@ def rearm_story_sentence_guard(client, output, parent):
             return current
     # R4 still validates timing, revision, narration fit, source integrity,
     # actual render ownership and sibling paid-attempt receipts.
-    client.update_record(PLATFORM_OUTPUTS_TABLE, current["id"],
-                         {"Render_Status": "Ready for Render"}, typecast=True)
+    patch = {"Render_Status": "Ready for Render"}
+    if reserved_highline_identity(current, live_parent):
+        # A legacy Ready to Publish label is not a human Factory approval.
+        # Retain the booked date, but keep publishing ineligible until review.
+        patch["Publish_Status"] = "Not Ready"
+    client.update_record(PLATFORM_OUTPUTS_TABLE, current["id"], patch, typecast=True)
     return client.get_record(PLATFORM_OUTPUTS_TABLE, current["id"])
 
 
@@ -447,6 +505,11 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
     if not parent or not parent.get("id"):
         raise StoryVoiceoverError("Story narration parent unavailable")
     cap=story_seconds(output)
+    reserved_highline = output.get("id") in HIGHLINE_RESERVED_DATES and bool(field_str(output,"Scheduled_Post_Date"))
+    if reserved_highline and not reserved_highline_identity(output,parent):
+        raise StoryVoiceoverError("Reserved High Line Story source or reservation changed")
+    if reserved_highline:
+        allow_generate = False
     existing=field_str(output,"Voiceover_URL")
     parent_url=field_str(parent,"Voiceover_URL")
     receipt=parse_json_field(field(output,RECEIPT)) or {}
@@ -667,10 +730,22 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                "Voiceover_Tail_Seconds":0,"Studio_Effective_Voiceover_Tail_Seconds":0,
                RECEIPT:json.dumps({"fingerprint":digest,"state":"verified","url":url,"text":text,
                     "seconds":measured,"sha256":hashlib.sha256(data).hexdigest(),**provenance},separators=(",",":"))}
+        if reserved_highline:
+            if not reserved_highline_identity(fresh, live_parent) or not provenance.get("history_original_sha256"):
+                raise StoryVoiceoverError("Reserved High Line original narration or creative identity unverified")
+            patch["Output_Caption"] = HIGHLINE_RESERVED_CAPTION
+            patch["Output_Hashtags"] = HIGHLINE_RESERVED_CAPTION.rsplit("\n\n",1)[-1]
         if revision:
             patch["Output_Caption"] = revision["caption"]
             patch["Output_Hashtags"] = revision["caption"].rsplit("\n\n",1)[-1]
         client.update_record(PLATFORM_OUTPUTS_TABLE,fresh["id"],patch,typecast=True)
+        if reserved_highline:
+            confirmed = client.get_record(PLATFORM_OUTPUTS_TABLE,fresh["id"])
+            if (not reserved_highline_identity(confirmed,live_parent)
+                    or field_str(confirmed,"Output_Caption").replace("\\n","\n") != HIGHLINE_RESERVED_CAPTION
+                    or parse_json_field(field(confirmed,RECEIPT)) != json.loads(patch[RECEIPT])):
+                raise StoryVoiceoverError("Reserved High Line narration and copy not durably bound")
+            return confirmed
         if revision:
             confirmed = client.get_record(PLATFORM_OUTPUTS_TABLE,fresh["id"])
             if (field_str(confirmed,"Output_Caption") != revision["caption"]
