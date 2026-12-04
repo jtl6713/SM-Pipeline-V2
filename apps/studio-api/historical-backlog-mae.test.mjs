@@ -528,3 +528,14 @@ test("expired pre-due archives batch under one tick, obey cap, health and ambigu
  calls.length=0;await drainExpiredPreDueArchives(ids,{now:()=>at,healthy:()=>calls.length<2,maxBatch:8,archive:async id=>{calls.push(id);return {status:"expired_qualification_archived",id};}});assert.deepEqual(calls,["a","b"]);
  calls.length=0;await drainExpiredPreDueArchives(ids,{now:()=>at,healthy:()=>true,maxBatch:1,archive:async id=>{calls.push(id);return {status:"expired_qualification_archived",id};}});assert.deepEqual(calls,["a"]);
 });
+
+
+test("stale historical proof archive admits only unchanged overdue original evidence",()=>{
+ const r=fixture(),p=r.error_messages[HISTORICAL_PROOF];
+ const later=at+25*3600000;
+ assert.equal(unusedExpiredPreDueQualification(entry(r),at),false);
+ assert.equal(unusedExpiredPreDueQualification(entry(r),later),true);
+ for(const mutate of [x=>x.studio_scheduled_at="2026-11-20T12:01:00Z",x=>x.output_caption="changed",x=>x.error_messages.Publish_Attempt_Count=3,x=>x.error_messages[HISTORICAL_RECEIPT]={state:"pending_commit"},x=>x.error_messages[HISTORICAL_PROOF].scope_source="unknown",x=>x.error_messages[HISTORICAL_PROOF].technical.full_decode=false]){
+ const y=structuredClone(r);mutate(y);assert.equal(unusedExpiredPreDueQualification(entry(y),later),false);
+ }
+});
