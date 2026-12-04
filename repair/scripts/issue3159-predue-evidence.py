@@ -21,13 +21,17 @@ def approved_caption_ready(r):
 
 def corrective_candidate(r,now,due):
     b=r.get("error_messages") or {}
-    if r.get("studio_scheduled_at") is not None or r.get("publish_hold_set_at") or r.get("publish_hold_released_at") or r.get("publish_retry_eligible") is False:return False
+    if r.get("publish_hold_set_at") or r.get("publish_hold_released_at") or r.get("publish_retry_eligible") is False:return False
     if not now+30*60<due<=now+48*3600 or b.get("SM_Factory_Supabase_Approval_Receipt") is not None:return False
     if str(b.get("Studio_Publish_Dispatch_Note") or "").lower().startswith("held until "):return False
     if any(b.get(k) not in (None,"") for k in ("Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At","Publish_Error_Stage","Publish_Error_Message","Manual_Completion_Status")):return False
     if any(re.search(r"attempt_count$",k,re.I) and v is not None and str(v)!="" and not re.fullmatch(r"0+",str(v)) for k,v in b.items()):return False
     d=b.get("Studio_Publish_Dispatch_At")
-    if d and datetime.fromisoformat(d.replace("Z","+00:00")).timestamp()>now-3600:return False
+    typed=r.get("studio_scheduled_at")
+    try:
+        if typed is not None and (not isinstance(typed,str) or not d or datetime.fromisoformat(typed.replace("Z","+00:00")).timestamp()!=due):return False
+        if d and (not isinstance(d,str) or datetime.fromisoformat(d.replace("Z","+00:00")).timestamp()>now-3600):return False
+    except (ValueError,TypeError,OverflowError,AttributeError):return False
     return True
 
 def route(reason):
@@ -193,7 +197,7 @@ def run_admitted(q,args,healthy,observed,GoogleDriveClient):
             observed_now=q.qualification_clock()
             if args.qualify_predue and healthy() and corrective_candidate(r,q.stamp(observed_now),q.stamp(target["slot"])):
                 proof={"version":"3159-predue-qualification-v1","authorization_scope":"3159-prevention-owner-directive",
-                    "scope_source":"predue_canonical_future","original_studio_scheduled_at":None,
+                    "scope_source":"predue_canonical_future","original_studio_scheduled_at":r["studio_scheduled_at"],
                     "output_record_id":rid,"profile_record_id":target["profile_id"],"historical_nonpublication_proved":False,
                     "provider_disposition":"no_known_success_or_active_operation","source_commit":args.commit,"workflow_run":args.run,
                     "checked_at":observed_now,"original_scheduled_at":r["scheduled_post_date"],"original_approval_at":approved,
@@ -286,6 +290,13 @@ if __name__=="__main__":
         future={**row,"studio_scheduled_at":None}
         assert corrective_candidate(future,at,q.stamp(slot))
         assert not corrective_candidate({**future,"studio_scheduled_at":slot},at,q.stamp(slot))
+        typed={**future,"studio_scheduled_at":"2026-12-02T12:00:00+00:00","error_messages":{**future["error_messages"],"Studio_Publish_Dispatch_At":"2026-12-02T09:00:00Z"}}
+        assert corrective_candidate(typed,at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"studio_scheduled_at":"2026-12-02T12:01:00Z"},at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"studio_scheduled_at":"invalid"},at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"error_messages":{"Studio_Publish_Dispatch_At":"2026-12-02T10:30:00Z"}},at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"error_messages":{**typed["error_messages"],"Publish_Attempt_Count":1}},at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"error_messages":{"Studio_Publish_Dispatch_At":"invalid"}},at,q.stamp(slot))
         assert not corrective_candidate({**future,"error_messages":{"Publish_Attempt_Count":1}},at,q.stamp(slot))
         assert not corrective_candidate({**future,"error_messages":{"Studio_Publish_Dispatch_Note":"held until "+slot}},at,q.stamp(slot))
         try:q.request("forbidden",{})
