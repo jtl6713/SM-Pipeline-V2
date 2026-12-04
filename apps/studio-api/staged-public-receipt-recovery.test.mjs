@@ -147,7 +147,8 @@ test("#3096 stalled Reel candidate requires exact account membership, never a ne
   const candidate=structuredClone(entry);
   const deps={bucket,now:()=>now,rest:async(q,o)=>{
    if(o?.method==="PATCH"){writes++;Object.assign(candidate.row,o.body);return [candidate.row];}
-   if(q.includes("platform=eq.Facebook"))return [];
+   // The exact FBS4 allowlist query has no platform predicate; it is not Instagram inventory.
+   if(q.includes("platform=eq.Facebook")||q.startsWith("platform_outputs?airtable_record_id=in.("))return [];
    assert.ok(q.includes("error_messages->>Platform_Media_ID.not.is.null"));
    return [{airtable_record_id:id}];},
    read:async()=>structuredClone(candidate),readSource:async()=>source,lock:async(_,fn)=>fn(),
