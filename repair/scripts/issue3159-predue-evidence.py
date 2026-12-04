@@ -127,7 +127,7 @@ def catchup_decision(rows, now):
     if state=="unconfirmed":
         return "unconfirmed_requires_reconciliation"
     if state=="complete":
-        return ("stale" if age>75*60 else "fresh") if inspected==selected else "invalid_heartbeat"
+        return ("stale" if age>=20*60 else "fresh") if inspected==selected else "invalid_heartbeat"
     return ("partial_retry" if age>=30*60 else "partial_cooldown") if inspected<selected else "invalid_heartbeat"
 
 def run(q,args):
@@ -276,8 +276,8 @@ if __name__=="__main__":
         event={"workflow_run":"42","source_commit":"a"*40,"phase":"finished","state":"complete","observed_at":slot,"recorded_at":slot,"selected":0,"inspected":0,"qualification_writes":0}
         t0=q.stamp(slot)
         assert catchup_decision([],t0)=="missing"
-        assert catchup_decision([event],t0+75*60)=="fresh"
-        assert catchup_decision([event],t0+75*60+1)=="stale"
+        assert catchup_decision([event],t0+20*60-1)=="fresh"
+        assert catchup_decision([event],t0+20*60)=="stale"
         partial={**event,"state":"partial","selected":12,"inspected":4,"qualification_writes":2}
         assert catchup_decision([partial],t0+1799)=="partial_cooldown"
         assert catchup_decision([partial],t0+1800)=="partial_retry"
