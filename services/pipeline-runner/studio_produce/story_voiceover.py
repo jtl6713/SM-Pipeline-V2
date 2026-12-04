@@ -213,7 +213,72 @@ def market_story_revision(output, parent):
     return spec
 
 
+# Exact source-bound revision of the one surviving Gantry Plaza Story.
+# Historical paid attempts for the old script were ambiguous; never replay
+# that fingerprint. The owner authorized recovery of this existing output only.
+GANTRY_PARENT = "rec4dPzGEJe0WbZpv"
+GANTRY_OUTPUT = "recGIBxhrpFsFmOId"
+GANTRY_SOURCE = "Manhattan glows from Queens. Take a closer look at the scene and notice the details that stand out."
+GANTRY_TEXT = "Watch Manhattan glow across the East River from Gantry Plaza in Queens."
+GANTRY_CAPTION = "Golden-hour views from Gantry Plaza State Park in Long Island City, Queens. Save this waterfront stop for your next New York City skyline walk.\n\n#NYC #GantryPlaza #LongIslandCity #Queens #NewYorkCity"
+GANTRY_CLIP = ("Gantry-Plaza-State-Park-5__9x16__fill-crop-v2.jpg","recsuMTFNjxQt7CzS","d5cdc0a5f45b44f3be","1lcwH0Ote_NK70j6H9S9dniyd3vPH5FPB")
+GANTRY_URL = "https://media.chicagoshining.com/studio/previews/item4/recWz4cmYNpDuxbsy/2853-gantry-verified-v1.jpg"
+
+
+def gantry_story_identity(output, parent, *, now=None):
+    from datetime import datetime, timezone
+    if output.get("id") != GANTRY_OUTPUT or not parent or parent.get("id") != GANTRY_PARENT:
+        return False
+    try:
+        date = datetime.fromisoformat(field_str(output,"Scheduled_Post_Date").replace("Z","+00:00"))
+        legacy = datetime.fromisoformat(field_str(output,"Production_Approved_At").replace("Z","+00:00"))
+        if (date != datetime.fromisoformat("2026-12-23T00:33:00+00:00")
+                or date <= (now or datetime.now(timezone.utc))
+                or legacy != datetime.fromisoformat("2026-11-26T05:38:49.928+00:00")):
+            return False
+    except (TypeError,ValueError):
+        return False
+    manifest = parse_json_field(field(output,"Selected_Assets_JSON")) or {}
+    clips = manifest.get("selected_clips") if isinstance(manifest,dict) else None
+    if not isinstance(clips,list) or len(clips)!=1 or not isinstance(clips[0],dict):
+        return False
+    clip=clips[0]
+    actual=parse_json_field(field(output,"Render_Clip_List_JSON"))
+    own=parse_json_field(field(output,RECEIPT)) or {}
+    expected=fingerprint(GANTRY_PARENT,"hv8WzBOrsvuSUeIQGOCM",GANTRY_TEXT,10.0)
+    return (first_linked_id(field(output,"Content_Item"))==GANTRY_PARENT
+        and needs_story_voiceover(output)
+        and field_str(parent,"Voiceover_Script")==GANTRY_SOURCE
+        and field_str(output,"Output_Status") in {"In Production","Ready for Review"}
+        and field_str(output,"Review_Status") in {"","Pending Review","Review Sent"}
+        and field_str(output,"Publish_Status")=="Not Ready"
+        and field(output,"Do_Not_Publish") is False
+        and field(output,"Auto_Publish_Enabled") is False
+        and not any(field_str(output,k) for k in ("Studio_Scheduled_At","YouTube_Scheduled_Publish_At",
+            "Published_At","Platform_Post_ID","Platform_Post_URL","Manual_Published_URL","Platform_Media_ID",
+            "Platform_Publish_Response","Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At",
+            "Publish_Locked_At","IG_Story_Container_ID","IG_Story_Post_ID"))
+        and all(field_str(output,k) in {"","0"} for k in ("Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
+        and field_str(output,"Output_Caption").replace("\\n","\n")==GANTRY_CAPTION
+        and field_str(output,"Output_Hashtags")==GANTRY_CAPTION.rsplit("\n\n",1)[-1]
+        and tuple(clip.get(k) for k in ("asset_name","media_asset_record_id","source_asset_id","google_drive_file_id"))==GANTRY_CLIP
+        and clip.get("url")==clip.get("src")==GANTRY_URL
+        and str(manifest.get("target_total_frames"))=="300"
+        and field_str(output,"Render_Total_Frames")=="300"
+        and isinstance(actual,list) and len(actual)==1 and isinstance(actual[0],dict)
+        and actual[0].get("url")==actual[0].get("src")==GANTRY_URL
+        and actual[0].get("mediaAssetRecordId")==GANTRY_CLIP[1]
+        and str(actual[0].get("durationFrames"))=="300"
+        and isinstance(own,dict)
+        and (not own or (own.get("fingerprint")==expected
+            and own.get("state") in {"generating","prepared","verified","failed"})))
+
+
 def story_text_for_output(output, parent):
+    if output.get("id")==GANTRY_OUTPUT:
+        if not gantry_story_identity(output,parent):
+            raise StoryVoiceoverError("Exact Gantry Story source revision or reservation changed")
+        return GANTRY_TEXT
     revision = market_story_revision(output, parent)
     if revision:
         return revision["text"]
