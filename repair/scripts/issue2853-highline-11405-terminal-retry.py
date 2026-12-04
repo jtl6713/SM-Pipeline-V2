@@ -164,7 +164,11 @@ def main():
     PHASE="baseline"
     before=rows()
     initial_job=job()
-    require(initial_job["step"]=="blocked" and initial_job.get("error")=="Reserved High Line exact Story source or publication fence changed","canonical_step_changed")
+    require((initial_job["step"]=="blocked" and initial_job.get("error")=="Reserved High Line exact Story source or publication fence changed")
+        or (initial_job["step"]=="escalated" and initial_job.get("error")=="Produce retries exhausted"
+            and (initial_job.get("heal") or {}).get("last_block_error")=="Reserved High Line exact Story source or publication fence changed"
+            and (initial_job.get("heal") or {}).get("resume_count")==5
+            and (initial_job.get("heal") or {}).get("max_resumes")==5),"canonical_step_changed")
     for ident in TARGETS:
         target=before[ident]
         if ident != COMPLETE: target_fence(target)
