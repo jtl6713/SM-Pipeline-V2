@@ -108,3 +108,22 @@ test("#3096 fast receipt path checks recent exact publications on minute cadence
  clock+=60000;await runStagedPublicReceiptRecovery(deps);assert.equal(gets,1);assert.equal(writes,1);
  const unresolved={...mapped,published_at:null,platform_post_url:null,publish_status:"Publishing",output_status:"Approved for Publishing"};assert.equal(homeApprovedCalendarCounts([unresolved],clock).past_due,1);
 });
+
+test("#3096 recent Facebook pending phase rechecks only after two minutes and stops on unknown provider evidence",async()=>{
+ const x={...FBS4_SCOPE[0],n:12002,id:"rec12345678901238",item:"rec12345678901239",video:"3456789012345678",slot:"2026-12-02T23:29:00Z"};
+ const {entry,source}=fbFixture(x);Object.assign(source.row.fields,{Content_Item:[x.item],Output_ID:x.n,Review_Decision_At:x.approval,Scheduled_Post_Date:x.slot,FB_Slideshow_Status:"Reel Processing",Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Status:"Publishing"});
+ entry.row.updated_at=x.slot;
+ for(const finish of [false,true]){
+  const objects=new Map();let clock=fbNow,gets=0,writes=0;
+  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+  const deps={bucket,now:()=>clock,accelerated:true,recentOnly:true,
+   rest:async(q,o)=>{if(o?.method==="PATCH"){writes++;Object.assign(entry.row,o.body);return [entry.row];}return [{airtable_record_id:x.id}];},
+   read:async()=>structuredClone(entry),readSource:async()=>source,lock:async(_,fn)=>fn(),
+   verifyRemote:async()=>{gets++;return gets===1?{verified_public:false,evidence:"fbs4_exact_video_processing"}:finish?{platform:"Facebook",profile_id:x.profile,remote_id:x.video,account_id:"123456789",permalink:"https://www.facebook.com/reel/"+x.video+"/",published_at:x.slot,checked_at:new Date(clock).toISOString(),verified_public:true,verified_delivery:true,ownership_verified:true,evidence:"owned_page_exact_reel_complete_phase_provider_permalink_time"}:{verified_public:false,evidence:"fbs4_authenticated_provider_unavailable"};}};
+  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"unverified_no_write");assert.equal(gets,1);assert.equal(writes,0);
+  clock+=60000;await runStagedPublicReceiptRecovery(deps);assert.equal(gets,1);
+  clock+=60000;const final=await runStagedPublicReceiptRecovery(deps);assert.equal(gets,2);
+  assert.equal(final.status,finish?"verified_public_reconciled":"unverified_no_write");assert.equal(writes,Number(finish));
+  clock+=180000;await runStagedPublicReceiptRecovery(deps);assert.equal(gets,2);
+ }
+});
