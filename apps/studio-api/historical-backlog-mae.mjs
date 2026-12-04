@@ -84,13 +84,14 @@ export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false}={})
    return deny("historical_media_not_ready");
  return {ok:true};
 }
-// #3159: distinct provenance for an original future schedule lacking a typed mirror.
+// #3159: exact original future clock, absent or matching with stale dispatch evidence.
 export const PREDUE_SCOPE="predue_canonical_future";
 export const PREDUE_PROOF_VERSION="3159-predue-qualification-v1",PREDUE_RECEIPT_VERSION="3159-predue-mae-v1",PREDUE_AUTHORIZATION="3159-prevention-owner-directive";
 export function isPreDueQualification(p){return p?.scope_source===PREDUE_SCOPE;}
 function preDueProofValid(p){
  const b=p?.original_history,due=ms(p?.original_scheduled_at),checked=ms(p?.checked_at),approved=ms(p?.original_approval_at);
- if(!isPreDueQualification(p)||p.version!==PREDUE_PROOF_VERSION||p.authorization_scope!==PREDUE_AUTHORIZATION||!Object.hasOwn(p,"original_studio_scheduled_at")||p.original_studio_scheduled_at!==null||
+ if(!isPreDueQualification(p)||p.version!==PREDUE_PROOF_VERSION||p.authorization_scope!==PREDUE_AUTHORIZATION||!Object.hasOwn(p,"original_studio_scheduled_at")||(p.original_studio_scheduled_at!==null&&
+    (typeof p.original_studio_scheduled_at!=="string"||ms(p.original_studio_scheduled_at)!==due))||
     !b||typeof b!=="object"||Array.isArray(b)||b.SM_Factory_Supabase_Approval_Receipt!=null||
     b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
     !Number.isFinite(checked)||!Number.isFinite(due)||!Number.isFinite(approved)||approved>checked||
@@ -99,7 +100,8 @@ function preDueProofValid(p){
     ["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At","Publish_Error_Stage","Publish_Error_Message","Manual_Completion_Status"].some(k=>has(b[k]))||
     Object.entries(b).some(([k,v])=>/attempt_count$/i.test(k)&&has(v)&&!/^0+$/.test(String(v))))return false;
  const d=b.Studio_Publish_Dispatch_At;
- return !has(d)||(Number.isFinite(ms(d))&&ms(d)<=checked-3600000);
+ return (!has(d)||(Number.isFinite(ms(d))&&ms(d)<=checked-3600000))&&
+   (p.original_studio_scheduled_at===null||has(d));
 }
 export function historicalEvidence(entry,nowMs,{committed=false}={}){
  const safe=historicalSafety(entry,nowMs,{allowReleasedStoryRetry:!committed});if(!safe.ok)return safe;
@@ -125,7 +127,7 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
  if(!committed){
    if(receipt||b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
       ms(r.scheduled_post_date)!==ms(p.original_scheduled_at)||
-      (isPreDueQualification(p)?(r.studio_scheduled_at!=null||r.publish_hold_set_at||r.publish_hold_released_at||
+      (isPreDueQualification(p)?((p.original_studio_scheduled_at===null?r.studio_scheduled_at!==null:ms(r.studio_scheduled_at)!==ms(p.original_studio_scheduled_at))||r.publish_hold_set_at||r.publish_hold_released_at||
         ms(r.scheduled_post_date)<=nowMs+10*60000):ms(r.scheduled_post_date)>=nowMs)||
       nowMs-ms(p.checked_at)>24*3600000)return deny("historical_original_slot_or_audit_expired");
    return {ok:true,proof:p};
