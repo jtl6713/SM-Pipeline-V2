@@ -182,6 +182,17 @@ def main():
     from integrations.google_drive import GoogleDriveClient
     from integrations.r2_upload import R2UploadClient
     PHASE="asset_drive_client"
+    # Protected Ops is a different process from the healthy Runner and may
+    # inherit PORT as a nonnumeric binding. load_settings parses it even for
+    # non-listening Drive/R2 clients. Use the already verified local Runner
+    # port only in this one-shot child; never write .env or restart services.
+    try:
+        int(os.environ.get("PORT","3350"))
+    except ValueError:
+        os.environ["PORT"]="3350"
+        print("GANTRY2853_CHILD_PORT_NORMALIZED",flush=True)
+    from config import load_settings
+    load_settings.cache_clear()
     drive=GoogleDriveClient()
     PHASE="asset_drive_metadata"
     meta=drive.get_file(DRIVE,fields="id,mimeType,size,trashed")
