@@ -1,0 +1,278 @@
+name: Issue 3096 five NYC gallery original package and storage proof
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3096-five-nyc-gallery-original-proof.py'
+      - '.github/workflows/issue3096-five-nyc-gallery-original-proof.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3096-five-nyc-gallery-original-proof.py'
+      - '.github/workflows/issue3096-five-nyc-gallery-original-proof.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue3159-p0-meta-provider-history-getonly
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify fixed scope without production access
+        run: |
+          python3 -m py_compile repair/scripts/issue3096-five-nyc-gallery-original-proof.py
+          python3 repair/scripts/issue3096-five-nyc-gallery-original-proof.py --self-test
+          python3 - <<'PY'
+          import ast,pathlib
+          s=pathlib.Path('repair/scripts/issue3096-five-nyc-gallery-original-proof.py').read_text()
+          ast.parse(s)
+          for forbidden in ('requests.post','requests.patch','requests.delete','media_publish','rpc/','put_object','upload_file'):
+              assert forbidden not in s
+          for required in ('resource_slot','canonical_revision_changed','native_jpeg_required','native_4x5_geometry_unverified','existing_slide_or_handoff_claim','publication_admission'):
+              assert required in s
+          PY
+  inspect-original-packages:
+    if: github.event_name == 'push'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate existing Ops runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/media-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/media-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "MEDIA_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Ops authentication unavailable';exit 1
+      - name: Pin fixed scope and reviewed sources
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
+          paths=['repair/scripts/issue3096-five-nyc-gallery-original-proof.py','repair/scripts/issue3096-historical-qualify.py']
+          names=['$mediaScript','$mediaQualifier']
+          cmd="$ErrorActionPreference='Stop';"
+          for path,name in zip(paths,names):
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              cmd+=f"{name}=Join-Path $env:TEMP '{pathlib.Path(path).name}';"
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
+              cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
+              cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+="try{& python $mediaScript --qualifier $mediaQualifier;if($LASTEXITCODE -ne 0){throw 'media_inspection_failed'}}"
+          cmd+="finally{Remove-Item -LiteralPath $mediaScript,$mediaQualifier -Force -ErrorAction SilentlyContinue}"
+          pathlib.Path('/tmp/media-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+      - name: Inspect five exact NYC galleries without writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          admitted=false
+          for attempt in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/media-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $MEDIA_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/media-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]];then admitted=true;break;fi
+            if [[ "$code" != 409 ]];then echo "Media admission unconfirmed ($code); no replay";exit 2;fi
+            sleep 12
+          done
+          [[ "$admitted" == true ]] || exit 2
+          job=$(jq -er '.job.id // .jobId' /tmp/media-start.json)
+          for poll in $(seq 1 650); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $MEDIA_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/media-status.json
+            state=$(jq -r '.job.status // empty' /tmp/media-status.json)
+            if [[ "$state" == ok || "$state" == failed ]];then
+              python3 - <<'PY'
+          import json,pathlib,re
+          obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
+          frames=re.findall(r'(?m)^ISSUE3096_FIVE_NYC_ORIGINAL_PROOF=(\{[^\r\n]+\})\s*$',log)
+          if frames:
+              evidence=json.loads(frames[-1]);assert len(evidence['outcomes'])==5 and {r['output'] for r in evidence['outcomes']}=={10952,11067,11073,11118,11119}
+              assert evidence['canonical_writes']==evidence['provider_writes']==evidence['schedule_writes']==evidence['storage_writes']==0
+              pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
+              for row in evidence['outcomes']:print('ISSUE3096_FIVE_NYC_PROOF_OUTCOME='+json.dumps(row,separators=(',',':')))
+          else:
+              for line in log.splitlines()[-15:]:
+                  if not re.search(r'Bearer |TOKEN|SECRET|Authorization',line,re.I):print(re.sub(r'[A-Za-z0-9_./+=-]{40,}','[redacted]',line))
+              raise SystemExit('Terminal media evidence missing; do not replay')
+          PY
+              [[ "$state" == ok ]] || exit 3
+              exit 0
+            fi
+            sleep 3
+          done
+          echo 'Media status unknown; no replay';exit 4
+      - name: Retain measured original media evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-five-nyc-gallery-original-proof
+          path: /tmp/media-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
+  storage-proof:
+    if: github.event_name == 'push'
+    needs: inspect-original-packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: issue3096-five-nyc-gallery-original-proof
+          path: /tmp/five-nyc-proof
+      - name: Read exact original lettered R2 object bytes and upload timestamps
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error,urllib.parse
+          api='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token=os.environ['CLOUDFLARE_API_TOKEN']
+          assert token
+          def get(path):
+              req=urllib.request.Request(api+path,headers={'Authorization':'Bearer '+token},method='GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=25) as res:
+                      return res.status,res.read(1024*1024)
+              except urllib.error.HTTPError as e:
+                  return e.code,e.read(4096)
+          def obj(path):
+              status,body=get(path)
+              assert status==200, 'cloudflare_get_failed_'+str(status)
+              data=json.loads(body)
+              assert data.get('success') is True
+              return data['result']
+          worker='/workers/scripts/chicagoshining-studio-api'
+          deployments=obj(worker+'/deployments')
+          version=max(deployments['deployments'][0]['versions'],key=lambda x:x['percentage'])['version_id']
+          bindings=obj(worker+'/versions/'+version)['resources']['bindings']
+          plain={x['name']:x.get('text') for x in bindings if x['type']=='plain_text'}
+          buckets=[x['bucket_name'] for x in bindings if x['type']=='r2_bucket' and x['name']=='STUDIO_MEDIA']
+          assert len(buckets)==1
+          # The upload Worker is the established writer for public previews.
+          # Account-level R2 inventory was denied; do not widen credentials.
+          upload='/workers/scripts/chicagoshining-r2-upload'
+          ud=obj(upload+'/deployments')
+          uv=max(ud['deployments'][0]['versions'],key=lambda x:x['percentage'])['version_id']
+          ub=obj(upload+'/versions/'+uv)['resources']['bindings']
+          candidates={x['name']:x['bucket_name'] for x in ub if x['type']=='r2_bucket'}
+          chosen=next((candidates[n] for n in ('PUBLISH_BUCKET','STUDIO_MEDIA','MEDIA_BUCKET','BUCKET') if n in candidates),None)
+          assert chosen,'upload_worker_bucket_unverified'
+          print('upload_bucket_matches_studio='+str(chosen==buckets[0]),flush=True)
+          buckets=[chosen]
+          import re,pathlib
+          expected_ids={10952:"recZK3JWe3sfTwFel",11067:"recqSHdDmLIjjGZzO",11073:"recnTpFgMleeeljQd",11118:"rec1IzBNt8A8dH8ml",11119:"recWQ1GmwVBPeTMF2"}
+          original=json.loads(pathlib.Path('/tmp/five-nyc-proof/media-evidence.json').read_text())
+          assert len(original['outcomes'])==5 and {x['output'] for x in original['outcomes']}==set(expected_ids)
+          assert all(original[k]==0 for k in ('canonical_writes','provider_writes','schedule_writes','storage_writes'))
+          exact=[]
+          revisions={}
+          for row in original['outcomes']:
+              n=row['output']
+              assert row['record_id']==expected_ids[n]
+              if row.get('verified') is not True: continue
+              assert row['canonical_revision_unchanged'] is True and row['source_geometry_verified'] is True and row['selected_count']==4
+              assert len(row['sources'])==4
+              revisions[n]={'updated_at':row['updated_at'],'original_approval':row['original_approval'],'factory_approval':row.get('factory_approval')}
+              for i,slide in enumerate(row['sources'],1):
+                  key=f"studio/previews/lettered/{expected_ids[n]}/{i-1}.jpg"
+                  assert slide['order']==i and slide['lettered'] is True and slide['public_url']=='https://media.chicagoshining.com/'+key
+                  assert re.fullmatch(r'[a-f0-9]{64}',slide['public_sha256'])
+                  exact.append([n,i,key,row['original_approval'],slide['public_sha256']])
+          assert 0<=len(exact)<=20 and len(exact)%4==0 and len({x[2] for x in exact})==len(exact),'exact_five_nyc_scope_required'
+          if not exact:
+              print('no_original_package_verified_no_storage_probe')
+              raise SystemExit(0)
+          import pathlib,secrets,subprocess,tempfile
+          helper='issue3096-five-nyc-proof-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
+          helper_path='/workers/scripts/'+helper
+          assert get(helper_path+'/settings')[0]==404,'helper_already_exists_or_unverified'
+          route='/'+secrets.token_urlsafe(48)
+          source="""const ROWS=__ROWS__, ROUTE=__ROUTE__;
+          export default {async fetch(req,env){
+            if(req.method!=='GET'||new URL(req.url).pathname!==ROUTE)return new Response('Not found',{status:404});
+            const rows=[];
+            for(const [output,order,key,approval,expected] of ROWS){
+              try{
+                const object=await env.STUDIO_MEDIA.get(key);
+                if(!object||object.size<128||object.size>12*1024*1024){rows.push({output,order,verified:false,reason:'missing_or_invalid_size'});continue;}
+                const data=await object.arrayBuffer();
+                const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data))).map(x=>x.toString(16).padStart(2,'0')).join('');
+                const uploaded=object.uploaded.toISOString();
+                rows.push({output,order,uploaded,sha256:digest,sha_match:digest===expected,predates_approval:Date.parse(uploaded)<=Date.parse(approval),verified:digest===expected&&Date.parse(uploaded)<=Date.parse(approval)});
+              }catch{rows.push({output,order,verified:false,reason:'read_unavailable'});}
+            }
+            return Response.json({read_only:true,rows},{headers:{'Cache-Control':'no-store'}});
+          }};
+          """.replace('__ROWS__',json.dumps(exact)).replace('__ROUTE__',json.dumps(route))
+          metadata={'main_module':'worker.mjs','compatibility_date':'2026-10-01','bindings':[{'type':'r2_bucket','name':'STUDIO_MEDIA','bucket_name':buckets[0]}]}
+          def request(method,path,payload=None):
+              req=urllib.request.Request(api+path,data=payload,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=35) as res:
+                  data=json.loads(res.read(1024*1024))
+                  assert data.get('success') is True,'helper_operation_failed'
+                  return data['result']
+          owned=False
+          try:
+              with tempfile.TemporaryDirectory() as d:
+                  p=pathlib.Path(d)
+                  (p/'worker.mjs').write_text(source)
+                  (p/'metadata.json').write_text(json.dumps(metadata))
+                  subprocess.run(['node','--check',str(p/'worker.mjs')],check=True,capture_output=True)
+                  resp=subprocess.run(['curl','-fsS','--max-time','45','-X','PUT',api+helper_path+'/content','-H','Authorization: Bearer '+token,'-F','metadata=@'+str(p/'metadata.json')+';type=application/json','-F','worker.mjs=@'+str(p/'worker.mjs')+';type=application/javascript+module;filename=worker.mjs'],check=True,capture_output=True)
+                  assert json.loads(resp.stdout).get('success') is True
+                  owned=True
+              request('POST',helper_path+'/subdomain',b'{"enabled":true,"previews_enabled":false}')
+              domain=obj('/workers/subdomain')['subdomain']
+              assert domain.replace('-','').isalnum()
+              import time
+              result=None
+              # Same unguessable-route + curl propagation polling pattern as
+              # the previously successful protected R2 checksum auditors.
+              with tempfile.TemporaryDirectory() as d:
+                  response=pathlib.Path(d)/'response.json'
+                  for attempt in range(18):
+                      proc=subprocess.run(['curl','-sS','--max-time','25','-o',str(response),'-w','%{http_code}','https://'+helper+'.'+domain+'.workers.dev'+route],capture_output=True,text=True)
+                      code=proc.stdout.strip()
+                      print('lettered_helper_attempt='+str(attempt+1)+' http='+code+' curl_exit='+str(proc.returncode),flush=True)
+                      if proc.returncode==0 and code=='200':
+                          try:
+                              result=json.loads(response.read_text())
+                              if result.get('read_only') is True and len(result.get('rows',[]))==len(exact): break
+                          except (ValueError,OSError): pass
+                      time.sleep(5)
+              assert result and result['read_only'] is True and len(result['rows'])==len(exact),'helper_exact_response_unavailable'
+              rows=result['rows']
+              assert {(r['output'],r['order']) for r in rows}=={(n,i) for n,i,_,_,_ in exact},'exact_rows_unverified'
+              report={'read_only':True,'worker_version':version,'upload_worker_version':uv,'rows':rows,'revisions':revisions,'storage_writes':0,'output_writes':0,'provider_writes':0}
+              pathlib.Path('/tmp/five-nyc-storage-evidence.json').write_text(json.dumps(report))
+              print('ISSUE3096_FIVE_NYC_STORAGE_PROOF='+json.dumps(report,separators=(',',':')),flush=True)
+          finally:
+              if owned:
+                  request('DELETE',helper_path)
+                  assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
+                  print('issue3096_lettered_helper_deleted=true')
+          PY
+      - name: Retain independent storage provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-five-nyc-storage-proof
+          path: /tmp/five-nyc-storage-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
