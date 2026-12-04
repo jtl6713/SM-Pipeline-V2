@@ -126,7 +126,7 @@ def main():
         and all(h.get(k)==0 for k in ("remotionActiveRenders","remotionPreparingJobs","remotionQueuedRenders","remotionInFlightJobs")),"renderer_busy")
     def idle_governor(w):
         return (w.get("ok") is True and w.get("enabled") is True
-            and w.get("database_circuit_phase")=="closed" and w.get("max_jobs") in (2,3)
+            and w.get("database_circuit_phase") in ("closed","half_open") and w.get("max_jobs") in (2,3)
             and w.get("admission_paused") is False and w.get("smv1_maintenance_active") is False
             and all(w.get(k)==0 for k in ("active_jobs","queued_jobs","active_worker_heavy"))
             and sum(w.get("active_resource_slots",{}).values())==0)
@@ -143,10 +143,11 @@ def main():
         time.sleep(10)
         w=work()
     report_governor(w)
-    require(idle_governor(w),"governor_not_idle_closed")
+    require(idle_governor(w),"governor_not_idle_probe_eligible")
     h=get(REMOTION+"/health")
     require(h.get("ok") is True and h.get("remotionMaxConcurrent")==1
         and all(h.get(k)==0 for k in ("remotionActiveRenders","remotionPreparingJobs","remotionQueuedRenders","remotionInFlightJobs")),"renderer_busy_after_wait")
+    initial_phase=w["database_circuit_phase"]
     paused=w["paused_jobs"]
     require(paused>=1 and queue_state()==([("paused",)],0,0),"queue_not_exactly_idle")
     # Check persisted I1 spool without claiming/recovering unrelated work.
@@ -173,7 +174,7 @@ def main():
     PHASE="pre_submit"
     require(rows()==before and job()["step"]=="render" and queue_state()==([("paused",)],0,0),"baseline_drift")
     w=work()
-    require(idle_governor(w) and w.get("paused_jobs")==paused,"governor_drift")
+    require(idle_governor(w) and w.get("database_circuit_phase")==initial_phase and w.get("paused_jobs")==paused,"governor_drift")
     # Permanent receipt before the single POST. A failure or timeout is not
     # permission to retry; reconcile actual state before any new authorization.
     marker=BASE/"issue2853-highline-resume-once.json"
@@ -192,7 +193,9 @@ def main():
     for _ in range(75):
         time.sleep(5)
         w=work(); current=rows(); j=job()
-        require(w.get("database_circuit_phase")=="closed","post_submit_circuit")
+        require(w.get("database_circuit_phase") in ("closed","half_open") and w.get("active_jobs",99)<=1
+            and w.get("queued_jobs",99)<=1 and w.get("active_worker_heavy",99)==0
+            and w.get("paused_jobs") in (paused-1,paused),"post_submit_circuit")
         require(all(current[i]==before[i] for i in SIBLINGS),"approved_sibling_mutated")
         for ident in TARGETS: target_fence(current[ident])
         require(j["step"] not in ("blocked","escalated"),"producer_blocked")
