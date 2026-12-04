@@ -29,11 +29,11 @@ jobs:
           from pathlib import Path
           t=Path('repair/scripts/issue2853-highline-11405-terminal-retry.py').read_text()
           ast.parse(t)
-          assert t.count('requests.post(')==1 and t.count('requests.patch(')==1
-          assert 'terminal_renderer()' in t and 'FAILED_JOB' in t and 'exact_rearm_cas_failed' in t
+          assert t.count('requests.post(')==1 and 'requests.patch(' not in t
+          assert 'terminal_renderer()' in t and 'FAILED_JOB' in t and 'terminal_rearm_marker_changed' in t
           assert 'LOCAL+"/jobs/studio-produce/resume"' in t
           assert 'marker.open("x"' in t and 'mode=ro' in t
-          for token in ('requests.put','requests.delete','/publish-now','UPDATE producer_jobs','DELETE FROM','synthesize_voiceover'):
+          for token in ('requests.patch','requests.put','requests.delete','/publish-now','UPDATE producer_jobs','DELETE FROM','synthesize_voiceover'):
               assert token not in t
           assert all(str(n) in t for n in (11404,11405))
           assert 'all(current[i]==before[i] for i in SIBLINGS|{COMPLETE})' in t
