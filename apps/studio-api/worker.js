@@ -4914,10 +4914,26 @@ export default {
               await recordGalleryHealth(env.STUDIO_MEDIA,{status:"unavailable"},galleryObservedAt).catch(()=>{});
             }));
         }
-        // Stage 3A: preserve independent exact existing receipt reconciliation.
-        if (collectorMinute % 5 === 4) {
-          ctx.waitUntil(studioPublicationRecoveryCron(env, { stagedPublicReceipts: true })
-            .then(result=>console.info("3159 staged public receipt reconciliation",JSON.stringify(result)))
+        // #3096: poll exact recent saved provider IDs every minute; preserve
+        // the five-minute historical fallback and one immutable minute budget.
+        if (!recoverySupabaseCircuitOpen()) {
+          ctx.waitUntil(studioPublicationRecoveryCron(env, { stagedPublicReceipts: true, accelerated:true, recentOnly:collectorMinute % 5 !== 4 })
+            .then(async result=>{
+              console.info("3159 staged public receipt reconciliation",JSON.stringify(result));
+              if(result.status!=="verified_public_reconciled"||recoverySupabaseCircuitOpen())return;
+              // Only a verified canonical commit triggers a fresh projection.
+              // Existing Home generation protection/leases remain authoritative.
+              const refreshes=await Promise.allSettled([
+                refreshStudioProfilesOverviewSnapshot(env,null),
+                (async()=>{
+                  const rows=await dashboardActiveProfiles(env,{activeOnly:true,limit:100});
+                  if(!Array.isArray(rows)||!rows.length||rows.length>20)throw Error("profile_scope_unavailable");
+                  const profiles=rows.map(p=>{const m=mapDashboardProfile(p);return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};});
+                  return refreshDashboardCache(env,profiles,{force:true});
+                })(),
+              ]);
+              console.info("3096 publication completion refresh",JSON.stringify({output:result.output,overview:refreshes[0].status,dashboard:refreshes[1].status}));
+            })
             .catch(()=>console.warn("3159 staged public receipt reconciliation unavailable")));
         }
         // Stage 2: restore only bounded non-publishing maintenance. Spread
