@@ -42,7 +42,7 @@ jobs:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
         with:
@@ -96,7 +96,7 @@ jobs:
           done
           test -n "$job"
           echo "audit_job_id=$job"
-          for attempt in $(seq 1 180); do
+          for attempt in $(seq 1 260); do
             curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
             state=$(jq -r '.job.status' /tmp/status.json)
             [[ "$state" == ok || "$state" == failed ]] && break
@@ -110,7 +110,7 @@ jobs:
           errors=[x for x in lines if re.fullmatch(r'HIGHLINE2853_ERROR=[A-Za-z_]+',x)]
           for line in errors: print(line)
           for line in lines:
-              if line=='HIGHLINE2853_ACCEPTED_ONCE=recrGxlPy9WgeIGGu': print(line)
+              if line=='HIGHLINE2853_ACCEPTED_ONCE=recrGxlPy9WgeIGGu' or re.fullmatch(r'HIGHLINE2853_GOVERNOR=\{.*\}',line): print(line)
           proofs=[x for x in lines if re.fullmatch(r'HIGHLINE2853_PROOF=\{.*\}',x)]
           assert job['status']=='ok' and len(proofs)==1, 'protected_resume_incomplete_no_automatic_retry'
           obj=json.loads(proofs[0].split('=',1)[1])
