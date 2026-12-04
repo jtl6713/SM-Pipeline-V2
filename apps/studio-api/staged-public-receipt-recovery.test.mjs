@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stagedReceiptPatch,runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
+import { stagedReceiptPatch,runStagedPublicReceiptRecovery,stagedReceiptSource } from "./staged-public-receipt-recovery.mjs";
+import {verifyAuthenticatedInstagramReceipt} from "./exception-recovery-authenticated-receipt.mjs";
 import {homeApprovedCalendarCounts} from "./home-approved-calendar-counts.mjs";
 import {reconcileExceptionCensus} from "./exception-recovery-counts.mjs";
 import {FBS4_SCOPE,verifyExactFbs4Receipt,exactFbs4Patch} from "./fbs4-exact-receipt-3096.mjs";
@@ -126,4 +127,43 @@ test("#3096 recent Facebook pending phase rechecks only after two minutes and st
   assert.equal(final.status,finish?"verified_public_reconciled":"unverified_no_write");assert.equal(writes,Number(finish));
   clock+=180000;await runStagedPublicReceiptRecovery(deps);assert.equal(gets,2);
  }
+});
+
+test("#3096 stalled Reel candidate requires exact account membership, never a new provider operation",async()=>{
+ const {entry,source}=fixture(),media="18119370782139610";
+ entry.row.platform_output_type="Instagram Reel";
+ entry.row.scheduled_post_date=new Date(now-3600000).toISOString();
+ entry.row.error_messages={Platform_Media_ID:media,Publish_Error_Stage:"RESCUE_SKIP",Publish_Error_Message:"skipped: container_in_progress"};
+ source.row.fields.Platform_Output_Type="Instagram Reel";
+ delete source.row.fields.IG_Carousel_Published_Media_ID;
+ source.row.fields.Platform_Media_ID=media;
+ const verifiedSource=stagedReceiptSource(entry,source);
+ assert.equal(verifiedSource.fields.Platform_Post_ID,media);
+ assert.equal(source.row.fields.Platform_Post_ID,undefined);
+ const settings={META_GRAPH_API_ACCESS_TOKEN:"fixture"};
+ for(const member of [false,true]){
+  const objects=new Map();let gets=0,writes=0;
+  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+  const candidate=structuredClone(entry);
+  const deps={bucket,now:()=>now,rest:async(q,o)=>{
+   if(o?.method==="PATCH"){writes++;Object.assign(candidate.row,o.body);return [candidate.row];}
+   if(q.includes("platform=eq.Facebook"))return [];
+   assert.ok(q.includes("error_messages->>Platform_Media_ID.not.is.null"));
+   return [{airtable_record_id:id}];},
+   read:async()=>structuredClone(candidate),readSource:async()=>source,lock:async(_,fn)=>fn(),
+   verifyRemote:async row=>verifyAuthenticatedInstagramReceipt(row,{settings,expectedAccountId:"123456789",now:()=>now,fetcher:async(url,opts)=>{
+    gets++;assert.equal(opts.method,"GET");assert.match(new URL(url).pathname,/\/123456789\/media$/);
+    return {ok:true,status:200,json:async()=>({data:member?[{id:media,permalink:"https://www.instagram.com/reel/abc/",timestamp:new Date(now-2000).toISOString(),media_type:"VIDEO"}]:[]})};}})};
+  const result=await runStagedPublicReceiptRecovery(deps);
+  assert.equal(result.status,member?"verified_public_reconciled":"unverified_no_write");
+  assert.equal(gets,1);assert.equal(writes,Number(member));
+  assert.equal(source.row.fields.Platform_Post_ID,undefined);
+  if(member)assert.equal(candidate.row.error_messages.SM_3159_Verified_Public_Receipt.remote_id,media);
+ }
+ for(const change of [{platform_output_type:"Instagram Story"},{publish_status:"Ready to Publish"},{do_not_publish:true},{review_status:"Rejected"},
+   {error_messages:{...entry.row.error_messages,Platform_Media_ID:"999999999"}},{error_messages:{...entry.row.error_messages,Publish_Error_Message:"different"}}]){
+  assert.equal(stagedReceiptSource({...entry,row:{...entry.row,...change}},source),source.row);
+ }
+ const conflict={...source,row:{...source.row,fields:{...source.row.fields,Platform_Post_ID:"999999999"}}};
+ assert.equal(stagedReceiptSource(entry,conflict),conflict.row);
 });
