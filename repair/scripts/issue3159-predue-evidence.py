@@ -62,15 +62,18 @@ def worklist(rows,now,limit=12):
     actionable=sorted((r for r in candidates if corrective_candidate(r,now,deadline(r))),
                       key=lambda r:(deadline(r),r.get("airtable_record_id") or ""))
     repair_first=actionable[:max(1,limit//2)] if limit>0 else []
+    actionable_ids={id(r) for r in actionable}
     selected={id(r) for r in repair_first}
     # Preserve bounded diagnostic coverage, including otherwise ineligible
     # imminent risks; rotate every 15-minute cycle instead of every hour.
+    # If fewer diagnostic candidates exist, fill the remainder with repairs.
     result=list(repair_first)
     for lo,hi in [(0,2),(2,24),(24,48)]:
-        group=[r for r in candidates if id(r) not in selected and lo*3600<deadline(r)-now<=hi*3600]
+        group=[r for r in candidates if id(r) not in actionable_ids and lo*3600<deadline(r)-now<=hi*3600]
         if group:
             k=(int(now//900)*7)%len(group)
             result.extend(group[k:]+group[:k])
+    result.extend(r for r in actionable if id(r) not in selected)
     return result[:limit]
 
 def record_heartbeat(q,args,observed,state,selected=None,inspected=None,writes=None):
@@ -262,6 +265,9 @@ if __name__=="__main__":
         assert all(r in blocked for r in chosen[6:])
         assert worklist(blocked,at)==worklist(blocked,at)
         assert len(worklist(blocked+actionable,at,limit=0))==0
+        assert worklist(actionable,at)==actionable
+        assert len(worklist(blocked[:1]+actionable,at))==12
+        assert blocked[0] in worklist(blocked[:1]+actionable,at)
         assert route("known_remote_or_active_operation")=="provider_reconciliation"
         event={"workflow_run":"42","source_commit":"a"*40,"phase":"finished","state":"complete","observed_at":slot,"recorded_at":slot,"selected":0,"inspected":0,"qualification_writes":0}
         t0=q.stamp(slot)
