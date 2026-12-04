@@ -181,23 +181,31 @@ def main():
         and asset["metadata"].get("time_of_day")=="Golden Hour","asset_authority_changed")
     from integrations.google_drive import GoogleDriveClient
     from integrations.r2_upload import R2UploadClient
+    PHASE="asset_drive_client"
     drive=GoogleDriveClient()
+    PHASE="asset_drive_metadata"
     meta=drive.get_file(DRIVE,fields="id,mimeType,size,trashed")
     require(meta["id"]==DRIVE and not meta.get("trashed") and meta.get("mimeType")=="image/jpeg"
         and 0<int(meta.get("size",0))<=8*1024*1024,"asset_file_identity")
+    PHASE="asset_drive_bytes"
     raw,mime=drive.download_file(DRIVE,timeout=40)
     require(len(raw)==int(meta["size"]) and mime.split(";")[0]=="image/jpeg","asset_file_read")
+    PHASE="asset_decode"
     with tempfile.TemporaryDirectory(prefix="2853-gantry-image-") as d:
         path=Path(d)/"source.jpg";path.write_bytes(raw)
-        info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(path)],timeout=20))
+        result=subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(path)],timeout=20)
+        info=json.loads(result.decode("utf-8-sig"))
         st=info["streams"][0]
         require(st["codec_name"]=="mjpeg" and abs(st["width"]/st["height"]-9/16)<0.01,"asset_portrait_contract")
         subprocess.run(["ffmpeg","-nostdin","-v","error","-xerror","-i",str(path),"-frames:v","1","-f","null",os.devnull],check=True,timeout=20)
+    PHASE="asset_existing_preview"
     existing=bounded(URL,8*1024*1024)
     if existing is None:
+        PHASE="asset_preview_upload"
         R2UploadClient().put_object(KEY,raw,"image/jpeg")
     else:
         require(existing==raw,"staged_asset_collision")
+    PHASE="asset_preview_readback"
     require(bounded(URL,8*1024*1024)==raw,"staged_asset_readback")
     print("GANTRY2853_ASSET="+json.dumps({"asset":ASSET_NAME,"sha256":hashlib.sha256(raw).hexdigest(),"width":st["width"],"height":st["height"]}),flush=True)
     PHASE="exact_rearm"
