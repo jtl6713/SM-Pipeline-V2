@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,preduePriorReservation} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives,shouldDrainExpiredProofs} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -538,4 +538,15 @@ test("stale historical proof archive admits only unchanged overdue original evid
  for(const mutate of [x=>x.studio_scheduled_at="2026-11-20T12:01:00Z",x=>x.output_caption="changed",x=>x.error_messages.Publish_Attempt_Count=3,x=>x.error_messages[HISTORICAL_RECEIPT]={state:"pending_commit"},x=>x.error_messages[HISTORICAL_PROOF].scope_source="unknown",x=>x.error_messages[HISTORICAL_PROOF].technical.full_decode=false]){
  const y=structuredClone(r);mutate(y);assert.equal(unusedExpiredPreDueQualification(entry(y),later),false);
  }
+});
+
+
+test("expired proof archive gets alternating recovery ticks even when future bookings remain",()=>{
+ const future={entry:entry(fixture())};future.entry.row.scheduled_post_date=new Date(at+3600000).toISOString();
+ const overdue={entry:entry(fixture())},expired=["a","b"];
+ assert.equal(shouldDrainExpiredProofs([future],expired,100,at),true);
+ assert.equal(shouldDrainExpiredProofs([future],expired,101,at),false);
+ assert.equal(shouldDrainExpiredProofs([overdue,future],expired,100,at),false);
+ assert.equal(shouldDrainExpiredProofs([],expired,101,at),true);
+ assert.equal(shouldDrainExpiredProofs([future],[],100,at),false);
 });
