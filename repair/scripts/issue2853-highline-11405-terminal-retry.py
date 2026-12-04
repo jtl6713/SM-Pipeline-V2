@@ -166,7 +166,8 @@ def main():
     initial_job=job()
     require(initial_job["step"]=="blocked" and initial_job.get("error")=="Reserved High Line exact Story source or publication fence changed","canonical_step_changed")
     for ident in TARGETS:
-        target=before[ident]; target_fence(target)
+        target=before[ident]
+        if ident != COMPLETE: target_fence(target)
         require(receipt(target).get("state")=="verified" and receipt(target).get("sha256")==NARRATION_SHA,"verified_narration_changed")
     target=before[FAILED]
     require(target["render_status"]=="Failed" and target["output_status"]=="In Production"
@@ -175,7 +176,7 @@ def main():
         and (target.get("error_messages") or {}).get("Remotion_Status_URL")=="https://render.chicagoshining.com/status/"+FAILED_JOB,
         "failed_revision_changed")
     complete=before[COMPLETE]
-    require(complete["render_status"]=="Rendered" and complete["output_status"]=="Ready for Review"
+    require(complete["render_status"]=="Rendered" and complete["output_status"]=="Approved for Publishing" and complete["review_status"]=="Approved"
         and complete.get("final_file_url") and complete.get("studio_preview_url")
         and (complete.get("error_messages") or {}).get("Studio_Media_Contract_Receipt_JSON"),
         "completed_story_changed")
@@ -194,7 +195,7 @@ def main():
         and before[i]["render_status"]=="Rendered" and before[i].get("final_file_url") and before[i].get("thumbnail_url")
         for i in SIBLINGS),"approved_sibling_changed")
     require("reserved_highline_identity" in (BASE/"studio_produce"/"story_voiceover.py").read_text(encoding="utf-8")
-        and "_exact_highline_reserved_scope" in (BASE/"studio_produce"/"steps.py").read_text(encoding="utf-8"),
+        and "Approved High Line Story narration changed" in (BASE/"studio_produce"/"steps.py").read_text(encoding="utf-8"),
         "deployed_recovery_source_missing")
     PHASE="pre_submit"
     require(rows()==before and job()==initial_job and queue_state()==initial_queue,"baseline_drift")
@@ -247,7 +248,7 @@ def main():
             and w.get("queued_jobs",99)<=1 and w.get("active_worker_heavy",99)==0
             and w.get("paused_jobs") in (paused-1,paused),"post_submit_circuit")
         require(all(current[i]==before[i] for i in SIBLINGS|{COMPLETE}),"completed_sibling_mutated")
-        for ident in TARGETS: target_fence(current[ident])
+        target_fence(current[FAILED])
         require(j["step"] not in ("blocked","escalated"),"producer_blocked")
         if j["step"]=="done":
             after=current; break
@@ -256,8 +257,9 @@ def main():
     proofs=[]
     checksums=set()
     for ident,(n,date) in TARGETS.items():
-        row=after[ident]; target_fence(row)
-        require(row["output_status"]=="Ready for Review" and row["render_status"]=="Rendered"
+        row=after[ident]
+        if ident != COMPLETE: target_fence(row)
+        require(row["output_status"]==("Approved for Publishing" if ident==COMPLETE else "Ready for Review") and row["render_status"]=="Rendered"
             and row.get("final_file_url") and row.get("remotion_job_id"),"factory_state_unverified")
         rec=receipt(row)
         checksums.add(rec["sha256"])
@@ -283,7 +285,7 @@ def main():
     require(len(checksums)==1,"sibling_narration_mismatch")
     PHASE="final_readback"
     require(rows()==after and job()["step"]=="done" and work().get("database_circuit_phase")=="closed","final_readback_changed")
-    print("HIGHLINE11405_PROOF="+json.dumps({"outputs":proofs,"sibling_records_unchanged":4,"circuit":"closed",
+    print("HIGHLINE11405_PROOF="+json.dumps({"outputs":proofs,"sibling_records_unchanged":5,"circuit":"closed",
         "reservation_dates_unchanged":True,"approval_required":True}),flush=True)
 
 if __name__=="__main__":
