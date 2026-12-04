@@ -1,4 +1,4 @@
-"""Read-only exact original Meta gallery proof for seven missing-link #3096 outputs.
+"""Read-only exact original Meta gallery proof for two missing-manifest #3096 outputs.
 No canonical, storage, scheduling or provider writes. Original approval is not reissued.
 """
 import argparse,importlib.util,io,json,os,re,sys
@@ -10,53 +10,20 @@ TARGETS=[
         "output": 10889,
         "record_id": "recxRQboMpZuig6Cb",
         "platform": "Instagram",
+        "profile_id": "recgtK8Z7eNADNtVy",
         "approval": "2026-11-21T16:00:29.219Z",
-        "profile_id": "recgtK8Z7eNADNtVy"
+        "request_id": "rec8JA6CPgUMS0xKS"
     },
     {
         "output": 10893,
         "record_id": "recHe3uCIGGgfmXPm",
         "platform": "Instagram",
+        "profile_id": "recgtK8Z7eNADNtVy",
         "approval": "2026-11-21T16:00:27.501Z",
-        "profile_id": "recgtK8Z7eNADNtVy"
-    },
-    {
-        "output": 10952,
-        "record_id": "recZK3JWe3sfTwFel",
-        "platform": "Facebook",
-        "approval": "2026-11-23T03:01:26.394Z",
-        "profile_id": "recgtK8Z7eNADNtVy"
-    },
-    {
-        "output": 11067,
-        "record_id": "recqSHdDmLIjjGZzO",
-        "platform": "Instagram",
-        "approval": "2026-11-23T03:00:36.372Z",
-        "profile_id": "recgtK8Z7eNADNtVy"
-    },
-    {
-        "output": 11073,
-        "record_id": "recnTpFgMleeeljQd",
-        "platform": "Instagram",
-        "approval": "2026-11-22T06:31:42.904Z",
-        "profile_id": "recgtK8Z7eNADNtVy"
-    },
-    {
-        "output": 11118,
-        "record_id": "rec1IzBNt8A8dH8ml",
-        "platform": "Instagram",
-        "approval": "2026-11-23T02:31:22.262Z",
-        "profile_id": "recgtK8Z7eNADNtVy"
-    },
-    {
-        "output": 11119,
-        "record_id": "recWQ1GmwVBPeTMF2",
-        "platform": "Facebook",
-        "approval": "2026-11-23T02:31:20.108Z",
-        "profile_id": "recgtK8Z7eNADNtVy"
+        "request_id": "recBiDsEj1JVat2pR"
     }
 ]
-SCOPE={10889,10893,10952,11067,11073,11118,11119}
+SCOPE={10889,10893}
 
 def require(ok,reason):
     if not ok: raise ValueError(reason)
@@ -83,8 +50,24 @@ def ordered(r):
         seen.add(url)
     return clips
 
+def recovered_original_order(r,pr):
+    # Independently preserved preapproval master/variant records must agree
+    # at every position with the exact existing lettered render manifest.
+    master=pr.get("master_assets"); variants=(pr.get("variant_manifest") or {}).get("assets"); rendered=r.get("render_clip_list")
+    require(r.get("selected_assets") is None and r.get("selected_clip_count")==r.get("image_count")==4 and all(isinstance(v,list) and len(v)==4 for v in (master,variants,rendered)),"original_count_unverified")
+    clips=[]
+    for i,(m,v,c) in enumerate(zip(master,variants,rendered),1):
+        url,fid,family,index=clip_identity(c)
+        variant=(v.get("variants") or {}).get("4:5") or {}
+        require(index==m.get("order")==v.get("order")==i and m.get("id")==v.get("id") and re.fullmatch(r"[a-f0-9]{18}",str(m.get("id") or "")) is not None and family==m.get("media_asset_record_id")==variant.get("media_asset_record_id") and fid==variant.get("google_drive_file_id") and variant.get("aspect_ratio")=="4:5" and variant.get("width")==1080 and variant.get("height")==1350 and variant.get("preview_status")=="Ready","original_master_variant_mismatch")
+        require(c.get("lettered") is True and url==f"https://media.chicagoshining.com/studio/previews/lettered/{r['airtable_record_id']}/{i-1}.jpg","lettered_path_identity_unverified")
+        # Local proof projection only; never write inferred selected_assets.
+        clips.append({**c,"source_asset_id":m["id"],"source":"studio_platform_variant","aspect_ratio":"4:5"})
+    require(len({clip_identity(c)[0] for c in clips})==4,"original_order_or_identity_unverified")
+    return clips
+
 def selftest():
-    assert len(SCOPE)==7 and {t['output'] for t in TARGETS}==SCOPE
+    assert len(SCOPE)==2 and {t['output'] for t in TARGETS}==SCOPE
     c={"url":"https://media.chicagoshining.com/studio/previews/lettered/rec12345678901234/0.jpg","google_drive_file_id":"drive1","media_asset_record_id":"family1","order":1,"lettered":True}
     d={**c,"url":c["url"].replace("/0.jpg","/1.jpg"),"order":2,"google_drive_file_id":"drive2","media_asset_record_id":"family2"}
     r={"airtable_record_id":"rec12345678901234","selected_assets":{"selected_clips":[c,d]},"render_clip_list":[dict(c),dict(d)],"selected_clip_count":2,"image_count":None}
@@ -93,7 +76,17 @@ def selftest():
         try:ordered(changed)
         except ValueError:pass
         else:raise AssertionError("unsafe_manifest_accepted")
-    print("ISSUE3096_META_ORIGINAL_PROOF_SELFTEST=PASS")
+    four=[{**c,"url":c["url"].replace("/0.jpg",f"/{i}.jpg"),"order":i+1} for i in range(4)]
+    masters=[{"id":f"{i:018x}","order":i+1,"media_asset_record_id":"family1"} for i in range(4)]
+    variants=[{**m,"variants":{"4:5":{"google_drive_file_id":"drive1","media_asset_record_id":"family1","aspect_ratio":"4:5","width":1080,"height":1350,"preview_status":"Ready"}}} for m in masters]
+    rr={**r,"selected_assets":None,"render_clip_list":four,"selected_clip_count":4,"image_count":4}
+    pp={"master_assets":masters,"variant_manifest":{"assets":variants}}
+    assert len(recovered_original_order(rr,pp))==4
+    for bad in [{**rr,"render_clip_list":list(reversed(four))},{**rr,"selected_assets":{}},{**rr,"image_count":5}]:
+        try: recovered_original_order(bad,pp)
+        except ValueError: pass
+        else: raise AssertionError("unsafe_original_selection_accepted")
+    print("ISSUE3096_TWO_NYC_ORIGINAL_PROOF_SELFTEST=PASS")
 
 def inspect(q,g,t):
     from PIL import Image
@@ -110,15 +103,16 @@ def inspect(q,g,t):
     require(r.get("platform_publish_response") in (None,False,"","null","{}","[]",{},[]) and r.get("platform_publish_response_text") in (None,"","null","{}","[]"),"saved_provider_response")
     require(not b.get(q.KEY) and not b.get("Studio_3096_Historical_MAE_Receipt"),"already_qualified_or_reserved")
     def links():
-        return q.request("carousel_slides?"+urlencode({"fields->PO_Output_ID":"cs."+json.dumps([r["output_number"]]),"select":"airtable_record_id,deleted_from_carousel","limit":"20"}))+q.request("carousel_slides?"+urlencode({"fields->Platform Output":"cs."+json.dumps([t["record_id"]]),"select":"airtable_record_id,deleted_from_carousel","limit":"20"}))
-    require(links()==[],"existing_slide_or_handoff_claim")
-    request_id=(r.get("selected_assets") or {}).get("production_request_record_id")
-    require((r.get("selected_assets") or {}).get("authority")=="studio_owner_uploaded_exact_source","original_source_authority_unverified")
-    pr=q.one("production_requests",{"airtable_record_id":"eq."+str(request_id)},"id,airtable_record_id,created_at,variant_status,promoted_content_item_id")
-    require(pr["promoted_content_item_id"]==r["content_item_id"] and pr["variant_status"]=="Ready" and q.stamp(pr["created_at"])<=q.stamp(approved),"original_request_unverified")
-    link=q.one("production_request_outputs",{"production_request_id":"eq."+pr["id"],"platform_output_id":"eq."+r["id"]},"id,aspect_ratio,created_at")
-    require(link["aspect_ratio"]=="4:5" and q.stamp(link["created_at"])<=q.stamp(approved),"original_request_output_unverified")
-    clips=ordered(r);sources=[]
+        return q.request("carousel_slides?"+urlencode({"fields->PO_Output_ID":"cs."+json.dumps([r["output_number"]]),"select":"airtable_record_id,deleted_from_carousel","limit":"20"}))+q.request("carousel_slides?"+urlencode({"fields->PO_Output_ID":"cs."+json.dumps([str(r["output_number"])]),"select":"airtable_record_id,deleted_from_carousel","limit":"20"}))+q.request("carousel_slides?"+urlencode({"fields->Platform Output":"cs."+json.dumps([t["record_id"]]),"select":"airtable_record_id,deleted_from_carousel","limit":"20"}))
+    require(links()==[] and not b.get("Carousel Slides"),"existing_slide_or_handoff_claim")
+    request_id=t["request_id"]
+    require(r.get("selected_assets") is None,"selected_manifest_changed")
+    pr=q.one("production_requests",{"airtable_record_id":"eq."+request_id},"id,airtable_record_id,created_at,updated_at,variant_status,promoted_content_item_id,master_assets,variant_manifest")
+    require(pr["promoted_content_item_id"]==r["content_item_id"] and pr["variant_status"]=="Ready" and q.stamp(pr["created_at"])<=q.stamp(pr["updated_at"])<=q.stamp(approved),"original_request_unverified")
+    link=q.one("production_request_outputs",{"production_request_id":"eq."+pr["id"],"platform_output_id":"eq."+r["id"]},"id,aspect_ratio,created_at,updated_at")
+    require(link["aspect_ratio"]=="4:5" and q.stamp(link["created_at"])<=q.stamp(link["updated_at"])<=q.stamp(approved),"original_request_output_unverified")
+    clips=recovered_original_order(r,pr)
+    sources=[]
     for i,c in enumerate(clips,1):
         url,fid,family,_=clip_identity(c)
         a=q.one("media_assets",{"airtable_record_id":"eq."+family},"airtable_record_id,active,do_not_use,google_drive_file_id,metadata")
@@ -138,9 +132,10 @@ def inspect(q,g,t):
         require(str(mime).startswith("image/") and 128<len(raw)<=128*1024*1024,"owned_drive_image_unverified")
         same=q.sha(raw)==q.sha(data)
         sources.append({"order":i,"family":family,"drive_id":fid,"public_url":url,"public_sha256":q.sha(data),"drive_sha256":q.sha(raw),"drive_public_identical":same,"lettered":c.get("lettered") is True})
+    require(q.one("production_requests",{"airtable_record_id":"eq."+request_id},"id,airtable_record_id,created_at,updated_at,variant_status,promoted_content_item_id,master_assets,variant_manifest")==pr and q.one("production_request_outputs",{"production_request_id":"eq."+pr["id"],"platform_output_id":"eq."+r["id"]},"id,aspect_ratio,created_at,updated_at")==link,"original_request_revision_changed")
     latest=q.one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
     require(all(latest.get(k)==r.get(k) for k in q.CAS) and links()==[],"canonical_revision_changed")
-    return {"updated_at":r["updated_at"],"original_approval":approved,"selected_count":len(clips),"sources":sources,"retry_disabled":r.get("publish_retry_eligible") is False,"youtube_stage":r.get("youtube_stage"),"canonical_revision_unchanged":True,"source_geometry_verified":True,"all_drive_public_bytes_identical":all(s["drive_public_identical"] for s in sources),"publication_admission":False}
+    return {"updated_at":r["updated_at"],"original_approval":approved,"factory_approval":(b.get("SM_Factory_Supabase_Approval_Receipt") or {}).get("approved_at"),"original_request_id":request_id,"selected_count":len(clips),"sources":sources,"retry_disabled":r.get("publish_retry_eligible") is False,"youtube_stage":r.get("youtube_stage"),"canonical_revision_unchanged":True,"source_geometry_verified":True,"all_drive_public_bytes_identical":all(s["drive_public_identical"] for s in sources),"publication_admission":False}
 
 def main(a):
     from dotenv import load_dotenv
@@ -158,9 +153,9 @@ def main(a):
     h=requests.get("http://127.0.0.1:3350/health",timeout=15).json()
     require(h.get("ok") is True and h.get("studio_write_source")==h.get("studio_runner_output_read_source")=="supabase","canonical_runner_unverified")
     targets=TARGETS
-    require(len(targets)==7 and {t["output"] for t in targets}==SCOPE,"fixed_scope_changed")
+    require(len(targets)==2 and {t["output"] for t in targets}==SCOPE,"fixed_scope_changed")
     outcomes=[];g=GoogleDriveClient()
-    with resource_slot("recovery_media_stage",key="issue3096-seven-nyc-original-proof",limit=1,wait_seconds=0):
+    with resource_slot("recovery_media_stage",key="issue3096-two-nyc-original-proof",limit=1,wait_seconds=0):
         for t in targets:
             result={"output":t["output"],"record_id":t["record_id"],"verified":False}
             try:
@@ -169,7 +164,7 @@ def main(a):
             except Exception as e:
                 result["reason"]=str(e) if isinstance(e,ValueError) and re.fullmatch(r"[a-z_0-9]+",str(e)) else type(e).__name__
             outcomes.append(result)
-    print("ISSUE3096_META_ORIGINAL_PROOF="+json.dumps({"outcomes":outcomes,"canonical_writes":0,"provider_writes":0,"schedule_writes":0,"storage_writes":0},separators=(",",":")),flush=True)
+    print("ISSUE3096_TWO_NYC_ORIGINAL_PROOF="+json.dumps({"outcomes":outcomes,"canonical_writes":0,"provider_writes":0,"schedule_writes":0,"storage_writes":0},separators=(",",":")),flush=True)
 
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--manifest");p.add_argument("--qualifier");a=p.parse_args()
