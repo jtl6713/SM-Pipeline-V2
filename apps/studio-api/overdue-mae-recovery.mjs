@@ -544,7 +544,7 @@ export function unusedExpiredPreDueQualification(entry,at){
  const r=entry?.row,p=r?.error_messages?.[HISTORICAL_PROOF],checked=ms(p?.checked_at);
  return isPreDueQualification(p)&&Number.isFinite(checked)&&(at-checked>24*3600000||ms(r.scheduled_post_date)<=at-20*60000)&&
    historicalSafety(entry,at).ok&&generalizedHistoricalEvidence(entry,checked).ok&&
-   r.studio_scheduled_at==null&&!r.error_messages[HISTORICAL_RECEIPT];
+   !r.error_messages[HISTORICAL_RECEIPT];
 }
 // Selection-only guard: avoid consuming the immutable tick on an expired proof
 // already known to have a reservation/fence. The existing locked CAS rechecks
