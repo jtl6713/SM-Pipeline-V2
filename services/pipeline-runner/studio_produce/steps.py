@@ -1441,6 +1441,21 @@ def _verified_story_recovery_scope(ctx: dict[str, Any]) -> str | frozenset[str] 
     """
     if ctx.get("request_id") == "recrGxlPy9WgeIGGu":
         return _exact_highline_reserved_scope(ctx)
+    if ctx.get("request_id") == "recWz4cmYNpDuxbsy":
+        from studio_produce.story_voiceover import GANTRY_OUTPUT, gantry_story_identity, RECEIPT
+        from render.fields import parse_json_field
+        rows = ctx.get("outputs") or []
+        if (len(rows)!=1 or rows[0].get("id")!=GANTRY_OUTPUT
+                or (ctx.get("job") or {}).get("job_id")!="spj-fc7ae4feb567"
+                or not gantry_story_identity(rows[0],ctx.get("parent") or {})
+                or field_str(rows[0],"Render_Status") not in {"Ready for Render","Waiting in Render Queue","Rendering","Rendered"}):
+            raise StepBlocked("Exact surviving Gantry Story recovery scope changed")
+        if field_str(rows[0],"Render_Status") in {"Rendering","Rendered"}:
+            receipt=parse_json_field(field(rows[0],RECEIPT)) or {}
+            if receipt.get("state")!="verified" or not receipt.get("sha256") or not receipt.get("claim_token"):
+                raise StepBlocked("Gantry Story source-bound narration proof missing")
+        return GANTRY_OUTPUT
+
     if ctx.get("request_id") in _EXACT_3159_STORAGE_SCOPES:
         return _exact_3159_storage_scope(ctx)
     if ctx.get("request_id") in _EXACT_3159_HISTORY_SCOPES:
