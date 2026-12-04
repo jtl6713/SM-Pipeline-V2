@@ -12,11 +12,13 @@ import {HISTORICAL_MAE_RECOVERY_LEAD_MS,HISTORICAL_RECEIPT,historicalEvidence,hi
 
 export {GALLERY_EXPIRED_SCOPE};
 export const GALLERY_EXPIRED_PENDING="Studio_3096_Gallery_Expired_MAE_Pending_v1";
-// Protected original-media evidence 46899669686; existing live first-send and ledger guards retained.
+// Protected original-media evidence renewed 2026-12-03 after the same 16
+// public JPEGs matched the frozen SHA256 values. The 24-hour fuse stays.
+export const GALLERY_EXPIRED_CHECKED_AT="2026-12-03T23:01:00.000Z";
 const archiveKey="Studio_3096_Gallery_Expired_Archived_v1";
 const clipList=x=>x.slides.map((v,i)=>({order:i+1,url:v.url,googleDriveFileId:v.drive,mediaAssetRecordId:v.family,aspect_ratio:"4:5",source:"legacy_approved_slide_reconstruction"}));
 const scope=new Map(GALLERY_EXPIRED_SCOPE.map(x=>[x.rid,x]));
-const checkedAt=Date.parse("2026-12-02T15:26:47.917Z");
+const checkedAt=Date.parse(GALLERY_EXPIRED_CHECKED_AT);
 const ms=v=>Date.parse(String(v??""));
 const same=(a,b)=>Number.isFinite(ms(a))&&ms(a)===ms(b);
 const present=v=>v!=null&&v!==false&&!["","null","{}","[]"].includes(typeof v==="object"?JSON.stringify(v):String(v).trim());

@@ -8,6 +8,7 @@ on:
       - 'apps/studio-api/factory-supabase-approval.test.mjs'
       - 'apps/studio-api/migrations/20261202_gallery_expired_mae_3096.sql'
       - 'apps/studio-api/migrations/20261202_gallery_expired_no_prior_3096.sql'
+      - 'apps/studio-api/migrations/20261203_gallery_expired_evidence_renewal_3096.sql'
       - 'apps/studio-api/schedule-reservation-authority.mjs'
       - 'apps/studio-api/schedule-reservation-authority.test.mjs'
       - 'apps/studio-api/tests/gallery-expired-mae-3096.sql'
