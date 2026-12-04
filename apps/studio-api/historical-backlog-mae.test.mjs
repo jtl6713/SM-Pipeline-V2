@@ -496,3 +496,24 @@ test("pre-due prior Story alias is accepted only on the exact Facebook Story lan
  const ig=entry({...r,platform:"Instagram",platform_output_type:"Instagram Story"});assert.equal(preduePriorReservation(ig,{...status,lane:{content_profile_id:profile,platform:"instagram"}}).ok,false);
  assert.equal(preduePriorReservation(entry({...r,platform_output_type:"Facebook Reel"}),status).ok,false);
 });
+
+
+test("matching typed clock with stale dispatch proof enters exact preventive MAE and archive path",()=>{
+ const r=fixture(),slot="2026-11-30T17:30:00Z",p=r.error_messages[HISTORICAL_PROOF];
+ r.scheduled_post_date=slot;r.studio_scheduled_at="2026-11-30T17:30:00+00:00";r.youtube_scheduled_publish_at=slot;
+ delete r.error_messages.Publish_Attempt_Count;
+ r.error_messages.Studio_Publish_Dispatch_At="2026-11-20T00:00:00Z";
+ p.scope_source="predue_canonical_future";p.version="3159-predue-qualification-v1";p.authorization_scope="3159-prevention-owner-directive";delete p.authorization_comment;
+ p.original_studio_scheduled_at=slot;p.original_scheduled_at=slot;
+ p.original_history=Object.fromEntries(Object.entries(r.error_messages).filter(([k])=>k!==HISTORICAL_PROOF));
+ assert.equal(historicalEvidence(entry(r),at).ok,true);
+ const plan=planHistoricalMae(entry(r),context);assert.equal(plan.ok,true,plan.reason);
+ assert.equal(plan.scheduled_for,"2026-11-30T17:30:00.000Z");
+ assert.equal(unusedExpiredPreDueQualification(entry(r),at+25*3600000),true);
+ for(const mutate of [x=>x.studio_scheduled_at=null,x=>x.studio_scheduled_at="2026-11-30T17:31:00Z",x=>x.error_messages[HISTORICAL_PROOF].original_studio_scheduled_at=null,
+ x=>x.error_messages[HISTORICAL_PROOF].original_studio_scheduled_at="invalid",x=>{delete x.error_messages.Studio_Publish_Dispatch_At;delete x.error_messages[HISTORICAL_PROOF].original_history.Studio_Publish_Dispatch_At;},
+ x=>{x.error_messages.Studio_Publish_Dispatch_At=new Date(at-1000).toISOString();x.error_messages[HISTORICAL_PROOF].original_history.Studio_Publish_Dispatch_At=x.error_messages.Studio_Publish_Dispatch_At;},
+ x=>{x.error_messages.Publish_Attempt_Count=1;x.error_messages[HISTORICAL_PROOF].original_history.Publish_Attempt_Count=1;}]){
+ const changed=structuredClone(r);mutate(changed);assert.equal(historicalEvidence(entry(changed),at).ok,false);assert.equal(unusedExpiredPreDueQualification(entry(changed),at+25*3600000),false);
+ }
+});
