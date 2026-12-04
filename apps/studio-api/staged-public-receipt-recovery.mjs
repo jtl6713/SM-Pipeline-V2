@@ -5,7 +5,7 @@ import { overdueMaeExactSelector } from "./overdue-mae-recovery.mjs";
 import { historicalSame } from "./historical-backlog-mae.mjs";
 import {FBS4_SCOPE,fbs4ExactBlock,exactFbs4Patch} from "./fbs4-exact-receipt-3096.mjs";
 const prefix="studio/state/3159-public-receipts/v1/";
-const FIVE=300000,HOUR=3600000;
+const FIVE=300000,HOUR=3600000,MINUTE=60000,RECENT=30*MINUTE;
 const idOk=id=>/^rec[A-Za-z0-9]{14}$/.test(String(id||""));
 const same=historicalSame;
 const ms=v=>Date.parse(String(v||""));
@@ -56,7 +56,25 @@ async function claim(bucket,key,data){
   const found=await bucket.get(key);
   return !!found&&same(JSON.parse(await found.text()),data);
 }
-export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSource,verifyRemote,lock,now=Date.now}){
+// Keep existing hourly attempt fence. Only an explicit exact provider processing
+// result authorizes a bounded GET-only recheck, after two minutes. Unknown,
+// failed or ambiguous reads cannot open a new attempt. Each retry is immutable.
+async function receiptProbePermit(bucket,id,hour,at,recent){
+ const first=prefix+"checked/"+id+"/"+hour+".json";
+ if(!await bucket.get(first))return {key:first,attempt:0};
+ if(!recent)return null;
+ for(let attempt=1;attempt<=2;attempt++){
+  const key=prefix+"checked/"+id+"/"+hour+"/retry-"+attempt+".json";
+  if(await bucket.get(key))continue;
+  const prior=await bucket.get(prefix+"processing/"+id+"/"+hour+"/"+(attempt-1)+".json");
+  if(!prior)return null;
+  const p=JSON.parse(await prior.text());
+  if(p.id!==id||p.hour!==hour||p.attempt!==attempt-1||!Number.isFinite(p.next_at)||p.next_at>at)return null;
+  return {key,attempt};
+ }
+ return null;
+}
+export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSource,verifyRemote,lock,now=Date.now,accelerated=false,recentOnly=false}){
   if(!bucket||![rest,read,readSource,verifyRemote,lock].every(fn=>typeof fn==="function"))
     return {status:"unavailable",reason:"canonical_dependencies_required"};
   // Saved exact remote ID only. Never infer delivery from caption matches or
@@ -79,7 +97,14 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
   const seen=new Set();
   const fbs4="platform_outputs?airtable_record_id=in.("+FBS4_SCOPE.map(x=>x.id).join(",")+")&output_status=eq.Approved%20for%20Publishing&publish_status=eq.Publishing&published_at=is.null&select=airtable_record_id&order=scheduled_post_date.asc&limit=4";
   const recurringFbs4="platform_outputs?platform=eq.Facebook&platform_output_type=eq.Facebook%20Reel&test_run_id=is.null&do_not_publish=eq.false&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_status=eq.Publishing&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(new Date(cutoff).toISOString())+"&error_messages->>FB_Slideshow_Status=eq.Reel%20Processing&error_messages->>FB_Slideshow_Meta_Video_ID=not.is.null&error_messages->>Platform_Post_ID=not.is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=40";
-  for(const inventory of [fbs4,recurringFbs4,priority,query]){
+  // The fresh lane uses the same canonical output lock and hourly fence.
+  // Select recent due rows with saved exact provider identities before old
+  // repair inventory. No extra publisher or provider mutation is introduced.
+  const recentFilter="&scheduled_post_date=gte."+encodeURIComponent(new Date(cutoff-RECENT).toISOString());
+  const recentFb=recurringFbs4.replace("&select=airtable_record_id",recentFilter+"&select=airtable_record_id");
+  const recentOther=priority.replace("&select=airtable_record_id",recentFilter+"&publish_status=eq.Publishing&select=airtable_record_id");
+  const inventoryList=accelerated?[recentFb,recentOther,...(recentOnly?[]:[fbs4,recurringFbs4,priority,query])]:[fbs4,recurringFbs4,priority,query];
+  for(const inventory of inventoryList){
   const rows=await rest(inventory);
   if(!Array.isArray(rows)||rows.length>40)throw Error("staged_receipt_inventory_unavailable");
   for(const item of rows){
@@ -87,7 +112,8 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
     if(!idOk(id)||seen.has(id))continue;
     seen.add(id);inspected++;
     const hour=Math.floor(now()/HOUR);
-    if(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"))continue;
+    const recent=accelerated&&(inventory===recentFb||inventory===recentOther);
+    if(!await receiptProbePermit(bucket,id,hour,now(),recent))continue;
     let result;
     try{
       result=await lock(id,async()=>{
@@ -97,9 +123,17 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
         if(block)return {status:"skipped",reason:block};
         if(entry.row.output_status==="Published"&&entry.row.publish_status==="Published"&&entry.row.published_at&&entry.row.platform_post_url)
           return {status:"skipped"};
-        const slot=Math.floor(now()/FIVE);
-        if(!await claim(bucket,prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used"};
-        if(!await claim(bucket,prefix+"checked/"+id+"/"+hour+".json",{id,hour}))return {status:"budget_used"};
+        const probeAt=now();
+        if(Math.floor(probeAt/HOUR)!==hour)return {status:"skipped"};
+        if(recent&&(!Number.isFinite(ms(entry.row.scheduled_post_date))||ms(entry.row.scheduled_post_date)>probeAt||ms(entry.row.scheduled_post_date)<probeAt-RECENT))return {status:"skipped"};
+        const permit=await receiptProbePermit(bucket,id,hour,probeAt,recent);
+        if(!permit)return {status:"skipped"};
+        const slot=Math.floor(probeAt/FIVE),minute=Math.floor(probeAt/MINUTE);
+        // One shared minute budget across fresh and fallback candidates. The
+        // original five-minute fence remains on historical fallback work.
+        if(accelerated&&!await claim(bucket,prefix+"minute/"+minute+".json",{id,minute}))return {status:"budget_used"};
+        if(!recent&&!await claim(bucket,prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used"};
+        if(!await claim(bucket,permit.key,{id,hour}))return {status:"budget_used"};
         const receipt=await verifyRemote(source.row);
         const latest=await read(id),after=await readSource(id);
         // Check exact raw snapshot and ownership again after provider GET.
@@ -108,7 +142,13 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
           !same(recoverySnapshot(source.row),recoverySnapshot(after.row)))
           return {status:"state_changed_no_write"};
         const patch=stagedReceiptPatch(latest,after,receipt,now());
-        if(!patch.ok)return {status:"unverified_no_write",reason:patch.reason};
+        if(!patch.ok){
+          // Only the account-scoped FBS4 GET adapter's exact processing signal
+          // can permit another probe. No resend, retry-count reset or status write.
+          if(recent&&entry.row.platform==="Facebook"&&receipt?.evidence==="fbs4_exact_video_processing"&&permit.attempt<2)
+            await claim(bucket,prefix+"processing/"+id+"/"+hour+"/"+permit.attempt+".json",{id,hour,attempt:permit.attempt,next_at:now()+2*MINUTE});
+          return {status:"unverified_no_write",reason:patch.reason};
+        }
         // Existing full-bag/updated_at CAS protects concurrent provider stamps.
         // No provider operation can occur after the canonical write.
         const selector=overdueMaeExactSelector(latest.row);
