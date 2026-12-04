@@ -11,6 +11,28 @@ const same=historicalSame;
 const ms=v=>Date.parse(String(v||""));
 const str=(row,key)=>String(row?.fields?.[key]??"").trim();
 const empty=v=>v==null||v==="";
+// A skipped Reel resume can retain only Platform_Media_ID. It may be a
+// container, NOT a published media ID. Permit ONLY an account-owned exact
+// public membership GET in this narrow state; never resume/create/publish
+// from the candidate identity or infer nonpublication from a missing match.
+export function stagedReceiptSource(entry,source){
+  const r=entry?.row,s=source?.row,b=r?.error_messages;
+  if(r?.platform!=="Instagram"||r.platform_output_type!=="Instagram Reel"||
+    r.output_status!=="Approved for Publishing"||r.publish_status!=="Publishing"||
+    r.review_status!=="Approved"||r.do_not_publish!==false||r.test_run_id||
+    !idOk(r.airtable_record_id)||s?.id!==r.airtable_record_id||
+    entry.profileId!==source?.profile_id||s.fields?.Content_Profile?.length!==1||
+    s.fields.Content_Profile[0]!==entry.profileId||
+    str(s,"Platform")!=="Instagram"||str(s,"Platform_Output_Type")!=="Instagram Reel"||
+    b?.Publish_Error_Stage!=="RESCUE_SKIP"||b?.Publish_Error_Message!=="skipped: container_in_progress"||
+    str(s,"Platform_Post_ID")||str(s,"IG_Carousel_Published_Media_ID")||
+    b.Platform_Post_ID||b.IG_Carousel_Published_Media_ID) return s;
+  const id=str(s,"Platform_Media_ID");
+  if(!/^\d{6,35}$/.test(id)||b.Platform_Media_ID!==id)return s;
+  // Synthetic identity is local to the status-only verifier. Canonical state
+  // is unchanged until provider membership, permalink and time are verified.
+  return {...s,fields:{...s.fields,Platform_Post_ID:id}};
+}
 export function stagedReceiptPatch(entry,source,receipt,now){
   const r=entry?.row,s=source?.row;
   if(r?.platform==="Facebook")return exactFbs4Patch(entry,source,receipt,now);
@@ -24,7 +46,10 @@ export function stagedReceiptPatch(entry,source,receipt,now){
     return deny("canonical_approved_identity_required");
   if(r.output_status==="Published"&&r.publish_status==="Published"&&r.published_at&&r.platform_post_url)
     return deny("already_complete");
-  const blocked=recoveryBlock(s,now)||receiptBlock(s,receipt,now);
+  const verificationSource=stagedReceiptSource(entry,source);
+  const blocked=recoveryBlock(verificationSource,now)||receiptBlock(verificationSource,receipt,now);
+  if(verificationSource!==s && receipt?.evidence!=="account_scoped_graph_media_membership_exact_id_permalink_timestamp")
+    return deny("exact_instagram_public_membership_required");
   if(blocked)return deny(blocked);
   if(receipt.verified_public!==true||receipt.verified_delivery!==true||receipt.ownership_verified!==true||
     !receipt.remote_id||!receipt.permalink||!Number.isFinite(ms(receipt.published_at)))
@@ -82,7 +107,7 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
   const query="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&review_status=eq.Approved"+
     "&output_status=in.(Approved%20for%20Publishing,Published,Awaiting%20Public%20Release)"+
     "&and=(or(published_at.is.null,platform_post_url.is.null,platform_post_url.eq.,publish_status.neq.Published,output_status.neq.Published),"+
-    "or(and(platform.eq.Instagram,or(error_messages->>Platform_Post_ID.not.is.null,error_messages->>IG_Carousel_Published_Media_ID.not.is.null)),and(platform.eq.YouTube,or(error_messages->>YouTube_Video_ID.not.is.null,error_messages->>Platform_Post_ID.not.is.null))))"+
+    "or(and(platform.eq.Instagram,or(error_messages->>Platform_Post_ID.not.is.null,error_messages->>IG_Carousel_Published_Media_ID.not.is.null,and(platform_output_type.eq.Instagram%20Reel,publish_status.eq.Publishing,error_messages->>Publish_Error_Stage.eq.RESCUE_SKIP,error_messages->>Platform_Media_ID.not.is.null))),and(platform.eq.YouTube,or(error_messages->>YouTube_Video_ID.not.is.null,error_messages->>Platform_Post_ID.not.is.null))))"+
     "&select=airtable_record_id&order=updated_at.asc,airtable_record_id.asc&limit=40";
   // #3096: the old first page can be entirely historical Published metadata
   // repairs. Prioritize actually overdue approved rows carrying an exact saved
@@ -119,7 +144,7 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
       result=await lock(id,async()=>{
         const entry=await read(id),source=await readSource(id);
         if(!entry?.row||source?.row?.id!==id||entry.profileId!==source.profile_id)return {status:"skipped"};
-        const block=entry.row.platform==="Facebook"?fbs4ExactBlock(entry,source,now()):recoveryBlock(source.row,now());
+        const block=entry.row.platform==="Facebook"?fbs4ExactBlock(entry,source,now()):recoveryBlock(stagedReceiptSource(entry,source),now());
         if(block)return {status:"skipped",reason:block};
         if(entry.row.output_status==="Published"&&entry.row.publish_status==="Published"&&entry.row.published_at&&entry.row.platform_post_url)
           return {status:"skipped"};
@@ -134,7 +159,7 @@ export async function runStagedPublicReceiptRecovery({bucket,rest,read,readSourc
         if(accelerated&&!await claim(bucket,prefix+"minute/"+minute+".json",{id,minute}))return {status:"budget_used"};
         if(!recent&&!await claim(bucket,prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used"};
         if(!await claim(bucket,permit.key,{id,hour}))return {status:"budget_used"};
-        const receipt=await verifyRemote(source.row);
+        const receipt=await verifyRemote(stagedReceiptSource(entry,source));
         const latest=await read(id),after=await readSource(id);
         // Check exact raw snapshot and ownership again after provider GET.
         if(!latest?.row||!after?.row||!same(entry.row,latest.row)||
