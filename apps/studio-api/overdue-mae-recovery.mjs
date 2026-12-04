@@ -542,9 +542,15 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now,historic
 // Archive it only under the existing leases, exact CAS, and no ledger/fence.
 export function unusedExpiredPreDueQualification(entry,at){
  const r=entry?.row,p=r?.error_messages?.[HISTORICAL_PROOF],checked=ms(p?.checked_at);
- return isPreDueQualification(p)&&Number.isFinite(checked)&&(at-checked>24*3600000||ms(r.scheduled_post_date)<=at-20*60000)&&
-   historicalSafety(entry,at).ok&&generalizedHistoricalEvidence(entry,checked).ok&&
-   !r.error_messages[HISTORICAL_RECEIPT];
+ if(!Number.isFinite(checked)||checked>at||!historicalSafety(entry,at).ok||
+    !generalizedHistoricalEvidence(entry,checked).ok||r.error_messages[HISTORICAL_RECEIPT])return false;
+ if(isPreDueQualification(p))return at-checked>24*3600000||ms(r.scheduled_post_date)<=at-20*60000;
+ // Reuse the immutable archive owner for stale historical proofs, not receipts.
+ // Exact original slot, unchanged history and media, and a fresh no-fence/lane
+ // check remain mandatory. The next rolling run must fully decode again.
+ return at-checked>24*3600000&&ms(r.scheduled_post_date)<=at-20*60000&&
+   [null,undefined,"rolling_canonical_overdue"].includes(p.scope_source)&&
+   (r.studio_scheduled_at==null||ms(r.studio_scheduled_at)===ms(r.scheduled_post_date));
 }
 // Selection-only guard: avoid consuming the immutable tick on an expired proof
 // already known to have a reservation/fence. The existing locked CAS rechecks
