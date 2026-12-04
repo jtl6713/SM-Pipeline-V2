@@ -1364,6 +1364,60 @@ def _exact_3159_storage_scope(ctx):
     return frozenset(targets)
 
 
+def _exact_highline_reserved_scope(ctx):
+    """Preserve the four approved siblings and only resume the two Stories."""
+    from studio_produce.story_history_recovery import HISTORY_RECOVERY
+    from studio_produce.story_voiceover import (
+        HIGHLINE_RESERVED_PARENT, HIGHLINE_RESERVED_DATES, HIGHLINE_RESERVED_CAPTION,
+        RECEIPT, reserved_highline_identity, STORY_CACHE_ERRORS,
+    )
+    from render.fields import parse_json_field
+    targets = frozenset(HIGHLINE_RESERVED_DATES)
+    siblings = {"recmqUkG1NuYaz9eP", "recGIjeCCyQ2ixNkK", "recmsFqaDm0ptCk6K", "recf4ViS94t18AAtq"}
+    rows = {row["id"]: row for row in ctx.get("outputs") or []}
+    parent = ctx.get("parent") or {}
+    if (set(rows) != targets | siblings or len(ctx.get("outputs") or []) != 6
+            or (ctx.get("job") or {}).get("job_id") != "spj-a595651785f9"
+            or parent.get("id") != HIGHLINE_RESERVED_PARENT
+            or not field_str(parent,"Voiceover_URL")
+            or any(not _output_file_ready(rows[s])
+                or field_str(rows[s],"Output_Status") != "Approved for Publishing"
+                or field_str(rows[s],"Review_Status") != "Approved"
+                or _output_missing_review_cover(rows[s]) for s in siblings)):
+        raise StepBlocked("Reserved High Line exact parent or approved sibling package changed")
+    evidence = HISTORY_RECOVERY[HIGHLINE_RESERVED_PARENT]
+    digest = evidence["fingerprint"]
+    url = f"https://media.chicagoshining.com/studio/previews/story-voiceover/{HIGHLINE_RESERVED_PARENT}/{digest}.mp3"
+    checksums = set()
+    seen = 0
+    for ident in targets:
+        row = rows[ident]
+        state = field_str(row,"Render_Status")
+        receipt = parse_json_field(field(row,RECEIPT)) or {}
+        if (not reserved_highline_identity(row,parent)
+                or state not in {"Blocked","Ready for Render","Waiting in Render Queue","Rendering","Rendered"}
+                or (state == "Blocked" and field_str(row,"Remotion_Error_Message") not in STORY_CACHE_ERRORS)
+                or not isinstance(receipt,dict)
+                or (receipt and (receipt.get("fingerprint") != digest or receipt.get("url") != url
+                                 or receipt.get("state") not in {"failed","prepared","verified"}))
+                or (receipt.get("state") == "failed" and (ident != "recGWbCjBIVt7B7nG" or receipt.get("sha256")))
+                or (receipt.get("state") in {"prepared","verified"} and (
+                    receipt.get("history_original_sha256") != evidence["sha256"]
+                    or receipt.get("history_created_at") != evidence["created_at"]
+                    or not re.fullmatch(r"[a-f0-9]{64}",str(receipt.get("sha256") or ""))))
+                or (state != "Blocked" and (receipt.get("state") != "verified"
+                    or field_str(row,"Publish_Status") != "Not Ready"
+                    or field_str(row,"Output_Caption").replace("\\n","\n") != HIGHLINE_RESERVED_CAPTION))):
+            raise StepBlocked("Reserved High Line exact Story source or publication fence changed")
+        if receipt:
+            seen += 1
+        if receipt.get("sha256"):
+            checksums.add(receipt["sha256"])
+    if not seen or len(checksums)>1:
+        raise StepBlocked("Reserved High Line original narration receipt missing or ambiguous")
+    return targets
+
+
 def _verified_story_recovery_scope(ctx: dict[str, Any]) -> str | frozenset[str] | None:
     """Exact #3159 probe: render only the held Story, not approved siblings.
 
@@ -1371,6 +1425,8 @@ def _verified_story_recovery_scope(ctx: dict[str, Any]) -> str | frozenset[str] 
     finished sibling packages and their schedules while proving its render
     step can genuinely complete. Do not widen to a different revision.
     """
+    if ctx.get("request_id") == "recrGxlPy9WgeIGGu":
+        return _exact_highline_reserved_scope(ctx)
     if ctx.get("request_id") in _EXACT_3159_STORAGE_SCOPES:
         return _exact_3159_storage_scope(ctx)
     if ctx.get("request_id") in _EXACT_3159_HISTORY_SCOPES:
