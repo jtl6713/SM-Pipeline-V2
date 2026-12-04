@@ -174,11 +174,11 @@ def main():
         if ident != COMPLETE: target_fence(target)
         require(receipt(target).get("state")=="verified" and receipt(target).get("sha256")==NARRATION_SHA,"verified_narration_changed")
     target=before[FAILED]
-    require(target["render_status"]=="Failed" and target["output_status"]=="In Production"
-        and target.get("remotion_job_id")==FAILED_JOB and not target.get("final_file_url") and not target.get("studio_preview_url")
-        and (target.get("error_messages") or {}).get("Remotion_Error_Message")=="read ECONNRESET"
-        and (target.get("error_messages") or {}).get("Remotion_Status_URL")=="https://render.chicagoshining.com/status/"+FAILED_JOB,
-        "failed_revision_changed")
+    audit=target["error_messages"].get("Studio_HighLine_Terminal_Retry_Audit") or {}
+    require(target["render_status"]=="Waiting in Render Queue" and target["output_status"]=="In Production"
+        and not target.get("remotion_job_id") and not target.get("final_file_url") and not target.get("studio_preview_url")
+        and audit.get("failed_job")==FAILED_JOB and audit.get("error")=="read ECONNRESET"
+        and audit.get("terminal_verification_run")==47420437530,"rearmed_revision_changed")
     complete=before[COMPLETE]
     require(complete["render_status"]=="Rendered" and complete["output_status"]=="Approved for Publishing" and complete["review_status"]=="Approved"
         and complete.get("final_file_url") and complete.get("studio_preview_url")
@@ -206,35 +206,16 @@ def main():
     w=work()
     require(idle_governor(w) and w.get("database_circuit_phase")==initial_phase and w.get("paused_jobs")==paused,"governor_drift")
     terminal_renderer()
-    marker=BASE/"issue2853-highline-11405-terminal-retry-once.json"
+    prior_retry=BASE/"issue2853-highline-11405-terminal-retry-once.json"
+    require(prior_retry.is_file(),"terminal_rearm_marker_missing")
+    saved=json.loads(prior_retry.read_text(encoding="utf-8"))
+    require(saved.get("request")==REQUEST and saved.get("job")==JOB and saved.get("output")==11405
+        and saved.get("failed_render")==FAILED_JOB and saved.get("narration_sha256")==NARRATION_SHA,"terminal_rearm_marker_changed")
+    marker=BASE/"issue2853-highline-11405-rearmed-submit-once.json"
     with marker.open("x",encoding="utf-8") as file:
         json.dump({"request":REQUEST,"job":JOB,"output":11405,"failed_render":FAILED_JOB,
             "narration_sha256":NARRATION_SHA,"at":dt.datetime.now(dt.timezone.utc).isoformat()},file)
         file.flush();os.fsync(file.fileno())
-    # Re-arm only the proven terminal render owner, retaining the verified
-    # narration, source manifest, reservation and Factory review authority.
-    PHASE="exact_rearm"
-    bag=dict(target["error_messages"])
-    for k in ("Remotion_Status_URL","Remotion_Error_Message","Final_File_Error_Message","Remotion_Props_JSON","Render_Server_URL"):
-        bag.pop(k,None)
-    patch={"render_status":"Waiting in Render Queue","remotion_job_id":None,"remotion_props":None,
-           "remotion_props_text":None,"error_messages":bag,"updated_at":dt.datetime.now(dt.timezone.utc).isoformat()}
-    filters={"id":"eq."+target["id"],"airtable_record_id":"eq."+FAILED,
-        "output_number":"eq.11405","render_status":"eq.Failed","output_status":"eq.In Production",
-        "remotion_job_id":"eq."+FAILED_JOB,"updated_at":"eq."+target["updated_at"],
-        "scheduled_post_date":"eq."+target["scheduled_post_date"],"publish_status":"eq.Not Ready",
-        "review_status":"is.null","production_approved_at":"is.null","studio_scheduled_at":"is.null",
-        "published_at":"is.null","final_file_url":"is.null","studio_preview_url":"is.null",
-        "do_not_publish":"eq.false","error_messages->>Remotion_Error_Message":"eq.read ECONNRESET",
-        "error_messages->>Studio_Story_Voiceover_Receipt_JSON":"eq."+target["error_messages"]["Studio_Story_Voiceover_Receipt_JSON"]}
-    response=requests.patch(PROJECT+"/rest/v1/platform_outputs",params=filters,headers={**sb,"Prefer":"return=representation"},json=patch,timeout=20)
-    require(response.status_code==200 and len(response.json())==1,"exact_rearm_cas_failed")
-    rearmed=rows()
-    require(all(rearmed[i]==before[i] for i in SIBLINGS|{COMPLETE})
-        and rearmed[FAILED]["render_status"]=="Waiting in Render Queue" and not rearmed[FAILED].get("remotion_job_id")
-        and receipt(rearmed[FAILED])==receipt(target),"exact_rearm_readback_failed")
-    target_fence(rearmed[FAILED])
-    require(job()==initial_job and queue_state()==initial_queue and idle_governor(work()),"post_rearm_admission_drift")
     print("HIGHLINE11405_REARMED=11405",flush=True)
     PHASE="submit"
     response=requests.post(LOCAL+"/jobs/studio-produce/resume",headers=rh,json={"production_request_record_id":REQUEST,"resume":True},timeout=30)
