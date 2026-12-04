@@ -63,7 +63,14 @@ test("staged production never unblocks publishing or other cron inventory", () =
   assert.match(block,/studioReadyProductionCronResume/);
   assert.match(block,/factoryBatchCronResume/);
   assert.doesNotMatch(block,/studioReconcileApprovedPublishes|studioDispatchApprovedPublish/);
-  assert.match(block,/studioPublicationRecoveryCron\(env, \{ stagedPublicReceipts: true \}\)/);
+  // The minute lane may only verify existing provider receipts; historical
+  // fallback remains on its original fifth-minute cadence.
+  assert.match(block,/if \(!recoverySupabaseCircuitOpen\(\)\) \{\s*ctx\.waitUntil\(studioPublicationRecoveryCron\(env, \{ stagedPublicReceipts: true, accelerated:true, recentOnly:collectorMinute % 5 !== 4 \}\)/);
+  const receiptLane=block.split("// #3096: poll exact recent saved provider IDs")[1].split("// Stage 2:")[0];
+  assert.match(receiptLane,/if\(result\.status!=="verified_public_reconciled"\|\|recoverySupabaseCircuitOpen\(\)\)return;/);
+  assert.match(receiptLane,/refreshStudioProfilesOverviewSnapshot\(env,null\)/);
+  assert.match(receiptLane,/refreshDashboardCache\(env,profiles,\{force:true\}\)/);
+  assert.doesNotMatch(receiptLane,/studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron/);
   assert.doesNotMatch(block,/studioPublicationRecoveryCron\(env\)/);
   assert.match(block,/collectorMinute % 5 === 0[\s\S]*?runStagedGalleryRecovery\(env\)/);
   assert.match(worker,/native_gallery_recovery_enabled: env\.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true/);

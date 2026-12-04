@@ -11154,6 +11154,7 @@ export async function studioPublicationRecoveryCron(env, options = {}) {
       readSource:id=>exceptionRecoveryReadVerifiedOutput(env,id),
       verifyRemote:row=>exceptionRecoveryReadAuthenticatedProvider(env,row),
       lock:(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
+      accelerated:options.accelerated===true,recentOnly:options.recentOnly===true,
     });
   }
   // Do not run a legacy Airtable discovery/PATCH reconciler after the
