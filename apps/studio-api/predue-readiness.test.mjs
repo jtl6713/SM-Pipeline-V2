@@ -15,6 +15,10 @@ test("lead time and independent risk flags never imply publish readiness",()=>{
 test("minute fence, no emergency or unhealthy admission",()=>{
  const t={cron:"* * * * *",scheduledMs:at,nowMs:at+1000,healthy:true};
  assert.equal(preDueTick(t),true);
+ for(let minute=0;minute<60;minute++){
+   const tick=Date.parse("2026-12-01T22:00:00Z")+minute*60000;
+   assert.equal(preDueTick({...t,scheduledMs:tick,nowMs:tick+1000}),minute%5===4);
+ }
  for(const bad of [{disabled:true},{healthy:false},{nowMs:at+60000},{nowMs:at-1},{cron:"*/5 * * * *"}])assert.equal(preDueTick({...t,...bad}),false);
 });
 test("one bounded canonical read and durable evidence; no false complete on duplicate or truncated scope",async()=>{
