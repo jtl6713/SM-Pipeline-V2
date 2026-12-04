@@ -210,14 +210,38 @@ def main():
         require(st["codec_name"]=="mjpeg" and abs(st["width"]/st["height"]-9/16)<0.01,"asset_portrait_contract")
         subprocess.run(["ffmpeg","-nostdin","-v","error","-xerror","-i",str(path),"-frames:v","1","-f","null",os.devnull],check=True,timeout=20)
     PHASE="asset_existing_preview"
-    existing=bounded(URL,8*1024*1024)
+    # A previous attempt verified Drive bytes and submitted this unique key.
+    # Reconcile public delivery before overwriting anything. A cache-busting
+    # read distinguishes stale negative cache from missing/wrong object.
+    def preview_read(url):
+        with requests.get(url,timeout=(5,30),stream=True,allow_redirects=False,
+                          headers={"Cache-Control":"no-cache","Accept":"image/jpeg"}) as response:
+            if response.status_code==404: return None
+            require(response.status_code==200,"preview_http_status")
+            data=bytearray()
+            for chunk in response.iter_content(65536):
+                data.extend(chunk);require(len(data)<=8*1024*1024,"preview_size_bound")
+            return bytes(data)
+    fresh_url=URL+"?verify="+hashlib.sha256(raw).hexdigest()[:20]
+    existing=preview_read(fresh_url)
     if existing is None:
         PHASE="asset_preview_upload"
-        R2UploadClient().put_object(KEY,raw,"image/jpeg")
+        uploaded=R2UploadClient().put_object(KEY,raw,"image/jpeg")
+        require(isinstance(uploaded,dict) and uploaded.get("ok") is True
+            and uploaded.get("key")==KEY and uploaded.get("public_url")==URL
+            and ("size" not in uploaded or uploaded["size"]==len(raw)),"upload_receipt_mismatch")
     else:
         require(existing==raw,"staged_asset_collision")
     PHASE="asset_preview_readback"
-    require(bounded(URL,8*1024*1024)==raw,"staged_asset_readback")
+    for _ in range(6):
+        checked=preview_read(fresh_url)
+        plain=preview_read(URL)
+        if checked==raw and plain==raw: break
+        require(checked is None or checked==raw,"fresh_preview_byte_mismatch")
+        require(plain is None or plain==raw,"plain_preview_byte_mismatch")
+        time.sleep(5)
+    require(checked==raw,"fresh_preview_missing")
+    require(plain==raw,"plain_preview_negative_cache")
     print("GANTRY2853_ASSET="+json.dumps({"asset":ASSET_NAME,"sha256":hashlib.sha256(raw).hexdigest(),"width":st["width"],"height":st["height"]}),flush=True)
     PHASE="exact_rearm"
     require(row()==before and request()==before_request and directives()==before_directives and queue()==initial_queue and idle(work()),"pre_rearm_drift")
