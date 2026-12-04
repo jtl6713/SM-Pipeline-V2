@@ -596,6 +596,11 @@ export async function archiveUnusedPreDueQualification(env,id,{now=Date.now}={},
 }
 // Only one immutable tick owner; each archive repeats exact row/lease/lane/fence
 // checks and uses the existing archive CAS. Stop on any ambiguous mutation.
+export function shouldDrainExpiredProofs(selected,expired,slot,at){
+ if(!expired.length)return false;
+ if(!selected.length)return true;
+ return Number.isSafeInteger(slot)&&slot%2===0&&selected.every(x=>ms(x.entry?.row?.scheduled_post_date)>at);
+}
 export async function drainExpiredPreDueArchives(ids,{now=Date.now,healthy=()=>true,maxBatch=1,archive}){
  const outcomes=[],started=now();
  for(const id of [...new Set(ids)].slice(0,Math.min(8,maxBatch))){
@@ -680,7 +685,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
       }
     }catch{archiveInventoryAvailable=false;}
   }
-  const ids=[...new Set([...preDue,...list.slice(0,20),...qualified,...archived,...list].map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))].slice(0,scanLimit);
+  const ids=[...new Set([...qualified,...list.slice(0,20),...preDue,...archived,...list].map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))].slice(0,scanLimit);
   const generalizedFor=e=>env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&!!e?.row?.error_messages?.[HISTORICAL_PROOF];
   const evidenceFor=(entry,at)=>isPreDueQualification(entry?.row?.error_messages?.[HISTORICAL_PROOF])&&env.STUDIO_3159_PREDUE_CORRECTION_DISABLED==="true"?{ok:false,reason:"predue_correction_disabled"}:generalizedFor(entry)?generalizedHistoricalEvidence(entry,at):historicalEvidencePresent(entry)?historicalEvidence(entry,at):outageUnattemptedEvidence(entry,at);
   const historicalFor=e=>generalizedFor(e)||historicalEvidencePresent(e);
@@ -806,7 +811,10 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
       return {...result,output:entry.row.output_number,...diagnostics};
     }catch{return {status:"reconciliation_deferred",reason:"exact_reservation_reconciliation_unverified",output:entry.row.output_number,...diagnostics};}
   }
-  if(!selected&&expiredPreDue.length){
+  // Reserve alternate existing ticks for safe unused-proof archive when no
+  // currently overdue reservation is selected. Preventive bookings retain the
+  // other ticks and must never starve expired qualification repair.
+  if(shouldDrainExpiredProofs(selectedBatch,expiredPreDue,slot,at)){
     if(!await claim(prefix+"tick/"+slot+".json",{id:expiredPreDue[0],slot}))return {status:"budget_used",...diagnostics};
     return {...diagnostics,...await drainExpiredPreDueArchives(expiredPreDue,{now,healthy,maxBatch,archive:id=>archiveUnusedPreDueQualification(env,id,{now},{rest,read:async()=> (await read([id])).get(id),readLane})})};
   }
