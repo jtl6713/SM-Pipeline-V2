@@ -52,7 +52,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha="$GITHUB_SHA"
+          sha=38c297e1aca49cffe879466fb8867fe69ec107a5
           for attempt in $(seq 1 60); do
             status=$(curl -fsS --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/$sha/status" | jq -r '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "missing"')
             [[ "$status" == success ]] && break
