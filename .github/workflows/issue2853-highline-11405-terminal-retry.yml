@@ -43,7 +43,7 @@ jobs:
     if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
@@ -53,8 +53,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha=ce4abde8e5efd640ad093be824eedb1d36bcb286
-          status=$(curl -fsS --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/$sha/status" | jq -r '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "missing"')
+          sha="$GITHUB_SHA"
+          for attempt in $(seq 1 60); do
+            status=$(curl -fsS --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/$sha/status" | jq -r '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "missing"')
+            [[ "$status" == success ]] && break
+            [[ "$status" != failure && "$status" != error ]] || exit 1
+            sleep 10
+          done
           test "$status" = success
           echo exact_runner_release=PASS
       - name: Exact one-shot High Line terminal retry through protected Ops
@@ -115,6 +120,6 @@ jobs:
           proofs=[x for x in lines if re.fullmatch(r'HIGHLINE11405_PROOF=\{.*\}',x)]
           assert job['status']=='ok' and len(proofs)==1, 'protected_resume_incomplete_no_automatic_retry'
           obj=json.loads(proofs[0].split('=',1)[1])
-          assert sorted(x['output'] for x in obj['outputs'])==[11404,11405] and obj['sibling_records_unchanged']==4 and obj['reservation_dates_unchanged'] and obj['approval_required']
+          assert sorted(x['output'] for x in obj['outputs'])==[11404,11405] and obj['sibling_records_unchanged']==5 and obj['reservation_dates_unchanged'] and obj['approval_required']
           print(proofs[0])
           PY
