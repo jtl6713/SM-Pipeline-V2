@@ -1388,6 +1388,20 @@ def _exact_highline_reserved_scope(ctx):
     evidence = HISTORY_RECOVERY[HIGHLINE_RESERVED_PARENT]
     digest = evidence["fingerprint"]
     url = f"https://media.chicagoshining.com/studio/previews/story-voiceover/{HIGHLINE_RESERVED_PARENT}/{digest}.mp3"
+    completed = "recGWbCjBIVt7B7nG"
+    protected = rows[completed]
+    if (field_str(protected,"Review_Status") == "Approved"
+            and field_str(protected,"Output_Status") in {"Approved for Publishing","Published"}
+            and _output_file_ready(protected)
+            and field_str(protected,"Render_Status") == "Rendered"
+            and field_str(protected,"Studio_Media_Contract_Receipt_JSON")
+            and field_str(protected,"Remotion_Job_ID") == "job-20261204195426-6d7cfd8c-2225221675b89fb30d1b3c255aacc786"):
+        proof = parse_json_field(field(protected,RECEIPT)) or {}
+        if (proof.get("state") != "verified" or proof.get("fingerprint") != digest
+                or proof.get("sha256") != "3a1e8cd7779295a4c726eb1518a1ff23118934d8070460f521781df51d947b1c"
+                or proof.get("history_original_sha256") != evidence["sha256"]):
+            raise StepBlocked("Approved High Line Story narration changed")
+        targets = targets - {completed}
     checksums = set()
     seen = 0
     for ident in targets:
