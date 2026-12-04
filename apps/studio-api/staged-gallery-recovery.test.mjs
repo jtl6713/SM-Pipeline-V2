@@ -39,6 +39,14 @@ test("gallery reservation must be uniquely committed to exact output, content, l
  assert.equal(committedGalleryReservation(e,lane),true);
  for(const platform of ["facebook","Instagram",""])assert.equal(committedGalleryReservation(e,{...lane,lane:{...lane.lane,platform}}),false);
  for(const change of [{bypass:true},{quarantine:{reason:"unknown"}},{recent_reservations:[]},{recent_reservations:[res,res]},{recent_reservations:[{...res,scheduled_iso:new Date(now).toISOString()}]},{recent_reservations:[{...res,content_item_id:"wrong"}]}])assert.equal(committedGalleryReservation(e,{...lane,...change}),false);
+ const due=e.row.scheduled_post_date;
+ e.record.fields.Content_Profile=[profile];
+ e.record.fields.SM_Factory_Supabase_Approval_Receipt={authority:"supabase",scheduled:true,published:false,output_record_id:id,profile_record_id:profile,output_number:e.row.output_number,request_id:"a350556c-2b1b-4dbe-8c4f-3994b2a91523",approved_at:new Date(now-86400000).toISOString(),scheduled_for:due,actor_provenance:"authenticated_factory_submission",approval_actor_record_id:"recCCCCCCCCCCCCCC"};
+ e.row.output_number=10992;
+ e.record.fields.SM_Factory_Supabase_Approval_Receipt.output_number=10992;
+ assert.equal(committedGalleryReservation(e,{...lane,recent_reservations:[]}),true);
+ e.record.fields.Studio_Publish_Dispatch_Note="overdue-rescue: target=AP0C | webhook=ok";
+ assert.equal(committedGalleryReservation(e,{...lane,recent_reservations:[]}),false);
 });
 test("new owner and historical hold conflicts fail closed",()=>{
  const e=fresh(),m=proof(e);e.row.ig_carousel_status="Publishing";e.record.fields.IG_Carousel_Published_Media_ID="123456789";

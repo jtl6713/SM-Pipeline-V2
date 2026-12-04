@@ -309,7 +309,20 @@ export function originalLegacyScheduleAuthority(entry,lane,{existingTikTok=false
     Number.isFinite(approved)&&approved<LEGACY_APPROVAL_CUTOFF&&approved<=due&&
     ms(a.scheduled_for)===due&&ms(r.studio_scheduled_at)===due&&
     (r.platform!=="YouTube"||ms(r.youtube_scheduled_publish_at)===due);
-  return originalHold||legacyReceipt||(existingTikTok&&(authenticatedPreRolloutTikTok(entry,due)||archivedFutureTikTokHold(entry,due)||rebookedFutureTikTokHold(entry,due)));
+  // Factory approval commits this slot in Supabase and does not write a
+  // Durable Object reservation. The idle-lane checks above already reject a
+  // visible occupant, a lock, and a quarantine. A dispatch stamp still blocks.
+  const authenticatedCurrent=a?.authority==="supabase"&&a.scheduled===true&&a.published===false&&
+    a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id)&&
+    a.output_record_id===r.airtable_record_id&&a.profile_record_id===entry.profileId&&
+    Number(a.output_number)===Number(r.output_number)&&has(a.request_id)&&
+    Number.isFinite(approved)&&approved<=due&&ms(a.scheduled_for)===due&&
+    ms(r.studio_scheduled_at)===due&&(r.platform!=="YouTube"||ms(r.youtube_scheduled_publish_at)===due)&&
+    Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0&&
+    !has(f.Studio_Publish_Dispatch_At)&&!has(f.Studio_Publish_Dispatch_Note)&&
+    !has(f.Publish_Error_Stage)&&!has(f.Publish_Error_Message)&&
+    !has(f.Platform_Post_ID)&&!has(f.Platform_Media_ID);
+  return originalHold||legacyReceipt||authenticatedCurrent||(existingTikTok&&(authenticatedPreRolloutTikTok(entry,due)||archivedFutureTikTokHold(entry,due)||rebookedFutureTikTokHold(entry,due)));
 }
 export function freshVideoReservationMatches(entry,lane,{existingTikTok=false}={}){
   const r=entry?.row;

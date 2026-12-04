@@ -115,6 +115,11 @@ test("older exact Factory receipt may use canonical slot only when no conflictin
     {recent_reservations:[{platform_output_record_id:id,scheduled_iso:due}]}])
     assert.equal(freshVideoReservationMatches(e,{...l,...conflict}),false);
   a.actor_provenance="authenticated_factory_submission";a.approval_actor_record_id="recCCCCCCCCCCCCCC";
+  assert.equal(freshVideoReservationMatches(e,l),true);
+  e.record.fields.Studio_Publish_Dispatch_Count=1;
+  assert.equal(freshVideoReservationMatches(e,l),false);
+  e.record.fields.Studio_Publish_Dispatch_Count=0;
+  a.scheduled_for="2026-11-28T03:01:00Z";
   assert.equal(freshVideoReservationMatches(e,l),false);
 });
 test("explicit original held-until note survives absent legacy mirror; missing note and native evidence never pass",()=>{
@@ -278,8 +283,18 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  assert.equal((await runStagedFreshVideoPublish(k.env,k.deps)).status,"no_eligible_fresh_video");
  assert.equal(k.calls(),0);assert.equal(k.storage.size,0);
  const j=harness();j.deps.now=()=>late;j.deps.read=async()=>e;j.deps.reservation=async()=>({...lane(),recent_reservations:[]});
- assert.equal((await runStagedFreshVideoPublish(j.env,j.deps)).status,"no_eligible_fresh_video");
- assert.equal(j.calls(),0);
+ assert.equal((await runStagedFreshVideoPublish(j.env,j.deps)).status,"dispatch_returned");
+ assert.equal(j.calls(),1);
+ assert.equal((await runStagedFreshVideoPublish(j.env,j.deps)).status,"budget_used");
+ assert.equal(j.calls(),1);
+ const collided=harness();collided.deps.now=()=>late;collided.deps.read=async()=>e;
+ collided.deps.reservation=async()=>({...lane(),recent_reservations:[{platform_output_record_id:"recEEEEEEEEEEEEEE",scheduled_iso:due}]});
+ assert.equal((await runStagedFreshVideoPublish(collided.env,collided.deps)).status,"no_eligible_fresh_video");
+ assert.equal(collided.calls(),0);
+ const attempted=structuredClone(e);attempted.record.fields.Studio_Publish_Dispatch_Count=1;
+ const prior=harness();prior.deps.now=()=>late;prior.deps.read=async()=>attempted;prior.deps.reservation=async()=>({...lane(),recent_reservations:[]});
+ assert.equal((await runStagedFreshVideoPublish(prior.env,prior.deps)).status,"no_eligible_fresh_video");
+ assert.equal(prior.calls(),0);
 });
 
 test("#3096 lease contention and failed candidate reads do not starve untouched video",async()=>{
