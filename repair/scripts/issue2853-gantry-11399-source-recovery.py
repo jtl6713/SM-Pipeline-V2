@@ -220,8 +220,7 @@ def main():
         "Studio_Gantry_Previous_Fingerprint":OLD_FINGERPRINT,"Studio_Gantry_Source_SHA256":hashlib.sha256(raw).hexdigest()})
     for k in ("Remotion_Error_Message","Final_File_Error_Message","Remotion_Status_URL","Remotion_Props_JSON","Render_Server_URL"):
         bag.pop(k,None)
-    patch={"selected_assets":selected,"selected_assets_text":json.dumps(selected,separators=(",",":")),
-        "render_clip_list":clips,"render_clip_list_text":json.dumps(clips,separators=(",",":")),
+    patch={"selected_assets":selected,"render_clip_list":clips,
         "output_caption":CAPTION,"output_hashtags":CAPTION.rsplit("\n\n",1)[-1],
         "thumbnail_url":URL,"render_status":"Waiting in Render Queue","publish_status":"Not Ready",
         "auto_publish_enabled":False,"error_messages":bag,"updated_at":dt.datetime.now(dt.timezone.utc).isoformat()}
