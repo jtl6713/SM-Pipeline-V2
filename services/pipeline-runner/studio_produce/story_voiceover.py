@@ -231,10 +231,11 @@ def gantry_story_identity(output, parent, *, now=None):
         return False
     try:
         date = datetime.fromisoformat(field_str(output,"Scheduled_Post_Date").replace("Z","+00:00"))
-        legacy = datetime.fromisoformat(field_str(output,"Production_Approved_At").replace("Z","+00:00"))
+        legacy_raw = field_str(output,"Production_Approved_At")
+        legacy = datetime.fromisoformat(legacy_raw.replace("Z","+00:00")) if legacy_raw else None
         if (date != datetime.fromisoformat("2026-12-23T00:33:00+00:00")
                 or date <= (now or datetime.now(timezone.utc))
-                or legacy != datetime.fromisoformat("2026-11-26T05:38:49.928+00:00")):
+                or (legacy is not None and legacy != datetime.fromisoformat("2026-11-26T05:38:49.928+00:00"))):
             return False
     except (TypeError,ValueError):
         return False
@@ -249,6 +250,7 @@ def gantry_story_identity(output, parent, *, now=None):
     return (first_linked_id(field(output,"Content_Item"))==GANTRY_PARENT
         and needs_story_voiceover(output)
         and field_str(parent,"Voiceover_Script")==GANTRY_SOURCE
+        and field_str(output,"Studio_Gantry_Recovery_Revision")=="2853-gantry-verified-v1"
         and field_str(output,"Output_Status") in {"In Production","Ready for Review"}
         and field_str(output,"Review_Status") in {"","Pending Review","Review Sent"}
         and field_str(output,"Publish_Status")=="Not Ready"
