@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { stagedReceiptPatch,runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
+import {homeApprovedCalendarCounts} from "./home-approved-calendar-counts.mjs";
+import {reconcileExceptionCensus} from "./exception-recovery-counts.mjs";
 import {FBS4_SCOPE,verifyExactFbs4Receipt,exactFbs4Patch} from "./fbs4-exact-receipt-3096.mjs";
 const now=Date.parse("2026-11-28T15:10:00Z"),id="rec12345678901234",profile="rec12345678901235";
 const fixture=()=>({
@@ -86,4 +88,23 @@ test("#3096 future matching saved Reel uses verified source identity, not hard-c
  for(const change of [{Content_Item:["rec12345678901240"]},{Content_Profile:["rec12345678901241"]},{Output_ID:12002},{Scheduled_Post_Date:"2026-12-03T10:00:00Z"},{Review_Decision_At:"2026-12-02T12:00:00Z"},{Platform_Post_ID:"999999999"},{Review_Status:"Rejected"}]){
   assert.equal(exactFbs4Patch(entry,{...source,row:{...source.row,fields:{...source.row.fields,...change}}},receipt,fbNow).ok,false);
  }
+});
+
+
+test("#3096 fast receipt path checks recent exact publications on minute cadence and excludes the published row from Home and QA",async()=>{
+ const {entry,source,receipt}=fixture(),objects=new Map();let clock=now,gets=0,writes=0,queries=[];
+ entry.row.scheduled_post_date=new Date(now-60000).toISOString();
+ const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+ const deps={bucket,now:()=>clock,accelerated:true,recentOnly:true,
+ rest:async(q,o)=>{if(o?.method==="PATCH"){writes++;Object.assign(entry.row,o.body);return [entry.row];}queries.push(q);return q.includes("platform=eq.Facebook")?[]:[{airtable_record_id:id}];},
+ read:async()=>structuredClone(entry),readSource:async()=>source,verifyRemote:async()=>{gets++;return receipt;},lock:async(_,fn)=>fn()};
+ const result=await runStagedPublicReceiptRecovery(deps);
+ assert.equal(result.status,"verified_public_reconciled");assert.equal(gets,1);assert.equal(writes,1);
+ assert.equal(queries.length,2);assert.ok(queries.every(q=>q.includes("scheduled_post_date=gte.")));
+ const mapped={id,platform:"Instagram",review_status:"Approved",output_status:entry.row.output_status,publish_status:entry.row.publish_status,published_at:entry.row.published_at,platform_post_url:entry.row.platform_post_url,scheduled_post_date:entry.row.scheduled_post_date};
+ assert.equal(homeApprovedCalendarCounts([mapped],clock,{includeExceptionIds:true}).past_due,0);
+ const raw={id,fields:{Platform:"Instagram",Review_Status:"Approved",Output_Status:"Published",Publish_Status:"Published",Published_At:mapped.published_at,Platform_Post_URL:mapped.platform_post_url,Scheduled_Post_Date:mapped.scheduled_post_date}};
+ const qa=reconcileExceptionCensus([raw],()=>mapped,{atMs:clock});assert.equal(qa.totals.approved_past_due,0);assert.equal(qa.exception_items.some(x=>x.categories.includes("approved_past_due")),false);
+ clock+=60000;await runStagedPublicReceiptRecovery(deps);assert.equal(gets,1);assert.equal(writes,1);
+ const unresolved={...mapped,published_at:null,platform_post_url:null,publish_status:"Publishing",output_status:"Approved for Publishing"};assert.equal(homeApprovedCalendarCounts([unresolved],clock).past_due,1);
 });
