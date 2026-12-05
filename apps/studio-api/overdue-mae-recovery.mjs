@@ -838,7 +838,9 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
         }catch(error){
           // One gallery throwing must not starve the sibling lane in the same
           // tick (live 11129 → 11130 after Instagram Story 9698 booked).
-          outcomes.push({status:"transaction_unconfirmed_no_replay",output:id===exact[0]?11129:11130,...outageMaeSafeFailure(error)});
+          const safe=outageMaeSafeFailure(error);
+          const detail=String(error?.code||error?.message||error).slice(0,160);
+          outcomes.push({status:"transaction_unconfirmed_no_replay",output:id===exact[0]?11129:11130,...safe,detail});
           continue;
         }
       }

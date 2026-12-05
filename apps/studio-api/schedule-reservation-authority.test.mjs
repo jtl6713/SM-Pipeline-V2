@@ -596,3 +596,24 @@ test("Chicago expired gallery acquire accepts canonical full ledger type with le
   assert.equal(acq.status,200,acq.body?.code||acq.body?.error);assert.equal(acq.body.expired_gallery_prior_verified,true);
  }
 });
+
+test("Chicago expired gallery acquire accepts full prior with scheduled_iso only",async()=>{
+ const x={rid:"recbzkRN1wyWoBjOn",platform:"Instagram",type:"Instagram Carousel",prior:"Carousel",iso:"2026-12-05T00:52:09.089Z"};
+ const {lane,state,setNow}=makeLane();setNow(Date.parse("2026-12-04T23:00:00Z"));
+ const original={...op(x.rid,"original-immediate"),content_profile_id:"recT2rbKX3MF7cVFU",platform:x.platform,output_type:x.type,content_item_id:"recMX8tNjBxznRjRW"};
+ assert.equal((await post(lane,"/acquire",original)).status,200);
+ const token={...original,fencing_generation:1};
+ assert.equal((await post(lane,"/reserve",{...token,selected_iso:x.iso})).status,200);
+ assert.equal((await post(lane,"/begin-verify",token)).status,200);
+ assert.equal((await post(lane,"/commit",{...token,authoritative_iso:x.iso})).status,200);
+ assert.equal((await post(lane,"/release",token)).status,200);
+ const prior=(await get(lane)).body.recent_reservations[0];
+ const key="reservation:"+prior.reservation_id,full=await state.storage.get(key);
+ await state.storage.put(key,{...full,authoritative_iso:null,output_type:x.type});
+ await state.storage.put("meta",{...(await state.storage.get("meta")),recent_reservations:[{...prior,output_type:x.prior}]});
+ const expected={reservation_id:prior.reservation_id,fencing_generation:prior.fencing_generation,scheduled_iso:prior.scheduled_iso,committed_timestamp:prior.committed_timestamp,prior_output_type:x.prior};
+ const owner="expired-gallery-mae-3096:"+x.rid+":fixture",next={...original,output_type:x.type,owner_operation_id:owner,reservation_id:scheduleReservationId(x.rid,owner)};
+ setNow(Date.parse("2026-12-05T17:40:00Z"));
+ const acq=await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:expected});
+ assert.equal(acq.status,200,acq.body?.code||acq.body?.error);assert.equal(acq.body.expired_gallery_prior_verified,true);
+});
