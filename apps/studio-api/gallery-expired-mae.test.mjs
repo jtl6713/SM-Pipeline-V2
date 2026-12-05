@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {GALLERY_EXPIRED_CHECKED_AT,GALLERY_EXPIRED_SCOPE,GALLERY_EXPIRED_PENDING,galleryExpiredEntry,recoverGalleryExpiredMae,galleryExpiredPrior,galleryExpiredBooking,selectExpiredGalleryCandidates,expiredGalleryPrewriteDeferral,verifyExpiredGalleryBytes} from "./gallery-expired-mae.mjs";
+import {GALLERY_EXPIRED_CHECKED_AT,GALLERY_EXPIRED_SCOPE,GALLERY_EXPIRED_PENDING,galleryExpiredEntry,recoverGalleryExpiredMae,galleryExpiredPrior,galleryExpiredBooking,selectExpiredGalleryCandidates,expiredGalleryPrewriteDeferral,verifyExpiredGalleryBytes,chicagoGalleryQuarantineProbe,reconcileChicagoGalleryQuarantine} from "./gallery-expired-mae.mjs";
 import {HISTORICAL_MEDIA_KEYS,historicalSnapshot,HISTORICAL_RECEIPT,HISTORICAL_PROOF} from "./historical-backlog-mae.mjs";
 import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
 const now=()=>Date.parse(GALLERY_EXPIRED_CHECKED_AT)+60000,archive="Studio_3096_Gallery_Expired_Archived_v1";
@@ -133,3 +133,19 @@ test("released lock's retained unrelated committed reservation is idle, not a li
 });
 
 test("expired immediate legacy output types require exact prior receipt and never admit absent ledger",async()=>{for(const x of GALLERY_EXPIRED_SCOPE.filter(x=>x.prior_type)){const f=fixture(x),l=await f.deps.readLane();assert.equal(galleryExpiredPrior(f.get(),l).prior_output_type,x.prior_type);assert.equal(galleryExpiredPrior(f.get(),{...l,recent_reservations:[{...l.recent_reservations[0],output_type:x.type}]}),null);assert.equal(galleryExpiredBooking(f.get(),{...l,recent_reservations:[]}).ok,false);}});
+
+test("Chicago exact interrupted move admits only fenced no-commit probe with original prior ledger",async()=>{
+ const x=GALLERY_EXPIRED_SCOPE.find(x=>x.n===11129),e=make(x),id=x.rid+"::gallery-unreserved:"+x.rid;
+ const at=Date.parse("2026-12-05T14:45:00Z");
+ const a={reservation_id:id,state:"Recovery Required",fencing_generation:7755,platform_output_record_id:x.rid,content_profile_id:x.profile,platform:"instagram",output_type:x.type,content_item_id:x.item,action:"move",committed:false,previous_iso:x.slot,selected_iso:"2026-12-08T09:31:00.000Z",commit_started_timestamp:"2026-12-05T13:36:24.553Z"};
+ const lane={ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:x.profile,platform:"instagram"},active_reservation:a,lock:{reservation_id:id,state:"Recovery Required",owner_operation_id:"gallery-unreserved:"+x.rid,fencing_generation:7755,platform_output_record_id:x.rid,external_commit_possible:true,lease_expired:true},quarantine:{reservation_id:id,fencing_generation:7755},recent_reservations:[{reservation_id:x.rid+"::schedule:"+x.rid+":2026-11-30T09:31:00+00:00->immediate",platform_output_record_id:x.rid,output_type:"Carousel",fencing_generation:7690,content_item_id:x.item,scheduled_iso:x.slot,committed_timestamp:"2026-12-05T00:52:11.720Z"}]};
+ const p=chicagoGalleryQuarantineProbe(e,lane,at);assert.equal(p.observation,"not_committed");assert.equal(p.expected_fencing_generation,7755);
+ for(const change of [l=>l.lock.lease_expired=false,l=>l.active_reservation.selected_iso=x.slot,l=>l.recent_reservations=[],l=>l.quarantine.fencing_generation++,l=>l.active_reservation.committed=true,l=>l.active_reservation.content_item_id="wrong"]){const v=structuredClone(lane);change(v);assert.equal(chicagoGalleryQuarantineProbe(e,v,at),null);}
+ const changed=structuredClone(e);changed.row.studio_scheduled_at=a.selected_iso;assert.equal(chicagoGalleryQuarantineProbe(changed,lane,at),null);
+ let calls=0;const deps={read:async()=>structuredClone(e),readLane:async()=>structuredClone(lane),claim:async()=>true,release:async()=>{},lock:f=>f(),fence:async()=>false,enabled:()=>true,reconcile:async(args)=>{calls++;assert.deepEqual(args,p);throw Object.assign(Error("stable observation needed"),{code:"recovery_still_ambiguous"});}};
+ assert.equal((await reconcileChicagoGalleryQuarantine({},x.rid,{now:()=>at},deps)).status,"reconciliation_probe_recorded");assert.equal(calls,1);
+ assert.equal((await reconcileChicagoGalleryQuarantine({},x.rid,{now:()=>at},{...deps,fence:async()=>true})).reason,"chicago_gallery_quarantine_unverified");assert.equal(calls,1);
+ const recovered=structuredClone(lane);recovered.lock={...recovered.lock,owner_operation_id:null,state:"Released",external_commit_possible:false,fencing_generation:7756};recovered.quarantine=null;recovered.active_reservation={...a,state:"Reconciled",owner_operation_id:p.recovery_operation_id,fencing_generation:7756,authoritative_iso:x.slot};
+ assert.equal(galleryExpiredPrior(e,recovered).reservation_id,lane.recent_reservations[0].reservation_id);
+ recovered.active_reservation.authoritative_iso=a.selected_iso;assert.equal(galleryExpiredPrior(e,recovered),null);
+});
