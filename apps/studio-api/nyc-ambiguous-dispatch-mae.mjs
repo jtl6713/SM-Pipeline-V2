@@ -15,10 +15,68 @@ export const NYC_AMBIGUOUS_DISPATCH_IDS = Object.freeze([
   "reckGYeM93u3vGchi",
   "recO9rgm7IHHqVVZx",
   "rec99SXAXwxbqT7Mz",
+  "recLKGQq64tzMfpEb",
+  "recOYtHNRakWOu8ZT",
+  "recNodOWl46u3DttX",
+  "rec2ZkAwEZgbu1OrK",
 ]);
 
 const PROFILE = "recgtK8Z7eNADNtVy";
 const EXACT = Object.freeze(new Map([
+  [5988, Object.freeze({
+  "rid": "recLKGQq64tzMfpEb",
+  "profile": "recpNlNn6U6eq0M9r",
+  "platform": "Facebook",
+  "type": "Facebook Story",
+  "content": "recv3vjgrbPFIqdLL",
+  "due": "2026-12-05T16:30:00.000Z",
+  "dispatch": null,
+  "review": null,
+  "final": "https://drive.google.com/file/d/1g6XsCbBn3Rs0NPxWnJs2iJaBHa4kjyY5/view",
+  "preview": "https://media.chicagoshining.com/studio/previews/recuGIs7y4EvrrFXj/jobs/job-20261018103435-24a6dd40.mp4",
+  "scheduleMiss": "zero_dispatch"
+})],
+  [6686, Object.freeze({
+  "rid": "recOYtHNRakWOu8ZT",
+  "profile": "recF7UAn0LkMZZrWZ",
+  "platform": "Instagram",
+  "type": "Instagram Reel",
+  "content": "recSqxmusuixEohFk",
+  "due": "2026-12-05T16:30:00.000Z",
+  "dispatch": null,
+  "review": null,
+  "final": "https://drive.google.com/file/d/11C4hbr2-OimmaBKUe_HQRsv1eLlMIH8d/view",
+  "preview": "https://media.chicagoshining.com/studio/previews/rec0Xrok8VFFhgup1/jobs/job-20261019214056-6f32ab52.mp4",
+  "scheduleMiss": "zero_dispatch"
+})],
+  [7234, Object.freeze({
+  "rid": "recNodOWl46u3DttX",
+  "profile": "recpNlNn6U6eq0M9r",
+  "platform": "YouTube",
+  "type": "YouTube Short",
+  "content": "recBoQuomXt7Y2C9L",
+  "due": "2026-12-05T16:30:00.000Z",
+  "dispatch": "2026-10-20T14:29:02.846Z",
+  "review": "2026-10-20T14:28:36.445Z",
+  "prep": "2026-10-20T14:28:49.000Z",
+  "final": "https://drive.google.com/file/d/1AgkinsKx62c2ZTCBHR_rQMBuQTkDTDjO/view",
+  "preview": "https://media.chicagoshining.com/studio/previews/recxKZx9DEk7iHFBF/jobs/job-20261020015128-4662535d.mp4",
+  "scheduleMiss": "yt0_handoff_not_due"
+})],
+  [8029, Object.freeze({
+  "rid": "rec2ZkAwEZgbu1OrK",
+  "profile": "recT2rbKX3MF7cVFU",
+  "platform": "YouTube",
+  "type": "YouTube Short",
+  "content": "recx2Js7iICHdDOaK",
+  "due": "2026-12-05T17:30:00.000Z",
+  "dispatch": "2026-10-22T02:02:54.477Z",
+  "review": "2026-10-22T02:02:42.032Z",
+  "prep": "2026-10-22T02:02:48.000Z",
+  "final": "https://drive.google.com/file/d/1iBkUIqgQnUz9djPsR9qv1j_ScSoq-Lol/view",
+  "preview": "https://media.chicagoshining.com/studio/previews/recHHPdClKLmVesFE/jobs/job-20261021071432-0cc67ac1.mp4",
+  "scheduleMiss": "yt0_handoff_not_due"
+})],
   [1768, Object.freeze({
     rid: "recO9rgm7IHHqVVZx", platform: "Instagram", type: "Instagram Reel",
     content: "recQToNQy4CcfFq5l", due: "2026-12-05T16:30:00.000Z",
@@ -89,7 +147,7 @@ export function nycAmbiguousDispatchQuery(nowMs) {
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
     + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
     + "&scheduled_post_date=lte." + due
-    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=6";
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=10";
 }
 
 /** Live fingerprint gate for the four owner-directed NYC Past Due videos. */
@@ -98,7 +156,7 @@ export function nycAmbiguousDispatchEvidence(entry, nowMs = Date.now()) {
   const bag = bagOf(entry);
   const fields = entry?.record?.fields || {};
   const exact = EXACT.get(Number(row?.output_number));
-  if (!row || !exact || entry?.profileId !== PROFILE) return null;
+  if (!row || !exact || entry?.profileId !== (exact.profile || PROFILE)) return null;
   if (row.airtable_record_id !== exact.rid || entry?.record?.id !== exact.rid) return null;
   if (row.platform !== exact.platform || row.platform_output_type !== exact.type) return null;
   if (row.content_item_airtable_id !== exact.content) return null;
@@ -128,19 +186,31 @@ export function nycAmbiguousDispatchEvidence(entry, nowMs = Date.now()) {
       if (row.publish_asset_url !== exact.preview || row.youtube_stage !== "YT1"
           || (fields.YouTube_Upload_Status || bag.YouTube_Upload_Status) !== "Ready"
           || (fields.YouTube_Package_Status || bag.YouTube_Package_Status) !== "Ready"
-          || !same(fields.Publish_Started_At || bag.Publish_Started_At,"2026-10-20T20:59:08.000Z")
-          || !same(fields.Last_Publish_Attempt_At || bag.Last_Publish_Attempt_At,"2026-10-20T20:59:08.000Z")) return null;
+          || !same(fields.Publish_Started_At || bag.Publish_Started_At,(exact.prep || "2026-10-20T20:59:08.000Z"))
+          || !same(fields.Last_Publish_Attempt_At || bag.Last_Publish_Attempt_At,(exact.prep || "2026-10-20T20:59:08.000Z"))) return null;
       if (response(fields.YouTube_Response_JSON) || response(bag.YouTube_Response_JSON)) {
         let raw=fields.YouTube_Response_JSON || bag.YouTube_Response_JSON;
         try { if (typeof raw==="string") raw=JSON.parse(raw); } catch { return null; }
-        if (!raw || raw.prepared_by!=="YT0" || raw.source_url!==exact.final || !same(raw.prepared_at,"2026-10-20T20:59:08.000Z") || Object.keys(raw).some(k=>!["prepared_by","source_url","prepared_at"].includes(k))) return null;
+        if (!raw || raw.prepared_by!=="YT0" || raw.source_url!==exact.final || !same(raw.prepared_at,(exact.prep || "2026-10-20T20:59:08.000Z")) || Object.keys(raw).some(k=>!["prepared_by","source_url","prepared_at"].includes(k))) return null;
       }
     }
   } else if (attempts !== 0 || kick !== 1 || note) return null;
   if (!same(row.scheduled_post_date, exact.due)) return null;
   if (!Number.isFinite(nowMs) || ms(row.scheduled_post_date) > nowMs) return null;
   if (exact.dispatch !== null && !same(bag.Studio_Publish_Dispatch_At || fields.Studio_Publish_Dispatch_At, exact.dispatch)) return null;
-  if (!same(bag.Review_Decision_At || fields.Review_Decision_At, exact.review)) return null;
+  if (exact.profile) {
+    const q=bag.Studio_3096_Historical_Qualification;
+    const t=q?.technical;
+    if (q?.version !== "3096-historical-qualification-v1" || q.output_record_id !== exact.rid ||
+        q.profile_record_id !== exact.profile || !same(q.original_scheduled_at,exact.due) ||
+        q.media?.final_file_url !== exact.final || q.media?.studio_preview_url !== exact.preview ||
+        t?.full_decode !== true || t?.source_ownership !== true || t?.geometry_duration_audio !== true ||
+        t?.original_approved_revision !== true || !Array.isArray(t.sha256) || !t.sha256.length ||
+        t.sha256.some(h=>!/^[a-f0-9]{64}$/.test(h)) ||
+        !Number.isFinite(ms(q.original_approval_at)) ||
+        (exact.review && !same(q.original_approval_at,exact.review)) ||
+        (has(bag.Review_Decision_At || fields.Review_Decision_At) && !same(bag.Review_Decision_At || fields.Review_Decision_At,q.original_approval_at))) return null;
+  } else if (!same(bag.Review_Decision_At || fields.Review_Decision_At, exact.review)) return null;
   const dispatch = ms(exact.dispatch);
   const review = ms(exact.review);
   if (exact.dispatch !== null && !(dispatch >= review && dispatch - review <= 30000)) return null;
@@ -155,20 +225,20 @@ export function nycAmbiguousDispatchEvidence(entry, nowMs = Date.now()) {
       owner_directive: "owner_chat_resolve_2026-12-05",
       output_record_id: exact.rid,
       output_number: Number(row.output_number),
-      profile_record_id: PROFILE,
+      profile_record_id: exact.profile || PROFILE,
       platform: exact.platform,
       output_type: exact.type,
       content_item_id: exact.content,
       original_scheduled_at: exact.due,
-      original_approval_at: exact.review,
+      original_approval_at: exact.review || bag.Studio_3096_Historical_Qualification?.original_approval_at,
       original_dispatch_at: exact.dispatch,
       final_file_url: exact.final,
       historical_nonpublication_proved: false,
       provider_disposition: exact.scheduleMiss || "no_saved_remote_or_native_response",
       ...(exact.scheduleMiss ? { original_dispatch_count: kick, original_native_attempt_count: attempts,
-        original_dispatch_note: note, lane_fence_audit_run: "47545030645",
+        original_dispatch_note: note, ...(exact.profile ? { home_census_run:"47531040898", home_census_job:"145769082423", qualification_run:bag.Studio_3096_Historical_Qualification?.workflow_run } : {lane_fence_audit_run:"47545030645"}),
         provider_retry_authorized: false,
-        ...(exact.scheduleMiss === "yt0_handoff_not_due" ? { archive_preparation_attempt_count: 2,
+        ...(!exact.profile && exact.scheduleMiss === "yt0_handoff_not_due" ? { archive_preparation_attempt_count: 2,
           archive_dispatch_note: "skipped: youtube_handoff_not_due" } : {}) } : {}),
     },
   };

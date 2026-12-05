@@ -2017,3 +2017,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 release Worker 0.10.1102-chicago-gallery-prior-type: accept canonical full prior type with legacy recent alias so Chicago 11129/11130 can acquire.
 2026-12-05 UTC — #3096 release Worker 0.10.1103-chicago-gallery-auth-iso: accept scheduled_iso-only full priors, resume already-committed finalize, stamp previousIso from scope slot, surface MAE error detail.
 2026-12-05 UTC — #3096 release Worker 0.10.1104-chicago-gallery-redirect: public JPEG proof uses redirect:manual so Workers can verify Chicago 11129/11130 bytes without fetch_redirect_error.
+2026-12-05 UTC — #3096 exact four newly overdue Home video outputs 5988/6686/7234/8029; current historical media qualification, initial fence and existing atomic MAE only. Preserve other recovery cohorts.
