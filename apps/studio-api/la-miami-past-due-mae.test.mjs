@@ -5,7 +5,7 @@ import {
   laMiamiPastDueMaeEvidence,
   laMiamiPastDueMaeQuery,
 } from "./la-miami-past-due-mae.mjs";
-import { scheduleMissClass } from "./ordinary-missing-reservation.mjs";
+import { scheduleMissClass, planRepeatStoryCompanion } from "./ordinary-missing-reservation.mjs";
 
 const NOW = Date.parse("2026-12-05T19:45:00.000Z");
 
@@ -189,4 +189,36 @@ test("remote scratch or drifted due fails closed", () => {
   assert.equal(laMiamiPastDueMaeEvidence(entry(5988, {
     row: { scheduled_post_date: "2026-12-06T16:30:00.000Z" },
   }), Date.parse("2026-12-05T10:00:00.000Z")), null);
+});
+
+test("repeat 6325 rebook preserves prior container receipt and follows booked companion",async()=>{
+  const e=entry(6325);
+  const now=Date.parse("2026-12-05T20:16:25Z"), due="2026-12-05T20:03:00.000Z";
+  const preview="https://media.chicagoshining.com/studio/previews/reczrPYhxyLKkip6k/jobs/job-20261019161312-28fbbf3c.mp4";
+  const prior={state:"committed",output_record_id:e.row.airtable_record_id,profile_record_id:e.profileId,
+    scheduled_for:due,original_ig_story_container_id:"18130229137917943"};
+  const bag={Review_Decision_At:"2026-10-19T20:08:21.144Z",Studio_Publish_Dispatch_Count:0,
+    Publish_Attempt_Count:0,Studio_LA_Miami_Past_Due_MAE_Receipt_v1:prior,
+    Studio_3096_Historical_Qualification:{output_record_id:e.row.airtable_record_id,profile_record_id:e.profileId,
+      workflow_run:"47390733184",media:{final_file_url:e.row.final_file_url,studio_preview_url:preview},
+      technical:{full_decode:true,source_ownership:true,geometry_duration_audio:true,original_approved_revision:true}}};
+  e.row={...e.row,publish_status:"Ready to Schedule",scheduled_post_date:due,studio_scheduled_at:due,studio_preview_url:preview,error_messages:bag};
+  e.record.fields=bag;
+  const miss=scheduleMissClass(e,now);
+  assert.equal(miss.ok,true);
+  assert.equal(miss.approval.repeat_companion,true);
+  assert.deepEqual(miss.approval.receipt.prior_mae_receipt,prior);
+  assert.equal(miss.approval.receipt.provider_retry_authorized,false);
+  const rid="rechL1SjXCqTUQRzT",at="2027-02-11T13:30:00.000Z";
+  const main={airtable_record_id:rid,content_profile_id:e.profileUuid,content_item_airtable_id:e.row.content_item_airtable_id,
+    platform:"Instagram",platform_output_type:"Instagram Reel",review_status:"Approved",output_status:"Approved for Publishing",
+    publish_status:"Ready to Schedule",publish_method:"Automated",auto_publish_enabled:true,do_not_publish:false,
+    scheduled_post_date:at,studio_scheduled_at:at,error_messages:{Studio_3096_Historical_MAE_Receipt:{state:"committed",
+      output_record_id:rid,profile_record_id:e.profileId,scheduled_for:at}}};
+  const rest=async path=>path.includes("airtable_record_id=eq.")?[main]:[{airtable_record_id:rid,scheduled_post_date:at}];
+  const plan=await planRepeatStoryCompanion(e,miss.approval.receipt,rest,[],now,"America/Los_Angeles");
+  assert.equal(plan,"2027-02-11T13:40:00.000Z");
+  await assert.rejects(()=>planRepeatStoryCompanion(e,miss.approval.receipt,rest,[{platform_output_record_id:"recOtherStory00001",scheduled_iso:plan}],now,"America/Los_Angeles"),/conflict/);
+  bag.IG_Story_Container_ID="new-active-container";
+  assert.equal(laMiamiPastDueMaeEvidence(e,now),null);
 });
