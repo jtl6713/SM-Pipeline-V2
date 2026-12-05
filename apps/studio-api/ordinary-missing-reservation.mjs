@@ -103,7 +103,6 @@ function missApproval(entry, { allowHistorical = false } = {}) {
 export function scheduleMissClass(entry, nowMs = Date.now()) {
   const row = entry?.row;
   const note = noteOf(entry);
-  if (PROVIDER_NOTE.test(note)) return { ok: false, reason: "provider_attempt_requires_reconciliation" };
   if (!row || !UUID.test(String(row.id || "")) || !RECORD.test(String(row.airtable_record_id || "")))
     return { ok: false, reason: "identity_unverified" };
   if (!UUID.test(String(entry.profileUuid || "")) || !RECORD.test(String(entry.profileId || "")))
@@ -113,8 +112,9 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
   const due = Date.parse(String(row.scheduled_post_date));
   if (!Number.isFinite(nowMs) || due > nowMs) return { ok: false, reason: "not_due" };
   // Owner-directed exact allowlists run before the generic hold/provider gate so
-  // released Metromover authority text, Publishing-stuck Little Havana, and the
-  // Chicago overdue-rescue skip batch can MAE without provider replay.
+  // released Metromover authority text, Publishing-stuck Little Havana, the
+  // Chicago overdue-rescue skip batch, and exact rate-limit webhook-FAILED
+  // fingerprints can MAE-reschedule without provider replay.
   const chicago = chicagoPastDueMaeEvidence(entry, nowMs);
   if (chicago) {
     return { ok: true, kind: "chicago_past_due_allowlist", due, approval: chicago };
@@ -127,6 +127,7 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
   if (allowlisted) {
     return { ok: true, kind: "ambiguous_dispatch_allowlist", due, approval: allowlisted };
   }
+  if (PROVIDER_NOTE.test(note)) return { ok: false, reason: "provider_attempt_requires_reconciliation" };
   if (providerEvidence(entry) || row.do_not_publish !== false || row.auto_publish_enabled !== true
       || row.publish_method !== "Automated" || row.review_status !== "Approved"
       || row.output_status !== "Approved for Publishing" || row.publish_hold_reason)

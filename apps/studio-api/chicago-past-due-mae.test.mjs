@@ -87,6 +87,26 @@ const FIXTURES = {
     kick: 2, note: "overdue-rescue: skipped: missing_parent_container",
     status: "Ready to Publish",
   },
+  1023: {
+    rid: "rec8okeb4bPKvt6FP", platform: "Instagram", type: "Instagram Carousel",
+    content: "recKMSs8Po5dLmtoV", due: "2026-12-05T16:30:00.000Z",
+    dispatch: "2026-09-30T12:08:52.492Z", review: "2026-09-27T12:31:34.394Z",
+    render: "Native Photo Route", final: null,
+    kick: 1, note: "",
+    err_stage: "QA_IG_AP3C_UNSUPPORTED_ATTACHMENTS",
+    status: "Ready to Publish",
+  },
+  3541: {
+    rid: "recTzbN9jAcIgv7l8", platform: "Facebook", type: "Facebook Story",
+    content: "recEkxdd68SeFhRT2", due: "2026-11-28T12:25:00.000Z",
+    dispatch: "2026-11-13T14:30:36.091Z", review: "2026-10-15T04:34:57.075Z",
+    final: "https://drive.google.com/file/d/10GAbsYBEcQqlJr4YRqvWfgF2WgtVt5qq/view",
+    kick: 1,
+    note: "overdue-rescue: target=FB-STORY-GRAPH | webhook=FAILED (#4) Application request limit reached",
+    err_stage: "FACEBOOK_STORY_RATE_LIMIT_368",
+    err_msg: "Meta previously refused Story publishing due to platform request limit; defer once/day until cooldown window",
+    status: "Ready to Schedule",
+  },
 };
 
 function entryFor(n, overrides = {}) {
@@ -97,6 +117,8 @@ function entryFor(n, overrides = {}) {
     Studio_Publish_Dispatch_Note: x.note,
     ...(x.review ? { Review_Decision_At: x.review } : {}),
     ...(x.attempts ? { Publish_Attempt_Count: x.attempts } : {}),
+    ...(x.err_stage ? { Publish_Error_Stage: x.err_stage } : {}),
+    ...(x.err_msg ? { Publish_Error_Message: x.err_msg } : {}),
   };
   const row = {
     id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
@@ -131,7 +153,7 @@ function entryFor(n, overrides = {}) {
 }
 
 test("exact Chicago Past Due fingerprints are eligible for schedule-miss", () => {
-  for (const n of [2485, 2059, 4869, 5414, 3519, 5415, 2885, 5199, 5437]) {
+  for (const n of [2485, 2059, 4869, 5414, 3519, 5415, 2885, 5199, 5437, 1023, 3541]) {
     const entry = entryFor(n);
     const evidence = chicagoPastDueMaeEvidence(entry, NOW);
     assert.equal(evidence?.kind, "chicago_allowlisted", String(n));
@@ -290,7 +312,8 @@ test("schedule-miss cron prefers Chicago Past Due before Miami/NYC/galleries", a
   assert.equal(gallerySeen, false);
   assert.ok(chicagoPastDueMaeQuery(NOW).includes("recTaV6Xg4MkJCqwK"));
   assert.ok(chicagoPastDueMaeQuery(NOW).includes("rec400MhnHObWREzn"));
-  assert.equal(CHICAGO_PAST_DUE_IDS.length, 9);
+  assert.ok(chicagoPastDueMaeQuery(NOW).includes("recTzbN9jAcIgv7l8"));
+  assert.equal(CHICAGO_PAST_DUE_IDS.length, 11);
 });
 
 test("batch-2 longform and carousel clear dispatch without provider remotes", async () => {

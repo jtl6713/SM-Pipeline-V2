@@ -5,12 +5,15 @@
  * Batch 1 (cleared): six rendered videos with overdue-rescue skip notes.
  * Batch 2: longform 2885, FB Reel 5199 (slideshow URL present, no Meta video
  * id), and IG Carousel 5437 with no parent container / no remote media.
+ * Batch 3: carousel 1023 (QA attachment stage, no remotes) and FB Story 3541
+ * (Graph rate-limit webhook FAILED, no remotes) — schedule-only so Past Due
+ * clears without republishing into the cooldown.
  * Schedule-only MAE moves each to the next open slot and clears the stale
  * dispatch stamp. Never calls a provider. Never fabricates a Factory receipt.
  *
- * Still deferred: YT 5201 with Video_ID, Graph webhook 3541/10152,
+ * Still deferred: YT 5201 with Video_ID, webhook=ok 10152,
  * IG Publishing with Platform_Media_ID 7759/7817, TikTok draft 7767,
- * FB Photo Set 9954 with FB_Photo_IDs_JSON, carousel 1023 with QA error stage.
+ * FB Photo Set 9954 with FB_Photo_IDs_JSON.
  */
 export const CHICAGO_PAST_DUE_RECEIPT = "Studio_Chicago_Past_Due_MAE_Receipt_v1";
 export const CHICAGO_PAST_DUE_IDS = Object.freeze([
@@ -23,6 +26,8 @@ export const CHICAGO_PAST_DUE_IDS = Object.freeze([
   "recn2yRe9jK2pc3w9",
   "recsYpJIm13zGr5RD",
   "rec400MhnHObWREzn",
+  "rec8okeb4bPKvt6FP",
+  "recTzbN9jAcIgv7l8",
 ]);
 
 const PROFILE = "recT2rbKX3MF7cVFU";
@@ -108,6 +113,28 @@ const EXACT = Object.freeze(new Map([
     kick: 2, attempts: 0, note: "overdue-rescue: skipped: missing_parent_container",
     statuses: Object.freeze(["Ready to Publish"]),
   })],
+  [1023, Object.freeze({
+    rid: "rec8okeb4bPKvt6FP", platform: "Instagram", type: "Instagram Carousel",
+    content: "recKMSs8Po5dLmtoV", due: "2026-12-05T16:30:00.000Z",
+    dispatch: "2026-09-30T12:08:52.492Z", review: "2026-09-27T12:31:34.394Z",
+    render: "Native Photo Route",
+    final: null,
+    kick: 1, attempts: 0, note: "",
+    err_stage: "QA_IG_AP3C_UNSUPPORTED_ATTACHMENTS", err_msg: "",
+    statuses: Object.freeze(["Ready to Publish"]),
+  })],
+  [3541, Object.freeze({
+    rid: "recTzbN9jAcIgv7l8", platform: "Facebook", type: "Facebook Story",
+    content: "recEkxdd68SeFhRT2", due: "2026-11-28T12:25:00.000Z",
+    dispatch: "2026-11-13T14:30:36.091Z", review: "2026-10-15T04:34:57.075Z",
+    render: "Rendered",
+    final: "https://drive.google.com/file/d/10GAbsYBEcQqlJr4YRqvWfgF2WgtVt5qq/view",
+    kick: 1, attempts: 0,
+    note: "overdue-rescue: target=FB-STORY-GRAPH | webhook=FAILED (#4) Application request limit reached",
+    err_stage: "FACEBOOK_STORY_RATE_LIMIT_368",
+    err_msg: "Meta previously refused Story publishing due to platform request limit; defer once/day until cooldown window",
+    statuses: Object.freeze(["Ready to Schedule"]),
+  })],
 ]));
 
 const REMOTE = [
@@ -138,7 +165,7 @@ export function chicagoPastDueMaeQuery(nowMs) {
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
     + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
     + "&scheduled_post_date=lte." + due
-    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=9";
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=11";
 }
 
 /** Live fingerprint gate for owner-directed Chicago Past Due outputs. */
@@ -159,7 +186,9 @@ export function chicagoPastDueMaeEvidence(entry, nowMs = Date.now()) {
   if (bag[CHICAGO_PAST_DUE_RECEIPT]) return null;
   if (REMOTE.some((name) => has(fields[name]) || has(bag[name]))) return null;
   if (response(row.platform_publish_response) || response(row.platform_publish_response_text)) return null;
-  if (has(bag.Publish_Error_Stage) || has(bag.Publish_Error_Message) || has(fields.Publish_Error_Stage) || has(fields.Publish_Error_Message)) return null;
+  const errStage = String(fields.Publish_Error_Stage ?? bag.Publish_Error_Stage ?? "").trim();
+  const errMsg = String(fields.Publish_Error_Message ?? bag.Publish_Error_Message ?? "").trim();
+  if ((exact.err_stage || "") !== errStage || (exact.err_msg || "") !== errMsg) return null;
   if (Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0) !== exact.attempts) return null;
   const kick = Number(fields.Studio_Publish_Dispatch_Count ?? bag.Studio_Publish_Dispatch_Count ?? 0) || 0;
   if (kick !== exact.kick) return null;
