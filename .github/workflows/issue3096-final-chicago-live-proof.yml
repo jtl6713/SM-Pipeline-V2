@@ -5,6 +5,7 @@ name: Issue 3096 final Chicago live reservation proof
 # companion-1099 live probe
 # r2-bytes-1100 live probe
 # conflicts-1101 live probe
+# conflicts-1101 post-deploy live probe
 on:
   pull_request:
     paths: ['.github/workflows/issue3096-final-chicago-live-proof.yml']
