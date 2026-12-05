@@ -84,7 +84,7 @@ export function chicagoGalleryQuarantineProbe(entry,lane,at){
     l?.state!=="Recovery Required"||a?.state!=="Recovery Required"||!q||l.reservation_id!==id||a.reservation_id!==id||q.reservation_id!==id||
     l.platform_output_record_id!==x.rid||a.platform_output_record_id!==x.rid||a.content_profile_id!==x.profile||a.platform!==x.platform.toLowerCase()||![x.type,x.prior_type].includes(a.output_type)||a.content_item_id!==x.item||
     !Number.isSafeInteger(gen)||a.fencing_generation!==gen||q.fencing_generation!==gen||
-    (l.owner_operation_id===interruptedOp(x)?gen!==z.generation||l.lease_expired!==true:l.owner_operation_id!==recoveryOp(x)||gen<=z.generation||a.recovery_probe?.observation!=="not_committed"||!same(a.recovery_probe?.authoritative_iso,x.slot))||
+    (l.owner_operation_id===interruptedOp(x)?gen<z.generation||l.lease_expired!==true:l.owner_operation_id!==recoveryOp(x)||gen<=z.generation||a.recovery_probe?.observation!=="not_committed"||!same(a.recovery_probe?.authoritative_iso,x.slot))||
     a.action!=="move"||a.committed!==false||l.external_commit_possible!==true||!same(a.previous_iso,x.slot)||!same(a.selected_iso,z.selected)||
     !Number.isFinite(ms(a.commit_started_timestamp))||at-ms(a.commit_started_timestamp)<SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS)return null;
  return {content_profile_id:x.profile,platform:x.platform,recovery_operation_id:recoveryOp(x),observation:"not_committed",authoritative_iso:x.slot,expected_reservation_id:id,expected_fencing_generation:gen,expected_platform_output_record_id:x.rid};

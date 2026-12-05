@@ -137,6 +137,12 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
     if (!approval) return { ok: false, reason: "approval_unverified" };
     return { ok: true, kind: "expired_hold", due, approval };
   }
+  // #3096: these two expired legacy alias bookings belong exclusively to
+  // the audited gallery reconciliation/qualification path. The ordinary
+  // gallery-unreserved move otherwise repeatedly re-quarantines the lane.
+  if (["recbzkRN1wyWoBjOn","recpycdsTXLBTD5s6"].includes(row.airtable_record_id)
+      && GALLERY_TYPES.has(row.platform_output_type))
+    return { ok: false, reason: "exact_gallery_recovery_owner" };
   if (note || countOf(entry, "Studio_Publish_Dispatch_Count") !== 0)
     return { ok: false, reason: "provider_attempt_requires_reconciliation" };
   if (!GALLERY_TYPES.has(row.platform_output_type) || row.render_status !== "Native Photo Route")
