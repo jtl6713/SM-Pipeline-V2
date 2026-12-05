@@ -14024,7 +14024,7 @@ function readyProductionExistingDraftEligible(idea, requestRecord) {
   if (productionNotesRevisionOpen(notes)) return false;
   // A selected-VO draft is not acceptance. The canonical Approved receipt
   // must agree with the exact saved photos before even discovery enqueues it.
-  if (hasSelectedVoMarker(notes)) return selectedVoAcceptedMarker(idea.fields, notes);
+  if (hasSelectedVoMarker(notes)) return selectedVoAcceptedMarker(idea.fields, notes, requestRecord.id);
   // Vibe Cut upload is an explicit user request to create an edit. Once its
   // one original is saved and verified, proceed to Factory review without
   // requiring the newly generated Idea to be Approved first.
@@ -14325,7 +14325,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   if (requestRecord && hasSelectedVoMarker(f(requestRecord, "Production_Notes"))) {
     const selected = selectedVoCandidateMediaIds(idea.fields);
     const timeline = timedScriptFromNotes(f(requestRecord, "Production_Notes"));
-    if (!selectedVoAcceptedMarker(idea.fields, f(requestRecord, "Production_Notes")) ||
+    if (!selectedVoAcceptedMarker(idea.fields, f(requestRecord, "Production_Notes"), requestRecord.id) ||
         !selectedVoSceneIdsMatch(timeline, selected) ||
         !selectedVoManifestMatches(item4AssetManifest(requestRecord), timeline.segments.map(segment => segment.asset_id)))
       return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
@@ -15509,6 +15509,14 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       const canonical = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, owner);
       if (!canonical?.id || canonical.id !== owner || isExplicitManualIdea(canonical))
         throw new HttpError(409, "Automatic Production not authorized for this Idea");
+      if (hasSelectedVoMarker(f(current, "Production_Notes"))) {
+        const timeline = timedScriptFromNotes(f(current, "Production_Notes"));
+        const selected = selectedVoCandidateMediaIds(canonical.fields);
+        if (!selectedVoAcceptedMarker(canonical.fields, f(current, "Production_Notes"), current.id) ||
+            !selectedVoSceneIdsMatch(timeline, selected) ||
+            !selectedVoManifestMatches(item4AssetManifest(current), timeline.segments.map(segment => segment.asset_id)))
+          throw new HttpError(409, "Selected voiceover acceptance or exact source manifest changed");
+      }
       if(hasAutomaticEzIntakeMarker(canonical)&&(!automaticEzIntakeEnabled(env)||f(canonical,"Candidate_Status")!=="Approved"||!automaticEzAcceptedContext(current,canonical)))
         throw new HttpError(409,"Verified automatic EZ intake acceptance is required");
       if(storyFirstAutomaticHandoffEnabled(env)&&f(canonical,"Studio_Production_Source")==="script_a_short"&&
