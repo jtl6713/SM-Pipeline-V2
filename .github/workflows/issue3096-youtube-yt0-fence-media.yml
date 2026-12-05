@@ -1,0 +1,228 @@
+name: Issue 3096 YouTube YT0 archive media and initial fences
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3096-youtube-yt0-fence-media.yml', 'repair/evidence/issue3096-youtube-103-yt0-archive.json']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3096-youtube-yt0-fence-media.yml', 'repair/evidence/issue3096-youtube-103-yt0-archive.json']
+permissions:
+  contents: read
+  statuses: write
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify bounded read-only audit
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('.github/workflows/issue3096-youtube-yt0-fence-media.yml').read_text()
+          assert 'initial-publish-fence/v1/' in s
+          assert 'STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST' in s
+          import json
+          m=json.loads(Path('repair/evidence/issue3096-youtube-103-yt0-archive.json').read_text())
+          assert len(m['rows'])==103 and len({x['rid'] for x in m['rows']})==103
+          assert sum(x['status']=='exact_candidate' for x in m['rows'])==m['exact_candidates']
+          assert all(all(x['checks'].values()) for x in m['rows'] if x['status']=='exact_candidate')
+          print('exact_fence_lane_audit_static=PASS')
+          PY
+  audit:
+    if: github.event_name == 'push'
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify restored scheduler inventory
+        run: |
+          PYTHONPATH=repair/scripts python - <<'PY'
+          from issue3159_cron_containment import call,schedules
+          assert sorted(schedules(call('GET')))==sorted(['* * * * *','*/5 * * * *','0 6 * * *'])
+          print('pre_fence_crons=restored')
+          PY
+      - name: Read exact active Worker binding and fence keys (GET only)
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error,urllib.parse
+          api='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token=os.environ['CLOUDFLARE_API_TOKEN']
+          assert token
+          def get(path):
+              req=urllib.request.Request(api+path,headers={'Authorization':'Bearer '+token},method='GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=25) as res:
+                      return res.status,res.read(1024*1024)
+              except urllib.error.HTTPError as e:
+                  return e.code,e.read(4096)
+          def obj(path):
+              status,body=get(path)
+              assert status==200, 'cloudflare_get_failed_'+str(status)
+              data=json.loads(body)
+              assert data.get('success') is True
+              return data['result']
+          worker='/workers/scripts/chicagoshining-studio-api'
+          deployments=obj(worker+'/deployments')
+          version=max(deployments['deployments'][0]['versions'],key=lambda x:x['percentage'])['version_id']
+          bindings=obj(worker+'/versions/'+version)['resources']['bindings']
+          plain={x['name']:x.get('text') for x in bindings if x['type']=='plain_text'}
+          buckets=[x['bucket_name'] for x in bindings if x['type']=='r2_bucket' and x['name']=='STUDIO_MEDIA']
+          assert len(buckets)==1
+          upload_worker='/workers/scripts/chicagoshining-r2-upload'
+          upload_deployments=obj(upload_worker+'/deployments')
+          upload_version=max(upload_deployments['deployments'][0]['versions'],key=lambda x:x['percentage'])['version_id']
+          upload_bindings=obj(upload_worker+'/versions/'+upload_version)['resources']['bindings']
+          # Match resolveBucket() precedence in apps/r2-upload-worker/worker.js.
+          upload_bucket=next((x['bucket_name'] for name in ('PUBLISH_BUCKET','STUDIO_MEDIA','MEDIA_BUCKET','BUCKET') for x in upload_bindings if x['type']=='r2_bucket' and x['name']==name),None)
+          assert upload_bucket, 'upload_bucket_binding_unavailable'
+          print('archive_upload_media_binding_resolved=true',flush=True)
+          enabled=plain.get('STUDIO_SCHEDULE_RESERVATION_AUTHORITY_ENABLED')=='true'
+          lanes=set(x.strip() for x in (plain.get('STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST') or '').split(','))
+          import pathlib,re
+          m=json.loads(pathlib.Path('repair/evidence/issue3096-youtube-103-yt0-archive.json').read_text())
+          exact=[(x['n'],x['rid'],x['profile'],'youtube',x['media_url']) for x in m['rows'] if x['status']=='exact_candidate']
+          assert len(exact)==m['exact_candidates'] and len({x[1] for x in exact})==len(exact)
+          # Account token cannot read R2 REST objects (403). Resolve the exact
+          # production R2 binding and use a short-lived, scoped HEAD-only helper.
+          import pathlib,secrets,subprocess,tempfile
+          print('ISSUE3159_LANES='+json.dumps({'worker_version':version,'authority_enabled':enabled,'rows':[{'output':n,'lane_enabled':enabled and profile+'::'+platform in lanes} for n,rid,profile,platform,url in exact]},separators=(',',':')),flush=True)
+          helper='issue3096-youtube-yt0-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
+          helper_path='/workers/scripts/'+helper
+          assert get(helper_path+'/settings')[0]==404,'helper_already_exists_or_unverified'
+          route='/'+secrets.token_urlsafe(48)
+          source="""const ROWS=__ROWS__;
+          const ROUTE=__ROUTE__;
+          export default {async fetch(req,env){
+            const u=new URL(req.url);
+            if(req.method!=='GET'||!u.pathname.startsWith(ROUTE+'/'))return new Response('Not found',{status:404});
+            const p=u.pathname.slice(ROUTE.length+1);
+            if(!/^(?:0|[1-9][0-9]*)$/.test(p||'')||Number(p)>=Math.ceil(ROWS.length/15))return new Response('Not found',{status:404});
+            const rows=[];
+            for(const [n,rid,key] of ROWS.slice(Number(p)*15,Number(p)*15+15)){
+              try{
+                const h=await env.STUDIO_MEDIA.head('studio/state/initial-publish-fence/v1/'+rid+'.json');
+                const m=await env.UPLOAD_MEDIA.head(key);
+                rows.push({output:n,fence_observation:h?'present':'not_found',r2_media_size:m?.size??null});
+              }catch{rows.push({output:n,fence_observation:'unverified',r2_media_size:null});}
+            }
+            return Response.json({read_only:true,rows},{headers:{'Cache-Control':'no-store'}});
+          }};
+          """.replace('__ROWS__',json.dumps([[n,rid,urllib.parse.urlparse(url).path.lstrip('/')] for n,rid,_,_,url in exact])).replace('__ROUTE__',json.dumps(route))
+          metadata={'main_module':'worker.mjs','compatibility_date':'2026-10-01','bindings':[{'type':'r2_bucket','name':'STUDIO_MEDIA','bucket_name':buckets[0]},{'type':'r2_bucket','name':'UPLOAD_MEDIA','bucket_name':upload_bucket}]}
+          def request(method,path,payload=None):
+              req=urllib.request.Request(api+path,data=payload,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=35) as res:
+                  data=json.loads(res.read(1024*1024))
+                  assert data.get('success') is True,'helper_operation_failed'
+                  return data['result']
+          owned=False
+          try:
+              with tempfile.TemporaryDirectory() as d:
+                  p=pathlib.Path(d)
+                  (p/'worker.mjs').write_text(source)
+                  (p/'metadata.json').write_text(json.dumps(metadata))
+                  subprocess.run(['node','--check',str(p/'worker.mjs')],check=True,capture_output=True)
+                  resp=subprocess.run(['curl','-fsS','--max-time','45','-X','PUT',api+helper_path+'/content','-H','Authorization: Bearer '+token,'-F','metadata=@'+str(p/'metadata.json')+';type=application/json','-F','worker.mjs=@'+str(p/'worker.mjs')+';type=application/javascript+module;filename=worker.mjs'],check=True,capture_output=True)
+                  assert json.loads(resp.stdout).get('success') is True
+                  owned=True
+              request('POST',helper_path+'/subdomain',b'{"enabled":true,"previews_enabled":false}')
+              domain=obj('/workers/subdomain')['subdomain']
+              assert domain.replace('-','').isalnum()
+              import time
+              from concurrent.futures import ThreadPoolExecutor
+              rows=[]
+              base='https://'+helper+'.'+domain+'.workers.dev'+route
+              # Only first request may wait for propagation. All exact requests
+              # are bounded, GET-only and expose sanitized metadata only.
+              def part(i):
+                  # Same curl transport as the successfully protected #3179
+                  # helper. Python's default urllib agent was rejected (403).
+                  proc=subprocess.run(['curl','-fsS','--max-time','35','--max-filesize','65536',base+'/'+str(i)],capture_output=True)
+                  if proc.returncode!=0: raise RuntimeError('helper_part_get_failed_'+str(proc.returncode))
+                  o=json.loads(proc.stdout)
+                  expected={n for n,*_ in exact[i*15:i*15+15]}
+                  assert o['read_only'] is True and len(o['rows'])==len(expected)
+                  assert {x['output'] for x in o['rows']}==expected
+                  return o['rows']
+              for attempt in range(18):
+                  try:
+                      rows=part(0);break
+                  except Exception:
+                      if attempt==17: raise RuntimeError('helper_propagation_unverified')
+                      time.sleep(5)
+              with ThreadPoolExecutor(max_workers=4) as pool:
+                  for result in pool.map(part,range(1,(len(exact)+14)//15)): rows.extend(result)
+              assert len(rows)==len(exact) and len({x['output'] for x in rows})==len(exact)
+              obs={x['output']:x for x in rows}
+              # CDN proof checks bounded first 4096 bytes, no full-file download,
+              # not a claim of decode or creative quality.
+              class NoRedirect(urllib.request.HTTPRedirectHandler):
+                  def redirect_request(self,*args,**kwargs): return None
+              def inspect(item):
+                  n,rid,profile,platform,url=item
+                  x=obs[n]
+                  media=False
+                  size=None
+                  try:
+                      with tempfile.TemporaryDirectory() as tmp:
+                          dest=pathlib.Path(tmp)/'header.bin'
+                          hdr=pathlib.Path(tmp)/'headers.txt'
+                          proc=subprocess.run(['curl','-fsS','--max-time','15','--max-filesize','4096','--range','0-4095','--dump-header',str(hdr),'--output',str(dest),url],capture_output=True)
+                          if proc.returncode==0 and dest.exists() and hdr.exists():
+                              data=dest.read_bytes()
+                              headers=hdr.read_text(errors='replace')
+                              ranges=re.findall(r'(?im)^content-range:\s*bytes\s+0-\d+/(\d+)\s*$',headers)
+                              if len(ranges)==1:size=int(ranges[0])
+                              media=(len(data)>=12 and data[4:8]==b'ftyp' and size and size==x['r2_media_size'])
+                  except Exception: pass
+                  return {'output':n,'fence_observation':x['fence_observation'],'r2_media_size':x['r2_media_size'],
+                    'cdn_mp4_header_and_size_verified':bool(media),'lane_enabled':enabled and profile+'::'+platform in lanes}
+              with ThreadPoolExecutor(max_workers=4) as pool:
+                  rows=list(pool.map(inspect,exact))
+              report={'read_only':True,'worker_version':version,'authority_enabled':enabled,'rows':rows,'output_writes':0,'provider_writes':0}
+              pathlib.Path('/tmp/issue3096-youtube-yt0-fences.json').write_text(json.dumps(report))
+              print('ISSUE3096_ARCHIVE_FENCES='+json.dumps({'total':len(rows),'absent':sum(x['fence_observation']=='not_found' for x in rows),'media_verified':sum(x['cdn_mp4_header_and_size_verified'] for x in rows),'lanes_enabled':sum(x['lane_enabled'] for x in rows),'all_three':sum(x['fence_observation']=='not_found' and x['cdn_mp4_header_and_size_verified'] and x['lane_enabled'] for x in rows)},separators=(',',':')),flush=True)
+              for i in range(0,len(rows),40):
+                  print('ISSUE3096_ARCHIVE_ROWS='+json.dumps(rows[i:i+40],separators=(',',':')),flush=True)
+              assert len(rows)==len(exact) and len({x['output'] for x in rows})==len(exact),'exact_youtube_audit_incomplete'
+          finally:
+              if owned:
+                  request('DELETE',helper_path)
+                  assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
+                  print('issue3159_helper_deleted=true')
+          PY
+
+      - name: Verify scheduler inventory unchanged
+        if: always()
+        run: |
+          PYTHONPATH=repair/scripts python - <<'PY'
+          from issue3159_cron_containment import call,schedules
+          assert sorted(schedules(call('GET')))==sorted(['* * * * *','*/5 * * * *','0 6 * * *'])
+          print('post_fence_crons=restored')
+          PY
+      - name: Retain exact sanitized per-output audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-youtube-yt0-fences
+          path: /tmp/issue3096-youtube-yt0-fences.json
+          retention-days: 30
+          if-no-files-found: warn
+      - name: Record protected audit status
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          STATE=failure
+          if [[ "$RESULT" == success ]]; then STATE=success; fi
+          jq -nc --arg state "$STATE" --arg url "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{state:$state,context:"production/issue3096-youtube-yt0-fence-media",target_url:$url,description:"Read-only candidate fence and lane evidence"}' >/tmp/fence-status.json
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --data-binary @/tmp/fence-status.json >/dev/null

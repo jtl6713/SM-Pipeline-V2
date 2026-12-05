@@ -1,0 +1,34 @@
+name: Issue 3096 exact qualification failure read-only
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3096-qualification-failure-readonly.py'
+      - 'repair/scripts/issue3096-qualification-results-readonly.py'
+      - '.github/workflows/issue3096-qualification-failure-readonly.yml'
+  push:
+    branches: [main]
+    paths: ['deploy/issue3096-qualification-failure-readonly.txt']
+permissions:
+  contents: read
+concurrency:
+  group: issue3159-p0-meta-provider-history-getonly
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 repair/scripts/issue3096-qualification-failure-readonly.py --self-test
+          python3 repair/scripts/issue3096-qualification-results-readonly.py --self-test
+  inspect:
+    if: github.event_name == 'push'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      QUALIFICATION_OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read five exact retained qualification jobs without replay
+        run: python3 repair/scripts/issue3096-qualification-results-readonly.py

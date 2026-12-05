@@ -698,3 +698,123 @@ def test_reused_or_unknown_pid_clears_dead_observation(isolated_governor, monkey
             pytest.fail("unknown or reused live PID is not death evidence")
     with g._connect() as db:
         assert db.execute("SELECT owner_dead_seen_at FROM resource_leases WHERE lease_key='prior'").fetchone() == (None,)
+
+
+def test_retry_rejoins_behind_continuously_runnable_jobs(isolated_governor, monkeypatch):
+    g = isolated_governor
+    monkeypatch.setenv("STUDIO_MAX_PRODUCER_JOBS", "1")
+    clock = [1000.0]
+    monkeypatch.setattr(g.time, "time", lambda: clock[0])
+    assert g.enqueue("recOldWaiting")
+    clock[0] += 1
+    assert g.enqueue("recNext")
+    clock[0] += 1
+    assert g.enqueue("recThird")
+    claim = g.claim_next()
+    assert claim[0] == "recOldWaiting"
+    g.finish_job(*claim, requeue=True)
+    clock[0] += 60  # Retry is already runnable when the next claim occurs.
+    # An ordinary duplicate pulse must not alter the delayed retry.
+    assert not g.enqueue("recOldWaiting")
+    with g._connect() as db:
+        row = db.execute("SELECT enqueued_at,available_at,consecutive_yields FROM producer_jobs WHERE request_id='recOldWaiting'").fetchone()
+    assert tuple(row) == (1000.0, 1032.0, 1)
+    next_claim = g.claim_next()
+    assert next_claim[0] == "recNext"
+    g.finish_job(*next_claim)
+    third_claim = g.claim_next()
+    assert third_claim[0] == "recThird"
+    g.finish_job(*third_claim)
+    retry = g.claim_next()
+    assert retry[0] == "recOldWaiting" and retry[1] != claim[1]
+    g.finish_job(*claim)  # stale owner must not remove new claim
+    assert g.job_valid(*retry)
+
+
+def test_half_open_progress_requires_exact_outage_and_live_owner(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recProbe")
+    g.trip_database_circuit()
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    job = g.claim_next()
+    assert job
+    assert g.half_open_probe_epoch(*job) == 0
+    assert not g.confirm_half_open_progress(job[0], "wrong", 0)
+    g.trip_database_circuit()
+    assert not g.confirm_half_open_progress(*job, 0)
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=1 WHERE name='database'")
+    assert not g.confirm_half_open_progress(*job, 0)
+    assert g.confirm_half_open_progress(*job, 1)
+    assert g.snapshot()["database_circuit_phase"] == "closed"
+    assert g.job_valid(*job)
+
+
+def test_maintenance_yield_preserves_retry_budget(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recDrain")
+    job = g.claim_next()
+    assert job
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET consecutive_yields=7 WHERE request_id=?", (job[0],))
+    token = "a"*32
+    assert g.set_smv1_maintenance(token,begin=True)
+    assert g.maintenance_requested()
+    g.finish_job(*job,requeue=True,maintenance_yield=True)
+    assert g.claim_next() is None
+    with g._connect() as db:
+        row=db.execute("SELECT state,consecutive_yields FROM producer_jobs WHERE request_id=?", (job[0],)).fetchone()
+    assert tuple(row)==("queued",7)
+    assert g.set_smv1_maintenance(token,begin=False)
+
+
+@pytest.mark.parametrize("transient", [False, True])
+def test_half_open_waiting_render_yields_to_next_fenced_probe(isolated_governor, monkeypatch, transient):
+    from studio_produce import processor, steps
+
+    g = isolated_governor
+    assert g.enqueue("recStalled")
+    assert g.enqueue("recNext")
+    g.trip_database_circuit()
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+        db.execute("UPDATE producer_jobs SET available_at=0 WHERE request_id='recStalled'")
+    claim = g.claim_next()
+    assert claim and claim[0] == "recStalled"
+    assert g.claim_next() is None
+    assert g.half_open_probe_epoch(*claim) == 0
+    job = {"job_id": "test-job", "step": "render", "attempt": 1}
+    request = {"id": claim[0]}
+    calls = []
+    sleeps = []
+    monkeypatch.setattr(processor, "AirtableClient", lambda: object())
+    monkeypatch.setattr(processor, "load_request", lambda *_: request)
+    monkeypatch.setattr(processor, "load_parent", lambda *_: {"id": "recParent"})
+    monkeypatch.setattr(processor, "load_outputs", lambda *_: [])
+    monkeypatch.setattr(processor, "load_slides", lambda *_: [])
+    monkeypatch.setattr(processor, "read_job", lambda *_: job)
+    monkeypatch.setattr(processor, "write_job_if_changed", lambda *_: False)
+    monkeypatch.setattr(processor, "render_progress_detail", lambda *_: "waiting")
+    monkeypatch.setattr(processor.time, "sleep", sleeps.append)
+    def fail_write(*_):
+        pytest.fail("wait must not persist a canonical stage transition")
+    monkeypatch.setattr(processor, "write_job", fail_write)
+    monkeypatch.setattr(g, "confirm_half_open_progress", fail_write)
+    monkeypatch.setattr(steps, "_is_transient_render_error", lambda *_: transient)
+    def wait(*_):
+        calls.append(1)
+        if transient:
+            raise RuntimeError("temporary renderer wait")
+        raise processor.StepWait("waiting on renderer")
+    monkeypatch.setitem(processor.STEP_HANDLERS, "render", wait)
+    assert processor._run(claim[0], lease_token=claim[1]) == "yielded"
+    assert len(calls) == 2
+    assert len(sleeps) == 1
+    assert g.snapshot()["database_circuit_phase"] == "half_open"
+    g.finish_job(*claim, requeue=True, progressed=False)
+    next_claim = g.claim_next()
+    assert next_claim and next_claim[0] == "recNext"
+    assert g.claim_next() is None
+    assert g.snapshot()["database_circuit_phase"] == "half_open"
+    assert g.snapshot()["queued_jobs"] == 1

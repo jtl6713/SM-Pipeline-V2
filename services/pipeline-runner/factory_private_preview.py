@@ -39,7 +39,7 @@ SLOT = threading.Lock()
 SELECT = ("airtable_record_id,output_status,review_status,publish_status,"
           "do_not_publish,auto_publish_enabled,scheduled_post_date,studio_scheduled_at,"
           "youtube_scheduled_publish_at,published_at,platform_post_url,"
-          "platform_publish_response,final_file_url,error_messages")
+          "platform_publish_response,final_file_url,publish_hold_reason,render_total_frames,studio_preview_url,error_messages")
 
 def read_row(settings, output_id):
     url = str(settings.get("supabase_url") or "").rstrip("/")
@@ -55,12 +55,47 @@ def read_row(settings, output_id):
         rows = response.json()
     return rows[0] if isinstance(rows,list) and len(rows)==1 else None
 
+def held_grand_central_preview(row, oid, source, em):
+    # Same exact view-only authorization as the Worker; never a hold release.
+    from datetime import datetime, timezone
+    def stamp(value):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except (AttributeError, TypeError, ValueError):
+            return None
+    a = em.get("SM_Factory_Supabase_Approval_Receipt") or {}
+    p = em.get("Studio_3466_Creative_Repair_Staging_v1") or {}
+    plan = em.get("SM_2618_Creative_Rework_Plan") or {}
+    handoff = em.get("SM_2618_Factory_Review_Handoff") or {}
+    return (oid == "recgeicEbdlbmQiv5"
+        and row.get("output_status") == "Approved for Publishing"
+        and row.get("review_status") == "Approved"
+        and row.get("publish_hold_reason") == "Issue #2618 media QA: Grand Central Whispering Gallery outputs use outdoor autumn / Central Park imagery, not Grand Central; platform output caption missing, and Story #10837 reuses the longer Reel preview. Replace images, fix captions and Story duration before formal review."
+        and row.get("render_total_frames") == 900
+        and row.get("studio_preview_url") is None
+        and row.get("do_not_publish") is False
+        and row.get("auto_publish_enabled") is True
+        and stamp(row.get("scheduled_post_date")) == datetime(2026,12,13,8,31,tzinfo=timezone.utc)
+        and stamp(row.get("studio_scheduled_at")) == stamp(row.get("scheduled_post_date"))
+        and not any(row.get(k) for k in ("published_at","platform_post_url","platform_publish_response"))
+        and row.get("final_file_url") == "https://drive.google.com/file/d/"+source.file_id+"/view"
+        and em.get("Final_File_ID") == source.file_id
+        and a.get("request_id") == "62fab678-0133-42d3-ba62-52e998cbc243"
+        and a.get("actor_provenance") == "authenticated_factory_submission"
+        and a.get("output_record_id") == oid and a.get("profile_record_id") == "recgtK8Z7eNADNtVy"
+        and p.get("sha256") == source.sha256 and p.get("technical_verified") is True
+        and p.get("publishing_authorized") is False
+        and plan.get("candidate_sha256") == source.sha256
+        and handoff.get("candidate_sha256") == source.sha256)
+
 def eligible(row, oid, source):
     if not isinstance(row,dict) or row.get("airtable_record_id") != oid:
         return False
     em = row.get("error_messages")
     if not isinstance(em,dict):
         return False
+    if held_grand_central_preview(row, oid, source, em):
+        return True
     handoff = em.get("SM_2618_Factory_Review_Handoff")
     plan = em.get("SM_2618_Creative_Rework_Plan")
     return (isinstance(handoff,dict) and isinstance(plan,dict)

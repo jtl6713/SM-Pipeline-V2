@@ -1,4 +1,5 @@
 import os
+import base64
 import uuid
 import json
 import shutil
@@ -12,8 +13,11 @@ from flask import Flask, request, jsonify, send_from_directory
 
 from image_metadata import extract_image_metadata
 from scratch_ttl import env_hours, env_int, is_safe_job_id, remove_job_dir, start_hourly_sweep, sweep_root
+from private_scratch import PrivateScratch
 
 APP_PORT = int(os.environ.get("PORT", "3334"))
+PRIVATE_ONLY = os.environ.get("FRAME_EXTRACTOR_PRIVATE_ONLY") == "1"
+DEPLOYMENT_COMMIT = os.environ.get("FRAME_EXTRACTOR_DEPLOYMENT_COMMIT", "") if PRIVATE_ONLY else ""
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
 WORK_DIR = Path(os.environ.get("WORK_DIR", "work")).resolve()
 FRAME_DIR = Path(os.environ.get("FRAME_DIR", "public/frames")).resolve()
@@ -26,6 +30,12 @@ FRAME_DIR.mkdir(parents=True, exist_ok=True)
 app = Flask(__name__)
 _active_jobs: set[str] = set()
 _active_lock = threading.Lock()
+
+
+def _private_scratch():
+    # Sibling root is outside legacy WORK_DIR and the sidecar TTL targets.
+    return PrivateScratch(WORK_DIR.parent / "extractor-private-scratch-v1",
+                          failure_hours=env_hours("FRAME_EXTRACTOR_FAILED_RETENTION_HOURS", 48))
 
 
 def run_cmd(cmd):
@@ -184,6 +194,10 @@ def health():
         "supports_frame_selection_mode": True,
         "frame_selection_modes": ["even", "scene", "hybrid"],
         "supports_image_metadata": True,
+        "supports_inline_frames": True,
+        "supports_private_scratch_ledger": True,
+        "private_only": PRIVATE_ONLY,
+        "deployment_commit": DEPLOYMENT_COMMIT,
         "scratch_ttl_hours": SCRATCH_TTL_HOURS,
     })
 
@@ -215,14 +229,27 @@ def extract():
     if frame_selection_mode not in {"even", "scene", "hybrid"}:
         frame_selection_mode = "even"
 
-    job_id = f"{record_id}_{uuid.uuid4().hex[:8]}"
+    inline = payload.get("inline_frames") is True
+    if PRIVATE_ONLY and not inline:
+        return jsonify({"ok": False, "error": "Private extractor requires inline delivery"}), 400
+    # Inline samples never become public files; legacy URL consumers are unchanged.
+    # Never derive a filesystem path from the caller-supplied record identity.
+    # Legacy clients consume returned URLs; the job token is opaque.
+    job_id = uuid.uuid4().hex
     video_path = WORK_DIR / f"{job_id}.mp4"
     job_frame_dir = FRAME_DIR / job_id
-    job_frame_dir.mkdir(parents=True, exist_ok=True)
+    scratch = _private_scratch() if inline else None
+    reserved = False
+    success = False
     with _active_lock:
         _active_jobs.add(job_id)
 
     try:
+        if scratch is not None:
+            video_path = scratch.reserve(job_id)
+            reserved = True
+        else:
+            job_frame_dir.mkdir(parents=True, exist_ok=True)
         download_file(download_url, video_path)
         duration = ffprobe_duration_seconds(video_path)
 
@@ -239,16 +266,27 @@ def extract():
         for idx, ts in enumerate(timestamps, start=1):
             filename = f"{job_id}/frame_{idx:02d}.jpg"
             out_path = FRAME_DIR / filename
-            run_cmd([
+            command = [
                 "ffmpeg", "-y",
                 "-ss", f"{ts:.3f}",
                 "-i", str(video_path),
                 "-frames:v", "1",
                 "-vf", f"scale='min({max_width},iw)':-2",
                 "-q:v", str(max(2, min(31, round((100 - frame_quality) / 3.2)))),
-                str(out_path)
-            ])
-            unique_frames.append(frame_url(filename))
+            ]
+            if inline:
+                result = subprocess.run(
+                    command + ["-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"],
+                    capture_output=True, timeout=30, check=False,
+                )
+                data = result.stdout
+                if (result.returncode or not data.startswith(b"\xff\xd8")
+                        or not data.endswith(b"\xff\xd9") or len(data) > 2_000_000):
+                    raise RuntimeError("Inline frame extraction did not return a bounded JPEG")
+                unique_frames.append("data:image/jpeg;base64," + base64.b64encode(data).decode("ascii"))
+            else:
+                run_cmd(command + [str(out_path)])
+                unique_frames.append(frame_url(filename))
             extracted_timestamps.append(round(ts, 3))
 
         # Make/OpenAI image inputs are static in the blueprint.
@@ -257,12 +295,15 @@ def extract():
         while frames and len(frames) < slot_count:
             frames.append(frames[-1])
 
+        success = True
         return jsonify({
             "ok": True,
             "record_id": record_id,
             "asset_name": asset_name,
+            "job_id": job_id,
             "duration_seconds": round(duration, 2),
             "frames_analyzed_count": len(unique_frames),
+            "frame_delivery": "inline" if inline else "url",
             "unique_frames": unique_frames,
             "frames": frames[:slot_count],
             "requested_frame_count": frame_count,
@@ -285,13 +326,19 @@ def extract():
         }), 200
 
     finally:
-        with _active_lock:
-            _active_jobs.discard(job_id)
         try:
-            if video_path.exists():
+            if scratch is not None:
+                if reserved:
+                    scratch.release(job_id, success=success)
+                    if success:
+                        scratch.cleanup(job_id)
+            elif video_path.exists():
                 video_path.unlink()
         except Exception:
-            pass
+            app.logger.exception("Extractor scratch release failed; retained for review")
+        finally:
+            with _active_lock:
+                _active_jobs.discard(job_id)
 
 
 @app.post("/image-metadata")
@@ -308,13 +355,13 @@ def image_metadata_route():
         meta["record_id"] = record_id
         return jsonify(meta), 400
 
-    suffix = ".jpg"
-    if asset_name and "." in asset_name:
-        suffix = Path(asset_name).suffix or suffix
-    job_id = f"{record_id}_{uuid.uuid4().hex[:8]}"
-    image_path = WORK_DIR / f"{job_id}{suffix}"
-
+    job_id = uuid.uuid4().hex
+    scratch = _private_scratch()
+    reserved = False
+    success = False
     try:
+        image_path = scratch.reserve(job_id)
+        reserved = True
         download_file(download_url, image_path)
         content = image_path.read_bytes()
         meta = extract_image_metadata(content, asset_name=asset_name)
@@ -322,6 +369,7 @@ def image_metadata_route():
         meta["asset_name"] = asset_name
         meta["mime_type"] = payload.get("mime_type")
         meta["file_size_mb"] = payload.get("file_size_mb")
+        success = meta.get("ok") is True
         return jsonify(meta)
     except Exception as exc:
         meta = extract_image_metadata(b"", asset_name=asset_name)
@@ -331,14 +379,18 @@ def image_metadata_route():
         return jsonify(meta), 200
     finally:
         try:
-            if image_path.exists():
-                image_path.unlink()
+            if reserved:
+                scratch.release(job_id, success=success)
+                if success:
+                    scratch.cleanup(job_id)
         except Exception:
-            pass
+            app.logger.exception("Image metadata scratch release failed; retained for review")
 
 
 @app.get("/frames/<path:filename>")
 def frames(filename):
+    if PRIVATE_ONLY:
+        return jsonify({"ok": False, "error": "Public frame delivery disabled"}), 404
     return send_from_directory(FRAME_DIR, filename)
 
 
@@ -351,7 +403,9 @@ def _active_job_ids() -> set[str]:
 @app.post("/cleanup/sweep")
 def cleanup_sweep():
     payload = request.get_json(silent=True) or {}
-    dry_run = request.method == "GET" or bool(payload.get("dry_run"))
+    # Legacy public URLs/work are unverified; neither an age nor this route
+    # grants deletion authorization. Managed copies have their own ledger.
+    dry_run = True
     with _active_lock:
         active = set(_active_jobs)
     frames_report = sweep_root(
@@ -374,6 +428,7 @@ def cleanup_sweep():
         "dry_run": dry_run,
         "frames": frames_report,
         "work": work_report,
+        "private_scratch": _private_scratch().sweep(limit=SCRATCH_SWEEP_MAX_JOBS, dry_run=True),
     })
 
 
@@ -383,26 +438,18 @@ def cleanup_job(job_id: str):
         return jsonify({"ok": False, "duplicate_safe": True, "error": "unsafe or invalid job id"}), 400
     if job_id in _active_job_ids():
         return jsonify({"ok": False, "duplicate_safe": True, "error": "Refusing cleanup while job is active", "job_id": job_id}), 409
-    frames_result = remove_job_dir(FRAME_DIR, job_id)
-    work_result = remove_job_dir(WORK_DIR, job_id)
-    ok = frames_result["ok"] and work_result["ok"]
+    # Legacy URL consumers have no durable dependency-release protocol.
+    # A bare job ID (even from an old successful caller) is not proof.
     return jsonify({
-        "ok": ok,
-        "duplicate_safe": True,
-        "job_id": job_id,
-        "frames": frames_result,
-        "work": work_result,
+        "ok": False, "duplicate_safe": True, "job_id": job_id,
+        "retained": True, "reason": "legacy_dependency_release_unverified",
+        "frames": {"removed": False}, "work": {"removed": False},
     }), 200
 
 
 if __name__ == "__main__":
     start_hourly_sweep(
-        lambda: sweep_root(
-            FRAME_DIR,
-            ttl_hours=SCRATCH_TTL_HOURS,
-            active_ids=_active_job_ids(),
-            max_jobs=SCRATCH_SWEEP_MAX_JOBS,
-        ),
+        lambda: _private_scratch().sweep(limit=SCRATCH_SWEEP_MAX_JOBS, dry_run=False),
         interval_seconds=env_int("FRAME_EXTRACTOR_SWEEP_INTERVAL_SECONDS", 3600),
     )
-    app.run(host="0.0.0.0", port=APP_PORT)
+    app.run(host="127.0.0.1" if PRIVATE_ONLY else "0.0.0.0", port=APP_PORT, debug=False, use_reloader=False)

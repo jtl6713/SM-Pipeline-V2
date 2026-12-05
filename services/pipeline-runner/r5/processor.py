@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from datetime import datetime, timezone
 from typing import Any
 
@@ -114,6 +115,17 @@ def _upload_preview(
         if token
         else f"{prefix}/{output_id}/current.mp4"
     )
+    from integrations.r2_upload import DIRECT_PUT_MAX_BYTES, R2UploadClient
+
+    # Long renders can exceed Cloudflare's request body limit. Use the
+    # existing bounded multipart transport and preserve the exact R5
+    # endpoint, credential, revision-specific key, and public preview URL.
+    if len(content) > DIRECT_PUT_MAX_BYTES:
+        R2UploadClient(upload_url=upload_url, upload_secret=upload_secret).put_object(
+            key, content, "video/mp4"
+        )
+        return key, f"{public_base}/{key}"
+
     import requests
 
     response = requests.put(
@@ -448,7 +460,32 @@ def process_one_output(
                 **preview,
             }
 
-        remotion.cleanup_job(job_id, filename=field_str(committed, "Output_Filename") or field_str(current, "Output_Filename") or None)
+        # A release is optional housekeeping and must never reverse a durable
+        # finalization. Exact canonical and provider readback is required.
+        try:
+            committed_identity = (field_str(committed, "Remotion_Job_ID") == job_id
+                and field_str(committed, "Final_File_ID") == file_id
+                and field_str(committed, "Final_File_URL") == drive_link
+                and field_str(committed, "Studio_Preview_R2_Key") == preview_key
+                and field_str(committed, "Final_File_Storage_Status") == "Uploaded")
+            if committed_identity and preview_key and payload.get("artifactLifecycle") == 1:
+                remote = drive.get_file(file_id, fields="id,size,md5Checksum,trashed")
+                if (remote.get("id") == file_id and remote.get("trashed") is False
+                        and str(remote.get("size")) == str(len(mp4_bytes))
+                        and remote.get("md5Checksum") == hashlib.md5(mp4_bytes, usedforsecurity=False).hexdigest()):
+                    release={
+                        "job_id": job_id, "filename": payload.get("filename"),
+                        "output_id": output["id"], "drive_file_id": file_id,
+                        "preview_key": preview_key, "sha256": hashlib.sha256(mp4_bytes).hexdigest(),
+                        "size_bytes": len(mp4_bytes), "canonical_readback": True, "drive_readback": True,
+                    }
+                    from quality_agent.artifact_release import enabled, enqueue
+                    if enabled() and not field_str(output, "Test_Run_ID"):
+                        enqueue({**release,"final_url":drive_link,"drive_md5":hashlib.md5(mp4_bytes,usedforsecurity=False).hexdigest()})
+                    else:
+                        remotion.cleanup_job(job_id,filename=str(payload.get("filename") or ""),release=release)
+        except Exception:
+            __import__("logging").getLogger("pipeline-runner.quality-artifact-release").warning("QA_ARTIFACT_RELEASE_3498 state=enqueue_or_readback_unverified deletion_authority=false")
     except Exception as exc:
         message = str(exc) or "Render completed, but final Google Drive upload did not complete."
         current, stale_error = _current_or_stale(
@@ -471,6 +508,20 @@ def process_one_output(
         existing_url = field_str(current, "Final_File_URL")
         same_job = field_str(current, "Remotion_Job_ID") == job_id
         if existing_url and "404" in message.lower() and same_job:
+            from render.media_quality import committed_render_receipt_matches
+            if not committed_render_receipt_matches(current, job_id=job_id):
+                # An old URL is not evidence that the current render passed QA.
+                # Do not turn an unavailable new render into a reviewable item.
+                reason = "R5 final artifact unavailable; exact committed media proof missing or stale"
+                if field_str(current, "Review_Status").lower() != "approved" and not (
+                        field_str(current, "Published_At") or field_str(current, "Platform_Post_URL")):
+                    client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], {
+                        "Render_Status": "Blocked",
+                        "Output_Status": "In Production",
+                        "Final_File_Error_Message": reason,
+                    }, typecast=True)
+                return {"processed": False, "reason": "encoded_media_receipt_unverified",
+                        "error": reason, **preview}
             client.update_record(
                 PLATFORM_OUTPUTS_TABLE,
                 output["id"],

@@ -1,0 +1,34 @@
+-- #3096 Restore the missing original 9:16 metadata only, no scheduling/retry change.
+-- Original media full decode and source proof 46571148037; owner reconciliation
+-- 46569871748; initial fence proof 46568579161. No negative delivery claim.
+DO $repair$
+DECLARE scope jsonb := $proof$[{"output":10569,"verified":true,"media":{"sha256":"2d48e9567a6195d27df4662e51b0037c8843b0d718f089c58748d4e3aaf1ea0e","seconds":30.058667,"width":1080,"height":1920,"audio_streams":1,"target":30,"bytes":17481920,"ratio_provenance":"original_selection_and_request_output_and_plan","canonical_ratio_missing":true},"record_id":"recHN7ouEz8n2OTGJ","original_approval_at":"2026-11-17T03:20:09.542Z","later_approval_at":"2026-11-20T07:08:07.140Z","row_updated_at":"2026-11-21T04:08:16.272743+00:00","expected_prior_row_hash":"832c334475dd65110656905235731942","source_request":"PR-20261116140649-YUWIGE"},{"output":10570,"verified":true,"media":{"sha256":"4ddfc48b9971d78d7e0bc997617ad2fc77661341b01a9c8d4073f38f4bfae0c3","seconds":30.058667,"width":1080,"height":1920,"audio_streams":1,"target":30,"bytes":18776080,"ratio_provenance":"original_selection_and_request_output_and_plan","canonical_ratio_missing":true},"record_id":"recJrdtjZNWnvj0Em","original_approval_at":"2026-11-17T03:20:12.628Z","later_approval_at":"2026-11-20T07:08:09.328Z","row_updated_at":"2026-11-25T02:33:33.445+00:00","expected_prior_row_hash":"0c45982764ccf223d5104fafe5bf07aa","source_request":"PR-20261116142455-MWW2CX"},{"output":10596,"verified":true,"media":{"sha256":"791efb403c8286c04d94d4bad6bde75d1a243902e23cb5f0a29eb9623a68e7af","seconds":30.058667,"width":1080,"height":1920,"audio_streams":1,"target":30,"bytes":12964867,"ratio_provenance":"original_selection_and_request_output_and_plan","canonical_ratio_missing":true},"record_id":"recnk75ykuTlc1SmO","original_approval_at":"2026-11-17T03:20:18.979Z","later_approval_at":"2026-11-20T07:08:11.654Z","row_updated_at":"2026-11-25T03:03:00.544+00:00","expected_prior_row_hash":"023fda4875df22f402167e524ac3d35c","source_request":"PR-20261116134855-9HJKIB"},{"output":10697,"verified":true,"media":{"sha256":"54f0034a53fbb4d1e7ee6ad1983d5a1374a642bfd158be168df733d6d9c8d5dd","seconds":30.058667,"width":1080,"height":1920,"audio_streams":1,"target":30,"bytes":10493167,"ratio_provenance":"original_selection_and_request_output_and_plan","canonical_ratio_missing":true},"record_id":"recOGaGRhBKZ9cclA","original_approval_at":"2026-11-17T03:20:20.704Z","later_approval_at":"2026-11-21T03:22:47.949Z","row_updated_at":"2026-11-25T03:31:48.309+00:00","expected_prior_row_hash":"806a96fec97931fd2afa34da85e5a13e","source_request":"PR-20261116142402-3X6QBU"},{"output":10737,"verified":true,"media":{"sha256":"e2f3a0bef60644415991154741043bc7d4d979b3c538d72eca81644494156c5f","seconds":28.821333,"width":1080,"height":1920,"audio_streams":1,"target":28.766666666666666,"bytes":6777066,"ratio_provenance":"original_selection_and_request_output_and_plan","canonical_ratio_missing":true},"record_id":"recGTC0HAh430jyob","original_approval_at":"2026-11-17T05:36:48.048Z","later_approval_at":"2026-11-18T20:28:02.028Z","row_updated_at":"2026-11-24T22:31:49.969+00:00","expected_prior_row_hash":"b7894ed788d8b1b9fd84068683c12453","source_request":"PR-20261117050254-Y4WHQ4"}]$proof$::jsonb;
+ item jsonb; old public.platform_outputs; after_row public.platform_outputs; total integer:=0;
+BEGIN
+ IF (SELECT array_agg((x->>'output')::integer ORDER BY (x->>'output')::integer) FROM jsonb_array_elements(scope) x) IS DISTINCT FROM ARRAY[10569,10570,10596,10697,10737] THEN RAISE EXCEPTION 'exact scope required'; END IF;
+ FOR item IN SELECT value FROM jsonb_array_elements(scope) LOOP
+  SELECT * INTO STRICT old FROM public.platform_outputs p WHERE p.output_number=(item->>'output')::integer AND p.airtable_record_id=item->>'record_id' FOR UPDATE;
+  IF md5(to_jsonb(old)::text) IS DISTINCT FROM item->>'expected_prior_row_hash'
+   OR old.updated_at IS DISTINCT FROM (item->>'row_updated_at')::timestamptz
+   OR old.aspect_ratio IS NOT NULL OR old.selected_assets->>'aspect_ratio' IS DISTINCT FROM '9:16'
+   OR old.platform IS DISTINCT FROM 'YouTube' OR old.platform_output_type IS DISTINCT FROM 'YouTube Short'
+   OR old.youtube_stage IS DISTINCT FROM 'Terminal Error' OR old.publish_retry_eligible IS DISTINCT FROM false
+   OR old.auto_publish_enabled IS DISTINCT FROM false OR old.do_not_publish IS DISTINCT FROM false
+   OR old.review_status IS DISTINCT FROM 'Approved' OR old.output_status IS DISTINCT FROM 'Approved for Publishing'
+   OR old.published_at IS NOT NULL OR old.platform_post_url IS NOT NULL OR old.platform_publish_response IS NOT NULL OR old.platform_publish_response_text IS NOT NULL
+   OR old.error_messages->>'Publish_Error_Stage' IS DISTINCT FROM 'YT0'
+   OR old.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'approved_at' IS DISTINCT FROM item->>'later_approval_at'
+   OR old.error_messages ? 'Studio_3096_YT0_Original_Ratio_Proof_v1'
+   OR (SELECT count(*) FROM public.production_request_outputs pro JOIN public.production_requests r ON r.id=pro.production_request_id WHERE pro.platform_output_id=old.id AND pro.content_item_id=old.content_item_id AND pro.platform='YouTube' AND pro.enabled AND pro.aspect_ratio='9:16' AND r.production_request_id=item->>'source_request' AND r.created_at<(item->>'original_approval_at')::timestamptz AND EXISTS(SELECT 1 FROM jsonb_array_elements(r.output_plan->'items') x WHERE x->>'platform'='YouTube' AND x->>'mapping_type'='YouTube Short' AND x->>'aspect_ratio'='9:16'))<>1
+  THEN RAISE EXCEPTION 'original scope changed: %',old.output_number; END IF;
+  UPDATE public.platform_outputs SET aspect_ratio='9:16',updated_at=clock_timestamp(),
+   error_messages=old.error_messages||jsonb_build_object('Studio_3096_YT0_Original_Ratio_Proof_v1',item||jsonb_build_object('media_run','46571148037','owner_run','46569871748','fence_run','46568579161','retry_authorized',false,'historical_nonpublication_proved',false))
+   WHERE id=old.id;
+  SELECT * INTO STRICT after_row FROM public.platform_outputs WHERE id=old.id;
+  IF (to_jsonb(after_row)-ARRAY['aspect_ratio','updated_at','error_messages']) IS DISTINCT FROM (to_jsonb(old)-ARRAY['aspect_ratio','updated_at','error_messages'])
+   OR after_row.error_messages-'Studio_3096_YT0_Original_Ratio_Proof_v1' IS DISTINCT FROM old.error_messages OR after_row.aspect_ratio IS DISTINCT FROM '9:16' THEN RAISE EXCEPTION 'unexpected row mutation: %',old.output_number; END IF;
+  total:=total+1;
+ END LOOP;
+ IF total<>5 THEN RAISE EXCEPTION 'exact row budget required'; END IF;
+END $repair$;
+SELECT output_number,aspect_ratio,publish_retry_eligible,auto_publish_enabled,youtube_stage,scheduled_post_date FROM public.platform_outputs WHERE output_number IN (10569,10570,10596,10697,10737) ORDER BY output_number;

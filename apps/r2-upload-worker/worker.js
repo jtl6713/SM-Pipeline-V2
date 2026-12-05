@@ -1,5 +1,5 @@
 const SERVICE = "chicagoshining-r2-upload";
-const VERSION = "1.3.0-post-publish-cleanup";
+const VERSION = "1.3.2-lifecycle-readonly-pagination";
 const LEGACY_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 const ALLOWED_PREFIXES = ["publish/", "studio/previews/"];
 // Authenticated Studio post-publish release may delete pointed-at production keys.
@@ -11,6 +11,17 @@ const CLEANUP_PREFIXES = [
   "publish/item12-lifecycle-proof/",
 ];
 const CLEANUP_DENY_PREFIXES = ["studio/previews/branding/"];
+// Exact owner-approved historical keys only (issue #3498). Protect them
+// from ordinary upload, multipart completion and cleanup while the canonical
+// acquisition fence is developed. Never grant deletion via this list.
+const HISTORICAL_FENCE3498 = new Set([
+  "05b7cc036881e25fdf5470a960bee0ea858f04b812371a8fa14cfd03b3995fe8",
+  "45818ff623865c9794aaf1f4de1b6291071537d1b01cee960f47aa13d27ba566",
+  "68a83e74b0ff26de166c8c569398bb1e6ae7a617fe4415b1d61e8dd2076190f5",
+]);
+async function historicalFence3498(key) {
+  return key.startsWith("studio/previews/") && HISTORICAL_FENCE3498.has(await sha256Hex(key));
+}
 const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
 const MAX_LIST = 100;
 const MAX_DELETE = 20;
@@ -32,6 +43,7 @@ export default {
           accepted_methods: ["GET", "PUT", "POST", "DELETE"],
           multipart_actions: ["mpu-create", "mpu-part", "mpu-complete", "mpu-abort"],
           cleanup_prefixes: CLEANUP_PREFIXES,
+          historical_write_fence_3498: {version:1, key_count:HISTORICAL_FENCE3498.size, deletion_authority:false},
           ttl_policy: PUBLISH_TTL_POLICY,
         });
       }
@@ -42,8 +54,12 @@ export default {
       const bucket = resolveBucket(env);
       if (!bucket) return json({ ok: false, error: "R2 bucket binding missing" }, 500);
 
+      if (request.method === "GET" && url.pathname === "/internal/story-audio") {
+        return await readStoryAudio(bucket, url);
+      }
+
       if (request.method === "GET" && url.pathname === "/lifecycle/report") {
-        return json(await reportPrefix(bucket, url.searchParams.get("prefix") || ""));
+        return json(await reportPrefix(bucket, url.searchParams.get("prefix") || "", url.searchParams.get("cursor") || ""));
       }
 
       if (request.method === "GET" && url.pathname === "/lifecycle/object") {
@@ -63,6 +79,12 @@ export default {
       }
 
       const action = String(url.searchParams.get("action") || "").trim();
+      // Cover PUT and every multipart mutation, including in-flight uploads
+      // completing after this version is deployed. GET inventory stays available.
+      if ((request.method === "PUT" || request.method === "POST") &&
+          await historicalFence3498(normalizeKey(url.searchParams.get("key") || ""))) {
+        return json({ok:false,error:"Historical object is fenced for owner-approved review"},409);
+      }
       if (request.method === "POST" && action === "mpu-create") {
         return json(await mpuCreate(bucket, request, url));
       }
@@ -159,15 +181,23 @@ function objectRecord(object) {
   };
 }
 
-async function reportPrefix(bucket, rawPrefix) {
+async function reportPrefix(bucket, rawPrefix, cursor = "") {
   const prefix = normalizeKey(rawPrefix);
   if (!prefix) return { ok: false, error: "Missing prefix" };
   if (!prefixAllowed(prefix, ALLOWED_PREFIXES)) return { ok: false, error: "Prefix not allowed" };
+  // Opaque provider cursor, never used as a key or deletion authority.
+  if (typeof cursor !== "string" || cursor.length > 4096 || /[\x00-\x1f\x7f]/.test(cursor)) {
+    return { ok: false, error: "Invalid inventory cursor" };
+  }
   const listed = await bucket.list({
     prefix,
     limit: MAX_LIST,
+    ...(cursor ? {cursor} : {}),
     include: ["customMetadata", "httpMetadata"],
   });
+  if (listed.truncated && (typeof listed.cursor !== "string" || !listed.cursor || listed.cursor === cursor || listed.cursor.length > 4096)) {
+    return { ok: false, error: "Inventory continuation unverified" };
+  }
   const objects = (listed.objects || []).map(objectRecord);
   return {
     ok: true,
@@ -175,10 +205,43 @@ async function reportPrefix(bucket, rawPrefix) {
     version: VERSION,
     prefix,
     truncated: Boolean(listed.truncated),
+    next_cursor: listed.truncated ? listed.cursor : null,
     count: objects.length,
     ttl_policy: PUBLISH_TTL_POLICY,
     objects,
   };
+}
+
+async function readStoryAudio(bucket, url) {
+  // Shared-secret authentication has already passed. Never expose arbitrary
+  // bucket objects or bytes that do not match a persisted narration receipt.
+  const key = url.searchParams.get("key") || "";
+  const expected = url.searchParams.get("sha256") || "";
+  if (!/^studio\/previews\/story-voiceover\/rec[A-Za-z0-9]{14}\/[a-f0-9]{64}\.mp3$/.test(key)
+      || !/^[a-f0-9]{64}$/.test(expected)) {
+    return json({ok:false,error:"Invalid Story audio identity"},400);
+  }
+  const head = await bucket.head(key);
+  if (!head) return json({ok:false,error:"Story audio not found"},404);
+  if (head.size <= 0 || head.size > 8 * 1024 * 1024) {
+    return json({ok:false,error:"Story audio exceeds bounded size"},413);
+  }
+  const object = await bucket.get(key,{onlyIf:{etagMatches:head.etag}});
+  if (!object || !object.body || object.size !== head.size) {
+    return json({ok:false,error:"Story audio changed during read"},409);
+  }
+  const bytes = await object.arrayBuffer();
+  const actual = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)))
+    .map(value=>value.toString(16).padStart(2,"0")).join("");
+  if (bytes.byteLength !== head.size || actual !== expected) {
+    return json({ok:false,error:"Story audio checksum mismatch"},409);
+  }
+  return new Response(bytes,{headers:{
+    "Content-Type":"audio/mpeg",
+    "Content-Length":String(bytes.byteLength),
+    "Cache-Control":"private, no-store",
+    "X-Content-Type-Options":"nosniff"
+  }});
 }
 
 async function headObject(bucket, rawKey) {
@@ -205,6 +268,9 @@ async function deleteObjects(bucket, request, rawKeys, searchParams) {
   }
   const deleted = [];
   if (!dryRun) {
+    for (const key of keys) {
+      if (await historicalFence3498(key)) return {ok:false,error:"Historical object is fenced for owner-approved review",deleted:[]};
+    }
     for (const key of keys) {
       await bucket.delete(key);
       deleted.push(key);

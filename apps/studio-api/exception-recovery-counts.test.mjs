@@ -22,7 +22,7 @@ test("uses Home canonical failure, past due, no date, manual and hold predicates
  assert.equal(actual.totals.approved_past_due,1);
  assert.equal(actual.totals.approved_missing_date,1);
  assert.equal(actual.totals.failed,1);
- assert.equal(actual.totals.manual_action_required,1);
+ assert.equal(actual.totals.manual_action_required,0);
  assert.equal(actual.totals.held_deferred,1);
  assert.equal(actual.comparisons.approved_past_due.status,"mismatch");
  assert.equal(actual.comparisons.approved_past_due.missing_in_quality_agent,1);
@@ -132,7 +132,7 @@ test("global Exception Recovery census keeps emailed TikTok drafts in Manual Nee
    r("recBBBBBBBBBBBBBB",base)];
  const data=reconcileExceptionCensus(rows,mapOutput,{atMs:cutoff});
  assert.equal(data.totals.approved_past_due,1);
- assert.equal(data.totals.manual_action_required,2);
+ assert.equal(data.totals.manual_action_required,1);
  assert.equal(data.exception_items.filter(x=>x.categories.includes("approved_past_due")).length,1);
  assert.equal(data.exception_items.find(x=>x.record_id===rows[0].id),undefined);
 });
@@ -153,4 +153,15 @@ test("Supabase full exception census returns every case beyond historical 500-it
 test("unknown census authority cannot be mislabeled Airtable or Supabase",()=>{
   const actual=reconcileExceptionCensus([],mapOutput,{source:"nonsense"});
   assert.equal(actual.source,"unknown");
+});
+
+
+test("owner-deleted #7894 retains raw source coverage without actionable exception or retry evidence",()=>{
+ const fields={Platform:"Instagram",Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Status:"Ready to Publish",Scheduled_Post_Date:"2026-11-23T03:16:00Z",Content_Profile:["recpNlNn6U6eq0M9r"]};
+ const deleted=r("recAlU4bLFmWDBV4H",{...fields,Output_ID:7894});
+ const genuine=r("recAAAAAAAAAAAAAA",{...fields,Output_ID:7898});
+ const c=reconcileExceptionCensus([deleted,genuine],mapOutput,{atMs:Date.parse("2026-11-29T22:30:24Z")});
+ assert.equal(c.source_row_count,2);assert.equal(c.totals.outputs,2);assert.equal(c.totals.approved_past_due,1);
+ assert.deepEqual(c.retired_source_rows,[{record_id:deleted.id,profile_id:fields.Content_Profile[0],reason:"deleted_output_record_id"}]);
+ assert.deepEqual(c.exception_items.map(x=>x.record_id),[genuine.id]);assert.deepEqual(c.overdue_provider_evidence_cases.map(x=>x.record_id),[genuine.id]);
 });

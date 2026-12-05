@@ -2,6 +2,7 @@
 // No Airtable transport, writes to production outputs, scheduling or publishing.
 // Append-only storage tables are protected by RLS, minimal grants and DB triggers.
 // Never instantiate this adapter with credentials originating from browser input.
+import {supabaseRest} from "./supabase-pipeline-reads.mjs";
 export const QA_RUNS_TABLE = "studio_qa_runs";
 export const QA_EVENTS_TABLE = "studio_qa_events";
 
@@ -137,11 +138,35 @@ function validatedConfig(env) {
 }
 
 // Requester can be replaced by a strict mock for deterministic offline tests.
-export function createSupabaseQaLedger(env, requester=fetch) {
+export function createSupabaseQaLedger(env, requester=null) {
   const {origin,key}=validatedConfig(env);
   async function send(table, params, method="GET", body=undefined) {
     spec(table);
     const url = origin + "/rest/v1/" + table + (params ? "?" + params.toString() : "");
+    // The Worker-wide REST transport already serves production reads. Use its
+    // circuit breaker and native fetch configuration, retaining exact target,
+    // one bounded call, no redirects, no retries, and append-only semantics.
+    if (!requester) {
+      let data;
+      try {
+        data=await supabaseRest(env,table+(params?"?"+params.toString():""),{
+          method,body:body===undefined?null:body,redirect:"manual",
+          headers:{"Accept":"application/json","Prefer":"return=representation"}
+        });
+      } catch (error) {
+        if (error?.status===409) throw fail(409,"QA ledger uniqueness conflict; reconcile before retry");
+        if (Number.isInteger(error?.status)) throw fail(503,"QA canonical persistence unavailable");
+        if (/circuit open/i.test(String(error?.message||""))) throw fail(503,"QA ledger database circuit open");
+        // Expose a fixed classification only. No URL, credential, body or raw error.
+        const message=String(error?.message||"");
+        if (/illegal invocation|incompatible receiver/i.test(message)) throw fail(503,"QA ledger transport receiver invalid");
+        if (/timeout|timed out|aborted/i.test(message)) throw fail(503,"QA ledger transport timed out");
+        if (/redirect/i.test(message)) throw fail(503,"QA ledger transport redirect rejected");
+        throw fail(503,"QA ledger network operation unavailable");
+      }
+      if (!Array.isArray(data)) throw fail(503,"QA ledger response invalid");
+      return data;
+    }
     let response;
     try {
       response = await requester(url, {

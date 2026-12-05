@@ -1,0 +1,50 @@
+name: QA Story terminal retry contract
+on:
+  pull_request:
+    paths:
+      - 'services/pipeline-runner/studio_produce/verified_story_terminal_retry.py'
+      - 'services/pipeline-runner/studio_produce/story_voiceover.py'
+      - 'services/pipeline-runner/studio_produce/steps.py'
+      - 'services/pipeline-runner/tests/test_verified_story_terminal_retry.py'
+      - 'apps/studio-api/migrations/20261204_qa_story_terminal_retry_2853.sql'
+      - 'apps/studio-api/tests/qa-story-terminal-retry-2853.sql'
+      - '.github/workflows/qa-story-terminal-retry-contract.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: cas_fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cas_fixture"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Isolated SQL full-row compare-and-set contract
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: fixture-only
+          PGDATABASE: cas_fixture
+        run: psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/qa-story-terminal-retry-2853.sql
+      - name: Hermetic Runner recovery and narration tests
+        run: |
+          python -m pip install -r services/pipeline-runner/requirements.txt pytest
+          cd services/pipeline-runner
+          python -m pytest -q tests/test_verified_story_terminal_retry.py tests/test_2970_story_voiceover.py tests/test_story_voiceover_initialisms.py tests/test_studio_produce.py

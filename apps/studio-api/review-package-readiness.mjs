@@ -45,6 +45,21 @@ export function evaluateReviewPackage(record, { validatedAt = new Date().toISOSt
   if (review === "changes requested" || read(record, "Studio_Render_Review_Hold_Active")) {
     return result("IN_PROGRESS", "revision_held");
   }
+  // A compact technical preflight cannot certify a repaired creative or
+  // an independently unverified native slide package.
+  const replacement=read(record,"SM_NYC_Creative_Copy_Repair_20261122");
+  const visualHold=read(record,"SM_NYC_Sibling_Visual_QA_Hold_20261122");
+  if (replacement?.factory_reapproval_required===true &&
+      replacement?.media_replacement_in_progress===true &&
+      visualHold?.source_replacement_required===true) {
+    missing.push("Correct-location source replacement and creative QA");
+    return result("BLOCKED","creative_source_replacement_pending");
+  }
+  const inventory=read(record,"SM_Factory_Native_Gallery_Inventory_2890");
+  if (inventory && inventory.verified!==true) {
+    missing.push(inventory.reason||"Exact native gallery inventory unverified");
+    return result("BLOCKED","native_slide_inventory_unverified");
+  }
   if (/failed|error|blocked/.test(render) || /failed|error/.test(status)) {
     return result("FAILED", "required_processing_failed");
   }

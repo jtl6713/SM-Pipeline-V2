@@ -220,3 +220,32 @@ test("exact canary publishes classified admission refusal without raw diagnostic
    assert.ok(!JSON.stringify(result).includes("never expose"));
  }
 });
+
+
+test("2853 scheduled scans include older escalated production without widening the query budget",async()=>{
+  const contentId="11111111-1111-4111-8111-111111111111";
+  const pr={airtable_record_id:"recR4EQcshFZ4fNL0",promoted_content_item_id:contentId,
+    request_status:"Promoted",production_job:{step:"escalated"},output_plan:{items:[
+      {platform:"Facebook",output_type:"Story"},
+    ]}};
+  const row={airtable_record_id:"recGIBxhrpFsFmOId",output_number:11399,content_item_id:contentId,
+    content_profile_id:"22222222-2222-4222-8222-222222222222",platform:"Facebook",studio_output_type:"Story",
+    output_status:"In Production",render_status:"Failed",publish_status:"Not Ready",review_status:null,
+    scheduled_post_date:"2026-12-23T00:33:00Z",production_approved_at:"2026-11-26T05:38:49Z",
+    auto_publish_enabled:false,do_not_publish:false};
+  for(const [minute,order] of [[7,"asc"],[37,"asc"],[17,"desc"],[47,"desc"]]){
+    const urls=[],logs=[];
+    const receipt=await runQualityFactoryHandoffCron({minute,read:async path=>{
+      urls.push(path);
+      return path.startsWith("production_requests?")?[pr]:[row];
+    },logger:value=>logs.push(value)});
+    assert.equal(urls.length,2);
+    assert.match(urls[0],/production_job->>step=in\.\(blocked,failed,error,escalated\)/);
+    assert.ok(urls[0].includes("order=updated_at."+order+",id.asc"));
+    assert.equal(receipt.repair_required,1);
+    assert.equal(receipt.finding_count,2);
+    assert.equal(receipt.approval_actions,0);
+    assert.equal(receipt.publish_actions,0);
+    assert.deepEqual(logs,[receipt]);
+  }
+});

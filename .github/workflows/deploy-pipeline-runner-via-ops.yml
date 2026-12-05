@@ -61,7 +61,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -96,6 +96,7 @@ jobs:
           set -euo pipefail
           python -m pip install --quiet -r services/pipeline-runner/requirements.txt pytest
           (cd services/pipeline-runner && python -m pytest -q tests/test_2965_smv1_restart.py)
+          (cd services/pipeline-runner && python -m pytest -q tests/test_2970_story_voiceover.py tests/test_story_voiceover_initialisms.py)
           PYTHONPATH=services/pipeline-runner python -m pytest -q \
             services/pipeline-runner/tests/test_owner_generation_guidance.py \
             services/pipeline-runner/tests/test_profile_creative_prompt_integration.py \
@@ -187,7 +188,23 @@ jobs:
           set -euo pipefail
           code=$(curl -sS --max-time 25 -o /tmp/pre-deploy-runner-health.json -w '%{http_code}' \
             'https://pipeline.chicagoshining.com/health' || true)
+          echo "runner_predeploy_health_http=$code"
           test "$code" = "200"
+          # Report only enumerated booleans and numeric counts, never raw health
+          # response, environment values, request URLs, or credentials.
+          jq -c '{
+            ok:(.ok==true),
+            write_supabase:(.studio_write_source=="supabase"),
+            phase6_supabase:(.studio_phase6_write_source=="supabase"),
+            output_read_supabase:(.studio_runner_output_read_source=="supabase"),
+            content_read_supabase:(.studio_runner_content_read_source=="supabase"),
+            supabase_writes:(.supabase_pipeline_writes==true),
+            egress_ok:(.airtable_activity.ok==true),
+            any_read:(.airtable_activity.any_read | if type=="boolean" then . else null end),
+            any_write:(.airtable_activity.any_write | if type=="boolean" then . else null end),
+            read_attempts:(.airtable_activity.read_attempts | if type=="number" then . else null end),
+            write_attempts:(.airtable_activity.write_attempts | if type=="number" then . else null end)
+          }' /tmp/pre-deploy-runner-health.json
           jq -e '.ok==true
             and .studio_write_source=="supabase"
             and .studio_phase6_write_source=="supabase"
@@ -278,7 +295,10 @@ jobs:
           done
           test -n "$JOB"
 
-          for i in $(seq 1 120); do
+          # Observe this same accepted job for a bounded period. Never submit
+          # a second deployment on timeout or ambiguous transport completion.
+          deploy_observe_deadline=$((SECONDS + 1800))
+          while (( SECONDS < deploy_observe_deadline )); do
             code=$(curl -sS --max-time 20 -o /tmp/job.json -w '%{http_code}' \
               -H "Authorization: Bearer $selected" "$BASE/api/jobs/$JOB" || true)
             if [[ "$code" == "200" ]]; then

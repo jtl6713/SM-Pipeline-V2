@@ -1,0 +1,1 @@
+#3096 separate five video and two gallery review candidates; no binding, approval, schedule or provider writes.

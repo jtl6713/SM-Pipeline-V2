@@ -259,7 +259,11 @@ Write-Host ("  pid={0} log={1}" -f $p.Id, $outLog)
 # Ops previously showed exit 0 while Remotion crashed on inherited PORT=3361.
 $healthUrl = "http://127.0.0.1:$($cfg.Port)/health"
 $healthy = $false
-$deadline = (Get-Date).AddSeconds(20)
+# Runner performs durable recovery and database initialization before binding.
+# Match the deployment's existing 90-second health budget rather than aborting
+# a still-running process at 20 seconds. Other service budgets stay unchanged.
+$startupSeconds = if ($Service -eq 'pipeline-runner') { 90 } else { 20 }
+$deadline = (Get-Date).AddSeconds($startupSeconds)
 while ((Get-Date) -lt $deadline) {
     if ($p.HasExited) {
         $tail = ''
@@ -271,6 +275,20 @@ while ((Get-Date) -lt $deadline) {
     try {
         $resp = Invoke-WebRequest -Uri $healthUrl -UseBasicParsing -TimeoutSec 2
         if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 300) {
+            if ($Service -eq 'pipeline-runner') {
+                # A Python venv launcher may spawn a separate listener. An
+                # incumbent or orphan must never satisfy the new launch's health.
+                $p.Refresh()
+                if ($p.HasExited) { throw 'runner launch process exited' }
+                $owners = @(Get-NetTCPConnection -LocalPort $cfg.Port -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+                $owned = $owners.Count -eq 1
+                foreach ($owner in $owners) {
+                    $child = Get-CimInstance Win32_Process -Filter "ProcessId=$owner" -ErrorAction Stop
+                    if (-not $child -or $child.CreationDate -lt $p.StartTime.AddSeconds(-1) -or
+                        ($owner -ne $p.Id -and $child.ParentProcessId -ne $p.Id)) { $owned = $false }
+                }
+                if (-not $owned) { throw 'runner listener is not owned by this launch' }
+            }
             $healthy = $true
             break
         }
@@ -281,7 +299,7 @@ while ((Get-Date) -lt $deadline) {
 }
 
 if (-not $healthy) {
-    throw ("{0} started (pid {1}) but {2} did not respond within 20s. Check {3}" -f $cfg.Name, $p.Id, $healthUrl, $errLog)
+    throw ("{0} started (pid {1}) but {2} did not respond within {3}s. Check {4}" -f $cfg.Name, $p.Id, $healthUrl, $startupSeconds, $errLog)
 }
 
 Write-Host ("  health ok {0}" -f $healthUrl)

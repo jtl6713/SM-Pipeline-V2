@@ -64,6 +64,9 @@ const EXPECTED_WRITER_SURFACE = [
   // approved atomic MAE move. It clears only the non-authoritative suggestion marker.
   "worker-functions-02.mjs:fanoutProductionRequestOutputsToContentItems",
   "worker-functions-02.mjs:studioAtomicApplyPlatformOutputSeedSchedule",
+  // Exact committed native TikTok capability reads the existing reservation
+  // and arms only status columns under the immutable initial fence.
+  "worker-functions-03.mjs:studioDispatchOutageFreshVideo",
   "worker-functions-03.mjs:studioPrepareVisualVoiceoverCanary",
   "worker-functions-03.mjs:studioResetYoutubeUploadForRetry",
   "worker-functions-04.mjs:approveOutputRecordForPublishing",
@@ -188,6 +191,13 @@ test("status-only writers cannot accidentally mutate authoritative schedule capa
   assert.doesNotMatch(native, /(^|[,{]\s*)Scheduled_Post_Date\s*:/m);
   assert.doesNotMatch(native, /(^|[,{]\s*)YouTube_Scheduled_Publish_At\s*:/m);
   assert.doesNotMatch(native, /(^|[,{]\s*)Studio_Scheduled_At\s*:/m);
+
+  const restoredTikTok=topLevelFunctionBodies(sources["worker-functions-03.mjs"]).get("studioDispatchOutageFreshVideo");
+  assert.ok(restoredTikTok);
+  assert.match(restoredTikTok,/STUDIO_3096_NATIVE_TIKTOK_RESTORED_ENABLED!=="true"/);
+  assert.match(restoredTikTok,/body:\{tiktok_draft_status:"Ready for Assets",publish_status:"Ready to Publish",updated_at:new Date\(\)\.toISOString\(\)\}/);
+  assert.doesNotMatch(restoredTikTok,/(^|[,{]\s*)(?:Scheduled_Post_Date|YouTube_Scheduled_Publish_At|Studio_Scheduled_At|scheduled_post_date|studio_scheduled_at|youtube_scheduled_publish_at)\s*:/m);
+  assert.doesNotMatch(restoredTikTok,/airtableFetch\s*\(|airtableBatchUpdate\s*\(/);
 
   const resend = topLevelFunctionBodies(sources["worker-functions-04.mjs"])
     .get("resendStudioTiktokDraft");

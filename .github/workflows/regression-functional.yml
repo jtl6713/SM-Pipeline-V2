@@ -45,6 +45,8 @@ jobs:
         run: |
           node --test apps/studio-api/quality-native-review-repair.test.mjs apps/studio-api/quality-factory-handoff-cron.test.mjs apps/studio-api/quality-native-media-rebuild.test.mjs
           PYTHONPATH=services/pipeline-runner python -m pytest -q services/pipeline-runner/tests/test_quality_native_media_rebuild.py
+          node --test apps/studio-api/idea-library-restriction-display.test.mjs apps/studio-api/existing-photo-overlay-override.test.mjs
+          PYTHONPATH=services/pipeline-runner python -m pytest -q services/pipeline-runner/tests/test_a3_raw_photo_eligibility_3780.py services/pipeline-runner/tests/test_existing_photo_overlay_override_3780.py
 
       - name: Hermetic packs
         shell: bash

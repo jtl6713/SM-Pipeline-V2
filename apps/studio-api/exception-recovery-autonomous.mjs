@@ -24,7 +24,7 @@ const readbackMatches = (key, actual, expected) => key === "Publish_Retry_Eligib
   : JSON.stringify(actual ?? null) === JSON.stringify(expected ?? null);
 const snapshotFields = ["Output_ID","Output_Title","Title_Text","Content_Item","Content_Profile","Platform",
   "Output_Status","Publish_Status","Review_Status","Do_Not_Publish","Test_Run_ID",
-  "Platform_Post_ID","YouTube_Video_ID","Platform_Media_ID","IG_Carousel_Published_Media_ID",
+  "Platform_Post_ID","YouTube_Video_ID","Platform_Media_ID","IG_Carousel_Published_Media_ID","FB_Slideshow_Meta_Video_ID","FB_Slideshow_Status",
   "IG_Carousel_Published_At","IG_Story_Post_ID","Platform_Output_Type","Studio_Output_Type","Platform_Post_URL",
   "Manual_Published_URL","Published_At","Scheduled_Post_Date","YouTube_Scheduled_Publish_At",
   "YouTube_Privacy_Status","YouTube_Upload_Status","YouTube_Processing_Status","YouTube_Stage",

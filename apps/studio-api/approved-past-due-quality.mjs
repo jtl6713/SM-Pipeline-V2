@@ -1,10 +1,11 @@
 import { scanOutstandingFailedOutputs } from "./failed-output-monitor.mjs";
+import { classifyOverdueProviderEvidence } from "./overdue-provider-evidence.mjs";
 import { TIKTOK_NOT_EMAILED_HANDOFF_AIRTABLE_FORMULA } from "./tiktok-emailed-handoff.mjs";
 
 /**
  * QA-PUBLISH-001: final-approved output remains unconfirmed beyond its
  * scheduled publication time. Detection does NOT establish a failed post.
- * Airtable is the write authority; platform-specific pollers establish
+ * The canonical Supabase record is authoritative; platform-specific pollers establish
  * remote publication, not a successful draft/upload/dispatch response.
  */
 export const QA_APPROVED_PAST_DUE = "QA-PUBLISH-001";
@@ -83,6 +84,8 @@ export function classifyApprovedPastDue(row, nowMs = Date.now()) {
     Number(value(row, "Publish_Attempt_Count")) || 0,
   );
 
+  const providerEvidence = classifyOverdueProviderEvidence(row);
+  const noSavedAttempt = providerEvidence.lane === "no_saved_dispatch_provider_preflight_required";
   let cause = "remote_publication_unconfirmed";
   let recovery = "verify_remote_before_retry";
   let action = "Inspect the platform-specific publishing receipt and poll remote post visibility; never blindly republish.";
@@ -125,6 +128,12 @@ export function classifyApprovedPastDue(row, nowMs = Date.now()) {
   } else if (status === "Failed" || outputStatus === "Failed") {
     cause = "publish_failure"; recovery = "existing_healer";
     action = "Route to failed-output Quality Agent for cause-specific bounded recovery; enforce locks, retry limits and cooldowns.";
+  } else if (row?.fields?.Studio_3096_Historical_MAE_Receipt?.state==="pending_commit") {
+    cause="historical_mae_commit_receipt_pending";recovery="existing_historical_atomic_mae";
+    action="Becky and Quality Agent: independently compare the canonical pending receipt with its exact durable reservation and generation. Finalize only a proven commit through the existing receipt CAS; never reserve or dispatch again after ambiguity.";
+  } else if (row?.fields?.Studio_3096_Historical_Qualification && !row?.fields?.Studio_3096_Historical_MAE_Receipt) {
+    cause="qualified_historical_output_waiting_for_mae";recovery="existing_historical_atomic_mae";
+    action="Becky and Quality Agent: refresh original approval/media/history, current hold, provider/fence and complete occupancy checks; let the existing bounded atomic MAE recovery owner reserve a legitimate future slot. Preserve the output and attempts while blocked.";
   } else if (attempts >= 3) {
     // Production evidence: several overdue LA Facebook outputs have eight
     // dispatches with no post URL/ID. More dispatches risk duplicates and
@@ -132,10 +141,10 @@ export function classifyApprovedPastDue(row, nowMs = Date.now()) {
     cause = "publish_dispatch_attempt_limit";
     recovery = "escalate_without_redispatch";
     action = "Stop new dispatch attempts; inspect publisher receipts, last attempt and provider rate limits. Escalate missing remote proof.";
-  } else if (attempts === 0 && truth(row, "Auto_Publish_Enabled")) {
+  } else if (attempts === 0 && noSavedAttempt && truth(row, "Auto_Publish_Enabled")) {
     cause = "approved_due_without_dispatch"; recovery = "existing_overdue_rescue";
-    action = "Existing five-minute overdue-publish rescue should verify latest state and dispatch once using its idempotency guards.";
-  } else if (attempts === 0) {
+    action = "Check the current approval, media, provider history and immutable dispatch fences; use existing governed MAE recovery only when eligible.";
+  } else if (attempts === 0 && noSavedAttempt) {
     cause = "auto_publish_disabled_or_manual"; recovery = "manual_action";
     action = "Inspect platform delivery policy; do not silently enable Auto Publish or force an immediate post.";
   }

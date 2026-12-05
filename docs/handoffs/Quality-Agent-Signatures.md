@@ -1,5 +1,30 @@
 # Quality Agent Signature Catalog
 
+## QA-HISTORICAL-COMMITTED-DUE-DISPATCH-3096 — Valid historical MAE booking missed despite retained prior count
+
+**Production verified December 3, 2026:** #3829 and protected #3830 (merge 81e3e5db660d933613f6e397751c264222b0da50, deployment 47211086792) restored the existing staged admission for independently qualified non-TikTok historical video. Canonical readback at 22:21:12Z verified nine Published rows #6298, #6544, #6896, #7674, #7735, #6530, #6296, #6932, #6931 with new publication timestamps and provider IDs, four public Reel URLs and five ephemeral Stories. This is not an independent provider GET audit. Three other #6695/#6886/#7720 were booked into future MAE slots, not published. See #3096 comment 7394103425.
+
+- Detect before due: committed Studio_3096_Historical_MAE_Receipt with matching original proof, scheduled_post_date and studio_scheduled_at; preserved prior dispatch count is expected, not itself an active operation. Monitor exact upcoming records and after the slot, measure actual publication receipt or precise deferral.
+- Run the existing bounded staged non-TikTok video route with exact canonical qualification, original approved revision, exact ledger reservation, destination owner checks, output lease and immutable first-send/tick fences. Same-Chicago-day catchup is bounded; no new schedule or counter reset. Never admit a pending/changed receipt, active/ambiguous operation, independent hold, saved remote identity or cooldown. Do not bypass ordinary TikTok handoff or native gallery guards.
+- Distinguish a new historical qualification, committed future booking, provider dispatch, canonical Published with provider ID, and independently verified provider publication. Do not close an exception solely because its date changed.
+- If prior count admission is blocked again on an exact otherwise eligible committed row, report the precise gate and source commit, repair the shared route through protected CI/deployment, and prove real same-slot publication. Do not hide missed slots in Home.
+- Regression: historical-backlog-mae.test.mjs exercises the real staged dispatcher with valid committed proof, exact reservation, changed media, disabled late catchup and cross-tick replay refusal. Quality Agent and Becky should use this signature in recurring scans; automated catalog consumption and live independent provider receipt verification remain separate acceptance gates.
+
+## QA-NATIVE-GALLERY-MISSING-APPROVED-MANIFEST-3096 — Approved native gallery has no canonical render/selection manifest
+
+**Verified recovery (Dec 2, 2026):** #9332, #9930, #9939, #9940, NYC; protected original-media proof run 46899669686 verified all 16 approved linked images. PR #3769 (23/23 CI) and release #3770 deployed via 46902430163, active Worker bundle verified. At 08:31:46 Chicago time all four had 4 restored manifest entries, matching future typed schedule clocks and committed MAE receipts (generations 104, 93, 94, 105). No new creative approval or provider POST was performed. See #3096 comment 7348752922. Not yet public publication.
+
+### Detect before due; repair in batches
+
+- Detect approved Instagram Carousel / Facebook Photo Set with contiguous Final Approved linked slides, but absent selected_assets/render_clip_list or missing original source linkage. Inspect near-term approved inventory before schedule expires. Group by defect, owner/profile and platform; keep one active writer/lease per output. Distinguish incomplete counts, stale crop holds, missing configured Facebook mode and prior provider attempts as separate signatures, not automatic equivalents.
+- Verify original approval and exact slide count, order, final approved URL and SHA-256, full image decode and required aspect ratio; resolve unique active Available owned canonical media asset and exact Drive ID under the same profile. Require verified immutable source lineage and current revision. Preserve original approved creative and order. Missing identity, conflicting source, missing slide or changed creative needs source recovery or genuine Factory review, not guessed replacement. Do not approve a new package on owner's behalf.
+- Use the protected native package validator and existing Quality/Factory repair adapter. Atomic CAS must preserve original approval and unrelated metadata, archive prior state and require exact slide identities. Check live first-send fence, lock, provider receipts and current reservation ledger before any MAE transaction. Prior ambiguous provider attempts need account-scoped GET reconciliation; no blind provider POST. Do not override independent holds or disable states. The deployed gallery-four recovery is an exact historical allowlist, not generic permission to mutate another cohort.
+- For Facebook, require configured approved native collage mode in canonical read; #3769 fixed omitted fb_image_publish_mode projection. #10993 original promoted eight-photo plan and authenticated Factory approval supported an exact mode-only correction (#3771); preserve resolved mode for normal FB0, never guess or convert to a Reel, and reconcile old reservation before rebooking.
+- Where exact evidence permits, use normal atomic MAE scheduling with current capacity, lane and output locks, retry inhibition until durable commit, and canonical readback. Count recovery only after validated package + genuine committed receipt + matching future typed clocks, or independently verified publication. Track actual exits, arrivals and outstanding exceptions; no cosmetic status changes. Monitor newly scheduled delivery and pre-due readiness, not merely successful PRs.
+
+**Implementation status:** Four exact-output recovery path deployed and production-verified. Generalized pre-due signature/detector and autonomous repair adapter for future qualifying galleries still require implementation and live regression acceptance; documentation alone does not establish automatic execution. Existing guardrails remain mandatory.
+
+
 This file is the machine-readable/text companion to `docs/handoffs/Quality-Agent.docx`. Quality Agent checks should consult this catalog when scanning failed, retry-pending, or soon-to-publish outputs.
 
 ## QA-PRODUCTION-STALLED-PENDING-CROPS-v1 — Originals saved; platform crops never attempted (#2873)
@@ -678,3 +703,41 @@ Recovery contract:
 4. Run fresh pre-Factory review handoff; verify both outputs appear in actual authenticated Needs Eyes and swipeable gallery previews are selectable. Stop before human final slide or Factory approval. No schedule or provider action. A genuine creative concern is advisory-only per owner policy; yellow header/output notes and optional Return to Production are separate from technical/rights gates.
 
 Implementation status: exact read-only diagnostic and regression fixtures in this PR. Runtime canary invocation, authenticated byte verification, caption generation, safe existing-slide reconciliation, advisory UI, actual Factory acceptance and general autonomous execution remain outstanding. Do not mark the specific repair or #2873 complete based on this detector alone.
+
+
+## QA-PUBLISH-3096 — qualified historical MAE recovery and pending receipts
+
+Scope: only historical approved outputs in the four owner-authorized profiles, policy comment 7264651050, original slots before 2026-11-29 23:00 UTC. The broader policy accepts residual historical duplicates; absence of a receipt is never proof of nonpublication. Ordinary new production retains its existing strict admission and outage recovery.
+
+Becky/Quality Agent routing:
+- Unqualified media: run the reviewed protected qualification worklist in bounded serial batches. Preserve all explicit holds, disabled automation/retry, confirmed publications, positive provider identities, active operations, native child evidence and independent quality defects. Do not regenerate solely for missing historical narrator provenance.
+- Qualified overdue outputs: the existing runOutageMaeRebookCron is the single recovery owner, sharing its immutable tick, profile/output leases, authoritative occupancy, MAE algorithm and durable lane. At most eight serial transactions; no producer concurrency increase.
+- A pending historical receipt is not permission to submit again. finalizeHistoricalPendingMae may only complete its receipt after exact canonical and durable reservation/operation/generation readback, unchanged original media/history and absence of the initial publishing fence. Unknown/ambiguous commits remain visible for reconciliation; no rebooking, counter reset or replay.
+- Committed schedules are rescheduled, not published. Existing staged publisher verifies the exact committed reservation and retains provider, due-window, media, ownership and initial publication fencing. Verify actual platform outcomes separately; TikTok inbox delivery is not public posting.
+- New missed approvals continue through the ordinary authenticated outage MAE lane. Scan retained reasons and successful/pending receipts; observe three normal MAE cycles before claiming prevention closure.
+
+Production activation is controlled by deploy/historical-mae-3096.json, initially disabled. Apply the reviewed migration and complete qualification/release/readback before enabling. Native TikTok qualification remains blocked until its existing native package guard can certify the approved ordered 9:16 package; do not substitute a 4:5 gallery assertion. No quality failure may be hidden to reach zero.
+
+## QA-TT-MAE-MILESTONES-3466 — Separate missed draft delivery from manual publication
+
+The TikTok MAE automation ends at provider-confirmed inbox delivery and the Ready in Inbox email, not public posting. A past scheduled date with a valid draft ID, delivery timestamp and subsequent email send receipt is manual publication pending, never a missed automatic delivery. Email send stamps are not proof of Gmail receipt; verify actual recipient inbox acceptance independently.
+
+Every five minutes the existing ordinary scheduler reports a bounded, read-only canonical milestone scan (up to 100 records; explicit partial/unavailable state). Distinguish overdue undelivered, existing provider operation pending, delivery confirmed but email pending, inconsistent receipt, held/not enabled, and Published status without public receipt. Do not report a complete zero from a partial/unavailable scan. Only exact unheld approved outputs belong to missed automatic delivery. Surface each actionable output ID and reason in existing scheduler logs; Becky and Quality Agent should inspect the report, preserve owner holds, reconcile any ambiguous historical operation before initial send, poll known IDs without reinitializing, and use the existing guarded TTD3 path for confirmed unemailed drafts. No public posting or new authorization is granted by this signature.
+
+Runtime implementation: `apps/studio-api/scheduled-tiktok-health.mjs` and ordinary minute scheduler integration in `staged-fresh-video-publish.mjs`. Regression fixtures cover video/slideshow, manual completion, missing draft, notification, receipt inconsistency, held and unverified Published status. Protected deployment, real runtime report and operational escalation acceptance must be verified separately.
+
+### QA-TT-MAE-TTD3-CONTINUATION-3466
+
+A confirmed TikTok inbox draft with a missing email receipt and a due TTD3 Retry Pending state is an email continuation, never a new provider initiation. Select these records independently of TTD2 polling and first-send inventory, including Manual Completion Received only when the existing exact manual-required guard permits it. Re-read exact canonical identity, provider ID, confirmed delivery, retry timestamp, owner, hold and both email stamps before the existing TTD3 pulse. Preserve the per-output approval lease and native mail idempotency. Do not clear counters or fences, force email after an uncertain send, or infer Gmail receipt from a local email stamp. Regression fixtures cover both TikTok formats, transient email retry, backoff, holds and completed notification. Runtime acceptance requires protected deploy and actual scheduled email/draft evidence.
+### QA-TT-MAE actionable scan starvation guard
+
+Keep an independent bounded scan of eligible due records with missing provider/delivery/email evidence, regardless of how many completed draft-plus-email handoffs await manual publication. Surface partial or unavailable scans, not a successful zero. The existing guarded scheduler owns native TTD2/TTD3 continuation; no new provider-init authority is granted by this monitor. Multi-tick simulated tests exercise known-ID poll, transient email failure, retry backoff, successful email receipt and no further sends for both formats. Real recovery acceptance remains separate from simulated tests.
+
+
+## QA-REMOTION-ATTEMPT-RETRY-v1 — same admitted job, bounded process retry (#2853)
+
+For a conclusively exited Remotion child, retry an unclassified nonzero exit or transient transport/browser failure using the same admitted job ID, unchanged localized media/props and existing narration receipt. Default three total process attempts, with 15s and 45s backoffs; release the render slot between attempts and preserve the admission claim. No new output, TTS claim, approval, schedule or provider action. During backoff the job is preparing, never falsely terminal. Only a proven success or exhausted/permanent failure sends a terminal callback. Cancelled/force-released jobs must not restart.
+
+QA owns exhausted attempts and specific deterministic failures (asset or storage size, memory, invalid media/props, inaccessible assets, unverifiable process termination). Read exact job/status and canonical revision, then repair the identified prerequisite or escalate to Becky; never retry the same deterministic input blindly. This process-level retry is not a durable cross-restart terminal-job recovery adapter. The separate QA-RENDER-TERMINAL-RETRY-v1 path and live #11399 remain governed by #2853; avoid competing attempts and preserve the verified Gantry source and narration. Upload failures after completed rendering use existing R5 harvest, not another render.
+
+Verify protected deployment, synthetic retry/negative fixtures and a controlled nonpublishing canary through actual preview before closure.

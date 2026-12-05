@@ -1,0 +1,3 @@
+# #3159 combined P0 evidence
+
+Fixed snapshot 2026-11-29 05:00 UTC through Dec 6 05:00 UTC: 436 approval-clock candidates (173 FB, 178 IG, 85 TT) and 91 YouTube Shorts with native attempt evidence. One protected Ops admission for owner-bound histories, original uploader jobstore, and independent canonical publication readback. Candidate captions/titles, missing history, and timestamps are not proof of publication or nonpublication. No output writes, replay, hold release or schedule changes. Subsequent eligible recovery must use existing atomic MAE and fences; exact owner receipt corroboration is required. The 436 screen is single dispatch, blank note, approval/dispatch delta <=30 sec and no selected native keys, not proof of no send.

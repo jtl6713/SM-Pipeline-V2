@@ -1,0 +1,23 @@
+name: Remotion bounded retry regression
+on:
+  pull_request:
+    paths:
+      - 'services/remotion-renderer/**'
+      - '.github/workflows/remotion-bounded-retry-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'services/remotion-renderer/**'
+      - '.github/workflows/remotion-bounded-retry-ci.yml'
+permissions:
+  contents: read
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check services/remotion-renderer/render-server.js
+      - run: node --test services/remotion-renderer/render-retry-policy.test.js services/remotion-renderer/remotion-cleanup.test.js services/remotion-renderer/remotion-admission-fence.test.js

@@ -9,6 +9,9 @@
     [switch]$RollbackLatest,
 
     [switch]$Yes,
+    [switch]$RemotionControlledBootstrap,
+    [switch]$RemotionInitialCredentialBootstrap,
+    [string]$RemotionTerminalHandoffScript = '',
 
     [string]$PipelineRoot = 'D:\Content Creation\ChicagoShining Pipeline',
 
@@ -39,7 +42,7 @@ $ServiceMap = @{
         StartKind = 'batch'
         StartFile = 'start-frame-extractor.bat'
         DependencyKind = 'python'
-        RuntimeDirs = @('.venv','venv','__pycache__','work','public\frames')
+        RuntimeDirs = @('.venv','venv','__pycache__','work','public\frames','extractor-private-scratch-v1')
     }
     'remotion-renderer' = @{
         DisplayName = 'Remotion Renderer'
@@ -67,6 +70,9 @@ $ServiceMap = @{
             'public-empty',
             'render-assets',
             'render-props',
+            'artifact-release-receipts-v1',
+            'managed-render-temp-v1',
+            'managed-render-temp-ledger-v1',
             'renders',
             'output',
             'outputs',
@@ -509,6 +515,26 @@ function Exit-Smv1DeploymentMaintenance {
     } catch { Write-Warning 'SMV1 maintenance release not confirmed; bounded gate expires automatically.' }
 }
 
+# Deployment telemetry is deliberately counts-only: never print a token,
+# request identifier, job payload, or the complete authenticated snapshot.
+function Get-RunnerDeploymentDrainCounts($Snapshot, [bool]$Bootstrap) {
+    if ($Snapshot.ok -ne $true -or $Snapshot.enabled -ne $true -or
+        (!$Bootstrap -and $Snapshot.smv1_maintenance_active -ne $true)) {
+        throw 'runner quiescence unverifiable'
+    }
+    $counts=[ordered]@{active_jobs=$Snapshot.active_jobs}
+    foreach ($scope in @('worker_heavy','smv1_drain','photo_group','transfer','ratio')) {
+        $counts[$scope]=$Snapshot.active_resource_slots.$scope
+    }
+    foreach ($key in @($counts.Keys)) {
+        $value=$counts[$key]
+        if (($value -isnot [int] -and $value -isnot [long]) -or $value -lt 0) {
+            throw 'runner quiescence counters missing or invalid'
+        }
+    }
+    return $counts
+}
+
 function Enter-Smv1DeploymentMaintenance([string]$Root) {
     if (@(Get-NetTCPConnection -LocalPort 3350 -State Listen -ErrorAction SilentlyContinue).Count -eq 0) { return }
     $lines=@(Get-Content -LiteralPath (Join-Path $Root '.env') | Where-Object {$_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*='})
@@ -536,23 +562,90 @@ function Enter-Smv1DeploymentMaintenance([string]$Root) {
         Write-Warning 'One-time #2965 bootstrap: legacy runner cannot atomically fence new crop arrivals.'
     }
     try {
-        $deadline=(Get-Date).AddSeconds(120)
+        # The maintenance token expires after 30 minutes. Eight minutes of
+        # drain time remains bounded well within that lease and the Ops job
+        # deadline, while allowing real production jobs to finish naturally.
+        $drainClock=[System.Diagnostics.Stopwatch]::StartNew()
+        $lastCounts=''
+        $lastReport=-30
         do {
             $g=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/admin/workload' -Headers $header -TimeoutSec 15
-            if ($g.ok -ne $true -or $g.enabled -ne $true -or $null -eq $g.active_resource_slots.smv1_drain -or (!$bootstrap -and $g.smv1_maintenance_active -ne $true)) { throw 'runner quiescence unverifiable' }
-            $a=$g.active_resource_slots
-            if ([int]$g.active_jobs -eq 0 -and [int]$a.worker_heavy -eq 0 -and [int]$a.smv1_drain -eq 0 -and [int]$a.photo_group -eq 0 -and [int]$a.transfer -eq 0) {
+            $counts=Get-RunnerDeploymentDrainCounts $g $bootstrap
+            $elapsed=[int]$drainClock.Elapsed.TotalSeconds
+            $signature=$counts|ConvertTo-Json -Compress
+            if ($signature -ne $lastCounts -or ($elapsed-$lastReport) -ge 30) {
+                Write-Host "runner_drain_elapsed_seconds=$elapsed runner_drain_counts=$signature"
+                $lastCounts=$signature
+                $lastReport=$elapsed
+            }
+            if (@($counts.Values|Where-Object {$_ -ne 0}).Count -eq 0) {
                 Write-Host 'SMV1 deployment quiescence verified; no active crop or producer claims.'
                 return
             }
             if ($bootstrap) { throw 'legacy runner busy; defer bootstrap without interrupting jobs' }
             Start-Sleep -Seconds 3
-        } while ((Get-Date) -lt $deadline)
+        } while ($drainClock.Elapsed.TotalSeconds -lt 480)
         throw 'runner still processing; deployment deferred without stopping service'
     } catch {
         Exit-Smv1DeploymentMaintenance
         throw
     }
+}
+
+function Assert-RemotionDeploymentDrain {
+    if (-not $RemotionControlledBootstrap) { throw 'Remotion deployment requires controlled admission and consumer checks' }
+    # The orchestrator has already fenced the exact public render path;
+    # recheck after potentially lengthy backup, just before stop.
+    $gateCode=$null
+    try { $g=Invoke-WebRequest -Uri ('https://render.chicagoshining.com/render?cutover='+[guid]::NewGuid().ToString('N')) -Method Get -UseBasicParsing -TimeoutSec 10 -Headers @{'Cache-Control'='no-cache'}; $gateCode=[int]$g.StatusCode }
+    catch { if ($_.Exception.Response) { $gateCode=[int]$_.Exception.Response.StatusCode } }
+    if ($gateCode -ne 503) { throw 'public renderer admission fence not verified' }
+    $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
+    if ($h.ok -ne $true -or $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1') -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
+    if ($RemotionInitialCredentialBootstrap) {
+        # One-time compatibility path for the exact previously controlled
+        # pre-credential renderer. Never applies to a later release or rollback.
+        # Both upstream gates and all final drain checks remain mandatory.
+        if ($RollbackLatest -or $h.version -ne '2026-11-30-3498-render-artifact-fence-v1' -or
+            $h.cleanup.privateRenderTempV1 -eq $true -or $h.cleanup.cleanupAuthorizationConfigured -eq $true -or
+            $h.admissionFence.version -ne 1 -or $h.admissionFence.admissionClosed -ne $false -or
+            $null -eq $h.admissionFence.activeAcceptedOperations -or $h.admissionFence.activeAcceptedOperations -ne 0) { throw 'initial credential bootstrap runtime not verified' }
+        $rendererRoot=Join-Path $PipelineRoot 'Services\Remotion_Renderer'
+        $old=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw | ConvertFrom-Json
+        if ($old.deployed_commit -ne '06239743feef92055b58f58752ebbc75c97f417f') { throw 'initial credential bootstrap manifest not verified' }
+        $credentialPath=Join-Path $PipelineRoot 'Services\pipeline-runner\service\.env.remotion-housekeeping'
+        if ((Get-Item -LiteralPath $credentialPath).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'initial credential bootstrap credential identity not verified' }
+        $cred=Get-Content -LiteralPath $credentialPath -Raw | ConvertFrom-Json
+        if ($cred.version -ne 1 -or $cred.admission -cnotmatch '\A[a-f0-9]{64}\z' -or $cred.cleanup -cnotmatch '\A[a-f0-9]{64}\z' -or $cred.admission -ceq $cred.cleanup) { throw 'initial credential bootstrap credentials not verified' }
+        # Direct network consumers are not covered by the public ingress gate.
+        # Fail closed on any observed remote connection.
+        $direct=@(Get-NetTCPConnection -ErrorAction Stop | Where-Object {$_.LocalPort -eq 3333 -and $_.State -eq 'Established' -and $_.RemoteAddress -notin @('127.0.0.1','::1','::ffff:127.0.0.1')})
+        if ($direct.Count -ne 0) { throw 'initial credential bootstrap remote consumer present' }
+    } elseif ($h.version -ne '2026-10-28-3129-visual-integrity-guard') {
+        if ($h.admissionFence.version -ne 1 -or $h.admissionFence.admissionClosed -ne $true -or
+            $h.admissionFence.admittedOperationsDrained -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0 -or
+            $h.admissionFence.remainingMs -lt 30000) { throw 'local renderer admission fence not verified' }
+    }
+    foreach ($k in @('remotionActiveRenders','remotionInFlightJobs','remotionPreparingJobs','remotionQueuedRenders')) {
+        $n=$h.$k
+        if (($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0) { throw 'legacy renderer not idle' }
+    }
+    if ($RemotionTerminalHandoffScript) {
+        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or $h.version -ne '2026-12-02-3498-private-housekeeping-v1' -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
+        $rendererRoot=Join-Path $PipelineRoot 'Services\Remotion_Renderer'
+        $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
+        & python $RemotionTerminalHandoffScript verify --renderer $rendererRoot --runner $handoffRunner
+        if ($LASTEXITCODE -ne 0) { throw 'durable terminal handoff not verified before stop' }
+    } elseif (@($h.remotionJobs).Count -ne 0) { throw 'legacy in-memory consumer jobs remain; preserve listener' }
+    # Parent wrapper holds the runner lease; confirm it has not expired.
+    $runnerRoot=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
+    $lines=@(Get-Content -LiteralPath (Join-Path $runnerRoot '.env') | Where-Object {$_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*='})
+    if ($lines.Count -ne 1) { throw 'runner gate authentication unavailable' }
+    $key=([string]($lines[0] -split '=',2)[1]).Trim().Trim('"').Trim([char]39)
+    $snapshot=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/admin/workload' -Headers @{'X-Pipeline-Secret'=$key} -TimeoutSec 10
+    $counts=Get-RunnerDeploymentDrainCounts $snapshot $false
+    if (@($counts.Values | Where-Object {$_ -ne 0}).Count -ne 0) { throw 'runner workloads not drained' }
+    if ($RemotionTerminalHandoffScript) { Write-Host 'REMOTION2846_PRESTOP_PASS=terminal_handoff_verified' } else { Write-Host 'REMOTION3498_PRESTOP_PASS=public_admission_fenced_runner_drained_empty_job_map' }
 }
 
 function Stop-LocalService {
@@ -562,10 +655,52 @@ function Stop-LocalService {
     Write-Host "Stopping $($Config.DisplayName) on port $port..." -ForegroundColor Yellow
 
     $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+    if ($Service -eq 'pipeline-runner') {
+        # Windows venv launchers can spawn a separate Python listener.
+        # Resolve and recheck exact identity; do not kill by port alone.
+        $owners = @($listeners | Select-Object -ExpandProperty OwningProcess -Unique)
+        if ($owners.Count -eq 0) { return }
+        if ($owners.Count -ne 1) { throw 'multiple runner listener owners; stop deferred' }
+        $listenerPid = [int]$owners[0]
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+        $runtime = Join-Path $PipelineRoot $Config.RuntimePath
+        $expectedLauncher = Join-Path $runtime '.venv\Scripts\python.exe'
+        $expectedApp = Join-Path $runtime 'app.py'
+        $appArg = '(^|[\\/\s"])app\.py([\s"]|$)'
+        if (-not $proc -or $proc.Name -ne 'python.exe' -or
+            ([string]$proc.CommandLine -notmatch $appArg)) {
+            throw 'runner listener process identity unverified; stop deferred'
+        }
+        $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ParentProcessId)" -ErrorAction SilentlyContinue
+        $parentOwned = $parent -and $parent.Name -eq 'python.exe' -and
+            $parent.ExecutablePath -eq $expectedLauncher -and
+            ([string]$parent.CommandLine -match $appArg) -and
+            $parent.CreationDate -le $proc.CreationDate
+        $childOwned = $proc.ExecutablePath -eq $expectedLauncher -or
+            ([string]$proc.CommandLine).IndexOf($expectedApp,[System.StringComparison]::OrdinalIgnoreCase) -ge 0
+        if (-not ($childOwned -or $parentOwned)) { throw 'runner runtime identity unverified; stop deferred' }
+        $killPid = $listenerPid
+        if ($parentOwned) { $killPid = [int]$parent.ProcessId }
+        $ownerNow = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+        if (-not $ownerNow -or $ownerNow.CreationDate -ne $proc.CreationDate) {
+            throw 'runner listener identity changed; stop deferred'
+        }
+        $ownersNow = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique)
+        if ($ownersNow.Count -ne 1 -or $ownersNow[0] -ne $listenerPid) { throw 'runner port ownership changed; stop deferred' }
+        if ($parentOwned) {
+            $parentNow = Get-CimInstance Win32_Process -Filter "ProcessId=$killPid" -ErrorAction Stop
+            if (-not $parentNow -or $parentNow.CreationDate -ne $parent.CreationDate -or $parentNow.ExecutablePath -ne $expectedLauncher) {
+                throw 'runner launcher identity changed; stop deferred'
+            }
+        }
+        $terminated = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID',"$killPid",'/T','/F') -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+        Write-Host ("runner_stop_listener_pid={0} launcher_pid={1} exit_code={2}" -f $listenerPid,$killPid,$terminated.ExitCode)
+        if ($terminated.ExitCode -ne 0) { throw 'runner exact process termination failed; stop deferred' }
+        $listeners = @()
+    }
     foreach ($listener in $listeners) {
         $listenerPid = [int]$listener.OwningProcess
         if (-not $listenerPid) { continue }
-
         $killPid = $listenerPid
         try {
             $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
@@ -816,6 +951,7 @@ if ($RollbackLatest) {
 
     try {
         if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
+        if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
         Stop-LocalService -Config $Config
         Restore-SourceBackup -RuntimeRoot $RuntimeRoot -Config $Config -BackupRoot $latest
         Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall
@@ -896,6 +1032,35 @@ try {
     }
     if (-not (Test-Path -LiteralPath (Join-Path $SourceRoot ([string]$Config.StartFile)) -PathType Leaf)) {
         throw "Required service startup file is missing at approved commit: $($Config.StartFile)"
+    }
+
+    # Package the exact qualification implementation from this isolated approved
+    # commit, rather than downloading scripts at watchdog execution time.
+    if ($Service -eq 'pipeline-runner') {
+        $QualificationDir = Join-Path $SourceRoot 'qualification_runtime'
+        New-Item -ItemType Directory -Force -Path $QualificationDir | Out-Null
+        $QualificationHashes = @{}
+        foreach ($Name in @('issue3159-predue-evidence.py','issue3096-historical-qualify.py')) {
+            $InputFile = Join-Path (Join-Path $TempWorktree 'repair\scripts') $Name
+            if (-not (Test-Path -LiteralPath $InputFile -PathType Leaf)) { throw "Missing qualification source: $Name" }
+            $OutputFile = Join-Path $QualificationDir $Name
+            Copy-Item -LiteralPath $InputFile -Destination $OutputFile -Force
+            $QualificationHashes[$Name] = (Get-FileHash -LiteralPath $OutputFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        $HeartbeatMarker = Join-Path $TempWorktree 'deploy\3159-predue-durable-heartbeat-enabled.txt'
+        $QualificationMarker = Join-Path $TempWorktree 'deploy\3159-predue-qualification-enabled.txt'
+        $QualificationEnabled = (Test-Path -LiteralPath $HeartbeatMarker -PathType Leaf) -and (Test-Path -LiteralPath $QualificationMarker -PathType Leaf)
+        if ($QualificationEnabled) {
+            $QualificationEnabled = ((Get-Content -LiteralPath $HeartbeatMarker -Raw).Trim() -eq '3159-durable-heartbeat-v1') -and ((Get-Content -LiteralPath $QualificationMarker -Raw).Trim() -eq '3159-predue-correction-v1')
+        }
+        # Separate reviewed opt-in: ordinary heartbeat/qualification releases never
+        # implicitly enable the independent Windows consumer.
+        $CatchupMarker = Join-Path $TempWorktree 'deploy\3159-local-qualification-catchup-enabled.txt'
+        $CatchupEnabled = $false
+        if ($QualificationEnabled -and (Test-Path -LiteralPath $CatchupMarker -PathType Leaf)) {
+            $CatchupEnabled = ((Get-Content -LiteralPath $CatchupMarker -Raw).Trim() -ceq '3159-local-catchup-v1')
+        }
+        @{schema_version=1;source_commit=$ResolvedCommit;qualification_enabled=[bool]$QualificationEnabled;local_catchup_enabled=[bool]$CatchupEnabled;sha256=$QualificationHashes} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $QualificationDir 'source-manifest.json') -Encoding UTF8
     }
 
     $SourceFiles = @(Get-DeployableSourceFiles -Root $SourceRoot -RuntimeDirs $Config.RuntimeDirs)
@@ -1019,6 +1184,7 @@ try {
     try {
         Write-Step '5/8  Stop only the selected service'
         if ($Service -eq 'pipeline-runner') { Enter-Smv1DeploymentMaintenance $RuntimeRoot }
+        if ($Service -eq 'remotion-renderer') { Assert-RemotionDeploymentDrain }
         Stop-LocalService -Config $Config
         $Stopped = $true
 
@@ -1063,6 +1229,21 @@ try {
         Wait-ServiceHealth -Config $Config -Seconds $healthSeconds
         if ($Service -eq 'pipeline-runner') {
             Assert-PipelineRunnerHealthVersion -RuntimeRoot $RuntimeRoot -PublicUrl $Config.PublicUrl
+        }
+        if ($Service -eq 'remotion-renderer' -and $RemotionInitialCredentialBootstrap) {
+            foreach($url in @('http://127.0.0.1:3333/health','https://render.chicagoshining.com/health')){
+                $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
+                if($h.ok -ne $true -or $h.version -ne '2026-12-02-3498-private-housekeeping-v1' -or
+                    $h.cleanup.privateRenderTempV1 -ne $true -or $h.cleanup.privateRenderTempEnabled -ne $true -or
+                    $h.cleanup.cleanupAuthorizationConfigured -ne $true -or $h.admissionFence.version -ne 1 -or
+                    $h.admissionFence.admissionClosed -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0){throw 'private housekeeping first boot unverified'}
+            }
+        }
+
+        if ($Service -eq 'remotion-renderer' -and $RemotionTerminalHandoffScript) {
+            $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
+            & python $RemotionTerminalHandoffScript readback --renderer $RuntimeRoot --runner $handoffRunner
+            if ($LASTEXITCODE -ne 0) { throw 'new runtime terminal status handoff not verified' }
         }
 
         Write-Step '8/8  Record exact deployed Git commit'

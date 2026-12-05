@@ -1,0 +1,1 @@
+#3096 requalify only the 42 exact media exceptions after original-master and native-gallery metadata restoration. Preserve original approval, history and provider guards.

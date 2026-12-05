@@ -10,7 +10,9 @@ test("manual creation persists Waiting and schedules safe matching", () => {
   const fn = source.split("export async function createIdea(")[1].split("/*__STUDIO_WORKER_END:createIdea__*/")[0];
   assert.ok(fn.includes('Studio_Photo_Wait_Status: "Waiting"'));
   assert.ok(fn.includes('Production_Carousel_Slide_Count_Min: 5'));
-  assert.ok(fn.indexOf('Studio_Photo_Wait_Status: "Waiting"') < fn.indexOf('const created = await airtableFetch'));
+  const initialWrite = fn.indexOf("const created = vibeIdentity");
+  assert.ok(initialWrite > 0 && fn.indexOf("Studio_Photo_Wait_Status: \"Waiting\"") >= 0 && fn.indexOf("Studio_Photo_Wait_Status: \"Waiting\"") < initialWrite);
+  assert.match(fn, /const created = vibeIdentity\s*\? await commitIdempotentVibeIdea\(env,fields,vibeIdentity\)\s*:\s*await airtableFetch\(env, env\.AIRTABLE_IDEA_TABLE_ID, "", \{/);
   assert.ok(fn.includes('ctx.waitUntil(matchNewlyCreatedIdeaPhotos(env, created, authorization)'));
   assert.ok(fn.includes('New Idea immediate photo match failed'));
   assert.ok(read("worker.js").includes("return await createIdea(request, env, authorization, ctx);"));

@@ -1,0 +1,79 @@
+name: Issue 3096 MAE joined canonical read parity
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue3096-mae-joined-read-live.yml'
+      - 'repair/scripts/issue3096-mae-joined-read-audit.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue3096-mae-joined-read-live.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue3096-mae-joined-read-only
+  cancel-in-progress: false
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify exact read-only scope
+        run: |
+          python -m py_compile repair/scripts/issue3096-mae-joined-read-audit.py
+          node --test apps/studio-api/factory-supabase-approval.test.mjs
+      - name: Protected Runner canonical read parity
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$OPS_TOKEN"
+          BASE=https://ops.chicagoshining.com
+          curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/catalog" -o /tmp/catalog.json
+          jq -e '.ok==true' /tmp/catalog.json >/dev/null
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue3096-mae-joined-read-audit.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue3096-mae-read-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 30;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          job=''
+          for attempt in $(seq 1 12); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 3
+          done
+          test -n "$job"
+          for attempt in $(seq 1 60); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=[line for line in job.get('log','').splitlines() if line.startswith('MAE_JOINED_READ_PARITY=')]
+          assert job['status']=='ok' and len(lines)==1, 'protected_read_unverified'
+          result=json.loads(lines[0].split('=',1)[1])
+          assert result['ok'] and result['read_only'] and len(result['samples'])==4
+          assert result['output_writes']==result['provider_writes']==0
+          assert all(s['legacy_gets']==3 and s['joined_gets']==1 for s in result['samples'])
+          print(lines[0])
+          PY

@@ -2,7 +2,7 @@
 export const QA_CATALOG = Object.freeze({
   "schemaVersion": 1,
   "source": "QA Test Center comprehensive Studio regression plan expanded from 2026-10-31 baseline",
-  "catalogVersion": "2026-11-22.1",
+  "catalogVersion": "2026-12-04.1",
   "tests": [
     {
       "id": "QA-AUTH-001",
@@ -1383,6 +1383,43 @@ export const QA_CATALOG = Object.freeze({
       "version": 1
     },
     {
+      "id": "QA-PROD-009",
+      "title": "Canonical profile narration and exact audio provenance",
+      "category": "PROD",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator and explicitly approved isolated non-publishing fixtures for all four profiles",
+        "Record the actual live profile default IDs, deployment versions, and canonical content ownership; never change production profile settings"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Generate isolated manual and automatic Script a Short, Vibe Cut, standard video, Story, and per-slide timed narration; capture actual provider request/history IDs, script and timeline hashes, normalized audio checksum and render input evidence."
+        },
+        {
+          "order": 2,
+          "instruction": "Exercise stale Kate and other voice IDs, missing IDs/names, changed default on a synthetic profile, ambiguous links, concurrent attempts, interrupted generation and cache tampering; verify no global fallback or duplicate paid attempt."
+        },
+        {
+          "order": 3,
+          "instruction": "Verify approved/published and uploaded finished media are preserved, silent outputs stay silent, authorized override behavior is proven independently, and render audio matches the verified narration revision. Record Pass, Fail or Blocked with evidence; do not publish."
+        }
+      ],
+      "expectedResults": [
+        "Exact current linked profile default is used unless durable owner authorization proves an override",
+        "No paid call without exact claim ownership; stale receipts cannot be reused",
+        "Final render inputs and audio evidence agree; normal throughput and protected media remain intact"
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold"
+      ],
+      "version": 1
+    },
+    {
       "id": "QA-PIPE-001",
       "title": "Ready for Review and Factory parity",
       "category": "PIPE",
@@ -2705,6 +2742,222 @@ export const QA_CATALOG = Object.freeze({
         "unbounded_mutation",
         "meta_graph_post",
         "release_publication_hold"
+      ],
+      "version": 1
+    },
+    {
+      "category": "IDEA",
+      "severity": "High",
+      "automation": "manual",
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1,
+      "id": "QA-IDEA-3334A",
+      "title": "Candidate-only existing media selection and persistence",
+      "prerequisites": [
+        "Authenticated QA administrator and exact deployed UI/Worker identities",
+        "Owner-approved isolated held manual and automatic/unheld candidate fixtures in each of Chicago, LA, Miami and NYC; automatic fixtures must be in a non-admitting test environment",
+        "Verified owned, available, same-profile assets and independent canonical Supabase readback"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Open Ideas > Manage for each fixture; record lifecycle, typed production mode, current assets, and request ownership before any test mutation"
+        },
+        {
+          "order": 2,
+          "instruction": "Open Use existing, search for an eligible exact-profile asset, select it and save; close and reopen Manage and reload the page"
+        },
+        {
+          "order": 3,
+          "instruction": "Verify exact canonical saved association, then exercise clearing, stale revision, duplicate click, failed save and profile switching; restore only the fixture's initial selection using the latest expected IDs"
+        },
+        {
+          "order": 4,
+          "instruction": "Confirm legacy acquisition candidates #2523, #2533, #2543 and #2553 expose the picker while rejecting preexisting or unverified media; never substitute prohibited assets"
+        },
+        {
+          "order": 5,
+          "instruction": "Verify no Production request, render, scheduling, publication or hold release; attach screenshots and sanitized API/readback evidence"
+        }
+      ],
+      "expectedResults": [
+        "Selection survives reopening and reload with exact profile ownership; duplicate saves and stale requests cannot corrupt selection",
+        "Candidate-only actions remain independent of lifecycle and production mode; automatic items do not enter ordinary Production",
+        "Acquisition restrictions remain intact; record Blocked instead of Pass when authenticated browser, eligible fixture assets, or independent readback are unavailable"
+      ]
+    },
+    {
+      "category": "IDEA",
+      "severity": "High",
+      "automation": "manual",
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1,
+      "id": "QA-IDEA-3334B",
+      "title": "Candidate-only upload, explicit image search and photo listening",
+      "prerequisites": [
+        "Authenticated QA administrator, exact deployed UI/Worker identities and approved isolated candidate fixtures for all four profiles",
+        "Authentic owned image bytes and a disposable, approved test intake location; no unrelated or synthetic image may satisfy an authentic acquisition brief",
+        "Independent canonical asset and candidate readback; test-media cleanup plan"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Open Manage on each fixture; verify Find images now works while listening is off and returns results or a clear empty/error state; retry without duplicate requests"
+        },
+        {
+          "order": 2,
+          "instruction": "Upload the approved new image using Add new media / Upload photos; verify actual intake receipt, exact profile, canonical asset association and persistence after reopen"
+        },
+        {
+          "order": 3,
+          "instruction": "Enable Listen for photos, reload, verify enabled state; allow a bounded scan and verify suggestions only; disable and reload to verify it stopped"
+        },
+        {
+          "order": 4,
+          "instruction": "Verify Create VO timeline is unavailable with an explanation when the ordinary Production editor is ineligible"
+        },
+        {
+          "order": 5,
+          "instruction": "Check held acquisition candidates #2523, #2533, #2543 and #2553 via read-only probe; record restrictions without modifying their media or lifecycle"
+        },
+        {
+          "order": 6,
+          "instruction": "Read back fixture lifecycle, typed production mode, photo-wait state and request ownership; clean up only explicitly approved disposable test data; attach browser screenshots, upload receipt and sanitized API evidence"
+        }
+      ],
+      "expectedResults": [
+        "Explicit search does not require listening; errors and empty results are distinguishable, and repeated clicks do not duplicate work",
+        "Upload creates a valid exact-profile asset association and does not implicitly create Production requests",
+        "Watch toggles persist and are suggestion-only; all lifecycle and publication controls remain unchanged",
+        "Record Blocked rather than Pass if real upload bytes, authenticated browser or independent canonical readback are unavailable"
+      ]
+    },
+    {
+      "id": "QA-HOME-3096A",
+      "title": "Immutable four-profile Home, Supabase and independent QA exact-ID parity",
+      "category": "HOME",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated tenant administrator; exact deployed Worker and Supabase projection schema versions",
+        "Normal production activity remains active; protected diagnostic capture only"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Trigger the administrator-only immutable observation refresh. Verify the fixed database timestamp, observation ID, complete four-profile Home generation, durable receipt and schema/classification versions."
+        },
+        {
+          "order": 2,
+          "instruction": "Execute all bounded census and separately classified QA partitions. Verify exact ordinals, revisions, profile membership, complete counts and exception IDs. Record total rows, per-page/partition latency and Worker memory or runtime budget evidence."
+        },
+        {
+          "order": 3,
+          "instruction": "In isolated fixtures perturb equal-count IDs, profile, revision, partition cursor, duplicate/missing/truncated coverage, overdue threshold, database timeout and QA failure; verify each cannot pass."
+        },
+        {
+          "order": 4,
+          "instruction": "Overlap normal and manual refreshes, verify monotonic generations and a newer complete Home generation does not overwrite or misrepresent the historical receipt. Compare normal polling latency before and after deployment."
+        }
+      ],
+      "expectedResults": [
+        "Exact source/Home/QA identities match for the frozen observation without pausing publishing, and no historical result is represented as current live counts",
+        "Any incomplete, conflicting or stale source, failed independent scan or genuine mismatch is Fail or Blocked, never Pass",
+        "Provider verification remains GET-only; zero output/approval/hold/schedule writes; protected admin access unchanged"
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-HOME-3096B",
+      "title": "Bounded observation isolation and ongoing Home performance",
+      "category": "HOME",
+      "severity": "High",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator; production deployment identity and explicit diagnostic scope",
+        "Verified baseline normal Home polling and database health; isolated failure fixtures"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Compare ordinary Home polling against baseline during active publishing and concurrent diagnostic scans; check cache hits, p95 response duration, database request duration and Worker memory."
+        },
+        {
+          "order": 2,
+          "instruction": "Confirm no raw full-inventory response or accumulation in an audit request; inspect page limits, per-partition coverage, cancellation and expiry handling."
+        },
+        {
+          "order": 3,
+          "instruction": "Try missing/expired observations and wrong admin scope in isolated requests; verify no fallback to live or Airtable data and no stale snapshot publication."
+        }
+      ],
+      "expectedResults": [
+        "Ordinary Home polling retains the established cache behavior and remains fast; audit reads remain bounded and fail closed",
+        "Normal QA recovery still uses live authoritative rows and current-state mutation guards; audit snapshot is never a mutation permit"
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-RENDER-2853-RETRY",
+      "title": "Remotion retry and customer recovery",
+      "category": "RENDER",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Isolated QA output and approved nonpublishing fault-injection scope",
+        "Authenticated QA administrator; exact render job and canonical revision evidence"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Inject a transient process failure followed by success; inspect the same job ID, attempt count, backoff and slot/admission receipts."
+        },
+        {
+          "order": 2,
+          "instruction": "Inject a deterministic file-size, missing-media or memory failure; verify no unchanged-input retry and a specific QA reason."
+        },
+        {
+          "order": 3,
+          "instruction": "On a failed QA output, open Creative Editor and click Retry render unchanged, or adjust volume and click Save & remix; confirm immediate acknowledgment and preserved creative settings."
+        },
+        {
+          "order": 4,
+          "instruction": "Verify exact revision, MP4 media checks, Drive upload, preview playback and Factory visibility without approval or publication; inspect QA/Becky escalation when retry budget is exhausted."
+        }
+      ],
+      "expectedResults": [
+        "Transient failures retry within one job; permanent failures surface actionable QA reasons; failed editor controls remain usable; no duplicate paid generation or public posts; real preview required before completion."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation"
       ],
       "version": 1
     }

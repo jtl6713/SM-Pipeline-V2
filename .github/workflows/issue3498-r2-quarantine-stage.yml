@@ -1,0 +1,115 @@
+name: Issue 3498 R2 recoverable quarantine staging
+on:
+  pull_request:
+    paths: ['repair/scripts/issue3498-r2-quarantine-stage.py', '.github/workflows/issue3498-r2-quarantine-stage.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue3498-r2-quarantine-stage.py', '.github/workflows/issue3498-r2-quarantine-stage.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3498-r2-quarantine-stage
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -m py_compile repair/scripts/issue3498-r2-quarantine-stage.py
+      - run: python3 repair/scripts/issue3498-r2-quarantine-stage.py --self-test
+      - run: node --test apps/r2-upload-worker/lifecycle-pagination.test.mjs apps/r2-upload-worker/story-audio-read.test.mjs
+  recover:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify approved R2 cohort final dry-run, no physical removal
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://ops.chicagoshining.com"
+          selected=""
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+              selected="$candidate"; break
+            fi
+          done
+          test -n "$selected"
+          echo "::add-mask::$selected"
+          for phase in preflight; do
+            export PHASE="$phase"
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          commit = os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[0-9a-f]{40}", commit)
+          phase=os.environ["PHASE"]
+          assert phase == "preflight"
+          path = "repair/scripts/issue3498-r2-quarantine-stage.py"
+          src = Path(path).read_bytes()
+          digest = hashlib.sha256(src).hexdigest()
+          url = f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
+          inv="repair/scripts/issue3498-r2-worker-inventory.py"
+          inv_sha=hashlib.sha256(Path(inv).read_bytes()).hexdigest()
+          inv_url=f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{inv}"
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue3498-r2-stage-'+[guid]::NewGuid()+'.py');"
+            "$inv=Join-Path $env:TEMP ('issue3498-r2-inv-'+[guid]::NewGuid()+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'diagnostic_hash_mismatch'}};"
+            f"Invoke-WebRequest -Uri '{inv_url}' -Method Get -OutFile $inv -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash -LiteralPath $inv -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{inv_sha}'){{throw 'inventory_hash_mismatch'}};"
+            f"try{{& python -u $tmp $inv '{phase}';if($LASTEXITCODE -ne 0){{throw 'r2_quarantine_stage_not_verified'}}}}"
+            "finally{Remove-Item -LiteralPath $tmp,$inv -Force -ErrorAction SilentlyContinue}")
+          assert len(command)<8000
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          # Wait for the backward-compatible read-only endpoint deployment;
+          # never send secrets to the public health request.
+          for tick in $(seq 1 90); do
+            if curl -fsS --max-time 10 'https://chicagoshining-r2-upload.joseph-t-logan.workers.dev/health' | jq -e '.ok==true and .version=="1.3.2-lifecycle-readonly-pagination"' >/dev/null; then break; fi
+            if [[ "$tick" == 90 ]]; then echo 'inventory_capability_unverified'; exit 1; fi
+            sleep 5
+          done
+          # Read-only exact audit; submit once.
+          for attempt in $(seq 1 40); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            [[ "$code" == 409 ]] || break
+            sleep 5
+          done
+          echo "ops_submit_http=$code"
+          [[ "$code" == 200 || "$code" == 202 ]]
+          job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+          for tick in $(seq 1 220); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status // empty' /tmp/status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then
+              jq -r '.job.log // ""' /tmp/status.json | grep '^R2QUARANTINE3498_' | tee -a /tmp/3498-evidence.txt || true
+              test "$state" == ok
+              if [[ "$phase" == stage ]]; then
+                grep -q '^R2QUARANTINE3498_STAGED=' /tmp/3498-evidence.txt
+              else
+                grep -q '^R2QUARANTINE3498_PASS=' /tmp/3498-evidence.txt
+              fi
+              break
+            fi
+            sleep 5
+          done
+          [[ "$state" == ok ]]
+          done
+          grep -q '^R2QUARANTINE3498_PASS=' /tmp/3498-evidence.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue3498-r2-quarantine-stage-evidence
+          path: /tmp/3498-evidence.txt
+          retention-days: 7
+          if-no-files-found: warn
