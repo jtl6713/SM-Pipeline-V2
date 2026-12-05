@@ -2030,3 +2030,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 release Worker 0.10.1114-la-miami-mae-op: fix LA/Miami Past Due MAE operation prefix/kind/clearHold (was falling through to gallery-unreserved) and always fence-bypass allowlisted IDs so 6686/6777/5988 book.
 2026-12-05 UTC — #4038 release Worker 0.10.1115-past-due-prevention: schedule-miss op-prefix contract + fence-by-kind + Home dirty after rebook + 5m Past Due desk_incident (prevention, not allowlists).
 2026-12-05 UTC — #4038 exact repeat Story 6325 MAE companion floor; preserve prior provider and MAE receipts, no provider send.
+2026-12-05 UTC — #4038 release Worker 0.10.1116-predue-clock-repair: pre-due 2h clock sync/rebook + desk for non-clock risks (prevention before Home tip).

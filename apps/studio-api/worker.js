@@ -14,6 +14,7 @@ import { runOutageMaeRebookCron, MAE_PROFILE_WAVE_RELEASE } from "./overdue-mae-
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
+import {runPreDueClockRebook,preDueCommittedIds} from "./predue-rebook.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
@@ -1484,7 +1485,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1115-past-due-prevention",
+          version: "0.10.1116-predue-clock-repair",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -5019,10 +5020,23 @@ export default {
           try{qualification=await runQualificationWatchdog(args);}catch{qualification={status:"unavailable",alert:true,reason:"watchdog_failed"};}
           if(qualification.alert)console.warn("3159_QUALIFICATION_HEARTBEAT",JSON.stringify(qualification));
           const readiness=await runPreDueReadiness(args);
-          // Same lease; one extra narrow scalar read, no provider or output writes.
+          // #4038: clock-only 2h risks sync/rebook (schedule-only); other risks desk-ticket.
+          // Still forbids provider dispatch / fresh-video publish / outage MAE from this lease.
+          let rebook={status:"skipped"};
+          try{
+            rebook=await runPreDueClockRebook(env,{readiness,healthy:capacityHealthy});
+            const dirtyIds=preDueCommittedIds(rebook);
+            if(dirtyIds.length){
+              await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{
+                records:dirtyIds.map((id)=>({id})),
+              });
+              console.info("4038 predue clock Home dirty",JSON.stringify({dirtyIds,action:rebook.action,kind:rebook.kind}));
+            }
+          }catch{rebook={status:"unavailable",reason:"predue_rebook_failed"};}
+          // Same lease; one extra narrow scalar read, no provider writes.
           let crossing;
           try{crossing=await runPreDueCrossingEvidence(args);}catch{crossing={status:"unavailable",reason:"crossing_read_failed"};}
-          return {...readiness,crossing,qualification};
+          return {...readiness,crossing,qualification,rebook};
         },{healthy:capacityHealthy}).then(result=>console.info("3159_PREDUE_READINESS",JSON.stringify(result)))
           .catch(()=>console.warn("3159_PREDUE_READINESS unavailable")));
       }
