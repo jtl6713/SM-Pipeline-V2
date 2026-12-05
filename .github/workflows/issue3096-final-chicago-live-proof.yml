@@ -1,4 +1,5 @@
 name: Issue 3096 final Chicago live reservation proof
+# final-chicago-three live probe
 on:
   pull_request:
     paths: ['.github/workflows/issue3096-final-chicago-live-proof.yml']
