@@ -168,7 +168,7 @@ def rearm(client,ctx,output,*,get_json=read_json):
             and not any(raw.get(k) for k in ("test_run_id","publish_hold_reason","studio_scheduled_at",
                 "youtube_scheduled_publish_at","published_at","platform_post_url","platform_publish_response",
                 "final_file_url","studio_preview_url","publish_asset_url"))
-            and MARKER not in bag and not bag.get("SM_Factory_Supabase_Approval_Receipt"),
+            and not bag.get("SM_Factory_Supabase_Approval_Receipt"),
             "output_not_unapproved_retry_candidate")
     job=raw.get("remotion_job_id") or ""
     require(JOB.fullmatch(job) and job==field_str(output,"Remotion_Job_ID")
@@ -176,12 +176,14 @@ def rearm(client,ctx,output,*,get_json=read_json):
                 "http://127.0.0.1:3333/status/"+job),"exact_renderer_job_unverified")
     require(bag.get("Remotion_Error_Message") and len(str(bag["Remotion_Error_Message"]))<=1500,"failure_receipt_missing")
     status=get_json("http://127.0.0.1:3333/status/"+job)
+    require(isinstance(status,dict),"renderer_evidence_invalid")
     if (status.get("jobId")==job and
             (status.get("status") in {"completed","complete","done","rendered"} and status.get("renderUrl")
              or status.get("status") in {"queued","preparing","rendering","processing"})):
         # R5 is the authority for harvesting a completed exact job. Do not
         # reset it just because the canonical render label says Failed.
         return {"route":"harvest_existing"}
+    require(MARKER not in bag,"terminal_retry_budget_exhausted")
     failure_kind=classify_terminal_failure(status,job)
     require(failure_kind,"terminal_failure_not_proven_transient")
     receipt=parse_json_field(field(output,RECEIPT)) or {}
