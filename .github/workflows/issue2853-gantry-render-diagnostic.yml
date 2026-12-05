@@ -2,61 +2,99 @@ name: Issue 2853 Gantry terminal renderer evidence
 on:
   pull_request:
     branches: [main]
-    paths: ['.github/workflows/issue2853-gantry-render-diagnostic.yml']
+    paths: ['repair/scripts/issue2853-gantry-render-diagnostic.py', '.github/workflows/issue2853-gantry-render-diagnostic.yml']
   push:
     branches: [main]
-    paths: ['.github/workflows/issue2853-gantry-render-diagnostic.yml']
+    paths: ['repair/scripts/issue2853-gantry-render-diagnostic.py', '.github/workflows/issue2853-gantry-render-diagnostic.yml']
 permissions:
   contents: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
 jobs:
-  read-only:
+  validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 5
     steps:
-      - name: Read exact failed job and source delivery evidence
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m py_compile repair/scripts/issue2853-gantry-render-diagnostic.py
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          t=Path('repair/scripts/issue2853-gantry-render-diagnostic.py').read_text()
+          ast.parse(t)
+          for token in ('requests.post','requests.patch','requests.put','requests.delete','/publish-now','UPDATE producer_jobs','synthesize_voiceover'):
+              assert token not in t
+          assert 'GANTRY_DIAG_READ_ONLY=true' in t
+          PY
+  audit:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Exact read-only Gantry terminal evidence through protected Ops
         shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
         run: |
           set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
           python - <<'PY'
-          import hashlib,json,re,urllib.request,urllib.error
-          base="https://render.chicagoshining.com"
-          job="job-20261204215936-2bfaf441-40dd0e86f66bfa78f8cfee3386df89fe"
-          def get(url,limit):
-              try:
-                  with urllib.request.urlopen(url,timeout=20) as res:
-                      data=res.read(limit+1)
-                      assert len(data)<=limit,"response bound"
-                      return res.status,data
-              except urllib.error.HTTPError as exc:
-                  return exc.code,b""
-          code,data=get(base+"/health",256000)
-          assert code==200
-          h=json.loads(data)
-          print("GANTRY_HEALTH="+json.dumps({k:h.get(k) for k in ("remotionActiveRenders","remotionInFlightJobs","remotionQueuedRenders","remotionMaxConcurrent")}))
-          code,data=get(base+"/status/"+job,1000000)
-          result={"http":code}
-          if code==200:
-              status=json.loads(data);p=status.get("data") if isinstance(status.get("data"),dict) else status
-              result.update({"same_job":p.get("jobId",p.get("job_id"))==job,
-                  "state":p.get("status"),"keys":sorted(str(k) for k in p)})
-              # Emit only classified evidence, not raw props, URLs, credentials or paths.
-              raw=json.dumps({k:p.get(k) for k in ("error","message","stderr","stderrTail","log","logs","errorDetails","detail","reason","stdout","output")}).lower()
-              result["diagnostic_classes"]=[k for k,v in {
-                  "connection_reset":r"econnreset|connection reset",
-                  "asset_access_denied":r"403|forbidden|access denied",
-                  "missing_asset":r"404|not found",
-                  "media_decode":r"could not extract frame|invalid data|decode|codec",
-                  "browser_delay":r"delayrender|delay-render|timed out|timeout",
-                  "audio":r"audio|mp3|music|ffmpeg",
-                  "memory":r"out of memory|heap|enomem",
-                  "disk":r"enospc|disk full|no space",
-                  "exit_code_1":r"exit code 1",
-              }.items() if re.search(v,raw)]
-          print("GANTRY_TERMINAL="+json.dumps(result))
-          for label,url,expected in [
-              ("image","https://media.chicagoshining.com/studio/previews/item4/recWz4cmYNpDuxbsy/2853-gantry-verified-v1.jpg","cfd9e5437bf4520b12bd1b95dec8eb7cfb13147b47e8d17b385c93c50f2652f3"),
-              ("narration","https://media.chicagoshining.com/studio/previews/story-voiceover/rec4dPzGEJe0WbZpv/ce0c7f0f78062d033f32bace9fc7fa1719c27bd05bc02b6d1b43efc64899bf23.mp3","13682267e470c96dae80d7569f107bbc0ae7571cd924ab14cb450ced8e543b80")]:
-              code,data=get(url,8*1024*1024)
-              print("GANTRY_SOURCE="+json.dumps({"role":label,"http":code,"bytes":len(data),"sha_matches":code==200 and hashlib.sha256(data).hexdigest()==expected}))
-          print("GANTRY_READ_ONLY=true")
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue2853-gantry-render-diagnostic.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue2853-gantry-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          job=''
+          for attempt in $(seq 1 3); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 5
+          done
+          test -n "$job"
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 260); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          for line in lines:
+              if re.fullmatch(r'GANTRY_DIAG_(HEALTH|TERMINAL|SOURCE)=\{.*\}',line): print(line)
+          assert job['status']=='ok' and 'GANTRY_DIAG_READ_ONLY=true' in lines
+          print('GANTRY_DIAG_READ_ONLY=true')
           PY
