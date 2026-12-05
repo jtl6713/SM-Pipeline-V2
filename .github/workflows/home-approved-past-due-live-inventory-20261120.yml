@@ -1,5 +1,6 @@
 name: Read exact live Approved Past Due Home totals (Supabase only)
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ['.github/workflows/home-approved-past-due-live-inventory-20261120.yml']
