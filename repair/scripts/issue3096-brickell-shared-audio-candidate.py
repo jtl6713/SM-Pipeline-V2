@@ -44,6 +44,63 @@ def run(args,timeout=120):
     return p.stdout
 def video_hash(path):
     return run(["ffmpeg","-v","error","-nostdin","-i",str(path),"-map","0:v:0","-c","copy","-f","hash","-hash","sha256","-"],45).strip()
+def joint_music_evidence(mix,voice,music,rate,voice_lag):
+    """Fit a positive two-source model on alternating discovery samples.
+    Test independent contiguous validation blocks at fixed lag and gains.
+    Never substitute source-identity hashes for actual encoded audio.
+    """
+    import math
+    block=2*rate
+    def fit(lo,hi,mlag):
+        xx=zz=xz=xy=zy=yy=0.; n=0
+        for i in range(max(lo,voice_lag,mlag,0),min(hi,len(mix),len(voice)+voice_lag,len(music)+mlag),4):
+            x=voice[i-voice_lag];z=music[i-mlag];y=mix[i]
+            xx+=x*x;zz+=z*z;xz+=x*z;xy+=x*y;zy+=z*y;yy+=y*y;n+=1
+        d=xx*zz-xz*xz
+        if n<rate//8 or d<=1e-9 or yy<=1e-9:return None
+        a=(xy*zz-zy*xz)/d;b=(zy*xx-xy*xz)/d
+        if not .1<=a<=3 or not .025<=b<=1.2:return None
+        return (a*xy+b*zy)/yy,a,b
+    # Audio is synchronized by the original zero start and the verified
+    # narration lag. Discover music offset only in first halves.
+    best=None
+    for lag in range(voice_lag-rate//20,voice_lag+rate//20+1):
+        fits=[fit(i,i+rate,lag) for i in range(rate,len(mix)-block+1,block)]
+        scores=[x[0] for x in fits if x is not None]
+        if len(scores)>=2:
+            merit=sum(scores)/len(scores)
+            if best is None or merit>best[0]:best=(merit,lag)
+    if best is None:return {"proven":False,"windows":[]}
+    lag=best[1];windows=[]
+    for i in range(rate,len(mix)-block+1,block):
+        coeff=fit(i,i+rate,lag)
+        if coeff is None:continue
+        _,a,b=coeff
+        lo=max(i+rate,voice_lag,lag,0);hi=min(i+block,len(mix),len(voice)+voice_lag,len(music)+lag)
+        if hi-lo<rate:continue
+        rr=zz=rz=err=0.
+        for k in range(lo,hi):
+            residual=mix[k]-a*voice[k-voice_lag]; z=b*music[k-lag]
+            rr+=residual*residual;zz+=z*z;rz+=residual*z
+            err+=(residual-z)**2
+        if min(rr,zz)<=1e-10:continue
+        corr=rz/math.sqrt(rr*zz);improvement=(rr-err)/rr
+        if corr>=.35 and improvement>=.10 and math.sqrt(zz/(hi-lo))>=.002:
+            windows.append({"seconds":i/rate,"music_gain":b,"voice_gain":a,"heldout_music_correlation":corr,"heldout_error_improvement":improvement})
+    return {"proven":len(windows)>=3,"windows":windows,"lag_samples":lag}
+
+def joint_synthetic():
+    import random
+    r=random.Random(3096);rate=400
+    v=[r.gauss(0,.11) for _ in range(rate*12)]
+    m=[r.gauss(0,.08) for _ in range(rate*12)]
+    wrong=[r.gauss(0,.08) for _ in v]
+    mix=[1.2*x+.21*y for x,y in zip(v,m)]
+    require(joint_music_evidence(mix,v,m,rate,0)["proven"],"joint_ducked_music_fixture")
+    require(not joint_music_evidence(v,v,m,rate,0)["proven"],"joint_missing_music_fixture")
+    require(not joint_music_evidence(mix,v,wrong,rate,0)["proven"],"joint_wrong_music_fixture")
+    require(not joint_music_evidence([0.]*len(v),v,m,rate,0)["proven"],"joint_silent_fixture")
+
 def selftest():
     require({r[0] for r in ROWS}=={11246,11247,11249},"scope")
     require(len({r[1] for r in ROWS})==3 and FRAMES==805,"scope")
@@ -53,6 +110,7 @@ def selftest():
         raise AssertionError("bad duration accepted")
     g=graph(26.702948)
     require("normalize=0" in g and "alimiter" in g and "[mix]" in g,"mix_contract")
+    joint_synthetic()
     print("ISSUE3096_BRICKELL_AUDIO_SCOPE=PASS")
 def main(a):
     from dotenv import load_dotenv
@@ -127,7 +185,7 @@ def main(a):
         mix=audio.pcm(candidate)
         v=audio.stem_evidence(mix,voice_pcm)
         require(v["proven"] and abs(v["lag_samples"]/audio.RATE)<=.25 and max(w["seconds"]+2 for w in v["windows"])>=voice_seconds-2,"candidate_narration_unverified")
-        m=audio.stem_evidence(audio.residual_after_voice(mix,voice_pcm,v),music_pcm)
+        m=joint_music_evidence(mix,voice_pcm,music_pcm,audio.RATE,v["lag_samples"])
         require(m["proven"],"candidate_music_unverified")
         payload=candidate.read_bytes();require(0<len(payload)<100*1024*1024,"candidate_size")
         require(read()==before,"canonical_revision_changed")
@@ -136,7 +194,7 @@ def main(a):
         r2.put_object(key,payload,"video/mp4")
         require(q.sha(q.cdn(url))==digest,"candidate_readback_mismatch")
         require(read()==before,"canonical_revision_changed_after_stage")
-        results=[dict(output=n,verified=True,fresh_factory_review_required=True,candidate_url=url,candidate_sha256=digest,candidate_frames=FRAMES,candidate_seconds=SECONDS,voice_seconds=voice_seconds,original_sha256=MASTER_SHA,voice_sha256=q.sha(vraw),music_sha256=q.sha(mraw),visual_packet_identical=True,voice_verified=True,music_verified=True) for n,_,_,_ in ROWS]
+        results=[dict(output=n,verified=True,fresh_factory_review_required=True,candidate_url=url,candidate_sha256=digest,candidate_frames=FRAMES,candidate_seconds=SECONDS,voice_seconds=voice_seconds,original_sha256=MASTER_SHA,voice_sha256=q.sha(vraw),music_sha256=q.sha(mraw),visual_packet_identical=True,voice_verified=True,music_verified=True,music_evidence=m) for n,_,_,_ in ROWS]
         print("ISSUE3096_BRICKELL_AUDIO_CANDIDATES="+json.dumps(dict(outcomes=results,canonical_writes=0,provider_writes=0,schedule_writes=0,candidates_bound=False),separators=(",",":")),flush=True)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--qualifier");p.add_argument("--duration");p.add_argument("--audio");a=p.parse_args()
