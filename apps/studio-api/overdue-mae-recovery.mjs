@@ -658,7 +658,7 @@ export function selectMaeProfileWave(batch,eligible,limit=4){
   }
   return wave;
 }
-export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled=env.STUDIO_3159_MAE_PROFILE_WAVE_ENABLED==="true",now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now()),finalizePending=(id,opts)=>finalizeHistoricalPendingMae(env,id,opts)}={}) {
+export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled=env.STUDIO_3159_MAE_PROFILE_WAVE_ENABLED==="true",now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now()),finalizePending=(id,opts)=>finalizeHistoricalPendingMae(env,id,opts),recoverChicagoGallery=(id,opts)=>recoverGalleryExpiredMae(env,id,opts),reconcileChicagoGallery=(id,opts,deps)=>reconcileChicagoGalleryQuarantine(env,id,opts,deps)}={}) {
   const maxBatch=env.STUDIO_3159_MAE_SINGLE_TRANSACTION==="true"?1:env.STUDIO_3096_MAE_BATCH_DISABLED==="true"?2:8;
   const scanLimit=120;
   const bodyCasFor=row=>env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"&&outageMaeBodyCasSupported(row);
@@ -765,7 +765,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
         if(!healthy()||now()-started>45000)break;
         try{
           if(probe){
-            const out=await reconcileChicagoGalleryQuarantine(env,id,{now},{read:async()=> (await read([id])).get(id),readLane:()=>readLane({content_profile_id:probe.content_profile_id,platform:probe.platform})});
+            const out=await reconcileChicagoGallery(id,{now},{read:async()=> (await read([id])).get(id),readLane:()=>readLane({content_profile_id:probe.content_profile_id,platform:probe.platform})});
             outcomes.push(out);
             if(!["reservation_reconciled_not_committed","reconciliation_probe_recorded"].includes(out.status))break;
             // Reconciliation itself never writes a schedule; if terminal,
@@ -773,7 +773,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
             if(out.status!=="reservation_reconciled_not_committed")continue;
           }
           if(g.state==="bound"&&!await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour}))continue;
-          const booked=await recoverGalleryExpiredMae(env,id,{horizonDays,now});
+          const booked=await recoverChicagoGallery(id,{horizonDays,now});
           outcomes.push(booked);
           if(booked.rescheduled!==true&&!expiredGalleryPrewriteDeferral(g,booked))break;
         }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:id===exact[0]?11129:11130,...outageMaeSafeFailure(error)});break;}
