@@ -7,7 +7,11 @@
  */
 export function overdueSkipReceiptFields({ note, retryEligible, retryAt, errorStage, nowMs = Date.now() } = {}) {
   const message = String(note || "");
-  if (!/skipped:/i.test(message) || /RATE_LIMIT|FACEBOOK_STORY_RATE_LIMIT_368/i.test(String(errorStage || ""))) {
+  // A native FBS3/FBS4 stage is an actionable recovery/poll selector, not a generic skip.
+  // Preserve its original error and retry clock; the dispatch note records the skip.
+  const stage = String(errorStage || "").trim();
+  if (!/skipped:/i.test(message) || /RATE_LIMIT|FACEBOOK_STORY_RATE_LIMIT_368/i.test(stage)
+      || /^FBS[34](?:_|$)/i.test(stage)) {
     return {};
   }
   const fields = {
