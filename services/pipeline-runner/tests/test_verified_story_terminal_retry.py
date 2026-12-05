@@ -134,6 +134,7 @@ def test_one_real_rearm_contract_and_completed_harvest(monkeypatch):
     monkeypatch.setattr(settings,"pipeline_settings",lambda client:None)
     monkeypatch.setattr(gd,"GoogleDriveClient",lambda:drive)
     monkeypatch.setattr(retry,"verify_single_owned_photo",lambda *a,**k:"c"*64)
+    monkeypatch.setattr(retry,"verify_render_input_binding",lambda *a,**k:None)
     def status(url):
         if url.endswith("/health"):return {"ok":True,"remotionActiveRenders":0,"remotionInFlightJobs":0,"remotionQueuedRenders":0}
         return failed("read ECONNRESET")
