@@ -71,7 +71,13 @@ test("expired holds and unreserved galleries can be booked; provider notes canno
   soft.record.fields.Publish_Attempt_Count = 1;
   soft.row.error_messages.Publish_Attempt_Count = 1;
   assert.equal(scheduleMissClass(soft, late).kind, "soft_scratch_tip");
-  const softYt = entry("YouTube Short", "");
+  // Expired held-until + attempt (Miami/NYC Stories 7265/7697).
+  const softHeld = entry("Instagram Story", "held until " + due);
+  softHeld.record.fields.Publish_Attempt_Count = 1;
+  softHeld.row.error_messages.Publish_Attempt_Count = 1;
+  assert.equal(scheduleMissClass(softHeld, late).kind, "soft_scratch_tip");
+  // YouTube handoff skip note (7198/7702) is schedule-only, not provider replay.
+  const softYt = entry("YouTube Short", "skipped: youtube_handoff_not_due");
   softYt.record.fields.Publish_Attempt_Count = 1;
   softYt.row.error_messages.Publish_Attempt_Count = 1;
   assert.equal(scheduleMissClass(softYt, late).kind, "soft_scratch_tip");
