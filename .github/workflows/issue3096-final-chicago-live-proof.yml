@@ -165,3 +165,5 @@ jobs:
                   print('issue3096_final_chicago_helper_deleted=true')
           PY
 # redirect-1104 post-deploy live probe
+
+# redirect-1104 after-18:05 live probe
