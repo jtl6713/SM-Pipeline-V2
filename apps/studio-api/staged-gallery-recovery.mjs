@@ -12,6 +12,7 @@ import { GALLERY_EXPIRED_SCOPE, verifyExpiredGalleryBytes } from "./gallery-expi
 import { supabaseRest, studioWriteSource, studioSupabaseConfigured, readSupabaseContentProfile, listSupabasePipelineSettingsByNames } from "./supabase-pipeline-reads.mjs";
 import { pipelineStageBackend, studioFacebookGraphPublishHeld, studioPromoteDuePublishStatus } from "./worker-functions-01.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
+import { commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
 import { verifyAuthenticatedInstagramReceipt } from "./exception-recovery-authenticated-receipt.mjs";
 import { studioPublishDispatchTarget, studioPulseAp0c, studioPulseAp1c, studioPulseAp2c, studioPulseAp3c, studioPulseAp3p, studioPulseAp4c, studioPulseAp5c, studioPulseFb0, studioPulseFb1, studioPulseFb2, studioPulseFb3 } from "./worker-functions-03.mjs";
 
@@ -335,6 +336,7 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
   promote=record=>studioPromoteDuePublishStatus(env,record),
   verifyBytes=scope=>verifyExpiredGalleryBytes(scope),
   reservation=(entry)=>readScheduleReservationLane(env,{content_profile_id:entry.profileId,platform:entry.row.platform}),
+  atomic,
   owner=(entry,decision)=>verifyGalleryOwner(env,entry,decision),
   sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),
   backendOk=(platform)=>pipelineStageBackend(env,platform==="Instagram"?"AP0C":"FB0").mode==="python"&&
@@ -405,7 +407,14 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
         if(decision.initial&&decision.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
         const r=entry.row;
         phase="reservation_read";
-        if(!committedGalleryReservation(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
+        const laneState=await reservation(entry);
+        if(!committedGalleryReservation(entry,laneState)){
+          if(decision.initial){
+            const booked=await commitScheduleMiss(env,entry,laneState,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
+            if(booked?.ok)return {status:"reservation_committed",output:r.output_number,scheduled_for:booked.scheduled_for,provider_calls:0,writes:booked.writes||0};
+          }
+          return {status:"skipped",reason:"exact_committed_reservation_unverified"};
+        }
         if(!backendOk(r.platform)||studioPublishDispatchTarget(entry.record)?.target!==(r.platform==="Instagram"?"AP0C":"FB0"))
           return {status:"skipped",reason:"native_python_route_unverified"};
         phase="package_fingerprint";

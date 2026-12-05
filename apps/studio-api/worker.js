@@ -9,6 +9,7 @@ import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
 import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./worker-functions-02.mjs";
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
+import { runExpiredHoldRebook } from "./schedule-miss-rebook.mjs";
 import { runOutageMaeRebookCron, MAE_PROFILE_WAVE_RELEASE } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
@@ -1482,7 +1483,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1090-postqual-cron-selection",
+          version: "0.10.1091-schedule-miss-rebook",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4904,6 +4905,11 @@ export default {
         // The next output is admitted only after exact prior public receipt proof.
         if (collectorMinute % 5 === 0) {
           const galleryObservedAt=Date.now();
+          if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
+            ctx.waitUntil(runExpiredHoldRebook(env)
+              .then(result=>console.info("schedule miss rebook",JSON.stringify(result)))
+              .catch(()=>console.warn("schedule miss rebook unavailable")));
+          }
           ctx.waitUntil(runStagedGalleryRecovery(env)
             .then(async result=>{
               console.info("3159 staged gallery",JSON.stringify(result));

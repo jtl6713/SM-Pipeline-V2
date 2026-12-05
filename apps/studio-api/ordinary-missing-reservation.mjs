@@ -5,6 +5,7 @@
  * slot and commits that reservation. It never calls a provider.
  */
 import { freshVideoEntryGate } from "./staged-fresh-video-policy.mjs";
+import { exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { maeNormalizeTimeZone, maeScheduleNextSlot, MAE_SUGGEST_HORIZON_DAYS, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
 
@@ -29,6 +30,85 @@ export function ordinaryMissingReservationEligible(entry, lane, nowMs = Date.now
   if (lane.recent_reservations.some(item => item?.platform_output_record_id === row.airtable_record_id))
     return { ok: false, reason: "reservation_present" };
   return { ok: true, due: gate.due };
+}
+
+const REMOTE_FIELDS = [
+  "Platform_Post_ID", "Platform_Media_ID", "YouTube_Video_ID", "YouTube_Upload_Job_ID",
+  "IG_Carousel_Parent_Container_ID", "IG_Carousel_Published_Media_ID",
+  "IG_Story_Container_ID", "IG_Story_Post_ID", "Instagram_Reel_Container_ID",
+  "TikTok_Draft_Publish_ID", "FB_Slideshow_Meta_Video_ID",
+];
+const HOLD_NOTE = /^(?:(?:overdue-rescue|reconcile):\s*)*(?:held until (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)|skipped:\s*scheduled-hold\b)/i;
+const PROVIDER_NOTE = /webhook\s*=|dispatch failed\b|graph_create_failed|^\s*accepted:|\btarget=/i;
+const GALLERY_TYPES = new Set(["Instagram Carousel", "Facebook Photo Set"]);
+const VIDEO_TYPES = new Set(["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short"]);
+
+function present(value) {
+  return value != null && String(value).trim() !== "";
+}
+function bagOf(entry) {
+  const bag = entry?.row?.error_messages;
+  return bag && typeof bag === "object" && !Array.isArray(bag) ? bag : {};
+}
+function noteOf(entry) {
+  return String(entry?.record?.fields?.Studio_Publish_Dispatch_Note || bagOf(entry).Studio_Publish_Dispatch_Note || "").trim();
+}
+function countOf(entry, name) {
+  const bag = bagOf(entry);
+  const fields = entry?.record?.fields || {};
+  return Number(fields[name] ?? bag[name] ?? 0) || 0;
+}
+function providerEvidence(entry) {
+  const row = entry?.row || {};
+  const fields = entry?.record?.fields || {};
+  const bag = bagOf(entry);
+  if (REMOTE_FIELDS.some(name => present(fields[name]) || present(bag[name]))) return true;
+  if (row.published_at || row.platform_post_url || fields.Published_At || fields.Platform_Post_URL) return true;
+  if (row.platform_publish_response && Object.keys(row.platform_publish_response).length) return true;
+  if (present(fields.Publish_Error_Stage) || present(bag.Publish_Error_Stage)) return true;
+  if (present(fields.Publish_Error_Message) || present(bag.Publish_Error_Message)) return true;
+  if (countOf(entry, "Publish_Attempt_Count") !== 0) return true;
+  return false;
+}
+function authenticatedReceipt(entry) {
+  const receipt = entry?.record?.fields?.SM_Factory_Supabase_Approval_Receipt || bagOf(entry).SM_Factory_Supabase_Approval_Receipt;
+  return receipt && typeof receipt === "object" ? receipt : null;
+}
+
+/** A real provider-facing note is not a schedule miss. Resending it can duplicate a post. */
+export function scheduleMissClass(entry, nowMs = Date.now()) {
+  const row = entry?.row;
+  const note = noteOf(entry);
+  if (PROVIDER_NOTE.test(note)) return { ok: false, reason: "provider_attempt_requires_reconciliation" };
+  if (!row || !UUID.test(String(row.id || "")) || !RECORD.test(String(row.airtable_record_id || "")))
+    return { ok: false, reason: "identity_unverified" };
+  if (!UUID.test(String(entry.profileUuid || "")) || !RECORD.test(String(entry.profileId || "")))
+    return { ok: false, reason: "identity_unverified" };
+  if (!row.updated_at || !Number.isFinite(Date.parse(String(row.scheduled_post_date || ""))))
+    return { ok: false, reason: "identity_unverified" };
+  if (providerEvidence(entry) || row.do_not_publish !== false || row.auto_publish_enabled !== true
+      || row.publish_method !== "Automated" || row.review_status !== "Approved"
+      || row.output_status !== "Approved for Publishing" || row.publish_hold_reason)
+    return { ok: false, reason: "provider_attempt_requires_reconciliation" };
+  const due = Date.parse(String(row.scheduled_post_date));
+  if (!Number.isFinite(nowMs) || due > nowMs) return { ok: false, reason: "not_due" };
+  const hold = HOLD_NOTE.exec(note);
+  if (hold) {
+    if (exactOriginalScheduledHold(entry.record)) return { ok: false, reason: "audited_hold_unchanged" };
+    const heldAt = hold[1] ? Date.parse(hold[1]) : due;
+    if (!Number.isFinite(heldAt) || heldAt > nowMs) return { ok: false, reason: "hold_still_open" };
+    if (countOf(entry, "Studio_Publish_Dispatch_Count") > 1) return { ok: false, reason: "provider_attempt_requires_reconciliation" };
+    if (![...VIDEO_TYPES, ...GALLERY_TYPES].includes(row.platform_output_type))
+      return { ok: false, reason: "unsupported_output_type" };
+    if (!authenticatedReceipt(entry)) return { ok: false, reason: "approval_unverified" };
+    return { ok: true, kind: "expired_hold", due };
+  }
+  if (note || countOf(entry, "Studio_Publish_Dispatch_Count") !== 0)
+    return { ok: false, reason: "provider_attempt_requires_reconciliation" };
+  if (!GALLERY_TYPES.has(row.platform_output_type) || row.render_status !== "Native Photo Route")
+    return { ok: false, reason: "not_gallery_first_send" };
+  if (!authenticatedReceipt(entry)) return { ok: false, reason: "approval_unverified" };
+  return { ok: true, kind: "gallery_unreserved", due };
 }
 
 async function futureOccupancy(rest, entry, nowMs) {
@@ -64,17 +144,25 @@ function nextSlot(entry, nowMs, occupied, timeZone) {
   return new Date(at).toISOString();
 }
 
-export async function commitOrdinaryMissingReservation(env, entry, lane, {
-  nowMs = Date.now(), rest, atomic = runAtomicScheduleTransaction, timeZone,
-} = {}) {
-  const eligible = ordinaryMissingReservationEligible(entry, lane, nowMs);
-  if (!eligible.ok || typeof rest !== "function" || typeof atomic !== "function")
-    return { ok: false, reason: eligible.reason || "reservation_commit_unverified", provider_calls: 0, writes: 0 };
+function laneReady(entry, lane) {
+  const row = entry?.row;
+  if (!lane || lane.ok !== true || lane.bypass || lane.quarantine || lane.lock)
+    return false;
+  if (lane.lane?.content_profile_id !== entry.profileId || lane.lane?.platform !== String(row.platform || "").toLowerCase())
+    return false;
+  if (!Array.isArray(lane.recent_reservations)) return false;
+  return !lane.recent_reservations.some(item => item?.platform_output_record_id === row.airtable_record_id);
+}
+
+async function bookNextSlot(env, entry, lane, {
+  nowMs, rest, atomic, timeZone, dueMs, operationId, clearHold,
+}) {
+  if (!laneReady(entry, lane) || typeof rest !== "function" || typeof atomic !== "function")
+    return { ok: false, reason: "reservation_lane_unverified", provider_calls: 0, writes: 0 };
   const row = entry.row;
   const zone = maeNormalizeTimeZone(timeZone || entry.profileTimeZone);
-  const receipt = row.error_messages?.SM_Factory_Supabase_Approval_Receipt;
-  if (!receipt || typeof receipt !== "object")
-    return { ok: false, reason: "not_ordinary_first_send", provider_calls: 0, writes: 0 };
+  const receipt = authenticatedReceipt(entry);
+  if (!receipt) return { ok: false, reason: "approval_unverified", provider_calls: 0, writes: 0 };
   let selected = "";
   try {
     const result = await atomic(env, {
@@ -83,9 +171,9 @@ export async function commitOrdinaryMissingReservation(env, entry, lane, {
       output_type: row.platform_output_type,
       platform_output_record_id: row.airtable_record_id,
       content_item_id: row.content_item_airtable_id || null,
-      operation_id: "ordinary-missing-reservation:" + row.airtable_record_id,
+      operation_id: operationId,
     }, {
-      legacy() { throw new Error("ordinary_missing_reservation_lane_required"); },
+      legacy() { throw new Error("schedule_miss_lane_required"); },
       async plan({ occupied_reservations = [] }) {
         const occupied = await futureOccupancy(rest, entry, nowMs);
         for (const reservation of occupied_reservations) {
@@ -93,17 +181,16 @@ export async function commitOrdinaryMissingReservation(env, entry, lane, {
           if (Number.isFinite(at)) occupied.push(at);
         }
         selected = nextSlot(entry, nowMs, occupied, zone);
-        if (Date.parse(selected) === eligible.due) throw new Error("ordinary_missing_reservation_no_slot");
-        return {
-          action: "move", previousIso: String(row.scheduled_post_date), selectedIso: selected,
-        };
+        if (Date.parse(selected) === dueMs) throw new Error("schedule_miss_no_slot");
+        return { action: "move", previousIso: String(row.scheduled_post_date), selectedIso: selected };
       },
       async write(plan, { signal } = {}) {
         const bag = {
-          ...(row.error_messages && typeof row.error_messages === "object" && !Array.isArray(row.error_messages) ? row.error_messages : {}),
+          ...bagOf(entry),
           SM_Factory_Supabase_Approval_Receipt: {
             ...receipt, scheduled_for: plan.selectedIso, scheduled_timezone: zone,
           },
+          ...(clearHold ? { Studio_Publish_Dispatch_Note: "", Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: "" } : {}),
         };
         const body = {
           scheduled_post_date: plan.selectedIso,
@@ -123,7 +210,7 @@ export async function commitOrdinaryMissingReservation(env, entry, lane, {
         const updated = await rest(selector, {
           method: "PATCH", body, signal, headers: { Prefer: "return=representation" },
         });
-        if (!Array.isArray(updated) || updated.length !== 1) throw new Error("ordinary_missing_reservation_cas_miss");
+        if (!Array.isArray(updated) || updated.length !== 1) throw new Error("schedule_miss_cas_miss");
         return updated[0];
       },
       async verify(written, plan) {
@@ -131,18 +218,18 @@ export async function commitOrdinaryMissingReservation(env, entry, lane, {
           + "&select=id,airtable_record_id,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,error_messages&limit=1");
         const saved = Array.isArray(fresh) ? fresh[0] : null;
         const source = saved?.airtable_record_id === row.airtable_record_id ? saved : written;
-        if (source?.airtable_record_id !== row.airtable_record_id) throw new Error("ordinary_missing_reservation_readback_identity");
-        if (Date.parse(source.scheduled_post_date) !== Date.parse(plan.selectedIso)) throw new Error("ordinary_missing_reservation_readback_date");
-        if (Date.parse(source.studio_scheduled_at) !== Date.parse(plan.selectedIso)) throw new Error("ordinary_missing_reservation_readback_date");
+        if (source?.airtable_record_id !== row.airtable_record_id) throw new Error("schedule_miss_readback_identity");
+        if (Date.parse(source.scheduled_post_date) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_date");
+        if (Date.parse(source.studio_scheduled_at) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_date");
         if (row.platform === "YouTube" && Date.parse(source.youtube_scheduled_publish_at) !== Date.parse(plan.selectedIso))
-          throw new Error("ordinary_missing_reservation_readback_date");
-        if (source.published_at || source.platform_post_url) throw new Error("ordinary_missing_reservation_provider_evidence");
+          throw new Error("schedule_miss_readback_date");
+        if (source.published_at || source.platform_post_url) throw new Error("schedule_miss_provider_evidence");
         const savedReceipt = source.error_messages?.SM_Factory_Supabase_Approval_Receipt;
-        if (Date.parse(savedReceipt?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("ordinary_missing_reservation_readback_receipt");
-        if (savedReceipt.approval_actor_record_id !== receipt.approval_actor_record_id) throw new Error("ordinary_missing_reservation_actor_changed");
-        const bag = source.error_messages || {};
-        if (Number(bag.Studio_Publish_Dispatch_Count || 0) !== 0 || String(bag.Studio_Publish_Dispatch_Note || "").trim())
-          throw new Error("ordinary_missing_reservation_provider_evidence");
+        if (Date.parse(savedReceipt?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
+        if (savedReceipt.approval_actor_record_id !== receipt.approval_actor_record_id) throw new Error("schedule_miss_actor_changed");
+        const savedBag = source.error_messages || {};
+        if (Number(savedBag.Studio_Publish_Dispatch_Count || 0) !== 0 || String(savedBag.Studio_Publish_Dispatch_Note || "").trim())
+          throw new Error("schedule_miss_provider_evidence");
         return new Date(Date.parse(source.scheduled_post_date)).toISOString();
       },
     });
@@ -152,8 +239,33 @@ export async function commitOrdinaryMissingReservation(env, entry, lane, {
       return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
     }
     if (!selected || Date.parse(selected) <= nowMs) return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
-    return { ok: true, scheduled_for: selected, provider_calls: 0, writes: 1 };
+    return { ok: true, scheduled_for: selected, provider_calls: 0, writes: 1, kind: clearHold ? "expired_hold" : "unreserved" };
   } catch {
     return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
   }
+}
+
+export async function commitOrdinaryMissingReservation(env, entry, lane, {
+  nowMs = Date.now(), rest, atomic = runAtomicScheduleTransaction, timeZone,
+} = {}) {
+  const eligible = ordinaryMissingReservationEligible(entry, lane, nowMs);
+  if (!eligible.ok) return { ok: false, reason: eligible.reason, provider_calls: 0, writes: 0 };
+  const receipt = entry.row?.error_messages?.SM_Factory_Supabase_Approval_Receipt;
+  if (!receipt || typeof receipt !== "object")
+    return { ok: false, reason: "not_ordinary_first_send", provider_calls: 0, writes: 0 };
+  return bookNextSlot(env, entry, lane, {
+    nowMs, rest, atomic, timeZone, dueMs: eligible.due, clearHold: false,
+    operationId: "ordinary-missing-reservation:" + entry.row.airtable_record_id,
+  });
+}
+
+export async function commitScheduleMiss(env, entry, lane, {
+  nowMs = Date.now(), rest, atomic = runAtomicScheduleTransaction, timeZone,
+} = {}) {
+  const miss = scheduleMissClass(entry, nowMs);
+  if (!miss.ok) return { ok: false, reason: miss.reason, provider_calls: 0, writes: 0 };
+  return bookNextSlot(env, entry, lane, {
+    nowMs, rest, atomic, timeZone, dueMs: miss.due, clearHold: miss.kind === "expired_hold",
+    operationId: (miss.kind === "expired_hold" ? "expired-hold:" : "gallery-unreserved:") + entry.row.airtable_record_id,
+  });
 }
