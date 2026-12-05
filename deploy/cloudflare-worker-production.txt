@@ -1990,3 +1990,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 release of #3978 (dc9737c340fab56a129f3d732b5d06ccda1e48ed, all 22 CI successful). Exact #10666/#10893/#10894 owner-reviewed media validator only; SQL validator installed with service-role-only access. Guarded binding and qualification follow verified active Worker. Preserve companion dependency and all existing publishing safety.
 
 2026-12-05 UTC — #3096 release of #3983 (34d05246f21cb30bbbc8a7fa43d3c90229810cef, all 22 exact-head CI successful). Defer known unready historical companion dependencies before allocating recovery tick or checked marker; preserve locked planner, canonical CAS and provider fences. No direct schedule or publication writes.
+
+2026-12-05 UTC — #3096 release #3989 (37f01c7cb45302b6be601c80c8e0d8e7e5ff3174), 25/25 CI passed; exact #10676 owner-approved media validator and future qualification migration installed and verified. Preserve original dates and all atomic MAE fences; guarded binding after active Worker verification.
