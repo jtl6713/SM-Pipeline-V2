@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ordinaryMissingReservationEligible, commitOrdinaryMissingReservation } from "./ordinary-missing-reservation.mjs";
+import { ordinaryMissingReservationEligible, commitOrdinaryMissingReservation, scheduleMissClass } from "./ordinary-missing-reservation.mjs";
 import { freshVideoEntryGate } from "./staged-fresh-video-policy.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 
@@ -175,4 +175,9 @@ test("the publisher commits the reservation and does not dispatch", async () => 
   assert.equal(writes.length, 1);
   assert.ok(Date.parse(result.scheduled_for) > late);
   assert.equal(storage.size, 0);
+});
+
+test("ordinary gallery writer yields both Chicago legacy alias recoveries to exact owner",()=>{
+ for(const [id,platform,type] of [["recbzkRN1wyWoBjOn","Instagram","Instagram Carousel"],["recpycdsTXLBTD5s6","Facebook","Facebook Photo Set"]]){
+ const e=entry();Object.assign(e.row,{airtable_record_id:id,platform,platform_output_type:type,render_status:"Native Photo Route"});e.record.id=id;Object.assign(e.record.fields,{Platform:platform,Platform_Output_Type:type,Render_Status:"Native Photo Route"});assert.equal(scheduleMissClass(e,late).reason,"exact_gallery_recovery_owner");}
 });
