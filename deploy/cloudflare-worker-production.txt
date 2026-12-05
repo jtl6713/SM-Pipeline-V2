@@ -2036,3 +2036,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #4038 release Worker 0.10.1119-predue-readiness-items: return structural-scan items to the predue lease so 2h clock repair + predue_risk desk actually run before tip (crossing classify already worked).
 2026-12-05 UTC — #4038 release Worker 0.10.1120-predue-true-prevention: every-minute predue, multi clock-sync, soft-scratch scrub+clock, soft_scratch_tip MAE so Miami/NYC Stories+YT cannot stick in Past Due.
 2026-12-05 UTC — #4038 release Worker 0.10.1121-soft-scratch-held-youtube: discover expired held-until+attempts and youtube_handoff_not_due tips for soft_scratch_tip MAE (clears Miami/NYC Home Past Due 4).
+2026-12-05 UTC — #4038 release Worker 0.10.1122-igs-publishing-scratch-mae: allowlist Miami 7265 + NYC 7697 AP1-IGS Publishing scratch (scrub remotes + schedule-only MAE) so Home Past Due clears when soft-scratch correctly refuses live containers.
