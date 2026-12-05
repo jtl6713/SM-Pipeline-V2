@@ -89,7 +89,13 @@ BEGIN
  OR proof->'original_history' IS DISTINCT FROM locked_row.error_messages-'Studio_3096_Historical_Qualification'
  OR (proof->>'original_scheduled_at')::timestamptz IS DISTINCT FROM exact_old
  OR proof->>'output_record_id' IS DISTINCT FROM locked_row.airtable_record_id
- OR locked_row.studio_scheduled_at IS NOT NULL OR locked_row.publish_hold_set_at IS NOT NULL OR locked_row.publish_hold_released_at IS NOT NULL
+ OR locked_row.studio_scheduled_at IS NOT NULL OR locked_row.publish_hold_set_at IS NOT NULL
+ OR (locked_row.publish_hold_released_at IS NOT NULL AND NOT coalesce(
+     locked_row.output_number IN (11033,11034)
+     AND locked_row.publish_hold_release_actor='owner-chat-explicit-2026-11-23-screenshots'
+     AND locked_row.publish_hold_released_at=CASE locked_row.output_number WHEN 11033 THEN '2026-11-23T04:47:52.015299Z'::timestamptz ELSE '2026-11-23T04:47:52.017385Z'::timestamptz END
+     AND locked_row.publish_hold_released_at<(proof->>'original_approval_at')::timestamptz
+     AND locked_row.publish_hold_reason IS NULL,false))
  OR locked_row.publish_hold_reason IS NOT NULL OR locked_row.published_at IS NOT NULL OR locked_row.platform_post_url IS NOT NULL
  OR locked_row.review_status IS DISTINCT FROM 'Approved' OR locked_row.output_status IS DISTINCT FROM 'Approved for Publishing'
  OR locked_row.publish_method IS DISTINCT FROM 'Automated' OR locked_row.do_not_publish IS DISTINCT FROM false
@@ -106,3 +112,10 @@ END;$function$
 
 REVOKE ALL ON FUNCTION public.studio_3096_archive_expired_immediate_qualification(jsonb,jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_3096_archive_expired_immediate_qualification(jsonb,jsonb) TO service_role;
+
+-- A malformed expected row or missing exact observation must never archive anything.
+DO $test$
+BEGIN
+ IF EXISTS(SELECT 1 FROM public.studio_3096_archive_expired_immediate_qualification('{}'::jsonb,'{}'::jsonb)) THEN RAISE EXCEPTION 'empty CAS accepted'; END IF;
+ IF EXISTS(SELECT 1 FROM public.studio_3096_archive_expired_immediate_qualification(NULL,NULL)) THEN RAISE EXCEPTION 'null CAS accepted'; END IF;
+END;$test$;
