@@ -41,7 +41,22 @@ export function historicalSnapshot(row){
 // #11196 only: the formal review release intentionally disabled retries,
 // but a later authenticated approval and exact audio proof supersede that
 // disposition. Never use this exception for publication or a different row.
+// Exact owner-reviewed Brickell revisions; reuse scheduling-only released-retry
+// finalization. Never restore eligibility until durable future reservation.
+const brickellRetryScope=new Map([[11246,["rechGp2O1CBjGyetM","Instagram","Instagram Reel","2026-11-29T17:01:31.740Z","2026-11-29T19:21:00Z"]],[11247,["recKuxwvLaWscxH96","Facebook","Facebook Reel","2026-11-29T17:01:34.699Z","2026-11-30T03:18:00Z"]],[11249,["recgr10CGfPa5AsIM","YouTube","YouTube Short","2026-11-29T17:01:28.881Z","2026-11-30T03:01:00Z"]]]);
+function historicalBrickellReleasedRetry(row){
+ const s=brickellRetryScope.get(row?.output_number),b=row?.error_messages,a=b?.SM_Factory_Supabase_Approval_Receipt,p=b?.[HISTORICAL_PROOF],e=b?.Studio_3096_Brickell_Repair_Proof_v1;
+ return !!s&&row.airtable_record_id===s[0]&&row.platform===s[1]&&row.platform_output_type===s[2]&&
+ row.content_profile_id==="65e9071a-d2fd-4898-88a4-111bf8a3bfb5"&&row.content_item_airtable_id==="recAdiURMeoS8VJnJ"&&
+ row.publish_retry_eligible===false&&row.publish_hold_reason==null&&row.publish_next_retry_at==null&&
+ a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&a.output_record_id===s[0]&&a.profile_record_id==="recpNlNn6U6eq0M9r"&&a.request_id==="45cd739a-9cdb-4e1a-bd04-6a96c2e1168e"&&a.approved_at===s[3]&&a.scheduled===true&&a.published===false&&
+ e?.archive_run==="47480305826"&&e.candidate_run==="47479590218"&&e.fence_run==="47480588147"&&e.sha256==="bc45193fa056f27605a2ba32ce2985256310c451730234e1b1839389177d1e78"&&e.voice_verified===true&&e.music_verified===true&&e.visual_packet_identical===true&&e.technical_hold_resolved===true&&e.retry_remains_disabled===true&&
+ p?.original_approval_at===s[3]&&ms(p.original_scheduled_at)===ms(s[4])&&ownerReviewedMediaValid(row,p)&&
+ !["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At"].some(k=>has(b[k]))&&Number(b.Publish_Attempt_Count||0)===0&&Number(b.Studio_Publish_Dispatch_Count||0)===0;
+}
+
 export function historicalReleasedStoryRetry(row){
+ if(historicalBrickellReleasedRetry(row))return true;
  const b=row?.error_messages,a=b?.SM_Factory_Supabase_Approval_Receipt,e=b?.Studio_3096_Released_Music_Resolution_v1,p=b?.[HISTORICAL_PROOF];
  return row?.output_number===11196&&row.airtable_record_id==="recoheiAMq2vG48V3"&&
   row.content_profile_id==="3d0d5221-9e53-4513-972c-67b70963a97d"&&row.content_item_airtable_id==="rec9qS53G7HDoyCL5"&&

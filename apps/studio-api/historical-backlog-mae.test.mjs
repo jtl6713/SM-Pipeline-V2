@@ -588,3 +588,24 @@ test("exact legacy FB sentinel plans only after positive original media evidence
    assert.equal(planHistoricalMae(bad,context).ok,false);
  }
 });
+
+test("exact Brickell approved revision allows scheduling-only retry with no media or operation drift",()=>{
+ const sha="bc45193fa056f27605a2ba32ce2985256310c451730234e1b1839389177d1e78",url="https://media.chicagoshining.com/studio/previews/repairs/issue3096/brickell-shared-audio/"+sha+".mp4",file="1x4fGcVkVz4tgYnDRDVUSLqd2n_vnbJBN";
+ const scope=[[11246,"rechGp2O1CBjGyetM","Instagram","Instagram Reel","2026-11-29T17:01:31.740Z","2026-11-29T19:21:00Z"],[11247,"recKuxwvLaWscxH96","Facebook","Facebook Reel","2026-11-29T17:01:34.699Z","2026-11-30T03:18:00Z"],[11249,"recgr10CGfPa5AsIM","YouTube","YouTube Short","2026-11-29T17:01:28.881Z","2026-11-30T03:01:00Z"]];
+ for(const [n,rid,platform,type,approval,slot] of scope){
+  const r=fixture(),p=r.error_messages[HISTORICAL_PROOF];
+  Object.assign(r,{output_number:n,airtable_record_id:rid,content_profile_id:"65e9071a-d2fd-4898-88a4-111bf8a3bfb5",content_item_airtable_id:"recAdiURMeoS8VJnJ",platform,platform_output_type:type,publish_retry_eligible:false,publish_hold_reason:null,publish_next_retry_at:null,final_file_url:"https://drive.google.com/file/d/"+file+"/view",publish_asset_url:url,studio_preview_url:url,scheduled_post_date:slot,studio_scheduled_at:slot,youtube_scheduled_publish_at:platform==="YouTube"?slot:null});
+  const a={authority:"supabase",actor_provenance:"authenticated_factory_submission",output_record_id:rid,profile_record_id:"recpNlNn6U6eq0M9r",request_id:"45cd739a-9cdb-4e1a-bd04-6a96c2e1168e",approved_at:approval,scheduled:true,published:false};
+  const review={version:"3096-owner-reviewed-media-v1",approval_comment:"7432067657",review_provenance:"owner_chat_acceptance_not_authenticated_factory_submission",output_record_id:rid,candidate_bound:true,media_sha256:[sha],original_approval_at:approval,original_scheduled_at:slot,owner_accepted_at:"2026-12-05T04:44:37Z",source_verified_at:"2026-12-05T04:46:00Z",archives:[{file_id:file,sha256:sha}]};
+  r.error_messages={Review_Decision_At:approval,SM_Factory_Supabase_Approval_Receipt:a,Studio_3096_Owner_Reviewed_Media_v1:review,Studio_3096_Brickell_Repair_Proof_v1:{archive_run:"47480305826",candidate_run:"47479590218",fence_run:"47480588147",sha256:sha,voice_verified:true,music_verified:true,visual_packet_identical:true,technical_hold_resolved:true,retry_remains_disabled:true}};
+  Object.assign(p,{output_record_id:rid,profile_record_id:"recpNlNn6U6eq0M9r",original_scheduled_at:slot,original_approval_at:approval,checked_at:"2026-12-05T05:05:00Z",original_history:structuredClone(r.error_messages),media:historicalSnapshot(r),technical:{...p.technical,original_approved_revision:false,owner_reviewed_repair:structuredClone(review),sha256:[sha]}});
+  r.error_messages[HISTORICAL_PROOF]=p;
+  const exact=row=>{const e=entry(row);e.record.id=row.airtable_record_id;e.profileId="recpNlNn6U6eq0M9r";e.profileUuid=row.content_profile_id;return e;},now=Date.parse("2026-12-05T05:10:00Z");
+  assert.equal(historicalReleasedStoryRetry(r),true,n);
+  assert.equal(historicalEvidence(exact(r),now).ok,true,n);
+  assert.equal(historicalEvidence(exact(r),now,{committed:true}).ok,false,n);
+  for(const mutate of [x=>x.output_number=11248,x=>x.error_messages.Publish_Locked_By="owner",x=>x.error_messages.Studio_3096_Brickell_Repair_Proof_v1.music_verified=false,x=>x.publish_hold_reason="new hold",x=>x.publish_asset_url="https://media.chicagoshining.com/other.mp4",x=>x.error_messages[HISTORICAL_PROOF].technical.sha256=["0".repeat(64)]]){
+   const x=structuredClone(r);mutate(x);assert.equal(historicalReleasedStoryRetry(x),false,n);assert.equal(historicalEvidence(exact(x),now).ok,false,n);
+  }
+ }
+});
