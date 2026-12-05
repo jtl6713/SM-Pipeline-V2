@@ -89,7 +89,7 @@ export async function runExpiredHoldRebook(env, {
     };
   }
   const chicago = await rest(chicagoPastDueMaeQuery(nowMs));
-  if (!Array.isArray(chicago) || chicago.length > 9) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  if (!Array.isArray(chicago) || chicago.length > 11) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
   // Owner-directed Chicago Past Due batch: book every exact fingerprint this tick
   // so Home clears in one %5 collector pass instead of staggered slots.
   const chicagoBatch = [];
