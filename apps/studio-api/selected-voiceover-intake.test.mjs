@@ -1,0 +1,76 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  selectedVoCandidate, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches,
+  selectedVoSceneIdsMatch, selectedVoManifestMatches,
+} from "./selected-voiceover-intake.mjs";
+
+const ids = Array.from({length: 6}, (_, i) => "rec" + String(i + 1).padStart(14, "0"));
+const fields = {
+  Candidate_Title: "Geneva: Chicago's Charming Escape",
+  Candidate_Status: "Generated",
+  Asset_Readiness: "Needs new media",
+  Required_Assets: "Required new images (8)",
+  Idea_Summary: "Shining Beyond Downtown — Geneva. Candidate intake only; no production until separately authorized.",
+  Studio_Matched_Media_Assets: ids,
+  Studio_Photo_Wait_Status: "Not Needed",
+  Studio_Candidate_Photo_Watch: {enabled: true, match_ids: ids.slice(0, 3)},
+};
+test("Geneva acquisition target of eight is not a gate on six explicitly assigned photos", () => {
+  assert.equal(selectedVoCandidate(fields), true);
+  assert.deepEqual(exactSelectedVoIds(fields, ids), ids);
+  assert.deepEqual(exactSelectedVoIds({...fields, Studio_Production_Mode: "automatic", Studio_Production_Source: "idea"}, [...ids].reverse()), ids);
+});
+test("release hold does not silently convert manual or dedicated ideas", () => {
+  for (const extra of [
+    {Candidate_Status: "On Hold"}, {Studio_Hold_At: "2026-12-05T20:00:00Z"},
+    {Studio_Production_Mode: "manual", Studio_Production_Source: "idea"},
+    {Studio_Production_Source: "script_a_short"}, {Studio_Production_Source: "vibe_cut"},
+    {Production_Config_Notes: "origin=az-finished-video"},
+    {Production_Config_Notes: "[automatic-ez-intake.1]"},
+    {Candidate_Status: "Promoted"}, {"Content Items": [ids[0]]},
+    {Test_Run_ID: "test"}, {Studio_Photo_Wait_Status: "Waiting"}
+  ]) assert.equal(selectedVoCandidate({...fields, ...extra}), false, JSON.stringify(extra));
+});
+test("exact saved selection only: stale, duplicate, partial, extra and malformed selections fail", () => {
+  const other = "rec99999999999999";
+  for (const invalid of [[], [ids[0]], ids.slice(0, 5), [...ids, other], [...ids.slice(0,5), ids[0]], [...ids.slice(0,5), other], [...ids.slice(0,5), "bad"]])
+    assert.throws(() => exactSelectedVoIds(fields, invalid), /assigned photos/);
+  assert.throws(() => exactSelectedVoIds({...fields, Studio_Matched_Media_Assets: [ids[0]]}, [ids[0]]));
+});
+test("timeline and master manifest must contain every selected photo once, with no substitute", () => {
+  const order = [...ids].reverse();
+  const timeline = {segments: order.map(asset_id => ({asset_id}))};
+  assert.equal(selectedVoSceneIdsMatch(timeline, ids), true);
+  assert.equal(selectedVoSceneIdsMatch({segments: timeline.segments.slice(0,5)}, ids), false);
+  assert.equal(selectedVoSceneIdsMatch({segments: [...timeline.segments.slice(0,5), timeline.segments[0]]}, ids), false);
+  const assets = order.map(media_asset_record_id => ({media_asset_record_id, google_drive_file_id: "drive", media_kind: "photo"}));
+  assert.equal(selectedVoManifestMatches(assets, order), true);
+  assert.equal(selectedVoManifestMatches(assets, ids), false);
+  assert.equal(selectedVoManifestMatches([{...assets[0], google_drive_file_id: ""}, ...assets.slice(1)], order), false);
+  assert.equal(selectedVoManifestMatches([{...assets[0], media_kind: "video"}, ...assets.slice(1)], order), false);
+});
+test("partial draft retry is fenced to the same exact selection", () => {
+  const marker = selectedVoMarker(ids);
+  assert.equal(selectedVoMarkerMatches("some notes\n" + marker + "\nother notes", ids), true);
+  assert.equal(selectedVoMarkerMatches(marker, ids.slice(1)), false);
+  assert.equal(selectedVoMarkerMatches("untrusted prefix " + marker, ids), false);
+});
+test("browser and API handoff preserve permission, canonical CAS and automatic queue boundary", () => {
+  const ui = readFileSync(new URL("../studio-web/assets/app-item4-1008.js", import.meta.url), "utf8");
+  const worker = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
+  const route = readFileSync(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
+  const automatic = route.slice(route.indexOf("if (body.automatic_selected_media === true)"), route.indexOf("// Create VO timeline is distinct"));
+  assert.ok(automatic.length > 500);
+  assert.match(ui, /automatic_selected_media: true, library_asset_ids: ids/);
+  assert.match(ui, /if \(automaticSelectedVoCandidate\(activeIdea\)\) \{ await createAutomaticSelectedVo/);
+  assert.match(worker, /automatic_selected_media === true\) requirePermission\(authorization, "ideas_promote"\)/);
+  assert.match(automatic, /exactSelectedVoIds\(idea.fields, body.library_asset_ids\)/);
+  assert.match(automatic, /requireAll: true, allowLowQuality: true/);
+  assert.match(automatic, /updated_at=eq\./);
+  assert.match(automatic, /readyProductionEnqueue\(env.STUDIO_MEDIA/);
+  assert.match(automatic, /runnerWorkerLease\(env, "release"/);
+  assert.doesNotMatch(automatic, /publishPlatform|approveFactory|schedulePlatform|openProductionRequestForIdea/);
+  assert.ok(automatic.indexOf('status: "Approved", updated_at:') < automatic.indexOf('readyProductionEnqueue(env.STUDIO_MEDIA'));
+});
