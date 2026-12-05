@@ -153,6 +153,15 @@ test("confirmed remotes and already-committed same-due receipts refuse calendar 
   assert.equal(calendarPastDueMaeEvidence(posted, NOW), null);
   assert.equal(scheduleMissClass(posted, NOW).ok, false);
 
+  const container = entry(LIVE[1], { bag: { IG_Story_Container_ID: "18119889413139610" } });
+  assert.equal(calendarPastDueMaeEvidence(container, NOW), null);
+  assert.equal(scheduleMissClass(container, NOW).reason, "provider_attempt_requires_reconciliation");
+
+  // In-flight reel/carousel containers stay on exact allowlists, not calendar MAE.
+  assert.equal(calendarPastDueMaeEvidence(entry(LIVE[2], {
+    bag: { Instagram_Reel_Container_ID: "1789" },
+  }), NOW), null);
+
   const committed = entry(LIVE[1], {
     bag: {
       [CALENDAR_PAST_DUE_RECEIPT]: {

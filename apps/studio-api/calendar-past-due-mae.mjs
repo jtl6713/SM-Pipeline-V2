@@ -23,20 +23,24 @@ const TYPES = Object.freeze([
   "YouTube Short", "YouTube Longform",
 ]);
 
+/**
+ * Any saved provider identity blocks this general path. Exact allowlists may
+ * still scrub a known stale container fingerprint; calendar MAE must not.
+ */
 const CONFIRMED_REMOTES = Object.freeze([
-  "Platform_Post_ID", "YouTube_Video_ID", "IG_Story_Post_ID",
-  "IG_Carousel_Published_Media_ID", "TikTok_Draft_Publish_ID",
-  "FB_Slideshow_Meta_Video_ID",
+  "Platform_Post_ID", "Platform_Media_ID", "YouTube_Video_ID", "YouTube_Upload_Job_ID",
+  "IG_Story_Post_ID", "IG_Story_Container_ID", "Instagram_Reel_Container_ID",
+  "IG_Carousel_Published_Media_ID", "IG_Carousel_Parent_Container_ID",
+  "TikTok_Draft_Publish_ID", "FB_Slideshow_Meta_Video_ID", "FB_Photo_IDs_JSON",
 ]);
 
+/** Soft schedule/error scratch cleared on commit when no confirmed remotes. */
 const SOFT_SCRATCH = Object.freeze([
-  "Platform_Media_ID", "YouTube_Upload_Job_ID",
-  "IG_Carousel_Parent_Container_ID", "IG_Story_Container_ID",
-  "Instagram_Reel_Container_ID", "FB_Photo_IDs_JSON",
   "Publish_Error_Stage", "Publish_Error_Message",
   "IG_Story_Status", "IG_Story_Response_JSON",
   "IG_Story_Locked_By", "IG_Story_Locked_At",
   "Publish_Locked_By", "Publish_Locked_At",
+  "FB_Last_Checked_At",
 ]);
 
 const STATUSES = Object.freeze(["Ready to Schedule", "Ready to Publish", "Publishing"]);
