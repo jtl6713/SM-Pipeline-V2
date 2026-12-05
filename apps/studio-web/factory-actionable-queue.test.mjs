@@ -153,6 +153,8 @@ test("#2873: blocked native-photo captions display an exact in-page fix path, no
   assert.match(js, /\$\{reviewRepairNotice\}/);
   assert.match(js, /data-factory-make-ready/);
   assert.match(js, /await openStudioTarget\(card\)/);
-  assert.match(js, /if \(reviewAllowed \|\| needsEyesOutput\)/,
-    "Repair must not offer a publish-approval control");
+  assert.match(js, /if \(reviewAllowed \|\| \(needsEyesOutput && card\.review_resolve_available!==true\)\)/,
+    "Repair must not offer an approval control unless the independent review gate allows it");
+  assert.match(js, /data-factory-approve=.*?\$\{reviewAllowed \? "" :/g,
+    "Any Needs Eyes-only approval affordance must be disabled unless independently reviewable");
 });
