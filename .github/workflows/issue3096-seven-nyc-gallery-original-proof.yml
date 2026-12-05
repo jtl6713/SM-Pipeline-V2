@@ -100,7 +100,7 @@ jobs:
           obj=json.loads(pathlib.Path('/tmp/media-status.json').read_text());log=obj.get('job',{}).get('log','')
           frames=re.findall(r'(?m)^ISSUE3096_TWO_NYC_ORIGINAL_PROOF=(\{[^\r\n]+\})\s*$',log)
           if frames:
-              evidence=json.loads(frames[-1]);assert len(evidence['outcomes'])==2 and {r['output'] for r in evidence['outcomes']}=={10889,10893}
+              evidence=json.loads(frames[-1]);assert len(evidence['outcomes'])==2 and {r['output'] for r in evidence['outcomes']}=={10890,10893}
               assert evidence['canonical_writes']==evidence['provider_writes']==evidence['schedule_writes']==evidence['storage_writes']==0
               pathlib.Path('/tmp/media-evidence.json').write_text(json.dumps(evidence))
               for row in evidence['outcomes']:print('ISSUE3096_TWO_NYC_PROOF_OUTCOME='+json.dumps(row,separators=(',',':')))
@@ -176,7 +176,7 @@ jobs:
           print('upload_bucket_matches_studio='+str(chosen==buckets[0]),flush=True)
           buckets=[chosen]
           import re,pathlib
-          expected_ids={10889:"recxRQboMpZuig6Cb",10893:"recHe3uCIGGgfmXPm"}
+          expected_ids={10890:"rec9AF6BoVoPvhjbS",10893:"recHe3uCIGGgfmXPm"}
           original=json.loads(pathlib.Path('/tmp/two-nyc-proof/media-evidence.json').read_text())
           assert len(original['outcomes'])==2 and {x['output'] for x in original['outcomes']}==set(expected_ids)
           assert all(original[k]==0 for k in ('canonical_writes','provider_writes','schedule_writes','storage_writes'))
@@ -277,4 +277,4 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-# 2026-12-05 UTC: refresh bounded #10889 original media and pre-apply proof; no logic change.
+# 2026-12-05 UTC: refresh bounded #10890 original media and pre-apply proof; no logic change.
