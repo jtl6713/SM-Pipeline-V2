@@ -1,1 +1,3 @@
 Exact existing original-media qualification only for #10648; no direct schedule or provider writes.
+
+2026-12-05 UTC: #3967 exact original metadata repair applied and verified, 9:16/300f from original PRO and owned-media decode. Requalify unchanged #10648 only. Preserve main #10679 Story link dependency; no direct schedule/provider writes.
