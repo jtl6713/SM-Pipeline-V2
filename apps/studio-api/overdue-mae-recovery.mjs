@@ -473,15 +473,25 @@ export function outageMaeNotCommittedProbe(entry,status,nowMs,{historicalBacklog
      (r.platform==="YouTube"&&r.youtube_scheduled_publish_at!=null&&!sameTime(r.youtube_scheduled_publish_at,r.scheduled_post_date))||
      (status?.recent_reservations||[]).some(x=>x.platform_output_record_id===r.airtable_record_id)))
     return {ok:false,reason:"historical_quarantine_original_clocks_or_ledger_changed"};
-  const originalOp=(historicalBacklog?(isPreDueQualification(evidence.proof)?"predue-mae-3159:":"historical-mae-3096:"):"outage-mae-3159:")+r.airtable_record_id+":"+String(r.scheduled_post_date);
-  const reservationId=scheduleReservationId(r.airtable_record_id,originalOp);
-  const recoveryId=(historicalBacklog?(isPreDueQualification(evidence.proof)?"predue-mae-reconcile-3159:":"historical-mae-reconcile-3096:"):"outage-mae-reconcile-3159:")+r.airtable_record_id+":"+new Date(original).toISOString();
+  const suffix=r.airtable_record_id+":"+String(r.scheduled_post_date),recoverySuffix=r.airtable_record_id+":"+new Date(original).toISOString();
+  const families=historicalBacklog?
+    [{originalOp:(isPreDueQualification(evidence.proof)?"predue-mae-3159:":"historical-mae-3096:")+suffix,
+      recoveryId:(isPreDueQualification(evidence.proof)?"predue-mae-reconcile-3159:":"historical-mae-reconcile-3096:")+recoverySuffix},
+     // Qualification may land after an exact outage transaction entered the
+     // ambiguous-commit fence. Keep that original reservation identity and
+     // reconcile it before the qualified historical lane attempts a new slot.
+     ...(!isPreDueQualification(evidence.proof)?[{originalOp:"outage-mae-3159:"+suffix,
+       recoveryId:"outage-mae-reconcile-3159:"+recoverySuffix}]:[])]:
+    [{originalOp:"outage-mae-3159:"+suffix,recoveryId:"outage-mae-reconcile-3159:"+recoverySuffix}];
+  const observed=families.map(x=>({...x,reservationId:scheduleReservationId(r.airtable_record_id,x.originalOp)})).find(x=>
+    lock?.reservation_id===x.reservationId&&a?.reservation_id===x.reservationId&&q?.reservation_id===x.reservationId&&
+    [x.originalOp,x.recoveryId].includes(lock?.owner_operation_id));
   const g=lock?.fencing_generation;
   if(status?.ok!==true||status.bypass||status.schema!=="studio.schedule-reservation-lane.1"||
      status.lane?.content_profile_id!==entry.profileId||status.lane?.platform!==r.platform.toLowerCase()||
      lock?.state!=="Recovery Required"||a?.state!=="Recovery Required"||!q||
      !Number.isSafeInteger(g)||g<=0||a.fencing_generation!==g||q.fencing_generation!==g||
-     lock.reservation_id!==reservationId||a.reservation_id!==reservationId||q.reservation_id!==reservationId||
+     !observed||
      lock.platform_output_record_id!==r.airtable_record_id||a.platform_output_record_id!==r.airtable_record_id||
      a.content_profile_id!==entry.profileId||a.platform!==r.platform.toLowerCase()||
      a.output_type!==r.platform_output_type||a.content_item_id!==r.content_item_airtable_id||
@@ -489,13 +499,12 @@ export function outageMaeNotCommittedProbe(entry,status,nowMs,{historicalBacklog
      !sameTime(a.previous_iso,r.scheduled_post_date)||!Number.isFinite(ms(a.selected_iso))||
      sameTime(a.selected_iso,a.previous_iso)||!Number.isFinite(ms(a.commit_started_timestamp))||
      nowMs-ms(a.commit_started_timestamp)<SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS||
-     ![originalOp,recoveryId].includes(lock.owner_operation_id)||
-     (lock.owner_operation_id!==recoveryId&&lock.lease_expired!==true))
+     (lock.owner_operation_id!==observed.recoveryId&&lock.lease_expired!==true))
     return {ok:false,reason:"exact_quarantine_evidence_unverified"};
   return {ok:true,args:{content_profile_id:entry.profileId,platform:r.platform,
-    recovery_operation_id:recoveryId,observation:"not_committed",
+    recovery_operation_id:observed.recoveryId,observation:"not_committed",
     authoritative_iso:new Date(original).toISOString(),
-    expected_reservation_id:reservationId,expected_fencing_generation:g,
+    expected_reservation_id:observed.reservationId,expected_fencing_generation:g,
     expected_platform_output_record_id:r.airtable_record_id}};
 }
 
@@ -817,7 +826,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
   if(archiveSerialDrain)selectedBatch.push(...archiveOverflow.slice(0,maxBatch-selectedBatch.length));
   const selected=selectedBatch[0];
   const diagnostics={inspected:ids.length,archive_inventory_available:archiveInventoryAvailable,blocked,candidate_diagnostics};
-  if(!selected&&selectedRecovery){
+  if(selectedRecovery){
     const {id,entry}=selectedRecovery;
     if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used",...diagnostics};
     // Do not mark the candidate checked for an entire hour: this is a read/

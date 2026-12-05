@@ -308,6 +308,16 @@ test("historical quarantine requires exact original clocks, stable qualification
  assert.equal(result.args.expected_reservation_id,status.lock.reservation_id);
  const legacy=structuredClone(e);legacy.row.studio_scheduled_at=null;legacy.row.youtube_scheduled_publish_at=null;
  assert.equal(outageMaeNotCommittedProbe(legacy,status,at,opts).ok,true,"legacy missing mirrors remain unchanged, not invented");
+ const outage=structuredClone(status),outageOp="outage-mae-3159:"+id+":"+e.row.scheduled_post_date;
+ const outageReservation=id+"::"+outageOp,outageRecovery="outage-mae-reconcile-3159:"+id+":"+new Date(e.row.scheduled_post_date).toISOString();
+ for(const x of [outage.lock,outage.active_reservation,outage.quarantine])x.reservation_id=outageReservation;
+ outage.lock.owner_operation_id=outageOp;
+ let transitioned=outageMaeNotCommittedProbe(e,outage,at,opts);
+ assert.equal(transitioned.ok,true,transitioned.reason);
+ assert.equal(transitioned.args.expected_reservation_id,outageReservation);
+ assert.equal(transitioned.args.recovery_operation_id,outageRecovery);
+ outage.lock.owner_operation_id=outageRecovery;
+ assert.equal(outageMaeNotCommittedProbe(e,outage,at,opts).ok,true,"second stable observation retains the original outage transaction family");
  for(const mutate of [
   (x,l)=>x.row.studio_scheduled_at=l.active_reservation.selected_iso,
   (x,l)=>x.row.youtube_scheduled_publish_at=l.active_reservation.selected_iso,
@@ -335,13 +345,20 @@ test("historical reconciliation retains two-probe authority and refuses initial 
  assert.equal((await reconcileOutageMaeQuarantine({STUDIO_MEDIA:{}},id,opts,deps)).reason,"historical_recovery_disabled");
  assert.equal(calls,1);
 });
-test("historical cron admits exact quarantine observation using one immutable tick, never a second schedule write",async()=>{
+test("historical cron prioritizes exact quarantine observation over a new available lane",async()=>{
  const {e,status}=historicalQuarantineFixture(),objects=new Map(),writes=[];let probes=0,schedules=0;
+ const secondId="recBBBBBBBBBBBBBB",available=structuredClone(e);
+ available.row.airtable_record_id=secondId;available.row.output_number=6097;available.row.platform="Facebook";available.row.platform_output_type="Facebook Reel";
+ available.row.error_messages[HISTORICAL_PROOF].output_record_id=secondId;
+ available.row.error_messages[HISTORICAL_PROOF].media=historicalSnapshot(available.row);
+ available.record.id=secondId;available.record.fields.Platform="Facebook";available.record.fields.Platform_Output_Type="Facebook Reel";
+ const entries=new Map([[id,e],[secondId,available]]);
  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);writes.push(k);return {};}};
  const result=await runOutageMaeRebookCron({STUDIO_MEDIA:bucket,STUDIO_3096_HISTORICAL_MAE_ENABLED:"true"},{
-  horizonDays:30,now:()=>at,sourceOk:()=>true,read:async()=>new Map([[id,e]]),laneEnabled:()=>true,
-  rest:async q=>q.includes("error_messages->"+HISTORICAL_PROOF+"=not.is.null")?[{airtable_record_id:id}]:[],
-  readLane:async()=>status,recover:async()=>{schedules++;return {};},
+  horizonDays:30,now:()=>at,sourceOk:()=>true,read:async ids=>new Map(ids.map(x=>[x,entries.get(x)]).filter(x=>x[1])),laneEnabled:()=>true,
+  rest:async q=>q.includes("error_messages->"+HISTORICAL_PROOF+"=not.is.null")?[{airtable_record_id:id},{airtable_record_id:secondId}]:[],
+  readLane:async args=>args.platform==="YouTube"?status:{ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:profile,platform:"facebook"},generation:2,lock:null,active_reservation:null,quarantine:null,recent_reservations:[]},
+  recover:async()=>{schedules++;return {rescheduled:true};},
   reconcileQuarantine:async(rid,opts)=>{assert.equal(rid,id);assert.equal(opts.historicalBacklog,true);probes++;return {status:"reconciliation_probe_recorded"};}
  });
  assert.equal(result.status,"reconciliation_probe_recorded",result.reason);
