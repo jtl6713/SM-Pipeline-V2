@@ -81,3 +81,5 @@ jobs:
           retention-days: 14
 
 # 2026-12-05 04:33Z: independent verification after exact #10857 qualification; no publication or schedule writes.
+
+# 2026-12-05 04:36Z: #10857 canonical committed generation18, 2027-01-08T16:30Z; verify independent ledger and exact Home absence.
