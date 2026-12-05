@@ -1,5 +1,6 @@
 name: Issue 3096 postcommit Home verification
 # Exact verification of the repaired audio cohort, no provider or output writes.
+# 03:56:28Z: all six canonical future reservations committed; verify independent ledger and frozen Home.
 on:
   pull_request:
     paths:
