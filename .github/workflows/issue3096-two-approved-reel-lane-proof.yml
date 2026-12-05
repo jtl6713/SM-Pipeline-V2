@@ -150,3 +150,5 @@ jobs:
                   assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
                   print('issue3096_home_gallery_renewal_helper_deleted=true')
           PY
+
+# 2026-12-05 post-binding verification: #11190 exact committed outage MAE gen103 at 2027-02-13T00:30Z; #11194 qualifying for historical MAE. Verify live ledger, enabled lanes and absent first-send fence; no mutations.
