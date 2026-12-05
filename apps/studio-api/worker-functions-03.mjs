@@ -13800,6 +13800,10 @@ export async function studioPublishFacebookReelNative(env, record) {
   }
 
 
+  // Saved finish recovery belongs exclusively to the durable Python route.
+  if (f(latest, "FB_Slideshow_Meta_Video_ID") && /^FBS3_FINISH/i.test(String(f(latest, "Publish_Error_Stage") || ""))) {
+    return { ok: false, skipped: "saved_finish_requires_native_claim", target: "FBS3-NATIVE" };
+  }
   const videoUrl = String(
     f(record, "FB_Slideshow_Public_URL")
     || f(record, "Publish_Asset_URL")

@@ -105,6 +105,9 @@ def process_request(
     if test_run_id and field_str(output, "Test_Run_ID") != test_run_id:
         return {"processed": False, "reason": "test_run_mismatch", **preview}
 
+    from fbs3.saved_finish import MARKER, poll_saved_finish
+    if field(output, MARKER):
+        return {**preview, **poll_saved_finish(client, record_id, dry_run=dry_run)}
     reason = poll_eligibility_reason(output)
     video_id = reel_video_id(output)
     preview["eligibility_reason"] = reason
