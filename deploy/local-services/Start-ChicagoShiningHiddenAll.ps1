@@ -61,6 +61,15 @@ $optionalUntilPresent = @{
     'ops-dashboard' = 'Source Control\SM-Pipeline-V2\services\ops-dashboard\server.js'
 }
 
+# #3498: start the separately staged private listener only if installed.
+# Its own launcher validates its manifest, refuses occupied/unknown ports,
+# and never stops either renderer or the legacy public frame listener.
+$privateFrame = Join-Path $PipelineRoot 'Services\Frame_Extractor_Private\start-private-frame.py'
+if (Test-Path -LiteralPath $privateFrame -PathType Leaf) {
+    & python.exe $privateFrame --start-only
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'Private frame listener not verified; legacy listener unchanged.' }
+}
+
 $failed = New-Object System.Collections.Generic.List[string]
 foreach ($svc in $order) {
     $requiredFile = $optionalUntilPresent[$svc]

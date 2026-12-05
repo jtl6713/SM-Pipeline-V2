@@ -1,0 +1,125 @@
+name: Issue 2853 exact High Line 11405 terminal retry
+on:
+  pull_request:
+    branches: [main]
+    paths: ['repair/scripts/issue2853-highline-11405-terminal-retry.py', '.github/workflows/issue2853-highline-11405-terminal-retry.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue2853-highline-11405-terminal-retry.py', '.github/workflows/issue2853-highline-11405-terminal-retry.yml']
+permissions:
+  contents: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m py_compile repair/scripts/issue2853-highline-11405-terminal-retry.py
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          t=Path('repair/scripts/issue2853-highline-11405-terminal-retry.py').read_text()
+          ast.parse(t)
+          assert t.count('requests.post(')==1 and 'requests.patch(' not in t
+          assert 'terminal_renderer()' in t and 'FAILED_JOB' in t and 'terminal_rearm_marker_changed' in t
+          assert 'LOCAL+"/jobs/studio-produce/resume"' in t
+          assert 'marker.open("x"' in t and 'mode=ro' in t
+          for token in ('requests.patch','requests.put','requests.delete','/publish-now','UPDATE producer_jobs','DELETE FROM','synthesize_voiceover'):
+              assert token not in t
+          assert all(str(n) in t for n in (11404,11405))
+          assert 'all(current[i]==before[i] for i in SIBLINGS|{COMPLETE})' in t
+          print('EXACT_HIGHLINE_SCOPE_PASS')
+          PY
+  audit:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Confirm exact protected Runner release succeeded
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=8e9681a7acc216364cda800812df0f4476881fff
+          for attempt in $(seq 1 60); do
+            status=$(curl -fsS --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/commits/$sha/status" | jq -r '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "missing"')
+            [[ "$status" == success ]] && break
+            [[ "$status" != failure && "$status" != error ]] || exit 1
+            sleep 10
+          done
+          test "$status" = success
+          echo exact_runner_release=PASS
+      - name: Exact one-shot High Line terminal retry through protected Ops
+        shell: bash
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue2853-highline-11405-terminal-retry.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue2853-highline-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          job=''
+          for attempt in $(seq 1 3); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 5
+          done
+          test -n "$job"
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 260); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          errors=[x for x in lines if re.fullmatch(r'HIGHLINE11405_ERROR=[A-Za-z_]+',x)]
+          for line in errors: print(line)
+          for line in lines:
+              if line in ('HIGHLINE11405_ACCEPTED_ONCE=recrGxlPy9WgeIGGu','HIGHLINE11405_REARMED=11405') or re.fullmatch(r'HIGHLINE11405_GOVERNOR=\{.*\}',line): print(line)
+          proofs=[x for x in lines if re.fullmatch(r'HIGHLINE11405_PROOF=\{.*\}',x)]
+          assert job['status']=='ok' and len(proofs)==1, 'protected_resume_incomplete_no_automatic_retry'
+          obj=json.loads(proofs[0].split('=',1)[1])
+          assert sorted(x['output'] for x in obj['outputs'])==[11404,11405] and obj['sibling_records_unchanged']==5 and obj['reservation_dates_unchanged'] and obj['approval_required']
+          print(proofs[0])
+          PY

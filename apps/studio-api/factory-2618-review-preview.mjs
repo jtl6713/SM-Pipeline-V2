@@ -159,8 +159,24 @@ export async function fetchIssue2618RunnerVideo({env,outputId,fileId,fetchImpl=f
 const hasOwn=(value,key)=>Object.prototype.hasOwnProperty.call(value||{},key);
 export const issue2618PreviewSpec=id=>byOutput.get(String(id||""))||null;
 
+// #3466: exact approved-but-held Grand Central revision remains viewable
+// only through the same authenticated private cache. No publish eligibility.
+function heldGrandCentralPreview(row,spec){
+ const e=row.error_messages||{},a=e.SM_Factory_Supabase_Approval_Receipt,p=e.Studio_3466_Creative_Repair_Staging_v1;
+ return spec.id==="recgeicEbdlbmQiv5"&&row.airtable_record_id===spec.id&&
+ row.output_status==="Approved for Publishing"&&row.review_status==="Approved"&&
+ row.publish_hold_reason==="Issue #2618 media QA: Grand Central Whispering Gallery outputs use outdoor autumn / Central Park imagery, not Grand Central; platform output caption missing, and Story #10837 reuses the longer Reel preview. Replace images, fix captions and Story duration before formal review."&&
+ row.render_total_frames===900&&row.studio_preview_url==null&&row.do_not_publish===false&&row.auto_publish_enabled===true&&
+ Date.parse(row.scheduled_post_date)===Date.parse("2026-12-13T08:31:00Z")&&Date.parse(row.studio_scheduled_at)===Date.parse(row.scheduled_post_date)&&
+ !row.published_at&&!row.platform_post_url&&!row.platform_publish_response&&
+ row.final_file_url==="https://drive.google.com/file/d/"+spec.fileId+"/view"&&e.Final_File_ID===spec.fileId&&
+ a?.request_id==="62fab678-0133-42d3-ba62-52e998cbc243"&&a.actor_provenance==="authenticated_factory_submission"&&a.output_record_id===spec.id&&a.profile_record_id==="recgtK8Z7eNADNtVy"&&
+ p?.sha256===spec.sha256&&p.technical_verified===true&&p.publishing_authorized===false&&
+ e.SM_2618_Creative_Rework_Plan?.candidate_sha256===spec.sha256&&e.SM_2618_Factory_Review_Handoff?.candidate_sha256===spec.sha256;
+}
 export function issue2618PreviewEligible(row, spec){
   if(!row||!spec||row.airtable_record_id!==spec.id)return false;
+  if(heldGrandCentralPreview(row,spec))return true;
   const handoff=row.error_messages?.SM_2618_Factory_Review_Handoff;
   const plan=row.error_messages?.SM_2618_Creative_Rework_Plan;
   return row.output_status==="Ready for Review"

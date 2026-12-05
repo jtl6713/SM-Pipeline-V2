@@ -1,0 +1,164 @@
+name: Issue 3159 live maintenance proof
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3159-live-maintenance-proof.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3159-live-maintenance-proof.yml']
+  workflow_run:
+    workflows: ['Deploy Studio API Worker Production']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('3159-live-proof-pr-{0}', github.event.pull_request.number) || '3159-live-maintenance-proof' }}
+  cancel-in-progress: false
+jobs:
+  parser-contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify actual maintenance lease result envelope
+        run: |
+          python - <<'PY'
+          import ast,re
+          from pathlib import Path
+          s=Path('.github/workflows/issue3159-live-maintenance-proof.yml').read_text()
+          blocks=re.findall(r"(?ms)^\s*python - <<'PY'\n(.*?)^\s*PY$",s)
+          block=blocks[-1]
+          import textwrap
+          tree=ast.parse(textwrap.dedent(block))
+          fn=next(x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=='qualification_receipt')
+          ns={};exec(compile(ast.Module(body=[fn],type_ignores=[]),'fixture','exec'),ns)
+          get=ns['qualification_receipt']; q={'status':'qualification_heartbeat_fresh','alert':False}
+          assert get({'status':'returned','result':{'qualification':q}})==q
+          assert get({'status':'busy','qualification':q}) is None
+          assert get({'status':'returned','result':None}) is None
+          assert get({'status':'returned','qualification':q}) is None
+          PY
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && ((github.event_name == 'push' && !contains(github.event.head_commit.message, '3159 protected four-profile MAE capacity trial activation')) || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && (contains(github.event.workflow_run.head_commit.message, '3159 MAE runtime and operations proof') || contains(github.event.workflow_run.head_commit.message, '3159 protected four-profile MAE capacity trial activation'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      MAE_CAPACITY_TRIAL: ${{ github.event_name == 'workflow_run' && contains(github.event.workflow_run.head_commit.message, '3159 protected four-profile MAE capacity trial activation') }}
+    steps:
+      - name: Observe actual scheduled maintenance and provider admission, read only
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/story-tail
+          npm install --prefix /tmp/story-tail --no-save --silent wrangler@4.123.0
+          set +e
+          timeout -s INT 970s /tmp/story-tail/node_modules/.bin/wrangler tail chicagoshining-studio-api --format json >/tmp/story-tail.jsonl 2>/tmp/story-tail.err
+          RC=$?
+          set -e
+          echo "tail_exit=$RC"
+          python - <<'PY'
+          import json,re,os
+          from pathlib import Path
+          data=Path('/tmp/story-tail.jsonl').read_text(errors='replace')
+          lines=data.splitlines()
+          matches=[]
+          allowed=('3159 staged maintenance','3159 outage MAE','3159 staged fresh video','3159 staged gallery','3159 staged public receipt reconciliation','3159 staged R4 admission','3159 staged Quality handoff','3159_PREDUE_READINESS','3159_QUALIFICATION_HEARTBEAT')
+          def qualification_receipt(body):
+              if body.get('status')!='returned' or not isinstance(body.get('result'),dict): return None
+              q=body['result'].get('qualification')
+              return q if isinstance(q,dict) else None
+          decoder=json.JSONDecoder()
+          pos=0
+          cron_events=0
+          errors=0
+          while pos<len(data):
+              while pos<len(data) and data[pos].isspace(): pos+=1
+              if pos>=len(data): break
+              try: event,end=decoder.raw_decode(data,pos)
+              except json.JSONDecodeError:
+                  nl=data.find('\n',pos)
+                  if nl<0: break
+                  pos=nl+1
+                  continue
+              pos=end
+              if not isinstance(event,dict): continue
+              meta=event.get('event') or {}
+              if not isinstance(meta,dict) or not (meta.get('cron') or meta.get('scheduledTime')): continue
+              cron_events+=1
+              errors+=int(event.get('outcome') not in ('ok',None))
+              for log in event.get('logs') or []:
+                  if not isinstance(log,dict): continue
+                  raw=log.get('message')
+                  msg=' '.join(map(str,raw)) if isinstance(raw,list) else str(raw)
+                  for label in allowed:
+                      if not msg.startswith(label): continue
+                      try: body=json.loads(msg[len(label):].strip())
+                      except (ValueError,TypeError): continue
+                      if not isinstance(body,dict): continue
+                      safe={}
+                      for key in ('status','reason','target','stage','output','inspected','scheduled_for','cadence','admitted','committed_count'):
+                          value=body.get(key)
+                          if isinstance(value,(int,bool)) or isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9_.:+ -]{1,100}',value): safe[key]=value
+                      if isinstance(body.get('tasks'),dict):
+                          safe['tasks']={k:{'status':v.get('status'),'count':v.get('count')} for k,v in body['tasks'].items() if isinstance(v,dict) and re.fullmatch(r'[a-z_]{1,40}',k) and v.get('status') in ('returned','unavailable')}
+                      if label=='3159_PREDUE_READINESS':
+                          q=qualification_receipt(body)
+                          if isinstance(q,dict):
+                              safe['qualification']={k:v for k,v in q.items() if k in ('status','reason','workflow_run','source_commit','recorded_at','observed_at','checked_at','alert','selected','inspected','qualification_writes','age_minutes','publication_authorized','output_writes','provider_writes') and (type(v) in (int,bool) or isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.:+ -]{1,100}',v))}
+                      if label=='3159 outage MAE':
+                          for k in ('profile_wave','profile_wave_width','discovery_ms','execution_budget_ms'):
+                              v=body.get(k)
+                              if type(v) in (int,bool): safe[k]=v
+                          attempts=body.get('batch_attempts')
+                          if isinstance(attempts,list):
+                              safe['batch_attempts']=[]
+                              for a in attempts[:8]:
+                                  if not isinstance(a,dict) or type(a.get('output')) is not int or a['output']<=0: continue
+                                  item={'output':a['output']}
+                                  for k in ('status','reason','scheduled_for'):
+                                      v=a.get(k)
+                                      if isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.:+ -]{1,100}',v): item[k]=v
+                                  safe['batch_attempts'].append(item)
+                          additional=body.get('additional_attempt')
+                          if isinstance(additional,dict):
+                              safe['additional_attempt']={}
+                              for k in ('status','reason','output','phase','scheduled_for'):
+                                  v=additional.get(k)
+                                  if type(v) is int or isinstance(v,str) and re.fullmatch(r'[A-Za-z0-9_.:+ -]{1,100}',v):
+                                      safe['additional_attempt'][k]=v
+                          candidates=body.get('candidate_diagnostics')
+                          if isinstance(candidates,list):
+                              safe['candidate_diagnostics']=[]
+                              for c in candidates[:120]:
+                                  if not isinstance(c,dict) or type(c.get('output')) is not int or c['output']<=0: continue
+                                  reason=c.get('reason')
+                                  if not isinstance(reason,str) or not re.fullmatch(r'[a-z0-9_]{1,90}',reason): continue
+                                  row={'output':c['output'],'reason':reason}
+                                  if c.get('lane_state') in ('Unoccupied','Waiting','Acquired','Reserving','Verifying','Committed','Released','Retryable Failure','Recovery Required','Expired','Reconciled'): row['lane_state']=c['lane_state']
+                                  if type(c.get('generation')) is int: row['generation']=c['generation']
+                                  for k in ('exact_active','exact_committed','quarantined','checked_this_hour'):
+                                      if type(c.get(k)) is bool: row[k]=c[k]
+                                  if c['output'] in (7776,5779,5724,5727,7763,7836,10014,6884,6816): safe['candidate_diagnostics'].append(row)
+                          if isinstance(body.get('phase'),str) and re.fullmatch(r'[a-z_]{1,40}',body['phase']): safe['phase']=body['phase']
+                      matches.append({'lane':label,'result':safe})
+                      break
+          print('cron_events='+str(cron_events)+' cron_errors='+str(errors))
+          for row in matches[-160:]: print('MAINTENANCE3159='+json.dumps(row))
+          trial=os.environ.get('MAE_CAPACITY_TRIAL','').lower()=='true'
+          if trial:
+              mae=[row['result'] for row in matches if row['lane']=='3159 outage MAE']
+              waves=[r for r in mae if r.get('profile_wave') is True]
+              counts=[r.get('committed_count',0) for r in waves if type(r.get('committed_count')) is int]
+              widths=[r.get('profile_wave_width',0) for r in waves if type(r.get('profile_wave_width')) is int]
+              print('MAE_CAPACITY_TRIAL='+json.dumps({'observed_mae_cycles':len(mae),'observed_profile_waves':len(waves),'max_wave_width':max(widths,default=0),'reported_commits':sum(counts),'cron_errors':errors,'sustained_capacity_accepted':False}))
+              if any(w<1 or w>4 for w in widths) or errors: raise SystemExit('MAE capacity trial health/width regression')
+          elif not any(row['lane']=='3159_PREDUE_READINESS' and row['result'].get('qualification') for row in matches): raise SystemExit('No independent watchdog observation captured')
+          if not any(row['lane']=='3159 outage MAE' for row in matches): raise SystemExit('No MAE observation captured')
+          if not cron_events or not matches: raise SystemExit('No scheduled runtime evidence observed')
+          PY
+          if grep -Eiq 'authentication|permission|unauthorized|forbidden' /tmp/story-tail.err; then
+            echo "tail_permission_unavailable=true"
+          fi
+          echo "read_only=true no_manual_dispatch=true no_output_mutations=true"

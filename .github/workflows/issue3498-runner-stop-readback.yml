@@ -1,0 +1,78 @@
+name: Issue 3498 Runner stop ownership readback
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3498-runner-stop-readback.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3498-runner-stop-readback.yml']
+permissions:
+  contents: read
+concurrency:
+  group: production-pipeline-runner
+  cancel-in-progress: false
+jobs:
+  readback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Prepare bounded read-only listener and supervisor probe
+        shell: bash
+        run: |
+          cat > /tmp/readback.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          $start=[datetime]'2026-12-01T18:14:40'
+          $end=[datetime]'2026-12-01T18:15:45'
+          $result=@{listeners=@();tasks=@();services=@();events=@();health=@{};event_log_available=$false;read_only=$true}
+          foreach($port in @(3350,3333)){
+            foreach($procId in @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)){
+              $p=Get-CimInstance Win32_Process -Filter "ProcessId=$procId"
+              $parent=Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)" -ErrorAction SilentlyContinue
+              $result.listeners+=@{port=$port;pid=$procId;name=$p.Name;created=$p.CreationDate.ToString('o');parent_pid=$p.ParentProcessId;parent_name=$parent.Name;runner_path=([string]$p.CommandLine -match 'pipeline-runner');renderer_path=([string]$p.CommandLine -match 'render-server.js');parent_supervisor=([string]$parent.CommandLine -match 'watchdog|companion|startup')}
+            }
+            try{$h=Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 5;$result.health["$port"]=@{ok=$h.ok;service=$h.service;version=$h.version}}catch{$result.health["$port"]=@{ok=$false}}
+          }
+          foreach($t in @(Get-ScheduledTask | Where-Object {$_.TaskName -match 'ChicagoShining|Pipeline|Watchdog|Companion|Remotion' -or (($_.Actions | ForEach-Object {$_.Arguments}) -join ' ') -match 'pipeline-runner|watchdog|companion'} | Select-Object -First 40)){
+            $i=Get-ScheduledTaskInfo -TaskName $t.TaskName -TaskPath $t.TaskPath
+            $result.tasks+=@{name=$t.TaskName;state=[string]$t.State;last_run=$i.LastRunTime.ToString('o');last_result=$i.LastTaskResult}
+          }
+          foreach($s in @(Get-CimInstance Win32_Service | Where-Object {$_.Name -match 'ChicagoShining|Pipeline|Watchdog|Remotion' -or $_.PathName -match 'pipeline-runner|watchdog|render-server.js'} | Select-Object -First 30)){
+            $result.services+=@{name=$s.Name;state=$s.State;pid=$s.ProcessId;start_mode=$s.StartMode}
+          }
+          try{
+            $log=Get-WinEvent -ListLog 'Microsoft-Windows-TaskScheduler/Operational'
+            $result.event_log_available=$log.IsEnabled
+            if($log.IsEnabled){
+              foreach($e in @(Get-WinEvent -FilterHashtable @{LogName=$log.LogName;StartTime=$start;EndTime=$end;Id=100,102,129,200,201} -MaxEvents 100 -ErrorAction SilentlyContinue)){
+                $xml=[xml]$e.ToXml()
+                $name=@($xml.Event.EventData.Data | Where-Object {$_.Name -eq 'TaskName'} | ForEach-Object {$_.'#text'}) -join ''
+                if($name -match 'ChicagoShining|Pipeline|Watchdog|Companion|Remotion'){$result.events+=@{task=$name;event=$e.Id;time=$e.TimeCreated.ToString('o')}}
+              }
+            }
+          }catch{}
+          Write-Output ('RUNNER3498_STOP_READBACK='+($result|ConvertTo-Json -Depth 7 -Compress))
+          PS
+          pwsh -NoProfile -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("/tmp/readback.ps1",[ref]$t,[ref]$e);if($e.Count){throw "invalid probe"}'
+      - name: Read actual Windows listener and restart owner without mutation
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          test -n "$OPS_TOKEN"
+          jq -Rs '{command:.,confirm:true}' /tmp/readback.ps1 > /tmp/readback.json
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/readback.json || true)
+            [[ "$code" == 409 ]] || break
+            sleep 5
+          done
+          [[ "$code" == 202 || "$code" == 200 ]]
+          job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+          for attempt in $(seq 1 40); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then break; fi
+            sleep 3
+          done
+          test "$state" = ok
+          jq -r '.job.log' /tmp/status.json | grep '^RUNNER3498_STOP_READBACK='

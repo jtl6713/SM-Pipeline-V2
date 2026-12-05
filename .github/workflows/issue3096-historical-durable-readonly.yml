@@ -1,0 +1,35 @@
+name: Issue 3096 historical durable reservation readback
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3096-historical-durable-*'
+      - '.github/workflows/issue3096-historical-durable-readonly.yml'
+  push:
+    branches: [main]
+    paths: ['deploy/issue3096-historical-durable-readonly.txt']
+permissions:
+  contents: read
+concurrency:
+  group: issue3096-historical-durable-readonly
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test fixed GET-only authority observer without production access
+        run: |
+          node --test repair/scripts/issue3096-historical-durable-readonly.test.mjs
+          python3 -m py_compile repair/scripts/issue3096-historical-durable-audit.py
+  observe:
+    if: github.event_name == 'push'
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read exact existing durable namespaces and delete scoped observer
+        run: python3 repair/scripts/issue3096-historical-durable-audit.py

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import vm from "node:vm";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -196,7 +197,9 @@ test("global Pipeline calendar navigates across rolling seven-day windows", () =
   assert.match(app, /data-pipeline-schedule-window-today/);
   assert.match(app, /pipelineScheduleGridAnchorDate instanceof Date/);
   assert.match(app, /loadPipelineScheduleGridWindow/);
-  assert.match(app, /scheduleGeneration === pipelineScheduleGridLoadGeneration/);
+  assert.match(app, /generation === pipelineScheduleGridLoadGeneration/);
+  assert.match(app, /profileAtRequest === selectedProfileId/);
+  assert.match(app, /if \(!isCurrent\(\)\) return;/);
   assert.match(html, /Use Previous 7 days, Today, or Next 7 days to move across the schedule/);
   assert.match(css, /\.pipeline-schedule-window-toolbar/);
   assert.match(css, /pipeline-schedule-collapsed \.pipeline-schedule-window-toolbar/);
@@ -215,4 +218,52 @@ test("calendar grid windows and slots use the selected profile timezone", () => 
   const fourAm = grid.slotDate(window.days[0], 8, zone);
   assert.equal(fourAm.toISOString(), "2026-10-03T11:00:00.000Z");
   assert.equal(grid.slotKey(fourAm, zone), "2026-10-03-04-00");
+});
+
+test("calendar discards late window, profile and closed-view responses; rejects unverified reads", async () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const app = fs.readFileSync(path.join(here, "assets", "app-item4-1008.js"), "utf8");
+  const start = app.indexOf("async function loadPipelineScheduleGridWindow(");
+  const end = app.indexOf("async function shiftPipelineScheduleGridWindow(", start);
+  assert.ok(start >= 0 && end > start);
+  const pending = [];
+  const renders = [];
+  const scope = vm.createContext({
+    selectedProfileId: "chicago", view: "calendar",
+    pipelineScheduleGridLoadGeneration: 0, pipelineScheduleGridVerified: false,
+    pipelineScheduleGridRecords: [], pipelineScheduleSelectedOutputId: "",
+    pipelineScheduleSelectedRecord: null,
+    api: () => new Promise(resolve => pending.push(resolve)),
+    pipelineScheduleGridApiPath: () => "/calendar",
+    renderPipelineScheduleGrid: (rows, error) => renders.push({ ids: rows.map(r => r.id), error }),
+    setPipelineScheduleGridMessage: () => {},
+    pipelineScheduleEntryOutputId: r => r.id,
+    pipelineScheduleWindowLabel: () => "week",
+  });
+  vm.runInContext('function pipelineWorkspaceIsCalendar() { return view === "calendar"; }\n' + app.slice(start, end), scope);
+  const first = scope.loadPipelineScheduleGridWindow("loading");
+  const second = scope.loadPipelineScheduleGridWindow("loading");
+  pending[1]({read_source:"supabase",records:[{id:"new"}]});
+  await second;
+  pending[0]({read_source:"supabase",records:[{id:"old"}]});
+  await first;
+  assert.equal(renders.length, 1);
+  assert.equal(renders[0].ids[0], "new");
+  const priorProfile = scope.loadPipelineScheduleGridWindow("loading");
+  scope.selectedProfileId = "miami";
+  pending[2]({read_source:"supabase",records:[{id:"chicago"}]});
+  await priorProfile;
+  assert.equal(renders.length, 1);
+  const closed = scope.loadPipelineScheduleGridWindow("loading");
+  scope.view = "list";
+  pending[3]({read_source:"supabase",records:[{id:"closed"}]});
+  await closed;
+  assert.equal(renders.length, 1);
+  scope.view = "calendar";
+  const unverified = scope.loadPipelineScheduleGridWindow("loading");
+  pending[4]({read_source:"airtable",records:[{id:"legacy"}]});
+  await unverified;
+  assert.equal(scope.pipelineScheduleGridVerified, false);
+  assert.equal(scope.pipelineScheduleGridRecords.length, 0);
+  assert.match(renders.at(-1).error, /Authoritative schedule unavailable/);
 });

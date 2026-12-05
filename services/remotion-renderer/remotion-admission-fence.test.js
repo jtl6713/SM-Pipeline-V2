@@ -1,0 +1,40 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {createAdmissionFence,authorized}=require('./remotion-admission-fence');
+const a='a'.repeat(32), b='b'.repeat(32);
+test('blocks new admission, retains accepted operations until explicit completion',()=>{
+    let now=0;
+    const fence=createAdmissionFence({now:()=>now,ttlMs:100});
+    const first=fence.admit(), second=fence.admit();
+    assert.equal(fence.begin(a),true);
+    assert.equal(fence.begin(b),false);
+    assert.equal(fence.admit(),null);
+    assert.equal(fence.snapshot().admittedOperationsDrained,false);
+    first();first();
+    assert.equal(fence.snapshot().activeAcceptedOperations,1);
+    assert.equal(fence.end(b),false);
+    second();
+    assert.equal(fence.snapshot().admittedOperationsDrained,true);
+    assert.equal(fence.snapshot().restartAuthorized,false);
+    assert.equal(fence.end(a),true);
+    assert.equal(typeof fence.admit(),'function');
+});
+test('bounded expiry cannot strand admission or grant restart',()=>{
+    let now=0;
+    const fence=createAdmissionFence({now:()=>now,ttlMs:100});
+    assert.equal(fence.begin('invalid'),false);
+    assert.equal(fence.begin(a),true);
+    now=100;
+    assert.equal(fence.snapshot().admissionClosed,false);
+    assert.equal(fence.snapshot().admittedOperationsDrained,false);
+    assert.equal(fence.snapshot().restartAuthorized,false);
+    assert.equal(fence.end(a),false);
+});
+test('dedicated secret required; no default credential',()=>{
+    const s='x'.repeat(32);
+    assert.equal(authorized('Bearer '+s,s),true);
+    assert.equal(authorized('Bearer '+s,'x'),false);
+    assert.equal(authorized('Bearer '+s,undefined),false);
+    assert.equal(authorized('Bearer '+'y'.repeat(32),s),false);
+});

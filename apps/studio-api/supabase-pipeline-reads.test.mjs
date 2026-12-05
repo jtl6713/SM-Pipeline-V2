@@ -40,6 +40,8 @@ import {
   listSupabaseRevisionOpenProductionRequests,
   listSupabaseContentPlatformOutputs,
   listSupabaseOverviewPack,
+  validateExceptionObservation,
+  listSupabaseExceptionObservationPage,
   syncAirtableContentRowToSupabase,
   syncAirtableOutputRowToSupabase,
   readSupabaseMaeOutput,
@@ -859,7 +861,22 @@ test("overview pack pages open rows and keeps blank statuses", async () => {
             output_status: null,
             publish_status: "Scheduled",
             platform: "Instagram",
-          }]);
+          }, ...[true,false].map((auto, i) => {
+            const columns = new URL(href).searchParams.get("select").split(",");
+            return {
+              airtable_record_id: i ? "recManualHold00001" : "recAutoDue00000001",
+              content_profile_id: "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+              output_number: 412 + i,
+              output_status: "Approved for Publishing",
+              review_status: "Approved",
+              publish_status: "Ready to Schedule",
+              platform: "Instagram",
+              do_not_publish: false,
+              scheduled_post_date: "2026-11-23T10:00:00Z",
+              error_messages: {},
+              ...(columns.includes("auto_publish_enabled") ? {auto_publish_enabled: auto} : {}),
+            };
+          })]);
         },
       };
     }
@@ -895,13 +912,21 @@ test("overview pack pages open rows and keeps blank statuses", async () => {
       assert.match(outputCall.href, /final_file_url/);
       assert.match(outputCall.href, /thumbnail_url/);
       assert.match(outputCall.href, /selected_clip_count/);
+      assert.ok(new URL(outputCall.href).searchParams.get("select").split(",").includes("auto_publish_enabled"));
       assert.doesNotMatch(outputCall.href, /content_items\(/);
     }
     assert.equal(calls.some((call) => call.href.includes("idea_candidates")), false);
     assert.equal(pack.profilesMissing, false);
-    assert.equal(pack.outputs.length, 1);
+    assert.equal(pack.outputs.length, 3);
     assert.equal(pack.outputs[0].id, "recOpenOutput00001");
     assert.deepEqual(pack.outputs[0].fields.Content_Profile, ["recF7UAn0LkMZZrWZ"]);
+    const clock = Date.parse("2026-11-26T12:00:00Z");
+    const auto = pack.outputs.find(row => row.fields.Output_ID === 412);
+    const manual = pack.outputs.find(row => row.fields.Output_ID === 413);
+    assert.equal(auto.fields.Auto_Publish_Enabled, true);
+    assert.equal(manual.fields.Auto_Publish_Enabled, false);
+    assert.equal(homeOutputContribution(mapOutput(auto, null),clock).overdue_unpublished, 1);
+    assert.equal(homeOutputContribution(mapOutput(manual, null),clock).overdue_unpublished, 0);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1406,7 +1431,7 @@ test("desk heal candidate lists read Supabase and keep the note bag", async () =
     assert.match(staleAudit, /observed\.id\)/);
     const worker = readStudioWorkerSource();
     for (const marker of [
-      "stale_rfr", "phantom_rerender", "live_failed", "ttd0_blank_draft",
+      "stale_rfr", "phantom_rerender", "live_failed",
       "ttd_processing_missing_id", "tiktok_wiped_approval",
       "native_photo", "ig_too_many", "ig_verify_race", "ig_poll_failure", "ig_rate_limit",
       "fb_story_evidenced", "fb_note_recovery",
@@ -1416,6 +1441,19 @@ test("desk heal candidate lists read Supabase and keep the note bag", async () =
     for (const marker of ["fb_story_remote", "fb_preapproval", "failed_status"]) {
       assert.match(worker, new RegExp(`studioScanDeskHealOutputs\\(env, "${marker}"`));
     }
+    // #3466: the direct Supabase-only receipt-backed adapter replaces the
+    // old generic desk candidate reader and counter-reset shortcut.
+    const routeRepair = worker.slice(
+      worker.indexOf("async function studioHealTtd0RouteBlankDraft"),
+      worker.indexOf("async function studioHealTtdProcessingMissingPublishId"),
+    );
+    assert.ok(routeRepair.length > 0);
+    assert.match(routeRepair, /studioWriteSource\(env\) !== "supabase"/);
+    assert.match(routeRepair, /supabaseRest\(env, "platform_outputs\?/);
+    assert.match(routeRepair, /Publish_Error_Stage=in\.\(TTD0_ROUTE,TTD0_ASSETS\)/);
+    assert.match(routeRepair, /SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package=not\.is\.null/);
+    assert.match(routeRepair, /repairApprovedPhotoRoute\(env, row\.airtable_record_id\)/);
+    assert.doesNotMatch(routeRepair, /studioListDeskHealOutputs|listRecords\(|airtableFetch\(|Studio_Publish_Dispatch_Count\s*:|studioPulseTtd/);
     const native = worker.slice(
       worker.indexOf("async function studioHealNativePhotoReviewStrands"),
       worker.indexOf("async function studioHealAwaitingApprovalStaleRfr"),
@@ -1797,6 +1835,9 @@ test("phase 6 production request write-through persists master assets and org au
         Organization: ["recOrg00000000001"],
         Brand: ["recBrand000000001"],
         Idea_Candidate: ["recIdea0000000001"],
+        Voice_ID: "fixture-miami-briony",
+        Voice_Name: "Briony",
+        Voiceover_Mode: "Yes",
         Studio_Master_Asset_Status: "Ready",
         Studio_Master_Asset_Count: 1,
         Studio_Master_Assets_JSON: JSON.stringify(assets),
@@ -1816,6 +1857,8 @@ test("phase 6 production request write-through persists master assets and org au
     assert.deepEqual(rows[0].publish_status.Brand, ["recBrand000000001"]);
     assert.equal(rows[0].publish_status.idea_candidate_airtable_id, "recIdea0000000001");
     assert.equal(rows[0].publish_status.Active, true);
+    assert.equal(rows[0].publish_status.Voice_ID, "fixture-miami-briony");
+    assert.equal(rows[0].publish_status.Voice_Name, "Briony");
 
     const shaped = airtableShapedProductionRequestFromSupabase({
       airtable_record_id: "recRequestAssets1",
@@ -1828,6 +1871,9 @@ test("phase 6 production request write-through persists master assets and org au
       brands: { airtable_record_id: "recBrand000000001" },
       idea_candidates: { airtable_record_id: "recIdea0000000001" },
     });
+    assert.equal(shaped.fields.Voice_ID, "fixture-miami-briony");
+    assert.equal(shaped.fields.Voice_Name, "Briony");
+    assert.equal(shaped.fields.Voiceover_Mode, "Yes");
     assert.deepEqual(shaped.fields.Organization, ["recOrg00000000001"]);
     assert.deepEqual(shaped.fields.Brand, ["recBrand000000001"]);
     assert.deepEqual(shaped.fields.Idea_Candidate, ["recIdea0000000001"]);
@@ -6790,4 +6836,103 @@ test("#3014: catalog and library projections do not reuse a duration probe for a
     assert.equal(shape({...row, metadata: {duration_seconds: "invalid"}}).fields.Duration_Seconds, null);
     assert.equal(shape({...row, metadata: {duration_seconds: 84.625}}).fields.Duration_Seconds, 84.625);
   }
+});
+
+
+test("production watchdog selects unfinished non-test requests before cap; other callers retain recent ordering", async () => {
+  const { listSupabaseRequestsWithProductionJob, resetSupabaseCircuitForTests } = await import("./supabase-pipeline-reads.mjs");
+  resetSupabaseCircuitForTests();
+  const env = {
+    STUDIO_WRITE_SOURCE: "supabase",
+    STUDIO_PHASE6_WRITE_SOURCE: "supabase",
+    SUPABASE_URL: "https://example.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "sb_secret_test",
+  };
+  const originalFetch = globalThis.fetch;
+  const urls = [];
+  try {
+    globalThis.fetch = async (url) => {
+      urls.push(new URL(String(url)));
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    };
+    assert.deepEqual(await listSupabaseRequestsWithProductionJob(env, {
+      limit: 100, statuses: ["Promoted", "Submitted"], unfinishedOnly: true,
+      createdSince: "2026-11-22T12:48:45Z",
+    }), []);
+    assert.deepEqual(await listSupabaseRequestsWithProductionJob(env, { limit: 50 }), []);
+    assert.equal(urls.length, 2);
+    const watchdog = urls[0].searchParams;
+    assert.equal(watchdog.get("request_status"), "in.(Promoted,Submitted)");
+    assert.equal(watchdog.get("production_job"), "not.is.null");
+    assert.equal(watchdog.get("and"), "(or(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.),or(production_job->>step.is.null,production_job->>step.not.in.(done,escalated)))");
+    assert.equal(watchdog.get("order"), "production_job->>updated_at.asc.nullsfirst,id.asc");
+    assert.equal(watchdog.get("limit"), "100");
+    assert.equal(watchdog.get("created_at"), "gte.2026-11-22T12:48:45.000Z");
+    assert.equal(urls[1].searchParams.get("created_at"), null);
+    assert.equal(urls[1].searchParams.get("and"), null);
+    assert.equal(urls[1].searchParams.get("order"), "updated_at.desc.nullslast");
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetSupabaseCircuitForTests();
+  }
+});
+
+
+test("independent production watchdog has a gated minute owner and does not duplicate the scheduled sweep", async () => {
+  const worker = await readFile(new URL("./worker.js", import.meta.url), "utf8");
+  const produce = await readFile(new URL("./worker-functions-01.mjs", import.meta.url), "utf8");
+  assert.match(worker, /env\.STUDIO_PRODUCE_WATCHDOG_INDEPENDENT_ENABLED !== "false"/);
+  assert.match(worker, /if \(independentProduceWatchdog && collectorCron === "\* \* \* \* \*" && collectorMinute % 5 === 2\)/);
+  assert.match(worker, /if \(!independentProduceWatchdog\) \{\s*try \{\s*await resumeStaleStudioProductionJobs/);
+  assert.match(worker, /resumeStaleStudioProductionJobs\(env, \{\s*maxCandidates: 4,/);
+  assert.match(produce, /createdSince: "2026-11-22T12:48:45Z"/);
+  assert.match(produce, /ids\.slice\(offset, offset \+ candidateLimit\)/);
+  assert.match(produce, /skipped: "request_no_longer_eligible"/);
+  assert.match(produce, /enqueueStudioProductionJob\(env, requestId, \{ resume: isBlocked \}\)/);
+  assert.match(worker, /studio_produce_watchdog_independent_enabled:/);
+});
+
+test("immutable observation validates expiry, row counts, and exact page identities",async()=>{
+ const now=Date.now(), id="00000000-0000-4000-8000-000000000001",profile="recAAAAAAAAAAAAAA",record="recBBBBBBBBBBBBBB";
+ const o={id,observed_at:new Date(now-1000).toISOString(),expires_at:new Date(now+899000).toISOString(),row_count:1,scope_counts:{failed:0,due:1,home:{[profile]:1}}};
+ assert.equal(validateExceptionObservation(o,id,now),o);
+ assert.throws(()=>validateExceptionObservation({...o,scope_counts:{...o.scope_counts,due:2}},id,now));
+ assert.throws(()=>validateExceptionObservation(o,"wrong",now));
+ assert.throws(()=>validateExceptionObservation(o,id,now+900000));
+ const env={SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"test-secret"};
+ const original=globalThis.fetch;
+ let response=[{ordinal:1,output_record_id:record,payload:{airtable_record_id:record,platform:"Facebook",content_profiles:{airtable_record_id:profile}}}];
+ let seen=[];
+ globalThis.fetch=async url=>{seen.push(String(url));return Response.json(response);};
+ try{
+   const all=await listSupabaseExceptionObservationPage(env,o,{scope:"all"});
+   assert.deepEqual(all.records.map(r=>r.id),[record]);assert.equal(all.offset,null);
+   assert.match(seen[0],/observation_id=eq\.00000000-0000-4000-8000-000000000001/);
+   await listSupabaseExceptionObservationPage(env,o,{scope:"home",profileId:profile});
+   assert.match(seen[1],/home_open=eq\.true/);
+   await listSupabaseExceptionObservationPage(env,o,{scope:"due"});
+   assert.match(seen[2],/qa_due_candidate=eq\.true/);
+   response=[];
+   await assert.rejects(listSupabaseExceptionObservationPage(env,o,{scope:"due"}),/row count mismatch/);
+   await assert.rejects(listSupabaseExceptionObservationPage(env,o,{scope:"home",profileId:profile}),/row count mismatch/);
+   response=[{ordinal:1,output_record_id:record,payload:{airtable_record_id:profile}}];
+   await assert.rejects(listSupabaseExceptionObservationPage(env,o,{scope:"all"}),/Invalid frozen observation row/);
+ }finally{globalThis.fetch=original;}
+});
+
+test("#3096 overdue triage reads authoritative typed hold reason, including explicit null",async()=>{
+ const saved=globalThis.fetch,calls=[];
+ globalThis.fetch=async url=>{
+  calls.push(String(url));
+  return {ok:true,async text(){return JSON.stringify([
+   {airtable_record_id:"recAAAAAAAAAAAAAA",output_number:101,publish_hold_reason:"Retained quality reason",error_messages:{Publish_Hold_Reason:"stale"}},
+   {airtable_record_id:"recBBBBBBBBBBBBBB",output_number:102,publish_hold_reason:null,error_messages:{Publish_Hold_Reason:"stale released reason"}},
+  ]);}};
+ };
+ try{
+  const p=await listSupabaseDeskHealPage({SUPABASE_URL:"https://example.supabase.co",SUPABASE_SERVICE_ROLE_KEY:"fixture-only"},{kind:"approved_past_due_all",cutoffIso:"2026-11-29T22:00:00Z"});
+  assert.match(calls[0],/select=[^&]*publish_hold_reason/);
+  assert.equal(p.records[0].fields.Publish_Hold_Reason,"Retained quality reason");
+  assert.equal(p.records[1].fields.Publish_Hold_Reason,null);
+ }finally{globalThis.fetch=saved;}
 });

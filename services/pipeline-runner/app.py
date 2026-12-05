@@ -521,6 +521,7 @@ def health():
             "recovery_image_upload_enabled": recovery_image_upload_allowed(),
             "recovery_image_classification_enabled": recovery_image_classification_allowed(),
             "recovery_a3_metadata_write_scoped": recovery_image_classification_allowed(),
+            "a3_durable_attempts": workload_governor.enabled(),
             "workload_governor_enabled": workload_governor.enabled(),
             "recovery_producer_only_enabled": workload_governor.producer_only_recovery_enabled(),
             "recovery_nonpublishing_media_stages": (
@@ -628,6 +629,32 @@ def internal_drive_media(file_id: str):
     if length.isdigit():
         headers["Content-Length"] = length
     return Response(chunks(), mimetype=mime, headers=headers)
+
+
+@app.get("/internal/story-audio/<parent_id>/<fingerprint>/<checksum>.mp3")
+def internal_story_audio(parent_id: str, fingerprint: str, checksum: str):
+    # Same-host Remotion uses the established private media bridge. Reject
+    # forwarded/public traffic and do not return storage credentials or errors.
+    denied, status = _require_loopback()
+    if denied is not None:
+        return denied, status
+    import re
+    if not (re.fullmatch(r"rec[A-Za-z0-9]{14}", parent_id)
+            and re.fullmatch(r"[a-f0-9]{64}", fingerprint)
+            and re.fullmatch(r"[a-f0-9]{64}", checksum)):
+        return jsonify({"error": "Invalid Story audio identity"}), 400
+    from integrations.r2_upload import R2UploadClient
+    key = f"studio/previews/story-voiceover/{parent_id}/{fingerprint}.mp3"
+    try:
+        data = R2UploadClient(pipeline_settings()).read_story_audio(key, checksum)
+    except FileNotFoundError:
+        return jsonify({"error": "Story audio not found"}), 404
+    except Exception:
+        return jsonify({"error": "Verified Story audio unavailable"}), 503
+    return Response(data, mimetype="audio/mpeg", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Length": str(len(data)),
+    })
 
 
 @app.get("/internal/studio-master")
@@ -766,10 +793,25 @@ def run_stage(stage_name: str):
     else:
         body = StageRequest.from_dict(request.get_json(silent=True))
     handler = get_handler(stage_name)
+    # The exact production owner is passed as a server-side argument only
+    # after _verify_secret and strict payload validation; email hooks and
+    # direct I4 calls never gain this capability from arbitrary extras.
+    trusted_production_request_id = None
+    if stage_name == "i3" and settings.get("pipeline_runner_shared_secret", "").strip():
+        from production_mode_guard import mode_capture_enabled
+        if mode_capture_enabled():
+            from studio_produce.recovery_approval import parse_recovery_promotion
+            parsed_owner = parse_recovery_promotion(request.get_json(silent=True))
+            if parsed_owner:
+                trusted_production_request_id = parsed_owner[0]
+    def execute_handler():
+        if trusted_production_request_id:
+            return handler(body, trusted_production_request_id=trusted_production_request_id)
+        return handler(body)
     if recovery_media:
         try:
             with workload_governor.resource_slot("recovery_media_stage", limit=1):
-                result = handler(body)
+                result = execute_handler()
         except workload_governor.AdmissionDeferred:
             return jsonify({"error": "recovery_media_capacity_deferred"}), 503
     elif recovery_approval:
@@ -779,7 +821,7 @@ def run_stage(stage_name: str):
             with workload_governor.resource_slot("recovery_idea_promotion", limit=1):
                 owner_id, idea_id = parse_recovery_promotion(request.get_json(silent=True))
                 validate_recovery_promotion_authority(owner_id, idea_id)
-                result = handler(body)
+                result = execute_handler()
         except workload_governor.AdmissionDeferred:
             return jsonify({"error": "recovery_approval_capacity_deferred"}), 503
         except (ValueError, RuntimeError, LookupError) as error:
@@ -793,7 +835,7 @@ def run_stage(stage_name: str):
             return jsonify({"error": "recovery_i4_not_confirmed",
                             "stage": "i3", "recovery_approval_hold": True}), 503
     else:
-        result = handler(body)
+        result = execute_handler()
 
     status_code = 200
     if result.status == "not_implemented":
@@ -1069,6 +1111,39 @@ def run_studio_music_library_delete():
     return jsonify(result), 200
 
 
+@app.get("/jobs/studio-existing-photo-review/<file_id>")
+def studio_existing_photo_review(file_id: str):
+    if not str(settings.get("pipeline_runner_shared_secret") or "").strip():
+        return jsonify({"error": "Original review unavailable"}), 503
+    # Private exact-source review: only the authenticated Studio service may
+    # request bytes; Studio independently authorizes the owner and asset profile.
+    denied, status = _verify_secret()
+    if denied is not None:
+        return denied, status
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,256}", file_id):
+        return jsonify({"error": "Invalid Drive file ID"}), 400
+    try:
+        drive = GoogleDriveClient()
+        meta = drive.get_file(file_id, fields="id,mimeType,size,trashed")
+        mime = str(meta.get("mimeType") or "").lower()
+        size = int(meta.get("size") or 0)
+        if (meta.get("id") != file_id or meta.get("trashed") is True or
+                mime not in {"image/jpeg", "image/png", "image/webp", "image/gif",
+                             "image/avif", "image/bmp", "image/x-ms-bmp"} or
+                not 0 < size <= 25 * 1024 * 1024):
+            return jsonify({"error": "Original is not an available bounded photo"}), 409
+        content, actual_mime = drive.download_file(file_id)
+        if len(content) != size or str(actual_mime).split(";")[0].strip().lower() != mime:
+            return jsonify({"error": "Original changed during review"}), 409
+        return Response(content, mimetype=mime, headers={
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
+    except Exception:
+        logger.exception("Existing photo review could not verify original")
+        return jsonify({"error": "Original could not be verified"}), 503
+
+
 @app.post("/jobs/studio-asset-library")
 def run_studio_asset_library():
     error_response, status = _verify_secret()
@@ -1206,6 +1281,35 @@ def get_studio_asset_library_job(job_id: str):
     if not job:
         return jsonify({"error": "unknown studio-asset-library job", "job_id": job_id}), 404
     return jsonify(job), 200
+
+
+@app.post("/jobs/studio-existing-photo-overlay")
+def run_studio_existing_photo_overlay():
+    # Unlike the legacy optional-secret routes, this authority is fail-closed
+    # if the shared secret is not configured.
+    if not str(settings.get("pipeline_runner_shared_secret") or "").strip():
+        return jsonify({"error": "Owner override unavailable"}), 503
+    denied, status = _verify_secret()
+    if denied is not None:
+        return denied, status
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Valid owner override input required"}), 400
+    from studio_library.existing_overlay_override import run_existing_overlay_override
+    prepare = payload.get("action") == "prepare"
+    if prepare and (recovery_read_only() or workload_governor.admission_paused() or workload_governor.circuit_open()):
+        return jsonify({"error": "Photo preparation paused by recovery safeguards"}), 503
+    try:
+        from contextlib import nullcontext
+        slot = (workload_governor.resource_slot("library_image_upload", limit=1)
+                if prepare and workload_governor.enabled() else nullcontext())
+        with slot:
+            return jsonify(run_existing_overlay_override(settings, payload)), 200
+    except ValueError:
+        return jsonify({"error": "Exact original or owner authorization could not be verified"}), 409
+    except Exception:
+        logger.exception("studio-existing-photo-overlay failed; held original preserved")
+        return jsonify({"error": "Photo preparation could not be confirmed; review status before retry"}), 503
 
 
 @app.post("/jobs/studio-asset-watermark")
@@ -1536,6 +1640,10 @@ def main() -> None:
     start_i1_consumer()  # disabled by default; startup fails if the configured spool is not durable
     start_review_dispatch_consumer()  # protected, off by default; bounded and fail-closed
     start_native_gallery_consumer(settings)  # explicitly opt-in C5/C6; fail closed
+    from quality_agent.artifact_release import start_consumer as start_artifact_release_consumer
+    start_artifact_release_consumer()  # Windows canonical runtime only; record-only receipts
+    from studio_produce.predue_watchdog import start_consumer as start_predue_watchdog
+    start_predue_watchdog()  # opt-in; same qualification lease and pinned local source
     app.run(host=settings["host"], port=settings["port"], debug=False)
 
 

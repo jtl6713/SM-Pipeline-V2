@@ -1,0 +1,23 @@
+name: Issue 3159 preventive approved photo repair
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/quality-approved-photo-route-repair*'
+      - 'apps/studio-api/worker-functions-01.mjs'
+      - '.github/workflows/issue3159-predue-photo-repair.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/studio-api/quality-approved-photo-route-repair*'
+      - '.github/workflows/issue3159-predue-photo-repair.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/studio-api/quality-approved-photo-route-repair.test.mjs apps/studio-api/predue-readiness.test.mjs

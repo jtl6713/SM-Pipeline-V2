@@ -1,0 +1,100 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {classifyPreDue,preDueTick,runPreDueReadiness,PRE_DUE_KEY,runPreDueCrossingEvidence,PRE_DUE_CROSSING_KEY,classifyQualificationHeartbeat,runQualificationWatchdog,PRE_DUE_HEARTBEAT_KEY} from "./predue-readiness.mjs";
+const at=Date.parse("2026-12-01T22:09:00Z"),due=new Date(at+3600000).toISOString();
+const row={airtable_record_id:"rec00000000000001",output_number:1,content_profile_id:"profile",platform:"Instagram",platform_output_type:"Instagram Reel",review_status:"Approved",output_status:"Approved for Publishing",do_not_publish:false,auto_publish_enabled:true,publish_status:"Ready to Schedule",scheduled_post_date:due,studio_scheduled_at:due,final_file_url:"present",output_caption:"Original approved caption"};
+test("lead time and independent risk flags never imply publish readiness",()=>{
+  assert.equal(classifyPreDue(row,at).window,"2h");
+  const r=classifyPreDue({...row,studio_scheduled_at:null,dispatch_at:"2026-10-01T00:00:00Z",publish_hold_reason:"owner hold"},at);
+  assert.deepEqual(r.reasons,["missing_studio_clock","historical_dispatch_without_native_attempt","existing_hold"]);
+  assert.equal(classifyPreDue({...row,scheduled_post_date:new Date(at+3*3600000).toISOString()},at).window,"24h");
+  assert.equal(classifyPreDue({...row,scheduled_post_date:new Date(at+30*3600000).toISOString()},at).window,"48h");
+  for(const bad of [{published_at:due},{scheduled_post_date:new Date(at).toISOString()},{review_status:"Pending"},{do_not_publish:true},{auto_publish_enabled:false}])assert.equal(classifyPreDue({...row,...bad},at),null);
+});
+test("minute fence, no emergency or unhealthy admission",()=>{
+ const t={cron:"* * * * *",scheduledMs:at,nowMs:at+1000,healthy:true};
+ assert.equal(preDueTick(t),true);
+ for(let minute=0;minute<60;minute++){
+   const tick=Date.parse("2026-12-01T22:00:00Z")+minute*60000;
+   assert.equal(preDueTick({...t,scheduledMs:tick,nowMs:tick+1000}),minute%5===4);
+ }
+ for(const bad of [{disabled:true},{healthy:false},{nowMs:at+60000},{nowMs:at-1},{cron:"*/5 * * * *"}])assert.equal(preDueTick({...t,...bad}),false);
+});
+test("one bounded canonical read and durable evidence; no false complete on duplicate or truncated scope",async()=>{
+ let writes=0,reads=0,receipt;
+ const bucket={put:async(key,body)=>{assert.equal(key,PRE_DUE_KEY);writes++;receipt=JSON.parse(body);return {etag:"test"};}};
+ const args={bucket,now:()=>at,healthy:()=>true,read:async q=>{reads++;assert.match(q,/platform_outputs\?/);assert.match(q,/limit=601/);assert.match(q,/output_caption/);return [row];}};
+ const out=await runPreDueReadiness(args);
+ assert.equal(out.status,"structural_scan_only");assert.equal(out.publication_authorized,false);assert.equal(receipt.items.length,1);assert.equal(reads,1);assert.equal(writes,1);
+ for(const bad of [[row,row],Array(601).fill(row),null])assert.equal((await runPreDueReadiness({...args,read:async()=>bad})).status,"unavailable");
+ assert.equal(writes,1);
+ assert.equal((await runPreDueReadiness({...args,healthy:()=>false})).status,"unavailable");
+});
+test("worker wiring never dispatches or mutates output schedules",()=>{
+ const w=readFileSync(new URL("worker.js",import.meta.url),"utf8");
+ const block=w.split("// #3159 preventive readiness inventory")[1].split("const qualityLanes")[0];
+ assert.match(block,/runPreDueReadiness/);assert.match(block,/runNormalCapacityMaintenance/);
+ assert.doesNotMatch(block,/studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron|factoryBatchCronResume/);
+});
+
+test("deadline crossings preserve exact identity, distinguish Home parity and advance only on complete observations",async()=>{
+ let prior=null,writes=0,clock=at;
+ const bucket={get:async key=>{assert.equal(key,PRE_DUE_CROSSING_KEY);return prior?{text:async()=>JSON.stringify(prior)}:null;},
+ put:async(key,body)=>{assert.equal(key,PRE_DUE_CROSSING_KEY);prior=JSON.parse(body);writes++;return {etag:"test"};}};
+ const crossed={...row,scheduled_post_date:new Date(at-60000).toISOString(),studio_scheduled_at:null};
+ const args={bucket,now:()=>clock,healthy:()=>true,read:async q=>{assert.match(q,/limit=601/);return [crossed];}};
+ const first=await runPreDueCrossingEvidence(args);
+ assert.equal(first.observed_unresolved_crossings,1);assert.equal(first.coverage,"initial_window");
+ assert.equal(first.home_count_parity,false);assert.equal(first.all_arrivals_proved,false);
+ assert.equal(prior.items[0].clock_matches,false);
+ clock+=15*60000;
+ assert.equal((await runPreDueCrossingEvidence(args)).status,"unavailable"); // original slot cannot be counted twice
+ assert.equal(writes,1);
+ assert.equal((await runPreDueCrossingEvidence({...args,read:async()=>Array(601).fill(crossed)})).status,"unavailable");
+ assert.equal(writes,1);
+ const next=await runPreDueCrossingEvidence({...args,read:async()=>[]});
+ assert.equal(next.coverage,"continuous_scan_windows");assert.equal(next.observed_unresolved_crossings,0);
+ assert.equal(prior.recent_windows.length,2);
+ clock+=61*60000;
+ const gap=await runPreDueCrossingEvidence({...args,read:async()=>[]});
+ assert.equal(gap.coverage,"gap_before_window");
+ assert.equal(gap.all_arrivals_proved,false);
+});
+
+test("independent heartbeat distinguishes zero-work success, stale, stalled, partial and ambiguous qualification",async()=>{
+ const event={workflow_run:"42",source_commit:"a".repeat(40),phase:"finished",state:"complete",observed_at:new Date(at-60000).toISOString(),recorded_at:new Date(at).toISOString(),selected:0,inspected:0,qualification_writes:0};
+ assert.equal(classifyQualificationHeartbeat([event],at).status,"qualification_heartbeat_fresh");
+ assert.equal(classifyQualificationHeartbeat([event],at+76*60000).status,"qualification_heartbeat_stale");
+ const start={...event,phase:"started",state:"started",selected:null,inspected:null,qualification_writes:null};
+ assert.equal(classifyQualificationHeartbeat([start],at).status,"qualification_running");
+ assert.equal(classifyQualificationHeartbeat([start],at+21*60000).status,"qualification_heartbeat_stalled");
+ assert.equal(classifyQualificationHeartbeat([{...event,state:"partial",selected:12,inspected:4}],at).status,"qualification_partial");
+ assert.equal(classifyQualificationHeartbeat([{...event,state:"unconfirmed"}],at).status,"qualification_unconfirmed");
+ assert.equal(classifyQualificationHeartbeat([{...event,selected:12}],at).alert,true);
+ assert.equal(classifyQualificationHeartbeat([],at).alert,true);
+ let receipt;
+ const args={now:()=>at,healthy:()=>true,read:async q=>{assert.match(q,/studio_3159_predue_heartbeat\?/);return [event];},bucket:{put:async(k,v)=>{assert.equal(k,PRE_DUE_HEARTBEAT_KEY);receipt=JSON.parse(v);return {};}}};
+ assert.equal((await runQualificationWatchdog(args)).alert,false);
+ assert.equal(receipt.publication_authorized,false);
+ assert.equal((await runQualificationWatchdog({...args,read:async()=>{throw Error("unavailable");}})).alert,true);
+ assert.equal(receipt.reason,"canonical_heartbeat_read_failed");
+});
+
+test("blank approved caption is a pre-due risk even with matching clocks, not approval or dispatch authority",async()=>{
+ for(const caption of [null,"","  \t\n"]){
+   const item=classifyPreDue({...row,output_caption:caption},at);
+   assert.deepEqual(item.reasons,["approved_caption_missing"]);
+   assert.equal(Object.hasOwn(item,"output_caption"),false);
+ }
+ assert.deepEqual(classifyPreDue(row,at).reasons,[]);
+ let receipt,writes=0;
+ const args={now:()=>at,healthy:()=>true,read:async()=>[{...row,output_caption:null}],bucket:{put:async(k,v)=>{writes++;receipt=JSON.parse(v);return {};}}};
+ const result=await runPreDueReadiness(args);
+ assert.equal(result.risk_count,1);assert.equal(result.reasons.approved_caption_missing,1);
+ assert.equal(result.publication_authorized,false);assert.equal(result.output_writes,0);
+ assert.equal(Object.hasOwn(receipt.items[0],"output_caption"),false);
+ const incomplete={...row};delete incomplete.output_caption;
+ assert.equal((await runPreDueReadiness({...args,read:async()=>[incomplete]})).status,"unavailable");
+ assert.equal(writes,1);
+});

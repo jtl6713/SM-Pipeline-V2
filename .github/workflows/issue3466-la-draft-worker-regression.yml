@@ -1,0 +1,24 @@
+name: Issue 3466 LA draft worker regression
+on:
+  pull_request:
+    paths:
+      - 'apps/tiktok-auth-la/worker.js'
+      - 'apps/studio-api/tiktok-auth-la-draft-error.test.mjs'
+      - '.github/workflows/issue3466-la-draft-worker-regression.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/tiktok-auth-la/worker.js'
+      - 'apps/studio-api/tiktok-auth-la-draft-error.test.mjs'
+      - '.github/workflows/issue3466-la-draft-worker-regression.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/studio-api/tiktok-auth-la-draft-error.test.mjs apps/studio-api/tiktok-auth-la-fingerprint.test.mjs

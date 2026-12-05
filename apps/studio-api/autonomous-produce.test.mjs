@@ -29,6 +29,8 @@ import {
   listAutonomousResumeDrafts,
   pickAutonomousMusicAssetId,
   pickNarrationVoiceFromProfiles,
+  resolveRequiredProfileNarrationVoice,
+  resolveProductionNarrationVoice,
   resolveAutonomousNarrationVoice,
   autonomousRunIsBusy,
   autonomousSlot,
@@ -108,7 +110,7 @@ test("music pool picks only from profile subset and falls back", () => {
   );
 });
 
-test("narration voice uses profile default then Kate fallback", () => {
+test("narration voice requires exact profile default", () => {
   assert.deepEqual(
     resolveAutonomousNarrationVoice(
       { default_narration_voice_id: "voice-1", default_narration_voice_name: "Nova" },
@@ -136,29 +138,18 @@ test("narration voice uses profile default then Kate fallback", () => {
       voice_name: "Hank - Deep and Engaging Narrator",
     },
   );
-  assert.deepEqual(
-    resolveAutonomousNarrationVoice({}, { voice_id: "xVQH621DS3eyBYrseRt5", voice_name: "Kate" }),
-    { voice_id: "xVQH621DS3eyBYrseRt5", voice_name: "Kate" },
+  assert.throws(
+    () => resolveAutonomousNarrationVoice({}, { voice_id: "global", voice_name: "Kate" }),
+    /no configured default/,
   );
 });
 
-test("idea profile without a voice yields to the working profile default", () => {
-  assert.deepEqual(
-    pickNarrationVoiceFromProfiles(
-      [
-        { default_narration_voice_id: "", default_narration_voice_name: "" },
-        {
-          default_narration_voice_id: "6F5Zhi321D3Oq7v1oNT4",
-          default_narration_voice_name: "Hank - Deep and Engaging Narrator",
-        },
-      ],
-      { voice_id: "xVQH621DS3eyBYrseRt5", voice_name: "Kate" },
-    ),
-    {
-      voice_id: "6F5Zhi321D3Oq7v1oNT4",
-      voice_name: "Hank - Deep and Engaging Narrator",
-    },
-  );
+test("missing or ambiguous profile never yields to working profile", () => {
+  assert.throws(() => pickNarrationVoiceFromProfiles([{}, {default_narration_voice_id: "wrong-profile"}]), /Exactly one/);
+  assert.throws(() => pickNarrationVoiceFromProfiles([{}], {voice_id: "global"}), /no configured default/);
+  assert.throws(() => pickNarrationVoiceFromProfiles([]), /Exactly one/);
+  assert.deepEqual(pickNarrationVoiceFromProfiles([{default_narration_voice_id: "exact"}]),
+    {voice_id: "exact", voice_name: "exact"});
 });
 
 test("Chicago 8am and 4pm are autonomous windows", () => {
@@ -1002,4 +993,23 @@ test("P0 #907 platform suggestions cannot produce zero Item4 outputs", () => {
   // Operator explicitly requesting only an unsupported destination should
   // fail validation instead of being silently expanded to four platforms.
   assert.deepEqual(autonomousItem4Platforms(["X"], { fallback: false }), []);
+});
+
+
+test("profile defaults are authoritative for missing and legacy-placeholder narration IDs", () => {
+  const kate = "fixture-kate", briony = "fixture-briony";
+  const miami = { Default_Narration_Voice_ID: briony, Default_Narration_Voice_Name: "Briony" };
+  const chicago = { Default_Narration_Voice_ID: kate, Default_Narration_Voice_Name: "Kate" };
+  for (const stored of [null, "", kate, "stale-non-kate"]) {
+    assert.deepEqual(resolveProductionNarrationVoice(stored, "Kate", miami, kate),
+      { voice_id: briony, voice_name: "Briony" });
+    assert.deepEqual(resolveProductionNarrationVoice(stored, "", chicago, kate),
+      { voice_id: kate, voice_name: "Kate" });
+  }
+  assert.deepEqual(resolveRequiredProfileNarrationVoice({default_narration_voice_id:"new-default"}),
+    {voice_id:"new-default",voice_name:"new-default"});
+  assert.deepEqual(resolveProductionNarrationVoice("explicit-id","Explicit",miami,kate),
+    {voice_id:briony,voice_name:"Briony"});
+  assert.throws(() => resolveRequiredProfileNarrationVoice({}), /no configured default/);
+  assert.throws(() => resolveProductionNarrationVoice("", "", null, kate), /no configured default/);
 });

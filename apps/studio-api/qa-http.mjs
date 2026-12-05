@@ -178,7 +178,7 @@ export function compareQaRunResults(baselineEvents,currentEvents){
   return regressions;
 }
 export async function handleQaApi({request,url,env,authorization,qaLedger=null,respond,
-  clock=()=>new Date(),fetchHealth=fetch}){
+  clock=()=>new Date(),fetchHealth=(...args)=>globalThis.fetch(...args)}){
   const actor=trustedActor(authorization);
   const send=(body,status=200)=>respond(request,env,body,status);
   const pathname=url.pathname;

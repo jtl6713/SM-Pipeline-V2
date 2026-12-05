@@ -1,0 +1,65 @@
+name: Issue 3096 exact approved archive terminal job readback
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3096-9697-existing-job-readback.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3096-9697-existing-job-readback.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3096-9697-existing-job-readback
+  cancel-in-progress: false
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact existing job read-only scope
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('.github/workflows/issue3096-9697-existing-job-readback.yml').read_text()
+          assert 'df307fbf-292f-432d-a665-92d510e48571' in s
+          assert ('-X '+ 'POST') not in s and ('/api/'+'shell') not in s
+          PY
+  readback:
+    if: github.event_name == 'push' && github.repository == 'jtl6713/SM-Pipeline-V2'
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: GET exact previously admitted job and retain bounded archive disposition
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            if curl -fsS --max-time 75 -H "Authorization: Bearer $candidate" 'https://ops.chicagoshining.com/api/jobs/df307fbf-292f-432d-a665-92d510e48571' -o /tmp/approved-archive-job.json; then
+              if jq -e '.job.status != null' /tmp/approved-archive-job.json >/dev/null; then break;fi
+            fi
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          obj=json.loads(Path('/tmp/approved-archive-job.json').read_text());job=obj.get('job',{})
+          assert job.get('status') in ('ok','failed')
+          assert job.get('id')=='df307fbf-292f-432d-a665-92d510e48571'
+          frames=re.findall(r'(?m)^ISSUE3096_9697_ARCHIVES=(\{[^\r\n]+\})\s*$',job.get('log',''))
+          assert len(frames)==1
+          evidence=json.loads(frames[0])
+          assert evidence['canonical_writes']==evidence['provider_writes']==evidence['schedule_writes']==0
+          assert evidence['candidates_bound'] is False and len(evidence['outcomes'])==1
+          row=evidence['outcomes'][0];assert row['output']==9697
+          if row.get('verified') is True:
+              assert row.get('candidate_sha256')=='98a4cd159be8c546b5ff9c5a63efb78d10e0197c92fe470cb6a59180041508c5'
+              print('ISSUE3096_9697_ARCHIVE_RECEIPT='+json.dumps({k:v for k,v in row.items() if k in ('output','verified','original_sha256','candidate_sha256','candidate_url','candidate_seconds','candidate_frames','original_frames','archive_drive_id','archive_drive_url','approval_comment','verified_at','original_updated_at','original_audio_min_correlation','review_provenance','fresh_factory_review_required')}))
+          else:
+              reason=str(row.get('reason','unknown'))
+              assert re.fullmatch(r'[A-Za-z0-9_]{1,100}',reason)
+              print('ISSUE3096_9697_ARCHIVE_REFUSAL='+json.dumps({'output':9697,'verified':False,'reason':reason,'original_frames':row.get('original_frames'),'job_status':job['status']}))
+          PY

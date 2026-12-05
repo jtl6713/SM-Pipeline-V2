@@ -1,0 +1,29 @@
+name: Native TikTok restored package verification
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3096-tiktok-restored-package-guard*.py'
+      - '.github/workflows/issue3096-tiktok-restored-package-guard.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3096-tiktok-restored-package-guard*.py'
+      - '.github/workflows/issue3096-tiktok-restored-package-guard.yml'
+permissions:
+  contents: read
+jobs:
+  exact-package-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run exact package validation fixtures
+        run: |
+          python -m pip install Pillow==12.1.1
+          python -m py_compile repair/scripts/issue3096-tiktok-restored-package-guard.py
+          python repair/scripts/issue3096-tiktok-restored-package-guard-test.py -v

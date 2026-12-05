@@ -1,0 +1,186 @@
+name: Issue 3096 historical backlog read-only bulk worklist
+on:
+  pull_request:
+    paths:
+      - 'repair/manifests/issue3096-historical-backlog-inventory.json'
+      - 'repair/scripts/issue3096-historical-bulk-readback.ps1'
+      - 'repair/scripts/issue3096-historical-bulk-plan*.mjs'
+      - '.github/workflows/issue3096-historical-bulk-plan.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/manifests/issue3096-historical-backlog-inventory.json'
+      - 'repair/scripts/issue3096-historical-bulk-readback.ps1'
+      - 'repair/scripts/issue3096-historical-bulk-plan*.mjs'
+      - '.github/workflows/issue3096-historical-bulk-plan.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue3159-p0-meta-provider-history-getonly
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse PowerShell script and fail on syntax errors
+        shell: pwsh
+        run: |
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'repair/scripts/issue3096-historical-bulk-readback.ps1'),[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count -gt 0){$errors|ForEach-Object{Write-Error $_.Message};exit 1}
+      - name: Check readback assignments against PowerShell constant and read-only variables
+        shell: pwsh
+        run: |
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'repair/scripts/issue3096-historical-bulk-readback.ps1'),[ref]$tokens,[ref]$errors)
+          $reserved=@(Get-Variable | Where-Object { ($_.Options -band [System.Management.Automation.ScopedItemOptions]::Constant) -or ($_.Options -band [System.Management.Automation.ScopedItemOptions]::ReadOnly) } | Select-Object -ExpandProperty Name)
+          $assignments=$ast.FindAll({param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [System.Management.Automation.Language.VariableExpressionAst]},$true)
+          foreach($assignment in $assignments){
+            $name=$assignment.Left.VariablePath.UserPath
+            if($name -in $reserved){throw "reserved_variable_assignment: $name"}
+          }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run hermetic worklist and prevention regressions
+        run: node --test repair/scripts/issue3096-historical-bulk-plan.test.mjs
+      - name: Check scope and read-only contract
+        run: |
+          python3 - <<'PY'
+          import json,re,pathlib
+          m=json.loads(pathlib.Path('repair/manifests/issue3096-historical-backlog-inventory.json').read_text())
+          assert m['schema']=='3096-historical-backlog-inventory-v1' and m['owner_authorization_comment']==7264651050
+          rows=m['targets']; assert 0<len(rows)<=1000 and len({r['output'] for r in rows})==len({r['record_id'] for r in rows})==len(rows)
+          assert all(re.fullmatch(r'rec[A-Za-z0-9]{14}',r['record_id']) and re.fullmatch(r'rec[A-Za-z0-9]{14}',r['profile_id']) for r in rows)
+          s=pathlib.Path('repair/scripts/issue3096-historical-bulk-readback.ps1').read_text()
+          assert '$i+=50' in s and 'output_writes=0;provider_writes=0' in s and 'canonical_identity_changed' in s
+          for bad in ['-Method Post','-Method Patch','-Method Put','-Method Delete','Invoke-Sqlcmd','api.airtable.com','Write-Host $sk','Write-Output $sk']:
+              assert bad not in s
+          print('historical_bulk_plan_read_only=PASS')
+          PY
+  live-readonly-audit:
+    if: github.event_name != 'pull_request'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate Ops without revealing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            http=$(curl -sS --max-time 20 -o /tmp/issue3096-bulk-plan-ops-check.json -w '%{http_code}' -H "Authorization: Bearer $candidate" 'https://ops.chicagoshining.com/api/catalog' || true)
+            if [[ "$http" == 200 ]] && jq -e '.ok==true' /tmp/issue3096-bulk-plan-ops-check.json >/dev/null 2>&1; then
+              echo "::add-mask::$candidate"
+              echo "ISSUE3096_P0_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Approved Ops credential unavailable';exit 1
+      - name: Build SHA256 pinned immutable GET-only source loader
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os,hashlib,json,pathlib,base64
+          path=pathlib.Path('repair/scripts/issue3096-historical-bulk-readback.ps1')
+          sha=hashlib.sha256(path.read_bytes()).hexdigest()
+          manifest_path=pathlib.Path('repair/manifests/issue3096-historical-backlog-inventory.json')
+          manifest_sha=hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(x in '0123456789abcdef' for x in commit)
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path.as_posix()}'
+          manifest_url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{manifest_path.as_posix()}'
+          cmd=(
+              "$ErrorActionPreference='Stop';"
+              f"$url='{url}';"
+              "$src=[string](Invoke-WebRequest -Uri $url -Method Get -UseBasicParsing -TimeoutSec 45).Content;"
+              "$digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($src))).Replace('-','').ToLowerInvariant();"
+              f"if($digest -ne '{sha}'){{throw 'pinned_source_hash_mismatch'}};"
+              f"$manifest=[string](Invoke-WebRequest -Uri '{manifest_url}' -Method Get -UseBasicParsing -TimeoutSec 45).Content;"
+              "$mh=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($manifest))).Replace('-','').ToLowerInvariant();"
+              f"if($mh -ne '{manifest_sha}'){{throw 'pinned_manifest_hash_mismatch'}};"
+              "& ([ScriptBlock]::Create($src)) -CohortJson $manifest"
+          )
+          pathlib.Path('/tmp/issue3096-bulk-plan-ops-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          print('immutable_main_source_hash_guard=PASS')
+          PY
+      - name: Execute one bounded canonical GET-only worklist
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only HTTP 409 (Ops admitted ZERO job, another protected recovery
+          # currently owns the shell) may be retried. Never resubmit a 200/202
+          # accepted job; this is a read-only audit but other jobs may publish.
+          admitted=false
+          for admission in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/issue3096-bulk-plan-ops-start.json -w '%{http_code}' \
+              -X POST 'https://ops.chicagoshining.com/api/shell' \
+              -H "Authorization: Bearer $ISSUE3096_P0_OPS_TOKEN" -H 'Content-Type: application/json' \
+              --data-binary @/tmp/issue3096-bulk-plan-ops-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then admitted=true; break; fi
+            if [[ "$code" != 409 ]]; then
+              echo "Ops audit rejected ($code), no replay or provider action";exit 2
+            fi
+            echo "Ops shell busy: waiting for owner job without bypassing its lock"
+            sleep 12
+          done
+          if [[ "$admitted" != true ]]; then
+            echo 'Ops remained occupied; audit not executed, no retry/publish permitted';exit 2
+          fi
+          job=$(jq -er '.job.id // .jobId' /tmp/issue3096-bulk-plan-ops-start.json)
+          for attempt in $(seq 1 480); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $ISSUE3096_P0_OPS_TOKEN" \
+              "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/issue3096-bulk-plan-ops-status.json
+            state=$(jq -r '.job.status // empty' /tmp/issue3096-bulk-plan-ops-status.json)
+            if [[ "$state" == ok ]]; then
+              python3 - <<'PY'
+          import base64,gzip,json,re,pathlib
+          source=json.loads(pathlib.Path('/tmp/issue3096-bulk-plan-ops-status.json').read_text())
+          log=source.get('job',{}).get('log','')
+          matches=re.findall(r'(?m)^ISSUE3096_BULK_PLAN_READBACK=([A-Za-z0-9+/=]+)\s*$',log)
+          if len(matches)!=1: raise SystemExit('exact_readback_frame_missing')
+          obj=json.loads(gzip.decompress(base64.b64decode(matches[0],validate=True)))
+          assert obj['read_only'] is True and obj['provider_writes']==obj['output_writes']==0
+          pathlib.Path('/tmp/issue3096-bulk-plan-readback.json').write_text(json.dumps(obj))
+          PY
+              node --input-type=module - <<'JS'
+          import fs from 'node:fs';
+          import {historicalBulkPlan} from './repair/scripts/issue3096-historical-bulk-plan.mjs';
+          const m=JSON.parse(fs.readFileSync('repair/manifests/issue3096-historical-backlog-inventory.json'));
+          const r=JSON.parse(fs.readFileSync('/tmp/issue3096-bulk-plan-readback.json'));
+          const p=historicalBulkPlan(m,r.rows,{nowMs:Date.parse(r.checked_at)});
+          if(p.count!==m.targets.length||p.schedule_authorized!==false||p.provider_writes||p.output_writes)throw Error('scope_invalid');
+          fs.writeFileSync('/tmp/issue3096-bulk-plan-result.json',JSON.stringify({...p,checked_at:r.checked_at}));
+          console.log('HISTORICAL_BULK_PLAN='+JSON.stringify({checked_at:r.checked_at,count:p.count,counts:p.counts,batches:p.batches.length,schedule_authorized:false,output_writes:0,provider_writes:0}));
+          JS
+              exit 0
+            elif [[ "$state" == failed ]]; then
+              echo 'Owner-scoped read-only batch failed. No retry/publish/status operation authorized.'
+              jq -r '.job.log // ""' /tmp/issue3096-bulk-plan-ops-status.json | tail -n 12 \
+                | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g; s#https?://[^[:space:]]+#[url]#g' \
+                | grep -Ev 'Authorization:|Bearer |Setting_Value|SUPABASE_SERVICE_ROLE_KEY|ACCESS_TOKEN' | tail -n 8 || true
+              exit 3
+            fi
+            sleep 3
+          done
+          echo 'Provider-history audit incomplete or timed out; no negative-delivery claims';exit 4
+      - name: Retain per-output sanitized evidence for 30 days
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-historical-bulk-plan
+          path: |
+            /tmp/issue3096-bulk-plan-readback.json
+            /tmp/issue3096-bulk-plan-result.json
+          retention-days: 30
+          if-no-files-found: warn

@@ -1,0 +1,27 @@
+{
+  "schema": "3096-historical-backlog-inventory-v1",
+  "owner_authorization_comment": 7264651050,
+  "targets": [
+    {
+      "output": 10666,
+      "record_id": "recEKHTkZGNeZcPQl",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "slot": "2026-12-05T03:25:00Z"
+    },
+    {
+      "output": 10893,
+      "record_id": "recHe3uCIGGgfmXPm",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "Instagram",
+      "slot": "2026-12-04T10:30:00Z"
+    },
+    {
+      "output": 10894,
+      "record_id": "rechJwIvt5D2tTySi",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "Facebook",
+      "slot": "2026-12-03T10:30:00Z"
+    }
+  ]
+}

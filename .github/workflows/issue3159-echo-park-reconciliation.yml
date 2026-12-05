@@ -1,0 +1,301 @@
+name: Issue 3159 Echo Park legacy schedule reconciliation
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3159-echo-park-reconciliation-evidence.mjs'
+      - 'repair/scripts/issue3159-story11252-scheduled-probe.py'
+      - 'repair/scripts/issue3159-echo-park-reconciliation-test.py'
+      - 'repair/scripts/issue3159-echo-park-reconciliation.py'
+      - '.github/workflows/issue3159-echo-park-reconciliation.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3159-echo-park-reconciliation-evidence.mjs'
+      - 'repair/scripts/issue3159-story11252-scheduled-probe.py'
+      - 'repair/scripts/issue3159-echo-park-reconciliation-test.py'
+      - 'repair/scripts/issue3159-echo-park-reconciliation.py'
+      - '.github/workflows/issue3159-echo-park-reconciliation.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test exact live evidence contract
+        run: |
+          set -euo pipefail
+          node --check repair/scripts/issue3159-echo-park-reconciliation-evidence.mjs
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {evidence,default as worker} from './repair/scripts/issue3159-echo-park-reconciliation-evidence.mjs';
+          const profile='recF7UAn0LkMZZrWZ';
+          const items=[[11252,'recuqi61cNXruBSlf','instagram'],[11253,'recfaTw6FikZZzNg5','facebook']];
+          const l={schema:'issue3159.live-schedule-authority.v1',read_only:true,production_mutations:0,lanes:items.map(([n,id,p])=>({lane:profile+'::'+p,owner_present:false,quarantine_present:false,waiter_count:0,retention_limit_reached:false,targets:[{output_number:n,output_record_id:id,current_occupancy:false,active_or_waiting:false}]}))};
+          const f={schema:'issue3159.factory-schedule-evidence.v1',read_only:true,recent_scan:{complete:true},claims:items.map(([n,id])=>({n,id,profile,registry_present:true,request_id:null,previous_request_id:null})),groups:[]};
+          assert.equal(evidence(l,f).lanes.length,2);
+          for(const field of ['current_occupancy','active_or_waiting']){
+            const a=structuredClone(l);a.lanes[0].targets[0][field]=true;assert.throws(()=>evidence(a,f));
+          }
+          for(const field of ['owner_present','quarantine_present','retention_limit_reached']){
+            const a=structuredClone(l);a.lanes[0][field]=true;assert.throws(()=>evidence(a,f));
+          }
+          for(const field of ['request_id','previous_request_id']){
+            const b=structuredClone(f);b.claims[0][field]='request';assert.throws(()=>evidence(l,b));
+          }
+          const b=structuredClone(f);b.groups=[{target_ids:[{id:items[0][1]}]}];assert.throws(()=>evidence(l,b));
+          b.groups=[];b.recent_scan.complete=false;assert.throws(()=>evidence(l,b));
+          assert.equal((await worker.fetch(new Request('https://audit/report'),{})).status,401);
+          assert.equal((await worker.fetch(new Request('https://audit/report',{method:'POST'}),{AUDIT_TOKEN:'x'})).status,404);
+          console.log('ECHO_PARK_EVIDENCE_FIXTURES_PASS');
+          JS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test exact guarded CAS and fail-closed reconciliation
+        run: |
+          python -m pip install requests==2.32.5 python-dotenv==1.1.1
+          python repair/scripts/issue3159-echo-park-reconciliation-test.py
+  protected-read:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      evidence: ${{ steps.evidence.outputs.evidence }}
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      AUDITOR: studio-issue3159-echo-park-readonly
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Exact temporary authenticated authority and Factory read
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for status in in_progress queued pending waiting requested; do
+            runs=$(curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs?branch=main&status=$status&per_page=100")
+            jq -e '.total_count<=100' <<<"$runs" >/dev/null
+            if jq -e --argjson own "$GITHUB_RUN_ID" 'any(.workflow_runs[]; .id!=$own and .event!="pull_request" and .name!="Push on main" and .name!="Log Commit" and .name!="Log CI parts")' <<<"$runs" >/dev/null; then
+              echo 'Competing protected operation; live audit not started'
+              exit 1
+            fi
+          done
+          test -n "$CLOUDFLARE_ACCOUNT_ID" && test -n "$CLOUDFLARE_API_TOKEN"
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          PROD="$API/workers/scripts/chicagoshining-studio-api"
+          curl -fsS --max-time 25 -H "$AUTH" "$PROD/deployments" >/tmp/3159-prod-before.json
+          VERSION=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/3159-prod-before.json)
+          curl -fsS --max-time 25 -H "$AUTH" "$PROD/versions/$VERSION" >/tmp/3159-prod-version.json
+          jq -e '[.result.resources.bindings[]|select(.name=="STUDIO_SCHEDULE_RESERVATIONS" and .type=="durable_object_namespace")]|length==1' /tmp/3159-prod-version.json >/dev/null
+          BUCKET=$(jq -er '[.result.resources.bindings[]|select(.name=="STUDIO_MEDIA" and .type=="r2_bucket")|.bucket_name]|if length==1 then .[0] else empty end' /tmp/3159-prod-version.json)
+          CODE=$(curl -sS --max-time 20 -H "$AUTH" -o /tmp/3159-auditor-before.json -w '%{http_code}' "$API/workers/scripts/$AUDITOR/settings")
+          [[ "$CODE" == 404 ]] || { echo "Refusing to overwrite audit Worker: HTTP $CODE"; exit 1; }
+          TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::$TOKEN"
+          OWNED=0
+          cleanup() {
+            if [[ "$OWNED" == 1 ]]; then
+              curl -fsS --max-time 25 -X DELETE -H "$AUTH" "$API/workers/scripts/$AUDITOR" >/dev/null || return 1
+              CODE=$(curl -sS --max-time 20 -H "$AUTH" -o /tmp/3159-auditor-after.json -w '%{http_code}' "$API/workers/scripts/$AUDITOR/settings")
+              [[ "$CODE" == 404 ]] || return 1
+              OWNED=0
+            fi
+            rm -f /tmp/3159-live-metadata.json /tmp/3159-prod-version.json
+          }
+          trap 'cleanup || { echo "::error::Temporary audit Worker cleanup failed"; exit 1; }' EXIT
+          jq -n --arg token "$TOKEN" --arg bucket "$BUCKET" '{main_module:"worker.mjs",compatibility_date:"2026-10-01",bindings:[{type:"durable_object_namespace",name:"STUDIO_SCHEDULE_RESERVATIONS",class_name:"ScheduleReservationLane",script_name:"chicagoshining-studio-api"},{type:"r2_bucket",name:"STUDIO_MEDIA",bucket_name:$bucket},{type:"secret_text",name:"AUDIT_TOKEN",text:$token}]}' >/tmp/3159-live-metadata.json
+          curl -fsS --max-time 30 -X PUT -H "$AUTH" "$API/workers/scripts/$AUDITOR/content" -F 'metadata=@/tmp/3159-live-metadata.json;type=application/json' -F 'worker.mjs=@repair/scripts/issue3159-echo-park-reconciliation-evidence.mjs;type=application/javascript+module;filename=worker.mjs' -F 'issue3159-live-schedule-authority.mjs=@repair/scripts/issue3159-live-schedule-authority.mjs;type=application/javascript+module' -F 'issue3159-factory-schedule-evidence.mjs=@repair/scripts/issue3159-factory-schedule-evidence.mjs;type=application/javascript+module' >/tmp/3159-live-deploy.json
+          jq -e '.success==true' /tmp/3159-live-deploy.json >/dev/null
+          OWNED=1
+          curl -fsS --max-time 25 -X POST -H "$AUTH" -H 'Content-Type: application/json' "$API/workers/scripts/$AUDITOR/subdomain" --data '{"enabled":true,"previews_enabled":false}' >/tmp/3159-live-sub.json
+          jq -e '.success==true' /tmp/3159-live-sub.json >/dev/null
+          SUBDOMAIN=$(curl -fsS --max-time 20 -H "$AUTH" "$API/workers/subdomain" | jq -er '.result.subdomain')
+          HTTP=000
+          for attempt in $(seq 1 8); do
+            HTTP=$(curl -sS --max-time 60 -o /tmp/3159-live-schedule-report.json -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "https://$AUDITOR.$SUBDOMAIN.workers.dev/report" || true)
+            [[ "$HTTP" == 200 ]] && break
+            sleep 2
+          done
+          [[ "$HTTP" == 200 ]] || { echo "Live authority audit unavailable HTTP $HTTP"; exit 1; }
+          jq -e '.schema=="issue3159.echo-park-reconciliation-evidence.v1" and .read_only==true and .production_mutations==0 and .factory_recent_scan_complete==true and (.lanes|length)==2 and all(.lanes[]; .current_occupancy==false and .active_or_waiting==false and .owner_present==false and .quarantine_present==false and .waiter_count==0 and .retention_limit_reached==false and .factory_registry_present==true and .factory_claim_present==false and .factory_group_or_job_present==false)' /tmp/3159-live-schedule-report.json >/dev/null
+          jq -c . /tmp/3159-live-schedule-report.json
+          cleanup
+          curl -fsS --max-time 25 -H "$AUTH" "$PROD/deployments" >/tmp/3159-prod-after.json
+          [[ "$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/3159-prod-after.json)" == "$VERSION" ]]
+          echo "evidence=$(base64 -w0 /tmp/3159-live-schedule-report.json)" >> "$GITHUB_OUTPUT"
+          echo 'ISSUE3159_ECHO_PARK_EVIDENCE=PASS'
+          echo 'PRODUCTION_VERSION_UNCHANGED_AUDITOR_REMOVED=PASS'
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: issue3159-echo-park-evidence-sanitized
+          path: /tmp/3159-live-schedule-report.json
+          retention-days: 7
+
+  recover:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: protected-read
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Avoid competing main-branch protected operations
+        id: quiet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs"
+          for status in in_progress queued pending waiting requested; do
+            runs=$(curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" "$api?branch=main&status=$status&per_page=100")
+            jq -e '.total_count <= 100' <<<"$runs" >/dev/null
+            if jq -e --argjson own "$GITHUB_RUN_ID" 'any(.workflow_runs[]; .id != $own and .event != "pull_request"  and .name != "Log Commit" and .name != "Push on main" and .name != "Log CI parts")' <<<"$runs" >/dev/null; then
+              echo 'echo_park_skip=competing_main_workflow'
+              exit 1
+            fi
+          done
+          echo 'ok=true' >> "$GITHUB_OUTPUT"
+      - name: Verify exact deployed Runner and second pair proof
+        if: steps.quiet.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          statuses=$(curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" "$api/commits/124fb31441ff637ce0b60483fd7c3643815ee9c2/status")
+          runs=$(curl -fsS --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "$api/actions/runs?branch=main&event=push&status=success&per_page=100")
+          deployed=$(jq -er '[.workflow_runs[] | select(.name=="Deploy Pipeline Runner via Ops Dashboard" and .head_branch=="main" and .conclusion=="success")][0].head_sha' <<<"$runs")
+          [[ "$deployed" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --quiet --depth=1 origin "$deployed"
+          git diff --exit-code "$deployed" "$GITHUB_SHA" -- services/pipeline-runner
+          deployed_status=$(curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" "$api/commits/$deployed/status")
+          test "$(jq -r '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "pending"' <<<"$deployed_status")" = success
+          # The obsolete separate pair workflow recorded failure on this SHA.
+          # The consolidated workflow verified BOTH pairs; bind to its actual job.
+          proven=$(curl -fsS --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "$api/actions/runs/46167098212")
+          jq -e '.head_sha=="124fb31441ff637ce0b60483fd7c3643815ee9c2" and .status=="completed" and .conclusion=="success"' <<<"$proven" >/dev/null
+          jobs=$(curl -fsS --max-time 20 -H "Authorization: Bearer $GH_TOKEN" "$api/actions/runs/46167098212/jobs?per_page=100")
+          jq -e 'any(.jobs[]; .id==141047104300 and .name=="audit-second-pair" and .status=="completed" and .conclusion=="success")' <<<"$jobs" >/dev/null
+          test "$(jq -r '[.statuses[] | select(.context=="production/issue3159-story11202-pair-probe")][0].state // "pending"' <<<"$statuses")" = success
+      - name: Verify scheduler still minute-only before exact recovery
+        if: steps.quiet.outputs.ok == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          PYTHONPATH=repair/scripts python - <<'PY'
+          from issue3159_cron_containment import call,schedules
+          assert schedules(call('GET'))==['* * * * *']
+          print('story3159_pre_crons=minute_only')
+          PY
+      - name: Exact one-shot Echo Park reconciliation and recovery through protected Ops
+        if: steps.quiet.outputs.ok == 'true'
+        shell: bash
+        env:
+          EVIDENCE: ${{ needs.protected-read.outputs.evidence }}
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          evidence=os.environ['EVIDENCE']
+          assert re.fullmatch(r'[A-Za-z0-9+/=]{1,16000}',evidence)
+          names=['issue3159-story11252-scheduled-probe.py','issue3159-echo-park-reconciliation.py']
+          command=("$ErrorActionPreference='Stop';"
+            f"$env:ISSUE3159_LA_SCHEDULE_EVIDENCE='{evidence}';"
+            "$tmp=Join-Path $env:TEMP ('issue3159-echo-park-'+[guid]::NewGuid().ToString('N'));"
+            "New-Item -ItemType Directory -Path $tmp | Out-Null;try{")
+          for name in names:
+              source=Path('repair/scripts')/name
+              expected=hashlib.sha256(source.read_bytes()).hexdigest()
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+              command+=(f"$file=Join-Path $tmp '{name}';"
+                f"Invoke-WebRequest -Uri '{url}' -OutFile $file -UseBasicParsing -TimeoutSec 55;"
+                f"if((Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};")
+          command+=("& python (Join-Path $tmp 'issue3159-echo-park-reconciliation.py');"
+            "if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          job=''
+          for attempt in $(seq 1 1); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 5
+          done
+          [[ -n "$job" ]] || { echo "echo_park_skip=ops_busy"; exit 1; }
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 240); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          out=job.get('log','')
+          lines=out.splitlines()
+          skips=[line for line in lines if re.fullmatch(r'SWEEP3159_SKIP=[a-z_]+',line)]
+          if job['status']=='ok' and len(skips)==1 and not any(line.startswith('STORY3159_ACCEPTED_ONCE=') for line in lines):
+              print(skips[0]); raise SystemExit('exact_recovery_not_performed')
+          for line in lines:
+              if re.fullmatch(r'STORY3159_ERROR=[A-Za-z_]+',line) or line=='STORY3159_ACCEPTED_ONCE=recp4apT5iDDfphbh' or line.startswith('STORY3159_LEGACY_RECONCILIATION='):
+                  print(line)
+              elif re.fullmatch(r'STORY3159_(AUDIO|GOVERNOR|PROOF)=\{.*\}',line):
+                  print(line)
+          if job['status']!='ok': raise SystemExit('exact_story_probe_incomplete_no_automatic_retry')
+          proofs=[line for line in lines if line.startswith('STORY3159_PROOF=')]
+          assert len(proofs)==1
+          proof=json.loads(proofs[0].split('=',1)[1])
+          assert proof['output']==11252 and proof['circuit']=='closed'
+          assert proof['outputs']==[11252,11253] and proof['sibling_records_unchanged']==4 and proof['publication_fence_preserved'] and proof['approval_required'] and proof['submissions']==1
+          assert set(proof['media'])=={'11252','11253'} and all(v['frames']==300 and v['render_job'].startswith('job-') for v in proof['media'].values())
+          PY
+      - name: Verify final scheduler remains minute-only
+        if: always() && steps.quiet.outputs.ok == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          PYTHONPATH=repair/scripts python - <<'PY'
+          from issue3159_cron_containment import call,schedules
+          assert schedules(call('GET'))==['* * * * *']
+          print('story3159_post_crons=minute_only')
+          PY
+

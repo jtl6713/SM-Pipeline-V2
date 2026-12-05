@@ -4,6 +4,7 @@ on:
     paths:
       - 'apps/studio-api/quality-native-*.mjs'
       - 'apps/studio-api/quality-factory-handoff*.mjs'
+      - 'apps/studio-api/quality-gallery-handoff-3743*.mjs'
       - 'apps/studio-api/scheduling-approval-preflight.mjs'
       - 'apps/studio-api/worker.js'
       - 'services/pipeline-runner/studio_produce/quality_native_media_rebuild.py'
@@ -23,7 +24,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test apps/studio-api/quality-native-media-rebuild.test.mjs apps/studio-api/quality-native-review-repair.test.mjs apps/studio-api/quality-factory-handoff.test.mjs apps/studio-api/quality-factory-handoff-cron.test.mjs apps/studio-api/scheduling-approval-preflight.test.mjs
+      - run: node --test apps/studio-api/quality-native-media-rebuild.test.mjs apps/studio-api/quality-native-review-repair.test.mjs apps/studio-api/quality-factory-handoff.test.mjs apps/studio-api/quality-factory-handoff-cron.test.mjs apps/studio-api/scheduling-approval-preflight.test.mjs apps/studio-api/quality-gallery-handoff-3743.test.mjs apps/studio-api/factory-profile-quality-census.test.mjs apps/studio-api/factory-home-native-review-parity-3743.test.mjs
   runner:
     runs-on: ubuntu-latest
     timeout-minutes: 6

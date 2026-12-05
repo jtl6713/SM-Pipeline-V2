@@ -427,3 +427,37 @@ test("failed census excludes terminal retired held Stories without erasing histo
   assert.match(FAILED_OUTPUT_FORMULA,/\{Publish_Status\}="Failed"/);
   assert.match(FAILED_OUTPUT_FORMULA,/\{IG_Carousel_Error_Message\}/);
 });
+
+
+test("#3466 deterministic TTD0 dependencies cannot enter the generic retry healer", () => {
+  for (const stage of ["TTD0_ROUTE", "TTD0_ASSETS"]) {
+    for (const count of [0, 1, 701]) {
+      const row = record("recRoute", {
+        Platform: "TikTok", Publish_Status: "Failed", Review_Status: "Approved",
+        Auto_Publish_Enabled: true, TikTok_Draft_Status: "Retry Pending",
+        Publish_Error_Stage: stage, Publish_Attempt_Count: count,
+        Publish_Retry_Eligible: true,
+      });
+      assert.equal(failedOutputRetryGate(row), "tiktok_asset_repair_required");
+      const item = describeFailedOutput(row);
+      assert.equal(item.recovery, "needs_attention");
+      assert.equal(item.signature, stage === "TTD0_ROUTE" ? "QA-TT-MISSING-ROUTE-v1" : "QA-TT-ASSET-REPAIR-REQUIRED");
+      assert.match(item.action, /Becky and Quality Agent/);
+      assert.match(item.action, /no generic retry/);
+      assert.equal(row.fields.Publish_Attempt_Count, count);
+    }
+  }
+  assert.equal(failedOutputRetryGate(record("recParked", {
+    Platform: "TikTok", TikTok_Draft_Status: "Needs Asset Repair",
+  })), "tiktok_asset_repair_required");
+  assert.equal(failedOutputRetryGate(record("recTransient", {
+    Platform: "TikTok", Publish_Error_Stage: "TTD0_VIDEO_ASSET",
+    TikTok_Draft_Status: "Retry Pending", Publish_Attempt_Count: 1,
+  })), null);
+  assert.equal(failedOutputRetryGate(record("recHold", {
+    Platform: "TikTok", Publish_Error_Stage: "TTD0_ROUTE", Do_Not_Publish: true,
+  })), "publication_held");
+  assert.equal(failedOutputRetryGate(record("recPosted", {
+    Platform: "TikTok", Publish_Error_Stage: "TTD0_ROUTE", Platform_Post_ID: "existing",
+  })), "publication_evidence");
+});

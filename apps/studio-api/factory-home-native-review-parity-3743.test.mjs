@@ -1,0 +1,47 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readHomeFactoryReviewInventory,projectHomeFactoryReviewInventory,airtableShapedOutputFromSupabase} from "./supabase-pipeline-reads.mjs";
+import {evaluateReviewPackage,formalFactoryApprovalReady} from "./review-package-readiness.mjs";
+import {homeAwaitingApprovalVisible,homeOutputContribution} from "./profile-summary-classification.mjs";
+import {factoryDashboardEvidence} from "./home-dashboard-v2-projection.mjs";
+import {partitionFactoryLanes} from "./factory-desk.mjs";
+const p={airtable_record_id:"recAAAAAAAAAAAAAA",output_number:11033,platform:"Instagram",studio_output_type:"Carousel",platform_output_type:"Instagram Carousel",output_status:"Ready for Review",review_status:null,render_status:"Native Photo Route",publish_status:"Not Ready",do_not_publish:false,auto_publish_enabled:false,selected_clip_count:2,output_caption:"Chicago",thumbnail_url:"https://media.chicagoshining.com/studio/previews/test/cover.jpg",studio_preview_url:"https://media.chicagoshining.com/studio/previews/test/slide1.jpg"};
+const slide=i=>({current_order:i,deleted_from_carousel:false,fields:{"Platform Output":[p.airtable_record_id],PO_Output_ID:[p.output_number],"Final Image URL":"https://media.chicagoshining.com/studio/previews/test/slide"+i+".jpg"}});
+const shaped=()=>airtableShapedOutputFromSupabase(p);
+const mapped={id:p.airtable_record_id,output_id:p.output_number,kind:"output",platform:p.platform,output_status:p.output_status,review_status:p.review_status,render_status:p.render_status,publish_status:p.publish_status,studio_state:"Ready for Review",do_not_publish:false,auto_publish_enabled:false,output_caption:p.output_caption,selected_clip_count:2,studio_output_type:p.studio_output_type,thumbnail_url:p.thumbnail_url,studio_preview_url:p.studio_preview_url};
+test("draft-only gallery never enters actionable approval count despite historical approval receipt",async()=>{
+ const rows=[slide(1),slide(2)];
+ for(const row of rows)row.fields.SM_Native_Gallery_Draft_Repair_2294={publishing_authorized:false,final_creative_approved:false};
+ const inventory=await readHomeFactoryReviewInventory({},[p],{read:async()=>rows});
+ const record=projectHomeFactoryReviewInventory(shaped(),inventory);
+ const readiness=evaluateReviewPackage(record);
+ assert.equal(readiness.reason,"native_slide_inventory_unverified");
+ assert.equal(formalFactoryApprovalReady(record,readiness),false);
+ const card={...mapped,review_package_ready:false,factory_review_block_reason:readiness.reason,stuck_kind:"review_package_incomplete",stuck_class:"code_bug",lane:"stuck"};
+ assert.equal(homeOutputContribution(card).awaiting_approval,0);
+ assert.equal(factoryDashboardEvidence(card).stage,"Blocked review package");
+ const desk=partitionFactoryLanes([card]);
+ assert.equal(desk.summary.needs_eyes,0);
+ assert.equal(desk.summary.manual,1);
+});
+test("a genuinely verified current gallery is still counted; unavailable inventory cannot become a verified zero",async()=>{
+ const inv=await readHomeFactoryReviewInventory({},[p],{read:async()=>[slide(1),slide(2)]});
+ assert.equal(formalFactoryApprovalReady(projectHomeFactoryReviewInventory(shaped(),inv)),true);
+ assert.equal(homeAwaitingApprovalVisible(mapped),true);
+ await assert.rejects(readHomeFactoryReviewInventory({},[p],{read:async()=>{throw Error("unavailable")}}),/inventory unavailable/);
+ const missing=await readHomeFactoryReviewInventory({},[p],{read:async()=>[]});
+ assert.equal(missing.get(p.airtable_record_id).verified,false);
+});
+test("explicit wrong-location replacement remains a repair, not a technical media pass",()=>{
+ const record=shaped();
+ record.fields.SM_NYC_Creative_Copy_Repair_20261122={factory_reapproval_required:true,media_replacement_in_progress:true};
+ record.fields.SM_NYC_Sibling_Visual_QA_Hold_20261122={source_replacement_required:true};
+ const readiness=evaluateReviewPackage(record);
+ assert.equal(readiness.reason,"creative_source_replacement_pending");
+ assert.equal(formalFactoryApprovalReady(record),false);
+ const row={...mapped,factory_review_block_reason:readiness.reason};
+ assert.equal(homeAwaitingApprovalVisible(row),false);
+ assert.equal(factoryDashboardEvidence(row).stage,"Repair / revision indicated");
+ record.fields.SM_NYC_Creative_Copy_Repair_20261122.media_replacement_in_progress=false;
+ assert.equal(formalFactoryApprovalReady(record),true);
+});

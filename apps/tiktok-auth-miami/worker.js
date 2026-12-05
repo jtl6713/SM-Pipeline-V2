@@ -1309,6 +1309,10 @@ async function publicStatus(env) {
         tokens?.refresh_token,
       ),
 
+    // Inbox MEDIA_UPLOAD requires upload authorization, not direct publish or analytics.
+    inbox_draft_scopes_granted:
+      ["user.info.basic", "video.upload"].every((scope) => scopes.includes(scope)),
+
     required_scopes_granted:
       [
         "user.info.basic",

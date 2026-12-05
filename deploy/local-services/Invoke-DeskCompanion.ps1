@@ -248,6 +248,15 @@ if ($rank -lt 2) {
     exit 0
 }
 
+# #3498: start the separately staged private listener only if installed.
+# Its own launcher validates its manifest, refuses occupied/unknown ports,
+# and never stops either renderer or the legacy public frame listener.
+$privateFrame = Join-Path $PipelineRoot 'Services\Frame_Extractor_Private\start-private-frame.py'
+if (Test-Path -LiteralPath $privateFrame -PathType Leaf) {
+    & python.exe $privateFrame --start-only
+    if ($LASTEXITCODE -ne 0) { Write-Warning 'Private frame listener not verified; legacy listener unchanged.' }
+}
+
 $didStart = $false
 if ($down.Count -eq 0) {
     Write-Host 'All public health probes passed.'

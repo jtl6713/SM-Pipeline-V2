@@ -210,3 +210,15 @@ test("canonical state is rechecked after source bytes and before private cache w
   }),/SOURCE_CHANGED_OR_UNVERIFIED/);
   assert.equal(STUDIO_MEDIA.counts.put,0);
 });
+
+test("exact approved held Grand Central remains privately reviewable without expanding other publishing states",async()=>{
+ const id="recgeicEbdlbmQiv5",s=issue2618PreviewSpec(id),x=row(id);
+ Object.assign(x,{output_status:"Approved for Publishing",review_status:"Approved",publish_status:"Ready to Schedule",publish_hold_reason:"Issue #2618 media QA: Grand Central Whispering Gallery outputs use outdoor autumn / Central Park imagery, not Grand Central; platform output caption missing, and Story #10837 reuses the longer Reel preview. Replace images, fix captions and Story duration before formal review.",render_total_frames:900,studio_preview_url:null,auto_publish_enabled:true,scheduled_post_date:"2026-12-13T08:31:00Z",studio_scheduled_at:"2026-12-13T08:31:00Z"});
+ Object.assign(x.error_messages,{SM_Factory_Supabase_Approval_Receipt:{request_id:"62fab678-0133-42d3-ba62-52e998cbc243",actor_provenance:"authenticated_factory_submission",output_record_id:id,profile_record_id:"recgtK8Z7eNADNtVy"},Studio_3466_Creative_Repair_Staging_v1:{sha256:s.sha256,technical_verified:true,publishing_authorized:false}});
+ assert.equal(issue2618PreviewEligible(x,s),true);
+ for(const patch of [{publish_hold_reason:null},{scheduled_post_date:"2026-12-14T08:31:00Z"},{studio_preview_url:"https://example.invalid/wrong"},{render_total_frames:899},{published_at:"2026-12-01T00:00:00Z"},{platform_post_url:"https://example.invalid/post"},{airtable_record_id:ids[0]}])assert.equal(issue2618PreviewEligible({...x,...patch},s),false);
+ for(const k of ["SM_Factory_Supabase_Approval_Receipt","Studio_3466_Creative_Repair_Staging_v1"]){const y=structuredClone(x);delete y.error_messages[k];assert.equal(issue2618PreviewEligible(y,s),false);}
+ const STUDIO_MEDIA=makeStorage();
+ const result=await serveIssue2618ReviewPreview({env:{STUDIO_MEDIA},outputId:id,readRows:async()=>[x],fetchVideo:async()=>new Response(new Uint8Array(s.bytes),{headers:{"Content-Type":"video/mp4"}}),digest:async()=>s.sha256,request:new Request("https://studio.chicagoshining.com/api/factory/outputs/"+id+"/preview",{headers:{Range:"bytes=0-0"}})});
+ assert.equal(result.status,206);assert.equal(result.headers.get("Cache-Control"),"private, no-store");assert.equal(result.headers.get("Content-Range"),"bytes 0-0/"+s.bytes);
+});

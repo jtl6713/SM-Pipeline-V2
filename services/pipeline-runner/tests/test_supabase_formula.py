@@ -384,3 +384,26 @@ def test_issue2593_media_view_filter_is_not_double_wrapped_in_runner_queries():
     assert "&and=(and=" not in existing
     inline = attach_formula_filter("media_assets?select=*", "or=(asset_role.eq.Music,asset_role.eq.Logo)")
     assert "&or=(" in inline and "&and=(or=" not in inline
+
+
+def test_a2_media_duplicate_formulas_preserve_exact_filename_and_numeric_size():
+    from a2.dedupe import intake_duplicate_formulas
+    from airtable.constants import MEDIA_ASSETS_TABLE
+
+    checks = intake_duplicate_formulas("drive123", "Geneva Illinois 01.jpg", 4832107)
+    assert [reason for _, reason in checks] == ["drive_id", "name_size"]
+    assert formula_to_postgrest_filter(MEDIA_ASSETS_TABLE, checks[0][0]) == (
+        "google_drive_file_id.eq.drive123"
+    )
+    translated = formula_to_postgrest_filter(MEDIA_ASSETS_TABLE, checks[1][0])
+    assert translated == "and(asset_name.eq.Geneva Illinois 01.jpg,file_size_bytes.eq.4832107)"
+    assert attach_formula_filter("media_assets?select=airtable_record_id&limit=1", translated) == (
+        "media_assets?select=airtable_record_id&limit=1"
+        "&and=(asset_name.eq.Geneva%20Illinois%2001.jpg,file_size_bytes.eq.4832107)"
+    )
+    for invalid in ("-1", "1.5", "9223372036854775808"):
+        assert formula_to_postgrest_filter(
+            MEDIA_ASSETS_TABLE, "{File_Size_Bytes}=" + invalid
+        ) is None
+    assert formula_to_postgrest_filter(PLATFORM_OUTPUTS_TABLE, "{File_Size_Bytes}=123") is None
+    assert formula_to_postgrest_filter(MEDIA_ASSETS_TABLE, "{Unrelated_Number}=123") is None

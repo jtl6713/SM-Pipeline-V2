@@ -4,6 +4,30 @@ from typing import Any
 
 
 TIKTOK_DUPLICATE_SLIDES = "QA-TT-DUPLICATE-SLIDES"
+TIKTOK_MISSING_ROUTE = "QA-TT-MISSING-ROUTE-v1"
+
+
+def detect_tiktok_missing_route(
+    *, photo_route: bool, video_route: bool,
+) -> dict[str, Any] | None:
+    """Classify deterministic TTD0 route failure without granting rearm authority."""
+    if photo_route or video_route:
+        return None
+    return {
+        "id": TIKTOK_MISSING_ROUTE,
+        "platform": "TikTok",
+        "stage": "TTD0_ROUTE",
+        "action": "verify_and_restore_exact_approved_asset_route",
+        "auto_repair_safe": False,
+        "requires": [
+            "fresh_canonical_output_and_approval",
+            "exact_approved_ordered_assets",
+            "validated_route_metadata_and_media_bytes",
+            "provider_and_fence_reconciliation",
+            "explicit_fenced_rearm_preserving_attempt_history",
+        ],
+    }
+
 PROMOTED_PROFILE_DRIFT = "QA-PROMOTED-PROFILE-DRIFT"
 
 
@@ -304,7 +328,9 @@ def reconcile_ig_stale_upload(
 
 STALLED_PENDING_CROPS = "QA-PRODUCTION-STALLED-PENDING-CROPS-v1"
 CREATIVE_IMAGE_ADVISORY = "QA-CREATIVE-IMAGE-ADVISORY-v1"
-PENDING_CROP_STALL_SECONDS = 30 * 60
+# Interactive crop preparation: detect two minutes without canonical transfer progress.
+# This is a detection threshold only, not a lease timeout or permission to replay.
+PENDING_CROP_STALL_SECONDS = 2 * 60
 
 
 def detect_stalled_pending_crops(
@@ -386,3 +412,34 @@ def creative_image_advisory(*, evidence: list[str] | None) -> dict[str, Any] | N
         "blocks_approval": False,
         "action": "return_to_production_for_refinement",
     }
+
+
+A3_HISTORICAL_FRESH_VISUAL = "QA_A3_FRESH_VISUAL_3462"
+
+
+def detect_a3_historical_classification(record: dict[str, Any]) -> dict[str, Any] | None:
+    """Owner policy: replace stale AI classification with one fresh visual result.
+
+    Detection does not grant provider-call authority. The A3 durable ledger must
+    prove no active/ambiguous new attempt and persist the one-shot intent before
+    any provider call. Policy rejections and screening holds never qualify.
+    No source/profile reassignment, eligibility promotion or publication.
+    """
+    from a3.fresh_recovery import eligible
+    if not eligible(record):
+        return None
+    return {
+        "id": A3_HISTORICAL_FRESH_VISUAL,
+        "stage": "A3",
+        "record_id": record.get("id"),
+        "action": "fresh_visual_classification_replace_ai_descriptors",
+        "requires": ["fresh_canonical_identity", "normal_mode", "durable_one_shot_claim",
+                     "actual_visual_evidence", "durable_result", "canonical_readback"],
+        "auto_repair_safe": False,
+    }
+
+
+# A3 receipt commit failure: embedded image metadata may contain UTF-16 NULs.
+# The A3 processor normalizes classification evidence before saving and replaying
+# receipts; replay the existing result rather than paying for another AI call.
+A3_EMBEDDED_NUL_RECEIPT = "QA_A3_EMBEDDED_NUL_RECEIPT_3462"
