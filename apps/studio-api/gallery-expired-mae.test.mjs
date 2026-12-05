@@ -17,7 +17,7 @@ function fixture(x,{fenced=false,ledger=true,wrongChild=false,wrongOwner=false,n
  let slides=x.slides.map((v,i)=>({airtable_record_id:v.id,current_order:i+1,deleted_from_carousel:false,ig_child_container_id:v.child,fields:{"Platform Output":[x.rid],PO_Output_ID:[x.n],"Slide Number":i+1,"Final Image URL":clips(x)[i].url,Asset_4x5_Public_URL:clips(x)[i].url,Asset_4x5_Public_Status:"Ready","Review Status":"Final Approved",Shared_Asset_Approved:true,Asset_4x5_File_URL:"https://drive.google.com/file/d/"+v.drive+"/view",...(x.reconstruct?{}:{"Google Drive File ID":v.drive,Asset_Family_Key:v.family}),...(v.child?{IG_Child_Container_ID:v.child,IG_Child_Container_Status:"IN_PROGRESS"}:{})}}));
  if(wrongChild)slides[0].ig_child_container_id="unexpected";
  const assets=x.slides.map(v=>({airtable_record_id:v.family,active:true,do_not_use:false,asset_status:"Available",google_drive_file_id:v.drive,metadata:{rights_status:"Owned",content_profile_airtable_id:wrongOwner?"wrong":x.profile}}));
- const lane=()=>({ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:x.profile,platform:x.platform.toLowerCase()},lock:{},recent_reservations:committed&&ledger?[{reservation_id:p.reservation_id,platform_output_record_id:x.rid,fencing_generation:7,output_type:x.type,content_item_id:x.item,scheduled_iso:p.scheduled_for,committed_timestamp:new Date(now()+1).toISOString()}]:noPrior?[]:[{reservation_id:x.rid+"::old",platform_output_record_id:x.rid,fencing_generation:1,output_type:x.type,content_item_id:x.item,scheduled_iso:x.slot,committed_timestamp:new Date(Date.parse(x.slot)-60000).toISOString()}]});
+ const lane=()=>({ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:x.profile,platform:x.platform.toLowerCase()},lock:{},recent_reservations:committed&&ledger?[{reservation_id:p.reservation_id,platform_output_record_id:x.rid,fencing_generation:7,output_type:x.type,content_item_id:x.item,scheduled_iso:p.scheduled_for,committed_timestamp:new Date(now()+1).toISOString()}]:noPrior?[]:[{reservation_id:x.rid+"::old",platform_output_record_id:x.rid,fencing_generation:1,output_type:x.prior_type??x.type,content_item_id:x.item,scheduled_iso:x.slot,committed_timestamp:new Date(Date.parse(x.slot)-60000).toISOString()}]});
  const deps={read:async()=>structuredClone(e),readLane:async()=>lane(),claim:async()=>true,release:async()=>{},lock:fn=>fn(),fence:async()=>fenced,enabled:()=>true,verifyBytes:async()=>true,
  rest:async(q,o)=>{if(q.startsWith("carousel_slides?"))return structuredClone(slides);if(q.startsWith("media_assets?"))return structuredClone(assets);if(!q.startsWith("rpc/"))return [];const {p_expected_bag,p_phase,p_receipt}=o.body;assert.deepEqual(p_expected_bag,e.row.error_messages);phases.push(p_phase);
  const r=e.row;
@@ -31,11 +31,11 @@ function fixture(x,{fenced=false,ledger=true,wrongChild=false,wrongOwner=false,n
  const plan=await cbs.plan({token:{platform_output_record_id:x.rid,owner_operation_id},reservation_id,fencing_generation,expired_gallery_prior_verified:true,occupied_reservations:[]});await cbs.write(plan,{});assert.equal(e.row.publish_retry_eligible,false);assert.equal(e.row.auto_publish_enabled,false);await cbs.verify();committed=true;return {atomic_schedule:true,commit:true,reservation_id,fencing_generation};}};
  return {deps,phases,get:()=>e};
 }
-test("exact four, 16 slides, all reconstructed, original flags and remote IDs",()=>{assert.equal(GALLERY_EXPIRED_SCOPE.length,4);assert.equal(GALLERY_EXPIRED_SCOPE.reduce((n,x)=>n+x.count,0),20);assert.equal(GALLERY_EXPIRED_SCOPE.filter(x=>x.reconstruct).length,0);
+test("exact six, 32 slides, original flags and remote IDs",()=>{assert.equal(GALLERY_EXPIRED_SCOPE.length,6);assert.equal(GALLERY_EXPIRED_SCOPE.reduce((n,x)=>n+x.count,0),32);assert.equal(GALLERY_EXPIRED_SCOPE.filter(x=>x.reconstruct).length,0);
  assert.equal(galleryExpiredEntry(make(GALLERY_EXPIRED_SCOPE[1]),Date.parse("2026-12-02T15:27:47.917Z")).reason,"gallery_expired_original_slot_or_proof_changed");
  for(const x of GALLERY_EXPIRED_SCOPE){assert.equal(galleryExpiredEntry(make(x),now()).ok,true);for(const change of [e=>e.row.output_number++,e=>e.row.error_messages.Platform_Media_ID="known",e=>e.row.publish_hold_reason="owner",e=>e.row.error_messages.Publish_Locked_By="active",e=>e.row.auto_publish_enabled=false,e=>e.row.error_messages.IG_Carousel_Parent_Container_ID="changed"]){const e=make(x);change(e);assert.equal(galleryExpiredEntry(e,now()).ok,false);}}
 });
-test("all four exact packages archive only after matching committed ledger",async()=>{for(const x of GALLERY_EXPIRED_SCOPE){const f=fixture(x);const o=await recoverGalleryExpiredMae({},x.rid,{horizonDays:30,now},f.deps);assert.equal(o.rescheduled,true);assert.deepEqual(f.phases,["reserve","finalize"]);assert.equal(f.get().row.error_messages.Publish_Attempt_Count??null,x.attempts);assert.equal(f.get().row.error_messages.Studio_Publish_Dispatch_Count,x.dispatch_count);}});
+test("all six exact packages archive only after matching committed ledger",async()=>{for(const x of GALLERY_EXPIRED_SCOPE){const f=fixture(x);const o=await recoverGalleryExpiredMae({},x.rid,{horizonDays:30,now},f.deps);assert.equal(o.rescheduled,true);assert.deepEqual(f.phases,["reserve","finalize"]);assert.equal(f.get().row.error_messages.Publish_Attempt_Count??null,x.attempts);assert.equal(f.get().row.error_messages.Studio_Publish_Dispatch_Count,x.dispatch_count);}});
 test("fence, changed child, wrong source or ambiguous commit never rearm",async()=>{for(const opts of [{fenced:true},{wrongChild:true},{wrongOwner:true},{ledger:false}]){const x=GALLERY_EXPIRED_SCOPE[0],f=fixture(x,opts);const o=await recoverGalleryExpiredMae({},x.rid,{horizonDays:30,now},f.deps);assert.equal(o.rescheduled,undefined);assert.equal(f.get().row.publish_retry_eligible,opts.ledger===false?false:x.retry);assert.equal(f.get().row.auto_publish_enabled,opts.ledger===false?false:true);assert.deepEqual(f.phases,opts.ledger===false?["reserve"]:[]);}});
 
 test("original explicit FB mode is preserved, absent or conflicting mode fails closed",()=>{for(const x of GALLERY_EXPIRED_SCOPE.filter(v=>v.platform==="Facebook")){assert.equal(galleryExpiredEntry(make(x),now()).ok,true);for(const change of [r=>r.fb_image_publish_mode=null,r=>r.fb_image_publish_mode="Slideshow Reel",r=>r.fb_resolved_publish_mode="Slideshow Reel",r=>r.studio_output_type="Reel"]){const e=make(x);change(e.row);assert.equal(galleryExpiredEntry(e,now()).ok,false);}}});
@@ -83,14 +83,14 @@ test("approved gallery byte proof works without AbortSignal.timeout and retains 
 test("exact three absent-ledger galleries recover; known prior, wrong lane and quarantine fail closed",async()=>{
  for(const x of GALLERY_EXPIRED_SCOPE){
   const f=fixture(x,{noPrior:true});const lane=await f.deps.readLane();
-  assert.equal(galleryExpiredBooking(f.get(),lane).ok,!x.old_historical);
+  assert.equal(galleryExpiredBooking(f.get(),lane).ok,!(x.old_historical||x.prior_type));
   assert.equal(galleryExpiredBooking(f.get(),{...lane,recent_reservations:null}).ok,false);
   assert.equal(galleryExpiredBooking(f.get(),{...lane,active_reservation:{committed:false}}).ok,false);
   assert.equal(galleryExpiredBooking(f.get(),{...lane,quarantine:{reason:"unknown"}}).ok,false);
   assert.equal(galleryExpiredBooking(f.get(),{...lane,lock:{owner_operation_id:"other"}}).ok,false);
   assert.equal(galleryExpiredBooking(f.get(),{...lane,recent_reservations:[{platform_output_record_id:x.rid,scheduled_iso:"wrong"}]}).ok,false);
   const out=await recoverGalleryExpiredMae({},x.rid,{horizonDays:30,now},f.deps);
-  assert.equal(out.rescheduled,!x.old_historical||undefined);assert.deepEqual(f.phases,x.old_historical?[]:["reserve","finalize"]);
+  assert.equal(out.rescheduled,!(x.old_historical||x.prior_type)||undefined);assert.deepEqual(f.phases,(x.old_historical||x.prior_type)?[]:["reserve","finalize"]);
  }
 });
 
@@ -106,7 +106,7 @@ test("one exact gallery read failure cannot suppress the other approved candidat
  })});
  assert.equal(out.candidates.length,3);
  assert.deepEqual(out.reasons[0],{output:broken.n,reason:"gallery_expired_exact_read_unavailable"});
- assert.ok(out.candidates.every(c=>!c.x.old_historical));
+ assert.ok(out.candidates.every(c=>!(c.x.old_historical||c.x.prior_type)));
 });
 test("one prewrite refusal can advance siblings; pending and uncertain commits cannot",()=>{
  const g={state:"bound"};
@@ -116,7 +116,7 @@ test("one prewrite refusal can advance siblings; pending and uncertain commits c
 });
 
 test("released lock's retained unrelated committed reservation is idle, not a live owner",async()=>{
- for(const x of GALLERY_EXPIRED_SCOPE.filter(x=>!x.old_historical)){
+ for(const x of GALLERY_EXPIRED_SCOPE.filter(x=>!(x.old_historical||x.prior_type))){
   const f=fixture(x,{noPrior:true}),lane=await f.deps.readLane();
   const other="recAAAAAAAAAAAAAA",rid=other+"::completed-operation";
   const active={reservation_id:rid,platform_output_record_id:other,content_profile_id:x.profile,platform:x.platform.toLowerCase(),fencing_generation:17,state:"Released",committed:true};
@@ -131,3 +131,5 @@ test("released lock's retained unrelated committed reservation is idle, not a li
   assert.equal(galleryExpiredBooking(f.get(),{...released,quarantine:{reason:"ambiguous"}}).ok,false);
  }
 });
+
+test("expired immediate legacy output types require exact prior receipt and never admit absent ledger",async()=>{for(const x of GALLERY_EXPIRED_SCOPE.filter(x=>x.prior_type)){const f=fixture(x),l=await f.deps.readLane();assert.equal(galleryExpiredPrior(f.get(),l).prior_output_type,x.prior_type);assert.equal(galleryExpiredPrior(f.get(),{...l,recent_reservations:[{...l.recent_reservations[0],output_type:x.type}]}),null);assert.equal(galleryExpiredBooking(f.get(),{...l,recent_reservations:[]}).ok,false);}});
