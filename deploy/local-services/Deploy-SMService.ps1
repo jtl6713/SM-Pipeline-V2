@@ -11,6 +11,7 @@
     [switch]$Yes,
     [switch]$RemotionControlledBootstrap,
     [switch]$RemotionInitialCredentialBootstrap,
+    [string]$RemotionTerminalHandoffScript = '',
 
     [string]$PipelineRoot = 'D:\Content Creation\ChicagoShining Pipeline',
 
@@ -629,7 +630,13 @@ function Assert-RemotionDeploymentDrain {
         $n=$h.$k
         if (($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0) { throw 'legacy renderer not idle' }
     }
-    if (@($h.remotionJobs).Count -ne 0) { throw 'legacy in-memory consumer jobs remain; preserve listener' }
+    if ($RemotionTerminalHandoffScript) {
+        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or $h.version -ne '2026-12-02-3498-private-housekeeping-v1' -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
+        $rendererRoot=Join-Path $PipelineRoot 'Services\Remotion_Renderer'
+        $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
+        & python $RemotionTerminalHandoffScript verify --renderer $rendererRoot --runner $handoffRunner
+        if ($LASTEXITCODE -ne 0) { throw 'durable terminal handoff not verified before stop' }
+    } elseif (@($h.remotionJobs).Count -ne 0) { throw 'legacy in-memory consumer jobs remain; preserve listener' }
     # Parent wrapper holds the runner lease; confirm it has not expired.
     $runnerRoot=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
     $lines=@(Get-Content -LiteralPath (Join-Path $runnerRoot '.env') | Where-Object {$_ -match '^\s*PIPELINE_RUNNER_SHARED_SECRET\s*='})
@@ -638,7 +645,7 @@ function Assert-RemotionDeploymentDrain {
     $snapshot=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/admin/workload' -Headers @{'X-Pipeline-Secret'=$key} -TimeoutSec 10
     $counts=Get-RunnerDeploymentDrainCounts $snapshot $false
     if (@($counts.Values | Where-Object {$_ -ne 0}).Count -ne 0) { throw 'runner workloads not drained' }
-    Write-Host 'REMOTION3498_PRESTOP_PASS=public_admission_fenced_runner_drained_empty_job_map'
+    if ($RemotionTerminalHandoffScript) { Write-Host 'REMOTION2846_PRESTOP_PASS=terminal_handoff_verified' } else { Write-Host 'REMOTION3498_PRESTOP_PASS=public_admission_fenced_runner_drained_empty_job_map' }
 }
 
 function Stop-LocalService {
@@ -1231,6 +1238,12 @@ try {
                     $h.cleanup.cleanupAuthorizationConfigured -ne $true -or $h.admissionFence.version -ne 1 -or
                     $h.admissionFence.admissionClosed -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0){throw 'private housekeeping first boot unverified'}
             }
+        }
+
+        if ($Service -eq 'remotion-renderer' -and $RemotionTerminalHandoffScript) {
+            $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
+            & python $RemotionTerminalHandoffScript readback --renderer $RuntimeRoot --runner $handoffRunner
+            if ($LASTEXITCODE -ne 0) { throw 'new runtime terminal status handoff not verified' }
         }
 
         Write-Step '8/8  Record exact deployed Git commit'

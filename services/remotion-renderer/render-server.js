@@ -25,7 +25,7 @@ const DEFAULT_MUSIC_END_FADE_SECONDS = 0.5;
 const PIPELINE_RUNNER_INTERNAL_URL = String(
     process.env.PIPELINE_RUNNER_INTERNAL_URL || 'http://127.0.0.1:3350'
 ).replace(/\/$/, '');
-const SERVICE_VERSION = '2026-12-04-2853-render-retry-v1';
+const SERVICE_VERSION = '2026-12-04-2853-render-retry-v2';
 const PROJECT_DIR = __dirname;
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const OUT_DIR = path.join(PROJECT_DIR, 'out');
@@ -51,7 +51,7 @@ app.set('trust proxy', true);
 
 app.use(express.json({ limit: '100mb' }));
 
-const jobs = new Map();
+const jobs = require('./terminal-status-handoff').loadTerminalHandoff(PROJECT_DIR);
 const admissionFence = createAdmissionFence();
 // Controlled cutover can start the new listener closed before it accepts work.
 // The owner value is ephemeral, not a credential; the normal authenticated
