@@ -49,6 +49,15 @@ class FacebookReelClient:
     def _url(self, path: str) -> str:
         return f"https://graph.facebook.com/{self.version}/{path.lstrip('/')}"
 
+    def verify_page_owner(self) -> bool:
+        response = requests.get(self._url("me"), params={"fields": "id"},
+                                headers={"Authorization": f"Bearer {self._token}"},
+                                timeout=30, allow_redirects=False)
+        if not 200 <= response.status_code < 300:
+            return False
+        data = response.json()
+        return isinstance(data, dict) and str(data.get("id") or "") == self.page_id
+
     def start_session(self) -> dict[str, Any]:
         response = requests.post(
             self._url(f"{self.page_id}/video_reels"),
