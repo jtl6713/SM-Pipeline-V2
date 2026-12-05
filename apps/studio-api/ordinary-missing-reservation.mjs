@@ -9,6 +9,7 @@ import { exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { maeNormalizeTimeZone, maeScheduleNextSlot, MAE_SUGGEST_HORIZON_DAYS, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
 import { HISTORICAL_RECEIPT } from "./historical-backlog-mae.mjs";
+import { NYC_AMBIGUOUS_DISPATCH_RECEIPT, nycAmbiguousDispatchEvidence } from "./nyc-ambiguous-dispatch-mae.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
@@ -125,6 +126,10 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
     if (!approval) return { ok: false, reason: "approval_unverified" };
     return { ok: true, kind: "expired_hold", due, approval };
   }
+  const allowlisted = nycAmbiguousDispatchEvidence(entry, nowMs);
+  if (allowlisted) {
+    return { ok: true, kind: "ambiguous_dispatch_allowlist", due, approval: allowlisted };
+  }
   if (note || countOf(entry, "Studio_Publish_Dispatch_Count") !== 0)
     return { ok: false, reason: "provider_attempt_requires_reconciliation" };
   if (!GALLERY_TYPES.has(row.platform_output_type) || row.render_status !== "Native Photo Route")
@@ -189,11 +194,12 @@ async function bookNextSlot(env, entry, lane, {
     return { ok: false, reason: "reservation_lane_unverified", provider_calls: 0, writes: 0 };
   const row = entry.row;
   const zone = maeNormalizeTimeZone(timeZone || entry.profileTimeZone);
-  const proof = approval?.receipt && (approval.kind === "factory" || approval.kind === "historical")
+  const proof = approval?.receipt && (approval.kind === "factory" || approval.kind === "historical" || approval.kind === "allowlisted")
     ? approval
     : null;
   if (!proof) return { ok: false, reason: "approval_unverified", provider_calls: 0, writes: 0 };
   const receipt = proof.receipt;
+  const clearDispatch = clearHold || proof.kind === "allowlisted";
   let selected = "";
   try {
     const result = await atomic(env, {
@@ -224,13 +230,23 @@ async function bookNextSlot(env, entry, lane, {
                 ...receipt, scheduled_for: plan.selectedIso, scheduled_timezone: zone,
               },
             }
-            : {
-              [HISTORICAL_RECEIPT]: {
-                ...receipt, scheduled_for: plan.selectedIso, time_zone: zone,
-                planned_at: new Date(nowMs).toISOString(),
-              },
-            }),
-          ...(clearHold ? { Studio_Publish_Dispatch_Note: "", Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: "" } : {}),
+            : proof.kind === "historical"
+              ? {
+                [HISTORICAL_RECEIPT]: {
+                  ...receipt, scheduled_for: plan.selectedIso, time_zone: zone,
+                  planned_at: new Date(nowMs).toISOString(),
+                },
+              }
+              : {
+                [NYC_AMBIGUOUS_DISPATCH_RECEIPT]: {
+                  ...receipt,
+                  state: "committed",
+                  scheduled_for: plan.selectedIso,
+                  time_zone: zone,
+                  planned_at: new Date(nowMs).toISOString(),
+                },
+              }),
+          ...(clearDispatch ? { Studio_Publish_Dispatch_Note: "", Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: "" } : {}),
         };
         const body = {
           scheduled_post_date: plan.selectedIso,
@@ -268,12 +284,18 @@ async function bookNextSlot(env, entry, lane, {
           const savedReceipt = source.error_messages?.SM_Factory_Supabase_Approval_Receipt;
           if (Date.parse(savedReceipt?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
           if (savedReceipt.approval_actor_record_id !== receipt.approval_actor_record_id) throw new Error("schedule_miss_actor_changed");
-        } else {
+        } else if (proof.kind === "historical") {
           const savedHist = source.error_messages?.[HISTORICAL_RECEIPT];
           if (savedHist?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
           if (Date.parse(savedHist?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
           if (savedHist.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
           if (savedHist.reservation_id !== receipt.reservation_id) throw new Error("schedule_miss_actor_changed");
+        } else {
+          const savedAllow = source.error_messages?.[NYC_AMBIGUOUS_DISPATCH_RECEIPT];
+          if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
+          if (Date.parse(savedAllow?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
+          if (savedAllow.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
+          if (savedAllow.owner_directive !== receipt.owner_directive) throw new Error("schedule_miss_actor_changed");
         }
         const savedBag = source.error_messages || {};
         if (Number(savedBag.Studio_Publish_Dispatch_Count || 0) !== 0 || String(savedBag.Studio_Publish_Dispatch_Note || "").trim())
@@ -287,7 +309,10 @@ async function bookNextSlot(env, entry, lane, {
       return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
     }
     if (!selected || Date.parse(selected) <= nowMs) return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
-    return { ok: true, scheduled_for: selected, provider_calls: 0, writes: 1, kind: clearHold ? "expired_hold" : "unreserved" };
+    const kind = proof.kind === "allowlisted"
+      ? "ambiguous_dispatch_allowlist"
+      : (clearHold ? "expired_hold" : "unreserved");
+    return { ok: true, scheduled_for: selected, provider_calls: 0, writes: 1, kind };
   } catch {
     return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
   }
@@ -311,9 +336,15 @@ export async function commitScheduleMiss(env, entry, lane, {
 } = {}) {
   const miss = scheduleMissClass(entry, nowMs);
   if (!miss.ok) return { ok: false, reason: miss.reason, provider_calls: 0, writes: 0 };
+  const operationPrefix = miss.kind === "expired_hold"
+    ? "expired-hold:"
+    : miss.kind === "ambiguous_dispatch_allowlist"
+      ? "nyc-ambiguous-dispatch:"
+      : "gallery-unreserved:";
   return bookNextSlot(env, entry, lane, {
-    nowMs, rest, atomic, timeZone, dueMs: miss.due, clearHold: miss.kind === "expired_hold",
+    nowMs, rest, atomic, timeZone, dueMs: miss.due,
+    clearHold: miss.kind === "expired_hold" || miss.kind === "ambiguous_dispatch_allowlist",
     approval: miss.approval,
-    operationId: (miss.kind === "expired_hold" ? "expired-hold:" : "gallery-unreserved:") + entry.row.airtable_record_id,
+    operationId: operationPrefix + entry.row.airtable_record_id,
   });
 }
