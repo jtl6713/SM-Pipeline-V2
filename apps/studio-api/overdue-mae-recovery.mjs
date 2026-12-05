@@ -96,8 +96,22 @@ export function historicalMaeBodyCasRequest(row,patch,preflight=false){
   if(!preflight&&!["pending_commit","committed"].includes(patch?.error_messages?.[HISTORICAL_RECEIPT]?.state))
     throw Error("overdue_mae_historical_receipt_required");
   const body={p_expected:Object.fromEntries(HISTORICAL_CAS_KEYS.map(k=>[k,row[k]])),p_patch:patch};
-  if(new TextEncoder().encode(JSON.stringify(body)).length>BODY_LIMIT)throw Error("overdue_mae_historical_payload_too_large");
-  return body;
+  const bytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
+  if(bytes(body)<=BODY_LIMIT)return body;
+  // Retain the full exact expected row, but send only the receipt delta for
+  // large historical requests. The SQL owner rebuilds the bag from its
+  // locked row after the existing full CAS. Pre-due uses its unchanged RPC.
+  const receipt=patch?.error_messages?.[HISTORICAL_RECEIPT];
+  const {error_messages:bag,...clocks}=patch||{};
+  const previous={...row.error_messages};delete previous[HISTORICAL_RECEIPT];
+  const proposed={...bag};delete proposed[HISTORICAL_RECEIPT];
+  if(!isPreDueQualification(row.error_messages[HISTORICAL_PROOF])&&
+     ["pending_commit","committed"].includes(receipt?.state)&&historicalSame(previous,proposed)&&
+     Object.keys(clocks).length===4&&["scheduled_post_date","studio_scheduled_at","youtube_scheduled_publish_at","updated_at"].every(k=>Object.hasOwn(clocks,k))){
+    const compact={p_expected:body.p_expected,p_patch:{...clocks,receipt_delta:receipt}};
+    if(bytes(compact)<=BODY_LIMIT)return compact;
+  }
+  throw Error("overdue_mae_historical_payload_too_large");
 }
 export function historicalMaeSelectorPreflight(entry,nowMs){
  try{
