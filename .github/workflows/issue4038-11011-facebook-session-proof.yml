@@ -35,6 +35,19 @@ jobs:
           foreach($bad in @('-Method Post','-Method Patch','-Method Put','-Method Delete','/photos','/media_publish','api.airtable.com','Write-Output $secret','Write-Host $secret')){
             if($src.Contains($bad)){throw 'provider_write_or_unsafe_operation_prohibited'}
           }
+          # Execute the actual parser function against isolated synthetic env values.
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file),[ref]$tokens,[ref]$errors)
+          $fn=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Read-EnvValue'},$true)
+          if(-not $fn){throw 'parser_function_missing'}
+          . ([scriptblock]::Create($fn.Extent.Text))
+          $envfile=New-TemporaryFile
+          try {
+            Set-Content -LiteralPath $envfile -Value @('EXAMPLE=old','EXAMPLE="test=value"','OTHER=abc')
+            if((Read-EnvValue 'EXAMPLE') -cne 'test=value'){throw 'parser_fixture_failed'}
+            $blocked=$false
+            try { Read-EnvValue 'ABSENT' | Out-Null } catch { $blocked=$true }
+            if(-not $blocked){throw 'missing_config_not_rejected'}
+          } finally { Remove-Item -LiteralPath $envfile -Force }
           Write-Output 'FB11011_EXACT_STATUS_STATIC_PASS'
   live-owner-readback:
     if: github.event_name == 'push'
@@ -102,6 +115,7 @@ jobs:
             status=$(jq -r '.job.status // empty' /tmp/fb11011-job.json)
             if [[ "$status" == ok ]]; then
               jq -r '.job.log // ""' /tmp/fb11011-job.json | grep '^FB11011_STATUS=' | sed 's/^FB11011_STATUS=//' | jq -s . >/tmp/fb11011-evidence.json
+              jq -c . /tmp/fb11011-evidence.json
               jq -e 'length==1 and .[0].output==11011 and .[0].read_only==true and .[0].provider_writes==0 and .[0].output_writes==0 and .[0].retry_authorized==false and .[0].owner_verified==true and .[0].video_id=="1195650126128785" and .[0].provider_get_calls==2 and .[0].reason!="owner_or_session_unavailable_no_retry"' /tmp/fb11011-evidence.json >/dev/null
               jq -c . /tmp/fb11011-evidence.json
               exit 0
