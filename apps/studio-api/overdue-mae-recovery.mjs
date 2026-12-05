@@ -29,7 +29,7 @@ import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction
 import { scheduleReservationLaneEnabled, readScheduleReservationLane, scheduleReservationId, reconcileScheduleReservation, SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS } from "./schedule-reservation-authority.mjs";
 import { supabaseRest, studioWriteSource, studioSupabaseConfigured, supabaseCircuitOpen } from "./supabase-pipeline-reads.mjs";
 import { WINDOWS_OUTAGE_STARTED_AT } from "./windows-outage-control.mjs";
-import { MAE_SCHEDULE_GAP_MS, maeScheduleLaneKey } from "./mae-schedule.mjs";
+import { MAE_SCHEDULE_GAP_MS, maeScheduleLaneKey, maeNormalizeTimeZone } from "./mae-schedule.mjs";
 
 const RECORD_ID = /^rec[A-Za-z0-9]{14}$/;
 const RECEIPT = "Studio_Overdue_MAE_Recovery_Receipt";
@@ -374,7 +374,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
               if(rows.length<500)break;
             }
           }
-          const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays:planHorizon,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete,priorReservationVerified:preventive&&priorReservation!==null&&predue_prior_verified===true,companionMain};
+          const planningContext={nowMs:at,timeZone:maeNormalizeTimeZone(entry.profileTimeZone),horizonDays:planHorizon,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete,priorReservationVerified:preventive&&priorReservation!==null&&predue_prior_verified===true,companionMain};
           planned=historicalBacklog?planHistoricalMae(entry,planningContext):outageUnattempted===true?planOutageUnattemptedMaeReschedule(entry,planningContext):planAuditedEarlyHoldMaeReschedule(entry.record,planningContext);
           if(!planned.ok)throw Error(planned.reason);
           // Bind pending and committed evidence to the same durable operation.

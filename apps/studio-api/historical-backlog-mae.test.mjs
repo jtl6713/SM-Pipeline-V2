@@ -669,6 +669,14 @@ test("exact Chicago Story 9698 may follow companion Reel beyond shared 30-day su
  const plan=planHistoricalMae(e,{...context,companionMain:main});assert.equal(plan.ok,true,plan.reason);
  assert.ok(Date.parse(plan.scheduled_for)>=Date.parse(due)+600000);
  assert.ok(Date.parse(plan.scheduled_for)<=at+90*86400000);
+ // Companion Stories sit 10 minutes after their Reel; the shared platform gap
+ // must not treat that Reel as a blocker (live 9698 Retryable Failure).
+ const companion=planHistoricalMae(e,{...context,companionMain:main,platformOccupiedMs:[Date.parse(due)],horizonDays:90});
+ assert.equal(companion.ok,true,companion.reason);
+ assert.equal(companion.scheduled_for,new Date(Date.parse(due)+600000).toISOString());
+ const laneBlocked=planHistoricalMae(e,{...context,companionMain:main,platformOccupiedMs:[Date.parse(due)],laneOccupiedMs:[Date.parse(due)+600000],horizonDays:90});
+ assert.equal(laneBlocked.ok,true,laneBlocked.reason);
+ assert.ok(Date.parse(laneBlocked.scheduled_for)>Date.parse(due)+600000);
  const far=new Date(at+91*86400000).toISOString();
  assert.equal(planHistoricalMae(e,{...context,companionMain:{...main,scheduled_post_date:far,studio_scheduled_at:far}}).ok,false);
 });

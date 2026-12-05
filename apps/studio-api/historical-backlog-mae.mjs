@@ -297,7 +297,13 @@ export function planHistoricalMae(entry,ctx){
    !maeScheduleConflicts(original,laneOccupiedMs);
  // Existing committed occupancy may only be repaired in place; never move it.
  if(preventive&&ctx.priorReservationVerified===true&&!keep)return deny("predue_prior_slot_conflict_or_expired");
- const pick=keep?{ok:true,iso:new Date(original).toISOString()}:maeScheduleNextSlot({now:new Date(preventive?Math.max(planningNow,original-HISTORICAL_MAE_RECOVERY_LEAD_MS):planningNow),timeZone,horizonDays:horizon,laneOccupiedMs,platformOccupiedMs,
+ // Exact companion Stories intentionally sit 10 minutes after their main. The
+ // shared platform 90-minute gap would otherwise treat that Reel as a blocker
+ // and push the Story into a congested MAE tip (live 9698 Retryable Failure).
+ const companionSlot=historicalCompanionMainId(entry.row)&&companion.minimumMs>nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS&&
+   !maeIsBlackoutLocalTime(companion.minimumMs,timeZone)&&!maeScheduleConflicts(companion.minimumMs,laneOccupiedMs)
+   ?{ok:true,iso:new Date(companion.minimumMs).toISOString()}:null;
+ const pick=keep?{ok:true,iso:new Date(original).toISOString()}:companionSlot||maeScheduleNextSlot({now:new Date(preventive?Math.max(planningNow,original-HISTORICAL_MAE_RECOVERY_LEAD_MS):planningNow),timeZone,horizonDays:horizon,laneOccupiedMs,platformOccupiedMs,
    leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
  if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS||ms(pick.iso)<companion.minimumMs||(historicalCompanionMainId(entry.row)&&ms(pick.iso)>nowMs+horizon*86400000)||
    (preventive&&(ms(pick.iso)<original||ms(pick.iso)>nowMs+horizon*86400000)))return deny("historical_no_future_mae_capacity");
