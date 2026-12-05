@@ -103,7 +103,9 @@ BEGIN
     'source_workflow','47444887644','storage_workflow','47444887644','historical_fence_workflow','47447504046','fresh_fence_required_before_apply',true,'historical_arming_source','4e6052f58be42d12a3a882f4c37eb600dcf073fa','full_approve_start',item->>'first_approval','next_arming',item->>'next_arming','source_job','145431764408','storage_job','145431963218','sibling_factory_approval_at',item->>'sibling_approval','sibling_output_number',10890,'creative_changed',false,'qualification_required',true,'provider_writes',0,'sources',item->'sources')),
    updated_at=clock_timestamp() WHERE id=old.id;
   SELECT * INTO STRICT after_row FROM public.platform_outputs WHERE id=old.id;
-  IF (to_jsonb(after_row)-ARRAY['error_messages','updated_at','selected_assets']) IS DISTINCT FROM (to_jsonb(old)-ARRAY['error_messages','updated_at','selected_assets'])
+  IF (to_jsonb(after_row)-ARRAY['error_messages','updated_at','selected_assets','selected_assets_text']) IS DISTINCT FROM (to_jsonb(old)-ARRAY['error_messages','updated_at','selected_assets','selected_assets_text'])
+   OR after_row.selected_assets_text IS DISTINCT FROM reconstructed::text
+   OR old.selected_assets_text IS DISTINCT FROM old.selected_assets::text
    OR after_row.selected_assets IS DISTINCT FROM reconstructed
    OR after_row.error_messages-ARRAY['Carousel Slides','Studio_3096_Meta_Original_Links_v1'] IS DISTINCT FROM old.error_messages
    OR (SELECT count(*) FROM public.carousel_slides s WHERE s.fields->'PO_Output_ID' @> jsonb_build_array(old.output_number))<>n
