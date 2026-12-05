@@ -53,6 +53,7 @@ BEGIN
      OR coalesce(r.error_messages->>'Publish_Attempt_Count','0') NOT IN ('','0')
      OR coalesce(r.error_messages->>'Studio_Publish_Dispatch_Count','0') NOT IN ('','0')
      OR p_receipt->>'signature' IS DISTINCT FROM 'QA-RENDER-TERMINAL-RETRY-v1'
+     OR p_receipt->>'paid_synthesis_authorized' IS DISTINCT FROM 'false'
      OR p_receipt->>'output_record_id' IS DISTINCT FROM r.airtable_record_id
      OR p_receipt->>'failed_job_id' IS DISTINCT FROM r.remotion_job_id
      OR coalesce(p_receipt->>'failure_kind','') NOT IN ('connection_reset','delay_render_timeout','browser_timeout')
