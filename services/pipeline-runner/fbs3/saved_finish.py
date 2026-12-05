@@ -51,13 +51,15 @@ def _bag(row):
 
 
 def _phase(data, name):
-    value = (data.get("status") or {}).get(name)
+    status = data.get("status")
+    value = status.get(name) if isinstance(status, dict) else None
     return value.get("status") if isinstance(value, dict) else value
 
 
 def pending_finish(data, video_id):
     return (str(data.get("id") or "") == video_id
-            and (data.get("status") or {}).get("video_status") == "upload_complete"
+            and isinstance(data.get("status"), dict)
+            and data["status"].get("video_status") == "upload_complete"
             and _phase(data, "uploading_phase") == "complete"
             and _phase(data, "processing_phase") == "not_started"
             and _phase(data, "publishing_phase") == "not_started")
@@ -103,11 +105,17 @@ def _read(settings, record_id):
 
 
 def _cas(settings, row, changes, bag):
-    # Timestamp and exact bag match form one atomic conditional PATCH. No generic
-    # merge/upsert is allowed to acquire this provider-side-effect claim.
+    # Exact revision and state are compared atomically. Do not put the full
+    # potentially huge metadata bag (or approved copy) in an HTTP query string.
     where = (_base(row["airtable_record_id"])
              + "&updated_at=eq." + quote(str(row["updated_at"]), safe="")
-             + "&error_messages=eq." + quote(json.dumps(_bag(row), separators=(",", ":")), safe=""))
+             + "&content_profile_id=eq." + quote(str(row["content_profile_id"]), safe="")
+             + "&publish_status=eq." + quote(str(row["publish_status"]), safe="")
+             + "&do_not_publish=eq.false&auto_publish_enabled=eq.true"
+             + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+             + "&published_at=is.null&publish_hold_set_at=is.null"
+             + "&error_messages-%3E%3EFB_Slideshow_Meta_Video_ID=eq." + quote(_video(row), safe="")
+             + "&error_messages-%3E%3EPublish_Error_Stage=eq." + quote(str(_bag(row)["Publish_Error_Stage"]), safe=""))
     patch = {**changes, "error_messages": bag, "updated_at": _now().isoformat()}
     result = _rest(settings, where + "&select=" + COLUMNS, "PATCH", patch, prefer="return=representation")
     if (not isinstance(result, list) or len(result) != 1
@@ -231,8 +239,19 @@ def process_saved_finish(client, record_id, *, dry_run=False):
             return {"processed": False, "reason": "saved_session_retry_not_admitted"}
         if dry_run:
             return {"processed": False, "dry_run": True, "resume": True, "video_id": video_id}
-        graph = _graph(client, settings, row, video_id)
-        remote = _status(graph, video_id)
+        try:
+            graph = _graph(client, settings, row, video_id)
+            remote = _status(graph, video_id)
+        except Exception:
+            # Bounded pre-claim reads, not a provider attempt. Preserve the original
+            # actionable stage until the read budget is exhausted.
+            check = int(b.get("QA_FBS3_Saved_Finish_Precheck_Count") or 0) + 1
+            if check >= 3:
+                return _park(settings, row, {"video_id": video_id, "precheck_count": check},
+                             "saved_session_owner_or_remote_unverified")
+            _cas(settings, row, {"publish_next_retry_at": (now + timedelta(minutes=5)).isoformat()},
+                 {**b, "QA_FBS3_Saved_Finish_Precheck_Count": check})
+            return {"processed": False, "reason": "saved_session_precheck_deferred"}
         if published(remote, video_id):
             return _published_write(settings, row, video_id, {"state": "already_published", "video_id": video_id})
         if not pending_finish(remote, video_id) or not title_rejection(b):
@@ -242,7 +261,7 @@ def process_saved_finish(client, record_id, *, dry_run=False):
                          "saved_session_requires_provider_review")
         if not 1 <= int(b.get("FB_Slideshow_Attempt_Count") or 0) < 3:
             return _park(settings, row, {"video_id": video_id}, "saved_session_attempt_budget_exhausted")
-        title_source = row.get("output_title") or b.get("Title_Text") or row.get("output_caption") or "Facebook Reel"
+        title_source = next((str(v).strip() for v in (row.get("output_title"), b.get("Title_Text"), row.get("output_caption")) if str(v or "").strip()), "Facebook Reel")
         title = " ".join(str(title_source).split()).encode("utf-8")[:80].decode("utf-8", errors="ignore").strip() or "Facebook Reel"
         description = reel_description({"fields": {"Output_Caption": row.get("output_caption"), "Output_Hashtags": row.get("output_hashtags")}})
         if not description:
