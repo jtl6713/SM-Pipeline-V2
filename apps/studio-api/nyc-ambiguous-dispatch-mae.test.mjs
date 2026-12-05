@@ -267,3 +267,26 @@ test("new NYC pair cannot reserve if initial fence exists or cannot be read",asy
     assert.notEqual(result.status,"reservation_committed");
   }
 });
+
+test("new multi-profile cohort requires exact historical qualification and rejects foreign owner",()=>{
+  const e=entryFor(7841,{row:{
+    output_number:7234,airtable_record_id:"recNodOWl46u3DttX",platform:"YouTube",platform_output_type:"YouTube Short",
+    content_item_airtable_id:"recBoQuomXt7Y2C9L",scheduled_post_date:"2026-12-05T16:30:00.000Z",youtube_scheduled_publish_at:"2026-12-05T16:30:00.000Z",
+    final_file_url:"https://drive.google.com/file/d/1AgkinsKx62c2ZTCBHR_rQMBuQTkDTDjO/view",
+    studio_preview_url:"https://media.chicagoshining.com/studio/previews/recxKZx9DEk7iHFBF/jobs/job-20261020015128-4662535d.mp4",
+    publish_asset_url:"https://media.chicagoshining.com/studio/previews/recxKZx9DEk7iHFBF/jobs/job-20261020015128-4662535d.mp4",youtube_stage:"YT1",
+    error_messages:{Review_Decision_At:"2026-10-20T14:28:36.445Z",Studio_Publish_Dispatch_At:"2026-10-20T14:29:02.846Z",Studio_Publish_Dispatch_Count:1,YouTube_Upload_Status:"Ready",YouTube_Package_Status:"Ready",Publish_Started_At:"2026-10-20T14:28:49.000Z",Last_Publish_Attempt_At:"2026-10-20T14:28:49.000Z"}
+  }});
+  e.profileId="recpNlNn6U6eq0M9r";
+  e.record={id:e.row.airtable_record_id,fields:e.row.error_messages};
+  const now=Date.parse("2026-12-05T18:00:00Z");
+  assert.equal(nycAmbiguousDispatchEvidence(e,now),null);
+  e.row.error_messages.Studio_3096_Historical_Qualification={version:"3096-historical-qualification-v1",output_record_id:e.record.id,profile_record_id:e.profileId,original_scheduled_at:e.row.scheduled_post_date,original_approval_at:e.row.error_messages.Review_Decision_At,media:{final_file_url:e.row.final_file_url,studio_preview_url:e.row.studio_preview_url},technical:{full_decode:true,source_ownership:true,geometry_duration_audio:true,original_approved_revision:true,sha256:["a".repeat(64)]},workflow_run:"47545143979"};
+  assert.equal(nycAmbiguousDispatchEvidence(e,now)?.receipt.profile_record_id,e.profileId);
+  assert.equal(scheduleMissClass(e,now).ok,true);
+  e.profileId=PROFILE;
+  assert.equal(nycAmbiguousDispatchEvidence(e,now),null);
+  e.profileId="recpNlNn6U6eq0M9r";
+  e.row.error_messages.YouTube_Upload_Job_ID="remote-job";
+  assert.equal(nycAmbiguousDispatchEvidence(e,now),null);
+});
