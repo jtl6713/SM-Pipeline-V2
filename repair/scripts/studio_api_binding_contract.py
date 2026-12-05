@@ -27,7 +27,17 @@ RESERVATION_BINDINGS = {
     "STUDIO_SCHEDULE_RESERVATIONS": "durable_object_namespace",
 }
 
+# Exact, read-only Google Drive preview OAuth credentials. Optional only during
+# initial provisioning; the production deploy already compares pre/post binding
+# names and types, so an installed tuple cannot silently disappear on deploy.
+GOOGLE_DRIVE_OAUTH_BINDINGS = {
+    "GOOGLE_CLIENT_ID": "secret_text",
+    "GOOGLE_CLIENT_SECRET": "secret_text",
+    "GOOGLE_REFRESH_TOKEN": "secret_text",
+}
+
 OPTIONAL_BINDINGS = {
+    **GOOGLE_DRIVE_OAUTH_BINDINGS,
     # Legacy Airtable IDs are accepted during cutover, not required after removal.
     "AIRTABLE_BASE_ID": "plain_text",
     "AIRTABLE_CONTENT_TABLE_ID": "plain_text",
@@ -74,6 +84,9 @@ OPTIONAL_BINDINGS = {
     # Scoped atomic scheduling allowlist; deployment verifies the exact value
     # against the explicitly confirmed single-lane activation input.
     "STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST": "plain_text",
+    # Historical MAE remains governed by the reviewed release manifest; this
+    # allows only the exact binding type, not activation or arbitrary flags.
+    "STUDIO_3096_HISTORICAL_MAE_ENABLED": "plain_text",
     # Exact, disabled-by-default Chicago review pilot bindings deployed as
     # Cloudflare secret_text; no arbitrary new binding names or types allowed.
     "RENDERING_REVIEW_ATTEMPT_COMMIT_ENABLED": "secret_text",
@@ -267,13 +280,20 @@ def evaluate_bindings(got, *, allow_reservation_absent=False):
         for name, expected in OPTIONAL_BINDINGS.items()
         if name in got and got[name] != expected
     }
+    google_present = {name for name in GOOGLE_DRIVE_OAUTH_BINDINGS if name in got}
+    google_missing = {
+        name: expected for name, expected in GOOGLE_DRIVE_OAUTH_BINDINGS.items()
+        if google_present and got.get(name) != expected
+    }
     return {
+        "google_drive_oauth_ready": all(got.get(name) == expected for name, expected in GOOGLE_DRIVE_OAUTH_BINDINGS.items()),
+        "google_drive_oauth_missing": google_missing,
         "contract": CONTRACT_ID,
         "binding_count": len(got),
         "core_ok": not missing,
         "reservation_ok": not effective_reservation_missing,
         "reservation_bootstrap_absent": reservation_bootstrap_absent,
-        "ok": not missing and not effective_reservation_missing and not unexpected and not optional_mismatch,
+        "ok": not missing and not effective_reservation_missing and not unexpected and not optional_mismatch and not google_missing,
         "missing": missing,
         "reservation_missing": effective_reservation_missing,
         "unexpected": unexpected,
@@ -291,7 +311,8 @@ def assert_live_contract(got, label="bindings", *, allow_reservation_absent=Fals
         raise SystemExit(
             f"{label} failed {CONTRACT_ID}: missing={result['missing']} "
             f"reservation_missing={result['reservation_missing']} "
-            f"unexpected={result['unexpected']} optional_mismatch={result['optional_mismatch']}"
+            f"unexpected={result['unexpected']} optional_mismatch={result['optional_mismatch']} "
+            f"google_drive_oauth_missing={result['google_drive_oauth_missing']}"
         )
     return result
 
@@ -353,3 +374,43 @@ def assert_global_factory_binding_tuple(plain, label, allow_absent=False):
             if found == expected:
                 return stage
     raise SystemExit(f"{label}: unrecognized global Factory binding tuple")
+
+
+def historical_mae_manifest_values(manifest):
+    """Exact reviewed release flag, independent of binding type acceptance."""
+    if (not isinstance(manifest, dict)
+            or manifest.get("schema") != "3096-historical-mae-release-v1"
+            or manifest.get("authorization_comment") != "7264651050"
+            or type(manifest.get("enabled")) is not bool):
+        raise SystemExit("Historical MAE release manifest invalid")
+    return {"STUDIO_3096_HISTORICAL_MAE_ENABLED": "true" if manifest["enabled"] else "false"}
+
+
+def validate_mae_profile_wave_release(manifest, source):
+    """Exact source-controlled #3159 trial, without consuming a Worker binding."""
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema", "authorization_comment", "enabled"}
+            or manifest.get("schema") != "3159-mae-profile-wave-trial-v1"
+            or manifest.get("authorization_comment") != "7319929759"
+            or type(manifest.get("enabled")) is not bool):
+        raise SystemExit("MAE profile wave trial manifest invalid")
+    enabled = manifest["enabled"]
+    state = "on" if enabled else "off"
+    expected = ('export const MAE_PROFILE_WAVE_RELEASE = Object.freeze({enabled:'
+                + str(enabled).lower() + ',marker:"3159-mae-profile-wave-trial-' + state + '-v1"});')
+    if source.splitlines().count(expected) != 1:
+        raise SystemExit("MAE profile wave source and manifest disagree")
+    return enabled
+
+
+def validate_idea_mode_release(manifest, source):
+    """Match the reviewed source release without allocating a Worker binding."""
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema", "enabled"}
+            or manifest.get("schema") != "3334-existing-idea-mode-v1"
+            or type(manifest.get("enabled")) is not bool):
+        raise SystemExit("Existing Idea mode release manifest invalid")
+    expected = "export const EXISTING_IDEA_MODE_RELEASE = " + ("true" if manifest["enabled"] else "false") + ";"
+    if source.splitlines().count(expected) != 1:
+        raise SystemExit("Existing Idea mode source and manifest disagree")
+    return manifest["enabled"]

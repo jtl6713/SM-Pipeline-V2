@@ -1,0 +1,140 @@
+name: Issue 3159 live schedule authority evidence
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3159-live-schedule-authority.mjs'
+      - '.github/workflows/issue3159-live-schedule-authority.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3159-live-schedule-authority.mjs'
+      - '.github/workflows/issue3159-live-schedule-authority.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate exact read-only authority inspection
+        run: |
+          set -euo pipefail
+          node --check repair/scripts/issue3159-live-schedule-authority.mjs
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {audit,LANES,default as worker} from './repair/scripts/issue3159-live-schedule-authority.mjs';
+          const seen=[];
+          const profile='recgtK8Z7eNADNtVy',lane=profile+'::instagram';
+          const ns={idFromName:n=>{assert.ok(Object.hasOwn(LANES,n));return n},get:n=>({fetch:async request=>{
+            assert.equal(request.method,'GET');assert.equal(request.url,'https://schedule-reservation/status');
+            seen.push(n);
+            const rows=n===lane?[{platform_output_record_id:'recSxK5fHXrgZrRJd',reservation_id:'example::operation',scheduled_iso:'2026-12-23T00:43:00Z',committed_timestamp:'2026-11-25T21:20:00Z',fencing_generation:2},{platform_output_record_id:'recNotTarget00000',private:'not emitted'}]:[];
+            return Response.json({ok:true,schema:'studio.schedule-reservation-lane.1',
+              lane:n===lane?{lock_key:n,content_profile_id:profile,platform:'instagram'}:null,
+              generation:n===lane?2:0,lock:null,active_reservation:null,quarantine:null,waiters:[],recent_reservations:rows,updated_at:null});
+          }})};
+          const result=await audit(ns);
+          assert.equal(result.production_mutations,0);
+          assert.equal(result.lanes.length,7);
+          assert.equal(result.lanes.flatMap(x=>x.targets).length,13);
+          assert.equal(new Set(seen).size,7);
+          assert.equal(result.lanes[0].recent_count,2);
+          assert.equal(result.lanes[0].recent.length,1);
+          assert.equal(result.lanes[0].targets.find(x=>x.output_number===11388).current_occupancy,true);
+          assert.equal(result.lanes[0].targets.find(x=>x.output_number===11390).current_occupancy,false);
+          assert.ok(result.lanes.every(x=>x.absence_proves_no_historical_reservation===false));
+          assert.ok(!JSON.stringify(result).includes('recNotTarget00000'));
+          assert.equal((await worker.fetch(new Request('https://audit/report'),{})).status,401);
+          assert.equal((await worker.fetch(new Request('https://audit/report?lane=bad'),{AUDIT_TOKEN:'test'})).status,404);
+          assert.equal((await worker.fetch(new Request('https://audit/report',{method:'POST'}),{AUDIT_TOKEN:'test'})).status,404);
+          await assert.rejects(audit({idFromName:n=>n,get:()=>({fetch:async()=>Response.json({ok:false})})}),/lane_identity_invalid/);
+          console.log('EXACT_LIVE_AUTHORITY_STATIC_PASS');
+          JS
+  protected-read:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      AUDITOR: studio-issue3159-live-schedule-readonly
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Exact temporary authenticated authority read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for status in in_progress queued pending waiting requested; do
+            runs=$(curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs?branch=main&status=$status&per_page=100")
+            jq -e '.total_count<=100' <<<"$runs" >/dev/null
+            if jq -e --argjson own "$GITHUB_RUN_ID" 'any(.workflow_runs[]; .id!=$own and .event!="pull_request" and .name!="Push on main" and .name!="Log Commit" and .name!="Log CI parts")' <<<"$runs" >/dev/null; then
+              echo 'Competing protected operation; live audit not started'
+              exit 1
+            fi
+          done
+          test -n "$CLOUDFLARE_ACCOUNT_ID" && test -n "$CLOUDFLARE_API_TOKEN"
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          PROD="$API/workers/scripts/chicagoshining-studio-api"
+          curl -fsS --max-time 25 -H "$AUTH" "$PROD/deployments" >/tmp/3159-prod-before.json
+          VERSION=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/3159-prod-before.json)
+          curl -fsS --max-time 25 -H "$AUTH" "$PROD/versions/$VERSION" >/tmp/3159-prod-version.json
+          jq -e '[.result.resources.bindings[]|select(.name=="STUDIO_SCHEDULE_RESERVATIONS" and .type=="durable_object_namespace")]|length==1' /tmp/3159-prod-version.json >/dev/null
+          CODE=$(curl -sS --max-time 20 -H "$AUTH" -o /tmp/3159-auditor-before.json -w '%{http_code}' "$API/workers/scripts/$AUDITOR/settings")
+          [[ "$CODE" == 404 ]] || { echo "Refusing to overwrite audit Worker: HTTP $CODE"; exit 1; }
+          TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::$TOKEN"
+          OWNED=0
+          cleanup() {
+            if [[ "$OWNED" == 1 ]]; then
+              curl -fsS --max-time 25 -X DELETE -H "$AUTH" "$API/workers/scripts/$AUDITOR" >/dev/null || return 1
+              CODE=$(curl -sS --max-time 20 -H "$AUTH" -o /tmp/3159-auditor-after.json -w '%{http_code}' "$API/workers/scripts/$AUDITOR/settings")
+              [[ "$CODE" == 404 ]] || return 1
+              OWNED=0
+            fi
+            rm -f /tmp/3159-live-metadata.json /tmp/3159-prod-version.json
+          }
+          trap 'cleanup || { echo "::error::Temporary audit Worker cleanup failed"; exit 1; }' EXIT
+          jq -n --arg token "$TOKEN" '{main_module:"worker.mjs",compatibility_date:"2026-10-01",bindings:[{type:"durable_object_namespace",name:"STUDIO_SCHEDULE_RESERVATIONS",class_name:"ScheduleReservationLane",script_name:"chicagoshining-studio-api"},{type:"secret_text",name:"AUDIT_TOKEN",text:$token}]}' >/tmp/3159-live-metadata.json
+          curl -fsS --max-time 30 -X PUT -H "$AUTH" "$API/workers/scripts/$AUDITOR/content" -F 'metadata=@/tmp/3159-live-metadata.json;type=application/json' -F 'worker.mjs=@repair/scripts/issue3159-live-schedule-authority.mjs;type=application/javascript+module;filename=worker.mjs' >/tmp/3159-live-deploy.json
+          jq -e '.success==true' /tmp/3159-live-deploy.json >/dev/null
+          OWNED=1
+          curl -fsS --max-time 25 -X POST -H "$AUTH" -H 'Content-Type: application/json' "$API/workers/scripts/$AUDITOR/subdomain" --data '{"enabled":true,"previews_enabled":false}' >/tmp/3159-live-sub.json
+          jq -e '.success==true' /tmp/3159-live-sub.json >/dev/null
+          SUBDOMAIN=$(curl -fsS --max-time 20 -H "$AUTH" "$API/workers/subdomain" | jq -er '.result.subdomain')
+          HTTP=000
+          for attempt in $(seq 1 8); do
+            HTTP=$(curl -sS --max-time 60 -o /tmp/3159-live-schedule-report.json -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "https://$AUDITOR.$SUBDOMAIN.workers.dev/report" || true)
+            [[ "$HTTP" == 200 ]] && break
+            sleep 2
+          done
+          [[ "$HTTP" == 200 ]] || { echo "Live authority audit unavailable HTTP $HTTP"; exit 1; }
+          jq -e '.schema=="issue3159.live-schedule-authority.v1" and .read_only==true and .production_mutations==0 and (.lanes|length)==7 and ([.lanes[].targets[]]|length)==13 and all(.lanes[]; .absence_proves_no_historical_reservation==false)' /tmp/3159-live-schedule-report.json >/dev/null
+          jq -c . /tmp/3159-live-schedule-report.json
+          cleanup
+          curl -fsS --max-time 25 -H "$AUTH" "$PROD/deployments" >/tmp/3159-prod-after.json
+          [[ "$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/3159-prod-after.json)" == "$VERSION" ]]
+          echo 'ISSUE3159_LIVE_SCHEDULE_AUTHORITY_READ_ONLY=PASS'
+          echo 'PRODUCTION_VERSION_UNCHANGED_AUDITOR_REMOVED=PASS'
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: issue3159-live-schedule-authority-sanitized
+          path: /tmp/3159-live-schedule-report.json
+          retention-days: 7

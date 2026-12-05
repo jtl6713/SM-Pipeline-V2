@@ -5,6 +5,7 @@
  * filtering a narrow diagnostics formula cannot prove exact-ID parity.
  */
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure } from "./profile-summary-classification.mjs";
+import { deletedOutputAuthority } from "./supabase-pipeline-reads.mjs";
 
 // Every raw failure/status source read by normalizedOutputState(). A candidate
 // scan can over-include diagnostics: the final classifier decides membership.
@@ -49,7 +50,7 @@ function validatedMappedRows(rows, mapOutput, label) {
     seen.add(row.id);
     const mapped = mapOutput(row);
     if (!mapped || mapped.id !== row.id) throw new Error(label + "_mapping_incomplete");
-    return { row, mapped };
+    return { row, mapped, retired: deletedOutputAuthority(row) };
   });
 }
 
@@ -57,9 +58,9 @@ export function classifyQualityAgentHomeBuckets(failedCandidates, overdueCandida
     nowMs = Date.now()) {
   if (!Number.isFinite(nowMs)) throw new Error("A valid audit clock is required");
   const failed = validatedMappedRows(failedCandidates, mapOutput, "failed")
-    .filter(({ mapped }) => homeIsUnpublishedFailure(mapped)).map(({ row }) => row);
+    .filter(({ mapped, retired }) => !retired && homeIsUnpublishedFailure(mapped)).map(({ row }) => row);
   const approvedPastDue = validatedMappedRows(overdueCandidates, mapOutput, "past_due")
-    .filter(({ mapped }) => homeApprovedExceptionKind(mapped, nowMs) === "approved_past_due")
+    .filter(({ mapped, retired }) => !retired && homeApprovedExceptionKind(mapped, nowMs) === "approved_past_due")
     .map(({ row }) => row);
   return { failed, approved_past_due: approvedPastDue };
 }

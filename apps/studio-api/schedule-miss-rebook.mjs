@@ -1,0 +1,97 @@
+/**
+ * Expired "held until" / scheduled-hold notes are not provider attempts.
+ * Blank-note native galleries that never got a live reservation are the same
+ * class of schedule miss. One due row per tick is moved to the next open slot
+ * and any hold note is cleared. A webhook failure or any other dispatch note
+ * is left unchanged.
+ */
+import { commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
+import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
+import { withOutputApprovalLock } from "./output-approval-lease.mjs";
+import { supabaseRest, studioWriteSource, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
+import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
+
+const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "Instagram Carousel", "Facebook Photo Set"];
+const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
+
+export function expiredHoldQuery(nowMs) {
+  const due = encodeURIComponent(new Date(nowMs).toISOString());
+  const types = HOLD_TYPES.map(type => encodeURIComponent(type)).join(",");
+  return "platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
+    + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
+    + "&scheduled_post_date=lte." + due
+    + "&platform_output_type=in.(" + types + ")"
+    + "&or=(error_messages->>Studio_Publish_Dispatch_Note.like." + encodeURIComponent('"held until*"')
+    + ",error_messages->>Studio_Publish_Dispatch_Note.like." + encodeURIComponent('"*skipped: scheduled-hold*"') + ")"
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=8";
+}
+
+export function unreservedGalleryQuery(nowMs) {
+  const due = encodeURIComponent(new Date(nowMs).toISOString());
+  const types = GALLERY_TYPES.map(type => encodeURIComponent(type)).join(",");
+  return "platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
+    + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
+    + "&render_status=eq.Native%20Photo%20Route"
+    + "&scheduled_post_date=lte." + due
+    + "&platform_output_type=in.(" + types + ")"
+    + "&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)"
+    + "&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)"
+    + "&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)"
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=8";
+}
+
+async function tryBook(env, id, {
+  nowMs, rest, read, lock, reservation, atomic,
+}) {
+  if (!/^rec[A-Za-z0-9]{14}$/.test(String(id || ""))) return null;
+  try {
+    return await lock(id, async () => {
+      const entry = await read(id);
+      if (!entry?.row) return { ok: false, reason: "identity_unverified" };
+      const lane = await reservation(entry);
+      return commitScheduleMiss(env, entry, lane, { nowMs, rest, atomic, timeZone: entry.profileTimeZone });
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function runExpiredHoldRebook(env, {
+  now = Date.now,
+  rest = (query, options) => supabaseRest(env, query, options),
+  read = async id => (await factorySupabaseApprovalRows(env, [id])).get(id),
+  lock = (id, fn) => withOutputApprovalLock(env.STUDIO_MEDIA, id, fn),
+  reservation = entry => readScheduleReservationLane(env, { content_profile_id: entry.profileId, platform: entry.row.platform }),
+  atomic,
+  sourceOk = () => studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env),
+} = {}) {
+  if (!sourceOk() || !env?.STUDIO_MEDIA) return { status: "unavailable", reason: "canonical_source_required", provider_calls: 0 };
+  const nowMs = now();
+  const held = await rest(expiredHoldQuery(nowMs));
+  if (!Array.isArray(held) || held.length > 8) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  for (const item of held) {
+    const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
+    if (booked?.ok) return {
+      status: "reservation_committed", output_record_id: item.airtable_record_id, scheduled_for: booked.scheduled_for,
+      provider_calls: 0, writes: booked.writes || 0, kind: booked.kind || "expired_hold",
+    };
+  }
+  const galleries = await rest(unreservedGalleryQuery(nowMs));
+  if (!Array.isArray(galleries) || galleries.length > 8) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  for (const item of galleries) {
+    const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
+    if (booked?.ok) return {
+      status: "reservation_committed", output_record_id: item.airtable_record_id, scheduled_for: booked.scheduled_for,
+      provider_calls: 0, writes: booked.writes || 0, kind: booked.kind || "unreserved",
+    };
+  }
+  return {
+    status: "no_expired_hold",
+    inspected: held.length + galleries.length,
+    held: held.length,
+    galleries: galleries.length,
+    provider_calls: 0,
+  };
+}

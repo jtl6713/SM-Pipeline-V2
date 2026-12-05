@@ -1,0 +1,98 @@
+name: Issue 3334 exact Ideas live readback
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3334-ideas-live-readonly*'
+      - '.github/workflows/issue3334-ideas-live-readonly.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3334-ideas-live-readonly*'
+      - '.github/workflows/issue3334-ideas-live-readonly.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue3334-ideas-readonly
+  cancel-in-progress: false
+jobs:
+  hermetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --check repair/scripts/issue3334-ideas-live-readonly.mjs
+          node --test repair/scripts/issue3334-ideas-live-readonly.test.mjs
+  live:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: hermetic
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BRIDGE_WORKER: chicagoshining-3334-readonly-${{ github.run_id }}
+      TARGET_WORKER: chicagoshining-studio-api
+    steps:
+      - uses: actions/checkout@v6
+      - name: Capture Worker identity and create fixed-scope one-time read-only bridge
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          curl -fsS "$BASE/workers/scripts/$TARGET_WORKER/deployments" -H "$AUTH" -o /tmp/worker-before.json
+          jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/worker-before.json >/tmp/worker-before-id
+          TOKEN=$(python -c 'import secrets;print(secrets.token_urlsafe(36))')
+          echo "::add-mask::$TOKEN"
+          printf '%s' "$TOKEN" >/tmp/3334-token
+          printf 'const READBACK_TOKEN = "%s";\n' "$TOKEN" >/tmp/3334-worker.js
+          cat repair/scripts/issue3334-ideas-live-readonly.mjs >>/tmp/3334-worker.js
+          cat >/tmp/3334-meta.json <<'EOF'
+          {"main_module":"worker.js","compatibility_date":"2026-08-02","bindings":[{"type":"service","name":"STUDIO_API","service":"chicagoshining-studio-api"}]}
+          EOF
+          curl -fsS -X PUT "$BASE/workers/scripts/$BRIDGE_WORKER/content" -H "$AUTH" \
+            -F 'metadata=@/tmp/3334-meta.json;type=application/json' \
+            -F 'worker.js=@/tmp/3334-worker.js;type=application/javascript+module;filename=worker.js' -o /tmp/3334-upload.json
+          jq -e '.success==true' /tmp/3334-upload.json >/dev/null
+          curl -fsS -X POST "$BASE/workers/scripts/$BRIDGE_WORKER/subdomain" -H "$AUTH" -H 'Content-Type: application/json' \
+            --data '{"enabled":true,"previews_enabled":false}' -o /tmp/3334-enable.json
+          jq -e '.success==true and .result.enabled==true' /tmp/3334-enable.json >/dev/null
+          curl -fsS "$BASE/workers/subdomain" -H "$AUTH" -o /tmp/3334-subdomain.json
+          jq -er '.result.subdomain' /tmp/3334-subdomain.json >/tmp/3334-subdomain
+      - name: Verify exact four acquisition Ideas and both search paths without writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOKEN=$(cat /tmp/3334-token)
+          echo "::add-mask::$TOKEN"
+          DOMAIN=$(cat /tmp/3334-subdomain)
+          URL="https://$BRIDGE_WORKER.$DOMAIN.workers.dev/$TOKEN"
+          code=$(curl -sS --max-time 180 -o /tmp/3334-evidence.json -w '%{http_code}' "$URL" || true)
+          echo "protected_readback_http=$code"
+          test "$code" = 200
+          jq . /tmp/3334-evidence.json
+          jq -e '.ok==true and (.results|length)==4 and all(.results[];.pass==true and .lifecycle_unchanged==true and .production_request_created==false)' /tmp/3334-evidence.json >/dev/null
+      - name: Delete exact temporary bridge and verify active target unchanged
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          code=$(curl -sS -X DELETE "$BASE/workers/scripts/$BRIDGE_WORKER" -H "$AUTH" -o /tmp/3334-delete.json -w '%{http_code}')
+          if [[ "$code" != 404 ]]; then test "$code" = 200; jq -e '.success==true' /tmp/3334-delete.json >/dev/null; fi
+          if [[ -f /tmp/worker-before-id ]]; then
+            curl -fsS "$BASE/workers/scripts/$TARGET_WORKER/deployments" -H "$AUTH" -o /tmp/worker-after.json
+            test "$(cat /tmp/worker-before-id)" = "$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/worker-after.json)"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue3334-live-readback
+          path: /tmp/3334-evidence.json
+          retention-days: 7
+          if-no-files-found: warn

@@ -250,10 +250,11 @@ def _is_location_match(location: str, asset: dict) -> bool:
 def idea_sourcing_fields(idea: dict, context: dict) -> dict:
     mode = sourcing_mode(context.get("mode"))
     location = str(idea.get("primary_location") or idea.get("neighborhood_or_area") or "").strip()
-    possible = [
-        asset["id"] for asset in context.get("assets", [])
+    matched = [
+        asset for asset in context.get("assets", [])
         if _is_location_match(location, asset)
-    ][:8]
+    ]
+    possible = [asset["id"] for asset in matched[:8]]
     # These are suggestions only, never verified selections. The existing
     # explicit media attachment + ownership + rights gates remain decisive.
     readiness = (

@@ -1,0 +1,17 @@
+{
+  "schema": "3096-historical-backlog-inventory-v1",
+  "owner_authorization_comment": 7264651050,
+  "source_run": "47442313805",
+  "observation_id": "f3a31217-ff3a-4387-9713-1cffbb8677f6",
+  "scanned_at": "2026-12-05T03:34:21Z",
+  "targets": [
+    {
+      "output": 10648,
+      "record_id": "reczeI2XMGHwGUJ9l",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Facebook",
+      "slot": "2026-12-04T03:25:00Z",
+      "recovery_lane": "original_story_media_qualification"
+    }
+  ]
+}

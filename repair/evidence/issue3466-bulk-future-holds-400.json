@@ -1,0 +1,71 @@
+{
+  "version": "3466-future-archived-hold-v1",
+  "source": "frozen archival connector, no runtime Airtable access",
+  "base": "appe33zkZn35yirTL",
+  "table": "tblrlPeboBthkplH0",
+  "offset": 400,
+  "cohort_count": 10,
+  "targets": [],
+  "excluded": [
+    {
+      "output": 6149,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6191,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6125,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6359,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6137,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6131,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6603,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6107,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6534,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6275,
+      "failed": [
+        "clock"
+      ]
+    }
+  ]
+}

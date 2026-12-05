@@ -206,3 +206,26 @@ test("QA-PUBLISH-001 excludes only confirmed TikTok emailed-draft handoffs",()=>
  assert.match(filter,/Manual Completion Received/);
  assert.match(filter,/\{Published_At\}=BLANK\(\)/);
 });
+
+test("#3096 legacy attempt evidence prevents fresh rescue even when counters are missing",()=>{
+  for(const evidence of [
+    {Last_Publish_Attempt_At:"2026-10-19T10:31:31Z"},
+    {Studio_Publish_Dispatch_Note:"AP1-IG rescue webhook 502"},
+    {IG_Story_Attempt_Count:1},
+    {TikTok_Draft_Poll_Attempt_Count:2},
+    {YouTube_Upload_Job_ID:"existing"},
+    {Instagram_Reel_Container_ID:"existing"},
+    {TikTok_Draft_Publish_ID:"existing"},
+    {Platform_Publish_Response_JSON:{id:"existing"}},
+    {Publish_Attempt_Count:"invalid"},
+    {Publish_Locked_By:"expired-owner",Publish_Locked_At:"2026-10-19T10:31:31Z"},
+  ]){
+    const item=classifyApprovedPastDue(record("rec1",evidence),now);
+    assert.equal(item.recovery,"verify_remote_before_retry",JSON.stringify(evidence));
+    assert.notEqual(item.cause,"approved_due_without_dispatch");
+  }
+  const virgin=classifyApprovedPastDue(record("rec1",{Publish_Attempt_Count:0,Platform_Publish_Response_JSON:{}}),now);
+  assert.equal(virgin.cause,"approved_due_without_dispatch");
+  assert.match(virgin.action,/governed MAE recovery/);
+  assert.doesNotMatch(virgin.action,/dispatch once/);
+});

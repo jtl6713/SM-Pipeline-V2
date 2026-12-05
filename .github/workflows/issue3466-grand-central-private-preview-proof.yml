@@ -1,0 +1,86 @@
+name: Issue 3466 Grand Central private preview proof
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3466-grand-central-private-preview-proof.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3466-grand-central-private-preview-proof.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3466-grand-central-private-preview-proof
+  cancel-in-progress: false
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test apps/studio-api/factory-2618-review-preview.test.mjs
+  live:
+    if: github.event_name == 'push'
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+      GH_AUDIT_TOKEN: ${{ github.token }}
+    steps:
+      - name: Exact authenticated private preview Range and complete checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT
+          url="https://studio.chicagoshining.com/api/factory/outputs/recgeicEbdlbmQiv5/preview"
+          result=unverified; code=not_attempted; full=not_attempted; reason=none; session=not_attempted; authz=unknown; review=unknown
+          if [[ -n "$CF_ACCESS_CLIENT_ID" && -n "$CF_ACCESS_CLIENT_SECRET" ]];then
+            args=(-sS --max-time 100 -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" -H 'Accept: video/mp4')
+            # Distinguish edge denial from Studio membership/permission denial without
+            # logging identity, JWT, credentials, or the raw session payload.
+            session=$(curl "${args[@]}" --max-filesize 131072 -H 'Accept: application/json' -o "$dir/session" -w '%{http_code}' 'https://studio.chicagoshining.com/api/session') || session=transport_error
+            if [[ "$session" == 200 || "$session" == 401 ]] && jq -e 'type == "object" and has("authenticated") and has("authorized")' "$dir/session" >/dev/null 2>&1; then
+              authz=$(jq -r 'if .authorized == true then "authorized" elif .authenticated == true then "membership_denied" else "identity_missing" end' "$dir/session")
+              review=$(jq -r 'if .permissions.outputs_review == true then "allowed" else "denied" end' "$dir/session")
+            fi
+            rm -f "$dir/session"
+            code=$(curl "${args[@]}" --max-filesize 65536 -H 'Range: bytes=0-0' -o "$dir/r" -D "$dir/h" -w '%{http_code}' "$url") || code=transport_error
+            if [[ "$code" == 206 ]];then
+              tr -d '\r' < "$dir/h" > "$dir/headers"
+              if grep -Eiq '^content-range: *bytes 0-0/2194946 *$' "$dir/headers" &&
+                 grep -Eiq '^content-type: *video/mp4 *$' "$dir/headers" &&
+                 grep -Eiq '^x-studio-preview-source: *issue2618-verified-private-r2 *$' "$dir/headers" &&
+                 grep -Eiq '^cache-control: *private, no-store *$' "$dir/headers" &&
+                 [[ $(wc -c < "$dir/r") -eq 1 ]];then
+                full=$(curl "${args[@]}" --max-filesize 2194946 -o "$dir/full" -w '%{http_code}' "$url") || full=transport_error
+                if [[ "$full" == 200 && $(wc -c < "$dir/full") -eq 2194946 && $(sha256sum "$dir/full" | cut -d ' ' -f1) == cde325819144408f3341c23287637f9ab19aed9cd62c69332d91e49dd8d04875 ]];then
+                  result=verified
+                else
+                  reason=full_hash_or_http_mismatch
+                fi
+              else
+                reason=range_headers_or_length_mismatch
+              fi
+            else
+              reason=$(grep -oE 'FACTORY_2618_[A-Z0-9_]+' "$dir/r" 2>/dev/null | head -1 || true)
+              if [[ -z "$reason" ]];then
+                if [[ "$code" == 403 && "$authz" == membership_denied ]];then reason=studio_membership_denied
+                elif [[ "$code" == 403 && "$authz" == identity_missing ]];then reason=studio_identity_missing
+                elif [[ "$code" == 403 && "$authz" == authorized && "$review" == denied ]];then reason=studio_review_permission_denied
+                elif [[ "$code" == 403 && "$session" == 403 && "$authz" == unknown ]];then reason=access_boundary_denied
+                else reason=authenticated_preview_http_failure;fi
+              fi
+            fi
+          else
+            reason=service_identity_unavailable
+          fi
+          # Always publish the exact bounded result, including failures.
+          jq -n --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --arg result "$result" --arg code "$code" --arg full "$full" --arg reason "$reason" --arg session "$session" --arg authz "$authz" --arg review "$review" '{body:("Grand Central #10835 authenticated private Factory preview diagnostic. Run: "+$run+"; result="+$result+"; Range HTTP="+$code+"; full HTTP="+$full+"; reason="+$reason+"; session HTTP="+$session+"; Studio authorization="+$authz+"; outputs_review="+$review+". Verified means exact Range bytes, private no-store and full original SHA256. No output, approval, schedule, hold or provider writes. Not a public preview or visual UI acceptance.")}' > "$dir/comment.json"
+          curl -fsS --max-time 30 -X POST -H "Authorization: Bearer $GH_AUDIT_TOKEN" -H 'Content-Type: application/json' --data-binary @"$dir/comment.json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/issues/3466/comments" -o /dev/null
+          test "$result" = verified

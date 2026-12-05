@@ -1,0 +1,57 @@
+{
+  "schema": "3096-historical-backlog-inventory-v1",
+  "owner_authorization_comment": 7264651050,
+  "source_run": "47474642417",
+  "observation_id": "f3a31217-ff3a-4387-9713-1cffbb8677f6",
+  "scanned_at": "2026-12-05T03:34:21Z",
+  "targets": [
+    {
+      "output": 11201,
+      "record_id": "recU8UApFqpBbWWED",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "YouTube",
+      "slot": "2026-12-04 11:31:00+00",
+      "recovery_lane": "released_stale_music_reason_original_media_verified"
+    },
+    {
+      "output": 11210,
+      "record_id": "recctOKeqA368twCE",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Facebook",
+      "slot": "2026-12-04 06:06:00+00",
+      "recovery_lane": "released_stale_music_reason_original_media_verified"
+    },
+    {
+      "output": 11212,
+      "record_id": "rec6JL5TPIL7rhLCH",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "YouTube",
+      "slot": "2026-12-02 11:31:00+00",
+      "recovery_lane": "released_stale_music_reason_original_media_verified"
+    },
+    {
+      "output": 11254,
+      "record_id": "rec6Pg44RA2TwOnBW",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Facebook",
+      "slot": "2026-12-02 16:30:00+00",
+      "recovery_lane": "released_stale_music_reason_original_media_verified"
+    },
+    {
+      "output": 11255,
+      "record_id": "recabAE8rU96FLUO2",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "YouTube",
+      "slot": "2026-12-03 11:31:00+00",
+      "recovery_lane": "released_stale_music_reason_original_media_verified"
+    },
+    {
+      "output": 11337,
+      "record_id": "recrYAgLe1h1HIWzs",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "slot": "2026-12-03 03:25:00+00",
+      "recovery_lane": "released_stale_music_reason_original_media_verified"
+    }
+  ]
+}

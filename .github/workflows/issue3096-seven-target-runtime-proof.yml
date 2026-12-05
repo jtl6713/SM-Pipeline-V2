@@ -1,0 +1,87 @@
+name: Issue 3096 seven target recovery runtime proof
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3096-seven-target-runtime-proof.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3096-seven-target-runtime-proof.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3096-seven-target-runtime-proof
+  cancel-in-progress: false
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate bounded read-only scope
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          s=Path('.github/workflows/issue3096-seven-target-runtime-proof.yml').read_text()
+          assert "timeout -s INT 370s" in s
+          assert "target={10014,10993,11129,11130,6280,6560,6948}" in s
+          assert "/.bin/wrangler tail" in s and ("wrangler"+" deploy") not in s
+          PY
+  observe:
+    if: github.event_name == 'push' && github.repository == 'jtl6713/SM-Pipeline-V2'
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Observe real scheduler outcomes without dispatching anything
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/3096-tail
+          npm install --prefix /tmp/3096-tail --no-save --silent wrangler@4.123.0
+          set +e
+          timeout -s INT 370s /tmp/3096-tail/node_modules/.bin/wrangler tail chicagoshining-studio-api --format json >/tmp/3096-tail.jsonl 2>/tmp/3096-tail.err
+          rc=$?
+          set -e
+          echo "tail_exit=$rc"
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          target={10014,10993,11129,11130,6280,6560,6948}
+          data=Path('/tmp/3096-tail.jsonl').read_text(errors='replace')
+          decoder=json.JSONDecoder();pos=0;cron=0;hits=0
+          safe_reason=lambda v: isinstance(v,str) and bool(re.fullmatch(r'[a-zA-Z0-9_ .:-]{1,120}',v))
+          def clean(d):
+              return {k:v for k,v in d.items() if k in ('status','reason','phase','output','committed_count','inspected','rescheduled','scheduled_for') and (type(v) in (int,bool) or safe_reason(v))}
+          while pos<len(data):
+              while pos<len(data) and data[pos].isspace():pos+=1
+              if pos>=len(data):break
+              try: event,end=decoder.raw_decode(data,pos)
+              except ValueError:
+                  nl=data.find('\n',pos)
+                  if nl<0:break
+                  pos=nl+1;continue
+              pos=end
+              if not isinstance(event,dict):continue
+              meta=event.get('event') or {}
+              if not isinstance(meta,dict) or not (meta.get('cron') or meta.get('scheduledTime')):continue
+              cron+=1
+              for log in event.get('logs') or []:
+                  raw=log.get('message')
+                  msg=' '.join(map(str,raw)) if isinstance(raw,list) else str(raw)
+                  for label in ('3159 outage MAE','3159 staged public receipt reconciliation','3159 staged maintenance'):
+                      if not msg.startswith(label):continue
+                      try:body=json.loads(msg[len(label):].strip())
+                      except (ValueError,TypeError):continue
+                      if not isinstance(body,dict):continue
+                      result=clean(body)
+                      for key in ('gallery_expired_selection','gallery_expired_outcomes','candidate_diagnostics','batch_attempts'):
+                          result[key]=[clean(x) for x in body.get(key,[]) if isinstance(x,dict) and x.get('output') in target] if isinstance(body.get(key),list) else []
+                      if label=='3159 staged maintenance' and isinstance(body.get('tasks'),dict):
+                          result['outage_mae_task_status']=(body['tasks'].get('outage_mae_rebooking') or {}).get('status')
+                      print('ISSUE3096_TARGETED_MAE='+json.dumps({'lane':label,'result':result},separators=(',',':')),flush=True);hits+=1
+                      break
+          print('ISSUE3096_TARGETED_TAIL='+json.dumps({'cron_events':cron,'relevant_events':hits,'read_only':True,'provider_writes':0,'output_writes':0}))
+          assert cron and hits,'no_live_scheduler_events'
+          PY

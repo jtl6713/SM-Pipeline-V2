@@ -26,8 +26,10 @@ from p2.constants import (
     THUMBNAIL_DRIVE_FOLDER_ID,
     VOICEOVER_DRIVE_FOLDER_ID,
 )
-from p2.elevenlabs_client import resolve_content_voice_id, synthesize_voiceover_by_id
+from p2.elevenlabs_client import resolve_content_voice_identity, synthesize_voiceover_by_id
+from p2.narration_provenance import encode_receipt, narration_identity, read_receipt, receipt_matches, timeline_hash
 from p2.voiceover_claim import (
+    compare_and_set_content_claim,
     content_tts_lock,
     drive_voiceover_url,
     lease_is_fresh,
@@ -43,6 +45,7 @@ from p2.formulas import (
 from p2.normalizer_client import normalization_details, normalize_voiceover
 from p2.stale_clears import stale_media_run_clears
 from p2.thumbnail_client import generate_thumbnail_png
+from studio_produce.closeup_direction import cover_closeup_guidance
 from studio_produce.creative_guidance import load_profile_creative_guidance, creative_prompt_suffix
 from render.fields import field_str, first_linked_id, linked_ids
 
@@ -164,6 +167,32 @@ def _persist_measured_timed_script(
         )
 
 
+def _narration_request(client: AirtableClient, item: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve both canonical and legacy request links; never discard an authored timeline."""
+    fields = item.get("fields") or {}
+    ids = set(linked_ids(fields.get("Production_Request")) + linked_ids(fields.get("Production Requests")))
+    if len(ids) > 1:
+        raise ValueError("Ambiguous production request for narration")
+    from studio_produce.timed_script import timed_script_from_request
+
+    parent_notes = field_str(item, "Production_Request_Notes")
+    parent_has_timeline = any(marker in parent_notes.lower() for marker in ("[timed-script]", "[story-first-production.1]"))
+    if not ids:
+        if parent_has_timeline:
+            raise ValueError("Authored scene narration requires a linked production request")
+        return None
+    request_id = next(iter(ids))
+    request = client.get_record(PRODUCTION_REQUESTS_TABLE, request_id)
+    if request.get("id") != request_id:
+        raise ValueError("Narration request identity mismatch")
+    owners = linked_ids((request.get("fields") or {}).get("Promoted_Content_Item"))
+    if owners and owners != [item["id"]]:
+        raise ValueError("Narration request belongs to another content item")
+    if parent_has_timeline and not timed_script_from_request(request):
+        raise ValueError("Authored scene narration missing from linked production request")
+    return request
+
+
 def _load_content_item(
     client: AirtableClient,
     *,
@@ -200,6 +229,29 @@ def _voiceover_fields_ready(item: dict[str, Any]) -> bool:
         and field_str(item, "Voiceover_Status") == "Ready"
         and bool(field_str(item, "Voiceover_Script"))
     )
+
+
+def build_new_p2_thumbnail_prompt(
+    item: dict[str, Any],
+    prompt: str,
+    *,
+    aspect_ratio: str = "9:16",
+    creative_guidance: dict[str, Any] | None = None,
+) -> str:
+    """Apply close-up composition only to NEW P2 AI thumbnail generation.
+
+    Existing media and previously generated thumbnail URLs never qualify.
+    P2 does not need to mutate the saved Thumbnail_Prompt to use this.
+    """
+    suffix = creative_prompt_suffix(creative_guidance, mode="thumbnail")
+    if field_str(item, "Thumbnail_URL"):
+        return prompt + suffix
+    identity = str(item.get("id") or field_str(item, "Content_ID") or "").strip()
+    composition = cover_closeup_guidance(
+        market=field_str(item, "Market_Name"),
+        creation_key=f"p2|{identity}|{aspect_ratio}" if identity else "",
+    )
+    return prompt + ("\n\n" + composition if composition else "") + suffix
 
 
 def item_wants_ai_thumbnail(item: dict[str, Any]) -> bool:
@@ -246,12 +298,47 @@ def _commit_existing_voiceover(
             "Voiceover_URL": link,
             "Voiceover_Status": "Generated",
             "Voiceover_Google_Drive_File_ID": file_id,
-            "Voiceover_Normalization_Details": (
-                "Reused the Drive voiceover already paid for. ElevenLabs was not called again."
-            ),
+            "Voiceover_Normalization_Details": field_str(item, "Voiceover_Normalization_Details"),
         },
         typecast=True,
     )
+
+
+def _reuse_verified_voiceover(client, drive, item, file_id):
+    """Only reattach a paid file when the current exact identity and bytes agree."""
+    from studio_produce.timed_script import timed_script_from_request
+
+    result = {"processed": False, "reason": "voiceover_provenance_reconciliation_required",
+              "skipped_tts": True, "content_item_record_id": item["id"]}
+    try:
+        profile, voice = resolve_content_voice_identity(item, client=client)
+        timeline = timed_script_from_request(_narration_request(client, item))
+        identity = narration_identity(item["id"], profile, voice,
+                                      field_str(item, "Voiceover_Script"), timeline)
+        receipt = read_receipt(field_str(item, "Voiceover_Normalization_Details"))
+        if not receipt or receipt.get("file_id") != file_id:
+            return result
+        meta = drive.get_file(file_id)
+        if meta.get("trashed"):
+            return result
+        link = drive_voiceover_url(meta, file_id)
+        audio, _ = drive.download_file(file_id)
+        if not receipt_matches(receipt, identity, file_id=file_id, url=link, audio=audio):
+            return result
+        fresh = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
+        if (resolve_content_voice_identity(fresh, client=client) != (profile, voice)
+                or field_str(fresh, "Voiceover_Script") != field_str(item, "Voiceover_Script")
+                or timeline_hash(timed_script_from_request(_narration_request(client, fresh))) != timeline_hash(timeline)
+                or field_str(fresh, "Voiceover_Google_Drive_File_ID") != file_id
+                or field_str(fresh, "Voiceover_Normalization_Details") != field_str(item, "Voiceover_Normalization_Details")
+                or field_str(fresh, "Voiceover_URL") not in ("", link)):
+            return result
+        if not field_str(fresh, "Voiceover_URL"):
+            _commit_existing_voiceover(client, fresh, link, file_id)
+        return {**result, "processed": True, "reason": "voiceover_reused_verified_drive_file",
+                "voiceover_drive_file_id": file_id}
+    except Exception as exc:
+        return {**result, "error": str(exc)}
 
 
 def _preview(item: dict[str, Any], *, route: str | None) -> dict[str, Any]:
@@ -294,31 +381,13 @@ def process_request(
         client.update_record(CONTENT_ITEMS_TABLE, item["id"], clears, typecast=True)
         item = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
 
-    existing_file = field_str(item, "Voiceover_Google_Drive_File_ID")
-    if not dry_run and existing_file and not field_str(item, "Voiceover_URL"):
-        drive = GoogleDriveClient()
-        try:
-            meta = drive.get_file(existing_file)
-        except Exception as exc:
-            return {
-                "processed": False,
-                "reason": "voiceover_drive_reuse_failed",
-                "error": str(exc),
-                "skipped_tts": True,
-                "content_item_record_id": item["id"],
-                "make_scenario_id": MAKE_SCENARIO_ID,
-            }
-        if not meta.get("trashed"):
-            link = drive_voiceover_url(meta, existing_file)
-            _commit_existing_voiceover(client, item, link, existing_file)
-            return {
-                "processed": True,
-                "reason": "voiceover_reused_drive_file",
-                "voiceover_drive_file_id": existing_file,
-                "skipped_tts": True,
-                "content_item_record_id": item["id"],
-                "make_scenario_id": MAKE_SCENARIO_ID,
-            }
+    # The early Drive recovery path must not bypass canonical voice and byte proof.
+    if not dry_run and field_str(item, "Voiceover_Google_Drive_File_ID") and not field_str(item, "Voiceover_URL"):
+        with content_tts_lock(item["id"]):
+            item = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
+            existing_file = field_str(item, "Voiceover_Google_Drive_File_ID")
+            if existing_file:
+                return _reuse_verified_voiceover(client, GoogleDriveClient(), item, existing_file)
 
     settings_store = pipeline_settings(client)
     normalizer_url = settings_store.get(PIPELINE_SETTING_NORMALIZER_URL)
@@ -353,7 +422,9 @@ def process_request(
 
     def _branded_thumbnail(prompt: str, *, aspect_ratio: str = "9:16") -> bytes:
         guidance = load_profile_creative_guidance(client, item)
-        enhanced = prompt + creative_prompt_suffix(guidance, mode="thumbnail")
+        enhanced = build_new_p2_thumbnail_prompt(
+            item, prompt, aspect_ratio=aspect_ratio, creative_guidance=guidance,
+        )
         raw = generate_thumbnail_png(enhanced, aspect_ratio=aspect_ratio)
         return apply_watermark_bytes(raw, brand_watermark_bytes(client), output_format="png")
 
@@ -396,10 +467,7 @@ def process_request(
             **_preview(item, route=route),
         }
 
-    request = None
-    request_id = first_linked_id(item.get("fields", {}).get("Production Requests"))
-    if request_id:
-        request = client.get_record(PRODUCTION_REQUESTS_TABLE, request_id)
+    request = _narration_request(client, item)
     from p2.timed_script_voiceover import synthesize_timed_script_voiceover
     from studio_produce.timed_script import (
         speech_speed_for_timeline,
@@ -409,41 +477,18 @@ def process_request(
     timeline = timed_script_from_request(request)
     measured_timeline = None
     segment_seconds: list[float] = []
-    voice_id = resolve_content_voice_id(item)
-    spoken_script = field_str(item, "Voiceover_Script")
     from p2.voiceover_floor import lengthen_voiceover_script, speak_until_minimum
 
     with content_tts_lock(item["id"]):
         item = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
-        if field_str(item, "Voiceover_URL"):
-            return {
-                **preview,
-                "processed": True,
-                "reason": "voiceover_already_saved",
-                "skipped_tts": True,
-            }
+        profile_id, voice_id = resolve_content_voice_identity(item, client=client)
+        spoken_script = field_str(item, "Voiceover_Script")
+        request = _narration_request(client, item)
+        timeline = timed_script_from_request(request)
         existing_file = field_str(item, "Voiceover_Google_Drive_File_ID")
-        if existing_file:
-            try:
-                meta = drive.get_file(existing_file)
-            except Exception as exc:
-                return {
-                    **preview,
-                    "processed": False,
-                    "reason": "voiceover_drive_reuse_failed",
-                    "error": str(exc),
-                    "skipped_tts": True,
-                }
-            if not meta.get("trashed"):
-                link = drive_voiceover_url(meta, existing_file)
-                _commit_existing_voiceover(client, item, link, existing_file)
-                return {
-                    **preview,
-                    "processed": True,
-                    "reason": "voiceover_reused_drive_file",
-                    "voiceover_drive_file_id": existing_file,
-                    "skipped_tts": True,
-                }
+        if existing_file or field_str(item, "Voiceover_URL"):
+            return {**preview, **_reuse_verified_voiceover(client, drive, item, existing_file)}
+        expected_timeline_hash = timeline_hash(timeline)
         fingerprint = script_fingerprint(voice_id, spoken_script)
         if lease_is_fresh(field_str(item, "Voiceover_Normalization_Details"), fingerprint):
             return {
@@ -452,26 +497,14 @@ def process_request(
                 "reason": "voiceover_already_in_flight",
                 "skipped_tts": True,
             }
-        # Last writer wins. A racer that sees a different claim backs off
-        # without calling ElevenLabs.
         lease = lease_text(fingerprint)
-        client.update_record(
-            CONTENT_ITEMS_TABLE,
-            item["id"],
-            {
-                "Voiceover_Normalization_Details": lease,
-                "Voiceover_Normalized_At": _now_iso(),
-            },
-            typecast=True,
-        )
+        if not compare_and_set_content_claim(client, item, lease, _now_iso()):
+            return {**preview, "processed": False, "reason": "voiceover_claim_or_attempt_reconciliation_required",
+                    "skipped_tts": True}
         claimed = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
-        if field_str(claimed, "Voiceover_URL"):
-            return {
-                **preview,
-                "processed": True,
-                "reason": "voiceover_already_saved",
-                "skipped_tts": True,
-            }
+        if field_str(claimed, "Voiceover_URL") or field_str(claimed, "Voiceover_Google_Drive_File_ID"):
+            return {**preview, **_reuse_verified_voiceover(client, drive, claimed,
+                field_str(claimed, "Voiceover_Google_Drive_File_ID"))}
         if field_str(claimed, "Voiceover_Normalization_Details").strip() != lease:
             return {
                 **preview,
@@ -480,6 +513,23 @@ def process_request(
                 "skipped_tts": True,
             }
         item = claimed
+        source_script = spoken_script
+
+        def assert_current_voice_claim() -> None:
+            fresh = client.get_record(CONTENT_ITEMS_TABLE, item["id"])
+            if (resolve_content_voice_identity(fresh, client=client) != (profile_id, voice_id)
+                    or timeline_hash(timed_script_from_request(_narration_request(client, fresh))) != expected_timeline_hash
+                    or field_str(fresh, "Voiceover_Script") != source_script
+                    or field_str(fresh, "Voiceover_Normalization_Details").strip() != lease
+                    or field_str(fresh, "Voiceover_URL")):
+                raise RuntimeError("Narration profile, script or generation claim changed; reconcile exact attempt")
+
+        provider_receipts = []
+
+        def synthesize_current(text: str, *, voice_id: str, speed: float = 1.0) -> bytes:
+            assert_current_voice_claim()
+            return synthesize_voiceover_by_id(text, voice_id=voice_id, speed=speed,
+                                             on_provider_receipt=provider_receipts.append)
 
         if timeline and timeline.get("segments"):
             # Per-scene TTS + measured durations. One pass per scene, then the
@@ -498,7 +548,7 @@ def process_request(
             raw_mp3, measured_timeline, segment_seconds = synthesize_timed_script_voiceover(
                 timeline,
                 voice_id=voice_id,
-                synthesize=synthesize_voiceover_by_id,
+                synthesize=synthesize_current,
                 normalize_segment=_normalize_timed_scene,
             )
             norm_payload, normalized_mp3 = normalize_voiceover(
@@ -511,7 +561,7 @@ def process_request(
             speed = speech_speed_for_timeline(timeline)
 
             def _synthesize(script: str) -> bytes:
-                return synthesize_voiceover_by_id(script, voice_id=voice_id, speed=speed)
+                return synthesize_current(script, voice_id=voice_id, speed=speed)
 
             def _normalize(raw: bytes):
                 return normalize_voiceover(
@@ -542,6 +592,7 @@ def process_request(
             from studio_produce.timed_script import apply_measured_durations
 
             measured_timeline = apply_measured_durations(measured_timeline or timeline, scaled) or measured_timeline
+            assert_current_voice_claim()
             _persist_measured_timed_script(
                 client,
                 item=item,
@@ -549,6 +600,7 @@ def process_request(
                 timeline=measured_timeline,
                 measured_seconds=measured_seconds,
             )
+            expected_timeline_hash = timeline_hash(measured_timeline)
             scene_detail = ",".join(f"{seconds:.2f}" for seconds in scaled)
             scene_lufs = []
             for payload in scene_normalization_payloads:
@@ -580,6 +632,7 @@ def process_request(
                     content_item=item,
                     request=request,
                 )
+        assert_current_voice_claim()
         voice_file = drive.upload_and_share(
             VOICEOVER_DRIVE_FOLDER_ID,
             f"{content_id}_voice_normalized.mp3",
@@ -596,6 +649,12 @@ def process_request(
         # failure must not leave Voiceover_URL blank, or the next pass buys
         # the same sentence again.
         voice_link = voice_file.get("webContentLink") or drive_voiceover_url(voice_file, voice_file.get("id") or "")
+        assert_current_voice_claim()
+        final_timeline = measured_timeline or timeline
+        norm_details = encode_receipt(norm_details,
+            narration_identity(item["id"], profile_id, voice_id, spoken_script, final_timeline),
+            file_id=voice_file.get("id") or "", url=voice_link, audio=normalized_mp3,
+            generated_at=sent_at, attempt=lease, provider_receipts=provider_receipts)
         # The id and URL land first. A later thumbnail or duration failure
         # must still leave a file the next pass can reuse.
         client.update_record(
@@ -605,6 +664,8 @@ def process_request(
                 "Voiceover_URL": voice_link,
                 "Voiceover_Status": "Generated",
                 "Voiceover_Google_Drive_File_ID": voice_file.get("id"),
+                "Voiceover_Normalization_Details": norm_details,
+                "Voiceover_Script": spoken_script,
             },
             typecast=True,
         )

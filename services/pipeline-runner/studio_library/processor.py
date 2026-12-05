@@ -285,6 +285,8 @@ def watermark_existing_drive_asset(
         mime_type=effective_mime,
         profile_name=profile_name,
     )
+    if branded.get("watermarked") is not True:
+        raise RuntimeError("Required watermark could not be applied; derivative not uploaded")
     output_bytes = bytes(branded.get("bytes") or b"")
     output_filename = str(branded.get("filename") or filename or "asset")
     output_mime = str(branded.get("mime_type") or effective_mime)

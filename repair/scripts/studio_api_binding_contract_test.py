@@ -4,11 +4,15 @@ import unittest
 
 from studio_api_binding_contract import (
     CORE_BINDINGS,
+    GOOGLE_DRIVE_OAUTH_BINDINGS,
     OPTIONAL_BINDINGS,
     RESERVATION_BINDINGS,
     assert_production_supabase_target,
     assert_live_contract,
     evaluate_bindings,
+    historical_mae_manifest_values,
+    validate_mae_profile_wave_release,
+    validate_idea_mode_release,
 )
 
 
@@ -160,6 +164,28 @@ class StudioApiBindingContractTest(unittest.TestCase):
         got["STUDIO_I1_DURABLE_JOBS_UNSAFE"] = "secret_text"
         with self.assertRaises(SystemExit):
             assert_live_contract(got, "unexpected I1 binding")
+
+    def test_google_drive_oauth_tuple_is_exact_and_all_or_none(self):
+        got = self.legacy_core()
+        got.update(RESERVATION_BINDINGS)
+        absent = assert_live_contract(got, "initial provisioning pending")
+        self.assertFalse(absent["google_drive_oauth_ready"])
+        self.assertEqual(absent["google_drive_oauth_missing"], {})
+        for name in GOOGLE_DRIVE_OAUTH_BINDINGS:
+            with self.subTest(name=name):
+                partial = dict(got, **{name: "secret_text"})
+                with self.assertRaises(SystemExit):
+                    assert_live_contract(partial, "partial Google OAuth tuple")
+        got.update(GOOGLE_DRIVE_OAUTH_BINDINGS)
+        self.assertTrue(assert_live_contract(got, "provisioned")["google_drive_oauth_ready"])
+        for name in GOOGLE_DRIVE_OAUTH_BINDINGS:
+            with self.subTest(name=name):
+                invalid = dict(got, **{name: "plain_text"})
+                with self.assertRaises(SystemExit):
+                    assert_live_contract(invalid, "Google credentials must be secret_text")
+        got["GOOGLE_DRIVE_OAUTH_UNSAFE"] = "secret_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got, "unknown Google binding")
 
     def test_dedicated_video_key_is_optional_secret_and_cannot_replace_narration(self):
         got = self.legacy_core()
@@ -400,6 +426,67 @@ class StudioApiBindingContractTest(unittest.TestCase):
         got["STUDIO_SCHEDULE_RESERVATIONS"] = "service"
         with self.assertRaises(SystemExit):
             assert_live_contract(got, "wrong type")
+
+    def test_historical_mae_binding_exact_type_and_manifest(self):
+        name = "STUDIO_3096_HISTORICAL_MAE_ENABLED"
+        got = self.legacy_core()
+        got.update(RESERVATION_BINDINGS)
+        self.assertTrue(assert_live_contract(got, "before first deploy")["ok"])
+        got[name] = "plain_text"
+        self.assertTrue(assert_live_contract(got, "after first deploy")["ok"])
+        got[name] = "secret_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got, "wrong historical binding type")
+        got[name] = "plain_text"
+        got[name + "_BYPASS"] = "plain_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got, "unapproved historical binding")
+        manifest = {"schema": "3096-historical-mae-release-v1",
+                    "authorization_comment": "7264651050", "enabled": False}
+        self.assertEqual(historical_mae_manifest_values(manifest), {name: "false"})
+        self.assertEqual(historical_mae_manifest_values({**manifest, "enabled": True}), {name: "true"})
+        for patch in ({"enabled": "false"}, {"enabled": 1}, {"schema": "unknown"},
+                      {"authorization_comment": "unknown"}):
+            with self.subTest(patch=patch), self.assertRaises(SystemExit):
+                historical_mae_manifest_values({**manifest, **patch})
+
+    def test_mae_profile_wave_source_and_exact_trial_manifest(self):
+        name = "STUDIO_3159_MAE_PROFILE_WAVE_ENABLED"
+        got = self.legacy_core()
+        got.update(RESERVATION_BINDINGS)
+        self.assertTrue(assert_live_contract(got)["ok"])
+        for binding in ("plain_text", "secret_text"):
+            got[name] = binding
+            with self.assertRaises(SystemExit):
+                assert_live_contract(got)
+        manifest = {"schema": "3159-mae-profile-wave-trial-v1",
+                    "authorization_comment": "7319929759", "enabled": True}
+        on = 'export const MAE_PROFILE_WAVE_RELEASE = Object.freeze({enabled:true,marker:"3159-mae-profile-wave-trial-on-v1"});'
+        off = 'export const MAE_PROFILE_WAVE_RELEASE = Object.freeze({enabled:false,marker:"3159-mae-profile-wave-trial-off-v1"});'
+        self.assertTrue(validate_mae_profile_wave_release(manifest, on))
+        self.assertFalse(validate_mae_profile_wave_release({**manifest, "enabled": False}, off))
+        for patch in ({"enabled": "true"}, {"enabled": 1}, {"schema": "unknown"},
+                      {"authorization_comment": "unknown"}, {"max_batch": 20}, {"enabled": False}):
+            with self.subTest(patch=patch), self.assertRaises(SystemExit):
+                validate_mae_profile_wave_release({**manifest, **patch}, on)
+        with self.assertRaises(SystemExit):
+            validate_mae_profile_wave_release(manifest, off)
+
+    def test_scoped_existing_idea_mode_release_does_not_consume_binding(self):
+        name = "STUDIO_IDEA_MODE_TRANSITION"
+        got = self.legacy_core()
+        got.update(RESERVATION_BINDINGS)
+        self.assertTrue(assert_live_contract(got)["ok"])
+        got[name] = "plain_text"
+        with self.assertRaises(SystemExit):
+            assert_live_contract(got)
+        manifest = {"schema": "3334-existing-idea-mode-v1", "enabled": True}
+        source = "export const EXISTING_IDEA_MODE_RELEASE = true;"
+        self.assertTrue(validate_idea_mode_release(manifest, source))
+        with self.assertRaises(SystemExit):
+            validate_idea_mode_release({**manifest, "enabled":False}, source)
+        with self.assertRaises(SystemExit):
+            validate_idea_mode_release({**manifest,"global_routing":True}, source)
 
 
 if __name__ == "__main__":

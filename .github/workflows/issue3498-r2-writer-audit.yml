@@ -1,0 +1,41 @@
+name: Issue 3498 alternate R2 Worker writer audit
+on:
+  pull_request:
+    paths: ['repair/scripts/issue3498-r2-writer-audit.py', '.github/workflows/issue3498-r2-writer-audit.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue3498-r2-writer-audit.py', '.github/workflows/issue3498-r2-writer-audit.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3498-r2-readonly-inventory
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -m py_compile repair/scripts/issue3498-r2-writer-audit.py
+      - run: python3 repair/scripts/issue3498-r2-writer-audit.py --self-test
+  inventory:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: List all current Worker bindings to actual upload bucket, GET only
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 repair/scripts/issue3498-r2-writer-audit.py | tee /tmp/3498-r2-writer-audit.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue3498-r2-writer-audit-aggregate
+          path: /tmp/3498-r2-writer-audit.jsonl
+          if-no-files-found: warn
+          retention-days: 7

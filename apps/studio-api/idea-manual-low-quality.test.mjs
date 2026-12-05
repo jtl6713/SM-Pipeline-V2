@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
+import { ownerOverrideReceiptCurrent } from "./existing-photo-overlay-override.mjs";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -14,7 +15,7 @@ function extractedFunction(name, globals) {
   const end = workerFunctions.indexOf("/*__STUDIO_WORKER_END:" + name + "__*/", start);
   assert.ok(start >= 0 && end > start, name + " must retain the Worker split marker");
   const source = workerFunctions.slice(start, end).trim().replace(/^export /, "");
-  return vm.runInNewContext("(" + source + ")", globals);
+  return vm.runInNewContext("(" + source + ")", { ...globals, ownerOverrideReceiptCurrent });
 }
 
 const f = (record, field) => record.fields[field];
