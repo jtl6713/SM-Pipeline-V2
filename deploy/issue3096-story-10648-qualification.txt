@@ -1,0 +1,1 @@
+Exact existing original-media qualification only for #10648; no direct schedule or provider writes.
