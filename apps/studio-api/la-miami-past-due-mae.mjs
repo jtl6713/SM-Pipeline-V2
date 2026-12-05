@@ -101,7 +101,9 @@ export function laMiamiPastDueMaeEvidence(entry, nowMs = Date.now()) {
   if (row.render_status !== "Rendered" || row.final_file_url !== exact.final) return null;
   if (row.do_not_publish !== false || row.auto_publish_enabled !== true || row.publish_method !== "Automated") return null;
   if (row.review_status !== "Approved" || row.output_status !== "Approved for Publishing") return null;
-  if (!exact.statuses.includes(String(row.publish_status || ""))) return null;
+  if (!exact.statuses.includes(String(row.publish_status || "")) &&
+      !(Number(row.output_number)===6325 && bag[LA_MIAMI_PAST_DUE_RECEIPT] &&
+        row.publish_status==="Ready to Schedule")) return null;
   if (row.published_at || row.platform_post_url || row.test_run_id || row.publish_hold_reason) return null;
   if (bag[LA_MIAMI_PAST_DUE_RECEIPT]) {
     // #4038: the first 6325 move missed again because its main Reel moved to
