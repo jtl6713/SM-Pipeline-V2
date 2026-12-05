@@ -240,6 +240,7 @@ function originalPriorityWindow(msValue,zone){
 // Read the matching main from canonical Supabase under the same platform lane.
 // A reservation can follow the main slot; it is not proof of the public link.
 const historicalCompanionScope=new Map([
+ ["reckXdYRLQwD7TIRh",["rechzj3ciSq5yPR47","Instagram","rectSe2AYPXEhzipZ"]],
  ["recZgLcR5l5kRyfCQ",["recNq5PSnwtUw4JPU","Instagram","recOn3KJSaUJ9EsJH"]],
  ["recbqWwoSW5uJx2BK",["recwtxxtozS2m7Fhe","Facebook","recOn3KJSaUJ9EsJH"]],
  ["recEKHTkZGNeZcPQl",["recdWF4TeFQjPui5U","Instagram","recKaL0AZjd9ykK1r"]]
