@@ -4,7 +4,7 @@ import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation} from "./historical-backlog-mae.mjs";
-import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives,shouldDrainExpiredProofs} from "./overdue-mae-recovery.mjs";
+import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeBodyCasRequest,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives,shouldDrainExpiredProofs} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
 function fixture(){
@@ -188,9 +188,27 @@ test("pending finalizer only completes an independently verified durable commit;
  assert.ok(blocked.skipped);assert.equal(ambiguous.writes,1);
 });
 
-test("both complete receipt payloads fit before any durable reservation is acquired",async()=>{
+test("large historical metadata fits with exact expected row and receipt-only patch",async()=>{
  const h=harness(),e=await h.read();
  e.row.error_messages.Large_History="x".repeat(70000);
+ e.row.error_messages[HISTORICAL_PROOF].original_history.Large_History=e.row.error_messages.Large_History;
+ assert.equal(historicalEvidence(e,at).ok,true);
+ assert.equal(historicalMaeSelectorPreflight(e,at).ok,true);
+ const row=e.row,slot="2026-12-01T12:00:00Z";
+ const patch={scheduled_post_date:slot,studio_scheduled_at:slot,youtube_scheduled_publish_at:slot,updated_at:new Date(at).toISOString(),
+  error_messages:{...row.error_messages,[HISTORICAL_RECEIPT]:{state:"pending_commit",reservation_id:"fixture"}}};
+ const body=historicalMaeBodyCasRequest(row,patch);
+ assert.deepEqual(body.p_expected.error_messages,row.error_messages);
+ assert.equal(body.p_patch.error_messages,undefined);
+ assert.deepEqual(body.p_patch.receipt_delta,patch.error_messages[HISTORICAL_RECEIPT]);
+ assert.ok(new TextEncoder().encode(JSON.stringify(body)).length<256*1024);
+ assert.throws(()=>historicalMaeBodyCasRequest(row,{...patch,error_messages:{...patch.error_messages,Large_History:"changed"}}),/payload_too_large/);
+ assert.throws(()=>historicalMaeBodyCasRequest(row,{...patch,do_not_publish:false}),/payload_too_large/);
+});
+
+test("both complete receipt payloads fit before any durable reservation is acquired",async()=>{
+ const h=harness(),e=await h.read();
+ e.row.error_messages.Large_History="x".repeat(150000);
  e.row.error_messages[HISTORICAL_PROOF].original_history.Large_History=e.row.error_messages.Large_History;
  assert.equal(historicalEvidence(e,at).ok,true);
  assert.equal(historicalMaeSelectorPreflight(e,at).ok,false);
