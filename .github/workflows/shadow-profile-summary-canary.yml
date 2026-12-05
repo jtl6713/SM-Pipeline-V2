@@ -226,7 +226,7 @@ jobs:
             print("moved_outputs_still_past_due=" + (",".join(sorted(present)) or "none"))
             if present:
                 raise SystemExit("moved outputs still classified past due")
-            PY
+          PY
             echo "home_snapshot_stamp_refresh=done"
             exit 0
           fi
