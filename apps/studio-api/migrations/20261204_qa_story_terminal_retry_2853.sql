@@ -20,7 +20,7 @@ BEGIN
   THEN RETURN; END IF;
   expected:=jsonb_populate_record(NULL::public.platform_outputs,p_expected);
   SELECT o.* INTO r FROM public.platform_outputs o WHERE o.id=expected.id FOR UPDATE;
-  IF NOT FOUND OR r IS DISTINCT FROM expected
+  IF NOT FOUND OR to_jsonb(r) IS DISTINCT FROM to_jsonb(expected)
      OR r.airtable_record_id !~ '^rec[A-Za-z0-9]{14}$'
      OR r.platform NOT IN ('Instagram','Facebook')
      OR lower(coalesce(r.studio_output_type,r.format,'')) IS DISTINCT FROM 'story'
@@ -35,7 +35,7 @@ BEGIN
      OR r.published_at IS NOT NULL OR nullif(r.platform_post_url,'') IS NOT NULL
      OR r.platform_publish_response IS NOT NULL
      OR r.final_file_url IS NOT NULL OR r.studio_preview_url IS NOT NULL OR r.publish_asset_url IS NOT NULL
-     OR r.remotion_job_id !~ '^job-[A-Za-z0-9-]{8,150}$'
+     OR coalesce(r.remotion_job_id,'') !~ '^job-[A-Za-z0-9-]{8,150}$'
      OR jsonb_typeof(r.remotion_props) IS DISTINCT FROM 'object'
      OR jsonb_typeof(r.selected_assets) IS DISTINCT FROM 'object'
      OR jsonb_typeof(r.render_clip_list) IS DISTINCT FROM 'array'
@@ -55,9 +55,10 @@ BEGIN
      OR p_receipt->>'signature' IS DISTINCT FROM 'QA-RENDER-TERMINAL-RETRY-v1'
      OR p_receipt->>'output_record_id' IS DISTINCT FROM r.airtable_record_id
      OR p_receipt->>'failed_job_id' IS DISTINCT FROM r.remotion_job_id
-     OR coalesce(p_receipt->>'failure_kind','') NOT IN ('connection_reset','delay_render_timeout')
+     OR coalesce(p_receipt->>'failure_kind','') NOT IN ('connection_reset','delay_render_timeout','browser_timeout')
      OR p_receipt->>'previous_error' IS DISTINCT FROM r.error_messages->>'Remotion_Error_Message'
      OR coalesce(p_receipt->>'source_revision_sha256','') !~ '^[a-f0-9]{64}$'
+     OR p_receipt->>'checked_at' IS NULL
      OR (p_receipt->>'checked_at')::timestamptz NOT BETWEEN clock_timestamp()-interval '3 minutes' AND clock_timestamp()+interval '5 seconds'
      OR NOT EXISTS(SELECT 1 FROM public.content_items c
        JOIN public.production_requests pr ON pr.id=c.production_request_id
