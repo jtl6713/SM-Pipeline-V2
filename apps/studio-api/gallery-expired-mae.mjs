@@ -5,7 +5,7 @@ import {factorySupabaseReservationRows} from "./factory-supabase-approval.mjs";
 import {factoryBatchLock,factoryBatchUnlock} from "./factory-approval-queue.mjs";
 import {withOutputApprovalLock} from "./output-approval-lease.mjs";
 import {runAtomicScheduleTransaction} from "./schedule-reservation-transaction.mjs";
-import {scheduleReservationLaneEnabled,readScheduleReservationLane,scheduleReservationId} from "./schedule-reservation-authority.mjs";
+import {scheduleReservationLaneEnabled,readScheduleReservationLane,scheduleReservationId,reconcileScheduleReservation,SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS} from "./schedule-reservation-authority.mjs";
 import {supabaseRest} from "./supabase-pipeline-reads.mjs";
 import {maeScheduleNextSlot,maeScheduleLaneKey,MAE_SCHEDULE_GAP_MS} from "./mae-schedule.mjs";
 import {HISTORICAL_MAE_RECOVERY_LEAD_MS,HISTORICAL_RECEIPT,historicalEvidence,historicalLedgerMatches,historicalSame} from "./historical-backlog-mae.mjs";
@@ -64,12 +64,65 @@ export function galleryExpiredEntry(entry,nowMs=Date.now()){
   return bad("gallery_expired_pending_commit_changed");
  return {ok:true,state:"pending_commit",scope:x,receipt:s};
 }
+// Exact interrupted gallery-unreserved moves observed by protected audit
+// 47473176370/job145711038835. No external schedule or provider mutation.
+const CHICAGO_INTERRUPTED=new Map([
+ ["recbzkRN1wyWoBjOn",{generation:7755,priorGeneration:7690,priorId:"recbzkRN1wyWoBjOn::schedule:recbzkRN1wyWoBjOn:2026-11-30T09:31:00+00:00->immediate",selected:"2026-12-08T09:31:00.000Z"}],
+ ["recpycdsTXLBTD5s6",{generation:128,priorGeneration:115,priorId:"recpycdsTXLBTD5s6::schedule:recpycdsTXLBTD5s6:2026-12-01T04:06:00+00:00->immediate",selected:"2026-12-29T04:25:00.000Z"}]
+]);
+const interruptedOp=x=>"gallery-unreserved:"+x.rid;
+const recoveryOp=x=>"gallery-unreserved-reconcile-3096:"+x.rid;
+function chicagoPriorMatches(x,lane){
+ const z=CHICAGO_INTERRUPTED.get(x.rid),hits=lane?.recent_reservations?.filter(p=>p.platform_output_record_id===x.rid);
+ return !!z&&Array.isArray(hits)&&hits.length===1&&hits[0].reservation_id===z.priorId&&hits[0].fencing_generation===z.priorGeneration&&hits[0].output_type===x.prior_type&&hits[0].content_item_id===x.item&&same(hits[0].scheduled_iso,x.slot)&&Number.isFinite(ms(hits[0].committed_timestamp));
+}
+export function chicagoGalleryQuarantineProbe(entry,lane,at){
+ const g=galleryExpiredEntry(entry,at),x=g.scope,z=CHICAGO_INTERRUPTED.get(x?.rid);
+ if(!g.ok||g.state!=="bound"||!z||!Array.isArray(lane?.recent_reservations)||!chicagoPriorMatches(x,lane))return null;
+ const a=lane.active_reservation,l=lane.lock,q=lane.quarantine,id=scheduleReservationId(x.rid,interruptedOp(x)),gen=l?.fencing_generation;
+ if(lane.ok!==true||lane.bypass||lane.schema!=="studio.schedule-reservation-lane.1"||lane.lane?.content_profile_id!==x.profile||lane.lane?.platform!==x.platform.toLowerCase()||
+    l?.state!=="Recovery Required"||a?.state!=="Recovery Required"||!q||l.reservation_id!==id||a.reservation_id!==id||q.reservation_id!==id||
+    l.platform_output_record_id!==x.rid||a.platform_output_record_id!==x.rid||a.content_profile_id!==x.profile||a.platform!==x.platform.toLowerCase()||![x.type,x.prior_type].includes(a.output_type)||a.content_item_id!==x.item||
+    !Number.isSafeInteger(gen)||a.fencing_generation!==gen||q.fencing_generation!==gen||
+    (l.owner_operation_id===interruptedOp(x)?gen!==z.generation||l.lease_expired!==true:l.owner_operation_id!==recoveryOp(x)||gen<=z.generation||a.recovery_probe?.observation!=="not_committed"||!same(a.recovery_probe?.authoritative_iso,x.slot))||
+    a.action!=="move"||a.committed!==false||l.external_commit_possible!==true||!same(a.previous_iso,x.slot)||!same(a.selected_iso,z.selected)||
+    !Number.isFinite(ms(a.commit_started_timestamp))||at-ms(a.commit_started_timestamp)<SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS)return null;
+ return {content_profile_id:x.profile,platform:x.platform,recovery_operation_id:recoveryOp(x),observation:"not_committed",authoritative_iso:x.slot,expected_reservation_id:id,expected_fencing_generation:gen,expected_platform_output_record_id:x.rid};
+}
+function chicagoReconciledMove(x,lane){
+ const a=lane?.active_reservation,l=lane?.lock,z=CHICAGO_INTERRUPTED.get(x.rid);
+ return !!z&&chicagoPriorMatches(x,lane)&&!lane.quarantine&&l?.state==="Released"&&!l.owner_operation_id&&l.external_commit_possible===false&&
+    a?.state==="Reconciled"&&a.committed===false&&a.reservation_id===scheduleReservationId(x.rid,interruptedOp(x))&&a.owner_operation_id===recoveryOp(x)&&a.fencing_generation===l.fencing_generation&&a.fencing_generation>z.generation&&a.platform_output_record_id===x.rid&&a.content_item_id===x.item&&same(a.authoritative_iso,x.slot)&&same(a.previous_iso,x.slot)&&same(a.selected_iso,z.selected);
+}
+export async function reconcileChicagoGalleryQuarantine(env,id,{now=Date.now}={},deps={}){
+ const x=scope.get(id);if(!x||!CHICAGO_INTERRUPTED.has(id))return skip(x,"chicago_gallery_outside_scope");
+ const bucket=env.STUDIO_MEDIA,read=deps.read|| (async()=> (await factorySupabaseReservationRows(env,[id])).get(id));
+ const lane=deps.readLane||(()=>readScheduleReservationLane(env,{content_profile_id:x.profile,platform:x.platform}));
+ const fence=deps.fence||(()=>bucket.get("studio/state/initial-publish-fence/v1/"+id+".json"));
+ const claim=deps.claim||((owner)=>factoryBatchLock(bucket,x.profile,owner,now()));
+ const release=deps.release||((owner)=>factoryBatchUnlock(bucket,x.profile,owner));
+ const lock=deps.lock||(fn=>withOutputApprovalLock(bucket,id,fn,{owner:"chicago-gallery-reconcile-"+crypto.randomUUID()}));
+ const reconcile=deps.reconcile||(args=>reconcileScheduleReservation(env,args));
+ if(!(deps.enabled?deps.enabled():scheduleReservationLaneEnabled(env,x.profile,x.platform)))return skip(x,"chicago_gallery_lane_disabled");
+ const owner="chicago-gallery-reconcile-"+crypto.randomUUID();
+ if(!await claim(owner))return skip(x,"chicago_gallery_profile_busy");
+ try{return await lock(async()=>{
+   const before=await read(),status=await lane(),probe=chicagoGalleryQuarantineProbe(before,status,now());
+   if(!probe||await fence())return skip(x,"chicago_gallery_quarantine_unverified");
+   const after=await read();
+   if(!historicalSame(after?.row,before.row)||!chicagoGalleryQuarantineProbe(after,status,now())||await fence())return skip(x,"chicago_gallery_revision_changed");
+   let result;try{result=await reconcile(probe);}catch(e){if(e?.code==="recovery_still_ambiguous")return {status:"reconciliation_probe_recorded",output:x.n};throw e;}
+   const latest=await read(),ls=await lane();
+   if(result?.reconciled!==true||result.committed!==false||result.reservation?.reservation_id!==probe.expected_reservation_id||!historicalSame(latest?.row,before.row)||!chicagoReconciledMove(x,ls)||await fence())throw Error("chicago_gallery_reconciliation_readback_unverified");
+   return {status:"reservation_reconciled_not_committed",output:x.n};
+ });}finally{await release(owner);}
+}
 export function galleryExpiredPrior(entry,lane){
  const x=scope.get(entry?.row?.airtable_record_id);
  if(!x||lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1"||lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||lane.lane?.content_profile_id!==x.profile||lane.lane?.platform!==x.platform.toLowerCase()||!Array.isArray(lane.recent_reservations))return null;
  const hits=lane.recent_reservations.filter(r=>r.platform_output_record_id===x.rid),p=hits[0];
  if(hits.length!==1||p.output_type!==(x.prior_type??x.type)||p.content_item_id!==x.item||p.scheduled_iso!==x.slot||!Number.isSafeInteger(p.fencing_generation)||p.fencing_generation<1||!p.reservation_id?.startsWith(x.rid+"::")||!Number.isFinite(ms(p.committed_timestamp))||
- (lane.active_reservation?.platform_output_record_id===x.rid&&(lane.active_reservation.committed!==true||lane.active_reservation.reservation_id!==p.reservation_id)))return null;
+ (lane.active_reservation?.platform_output_record_id===x.rid&&(lane.active_reservation.committed!==true||lane.active_reservation.reservation_id!==p.reservation_id)&&!chicagoReconciledMove(x,lane)))return null;
  const old=entry.row.error_messages?.[HISTORICAL_RECEIPT];
  if(x.old_historical&&(!old||old.state!=="committed"||old.reservation_id!==p.reservation_id||old.fencing_generation!==p.fencing_generation||!same(old.scheduled_for,p.scheduled_iso)))return null;
  return {reservation_id:p.reservation_id,fencing_generation:p.fencing_generation,scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp,...(x.prior_type?{prior_output_type:x.prior_type}:{})};
