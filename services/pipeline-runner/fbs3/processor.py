@@ -118,6 +118,12 @@ def process_request(
     if test_run_id and field_str(output, "Test_Run_ID") != test_run_id:
         return {"processed": False, "reason": "test_run_mismatch", **preview}
 
+    # Saved finish failures have a completed upload candidate. Never stage,
+    # clear the saved ID, or blindly upload again on this recovery route.
+    if field_str(output, "FB_Slideshow_Meta_Video_ID") and field_str(output, "Publish_Error_Stage").startswith("FBS3_FINISH"):
+        from fbs3.saved_finish import process_saved_finish
+        return {**preview, **process_saved_finish(client, record_id, dry_run=dry_run)}
+
     try:
         staged = _ensure_public_reel_mp4(client, output)
         if staged:
