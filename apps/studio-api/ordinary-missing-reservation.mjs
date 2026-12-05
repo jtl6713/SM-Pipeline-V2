@@ -13,6 +13,12 @@ import { NYC_AMBIGUOUS_DISPATCH_RECEIPT, nycAmbiguousDispatchEvidence } from "./
 import { MIAMI_PAST_DUE_RECEIPT, miamiPastDueMaeEvidence } from "./miami-past-due-mae.mjs";
 import { CHICAGO_PAST_DUE_RECEIPT, chicagoPastDueMaeEvidence } from "./chicago-past-due-mae.mjs";
 import { LA_MIAMI_PAST_DUE_IDS, LA_MIAMI_PAST_DUE_RECEIPT, laMiamiPastDueMaeEvidence } from "./la-miami-past-due-mae.mjs";
+import {
+  CALENDAR_PAST_DUE_RECEIPT,
+  CALENDAR_PAST_DUE_HORIZON_DAYS,
+  CALENDAR_PAST_DUE_LEAD_MS,
+  calendarPastDueMaeEvidence,
+} from "./calendar-past-due-mae.mjs";
 import { recordMaeCapacityExhaustion } from "./mae-capacity-signal.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
@@ -183,6 +189,19 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
   if (allowlisted) {
     return { ok: true, kind: "ambiguous_dispatch_allowlist", due, approval: allowlisted };
   }
+  // #3096: these two expired legacy alias bookings belong exclusively to
+  // the audited gallery reconciliation/qualification path — never calendar MAE.
+  if (["recbzkRN1wyWoBjOn", "recpycdsTXLBTD5s6"].includes(row.airtable_record_id)
+      && GALLERY_TYPES.has(row.platform_output_type)) {
+    return { ok: false, reason: "exact_gallery_recovery_owner" };
+  }
+  // General calendar Past Due MAE: virgin tips, soft galleries, stale error
+  // stages / webhook notes with no confirmed remotes. Exact allowlists above
+  // keep their fingerprints; this catches the rest without Factory receipts.
+  const calendar = calendarPastDueMaeEvidence(entry, nowMs);
+  if (calendar) {
+    return { ok: true, kind: "calendar_past_due_allowlist", due, approval: calendar };
+  }
   // Soft-scratch tips before the hard provider gate: attempt/dispatch stamps
   // alone must not trap Home Past Due when there is no remote/container.
   if (softScratchTipEvidence(entry, nowMs)) {
@@ -227,8 +246,9 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
   return { ok: true, kind: "gallery_unreserved", due, approval };
 }
 
-async function futureOccupancy(rest, entry, nowMs) {
-  const until = new Date(nowMs + (MAE_SUGGEST_HORIZON_DAYS + 2) * 86400000).toISOString();
+async function futureOccupancy(rest, entry, nowMs, horizonDays = MAE_SUGGEST_HORIZON_DAYS) {
+  const days = Number.isInteger(horizonDays) && horizonDays > 0 ? horizonDays : MAE_SUGGEST_HORIZON_DAYS;
+  const until = new Date(nowMs + (days + 2) * 86400000).toISOString();
   const occupancy = [];
   const pageSize = 500;
   for (let offset = 0; offset < 3000; offset += pageSize) {
@@ -249,17 +269,22 @@ async function futureOccupancy(rest, entry, nowMs) {
   throw new Error("ordinary_missing_reservation_occupancy_unverified");
 }
 
-function nextSlot(entry, nowMs, occupied, timeZone) {
+function nextSlot(entry, nowMs, occupied, timeZone, {
+  horizonDays = MAE_SUGGEST_HORIZON_DAYS,
+  leadMs = MAE_SUGGEST_LEAD_MS,
+} = {}) {
+  const days = Number.isInteger(horizonDays) && horizonDays > 0 ? horizonDays : MAE_SUGGEST_HORIZON_DAYS;
+  const lead = Number.isFinite(leadMs) && leadMs > 0 ? leadMs : MAE_SUGGEST_LEAD_MS;
   const slot = maeScheduleNextSlot({
-    timeZone, now: new Date(nowMs), horizonDays: MAE_SUGGEST_HORIZON_DAYS,
-    laneOccupiedMs: occupied, platformOccupiedMs: occupied, leadMs: MAE_SUGGEST_LEAD_MS,
+    timeZone, now: new Date(nowMs), horizonDays: days,
+    laneOccupiedMs: occupied, platformOccupiedMs: occupied, leadMs: lead,
   });
   const at = Date.parse(String(slot.iso || ""));
-  if (!slot.ok || !Number.isFinite(at) || at <= nowMs + MAE_SUGGEST_LEAD_MS) {
+  if (!slot.ok || !Number.isFinite(at) || at <= nowMs + lead) {
     const error = new Error("ordinary_missing_reservation_no_slot");
     error.code = slot.capacity ? "mae_capacity_exhausted" : "ordinary_missing_reservation_no_slot";
     error.capacity = slot.capacity === true;
-    error.horizonDays = MAE_SUGGEST_HORIZON_DAYS;
+    error.horizonDays = days;
     error.occupiedCount = Array.isArray(occupied) ? occupied.length : null;
     throw error;
   }
@@ -338,24 +363,37 @@ async function bookNextSlot(env, entry, lane, {
   const zone = maeNormalizeTimeZone(timeZone || entry.profileTimeZone);
   const proof = approval?.receipt && (approval.kind === "factory" || approval.kind === "historical"
     || approval.kind === "allowlisted" || approval.kind === "miami_allowlisted"
-    || approval.kind === "chicago_allowlisted" || approval.kind === "la_miami_allowlisted")
+    || approval.kind === "chicago_allowlisted" || approval.kind === "la_miami_allowlisted"
+    || approval.kind === "calendar_allowlisted")
     ? approval
     : null;
   const replaceMine = proof?.kind === "allowlisted" || proof?.kind === "miami_allowlisted"
     || proof?.kind === "chicago_allowlisted" || proof?.kind === "la_miami_allowlisted"
+    || proof?.kind === "calendar_allowlisted"
     || clearSoftScratch === true;
   if (!laneReady(entry, lane, dueMs, { replaceMine }) || typeof rest !== "function" || typeof atomic !== "function")
     return { ok: false, reason: "reservation_lane_unverified", provider_calls: 0, writes: 0 };
   if (!proof) return { ok: false, reason: "approval_unverified", provider_calls: 0, writes: 0 };
   const receipt = proof.receipt;
   const clearDispatch = clearHold || proof.kind === "allowlisted" || proof.kind === "miami_allowlisted"
-    || proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted";
+    || proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted"
+    || proof.kind === "calendar_allowlisted";
   const clearStaleHold = proof.kind === "miami_allowlisted" && proof.clear_stale_hold === true;
-  const clearStaleRemotes = ((proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted")
+  const clearStaleRemotes = ((proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted"
+    || proof.kind === "calendar_allowlisted")
     && proof.clear_stale_remotes === true) || clearSoftScratch === true;
   const resetPublishStatus = (proof.kind === "miami_allowlisted" || proof.kind === "chicago_allowlisted"
-    || proof.kind === "la_miami_allowlisted")
+    || proof.kind === "la_miami_allowlisted" || proof.kind === "calendar_allowlisted")
     && proof.reset_publish_status === true;
+  const planHorizonDays = Number.isInteger(proof.horizonDays) && proof.horizonDays > 0
+    ? proof.horizonDays
+    : (proof.kind === "calendar_allowlisted" || proof.kind === "la_miami_allowlisted"
+      || proof.kind === "chicago_allowlisted" || proof.kind === "miami_allowlisted"
+      ? CALENDAR_PAST_DUE_HORIZON_DAYS
+      : MAE_SUGGEST_HORIZON_DAYS);
+  const planLeadMs = Number.isFinite(proof.leadMs) && proof.leadMs > 0
+    ? proof.leadMs
+    : (proof.kind === "calendar_allowlisted" ? CALENDAR_PAST_DUE_LEAD_MS : MAE_SUGGEST_LEAD_MS);
   let selected = "";
   try {
     const result = await atomic(env, {
@@ -372,12 +410,15 @@ async function bookNextSlot(env, entry, lane, {
           selected=await planRepeatStoryCompanion(entry,receipt,rest,occupied_reservations,nowMs,zone);
           return {action:"move",previousIso:String(row.scheduled_post_date),selectedIso:selected};
         }
-        const occupied = await futureOccupancy(rest, entry, nowMs);
+        const occupied = await futureOccupancy(rest, entry, nowMs, planHorizonDays);
         for (const reservation of occupied_reservations) {
           const at = Date.parse(String(reservation?.scheduled_iso || ""));
           if (Number.isFinite(at)) occupied.push(at);
         }
-        selected = nextSlot(entry, nowMs, occupied, zone);
+        selected = nextSlot(entry, nowMs, occupied, zone, {
+          horizonDays: planHorizonDays,
+          leadMs: planLeadMs,
+        });
         if (Date.parse(selected) === dueMs) throw new Error("schedule_miss_no_slot");
         return { action: "move", previousIso: String(row.scheduled_post_date), selectedIso: selected };
       },
@@ -445,6 +486,18 @@ async function bookNextSlot(env, entry, lane, {
                       scheduled_for: plan.selectedIso,
                       time_zone: zone,
                       planned_at: new Date(nowMs).toISOString(),
+                    },
+                  }
+                : proof.kind === "calendar_allowlisted"
+                  ? {
+                    [CALENDAR_PAST_DUE_RECEIPT]: {
+                      ...receipt,
+                      state: "committed",
+                      scheduled_for: plan.selectedIso,
+                      time_zone: zone,
+                      planned_at: new Date(nowMs).toISOString(),
+                      horizon_days: planHorizonDays,
+                      lead_ms: planLeadMs,
                     },
                   }
                 : {
@@ -587,6 +640,30 @@ async function bookNextSlot(env, entry, lane, {
               || String(cleared.IG_Story_Status || "").trim())
               throw new Error("schedule_miss_remote_uncleared");
           }
+        } else if (proof.kind === "calendar_allowlisted") {
+          const savedAllow = source.error_messages?.[CALENDAR_PAST_DUE_RECEIPT];
+          if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
+          if (Date.parse(savedAllow?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
+          if (savedAllow.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
+          if (savedAllow.owner_directive !== receipt.owner_directive) throw new Error("schedule_miss_actor_changed");
+          if (resetPublishStatus && source.publish_status !== "Ready to Schedule")
+            throw new Error("schedule_miss_publish_status");
+          if (clearStaleRemotes) {
+            const cleared = source.error_messages || {};
+            if (String(cleared.Platform_Media_ID || "").trim()
+              || String(cleared.Publish_Error_Stage || "").trim()
+              || String(cleared.Publish_Error_Message || "").trim()
+              || Number(cleared.Publish_Attempt_Count || 0) !== 0
+              || String(cleared.FB_Photo_IDs_JSON || "").trim()
+              || Number(cleared.FB_Photo_Count || 0) !== 0
+              || String(cleared.FB_Last_Checked_At || "").trim()
+              || String(cleared.IG_Story_Container_ID || "").trim()
+              || String(cleared.IG_Story_Post_ID || "").trim()
+              || String(cleared.IG_Story_Status || "").trim()
+              || String(cleared.Studio_Publish_Dispatch_Note || "").trim()
+              || Number(cleared.Studio_Publish_Dispatch_Count || 0) !== 0)
+              throw new Error("schedule_miss_remote_uncleared");
+          }
         } else {
           const savedAllow = source.error_messages?.[NYC_AMBIGUOUS_DISPATCH_RECEIPT];
           if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
@@ -612,6 +689,8 @@ async function bookNextSlot(env, entry, lane, {
       ? "miami_past_due_allowlist"
       : proof.kind === "la_miami_allowlisted"
         ? "la_miami_past_due_allowlist"
+      : proof.kind === "calendar_allowlisted"
+        ? "calendar_past_due_allowlist"
       : proof.kind === "allowlisted"
         ? "ambiguous_dispatch_allowlist"
         : (clearHold ? "expired_hold" : "unreserved");
@@ -691,6 +770,7 @@ export const SCHEDULE_MISS_OPERATION_PREFIX = Object.freeze({
   miami_past_due_allowlist: "miami-past-due:",
   la_miami_past_due_allowlist: "la-miami-past-due:",
   ambiguous_dispatch_allowlist: "nyc-ambiguous-dispatch:",
+  calendar_past_due_allowlist: "calendar-past-due:",
   soft_scratch_tip: "soft-scratch-tip:",
   gallery_unreserved: "gallery-unreserved:",
 });
@@ -705,6 +785,7 @@ export function scheduleMissClearsHold(kind) {
     || kind === "miami_past_due_allowlist"
     || kind === "chicago_past_due_allowlist"
     || kind === "la_miami_past_due_allowlist"
+    || kind === "calendar_past_due_allowlist"
     || kind === "soft_scratch_tip";
 }
 

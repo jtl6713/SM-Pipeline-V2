@@ -1,0 +1,158 @@
+/**
+ * #4038 general Home Past Due calendar recovery.
+ *
+ * Exact allowlists and soft-scratch tip MAE still miss the common wave:
+ * virgin Stories with no Factory receipt, galleries with soft kick/attempts,
+ * stale Publish_Error_Stage / webhook notes with no confirmed remotes.
+ * Soft-scratch requires Factory/Historical approval; those tips have neither.
+ *
+ * This path is schedule-only: scrub soft scratch, book the next open slot
+ * with a 90-day horizon and a 2h lead so the tip does not re-enter Past Due
+ * on the next MAE window. Never calls a provider. Never fabricates a Factory
+ * receipt. Confirmed remotes (post ids / published URLs) stay out.
+ */
+export const CALENDAR_PAST_DUE_RECEIPT = "Studio_Calendar_Past_Due_MAE_Receipt_v1";
+export const CALENDAR_PAST_DUE_HORIZON_DAYS = 90;
+export const CALENDAR_PAST_DUE_LEAD_MS = 2 * 60 * 60 * 1000;
+export const CALENDAR_PAST_DUE_LOOKBACK_MS = 72 * 60 * 60 * 1000;
+export const CALENDAR_PAST_DUE_BATCH_LIMIT = 20;
+
+const TYPES = Object.freeze([
+  "Facebook Reel", "Facebook Story", "Facebook Photo Set",
+  "Instagram Reel", "Instagram Story", "Instagram Carousel",
+  "YouTube Short", "YouTube Longform",
+]);
+
+/**
+ * Any saved provider identity blocks this general path. Exact allowlists may
+ * still scrub a known stale container fingerprint; calendar MAE must not.
+ */
+const CONFIRMED_REMOTES = Object.freeze([
+  "Platform_Post_ID", "Platform_Media_ID", "YouTube_Video_ID", "YouTube_Upload_Job_ID",
+  "IG_Story_Post_ID", "IG_Story_Container_ID", "Instagram_Reel_Container_ID",
+  "IG_Carousel_Published_Media_ID", "IG_Carousel_Parent_Container_ID",
+  "TikTok_Draft_Publish_ID", "FB_Slideshow_Meta_Video_ID", "FB_Photo_IDs_JSON",
+]);
+
+/** Soft schedule/error scratch cleared on commit when no confirmed remotes. */
+const SOFT_SCRATCH = Object.freeze([
+  "Publish_Error_Stage", "Publish_Error_Message",
+  "IG_Story_Status", "IG_Story_Response_JSON",
+  "IG_Story_Locked_By", "IG_Story_Locked_At",
+  "Publish_Locked_By", "Publish_Locked_At",
+  "FB_Last_Checked_At",
+]);
+
+const STATUSES = Object.freeze(["Ready to Schedule", "Ready to Publish", "Publishing"]);
+
+/** #3096 audited gallery reconciliation owns these expired alias bookings. */
+const EXACT_GALLERY_RECOVERY_OWNER_IDS = Object.freeze([
+  "recbzkRN1wyWoBjOn",
+  "recpycdsTXLBTD5s6",
+]);
+
+const present = (value) => value != null && String(value).trim() !== "";
+const bagOf = (entry) => {
+  const bag = entry?.row?.error_messages;
+  return bag && typeof bag === "object" && !Array.isArray(bag) ? bag : {};
+};
+const response = (value) => {
+  if (value == null || value === false) return false;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  return !["", "null", "{}", "[]"].includes(String(value).trim());
+};
+
+function hasConfirmedRemote(entry) {
+  const row = entry?.row || {};
+  const fields = entry?.record?.fields || {};
+  const bag = bagOf(entry);
+  if (row.published_at || row.platform_post_url || fields.Published_At || fields.Platform_Post_URL) return true;
+  if (CONFIRMED_REMOTES.some((name) => present(fields[name]) || present(bag[name]))) return true;
+  if (response(row.platform_publish_response) || response(row.platform_publish_response_text)) return true;
+  return false;
+}
+
+function hasSoftScratch(entry) {
+  const fields = entry?.record?.fields || {};
+  const bag = bagOf(entry);
+  if (SOFT_SCRATCH.some((name) => present(fields[name]) || present(bag[name]))) return true;
+  if (Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0) > 0) return true;
+  if (Number(fields.Studio_Publish_Dispatch_Count ?? bag.Studio_Publish_Dispatch_Count ?? 0) > 0) return true;
+  if (present(fields.Studio_Publish_Dispatch_Note ?? bag.Studio_Publish_Dispatch_Note)) return true;
+  if (present(fields.Studio_Publish_Dispatch_At ?? bag.Studio_Publish_Dispatch_At)) return true;
+  if (Number(fields.FB_Photo_Count ?? bag.FB_Photo_Count ?? 0) > 0) return true;
+  return false;
+}
+
+export function calendarPastDueMaeQuery(nowMs) {
+  const due = encodeURIComponent(new Date(nowMs).toISOString());
+  const from = encodeURIComponent(new Date(nowMs - CALENDAR_PAST_DUE_LOOKBACK_MS).toISOString());
+  const types = TYPES.map((type) => encodeURIComponent(type)).join(",");
+  return "platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
+    + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
+    + "&scheduled_post_date=gt." + from
+    + "&scheduled_post_date=lte." + due
+    + "&platform_output_type=in.(" + types + ")"
+    + "&publish_status=in.(Ready%20to%20Schedule,Ready%20to%20Publish,Publishing)"
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=" + CALENDAR_PAST_DUE_BATCH_LIMIT;
+}
+
+/**
+ * Evidence for schedule-only calendar recovery. Returns null when a confirmed
+ * remote exists or the tip is outside the autonomous Past Due window.
+ */
+export function calendarPastDueMaeEvidence(entry, nowMs = Date.now()) {
+  const row = entry?.row;
+  if (!row || !TYPES.includes(String(row.platform_output_type || ""))) return null;
+  if (!/^rec[A-Za-z0-9]{14}$/.test(String(row.airtable_record_id || ""))) return null;
+  if (!/^rec[A-Za-z0-9]{14}$/.test(String(entry?.profileId || ""))) return null;
+  if (row.do_not_publish !== false || row.auto_publish_enabled !== true) return null;
+  if (row.publish_method !== "Automated" || row.review_status !== "Approved") return null;
+  if (row.output_status !== "Approved for Publishing" || row.publish_hold_reason) return null;
+  if (row.published_at || row.platform_post_url || row.test_run_id) return null;
+  if (!STATUSES.includes(String(row.publish_status || ""))) return null;
+  if (EXACT_GALLERY_RECOVERY_OWNER_IDS.includes(row.airtable_record_id)) return null;
+  const due = Date.parse(String(row.scheduled_post_date || ""));
+  if (!Number.isFinite(due) || !Number.isFinite(nowMs) || due > nowMs) return null;
+  if (nowMs - due > CALENDAR_PAST_DUE_LOOKBACK_MS) return null;
+  if (hasConfirmedRemote(entry)) return null;
+  // Already committed on this path for the current due — do not thrash.
+  const prior = bagOf(entry)[CALENDAR_PAST_DUE_RECEIPT];
+  if (prior?.state === "committed"
+      && Date.parse(String(prior.scheduled_for || "")) === due
+      && prior.output_record_id === row.airtable_record_id) {
+    return null;
+  }
+  const soft = hasSoftScratch(entry);
+  const render = String(row.render_status || "");
+  if (render && render !== "Rendered" && render !== "Native Photo Route") return null;
+
+  return {
+    kind: "calendar_allowlisted",
+    clear_stale_hold: false,
+    clear_stale_remotes: true,
+    reset_publish_status: true,
+    horizonDays: CALENDAR_PAST_DUE_HORIZON_DAYS,
+    leadMs: CALENDAR_PAST_DUE_LEAD_MS,
+    factory_request_id: null,
+    receipt: {
+      version: "calendar-past-due-mae-v1",
+      state: "seed",
+      owner_directive: "issue_4038_autonomous_calendar_past_due_mae",
+      output_record_id: row.airtable_record_id,
+      output_number: Number(row.output_number) || null,
+      profile_record_id: entry.profileId,
+      platform: row.platform,
+      output_type: row.platform_output_type,
+      content_item_id: row.content_item_airtable_id || null,
+      original_scheduled_at: new Date(due).toISOString(),
+      soft_scratch_present: soft,
+      provider_disposition: soft
+        ? "stale_scratch_cleared_without_confirmed_publication"
+        : "virgin_or_blank_tip_calendar_move_only",
+      provider_retry_authorized: false,
+      historical_nonpublication_proved: false,
+    },
+  };
+}

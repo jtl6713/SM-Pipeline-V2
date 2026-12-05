@@ -1,0 +1,223 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  CALENDAR_PAST_DUE_RECEIPT,
+  CALENDAR_PAST_DUE_HORIZON_DAYS,
+  CALENDAR_PAST_DUE_LEAD_MS,
+  CALENDAR_PAST_DUE_LOOKBACK_MS,
+  calendarPastDueMaeEvidence,
+  calendarPastDueMaeQuery,
+} from "./calendar-past-due-mae.mjs";
+import { scheduleMissClass, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
+import { MAE_SUGGEST_HORIZON_DAYS, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
+
+const NOW = Date.parse("2026-12-05T22:40:00.000Z");
+const DUE = "2026-12-05T22:30:00.000Z";
+
+const LIVE = Object.freeze([
+  {
+    n: 1076, rid: "recsq0S1FeqDP0pZb", pid: "recT2rbKX3MF7cVFU",
+    puuid: "3d0d5221-9e53-4513-972c-67b70963a97d",
+    plat: "Instagram", type: "Instagram Carousel", status: "Ready to Publish",
+    render: "Native Photo Route",
+    bag: {
+      Studio_Publish_Dispatch_Count: 1,
+      Studio_Publish_Dispatch_At: "2026-09-29T17:35:52.897Z",
+      Publish_Error_Stage: "QA_IG_AP1C_CHILD_CREATION_STALLED",
+    },
+  },
+  {
+    n: 1772, rid: "recg6Kpy2msS5ggpO", pid: "recgtK8Z7eNADNtVy",
+    puuid: "63c2e81b-0cd1-423d-a033-11366e69bdee",
+    plat: "Instagram", type: "Instagram Story", status: "Ready to Schedule",
+    render: "Rendered", bag: {},
+  },
+  {
+    n: 3089, rid: "recG4Bf9cFh6yHqq0", pid: "recF7UAn0LkMZZrWZ",
+    puuid: "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+    plat: "Instagram", type: "Instagram Story", status: "Ready to Schedule",
+    render: "Rendered", bag: {},
+  },
+  {
+    n: 5915, rid: "reclLhI0NaIYuRsgU", pid: "recgtK8Z7eNADNtVy",
+    puuid: "63c2e81b-0cd1-423d-a033-11366e69bdee",
+    plat: "Facebook", type: "Facebook Reel", status: "Ready to Publish",
+    render: "Rendered",
+    bag: {
+      Publish_Attempt_Count: 1,
+      Studio_Publish_Dispatch_Count: 2,
+      Studio_Publish_Dispatch_At: "2026-11-19T10:30:46.252Z",
+      Studio_Publish_Dispatch_Note: "overdue-rescue: target=FBS2 | webhook=FAILED 502 | ap0=failed",
+    },
+  },
+  {
+    n: 8059, rid: "rec2vayWtSoOmPps3", pid: "recpNlNn6U6eq0M9r",
+    puuid: "65e9071a-d2fd-4898-88a4-111bf8a3bfb5",
+    plat: "Instagram", type: "Instagram Carousel", status: "Ready to Schedule",
+    render: "Native Photo Route",
+    bag: {
+      Publish_Attempt_Count: 1,
+      Studio_Publish_Dispatch_Count: 2,
+      Studio_Publish_Dispatch_At: "2026-10-25T09:40:14.560Z",
+    },
+  },
+  {
+    n: 8449, rid: "recrEvZIphlqbBhO2", pid: "recT2rbKX3MF7cVFU",
+    puuid: "3d0d5221-9e53-4513-972c-67b70963a97d",
+    plat: "YouTube", type: "YouTube Short", status: "Ready to Schedule",
+    render: "Rendered",
+    bag: {
+      Studio_Publish_Dispatch_Count: 1,
+      Studio_Publish_Dispatch_At: "2026-10-22T02:03:57.095Z",
+    },
+  },
+  {
+    n: 10006, rid: "recSbBoXbYtlYSZ1w", pid: "recgtK8Z7eNADNtVy",
+    puuid: "63c2e81b-0cd1-423d-a033-11366e69bdee",
+    plat: "Instagram", type: "Instagram Carousel", status: "Ready to Schedule",
+    render: "Native Photo Route", due: "2026-12-04T13:35:00.000Z",
+    bag: {
+      Publish_Attempt_Count: 1,
+      Studio_Publish_Dispatch_Count: 1,
+    },
+  },
+]);
+
+function entry(tip, overrides = {}) {
+  const due = tip.due || DUE;
+  const bag = { ...tip.bag, ...(overrides.bag || {}) };
+  return {
+    profileId: tip.pid,
+    profileUuid: tip.puuid,
+    profileTimeZone: tip.plat === "YouTube" || tip.pid === "recT2rbKX3MF7cVFU"
+      ? "America/Chicago"
+      : "America/New_York",
+    record: { id: tip.rid, fields: { ...bag } },
+    row: {
+      id: "11111111-1111-4111-8111-" + String(100000000000 + tip.n).slice(-12),
+      airtable_record_id: tip.rid,
+      output_number: tip.n,
+      platform: tip.plat,
+      platform_output_type: tip.type,
+      content_item_airtable_id: "recContentItem0001",
+      render_status: tip.render,
+      final_file_url: tip.type.includes("Carousel") || tip.type.includes("Photo")
+        ? null
+        : "https://drive.google.com/file/d/example/view",
+      do_not_publish: false,
+      auto_publish_enabled: true,
+      publish_method: "Automated",
+      review_status: "Approved",
+      output_status: "Approved for Publishing",
+      publish_status: tip.status,
+      scheduled_post_date: due,
+      studio_scheduled_at: tip.type === "YouTube Short" && tip.n === 8449 ? null : due,
+      updated_at: "2026-12-05T22:00:00.000Z",
+      error_messages: bag,
+      ...overrides.row,
+    },
+  };
+}
+
+test("calendar query covers the 72h Home Past Due window", () => {
+  const q = calendarPastDueMaeQuery(NOW);
+  assert.match(q, /scheduled_post_date=lte\./);
+  assert.match(q, /scheduled_post_date=gt\./);
+  assert.match(q, /Instagram%20Carousel/);
+  assert.match(q, /limit=20/);
+  assert.equal(CALENDAR_PAST_DUE_HORIZON_DAYS, 90);
+  assert.equal(CALENDAR_PAST_DUE_LEAD_MS, 2 * 3600000);
+  assert.ok(CALENDAR_PAST_DUE_LOOKBACK_MS >= 72 * 3600000);
+  assert.ok(CALENDAR_PAST_DUE_HORIZON_DAYS > MAE_SUGGEST_HORIZON_DAYS);
+  assert.ok(CALENDAR_PAST_DUE_LEAD_MS > MAE_SUGGEST_LEAD_MS);
+});
+
+test("live Home Past Due wave matches calendar evidence (not soft-scratch)", () => {
+  for (const tip of LIVE) {
+    const e = entry(tip);
+    const proof = calendarPastDueMaeEvidence(e, NOW);
+    assert.ok(proof, String(tip.n));
+    assert.equal(proof.kind, "calendar_allowlisted");
+    assert.equal(proof.clear_stale_remotes, true);
+    assert.equal(proof.reset_publish_status, true);
+    assert.equal(proof.horizonDays, 90);
+    assert.equal(proof.leadMs, CALENDAR_PAST_DUE_LEAD_MS);
+    const miss = scheduleMissClass(e, NOW);
+    assert.equal(miss.ok, true, String(tip.n));
+    assert.equal(miss.kind, "calendar_past_due_allowlist", String(tip.n));
+  }
+});
+
+test("confirmed remotes and already-committed same-due receipts refuse calendar MAE", () => {
+  const posted = entry(LIVE[1], { bag: { Platform_Post_ID: "1789" } });
+  assert.equal(calendarPastDueMaeEvidence(posted, NOW), null);
+  assert.equal(scheduleMissClass(posted, NOW).ok, false);
+
+  const container = entry(LIVE[1], { bag: { IG_Story_Container_ID: "18119889413139610" } });
+  assert.equal(calendarPastDueMaeEvidence(container, NOW), null);
+  assert.equal(scheduleMissClass(container, NOW).reason, "provider_attempt_requires_reconciliation");
+
+  // In-flight reel/carousel containers stay on exact allowlists, not calendar MAE.
+  assert.equal(calendarPastDueMaeEvidence(entry(LIVE[2], {
+    bag: { Instagram_Reel_Container_ID: "1789" },
+  }), NOW), null);
+
+  const committed = entry(LIVE[1], {
+    bag: {
+      [CALENDAR_PAST_DUE_RECEIPT]: {
+        state: "committed",
+        output_record_id: LIVE[1].rid,
+        scheduled_for: DUE,
+      },
+    },
+  });
+  assert.equal(calendarPastDueMaeEvidence(committed, NOW), null);
+});
+
+test("calendar MAE books beyond 2h lead, scrubs soft scratch, never provider-calls", async () => {
+  const tip = LIVE[3]; // 5915 webhook FAILED, no remotes
+  const current = entry(tip);
+  const writes = [];
+  const lane = {
+    ok: true,
+    lane: { content_profile_id: tip.pid, platform: "facebook" },
+    recent_reservations: [],
+  };
+  const booked = await commitScheduleMiss({}, current, lane, {
+    nowMs: NOW,
+    rest: async (query, options = {}) => {
+      if (options?.method === "PATCH") {
+        writes.push(options.body);
+        assert.equal(options.body.publish_status, "Ready to Schedule");
+        assert.equal(options.body.error_messages.Studio_Publish_Dispatch_Note, "");
+        assert.equal(options.body.error_messages.Studio_Publish_Dispatch_Count, 0);
+        assert.equal(options.body.error_messages.Publish_Attempt_Count, 0);
+        assert.equal(options.body.error_messages[CALENDAR_PAST_DUE_RECEIPT].state, "committed");
+        return [{ ...current.row, ...options.body, airtable_record_id: tip.rid }];
+      }
+      if (String(query).includes("id=eq.")) {
+        const body = writes.at(-1) || {};
+        return [{
+          ...current.row,
+          ...body,
+          airtable_record_id: tip.rid,
+          error_messages: body.error_messages || current.row.error_messages,
+        }];
+      }
+      return [];
+    },
+    atomic: async (_env, args, callbacks) => {
+      assert.match(args.operation_id, /^calendar-past-due:/);
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      assert.ok(Date.parse(plan.selectedIso) > NOW + CALENDAR_PAST_DUE_LEAD_MS);
+      const written = await callbacks.write(plan, {});
+      assert.equal(await callbacks.verify(written, plan), plan.selectedIso);
+      return { atomic_schedule: true };
+    },
+  });
+  assert.equal(booked.ok, true);
+  assert.equal(booked.kind, "calendar_past_due_allowlist");
+  assert.equal(booked.provider_calls, 0);
+  assert.ok(Date.parse(booked.scheduled_for) > NOW + CALENDAR_PAST_DUE_LEAD_MS);
+  assert.equal(writes.length, 1);
+});
