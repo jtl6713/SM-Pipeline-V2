@@ -134,15 +134,28 @@ export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false,allo
 export const PREDUE_SCOPE="predue_canonical_future";
 export const PREDUE_PROOF_VERSION="3159-predue-qualification-v1",PREDUE_RECEIPT_VERSION="3159-predue-mae-v1",PREDUE_AUTHORIZATION="3159-prevention-owner-directive";
 export function isPreDueQualification(p){return p?.scope_source===PREDUE_SCOPE;}
+// #3096: one owner-reviewed future Reel with a verified historical scheduled-hold note.
+// This is not a general extension of the preventive scan window or approval authority.
+export function exactReviewedFutureMiami(p){
+ const m=p?.media,b=p?.original_history,a=b?.Studio_3096_Owner_Reviewed_Media_v1;
+ return p?.output_record_id==="recdWF4TeFQjPui5U"&&p.profile_record_id==="recpNlNn6U6eq0M9r"&&
+ m?.output_number===10676&&m.content_item_airtable_id==="recKaL0AZjd9ykK1r"&&m.platform==="Instagram"&&m.platform_output_type==="Instagram Reel"&&
+ p.original_studio_scheduled_at===null&&ms(p.original_scheduled_at)===ms("2027-01-07T10:30:00Z")&&
+ p.original_approval_at==="2026-11-17T18:38:06.249Z"&&a?.approval_comment==="7438902101"&&
+ a.source_archive_run==="47526305801"&&a.candidate_run==="47525622028"&&
+ b.Studio_Publish_Dispatch_Note==="held until 2027-01-07T10:30:00.000Z"&&Number(b.Studio_Publish_Dispatch_Count)===1&&
+ b.Studio_Publish_Dispatch_At==="2026-11-17T18:38:09.489Z"&&
+ p.technical?.original_approved_revision===false&&ownerReviewedMediaValid({...m,error_messages:b},p);
+}
 function preDueProofValid(p){
- const b=p?.original_history,due=ms(p?.original_scheduled_at),checked=ms(p?.checked_at),approved=ms(p?.original_approval_at);
+ const b=p?.original_history,due=ms(p?.original_scheduled_at),checked=ms(p?.checked_at),approved=ms(p?.original_approval_at),exactMiami=exactReviewedFutureMiami(p);
  if(!isPreDueQualification(p)||p.version!==PREDUE_PROOF_VERSION||p.authorization_scope!==PREDUE_AUTHORIZATION||!Object.hasOwn(p,"original_studio_scheduled_at")||(p.original_studio_scheduled_at!==null&&
     (typeof p.original_studio_scheduled_at!=="string"||ms(p.original_studio_scheduled_at)!==due))||
     !b||typeof b!=="object"||Array.isArray(b)||b.SM_Factory_Supabase_Approval_Receipt!=null||
     b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
     !Number.isFinite(checked)||!Number.isFinite(due)||!Number.isFinite(approved)||approved>checked||
-    due<=checked+30*60000||due>checked+48*3600000||p.technical?.original_approved_revision!==true||
-    /^held until /i.test(String(b.Studio_Publish_Dispatch_Note||""))||
+    due<=checked+30*60000||(!exactMiami&&due>checked+48*3600000)||(!exactMiami&&p.technical?.original_approved_revision!==true)||
+    (!exactMiami&&/^held until /i.test(String(b.Studio_Publish_Dispatch_Note||"")))||
     ["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At","Publish_Error_Stage","Publish_Error_Message","Manual_Completion_Status"].some(k=>has(b[k]))||
     Object.entries(b).some(([k,v])=>/attempt_count$/i.test(k)&&has(v)&&!/^0+$/.test(String(v))))return false;
  const d=b.Studio_Publish_Dispatch_At;

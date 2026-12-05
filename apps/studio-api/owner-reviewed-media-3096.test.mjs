@@ -54,3 +54,13 @@ test("both December Reel approvals bind only their own archive and preserve orig
 test("three December creative approvals reject wrong archive IDs even with matching hashes",()=>{
  for(const id of ["recEKHTkZGNeZcPQl","recHe3uCIGGgfmXPm","rechJwIvt5D2tTySi"]){const x=fixture(id);assert.equal(valid(x.r,x.p),true,id);x.r.error_messages[KEY].archives[0].file_id="wrong-archive";x.r.final_file_url="https://drive.google.com/file/d/wrong-archive/view";x.p.technical.owner_reviewed_repair=structuredClone(x.r.error_messages[KEY]);assert.equal(valid(x.r,x.p),false,id);}
 });
+
+test("Miami #10676 uses only the owner accepted four-image archive",()=>{
+ const id="recdWF4TeFQjPui5U",x=fixture(id);
+ assert.equal(SCOPE.targets[id].seconds,30);assert.equal(valid(x.r,x.p),true);
+ for(const mutate of [
+  x=>x.r.error_messages[KEY].approval_comment="7438293999",
+  x=>{x.r.error_messages[KEY].archives[0].file_id="another";x.r.final_file_url="https://drive.google.com/file/d/another/view"},
+  x=>x.r.publish_asset_url="https://media.chicagoshining.com/alternative.mp4"
+ ]){const y=fixture(id);mutate(y);y.p.technical.owner_reviewed_repair=structuredClone(y.r.error_messages[KEY]);assert.equal(valid(y.r,y.p),false);}
+});
