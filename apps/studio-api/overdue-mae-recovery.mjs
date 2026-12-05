@@ -3,7 +3,7 @@ import {FB0_DISABLED_SCOPE,fb0DisabledEntry,fb0DisabledLaneAvailable,recoverFb0D
 import {IG401_FIVE_SCOPE,ig401FiveEntry,ig401FiveLaneAvailable,recoverIg401FiveMae} from "./ig401-five-mae.mjs";
 import {GALLERY_SEVEN_SCOPE,gallerySevenEntry,gallerySevenLaneAvailable,recoverGallerySevenMae} from "./gallery-seven-mae.mjs";
 import {GALLERY_FOUR_SCOPE,galleryFourEntry,galleryFourLaneAvailable,recoverGalleryFourMae} from "./gallery-four-mae.mjs";
-import {selectExpiredGalleryCandidates,expiredGalleryPrewriteDeferral,recoverGalleryExpiredMae} from "./gallery-expired-mae.mjs";
+import {selectExpiredGalleryCandidates,expiredGalleryPrewriteDeferral,recoverGalleryExpiredMae,chicagoGalleryQuarantineProbe,reconcileChicagoGalleryQuarantine} from "./gallery-expired-mae.mjs";
 import {GALLERY_10014_SCOPE,gallery10014Entry,gallery10014LaneAvailable,recoverGallery10014Mae} from "./gallery-10014-mae.mjs";
 import {AUDIO_SEVEN_SCOPE,audioSevenEntry,audioSevenLaneAvailable,recoverAudioSevenMae} from "./audio-seven-mae.mjs";
 import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
@@ -865,6 +865,22 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
   if(shouldDrainExpiredProofs(selectedBatch,expiredPreDue,slot,at)){
     if(!await claim(prefix+"tick/"+slot+".json",{id:expiredPreDue[0],slot}))return {status:"budget_used",...diagnostics};
     return {...diagnostics,...await drainExpiredPreDueArchives(expiredPreDue,{now,healthy,maxBatch,archive:id=>archiveUnusedPreDueQualification(env,id,{now},{rest,read:async()=> (await read([id])).get(id),readLane})})};
+  }
+  // A quarantined exact Chicago move is a no-schedule-write reconciliation,
+  // not a new gallery booking. Share the existing immutable tick and locks.
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_GALLERY_EXPIRED_RECOVERY_DISABLED!=="true"&&healthy()){
+    for(const id of ["recbzkRN1wyWoBjOn","recpycdsTXLBTD5s6"]){
+      let probe;
+      try{
+        const entry=(await read([id])).get(id);
+        if(!entry||!laneEnabled(entry.profileId,entry.row.platform)||await bucket.get("studio/state/initial-publish-fence/v1/"+id+".json"))continue;
+        probe=chicagoGalleryQuarantineProbe(entry,await readLane({content_profile_id:entry.profileId,platform:entry.row.platform}),at);
+      }catch{continue;}
+      if(!probe)continue;
+      if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used",...diagnostics};
+      try{return {...diagnostics,...await reconcileChicagoGalleryQuarantine(env,id,{now},{read:async()=> (await read([id])).get(id),readLane:()=>readLane({content_profile_id:probe.content_profile_id,platform:probe.platform})})};}
+      catch{return {...diagnostics,status:"reconciliation_deferred",reason:"chicago_gallery_reconciliation_unverified"};}
+    }
   }
   // #3096: prioritize already-qualified expired gallery packages ahead of
   // exhausted historical fallback cohorts, without preempting ordinary MAE.
