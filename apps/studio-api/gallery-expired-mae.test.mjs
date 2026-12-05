@@ -64,13 +64,19 @@ test("missing/changed prior booking and changed public bytes cannot enter reserv
 test("approved gallery byte proof works without AbortSignal.timeout and retains redirect, length, MIME and exact hash guards",async t=>{
  const bytes=new Uint8Array(128).fill(17);
  const sha256=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
- const x={slides:[{url:"https://example.invalid/approved.jpg",sha256}]};
+ const x={slides:[{url:"https://media.chicagoshining.com/studio/previews/repairs/issue2890/approved.jpg",sha256}]};
  t.mock.method(AbortSignal,"timeout",()=>{throw Error("runtime timeout API unavailable");});
  const good=()=>new Response(bytes,{headers:{"content-type":"image/jpeg","content-length":"128"}});
  assert.equal(await verifyExpiredGalleryBytes(x,async(url,options)=>{
    assert.equal(url,x.slides[0].url);assert.equal(options.redirect,"error");
    assert.ok(options.signal instanceof AbortSignal);assert.equal(options.signal.aborted,false);return good();
  }),true);
+ // Stale R2 object must fall through to the public JPEG proof.
+ const stale=new Uint8Array(128).fill(9);
+ let httpCalls=0;
+ assert.equal(await verifyExpiredGalleryBytes(x,async()=>{httpCalls+=1;return good();},{bucket:{get:async()=>({arrayBuffer:async()=>stale.buffer})}}),true);
+ assert.equal(httpCalls,1);
+ assert.equal(await verifyExpiredGalleryBytes(x,async()=>{throw Error("http must not run on exact R2 hit");},{bucket:{get:async()=>({arrayBuffer:async()=>bytes.buffer})}}),true);
  for(const response of [
    new Response(bytes,{status:302,headers:{"content-type":"image/jpeg","content-length":"128"}}),
    new Response(bytes,{headers:{"content-type":"text/html","content-length":"128"}}),
