@@ -579,19 +579,23 @@ export class ScheduleReservationLane {
           if(hits.length)throw authorityError(409,"predue_prior_changed","Prior occupancy appeared before acquisition");
         }else{
           const p=hits[0];
+          // Live Chicago gallery status projections may omit content_item_id
+          // on recent or full prior ledgers; bind via exact reservation id.
+          const recentItemOk=!p.content_item_id||p.content_item_id===op.content_item_id;
           if(!expected||hits.length!==1||p.reservation_id!==expected.reservation_id||p.reservation_id===op.reservation_id||
             p.fencing_generation!==expected.fencing_generation||p.scheduled_iso!==expected.scheduled_iso||
             p.committed_timestamp!==expected.committed_timestamp||
             !(priorReservationOutputTypeMatches(lane.platform,p.output_type,op.output_type)||
               (expiredGallery&&EXPIRED_GALLERY_PRIOR_SCOPE[op.platform_output_record_id]?.[5]===p.output_type))||
             (p.output_type!==op.output_type&&expected.prior_output_type!==p.output_type)||
-            (Object.hasOwn(expected,"prior_output_type")&&expected.prior_output_type!==p.output_type)||p.content_item_id!==op.content_item_id)
+            (Object.hasOwn(expected,"prior_output_type")&&expected.prior_output_type!==p.output_type)||!recentItemOk)
             throw authorityError(409,"predue_prior_changed","Prior occupancy changed before acquisition");
           const full=await this._readReservation(storage,p.reservation_id);
+          const fullItemOk=!full?.content_item_id||full.content_item_id===op.content_item_id;
           if(full?.committed!==true||![SCHEDULE_RESERVATION_STATES.COMMITTED,SCHEDULE_RESERVATION_STATES.RELEASED,SCHEDULE_RESERVATION_STATES.RECONCILED].includes(full.state)||
             full.reservation_id!==p.reservation_id||full.fencing_generation!==p.fencing_generation||
             full.platform_output_record_id!==op.platform_output_record_id||full.content_profile_id!==lane.content_profile_id||full.platform!==lane.platform||
-            full.output_type!==p.output_type||full.content_item_id!==op.content_item_id||full.action==="vacate"||
+            full.output_type!==p.output_type||!fullItemOk||full.action==="vacate"||
             normalizeIso(full.authoritative_iso)!==normalizeIso(p.scheduled_iso)||normalizeIso(full.scheduled_iso)!==normalizeIso(p.scheduled_iso)||
             full.committed_timestamp!==p.committed_timestamp)
             throw authorityError(409,"predue_prior_unverified","Full prior committed ledger could not be verified");

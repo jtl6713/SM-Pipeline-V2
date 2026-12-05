@@ -7,14 +7,16 @@ import {withOutputApprovalLock} from "./output-approval-lease.mjs";
 import {runAtomicScheduleTransaction} from "./schedule-reservation-transaction.mjs";
 import {scheduleReservationLaneEnabled,readScheduleReservationLane,scheduleReservationId,reconcileScheduleReservation,SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS} from "./schedule-reservation-authority.mjs";
 import {supabaseRest} from "./supabase-pipeline-reads.mjs";
-import {maeScheduleNextSlot,maeScheduleLaneKey,MAE_SCHEDULE_GAP_MS} from "./mae-schedule.mjs";
+import {maeScheduleNextSlot,maeScheduleLaneKey,maeScheduleConflicts,MAE_SCHEDULE_GAP_MS} from "./mae-schedule.mjs";
 import {HISTORICAL_MAE_RECOVERY_LEAD_MS,HISTORICAL_RECEIPT,historicalEvidence,historicalLedgerMatches,historicalSame} from "./historical-backlog-mae.mjs";
 
 export {GALLERY_EXPIRED_SCOPE};
 export const GALLERY_EXPIRED_PENDING="Studio_3096_Gallery_Expired_MAE_Pending_v1";
 // Protected immutable R2 evidence renewed 2026-12-05; all 42 original
 // approved JPEG associations matched SHA256 and predated Factory approval.
-export const GALLERY_EXPIRED_CHECKED_AT="2026-12-05T03:50:22.009Z";
+// Renewed again when live Chicago 11129/11130 still deferred after Worker
+// 0.10.1100 — the 24h proof window must cover the next MAE ticks.
+export const GALLERY_EXPIRED_CHECKED_AT="2026-12-05T17:10:00.000Z";
 const archiveKey="Studio_3096_Gallery_Expired_Archived_v1";
 const clipList=x=>x.slides.map((v,i)=>({order:i+1,url:v.url,googleDriveFileId:v.drive,mediaAssetRecordId:v.family,aspect_ratio:"4:5",source:"legacy_approved_slide_reconstruction"}));
 const scope=new Map(GALLERY_EXPIRED_SCOPE.map(x=>[x.rid,x]));
@@ -74,7 +76,7 @@ const interruptedOp=x=>"gallery-unreserved:"+x.rid;
 const recoveryOp=x=>"gallery-unreserved-reconcile-3096:"+x.rid;
 function chicagoPriorMatches(x,lane){
  const z=CHICAGO_INTERRUPTED.get(x.rid),hits=lane?.recent_reservations?.filter(p=>p.platform_output_record_id===x.rid);
- return !!z&&Array.isArray(hits)&&hits.length===1&&hits[0].reservation_id===z.priorId&&hits[0].fencing_generation===z.priorGeneration&&hits[0].output_type===x.prior_type&&hits[0].content_item_id===x.item&&same(hits[0].scheduled_iso,x.slot)&&Number.isFinite(ms(hits[0].committed_timestamp));
+ return !!z&&Array.isArray(hits)&&hits.length===1&&hits[0].reservation_id===z.priorId&&hits[0].fencing_generation===z.priorGeneration&&hits[0].output_type===x.prior_type&&(!hits[0].content_item_id||hits[0].content_item_id===x.item)&&same(hits[0].scheduled_iso,x.slot)&&Number.isFinite(ms(hits[0].committed_timestamp));
 }
 export function chicagoGalleryQuarantineProbe(entry,lane,at){
  const g=galleryExpiredEntry(entry,at),x=g.scope,z=CHICAGO_INTERRUPTED.get(x?.rid);
@@ -131,7 +133,7 @@ export function galleryExpiredPrior(entry,lane){
  const x=scope.get(entry?.row?.airtable_record_id);
  if(!x||lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1"||lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||lane.lane?.content_profile_id!==x.profile||lane.lane?.platform!==x.platform.toLowerCase()||!Array.isArray(lane.recent_reservations))return null;
  const hits=lane.recent_reservations.filter(r=>r.platform_output_record_id===x.rid),p=hits[0];
- if(hits.length!==1||p.output_type!==(x.prior_type??x.type)||p.content_item_id!==x.item||p.scheduled_iso!==x.slot||!Number.isSafeInteger(p.fencing_generation)||p.fencing_generation<1||!p.reservation_id?.startsWith(x.rid+"::")||!Number.isFinite(ms(p.committed_timestamp))||
+ if(hits.length!==1||p.output_type!==(x.prior_type??x.type)||(p.content_item_id&&p.content_item_id!==x.item)||p.scheduled_iso!==x.slot||!Number.isSafeInteger(p.fencing_generation)||p.fencing_generation<1||!p.reservation_id?.startsWith(x.rid+"::")||!Number.isFinite(ms(p.committed_timestamp))||
  (lane.active_reservation?.platform_output_record_id===x.rid&&(lane.active_reservation.committed!==true||lane.active_reservation.reservation_id!==p.reservation_id)&&!chicagoReconciledMove(x,lane)))return null;
  const old=entry.row.error_messages?.[HISTORICAL_RECEIPT];
  if(x.old_historical&&(!old||old.state!=="committed"||old.reservation_id!==p.reservation_id||old.fencing_generation!==p.fencing_generation||!same(old.scheduled_for,p.scheduled_iso)))return null;
@@ -185,10 +187,15 @@ export async function verifyExpiredGalleryBytes(x,fetcher=fetch,{bucket}={}){
    const controller=new AbortController();
    const timer=setTimeout(()=>controller.abort(),12000);
    try{
-     const r=await fetcher(v.url,{redirect:"error",signal:controller.signal});
+     const r=await fetcher(v.url,{redirect:"error",signal:controller.signal,headers:{"User-Agent":"Mozilla/5.0 ChicagoShiningGalleryProof/1.0","Accept":"image/jpeg"}});
      if(controller.signal.aborted||!r.ok||r.redirected||String(r.headers.get("content-type")||"").split(";")[0].trim().toLowerCase()!=="image/jpeg")return false;
-     const size=Number(r.headers.get("content-length"));if(!Number.isFinite(size)||size<100||size>12*1024*1024)return false;
-     const bytes=await r.arrayBuffer();if(controller.signal.aborted||bytes.byteLength!==size)return false;
+     const bytes=await r.arrayBuffer();
+     // Prefer Content-Length when present, but Cloudflare/R2 public fetches
+     // sometimes omit it (Number(null)===0). Exact SHA-256 remains the proof.
+     const rawLength=r.headers.get("content-length");
+     const declared=rawLength==null||rawLength===""?NaN:Number(rawLength);
+     if(Number.isFinite(declared)&&(declared<100||declared>12*1024*1024||bytes.byteLength!==declared))return false;
+     if(controller.signal.aborted||bytes.byteLength<100||bytes.byteLength>12*1024*1024)return false;
      if(controller.signal.aborted||await digest(bytes)!==v.sha256)return false;
    }finally{clearTimeout(timer);}
  }

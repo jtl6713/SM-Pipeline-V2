@@ -69,6 +69,8 @@ test("approved gallery byte proof works without AbortSignal.timeout and retains 
  const good=()=>new Response(bytes,{headers:{"content-type":"image/jpeg","content-length":"128"}});
  assert.equal(await verifyExpiredGalleryBytes(x,async(url,options)=>{
    assert.equal(url,x.slides[0].url);assert.equal(options.redirect,"error");
+   assert.equal(options.headers?.Accept,"image/jpeg");
+   assert.match(String(options.headers?.["User-Agent"]||""),/ChicagoShiningGalleryProof/);
    assert.ok(options.signal instanceof AbortSignal);assert.equal(options.signal.aborted,false);return good();
  }),true);
  // Stale R2 object must fall through to the public JPEG proof.
@@ -77,11 +79,12 @@ test("approved gallery byte proof works without AbortSignal.timeout and retains 
  assert.equal(await verifyExpiredGalleryBytes(x,async()=>{httpCalls+=1;return good();},{bucket:{get:async()=>({arrayBuffer:async()=>stale.buffer})}}),true);
  assert.equal(httpCalls,1);
  assert.equal(await verifyExpiredGalleryBytes(x,async()=>{throw Error("http must not run on exact R2 hit");},{bucket:{get:async()=>({arrayBuffer:async()=>bytes.buffer})}}),true);
+ // Missing Content-Length is OK when the JPEG body hashes exactly.
+ assert.equal(await verifyExpiredGalleryBytes(x,async()=>new Response(bytes,{headers:{"content-type":"image/jpeg"}})),true);
  for(const response of [
    new Response(bytes,{status:302,headers:{"content-type":"image/jpeg","content-length":"128"}}),
    new Response(bytes,{headers:{"content-type":"text/html","content-length":"128"}}),
    new Response(bytes,{headers:{"content-type":"image/jpeg","content-length":"129"}}),
-   new Response(bytes,{headers:{"content-type":"image/jpeg"}}),
    {ok:true,redirected:true,headers:new Headers({"content-type":"image/jpeg","content-length":"128"}),arrayBuffer:async()=>bytes.buffer}
  ])assert.equal(await verifyExpiredGalleryBytes(x,async()=>response),false);
  await assert.rejects(verifyExpiredGalleryBytes(x,async()=>{throw Error("transport unavailable");}),/transport unavailable/);
@@ -142,8 +145,8 @@ test("expired immediate legacy output types require exact prior receipt and neve
 
 test("Chicago exact interrupted move admits only fenced no-commit probe with original prior ledger",async()=>{
  const x=GALLERY_EXPIRED_SCOPE.find(x=>x.n===11129),e=make(x),id=x.rid+"::gallery-unreserved:"+x.rid;
- const at=Date.parse("2026-12-05T14:45:00Z");
- const a={reservation_id:id,state:"Recovery Required",fencing_generation:7755,platform_output_record_id:x.rid,content_profile_id:x.profile,platform:"instagram",output_type:x.type,content_item_id:x.item,action:"move",committed:false,previous_iso:x.slot,selected_iso:"2026-12-08T09:31:00.000Z",commit_started_timestamp:"2026-12-05T13:36:24.553Z"};
+ const at=now();
+ const a={reservation_id:id,state:"Recovery Required",fencing_generation:7755,platform_output_record_id:x.rid,content_profile_id:x.profile,platform:"instagram",output_type:x.type,content_item_id:x.item,action:"move",committed:false,previous_iso:x.slot,selected_iso:"2026-12-08T09:31:00.000Z",commit_started_timestamp:new Date(at-10*60*1000).toISOString()};
  const lane={ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:x.profile,platform:"instagram"},active_reservation:a,lock:{reservation_id:id,state:"Recovery Required",owner_operation_id:"gallery-unreserved:"+x.rid,fencing_generation:7755,platform_output_record_id:x.rid,external_commit_possible:true,lease_expired:true},quarantine:{reservation_id:id,fencing_generation:7755},recent_reservations:[{reservation_id:x.rid+"::schedule:"+x.rid+":2026-11-30T09:31:00+00:00->immediate",platform_output_record_id:x.rid,output_type:"Carousel",fencing_generation:7690,content_item_id:x.item,scheduled_iso:x.slot,committed_timestamp:"2026-12-05T00:52:11.720Z"}]};
  const p=chicagoGalleryQuarantineProbe(e,lane,at);assert.equal(p.observation,"not_committed");assert.equal(p.expected_fencing_generation,7755);
  const retry=structuredClone(lane);retry.lock.fencing_generation=retry.active_reservation.fencing_generation=retry.quarantine.fencing_generation=7758;
@@ -178,8 +181,39 @@ test("final Chicago gallery pair runs before ordinary work under one tick, each 
  const deps={horizonDays:60,now,sourceOk:()=>true,healthy:()=>true,rest:async()=>[],read:async ids=>new Map(ids.map(id=>[id,fs.get(id)?.get()])),laneEnabled:()=>true,readLane:async ({platform})=>fs.get(scope.find(x=>x.platform===platform).rid).deps.readLane(),recoverChicagoGallery:async(id)=>{attempts.push(id);if(scenario==="ambiguous")throw Error("uncertain");return {output:fs.get(id).get().row.output_number,rescheduled:true};},recover:async()=>{throw Error("ordinary must not preempt exact owner scope");}};
  const out=await runOutageMaeRebookCron(env,deps);
  assert.equal(out.committed_count,scenario==="ambiguous"?0:scenario==="success"?2:1);
- assert.equal(attempts.length,scenario==="success"?2:1);
+ // Ambiguous throws on the first gallery must still attempt the sibling lane.
+ assert.equal(attempts.length,scenario==="success"||scenario==="ambiguous"?2:1);
  assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
- await runOutageMaeRebookCron(env,deps);assert.equal(attempts.length,scenario==="success"?2:1,"never replay same tick");
+ const after=attempts.length;
+ await runOutageMaeRebookCron(env,deps);assert.equal(attempts.length,after,"never replay same tick");
  }
+});
+
+test("Chicago Facebook 11130 reuses reconciled selected_iso via maeScheduleConflicts import",async()=>{
+ const x=GALLERY_EXPIRED_SCOPE.find(v=>v.n===11130),f=fixture(x);
+ const id=x.rid+"::gallery-unreserved:"+x.rid;
+ const prior={reservation_id:"recpycdsTXLBTD5s6::schedule:recpycdsTXLBTD5s6:2026-12-01T04:06:00+00:00->immediate",platform_output_record_id:x.rid,fencing_generation:115,output_type:"Multi-Image Post",content_item_id:x.item,scheduled_iso:x.slot,committed_timestamp:"2026-12-05T00:52:07.841Z"};
+ const lane={ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id:x.profile,platform:"facebook"},quarantine:null,
+  lock:{reservation_id:id,state:"Released",owner_operation_id:null,fencing_generation:131,platform_output_record_id:x.rid,external_commit_possible:false,lease_expired:true},
+  active_reservation:{reservation_id:id,state:"Reconciled",fencing_generation:131,platform_output_record_id:x.rid,content_profile_id:x.profile,platform:"facebook",output_type:x.type,content_item_id:null,action:"move",committed:false,previous_iso:x.slot,selected_iso:"2026-12-29T04:25:00.000Z",authoritative_iso:x.slot,owner_operation_id:null},
+  recent_reservations:[prior]};
+ assert.equal(galleryExpiredBooking(f.get(),lane).ok,true);
+ let selectedIso=null;
+ const baseRest=f.deps.rest;
+ f.deps.readLane=async()=>structuredClone(lane);
+ f.deps.rest=async(q,o)=>{
+  if(String(q).startsWith("platform_outputs?"))return [];
+  return baseRest(q,o);
+ };
+ f.deps.atomic=async(args,cbs)=>{
+  const owner_operation_id="expired-gallery-mae-3096:"+x.rid+":"+x.hashes[0];
+  const reservation_id=scheduleReservationId(x.rid,owner_operation_id),fencing_generation=132;
+  const plan=await cbs.plan({token:{platform_output_record_id:x.rid,owner_operation_id},reservation_id,fencing_generation,expired_gallery_prior_verified:true,occupied_reservations:[]});
+  selectedIso=plan.selectedIso;
+  await cbs.write(plan,{});
+  return {atomic_schedule:true,commit:true,reservation_id,fencing_generation};
+ };
+ const out=await recoverGalleryExpiredMae({},x.rid,{horizonDays:90,now},f.deps);
+ assert.equal(selectedIso,"2026-12-29T04:25:00.000Z");
+ assert.ok(out.status==="deferred"||out.rescheduled===true,out.reason||out.status);
 });
