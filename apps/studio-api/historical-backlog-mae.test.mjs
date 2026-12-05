@@ -3,7 +3,7 @@ import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-v
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation,historicalCompanionFloor,historicalCompanionMainId} from "./historical-backlog-mae.mjs";
 import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeBodyCasRequest,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives,shouldDrainExpiredProofs} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
@@ -651,4 +651,23 @@ test("both exact owner-approved Reel revisions qualify for scheduling only, neve
  assert.equal(historicalReleasedStoryRetry(r),true,n);assert.equal(historicalEvidence(exact(r),now).ok,true,n);assert.equal(historicalEvidence(exact(r),now,{committed:true}).ok,false,n);
  for(const mutate of [x=>x.output_number=0,x=>x.error_messages.Publish_Locked_By="owner",x=>x.error_messages.Studio_3096_Two_Reel_Repair_Proof_v1.music_verified=false,x=>x.error_messages.Studio_3096_Two_Reel_Repair_Proof_v1.prior_expired_reservation_generation=999,x=>x.publish_hold_reason="new hold",x=>x.publish_asset_url="https://media.chicagoshining.com/other.mp4",x=>x.error_messages[HISTORICAL_PROOF].technical.sha256=["0".repeat(64)]]){const x=structuredClone(r);mutate(x);assert.equal(historicalReleasedStoryRetry(x),false,n);assert.equal(historicalEvidence(exact(x),now).ok,false,n);}
  }
+});
+
+
+test("exact Ferry companion recovery reserves after matching canonical main and never outside horizon",()=>{
+ const r=fixture(),p=r.error_messages[HISTORICAL_PROOF];
+ Object.assign(r,{output_number:5727,airtable_record_id:"recZgLcR5l5kRyfCQ",content_item_airtable_id:"recOn3KJSaUJ9EsJH",platform:"Instagram",platform_output_type:"Instagram Story",studio_output_type:"Story",youtube_scheduled_publish_at:null});
+ r.error_messages.Output_Notes="Companion 10-second Story teaser. After the matching Instagram main post is live, attach that post URL as the Story link.";
+ const bag={...r.error_messages};delete bag[HISTORICAL_PROOF];
+ Object.assign(p,{output_record_id:r.airtable_record_id,media:historicalSnapshot(r),original_history:structuredClone(bag)});
+ const e=entry(r);e.record.id=r.airtable_record_id;
+ const due=new Date(at+10*86400000).toISOString();
+ const main={airtable_record_id:"recNq5PSnwtUw4JPU",platform:"Instagram",platform_output_type:"Instagram Reel",content_item_airtable_id:r.content_item_airtable_id,content_profile_id:r.content_profile_id,published_at:null,platform_post_url:null,publish_status:"Ready to Schedule",review_status:"Approved",output_status:"Approved for Publishing",do_not_publish:false,auto_publish_enabled:true,publish_hold_reason:null,scheduled_post_date:due,studio_scheduled_at:due};
+ assert.equal(historicalCompanionMainId(r),main.airtable_record_id);
+ assert.equal(historicalCompanionFloor(r,main,at).minimumMs,Date.parse(due)+600000);
+ assert.equal(historicalEvidence(e,at).ok,true);
+ const plan=planHistoricalMae(e,{...context,companionMain:main});assert.equal(plan.ok,true,plan.reason);assert.ok(Date.parse(plan.scheduled_for)>=Date.parse(due)+600000);assert.ok(Date.parse(plan.scheduled_for)<=at+30*86400000);
+ for(const mutation of [{airtable_record_id:"recXXXXXXXXXXXXXX"},{content_item_airtable_id:"recXXXXXXXXXXXXXX"},{studio_scheduled_at:null},{publish_hold_reason:"owner hold"},{auto_publish_enabled:false}])assert.equal(planHistoricalMae(e,{...context,companionMain:{...main,...mutation}}).ok,false);
+ assert.equal(planHistoricalMae(e,context).ok,false);
+ const far=new Date(at+31*86400000).toISOString();assert.equal(planHistoricalMae(e,{...context,companionMain:{...main,scheduled_post_date:far,studio_scheduled_at:far}}).ok,false);
 });
