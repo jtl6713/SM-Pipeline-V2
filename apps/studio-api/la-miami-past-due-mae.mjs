@@ -4,6 +4,12 @@
  *   LA YouTube Short 6777 @ 19:30Z
  *   LA Instagram Story 6325 @ 19:40Z (active AP1-IGS Publishing scratch — scrub then MAE)
  *   Miami Facebook Story 5988 @ 16:30Z
+ *   Miami Instagram Story 7265 @ 21:40Z (AP1-IGS Publishing scratch — same class as 6325)
+ *   NYC Instagram Story 7697 @ 21:40Z (AP1-IGS Publishing scratch — same class as 6325)
+ *
+ * Soft-scratch MAE correctly refuses 7265/7697 (live IG_Story_Container_ID +
+ * target=AP1-IGS-POLL note). This allowlist scrubs that stale Publishing
+ * scratch and books the next slot — schedule-only, no provider replay.
  *
  * Schedule-only MAE. No provider calls. No fabricated Factory receipts.
  * 6686/5988 sit behind the initial-publish fence; allowlisted evidence may
@@ -15,10 +21,13 @@ export const LA_MIAMI_PAST_DUE_IDS = Object.freeze([
   "recCoWqBGxvTPvZfm", // LA 6777
   "reczrPYhxyLKkip6k", // LA 6325
   "recLKGQq64tzMfpEb", // Miami 5988
+  "recneirvKhrqDRtiZ", // Miami 7265
+  "receHiNiRHqlZkGK6", // NYC 7697
 ]);
 
 const LA = "recF7UAn0LkMZZrWZ";
 const MIAMI = "recpNlNn6U6eq0M9r";
+const NYC = "recgtK8Z7eNADNtVy";
 
 const EXACT = Object.freeze(new Map([
   [6686, Object.freeze({
@@ -56,6 +65,26 @@ const EXACT = Object.freeze(new Map([
     statuses: Object.freeze(["Ready to Schedule"]),
     studio_scheduled: true, clear_remotes: false, reset_status: false,
   })],
+  [7265, Object.freeze({
+    rid: "recneirvKhrqDRtiZ", profile: MIAMI, platform: "Instagram", type: "Instagram Story",
+    content: "rec96EbVxIuK1ECwc", due: "2026-12-05T21:40:00.000Z",
+    dispatch: "2026-12-05T21:44:24.954Z", review: "2026-10-20T14:27:11.163Z",
+    note: "target=AP1-IGS-POLL | webhook=ok | ap0=ok",
+    kick: 2, attempts: 1, ig_story: "18119889413139610", ig_status: "Publishing",
+    final: "https://drive.google.com/file/d/1cEtOYtKx4hGQvcxdyTushzugXEfRwkZE/view",
+    statuses: Object.freeze(["Ready to Publish"]),
+    studio_scheduled: true, clear_remotes: true, reset_status: true,
+  })],
+  [7697, Object.freeze({
+    rid: "receHiNiRHqlZkGK6", profile: NYC, platform: "Instagram", type: "Instagram Story",
+    content: "recaTl3LJCJJKG0Fw", due: "2026-12-05T21:40:00.000Z",
+    dispatch: "2026-12-05T21:42:33.662Z", review: "2026-10-20T21:05:52.712Z",
+    note: "target=AP1-IGS-POLL | webhook=ok | ap0=ok",
+    kick: 2, attempts: 1, ig_story: "18137435632783117", ig_status: "Publishing",
+    final: "https://drive.google.com/file/d/1S1XF4K-zVco60Umnxpzwo4vRFGinOCOj/view",
+    statuses: Object.freeze(["Ready to Publish"]),
+    studio_scheduled: true, clear_remotes: true, reset_status: true,
+  })],
 ]));
 
 const FOREIGN_REMOTE = [
@@ -86,7 +115,7 @@ export function laMiamiPastDueMaeQuery(nowMs) {
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
     + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
     + "&scheduled_post_date=lte." + due
-    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=4";
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=6";
 }
 
 export function laMiamiPastDueMaeEvidence(entry, nowMs = Date.now()) {
