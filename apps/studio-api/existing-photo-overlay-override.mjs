@@ -172,3 +172,27 @@ async function finishPreparedOwnerOverride(env,{assetId,profileId,profileName,ro
     throw fail(409,"Prepared asset receipt not confirmed; reconcile before retry");
   return {ok:true,asset_id:assetId,status:"Needs Classification",message:"Override recorded. The prepared photo is queued for normal classification; refresh search when classification completes."};
 }
+
+
+ // Fail closed on redirects; do not send the shared secret to another origin.
+ // Use the widely supported AbortController rather than assuming timeout()
+ // exists on every deployed Worker runtime. Bound the body read as well.
+export async function protectedPhotoRunnerFetch(url, init, timeoutMs, consume, fetcher=globalThis.fetch) {
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),timeoutMs);
+  try {
+    let response;
+    try {
+      response=await fetcher(url,{...init,redirect:"manual",signal:controller.signal});
+    } catch(error) {
+      throw fail(503,controller.signal.aborted?"Protected photo Runner request timed out":"Protected photo Runner transport failed");
+    }
+    if(response.status>=300&&response.status<400)
+      throw fail(503,"Protected photo Runner redirect refused");
+    try { return await consume(response); }
+    catch(error) {
+      if(error?.status)throw error;
+      throw fail(503,controller.signal.aborted?"Protected photo Runner request timed out":"Protected photo Runner response read failed");
+    }
+  } finally {clearTimeout(timer);}
+}
