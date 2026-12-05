@@ -74,7 +74,8 @@ def main():
     need((done,failed,refs)==(3,2,3),"exact_archive_inventory_mismatch")
     # Invoke actual installed policy tests; no live renderer requests or customer data.
     PHASE="installed_policy_test"
-    p=subprocess.run(["node","--test","render-retry-policy.test.js"],cwd=root,capture_output=True,text=True,timeout=30)
+    p=subprocess.run(["node","--test","--test-reporter=tap","render-retry-policy.test.js"],cwd=root,capture_output=True,text=True,timeout=30)
+    print("REMOTION2846_INSTALLED_TEST_SUMMARY="+json.dumps({"exit_code":p.returncode,"tap_pass":bool(re.search(r"(?m)^# pass 5\s*$",p.stdout)),"tap_fail_zero":bool(re.search(r"(?m)^# fail 0\s*$",p.stdout))}),flush=True)
     need(p.returncode==0 and re.search(r"(?m)^# pass 5\s*$",p.stdout) and re.search(r"(?m)^# fail 0\s*$",p.stdout),"deployed_retry_policy_tests_failed")
     print("REMOTION2846_RELEASE_PROOF="+json.dumps({"deployed_commit":EXPECTED_COMMIT,"version":VERSION,"local_health":True,"source_files_verified":4,"local_admission_open":True,"archived_statuses_restored":5,"completed_artifacts_verified":done,"failed_receipts_preserved":failed,"settled_canonical_refs":refs,"archive_sha256":EXPECTED_ARCHIVE,"runtime_retry_tests_passed":5,"customer_mutations":0}),flush=True)
 if __name__=="__main__":
