@@ -671,3 +671,23 @@ test("exact Ferry companion recovery reserves after matching canonical main and 
  assert.equal(planHistoricalMae(e,context).ok,false);
  const far=new Date(at+31*86400000).toISOString();assert.equal(planHistoricalMae(e,{...context,companionMain:{...main,scheduled_post_date:far,studio_scheduled_at:far}}).ok,false);
 });
+
+
+test("unready companion cannot starve independent qualified output or consume its checked marker",async()=>{
+ const story=fixture(),p=story.error_messages[HISTORICAL_PROOF];
+ Object.assign(story,{output_number:10666,airtable_record_id:"recEKHTkZGNeZcPQl",content_item_airtable_id:"recKaL0AZjd9ykK1r",platform:"Instagram",platform_output_type:"Instagram Story",studio_output_type:"Story",youtube_scheduled_publish_at:null});
+ story.error_messages.Output_Notes="Companion 10-second Story teaser. After the matching Instagram main post is live, attach that post URL as the Story link.";
+ const bag={...story.error_messages};delete bag[HISTORICAL_PROOF];Object.assign(p,{output_record_id:story.airtable_record_id,media:historicalSnapshot(story),original_history:structuredClone(bag)});
+ const se=entry(story);se.record.id=story.airtable_record_id;
+ const ordinary=entry(fixture()),entries=new Map([[story.airtable_record_id,se],[id,ordinary]]),objects=new Map(),attempts=[];
+ const main={airtable_record_id:"recdWF4TeFQjPui5U",platform:"Instagram",platform_output_type:"Instagram Reel",content_item_airtable_id:story.content_item_airtable_id,content_profile_id:story.content_profile_id,published_at:null,platform_post_url:null,publish_status:"Ready to Schedule",review_status:"Approved",output_status:"Approved for Publishing",do_not_publish:false,auto_publish_enabled:true,publish_hold_reason:null,scheduled_post_date:new Date(at+86400000).toISOString(),studio_scheduled_at:null};
+ const result=await runOutageMaeRebookCron({STUDIO_MEDIA:{get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}},STUDIO_3096_HISTORICAL_MAE_ENABLED:"true"},{
+ horizonDays:30,now:()=>at,sourceOk:()=>true,healthy:()=>true,read:async ids=>new Map(ids.filter(x=>entries.has(x)).map(x=>[x,entries.get(x)])),laneEnabled:()=>true,
+ rest:async q=>q.includes("airtable_record_id=eq."+main.airtable_record_id)?[main]:q.includes("error_messages->"+HISTORICAL_PROOF+"=not.is.null")?[...entries.keys()].map(airtable_record_id=>({airtable_record_id})):[],
+ readLane:async ({content_profile_id,platform})=>({ok:true,schema:"studio.schedule-reservation-lane.1",lane:{content_profile_id,platform:platform.toLowerCase()},recent_reservations:[]}),
+ recover:async rid=>{attempts.push(rid);return {rescheduled:true,scheduled_for:"2026-12-01T12:00:00Z"};}
+ });
+ assert.deepEqual(attempts,[id]);assert.equal(result.committed_count,1);
+ assert.ok(![...objects.keys()].some(k=>k.includes("/checked/"+story.airtable_record_id+"/")));
+ assert.ok(result.candidate_diagnostics.some(d=>d.output===10666&&d.reason==="historical_companion_main_future_slot_unverified"));
+});
