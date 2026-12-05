@@ -1,0 +1,37 @@
+name: Issue 3498 canonical reference fence regression
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/migrations/20261201_historical_preview_reference_fence_3498.sql'
+      - 'repair/sql/issue3498_historical_preview_reference_fence_test.sql'
+      - '.github/workflows/issue3498-reference-fence-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/studio-api/migrations/20261201_historical_preview_reference_fence_3498.sql'
+      - 'repair/sql/issue3498_historical_preview_reference_fence_test.sql'
+      - '.github/workflows/issue3498-reference-fence-ci.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: fixture
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run isolated fixture only
+        env:
+          PGPASSWORD: fixture-only
+        run: psql -X -h 127.0.0.1 -p 5432 -U postgres -d fixture -v ON_ERROR_STOP=1 -f repair/sql/issue3498_historical_preview_reference_fence_test.sql

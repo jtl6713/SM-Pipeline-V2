@@ -1,0 +1,415 @@
+{
+  "schema": "issue3096_six_chicago_gallery_crop_proof_v1",
+  "read_only": true,
+  "publication_authorized": false,
+  "entries": [
+    {
+      "output_number": 11129,
+      "rid": "recbzkRN1wyWoBjOn",
+      "platform": "Instagram",
+      "row_hash": "9ae2426696dbcc5a93bda4eee58e6d6c",
+      "scheduled": "2026-11-30 09:31:00+00",
+      "approval": "5b71b592-82a4-4874-b656-1b58af33676a",
+      "count": 4,
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "sb-native:2294:11129:01",
+          "slide_hash": "6cbe407418e6503830e7de71d64d17f5",
+          "family": "rec8UDjEJjh6lu5Nb",
+          "drive": "1ppf6XelsbB2G060nr2SQAeL6b_Nbcoi1",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-01-db183aa47ea85e60.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recbzkRN1wyWoBjOn/0.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "sb-native:2294:11129:02",
+          "slide_hash": "6d16d13b42d62b0cff73f3e777763ee9",
+          "family": "recWVBThDDGnKH2rF",
+          "drive": "1n8GWsMndV-_wn9Ehx9EBJ58WnPUr1bGZ",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-02-d284a9815d0096ce.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recbzkRN1wyWoBjOn/1.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "sb-native:2294:11129:03",
+          "slide_hash": "16e34898f34967c3ef465fd67728a5bb",
+          "family": "rec2twK3DYhBN5CE8",
+          "drive": "1mkueYT43c2CaaWqEhtjIYu8ZMMC913yf",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-03-905909916f4a09c2.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recbzkRN1wyWoBjOn/2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "sb-native:2294:11129:04",
+          "slide_hash": "4059132c5b697f86c431083a6dbddff9",
+          "family": "rec9VI6eslgaHJEhU",
+          "drive": "1CuY46c2vdeBJbWcFesYYog8rJBc-EqEC",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-04-c3a9a3838a2a140e.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recbzkRN1wyWoBjOn/3.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 11130,
+      "rid": "recpycdsTXLBTD5s6",
+      "platform": "Facebook",
+      "row_hash": "893be838fc7006c1a1e774ad68eabbfa",
+      "scheduled": "2026-12-01 04:06:00+00",
+      "approval": "5b71b592-82a4-4874-b656-1b58af33676a",
+      "count": 4,
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "sb-native:2294:11130:01",
+          "slide_hash": "7e540ac23f2c6b19906baf683fef26fb",
+          "family": "rec8UDjEJjh6lu5Nb",
+          "drive": "1ppf6XelsbB2G060nr2SQAeL6b_Nbcoi1",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-01-db183aa47ea85e60.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recpycdsTXLBTD5s6/0.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "sb-native:2294:11130:02",
+          "slide_hash": "8350bb424d0eb7360fd7ad18d3c83808",
+          "family": "recWVBThDDGnKH2rF",
+          "drive": "1n8GWsMndV-_wn9Ehx9EBJ58WnPUr1bGZ",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-02-d284a9815d0096ce.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recpycdsTXLBTD5s6/1.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "sb-native:2294:11130:03",
+          "slide_hash": "1d57a16706d0960e980a27b61bcaecee",
+          "family": "rec2twK3DYhBN5CE8",
+          "drive": "1mkueYT43c2CaaWqEhtjIYu8ZMMC913yf",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-03-905909916f4a09c2.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recpycdsTXLBTD5s6/2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "sb-native:2294:11130:04",
+          "slide_hash": "0dc5f0b1ea4420a9102b5aeaa2c54fa7",
+          "family": "rec9VI6eslgaHJEhU",
+          "drive": "1CuY46c2vdeBJbWcFesYYog8rJBc-EqEC",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2297/slide-04-c3a9a3838a2a140e.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recpycdsTXLBTD5s6/3.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 11131,
+      "rid": "rec9hMlB2fBjbdHED",
+      "platform": "Instagram",
+      "row_hash": "a095d00d4626492c2928112714a75217",
+      "scheduled": "2026-12-22 04:06:00+00",
+      "approval": "44b20d2e-4c87-4d85-8e2f-cd270d4540a2",
+      "count": 5,
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "sb-native:2294:11131:01",
+          "slide_hash": "9b9833928aa6bf4256dbb5ea8b28d7b5",
+          "family": "recSo2P5iKAaZWjDa",
+          "drive": "1JUXQaNspTrpwYzeN1z28s4WYG5p0GHFk",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-01-7bbc4ded20b31cc7.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/rec9hMlB2fBjbdHED/0.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "sb-native:2294:11131:02",
+          "slide_hash": "bc2893afee43e24c4726da5368c4da29",
+          "family": "recVRn46mUoNVxxOE",
+          "drive": "1LzMsdU4YDjNlo5Z8xr2BqZykXGIB6nrl",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-02-0142d5b6815200c8.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/rec9hMlB2fBjbdHED/1.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "sb-native:2294:11131:03",
+          "slide_hash": "2ae911c56b0c84d8bc542ebfe40767d2",
+          "family": "recKeilS6pI0z48HR",
+          "drive": "104-XnZYxFd7CK4PdHR8cIqDTIt60LyHR",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-03-3f2908422a88bdce.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/rec9hMlB2fBjbdHED/2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "sb-native:2294:11131:04",
+          "slide_hash": "a3c56cff6241259223726b68cad06fac",
+          "family": "recCh8eVzN5OkUPga",
+          "drive": "105e8oCqxd1VZI_YX0GxbVmTztV2OLbFz",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-04-15b922db6f179292.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/rec9hMlB2fBjbdHED/3.jpg"
+        },
+        {
+          "slide": 5,
+          "slide_id": "sb-native:2294:11131:05",
+          "slide_hash": "d9e4e7dd3793b1d512f109c10d26ea09",
+          "family": "recy8cdjwShrbvFsI",
+          "drive": "1zETtUW4wNE6FyKrsDMdTsBKtn2cc4Ark",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-05-fad129ca28be93ca.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/rec9hMlB2fBjbdHED/4.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 11132,
+      "rid": "rec7ZBwpvup8CDp7x",
+      "platform": "Facebook",
+      "row_hash": "13290a4ea682049af32b6813b4bd118f",
+      "scheduled": "2026-12-22 09:31:00+00",
+      "approval": "44b20d2e-4c87-4d85-8e2f-cd270d4540a2",
+      "count": 5,
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "sb-native:2294:11132:01",
+          "slide_hash": "555217cb2668ab778797a1c8e9cea87b",
+          "family": "recSo2P5iKAaZWjDa",
+          "drive": "1JUXQaNspTrpwYzeN1z28s4WYG5p0GHFk",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-01-7bbc4ded20b31cc7.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-01-7bbc4ded20b31cc7.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "sb-native:2294:11132:02",
+          "slide_hash": "21e33ed2426886e488cf41d887df526b",
+          "family": "recVRn46mUoNVxxOE",
+          "drive": "1LzMsdU4YDjNlo5Z8xr2BqZykXGIB6nrl",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-02-0142d5b6815200c8.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-02-0142d5b6815200c8.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "sb-native:2294:11132:03",
+          "slide_hash": "603d8313700596a09713d806e475605f",
+          "family": "recKeilS6pI0z48HR",
+          "drive": "104-XnZYxFd7CK4PdHR8cIqDTIt60LyHR",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-03-3f2908422a88bdce.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-03-3f2908422a88bdce.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "sb-native:2294:11132:04",
+          "slide_hash": "8a78aa3f84aaebcc61fdf62a244fb206",
+          "family": "recCh8eVzN5OkUPga",
+          "drive": "105e8oCqxd1VZI_YX0GxbVmTztV2OLbFz",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-04-15b922db6f179292.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-04-15b922db6f179292.jpg"
+        },
+        {
+          "slide": 5,
+          "slide_id": "sb-native:2294:11132:05",
+          "slide_hash": "255f37ce41acbf4f34ed6f461994c590",
+          "family": "recy8cdjwShrbvFsI",
+          "drive": "1zETtUW4wNE6FyKrsDMdTsBKtn2cc4Ark",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-05-fad129ca28be93ca.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2298/slide-05-fad129ca28be93ca.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 11136,
+      "rid": "recxl6v6xS9hJGuh3",
+      "platform": "Instagram",
+      "row_hash": "ede6f5b7d86f83835af99dca356aa203",
+      "scheduled": "2026-12-21 04:25:00+00",
+      "approval": "5b71b592-82a4-4874-b656-1b58af33676a",
+      "count": 10,
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "sb-native:2294:11136:01",
+          "slide_hash": "daf0d83e8c42ddef935eb2515d86c131",
+          "family": "recJDVHO5Nvm3EG2j",
+          "drive": "1rErRsy5wELlpbaDZJU7UVdYDFTJ7NErB",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-01-10384adec8551b20.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/0.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "sb-native:2294:11136:02",
+          "slide_hash": "11a875c8881a4a3f448d8a486c855f29",
+          "family": "recov9J6AMXjO6mir",
+          "drive": "1FVLoPGaL6Mp2YTL9H7IK7gNt2BMcO7tR",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-02-52a5bdc3b0b3a5cf.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/1.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "sb-native:2294:11136:03",
+          "slide_hash": "ff03ed1012ce89d311d86f12277556a7",
+          "family": "recKkEpwkpoTZjili",
+          "drive": "1q14Lpxs1ygXN4LrRMKbt7XooljVLEE_c",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-03-d4a1c51bfcdbcadc.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "sb-native:2294:11136:04",
+          "slide_hash": "a3af2fa1de1d6c03a21103f97da46735",
+          "family": "recT3BWHLZEdO13x3",
+          "drive": "1vgP2prq0HpSA9Sk4TmwhJUZujJBVMdBx",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-04-11b0e048819c78b5.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/3.jpg"
+        },
+        {
+          "slide": 5,
+          "slide_id": "sb-native:2294:11136:05",
+          "slide_hash": "bea35d83adce803607c68feca8257afd",
+          "family": "recOB7mznjJYwJZON",
+          "drive": "1DAyTfgzXVjco9nGcc0nfqbAHMgFgsKK5",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-05-be7ae997fd2cdca4.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/4.jpg"
+        },
+        {
+          "slide": 6,
+          "slide_id": "sb-native:2294:11136:06",
+          "slide_hash": "f2927f692fdcf64a617e9dc9abcedfcc",
+          "family": "rec9B2fNwj4jmWxo7",
+          "drive": "1BodJn6S66iUCjaJFGd2ydTlzYtmNwH31",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-06-6452611c009bf201.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/5.jpg"
+        },
+        {
+          "slide": 7,
+          "slide_id": "sb-native:2294:11136:07",
+          "slide_hash": "091328fe03449d4378c471e4a20ee4f6",
+          "family": "recoP4hzoapMZyA6a",
+          "drive": "1CC_j7yTMdiBCL4kzefkMCSqaDYYyMUZX",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-07-95663a26d1b9a521.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/6.jpg"
+        },
+        {
+          "slide": 8,
+          "slide_id": "sb-native:2294:11136:08",
+          "slide_hash": "f358de369e1082acbdcdf6d7eaddbd70",
+          "family": "recJ9uGPBSaTAQxux",
+          "drive": "1LDJ_Jj8Sau6fjunuaW6Wj7Yv80PIgX6h",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-08-599578fe979560e0.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/7.jpg"
+        },
+        {
+          "slide": 9,
+          "slide_id": "sb-native:2294:11136:09",
+          "slide_hash": "53906d1b11426d4c2bbfd04db60119f0",
+          "family": "recp8fTdeKHVZGHYc",
+          "drive": "1wE31ppFB2blQ6aE8ARd1rWG8HEaAh4Cx",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-09-17c11587d3c51790.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/8.jpg"
+        },
+        {
+          "slide": 10,
+          "slide_id": "sb-native:2294:11136:10",
+          "slide_hash": "a9a2e655ff59eb53af1bffae909a4ddb",
+          "family": "recc3aUmVsJ2azXSV",
+          "drive": "1vrSV_GZ59P_Svpei0UYfBzSXej9dhpeL",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-10-0d9d280ce104b002.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recxl6v6xS9hJGuh3/9.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 11137,
+      "rid": "recg1e2fiwy8wnPpG",
+      "platform": "Facebook",
+      "row_hash": "d385bc0a60483df1e20fc96bd1d67e65",
+      "scheduled": "2026-12-23 04:25:00+00",
+      "approval": "5b71b592-82a4-4874-b656-1b58af33676a",
+      "count": 10,
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "sb-native:2294:11137:01",
+          "slide_hash": "6fcb06172674f127aba3ca15ef9f8acf",
+          "family": "recJDVHO5Nvm3EG2j",
+          "drive": "1rErRsy5wELlpbaDZJU7UVdYDFTJ7NErB",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-01-10384adec8551b20.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/0.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "sb-native:2294:11137:02",
+          "slide_hash": "03456b2a2dee0f65827025c543762c98",
+          "family": "recov9J6AMXjO6mir",
+          "drive": "1FVLoPGaL6Mp2YTL9H7IK7gNt2BMcO7tR",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-02-52a5bdc3b0b3a5cf.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/1.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "sb-native:2294:11137:03",
+          "slide_hash": "1faf2e8b9957e63dc538b1cdca62d0d0",
+          "family": "recKkEpwkpoTZjili",
+          "drive": "1q14Lpxs1ygXN4LrRMKbt7XooljVLEE_c",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-03-d4a1c51bfcdbcadc.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "sb-native:2294:11137:04",
+          "slide_hash": "e2ed178496aa075c3726d8beb5ef0a2d",
+          "family": "recT3BWHLZEdO13x3",
+          "drive": "1vgP2prq0HpSA9Sk4TmwhJUZujJBVMdBx",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-04-11b0e048819c78b5.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/3.jpg"
+        },
+        {
+          "slide": 5,
+          "slide_id": "sb-native:2294:11137:05",
+          "slide_hash": "1c92cb383f7f2c3cf43acf518fdf2f93",
+          "family": "recOB7mznjJYwJZON",
+          "drive": "1DAyTfgzXVjco9nGcc0nfqbAHMgFgsKK5",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-05-be7ae997fd2cdca4.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/4.jpg"
+        },
+        {
+          "slide": 6,
+          "slide_id": "sb-native:2294:11137:06",
+          "slide_hash": "eafdadb5830cb0080a0d81cc8d20c820",
+          "family": "rec9B2fNwj4jmWxo7",
+          "drive": "1BodJn6S66iUCjaJFGd2ydTlzYtmNwH31",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-06-6452611c009bf201.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/5.jpg"
+        },
+        {
+          "slide": 7,
+          "slide_id": "sb-native:2294:11137:07",
+          "slide_hash": "631aaeea1c6fa351d74ce87495d6551f",
+          "family": "recoP4hzoapMZyA6a",
+          "drive": "1CC_j7yTMdiBCL4kzefkMCSqaDYYyMUZX",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-07-95663a26d1b9a521.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/6.jpg"
+        },
+        {
+          "slide": 8,
+          "slide_id": "sb-native:2294:11137:08",
+          "slide_hash": "97b6a557857365d5c68c15c992be169d",
+          "family": "recJ9uGPBSaTAQxux",
+          "drive": "1LDJ_Jj8Sau6fjunuaW6Wj7Yv80PIgX6h",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-08-599578fe979560e0.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/7.jpg"
+        },
+        {
+          "slide": 9,
+          "slide_id": "sb-native:2294:11137:09",
+          "slide_hash": "46c8cf43c4339f54be3d8027245c7e9c",
+          "family": "recp8fTdeKHVZGHYc",
+          "drive": "1wE31ppFB2blQ6aE8ARd1rWG8HEaAh4Cx",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-09-17c11587d3c51790.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/8.jpg"
+        },
+        {
+          "slide": 10,
+          "slide_id": "sb-native:2294:11137:10",
+          "slide_hash": "b35be8b02ec841e33e78ea78472b02fa",
+          "family": "recc3aUmVsJ2azXSV",
+          "drive": "1vrSV_GZ59P_Svpei0UYfBzSXej9dhpeL",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/repairs/issue2890/chicago-2299/slide-10-0d9d280ce104b002.jpg",
+          "selected_url": "https://media.chicagoshining.com/studio/previews/lettered/recg1e2fiwy8wnPpG/9.jpg"
+        }
+      ]
+    }
+  ]
+}

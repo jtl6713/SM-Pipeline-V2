@@ -1,2 +1,3 @@
 Deploy Miami TikTok auth Worker with safe pipeline-secret fingerprint alignment for output 927. Preserve existing Worker bindings/secrets and verify health.
 Requested: 2026-09-28T07:20:00-05:00
+2026-11-30 #3466: protected release of merged #3485 explicit inbox draft-scope status. Preserve current credentials, bindings, OAuth grants and provider behavior. No draft replay or public posting.

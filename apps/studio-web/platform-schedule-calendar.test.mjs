@@ -72,8 +72,14 @@ test("schedule calendars shade overnight blackout hours as off limits", () => {
   assert.match(app, /isBlackout \? "is-blackout"/);
   assert.match(app, /is-blackout-row/);
   assert.match(app, /Off limits: 10:30 PM–3:30 AM local/);
-  assert.match(app, /save\.disabled = past \|\| blackout/);
-  assert.match(app, /interactive = !isPast && !isBlackout/);
+  assert.match(app, /save\.disabled = !platformCalendarVerified \|\| past \|\| blackout/);
+  assert.match(app, /interactive = pipelineScheduleGridVerified && !isPast && !isBlackout/);
+  const save = app.slice(app.indexOf("async function savePlatformScheduleCalendar("), app.indexOf("function pipelinePageActive()"));
+  assert.match(save, /if \(!platformCalendarVerified \|\|/);
+  assert.match(save, /pipelineScheduleIsBlackout\(platformCalendarSelectedIso, workingStudioTimeZone\(\)\)\) return;/);
+  const gridSave = app.slice(app.indexOf("async function savePipelineScheduleFromGrid("), app.indexOf("function bindPipelineScheduleGridInteractions("));
+  assert.match(gridSave, /!pipelineScheduleGridVerified/);
+  assert.match(gridSave, /pipelineScheduleIsBlackout\(new Date\(stamp\)\.toISOString\(\), workingStudioTimeZone\(\)\)\)/);
   assert.match(css, /\.pipeline-schedule-cell\.is-blackout/);
   assert.match(css, /\.platform-calendar-slot-button\.is-blackout/);
   assert.match(css, /rgba\(15, 23, 42, \.14\)/);

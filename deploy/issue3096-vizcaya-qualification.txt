@@ -1,0 +1,1 @@
+Issue #3096 exact Vizcaya Story qualification: output 11221 only. Original media verified; obsolete reason repaired through merged #3465. Standard qualification and autonomous MAE only; no provider publishing or direct scheduling.

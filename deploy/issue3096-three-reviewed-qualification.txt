@@ -1,0 +1,1 @@
+2026-12-05 UTC: #3978 exact media validator deployed via #3980 run 47523999668 SUCCESS. Exact guarded binding applied and independent readback confirmed #10666 300 frames / 9:16, #10893 and #10894 four corrected slides each, original approval and dates preserved. Qualify exact three via protected CAS; no provider writes or direct scheduling. Companion #10676 remains unresolved.

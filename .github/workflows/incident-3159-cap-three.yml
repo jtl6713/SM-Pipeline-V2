@@ -1,0 +1,105 @@
+name: Issue 3159 Three Producer Trial Preparation
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/incident-3159-cap-three.yml'
+      - '.github/scripts/incident-3159-cap-three.*'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Parse both protected scripts without running Ops
+        shell: pwsh
+        run: |
+          foreach ($path in @('.github/scripts/incident-3159-cap-three.ps1','.github/scripts/incident-2670-supabase-metrics-ops.ps1')) {
+            $tokens=$null; $errors=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path),[ref]$tokens,[ref]$errors)
+            if($errors.Count -ne 0){throw 'trial_powershell_syntax'}
+          }
+      - name: Exercise actual cap writer on isolated synthetic files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null; $errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/incident-3159-cap-three.ps1'),[ref]$tokens,[ref]$errors)
+          $definition=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-ExactProducerCap'},$true)
+          if(-not $definition){throw 'missing_cap_writer'}
+          . ([scriptblock]::Create($definition.Extent.Text))
+          foreach($bom in @($false,$true)){
+            foreach($line in @('STUDIO_MAX_PRODUCER_JOBS=2','STUDIO_MAX_PRODUCER_JOBS="2"','STUDIO_MAX_PRODUCER_JOBS = ''2''  ')){
+              $path=Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+              try {
+                $encoding=[System.Text.UTF8Encoding]::new($bom,$true)
+                $old="OTHER=synthetic-$( [char]0xE9 )"+[Environment]::NewLine+$line+[Environment]::NewLine+"LAST=other"+[Environment]::NewLine
+                [IO.File]::WriteAllText($path,$old,$encoding)
+                $original=[IO.File]::ReadAllBytes($path)
+                Set-ExactProducerCap $path $old '2' '3'
+                $new=[IO.File]::ReadAllBytes($path)
+                if($new.Length -ne $original.Length){throw 'length_changed'}
+                $delta=0
+                for($i=0;$i -lt $new.Length;$i++){
+                  if($new[$i] -ne $original[$i]){
+                    if($original[$i] -ne 50 -or $new[$i] -ne 51){throw 'unexpected_byte'}
+                    $delta++
+                  }
+                }
+                if($delta -ne 1){throw 'not_one_byte'}
+                Set-ExactProducerCap $path ([IO.File]::ReadAllText($path)) '3' '2'
+                if([Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne [Convert]::ToBase64String($original)){throw 'rollback_changed_bytes'}
+                $rejected=$false
+                try {Set-ExactProducerCap $path ($old+'changed') '2' '3'}catch{$rejected=$true}
+                if(-not $rejected -or [Convert]::ToBase64String([IO.File]::ReadAllBytes($path)) -cne [Convert]::ToBase64String($original)){throw 'CAS_guard_failed'}
+              } finally {Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue}
+            }
+          }
+      - name: Test trial thresholds and rollback decisions offline
+        run: |
+          python -m py_compile .github/scripts/incident-3159-cap-three.py
+          python - <<'PY'
+          import runpy
+          from unittest.mock import patch
+          m=runpy.run_path('.github/scripts/incident-3159-cap-three.py')
+          row=dict(cap=3,active=3,heavy=3,queued=27,paused=0,failures=0,max_ms=1000,read_cap=6,write_cap=3,photo_cap=1,ratio_cap=1,requests=100)
+          before=dict(memory_available_mb=793,memory_used_pct=56.8,swap_used_pct=32.1)
+          assert m['healthy'](row,before,row,before)
+          for bad in (dict(failures=1),dict(heavy=4),dict(cap=2),dict(write_cap=4),dict(max_ms=6000)):
+              assert not m['healthy'](dict(row,**bad),before,row,before)
+          assert not m['healthy'](row,dict(before,swap_used_pct=35),row,before)
+          assert not m['healthy'](row,dict(before,memory_available_mb=300),row,before)
+          g=m['main'].__globals__
+          initial=dict(row,cap=2,active=2,heavy=2)
+          calls=[]
+          inspections=iter([(2,2),(3,2)])
+          samples=iter([initial,initial,dict(row,failures=1)])
+          def fake_cap(mode):
+              calls.append(mode)
+              if mode=='inspect': return next(inspections)
+              if mode=='sample': return next(samples)
+          with patch.dict(g,dict(authenticate=lambda:None,cap=fake_cap,memory=lambda:before,job=lambda *a:None,deploy=lambda:calls.append('deploy'),time=type('T',(),{'sleep':staticmethod(lambda _:None)})())):
+              try: m['main']()
+              except m['Rejected']: pass
+              else: raise AssertionError('failed trial accepted')
+          assert calls == ['inspect','sample','sample','stage','inspect','deploy','sample','rollback','deploy','verify_rollback'], calls
+          # A healthy trial must actually show three distinct active jobs; simulated
+          # low load or resource regression must not qualify for a permanent cap.
+          calls.clear()
+          inspections=iter([(2,2),(3,2)])
+          samples=iter([initial,initial]+[dict(row,active=2,heavy=2)]*6)
+          with patch.dict(g,dict(authenticate=lambda:None,cap=fake_cap,memory=lambda:before,job=lambda *a:None,deploy=lambda:calls.append('deploy'),time=type('T',(),{'sleep':staticmethod(lambda _:None)})())):
+              try: m['main']()
+              except m['Rejected']: pass
+              else: raise AssertionError('three active not observed')
+          assert calls[-3:] == ['rollback','deploy','verify_rollback'], calls
+          calls.clear()
+          inspections=iter([(2,2)])
+          samples=iter([dict(initial,active=1)])
+          with patch.dict(g,dict(authenticate=lambda:None,cap=fake_cap,memory=lambda:before,job=lambda *a:None,deploy=lambda:calls.append('deploy'),time=type('T',(),{'sleep':staticmethod(lambda _:None)})())):
+              try: m['main']()
+              except m['Rejected']: pass
+              else: raise AssertionError('unsafe baseline accepted')
+          assert calls == ['inspect','sample'], calls
+          PY

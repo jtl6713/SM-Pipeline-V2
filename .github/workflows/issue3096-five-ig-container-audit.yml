@@ -1,0 +1,149 @@
+name: Issue 3096 exact five Instagram container GET audit
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue3096-five-ig-container-audit.yml'
+      - 'repair/scripts/issue3096-five-ig-container-readonly.ps1'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue3096-five-ig-container-audit.yml'
+      - 'repair/scripts/issue3096-five-ig-container-readonly.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue3159-p0-meta-provider-history-getonly
+  cancel-in-progress: false
+jobs:
+  exact-carousel-children:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse and exercise exact output and ordered slide identity
+        shell: pwsh
+        run: |
+          $src=Get-Content -Raw 'repair/scripts/issue3096-five-ig-container-readonly.ps1'
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseInput($src,[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count -ne 0){throw 'syntax_invalid'}
+          . ([ScriptBlock]::Create($src.Substring(0,$src.IndexOf('# End pure scope/identity fixture prefix.'))))
+          if(($targets.n -join ',') -ne '8128,8138,10204,8357,8417'){throw 'scope_changed'}
+          if(@($targets|ForEach-Object{$_.children}|Select-Object -Unique).Count -ne 28){throw 'duplicate_children'}
+          foreach($t in $targets){
+            $o=[pscustomobject]@{output_number=$t.n;airtable_record_id=$t.rid;platform='Instagram';platform_output_type='Instagram Carousel';ig_carousel_status=$t.stage;review_status='Approved';output_status='Approved for Publishing';do_not_publish=$false;content_profile_id='fixture';error_messages=@{IG_Carousel_Parent_Container_ID=$t.parent}}
+            $p=[pscustomobject]@{id='fixture';airtable_record_id=$t.profile;market_name=$t.market}
+            $slides=@(for($i=0;$i -lt @($t.children).Count;$i++){[pscustomobject]@{current_order=($i+1);airtable_record_id=$t.slides[$i];ig_child_container_id=$t.children[$i];fields=@{'PO_Output_ID'=@([string]$t.n);'Review Status'='Final Approved'};deleted_from_carousel=$false}})
+            Assert-Target $t $o $p $slides
+            $slides[0].ig_child_container_id='wrong'
+            $rejected=$false
+            try{Assert-Target $t $o $p $slides}catch{$rejected=$true}
+            if(-not $rejected){throw 'wrong_child_admitted'}
+          }
+          Write-Output 'five_exact_scope_positive_negative=PASS'
+      - name: Reject provider writes and unsafe variable token logging
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          s=Path('repair/scripts/issue3096-five-ig-container-readonly.ps1').read_text()
+          assert set(re.findall(r'-Method\s+(\w+)',s,re.I))=={'Get'}
+          for bad in ('/media_publish','Invoke-Sqlcmd','api.airtable.com','Write-Output $token','Write-Host $token','Write-Output $key'):
+              assert bad not in s
+          assert '$script:gets -gt 31' in s and "retry_authorized=$false" in s and "nonpublication_proved=$false" in s
+          assert 'ISSUE3096_FIVE_IG_CONTAINER_FRAME=' in s and '[Console]::WriteLine' in s and 'GZipStream' in s
+          print('GET-only fixed scope and budget=PASS')
+          PY
+      - name: Authenticate approved Ops service without echoing credentials
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/p1-2340-ops-catalog.json -w '%{http_code}' \
+              -H "Authorization: Bearer $candidate" 'https://ops.chicagoshining.com/api/catalog' || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/p1-2340-ops-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "P1_2340_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Approved Ops credential unavailable'; exit 1
+      - name: Execute GET-only exact five carousel audit on authoritative local runner
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,json,hashlib,os
+          path=pathlib.Path('repair/scripts/issue3096-five-ig-container-readonly.ps1')
+          sha=hashlib.sha256(path.read_bytes()).hexdigest()
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path.as_posix()}'
+          cmd=("$ErrorActionPreference='Stop';"
+               f"$src=[string](Invoke-WebRequest -Uri '{url}' -Method Get -UseBasicParsing -TimeoutSec 45).Content;"
+               "$digest=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($src))).Replace('-','').ToLowerInvariant();"
+               f"if($digest -ne '{sha}'){{throw 'pinned_source_hash_mismatch'}};"
+               "& ([ScriptBlock]::Create($src))")
+          pathlib.Path('/tmp/p1-2340-ig-child-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 30 -o /tmp/p1-2340-ig-child-ops-start.json -w '%{http_code}' \
+            -X POST 'https://ops.chicagoshining.com/api/shell' \
+            -H "Authorization: Bearer $P1_2340_OPS_TOKEN" -H 'Content-Type: application/json' \
+            --data-binary @/tmp/p1-2340-ig-child-request.json || true)
+          if [[ "$code" != 200 && "$code" != 202 ]]; then
+            echo "Ops did not accept read-only diagnostic ($code)"; exit 2
+          fi
+          job=$(jq -er '.job.id // .jobId' /tmp/p1-2340-ig-child-ops-start.json)
+          for n in $(seq 1 140); do
+            curl -fsS --max-time 30 \
+              -H "Authorization: Bearer $P1_2340_OPS_TOKEN" \
+              "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/p1-2340-ig-child-ops-status.json
+            status=$(jq -r '.job.status // empty' /tmp/p1-2340-ig-child-ops-status.json)
+            if [[ "$status" == ok ]]; then
+              python3 - <<'PY'
+          import json, pathlib, re, base64, gzip
+          raw=json.loads(pathlib.Path('/tmp/p1-2340-ig-child-ops-status.json').read_text())
+          log=raw.get('job',{}).get('log','')
+          frames=re.findall(r'(?m)^ISSUE3096_FIVE_IG_CONTAINER_FRAME=([A-Za-z0-9+/=]+)\s*$',log)
+          if len(frames)!=1: raise SystemExit('missing or duplicate exact audit evidence frame')
+          try:
+              report=json.loads(gzip.decompress(base64.b64decode(frames[0],validate=True)))
+              assert isinstance(report,dict) and report.get('read_only') is True
+          except Exception:
+              raise SystemExit('invalid exact audit evidence frame')
+          pathlib.Path('/tmp/p1-2340-ig-child-audit.json').write_text(json.dumps(report))
+          PY
+              jq -e '.read_only == true and .output_writes == 0 and .provider_writes == 0 and .publish_calls == 0 and .retry_authorized == false and .nonpublication_proved == false and .graph_gets == 31 and ([.outputs[].output]|sort)==[8128,8138,8357,8417,10204] and all(.outputs[]; .owner_verified == true and (.children|length)==(if .output==8357 or .output==8417 then 8 else 4 end))' /tmp/p1-2340-ig-child-audit.json >/dev/null
+              jq -c '{read_only,graph_gets,outputs,output_writes,provider_writes,retry_authorized,nonpublication_proved}' /tmp/p1-2340-ig-child-audit.json
+              exit 0
+            elif [[ "$status" == failed ]]; then
+              echo 'Read-only Ops audit failed; no provider actions authorized'
+              # Sanitize error text; never print tokens, URLs, bearer headers, or
+              # the submitted PowerShell script. Retain only diagnostic tails.
+              jq -r '.job.log // ""' /tmp/p1-2340-ig-child-ops-status.json | tail -n 14 \
+                | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g; s#https?://[^[:space:]]+#[url]#g' \
+                | grep -Ev 'Authorization:|Bearer |Setting_Value|SUPABASE_SERVICE_ROLE_KEY|FACEBOOK_PAGE_ACCESS_TOKEN|META_GRAPH_API_ACCESS_TOKEN' \
+                | tail -n 10 || true
+              exit 3
+            fi
+            sleep 4
+          done
+          echo 'Read-only Ops audit did not complete'; exit 4
+      - name: Preserve sanitized Page diagnostic as 30-day evidence
+        if: always() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-five-ig-original-children-readonly
+          path: /tmp/p1-2340-ig-child-audit.json
+          retention-days: 30
+          if-no-files-found: warn

@@ -1,3 +1,5 @@
+import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
+import { newCandidatePhotoWatch } from "./candidate-photo-watch-default.mjs";
 /**
  * Phase 3–4: Studio list reads from Supabase.
  * Airtable remains write SoR. Default source is airtable until
@@ -30,6 +32,10 @@
  * - production_requests.publish_status → request link bag for Factory
  */
 
+import { IDEA_TITLE_UNIQUENESS_DAYS, studioIdeaTitleYearFormula } from "./idea-title-uniqueness.mjs";
+import { ideaProductionModeSelect, splitIdeaProductionCapture, projectIdeaProductionMode } from "./production-mode-capture.mjs";
+import { vibeIdeaIntakeMatches } from "./vibe-idea-idempotency.mjs";
+import { assertManualListSchemaReady, productionModeRoutingEnabled, manualProductionListQuery, manualProductionRowVerified } from "./manual-production-list.mjs";
 import {
   protectedMediaReworkSourceRow,
   protectedMediaReworkShapedRecord,
@@ -520,7 +526,7 @@ export function assertSupabaseCircuitAllowsTraffic() {
   throw new Error(`Supabase circuit open (${snap.last_error || "pool/timeout"}); try again later`);
 }
 
-export async function supabaseRest(env, pathAndQuery, { method = "GET", body = null, headers = {}, signal = null } = {}) {
+export async function supabaseRest(env, pathAndQuery, { method = "GET", body = null, headers = {}, signal = null, redirect = null } = {}) {
   const base = studioSupabaseBaseUrl(env);
   const key = String(env?.SUPABASE_SERVICE_ROLE_KEY || "").trim();
   if (!base || !key) throw new Error("Supabase is not configured");
@@ -547,6 +553,7 @@ export async function supabaseRest(env, pathAndQuery, { method = "GET", body = n
       },
       body: body == null ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
       signal: deadline || undefined,
+      ...(redirect === "manual" || redirect === "error" ? {redirect} : {}),
     });
   } catch (error) {
     noteSupabaseCircuitFailure(error);
@@ -562,6 +569,7 @@ export async function supabaseRest(env, pathAndQuery, { method = "GET", body = n
   if (!res.ok) {
     const detail = typeof parsed === "string" ? parsed.slice(0, 400) : JSON.stringify(parsed).slice(0, 400);
     const error = new Error(`Supabase ${method} ${url} failed ${res.status}: ${detail}`);
+    error.status = res.status;
     noteSupabaseCircuitFailure(error);
     throw error;
   }
@@ -888,6 +896,20 @@ export function airtableShapedContentFromSupabase(row) {
  * Drive ids stay on columns; library extras and studio CDN URLs live in metadata
  * because google_drive_url intentionally drops media.chicagoshining.com values.
  */
+function projectedMediaDuration(row, meta) {
+  const duration = Number(meta.duration_seconds || 0);
+  if (!Number.isFinite(duration) || duration <= 0) return null;
+  const proof = meta.music_duration_probe_v1;
+  if (proof != null) {
+    const measured = Number(proof.duration_seconds || 0);
+    if (!isPlainObject(proof) || !row?.google_drive_file_id ||
+        proof.drive_file_id !== row.google_drive_file_id ||
+        !Number.isFinite(measured) || measured <= 0 ||
+        Math.abs(measured - duration) > 0.05) return null;
+  }
+  return duration;
+}
+
 export function airtableShapedMusicFromSupabase(row) {
   const meta = isPlainObject(row?.metadata) ? row.metadata : {};
   const bytes = row?.file_size_bytes != null && Number.isFinite(Number(row.file_size_bytes))
@@ -917,7 +939,7 @@ export function airtableShapedMusicFromSupabase(row) {
       File_Size_Bytes: bytes,
       File_Size_MB: sizeMb,
       Rights_Status: meta.rights_status || null,
-      Duration_Seconds: meta.duration_seconds != null ? Number(meta.duration_seconds) : null,
+      Duration_Seconds: projectedMediaDuration(row, meta),
       Asset_Description: meta.asset_description || null,
       Studio_Transfer_ID: meta.studio_transfer_id || null,
       Added_At: meta.added_at || row.created_at || null,
@@ -980,6 +1002,7 @@ export function airtableShapedLibraryAssetFromSupabase(row) {
       Added_At: meta.added_at || row.created_at || null,
       Content_Profile: profileId ? [profileId] : [],
       Classification_Status: meta.classification_status || null,
+      Classification_Execution_State: meta.classification_execution_state || null,
       Drive_Access_Status: meta.drive_access_status || null,
       Raw_Source_Eligibility: meta.raw_source_eligibility || null,
       Exclusion_Reasons: meta.exclusion_reasons || null,
@@ -995,9 +1018,14 @@ export function airtableShapedLibraryAssetFromSupabase(row) {
       Time_Of_Day: meta.time_of_day || null,
       Weather: meta.weather || null,
       Visible_Subjects: meta.visible_subjects || null,
-      Duration_Seconds: meta.duration_seconds ?? null,
+      Duration_Seconds: projectedMediaDuration(row, meta),
       Intake_Date: meta.intake_date || null,
       Intake_Batch_ID: meta.intake_batch_id || null,
+      Potential_Match_Notes: meta.potential_match_notes || null,
+      Intake_Source_Drive_ID: meta.intake_source_drive_id || null,
+      Asset_Record_ID: row.airtable_record_id,
+      Asset_Revision: row.updated_at || null,
+      Existing_Overlay_Override: meta.existing_overlay_override || null,
     },
   };
 }
@@ -1006,13 +1034,16 @@ function encodePostgrestValue(value) {
   return encodeURIComponent(String(value ?? ""));
 }
 
-function libraryAssetSearchOrFilter(query) {
+export function libraryAssetSearchOrFilter(query, searchTokens = null) {
   const raw = String(query || "").trim().toLowerCase();
-  if (!raw) return null;
+  if (!raw && !Array.isArray(searchTokens)) return null;
   const quoted = raw.match(/^"([^"]+)"$/);
-  const tokens = quoted
-    ? [quoted[1].trim()].filter(Boolean)
-    : raw.split(/[\s,]+/).map((part) => part.trim()).filter(Boolean).slice(0, 10);
+  // Structured idea keys may be multiword neighborhoods. Preserve them as
+  // one retrieval clause rather than expanding "Brooklyn Heights" to city-wide ORs.
+  const tokens = Array.isArray(searchTokens)
+    ? [...new Set(searchTokens.map(part => String(part || "").trim().toLowerCase()).filter(Boolean))].slice(0, 10)
+    : (quoted ? [quoted[1].trim()].filter(Boolean)
+      : raw.split(/[\s,]+/).map((part) => part.trim()).filter(Boolean).slice(0, 10));
   if (!tokens.length) return null;
   const columns = [
     "asset_name",
@@ -1023,10 +1054,11 @@ function libraryAssetSearchOrFilter(query) {
     "metadata->>topic",
     "metadata->>subtopic",
     "metadata->>asset_description",
+    "metadata->>visible_subjects",
   ];
   const clauses = [];
   for (const token of tokens) {
-    const pattern = `*${token.replace(/[*]/g, "")}*`;
+    const pattern = `*${token.replace(/[*]/g, "").replace(/\s+/g, Array.isArray(searchTokens) ? "*" : " ")}*`;
     if (pattern === "**") continue;
     for (const column of columns) {
       clauses.push(`${column}.ilike.${encodePostgrestValue(pattern)}`);
@@ -1047,6 +1079,9 @@ export async function listSupabaseAssetLibraryRecords(env, {
   offset = null,
   ids = null,
   query = "",
+  searchTokens = null,
+  classificationPending = false,
+  includeActiveHeld = false,
   kind = "",
   needsProfile = false,
   profileId = "",
@@ -1088,11 +1123,22 @@ export async function listSupabaseAssetLibraryRecords(env, {
     };
   }
 
+  if (includeActiveHeld && (classificationPending || needsProfile || !/^rec[A-Za-z0-9]+$/.test(String(profileId || ""))))
+    throw new Error("Restricted media search requires an exact scoped profile");
   const filters = [
     "media_class=in.(Image,Graphic,Video)",
     "or=(asset_role.is.null,asset_role.eq.,asset_role.neq.Music)",
     "asset_name=not.ilike.*fill-crop*",
+    // Keep explicitly retired assets available by ID, but not in ordinary browse.
+    includeActiveHeld ? "active=eq.true" : "or=(active.is.null,active.eq.true,do_not_use.is.null,do_not_use.eq.false)",
   ];
+  if (classificationPending) {
+    filters.push("active=eq.true", "do_not_use=not.is.true",
+      "asset_status=eq.Available",
+      "metadata->>classification_status=in.(Needs%20Classification,Classification%20Error)",
+      "metadata->>drive_access_status=eq.Public");
+    if (!/^rec[A-Za-z0-9]+$/.test(String(profileId || ""))) throw new Error("Classification requires a profile");
+  }
   const normalizedKind = String(kind || "").trim().toLowerCase();
   if (normalizedKind === "video") filters.push("media_class=eq.Video");
   if (normalizedKind === "photo" || normalizedKind === "image") {
@@ -1116,7 +1162,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
   if (addedTo) {
     filters.push(`metadata->>added_at=lte.${encodePostgrestValue(`${addedTo}T23:59:59.999Z`)}`);
   }
-  const searchFilter = libraryAssetSearchOrFilter(query);
+  const searchFilter = libraryAssetSearchOrFilter(query, searchTokens);
   if (searchFilter) filters.push(searchFilter);
 
   const sortKey = String(sortField || "Added_At");
@@ -1131,10 +1177,12 @@ export async function listSupabaseAssetLibraryRecords(env, {
   const skipRaw = String(offset || "").trim();
   const skip = /^\d+$/.test(skipRaw) ? Number(skipRaw) : 0;
   const fetchLimit = capped + 1;
+  if (Array.isArray(searchTokens)) order += ",airtable_record_id.asc";
   const path = `media_assets?${filters.join("&")}&select=${MEDIA_LIBRARY_SELECT}`
     + `&order=${order}&limit=${fetchLimit}&offset=${skip}`;
   const rows = await supabaseRest(env, path);
-  const page = (rows || []).filter((row) => row?.airtable_record_id).slice(0, capped);
+  if (!Array.isArray(rows)) throw new Error("Invalid media asset library response");
+  const page = rows.filter((row) => row?.airtable_record_id).slice(0, capped);
   const hasMore = (rows || []).length > capped;
   const records = page.map(airtableShapedLibraryAssetFromSupabase);
   return {
@@ -1401,9 +1449,15 @@ export async function listSupabaseIdeaLane(env, { lane, limit = 100 } = {}) {
   if (!studioSupabaseConfigured(env)) return null;
   // Photo-wait fair queue scans up to 2000 lean rows.
   const cap = Math.max(1, Math.min(2000, Number(limit) || 100));
-  const select = "airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,content_profiles(airtable_record_id)";
+  const select = "airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,content_profiles(airtable_record_id)" + ideaProductionModeSelect(env);
   let filter = "or=(payload->>Test_Run_ID.is.null,payload->>Test_Run_ID.eq.)";
   if (lane === "ready_production" || lane === "photo_ready") {
+    if (productionModeRoutingEnabled(env)) {
+      assertManualListSchemaReady(env);
+      // Only dispatch discovery: do not filter Home, photo-wait or QA reads.
+      // Legacy rows retain their existing gates; manual opt-in is excluded.
+      filter += "&or=(production_mode.is.null,production_mode.neq.manual)";
+    }
     filter += `&payload->>Studio_Photo_Wait_Status=eq.${encodeDeskFilterValue("Ready")}`;
     filter += "&or=(payload->>Promoted_Content_Record_ID.is.null,payload->>Promoted_Content_Record_ID.eq.)";
     filter += "&status=neq.On Hold&status=neq.Rejected";
@@ -1508,7 +1562,7 @@ export async function listSupabaseMusicRecords(env, { limit = 100, ids = null } 
 export function airtableShapedIdeaFromSupabase(row) {
   const bag = isPlainObject(row.payload) ? row.payload : {};
   const profileId = row.content_profile_airtable_id || bag.content_profile_airtable_id || null;
-  const fields = { ...bag };
+  const fields = projectIdeaProductionMode(row, bag);
   delete fields.content_profile_airtable_id;
   fields.Candidate_ID = bag.Candidate_ID ?? null;
   fields.Candidate_Title = row.candidate_title || bag.Candidate_Title || null;
@@ -1524,6 +1578,7 @@ export function airtableShapedIdeaFromSupabase(row) {
   fields.Production_Config_Notes = bag.Production_Config_Notes || null;
   return {
     id: row.airtable_record_id,
+    revision: row.updated_at || null,
     createdTime: bag.Create_Date || row.created_at || undefined,
     fields,
   };
@@ -1579,6 +1634,8 @@ export function airtableShapedProductionRequestFromSupabase(row) {
         : [],
       Background_Music_Mode: bag.Background_Music_Mode || null,
       Voiceover_Mode: bag.Voiceover_Mode || null,
+      Voice_ID: bag.Voice_ID ?? null,
+      Voice_Name: bag.Voice_Name ?? null,
       Script_Mode: bag.Script_Mode || null,
       Requested_Script: bag.Requested_Script || null,
       Video_Duration_Seconds: bag.Video_Duration_Seconds ?? null,
@@ -1730,6 +1787,14 @@ const OVERVIEW_OUTPUT_SELECT = [
   // Typed TikTok draft column — often absent from error_messages after lean stamps.
   // Home Manual Action needs it when Manual_Completion_Status is also missing.
   "tiktok_draft_status",
+  // #3096: Home must not mistake untouched auto-approved outputs for manual holds.
+  "auto_publish_enabled",
+  // Keep the same typed publisher/readiness evidence as the canonical QA
+  // census; a missing projection must not change a derived exception state.
+  "publish_asset_url", "publish_next_retry_at", "publish_retry_eligible",
+  "youtube_stage", "tiktok_draft_type", "image_count", "image_output_selected",
+  "fb_publish_status", "ig_carousel_status", "ig_carousel_next_retry_at",
+  "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_resolved_publish_mode",
   "error_messages",
   "created_at",
 ].join(",");
@@ -1890,9 +1955,12 @@ export async function listSupabaseFocusedExceptionOutputs(env, {
  * columns + error_messages bag fields. Callers still run mapOutput /
  * studio_state === "Manual Action Required" for the final badge gate.
  */
-export async function listSupabaseManualActionOutputs(env, { profileAirtableId, limit = 100 } = {}) {
+export async function listSupabaseManualActionOutputs(env, { profileAirtableId, limit = 100, strict = false } = {}) {
   const profileId = await resolveSupabaseProfileId(env, profileAirtableId);
-  if (!profileId) return [];
+  if (!profileId) {
+    if (strict) throw new Error("Manual action profile unavailable");
+    return [];
+  }
   const capped = Math.max(1, Math.min(500, Number(limit) || 100));
   const manualPublish = encodeDeskLogicValue("Manual Publish Required");
   const musicManual = encodeDeskLogicValue("Manual Action Required");
@@ -1904,6 +1972,7 @@ export async function listSupabaseManualActionOutputs(env, { profileAirtableId, 
     `publish_status.eq.${manualPublish}`,
     "tiktok_draft_status.ilike.*Manual Action*",
     "tiktok_draft_status.ilike.*Manual Fallback*",
+    "tiktok_draft_status.ilike.*Manual Completion Received*",
     `error_messages->>Manual_Completion_Status.eq.${completionRequired}`,
     `error_messages->>Music_Status.eq.${musicManual}`,
     "error_messages->>Manual_Fallback_Required.eq.true",
@@ -1917,11 +1986,27 @@ export async function listSupabaseManualActionOutputs(env, { profileAirtableId, 
     + "&do_not_publish=eq.false&test_run_id=is.null"
     + `&${openStatus}&${openPublish}&${blankPost}&${blankManualUrl}`
     + `&or=(${manualFlags})`
-    + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast&limit=${capped}`;
-  const rows = await supabaseRest(env, path).catch((error) => {
+    + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast,id.asc&limit=${capped}`;
+  let rows = [];
+  try {
+    if (strict) {
+      // Focused owner queue cannot silently return an empty or truncated
+      // census. Read deterministic bounded pages; fail visibly if incomplete.
+      for (let offset = 0; offset < 2000; offset += capped) {
+        const page = await supabaseRest(env, path + "&offset=" + offset);
+        if (!Array.isArray(page)) throw new Error("Manual action census unavailable");
+        rows.push(...page);
+        if (page.length < capped) break;
+        if (offset + capped >= 2000) throw new Error("Manual action census exceeds safe scan budget");
+      }
+    } else {
+      rows = await supabaseRest(env, path);
+    }
+  } catch (error) {
+    if (strict) throw error;
     console.warn("supabase manual-action scan failed", error);
     return [];
-  });
+  }
   return stripDeletedDuplicateOutputRecords(
     (rows || []).map((row) => airtableShapedOutputFromSupabase(flattenOutputRow(row))).filter((row) => row?.id),
   );
@@ -2172,6 +2257,177 @@ export function pipelineTitleSearchLike(raw) {
 }
 
 /**
+ * Content ID or Platform Output ID from a Pipeline search box.
+ * Accepts bare digits plus light prefixes (content 1074, output 5963, #1074).
+ */
+export function pipelineSearchNumericId(raw) {
+  const text = String(raw || "").trim().replace(/^["']+|["']+$/g, "").trim();
+  if (!text) return null;
+  const prefixed = /^(?:#|content(?:\s*id)?\s*|ci\s*|output(?:\s*id)?\s*|po\s*|platform(?:\s*output)?\s*)(\d{1,9})$/i.exec(text);
+  if (prefixed) return Number(prefixed[1]);
+  if (/^\d{1,9}$/.test(text)) return Number(text);
+  return null;
+}
+
+function pipelineSearchContentGroupFromRow(c, requestById = new Map(), planProgressByRequest = new Map()) {
+  const request = requestById.get(c.production_request_id) || null;
+  const progress = planProgressByRequest.get(c.production_request_id) || {
+    planned_count: 0,
+    created_count: Number(c.platform_output_count || 0),
+  };
+  const step = String(request?.production_job?.step || "").trim().toLowerCase();
+  const state = progress.planned_count > 0 && progress.created_count >= progress.planned_count
+    ? "Created" : ["blocked", "escalated"].includes(step) ? "Blocked" : "Creating";
+  return {
+    id: c.airtable_record_id || c.id,
+    content_id: c.content_number,
+    title: c.content_title,
+    created_at: c.created_at,
+    platform_output_progress: {
+      ...progress,
+      state,
+      job_step: step || null,
+      error: String(request?.production_job?.error || "").trim() || null,
+    },
+  };
+}
+
+/**
+ * Profile-wide Pipeline search: content ID, output ID, or title.
+ * Returns every Platform Output sibling for each matched Content Item so the
+ * UI can paint the full package, not only the title-matched row.
+ */
+export async function listSupabasePipelineGlobalSearch(env, {
+  profileAirtableId, query, limit = 40,
+} = {}) {
+  if (!studioSupabaseConfigured(env)) throw new Error("Supabase Pipeline unavailable");
+  const profileId = await resolveSupabaseProfileId(env, profileAirtableId);
+  if (!profileId) return { records: [], content_groups: [], content_ids: [], profileMissing: true, emptyQuery: false };
+  const cappedGroups = Math.max(1, Math.min(40, Number(limit) || 40));
+  const numericId = pipelineSearchNumericId(query);
+  const like = pipelineTitleSearchLike(query);
+  if (numericId == null && !like) {
+    return {
+      records: [], content_groups: [], content_ids: [], profileMissing: false,
+      emptyQuery: true, matched_by: null,
+    };
+  }
+
+  let contentRows = [];
+  let matchedBy = null;
+
+  if (numericId != null) {
+    contentRows = await supabaseRest(env,
+      `content_items?content_profile_id=eq.${profileId}&content_number=eq.${numericId}`
+      + `&select=id,airtable_record_id,content_number,content_title,created_at,production_request_id,platform_output_count`
+      + `&order=content_number.desc.nullslast&limit=${cappedGroups}`);
+    if ((contentRows || []).length) matchedBy = "content_id";
+    else {
+      const hitOutputs = await supabaseRest(env,
+        `platform_outputs?content_profile_id=eq.${profileId}&output_number=eq.${numericId}&test_run_id=is.null`
+        + `&select=content_item_id&limit=20`);
+      const uuids = [...new Set((hitOutputs || []).map((row) => row.content_item_id).filter(Boolean))];
+      if (uuids.length) {
+        contentRows = await supabaseRest(env,
+          `content_items?id=in.(${uuids.join(",")})&content_profile_id=eq.${profileId}`
+          + `&select=id,airtable_record_id,content_number,content_title,created_at,production_request_id,platform_output_count`
+          + `&order=content_number.desc.nullslast&limit=${cappedGroups}`);
+        matchedBy = "output_id";
+      }
+    }
+  }
+
+  if (!(contentRows || []).length && like) {
+    const pattern = encodeURIComponent(like);
+    const titleContents = await supabaseRest(env,
+      `content_items?content_profile_id=eq.${profileId}&content_title=ilike.${pattern}`
+      + `&select=id,airtable_record_id,content_number,content_title,created_at,production_request_id,platform_output_count`
+      + `&order=content_number.desc.nullslast&limit=${cappedGroups}`);
+    let titleOutputUuids = [];
+    try {
+      const titleOutputs = await supabaseRest(env,
+        `platform_outputs?content_profile_id=eq.${profileId}&test_run_id=is.null`
+        + `&or=(output_title.ilike.${pattern},content_items.content_title.ilike.${pattern})`
+        + `&select=content_item_id&order=output_number.desc.nullslast&limit=200`);
+      titleOutputUuids = [...new Set((titleOutputs || []).map((row) => row.content_item_id).filter(Boolean))];
+    } catch (error) {
+      console.warn("pipeline global title search embed failed; retrying output title", error);
+      const titleOutputs = await supabaseRest(env,
+        `platform_outputs?content_profile_id=eq.${profileId}&test_run_id=is.null&output_title=ilike.${pattern}`
+        + `&select=content_item_id&order=output_number.desc.nullslast&limit=200`);
+      titleOutputUuids = [...new Set((titleOutputs || []).map((row) => row.content_item_id).filter(Boolean))];
+    }
+    const byId = new Map((titleContents || []).map((row) => [row.id, row]));
+    const missing = titleOutputUuids.filter((id) => !byId.has(id)).slice(0, cappedGroups);
+    if (missing.length) {
+      const extra = await supabaseRest(env,
+        `content_items?id=in.(${missing.join(",")})&content_profile_id=eq.${profileId}`
+        + `&select=id,airtable_record_id,content_number,content_title,created_at,production_request_id,platform_output_count`
+        + `&limit=${missing.length}`);
+      for (const row of extra || []) byId.set(row.id, row);
+    }
+    contentRows = [...byId.values()]
+      .sort((a, b) => Number(b.content_number || 0) - Number(a.content_number || 0))
+      .slice(0, cappedGroups);
+    matchedBy = contentRows.length ? "title" : null;
+  }
+
+  const page = contentRows || [];
+  if (!page.length) {
+    return {
+      records: [], content_groups: [], content_ids: [], profileMissing: false,
+      emptyQuery: false, matched_by: matchedBy,
+    };
+  }
+
+  const requestIds = [...new Set(page.map((row) => row.production_request_id).filter(Boolean))];
+  const requestById = new Map();
+  const planProgressByRequest = new Map();
+  if (requestIds.length) {
+    const requestRows = await supabaseRest(env,
+      `production_requests?id=in.(${requestIds.join(",")})&select=id,request_status,production_job&limit=${requestIds.length}`);
+    for (const row of requestRows || []) requestById.set(row.id, row);
+    const planRows = await supabaseRest(env,
+      `production_request_outputs?production_request_id=in.(${requestIds.join(",")})&enabled=eq.true`
+      + `&select=production_request_id,platform_output_id&limit=500`);
+    for (const row of planRows || []) {
+      const progress = planProgressByRequest.get(row.production_request_id) || { planned_count: 0, created_count: 0 };
+      progress.planned_count += 1;
+      if (row.platform_output_id) progress.created_count += 1;
+      planProgressByRequest.set(row.production_request_id, progress);
+    }
+  }
+
+  const contentByAirtableId = new Map(page.filter((c) => c.airtable_record_id).map((c) => [
+    c.airtable_record_id, {
+      id: c.airtable_record_id,
+      createdTime: c.created_at,
+      fields: { Content_ID: c.content_number, Content_Title: c.content_title },
+    },
+  ]));
+  const uuids = page.map((c) => c.id);
+  let outputs = [];
+  if (uuids.length) {
+    const rows = await supabaseRest(env,
+      `platform_outputs?content_item_id=in.(${uuids.join(",")})&test_run_id=is.null`
+      + `&select=${OUTPUT_SELECT}&order=output_number.desc.nullslast,id.desc&limit=2001`);
+    if ((rows || []).length > 2000) throw new Error("Pipeline search exceeds output safety bound");
+    outputs = (rows || []).map(flattenOutputRow).map(airtableShapedOutputFromSupabase);
+  }
+
+  return {
+    profileMissing: false,
+    emptyQuery: false,
+    matched_by: matchedBy,
+    records: outputs,
+    contentByAirtableId,
+    content_ids: page.map((c) => c.content_number),
+    content_groups: page.map((c) => pipelineSearchContentGroupFromRow(c, requestById, planProgressByRequest)),
+    read_source: "supabase",
+  };
+}
+
+/**
  * Title search with no schedule window. Pipeline's 7-day calendar must not
  * hide a post whose publish time is another week.
  */
@@ -2200,9 +2456,58 @@ export async function listSupabasePipelineTitleSearch(env, { profileAirtableId, 
   };
 }
 
-export async function listSupabaseScheduleGrid(env, { profileAirtableId, startIso, endIso } = {}) {
+export async function listSupabaseScheduleGrid(env, { profileAirtableId, startIso, endIso, strict = false } = {}) {
   const profileId = await resolveSupabaseProfileId(env, profileAirtableId);
   if (!profileId) return { records: [], profileMissing: true };
+  // The restored workspace reads the complete selected-profile window, not
+  // the content list page or legacy 500-row calendar projection.
+  if (strict) {
+    const start = encodeURIComponent(startIso);
+    const end = encodeURIComponent(endIso);
+    const range = `or=(and(scheduled_post_date.gt.${start},scheduled_post_date.lt.${end}),and(platform.eq.YouTube,youtube_scheduled_publish_at.gt.${start},youtube_scheduled_publish_at.lt.${end}))`;
+    const select = "id,airtable_record_id,output_number,platform,output_title,format,platform_output_type,studio_output_type,scheduled_post_date,youtube_scheduled_publish_at,studio_scheduled_at,publish_status,output_status,review_status,render_status,do_not_publish,published_at,platform_post_url,content_items(airtable_record_id,content_number,content_title)";
+    const rows = [];
+    const size = 500;
+    for (let offset = 0; offset <= 6000; offset += size) {
+      const batch = await supabaseRest(env, `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false&test_run_id=is.null&${range}&select=${select}&order=scheduled_post_date.asc.nullslast,id.asc&limit=${size}&offset=${offset}`);
+      if (!Array.isArray(batch)) throw new Error("Schedule grid returned an invalid page");
+      if (rows.length + batch.length > 6000) throw new Error("Schedule grid exceeds safety ceiling");
+      rows.push(...batch);
+      if (batch.length < size) {
+        const records = rows.map(flattenOutputRow).map(row => {
+          const uploadedYoutube = String(row.platform || "").toLowerCase() === "youtube"
+            && (row.output_status === "Published" || row.publish_status === "Published" || Boolean(row.published_at) || Boolean(row.platform_post_url));
+          const scheduled = uploadedYoutube && row.youtube_scheduled_publish_at
+            ? row.youtube_scheduled_publish_at : row.scheduled_post_date;
+          return {
+            id: row.airtable_record_id || row.id,
+            output_id: row.output_number,
+            platform: row.platform,
+            output_title: row.output_title,
+            content_item_id: row.content_item_airtable_id,
+            content_id: row.content_number,
+            content_title: row.content_title || row.output_title,
+            scheduled_post_date: scheduled,
+            youtube_scheduled_publish_at: row.youtube_scheduled_publish_at,
+            studio_scheduled_at: row.studio_scheduled_at,
+            publish_status: row.publish_status,
+            output_status: row.output_status,
+            review_status: row.review_status,
+            render_status: row.render_status,
+            do_not_publish: row.do_not_publish,
+            published_at: row.published_at,
+            platform_post_url: row.platform_post_url,
+            format: row.format,
+            platform_output_type: row.platform_output_type,
+            studio_output_type: row.studio_output_type,
+          };
+        }).filter(row => row.id && Date.parse(row.scheduled_post_date) > Date.parse(startIso)
+          && Date.parse(row.scheduled_post_date) < Date.parse(endIso));
+        return { profileMissing: false, records: stripDeletedDuplicateOutputRecords(records) };
+      }
+    }
+    throw new Error("Schedule grid completeness could not be verified");
+  }
   const rows = await supabaseRest(
     env,
     `platform_outputs?content_profile_id=eq.${profileId}`
@@ -2554,7 +2859,8 @@ export async function readSupabaseFactoryGallerySlides(env, outputRecordId) {
   // slide associations from earlier creative-approved source galleries.
   // A pending gallery can be inspected, never described as publication-ready.
   const drafts = slides.filter(slide =>
-    slide?.fields?.SM_Native_Gallery_Draft_Repair_2294?.publishing_authorized === false);
+    slide?.fields?.SM_Native_Gallery_Draft_Repair_2294?.publishing_authorized === false
+      && slide?.fields?.SM_Native_Gallery_Draft_Repair_2294?.final_creative_approved !== true);
   if (drafts.length) {
     const selected = parent?.selected_assets?.selected_clips;
     const render = parent?.render_clip_list;
@@ -2649,6 +2955,7 @@ export const PRO_AUDIO_OVERRIDE_FIELDS = Object.freeze([
   "Video_Duration_Seconds_Override", "Voiceover_Duration_Seconds",
   "Music_Start_Seconds", "Voiceover_Tail_Seconds_Override",
   "Selected_Music_Asset_Override",
+  "Pipeline_Family", "Pipeline_Route_Status", "Pipeline_Route_Notes", "Routed_At",
 ]);
 
 export function mapPlanScheduleRow(record, { partial = false } = {}) {
@@ -2897,26 +3204,31 @@ export async function appendIdeaProductionRequestLink(env, ideaAirtableId, reque
   }
   const rows = await supabaseRest(
     env,
-    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}&select=payload&limit=1`,
+    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}&select=airtable_record_id,payload,updated_at&limit=2`,
   ).catch(() => null);
   const existing = Array.isArray(rows) ? rows[0] : null;
   if (!existing) return { skipped: true, reason: "missing_idea" };
+  if (rows.length !== 1 || existing.airtable_record_id !== ideaId || !existing.updated_at || !isPlainObject(existing.payload)) throw new Error("Idea link revision unavailable; reload");
   const prior = isPlainObject(existing.payload) ? existing.payload : {};
   const links = Array.isArray(prior["Production Requests"])
     ? prior["Production Requests"].map((id) => String(id || "").trim()).filter(Boolean)
     : [];
   if (links.includes(requestId)) return { ok: true, unchanged: true };
   const payload = { ...prior, "Production Requests": [...new Set([...links, requestId])] };
-  await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}`, {
+  const receipt = await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(ideaId)}&updated_at=eq.${encodeURIComponent(existing.updated_at)}&select=airtable_record_id,updated_at,payload`, {
     method: "PATCH",
     body: { payload, updated_at: new Date().toISOString() },
-    headers: { Prefer: "return=minimal" },
+    headers: { Prefer: "return=representation" },
   });
+  if (!Array.isArray(receipt) || receipt.length !== 1 || receipt[0].airtable_record_id !== ideaId ||
+      !receipt[0].updated_at || !receipt[0].payload?.["Production Requests"]?.includes(requestId)) {
+    throw new Error("Idea link revision changed or write unverified; reconcile existing request");
+  }
   return { ok: true };
 }
 
 /** Recent Production Requests with a non-blank Studio_Production_Job_JSON. */
-export async function listSupabaseRequestsWithProductionJob(env, { limit = 50, statuses = null } = {}) {
+export async function listSupabaseRequestsWithProductionJob(env, { limit = 50, statuses = null, unfinishedOnly = false, createdSince = null } = {}) {
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase") return null;
   const cap = Math.max(1, Math.min(100, Number(limit) || 50));
   const allowed = (Array.isArray(statuses) ? statuses : [])
@@ -2925,10 +3237,21 @@ export async function listSupabaseRequestsWithProductionJob(env, { limit = 50, s
   const statusFilter = allowed.length
     ? `&request_status=in.(${allowed.map(encodeURIComponent).join(",")})`
     : "";
+  // Watchdog must exclude terminal and synthetic requests BEFORE applying the cap.
+  // Order by persisted job heartbeat, not the unrelated request row timestamp.
+  // Other consumers retain their existing recent-record listing semantics.
+  const watchdogFilter = unfinishedOnly
+    ? "&and=(or(publish_status->>Test_Run_ID.is.null,publish_status->>Test_Run_ID.eq.),or(production_job->>step.is.null,production_job->>step.not.in.(done,escalated)))"
+    : "";
+  const cutoff = createdSince == null ? "" : new Date(createdSince).toISOString();
+  const createdFilter = cutoff ? `&created_at=gte.${encodeURIComponent(cutoff)}` : "";
+  const order = unfinishedOnly
+    ? "production_job->>updated_at.asc.nullsfirst,id.asc"
+    : "updated_at.desc.nullslast";
   const rows = await supabaseRest(
     env,
-    `production_requests?production_job=not.is.null${statusFilter}`
-      + `&select=${REQUEST_SELECT}&order=updated_at.desc.nullslast&limit=${cap}`,
+    `production_requests?production_job=not.is.null${statusFilter}${watchdogFilter}${createdFilter}`
+      + `&select=${REQUEST_SELECT}&order=${order}&limit=${cap}`,
   ).catch(() => null);
   if (!Array.isArray(rows)) return null;
   return rows
@@ -3297,7 +3620,8 @@ function tiktokReconcileClockFilters(options = {}) {
 }
 
 function tiktokReconcileOutputFilter(kind, options = {}) {
-  const quiet = "test_run_id=is.null&do_not_publish=eq.false&platform=eq.TikTok";
+  const ordinary=options.ordinaryOnly===true?"&or=(error_messages->SM_Factory_Supabase_Approval_Receipt->>tiktok_forward_schedule.eq.ordinary-tiktok-v1,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1)":"";
+  const quiet = "test_run_id=is.null&do_not_publish=eq.false&platform=eq.TikTok"+ordinary;
   const armed = "auto_publish_enabled=eq.true";
   const blankPublishId = blankErrorMessage("TikTok_Draft_Publish_ID");
   const hasPublishId = presentErrorMessage("TikTok_Draft_Publish_ID");
@@ -3330,7 +3654,11 @@ function tiktokReconcileOutputFilter(kind, options = {}) {
   if (kind === "ttd2_processing") {
     const status = `or=(tiktok_draft_status.eq.${processing},`
       + `and(tiktok_draft_status.eq.${retryPending},error_messages->>Publish_Error_Stage.ilike.${ttd2}))`;
-    const base = `${quiet}&${hasPublishId}&${clocks.inboxDue}&${clocks.retryDue}&${status}`;
+    // #3466: only poll already-created provider IDs for the exact five
+    // early-inbox candidates; never widen initial TTD0/TTD1 admission.
+    const scopedIds=historicalTikTokCatchupIds(Number.isFinite(Number(options.nowMs))?Number(options.nowMs):Date.now());
+    const inboxDue=scopedIds.length?clocks.inboxDue.slice(0,-1)+",airtable_record_id.in.("+scopedIds.join(",")+"))":clocks.inboxDue;
+    const base = `${quiet}&${hasPublishId}&${inboxDue}&${clocks.retryDue}&${status}`;
     if (options.requireAutoPublish !== false) {
       return `${base}&${armed}&published_at=is.null&${clocks.lastCheckedDue}`;
     }
@@ -3705,6 +4033,7 @@ export function deskHealOutputFilter(kind, options = {}) {
 }
 
 function deskHealSelect(kind) {
+  if (kind === "approved_past_due_all") return `${OUTPUT_SELECT},publish_hold_reason`;
   if (kind === "render_vo" || kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     return `${OUTPUT_SELECT},render_clip_list,remotion_props`;
   }
@@ -3732,6 +4061,8 @@ function attachRenderHealFields(shaped, row) {
 
 function shapeDeskHealRecord(row) {
   const shaped = airtableShapedOutputFromSupabase(flattenOutputRow(row));
+  // Typed canonical null must also override a stale compatibility bag value.
+  if (Object.hasOwn(row,"publish_hold_reason")) shaped.fields.Publish_Hold_Reason = row.publish_hold_reason;
   if (!shaped.fields.Last_Modified && !shaped.fields.Updated_At && row.updated_at) {
     shaped.fields.Updated_At = row.updated_at;
   }
@@ -3746,6 +4077,7 @@ export async function listSupabaseDeskHealOutputs(env, {
   offset = 0,
   nowMs = undefined,
   requireAutoPublish = undefined,
+  ordinaryOnly = false,
   cutoffIso = "",
   contentAirtableId = "",
 } = {}) {
@@ -3769,7 +4101,7 @@ export async function listSupabaseDeskHealOutputs(env, {
         ? `order=error_messages->>TikTok_Draft_Last_Checked_At.${direction}.nullsfirst`
         : `order=output_number.${direction}.nullslast`;
   const select = deskHealSelect(kind);
-  const filterOptions = { nowMs, requireAutoPublish, cutoffIso, contentAirtableId };
+  const filterOptions = { nowMs, requireAutoPublish, ordinaryOnly, cutoffIso, contentAirtableId };
   if (kind === "render_unfetchable" || kind === "inventory_unfetchable") {
     const matches = [];
     const pageSize = 40;
@@ -3924,11 +4256,18 @@ export async function readSupabaseShapedOutput(env, airtableId) {
   if (!/^rec[A-Za-z0-9]{14}$/.test(id)) return null;
   const rows = await supabaseRest(
     env,
-    `platform_outputs?airtable_record_id=eq.${encodeURIComponent(id)}&select=${OUTPUT_SELECT}&limit=1`,
+    `platform_outputs?airtable_record_id=eq.${encodeURIComponent(id)}&select=${OUTPUT_SELECT},selected_assets&limit=1`,
   );
   const row = Array.isArray(rows) ? rows[0] : null;
   if (!row?.airtable_record_id) return null;
-  return shapeDeskHealRecord(row);
+  const shaped = shapeDeskHealRecord(row);
+  // Exact Creative reads need the canonical typed selection, not the old
+  // error_messages copy. Keep the heavy manifest off list/census projections.
+  if (row.selected_assets != null) {
+    shaped.fields.Selected_Assets_JSON = typeof row.selected_assets === "string"
+      ? row.selected_assets : JSON.stringify(row.selected_assets);
+  }
+  return shaped;
 }
 
 /**
@@ -3976,6 +4315,80 @@ export async function listSupabaseContentPlatformOutputs(env, contentAirtableId,
   })).filter((row) => row?.id);
 }
 
+/** Frozen production observation: internal service role only. No output writes. */
+export async function captureSupabaseExceptionObservation(env, id = crypto.randomUUID()) {
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase")
+    throw new Error("Supabase observation authority unavailable");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+    throw new Error("Invalid observation identity");
+  const receipt = await supabaseRest(env,"rpc/studio_capture_exception_observation",{
+    method:"POST",body:{p_id:id},headers:{Prefer:"return=representation"},
+  });
+  return validateExceptionObservation(receipt,id);
+}
+export function validateExceptionObservation(receipt,id,now=Date.now()) {
+  const observed=Date.parse(receipt?.observed_at),expires=Date.parse(receipt?.expires_at);
+  if (receipt?.id!==id || !Number.isInteger(receipt.row_count) || receipt.row_count<1
+      || receipt.row_count>12000 || !Number.isFinite(observed) || observed>now+5000
+      || !Number.isFinite(expires) || expires<=now || expires-observed!==900000
+      || !receipt.scope_counts || !Number.isInteger(receipt.scope_counts.failed) || !Number.isInteger(receipt.scope_counts.due)
+      || receipt.scope_counts.failed<0 || receipt.scope_counts.due<0 || receipt.scope_counts.failed>receipt.row_count || receipt.scope_counts.due>receipt.row_count
+      || !receipt.scope_counts.home || typeof receipt.scope_counts.home!=="object" || Array.isArray(receipt.scope_counts.home)
+      || Object.entries(receipt.scope_counts.home).some(([id,n])=>!/^rec[A-Za-z0-9]{14}$/.test(id)||!Number.isInteger(n)||n<0||n>receipt.row_count)
+      || Object.values(receipt.scope_counts.home).reduce((n,v)=>n+v,0)>receipt.row_count)
+    throw new Error("Incomplete or expired frozen output observation");
+  return receipt;
+}
+export async function readSupabaseExceptionObservation(env,id) {
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env)!=="supabase"
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+    throw new Error("Invalid observation identity or authority");
+  const rows=await supabaseRest(env,"studio_exception_observations?id=eq."+id
+    +"&select=id,observed_at,expires_at,row_count,scope_counts,home_snapshot&limit=2");
+  if (!Array.isArray(rows) || rows.length!==1) throw new Error("Exact observation unavailable");
+  return validateExceptionObservation(rows[0],id);
+}
+export async function bindSupabaseExceptionObservationHome(env,observation,snapshot) {
+  validateExceptionObservation(observation,observation.id);
+  if (snapshot?.complete!==true || snapshot?.readSource!=="supabase"
+      || snapshot?.observation_id!==observation.id || Number(snapshot.at)!==Date.parse(observation.observed_at))
+    throw new Error("Home snapshot does not belong to frozen observation");
+  const result=await supabaseRest(env,"studio_exception_observations?id=eq."+observation.id
+    +"&home_snapshot=is.null",{method:"PATCH",body:{home_snapshot:snapshot},headers:{Prefer:"return=representation"}});
+  if (!Array.isArray(result) || result.length!==1 || result[0]?.home_snapshot?.generation!==snapshot.generation)
+    throw new Error("Immutable Home observation binding not verified");
+}
+export async function listSupabaseExceptionObservationPage(env,observation,{limit=100,offset=0,scope="all",profileId=null,signal=null}={}) {
+  validateExceptionObservation(observation,observation.id);
+  const size=Math.max(1,Math.min(250,Math.trunc(Number(limit)||100)));
+  const start=Number(offset);
+  if (!Number.isInteger(start)||start<0||start>12000) throw new Error("Invalid observation page cursor");
+  const filters={all:"",home:"&home_open=eq.true",failed:"&qa_failed_candidate=eq.true",due:"&qa_due_candidate=eq.true"};
+  if (!Object.hasOwn(filters,scope)) throw new Error("Invalid observation scope");
+  if ((scope==="home" && !profileId) || (profileId!==null && (scope!=="home"||!/^rec[A-Za-z0-9]{14}$/.test(profileId))))
+    throw new Error("Invalid observation profile scope");
+  const query="studio_exception_observation_rows?observation_id=eq."+observation.id+filters[scope]
+    +(profileId?"&profile_record_id=eq."+encodeURIComponent(profileId):"")
+    +"&select=ordinal,output_record_id,profile_record_id,payload&order=ordinal.asc&limit="+size+"&offset="+start;
+  const rows=await supabaseRest(env,query,{signal});
+  if (!Array.isArray(rows)||rows.length>size) throw new Error("Invalid frozen observation page");
+  let last=0;
+  const records=rows.map(row=>{
+    if (!Number.isInteger(row.ordinal)||row.ordinal<=last||row.ordinal>observation.row_count
+        ||row.payload?.airtable_record_id!==row.output_record_id)
+      throw new Error("Invalid frozen observation row");
+    last=row.ordinal;
+    return shapeDeskHealRecord(row.payload);
+  });
+  if (scope==="all" && rows.some((row,i)=>row.ordinal!==start+i+1))
+    throw new Error("Incomplete frozen observation page");
+  const expected=scope==="all"?observation.row_count:scope==="home"?(observation.scope_counts.home[profileId]||0):observation.scope_counts[scope];
+  if (records.length!==Math.min(size,Math.max(0,expected-start)))
+    throw new Error("Frozen observation row count mismatch");
+  const shaped=scope==="failed"?records.filter(row=>supabaseOutputMatchesHomeFailure(row.fields)):records;
+  const coverage=scope==="all"?rows.map(row=>({ordinal:row.ordinal,record_id:row.output_record_id,profile_id:row.profile_record_id,updated_at:row.payload?.updated_at})):undefined;
+  return {records:shaped,offset:start+size<expected?String(start+size):null,...(coverage?{coverage}: {})};
+}
 /** One page of a Platform Output census. Offset is a raw row count. */
 export async function listSupabaseOutputCensusPage(env, { limit = 100, offset = 0, filterFormula = "" } = {}) {
   if (!studioSupabaseConfigured(env)) throw new Error("Supabase output census is not configured");
@@ -4340,7 +4753,7 @@ export async function listSupabaseContentItems(env, { profileAirtableId, limit =
   };
 }
 
-export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], outputLimit = 10000, ideaLimit = 10000, includeIdeas = true } = {}) {
+export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], outputLimit = 10000, ideaLimit = 10000, includeIdeas = true, observation = null } = {}) {
   const ids = (profileAirtableIds || []).map((id) => String(id || "").trim()).filter(Boolean);
   if (!ids.length) return { outputs: [], ideas: [], profilesMissing: true };
 
@@ -4377,9 +4790,18 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       "or=(output_status.is.null,and(output_status.neq.Published,output_status.neq.Cancelled))",
       "or=(publish_status.is.null,publish_status.neq.Published)",
     ].join("&");
-    const outputPromise = Promise.all(uuids.map((uuid) => supabaseRestAll(
+    const outputPromise = observation ? Promise.all(ids.map(async(profileId)=>{
+      const rows=[];let offset=0;
+      do {
+        const page=await listSupabaseExceptionObservationPage(env,observation,{scope:"home",profileId,offset,limit:250,signal});
+        rows.push(...page.records);
+        if(rows.length>=outCeiling)throw new Error("Frozen Home inventory exceeds complete-scan ceiling");
+        offset=page.offset;
+      } while(offset!==null);
+      return rows;
+    })) : Promise.all(uuids.map((uuid) => supabaseRestAll(
       env,
-      `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast`,
+      `platform_outputs?content_profile_id=eq.${uuid}&${openOutputFilter}&select=${OVERVIEW_OUTPUT_SELECT}&order=output_number.desc.nullslast,airtable_record_id.asc`,
       { pageSize: 1000, maxRows: outCeiling, headers: pageHeaders, signal },
     )));
     const ideaPromise = includeIdeas
@@ -4409,12 +4831,13 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       throw new Error("Profiles overview ideas exceeded complete-scan safety ceiling");
     }
 
+    const reviewInventory = observation ? new Map() : await readHomeFactoryReviewInventory(env, outputRows, {read:path=>supabaseRest(env,path,{signal,headers:pageHeaders})});
     const shapeOutput = (row) => {
       const flat = flattenOutputRow(row);
       if (!flat.content_profile_airtable_id) {
         flat.content_profile_airtable_id = airtableByUuid.get(row.content_profile_id) || null;
       }
-      return airtableShapedOutputFromSupabase(flat);
+      return projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flat),reviewInventory);
     };
     const normalizeIdeaLinks = (linked) => {
       if (Array.isArray(linked)) return linked;
@@ -4451,7 +4874,7 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
 
     return {
       profilesMissing: false,
-      outputs: stripDeletedDuplicateOutputRecords((outputRows || []).map(shapeOutput)),
+      outputs: stripDeletedDuplicateOutputRecords(observation ? outputRows : (outputRows || []).map(shapeOutput)),
       ideas: (ideaRows || []).map(shapeIdea),
       ideas_incomplete: ideasIncomplete,
       output_count: (outputRows || []).length,
@@ -4541,6 +4964,136 @@ function matchesOpsQueueRequestFormula(fields = {}) {
 /**
  * Factory desk / Ops Queue pack from Supabase (Airtable-shaped records).
  */
+// #2890: a cover and saved source manifest are not an exact native slide inventory.
+// Read only the review candidates, in bounded sequential chunks; never probe
+// every output or fall back to the retired source. Unknown is not ready.
+export function inspectFactoryNativeSlideInventory(parent, rows) {
+  const expected = Number(parent?.selected_clip_count);
+  const id = String(parent?.airtable_record_id || "");
+  const number = Number(parent?.output_number);
+  const fail = reason => ({ verified: false, reason, expected, count: Array.isArray(rows) ? rows.length : 0 });
+  if (!/^rec[A-Za-z0-9]{14}$/.test(id) || !Number.isSafeInteger(number) || number <= 0 ||
+      !Number.isSafeInteger(expected) || expected < 2 || expected > 10) return fail("Invalid gallery identity or selected slide count");
+  if (!Array.isArray(rows)) return fail("Native slide inventory temporarily unavailable; refresh Factory");
+  if (rows.length !== expected) return fail("Native slide inventory incomplete: " + rows.length + " of " + expected + " linked slides; repair gallery");
+  // #2907: an explicit human review resolves the historical draft marker,
+  // NOT publishing authorization. Keep that marker false permanently. The
+  // output receipt and each exact slide receipt must agree before this
+  // read-only visibility projection can recognize a resolved draft.
+  const receipt = parent.error_messages?.SM_Factory_Review_Resolve_2907;
+  const repair = parent.error_messages?.SM_Chicago_Gallery_Repair_2890;
+  const hold = parent.error_messages?.SM_Native_Gallery_Preflight_Hold_2294;
+  const validSha = value => /^[a-f0-9]{64}$/.test(String(value || ""));
+  const validActor = value => /^rec[A-Za-z0-9]{14}$/.test(String(value || ""));
+  const resolvedReview = parent.do_not_publish === false
+    && parent.auto_publish_enabled === false && parent.output_status === "Ready for Review"
+    && parent.review_status === "Review Sent" && parent.publish_status === "Not Ready"
+    && parent.render_status === "Native Photo Route" && !parent.test_run_id
+    && !parent.scheduled_post_date && !parent.studio_scheduled_at
+    && !parent.youtube_scheduled_publish_at && !parent.published_at && !parent.platform_post_url
+    && receipt?.slide_count === expected && receipt.formal_approval_pending === true
+    && receipt.human_images_caption_branding_rights_confirmed === true
+    && receipt.publishing_authorized === false && validSha(receipt.package_sha256)
+    && validActor(receipt.actor_record_id) && Number.isFinite(Date.parse(receipt.at))
+    && repair?.stage === "human_review_verified" && repair.visual_qa_pending === false
+    && repair.publishing_authorized === false
+    && hold?.issue_number === 2294 && hold.verification_status === "resolved_for_formal_factory_review"
+    && hold.publishing_authorized === false
+    && !parent.error_messages?.Studio_Render_Review_Hold_Active
+    && !parent.error_messages?.Factory_Review_Handoff_Safety_Hold_At;
+  const seen = new Set();
+  const ordered = [...rows].sort((a,b) => Number(a.current_order) - Number(b.current_order));
+  for (let i = 0; i < ordered.length; i++) {
+    const row = ordered[i], f = row?.fields || {};
+    const image = String(f["Final Image URL"] || "").trim();
+    if (row.deleted_from_carousel !== false || Number(row.current_order) !== i + 1 ||
+        !Array.isArray(f["Platform Output"]) || f["Platform Output"].length !== 1 || f["Platform Output"][0] !== id ||
+        !Array.isArray(f.PO_Output_ID) || f.PO_Output_ID.length !== 1 || f.PO_Output_ID[0] !== number ||
+        !/^https:\/\/media\.chicagoshining\.com\/studio\/previews\/[A-Za-z0-9_./-]+\.(?:jpg|jpeg|png|webp)$/i.test(image) ||
+        seen.has(image)) {
+      return fail("Native slide ownership, sequence, image or review evidence is invalid; repair gallery");
+    }
+    const studio = parent.error_messages?.SM_Studio_Native_Gallery_2873;
+    const studioSlide = f.SM_Studio_Native_Gallery_2873;
+    if (studio || studioSlide) {
+      if (studio?.complete !== true || studio.human_approval_required !== true
+          || studio.provider_writes !== 0 || studio.slide_count !== expected
+          || !validSha(studio.package_sha256) || studioSlide?.package_sha256 !== studio.package_sha256
+          || studioSlide?.request_id !== studio.request_id || !validSha(studioSlide?.sha256)
+          || studioSlide.owned_media_verified !== true || studioSlide.human_approval_required !== true
+          || f["Is Cover"] !== (i === 0) || f.Asset_4x5_Public_Status !== "Ready"
+          || f.Asset_4x5_Public_URL !== image) {
+        return fail("Studio native gallery prepared revision incomplete; repair gallery");
+      }
+    }
+    const draft = f.SM_Native_Gallery_Draft_Repair_2294;
+    const slideReceipt = f.SM_Factory_Review_Resolve_2907;
+    const slideRepair = f.SM_Chicago_Gallery_Repair_2890;
+    if (draft?.publishing_authorized === false && !(resolvedReview
+        && row.airtable_record_id === "sb-native:2294:" + number + ":" + String(i + 1).padStart(2, "0")
+        && Number(f["Slide Number"]) === i + 1 && draft.output_number === number && draft.slide_order === i + 1
+        && draft.final_creative_approved === true && f["Approved For Final"] === true
+        && f.Shared_Asset_Approved === true && f["Review Status"] === "Final Approved"
+        && f.Asset_4x5_Public_Status === "Ready" && f.Asset_4x5_Public_URL === image
+        && draft.rights_status === "Owned" && draft.image_http_verified === true
+        && draft.image_geometry_verified === true && draft.verified_dimensions === "1080x1350"
+        && slideRepair?.brand_verified === true && slideRepair.source_owner_rights_verified === true
+        && slideRepair.visual_qa_pending === false && slideRepair.publishing_authorized === false
+        && validSha(draft.public_sha256) && draft.public_sha256 === slideRepair.verified_branded_sha256
+        && slideReceipt?.package_sha256 === receipt.package_sha256
+        && validActor(slideReceipt.actor_record_id) && Number.isFinite(Date.parse(slideReceipt.at))
+        && slideReceipt.human_images_caption_branding_rights_confirmed === true
+        && slideReceipt.publishing_authorized === false && slideReceipt.slide_sha256 === draft.public_sha256)) {
+      return fail("Native slide ownership, sequence, image or review evidence is invalid; repair gallery");
+    }
+    seen.add(image);
+  }
+  return { verified: true, expected, count: ordered.length, reason: null };
+}
+export async function readFactoryNativeSlideInventory(env, parents, { read = path => supabaseRest(env, path) } = {}) {
+  const result = new Map();
+  const candidates = [...new Map((parents || []).filter(p =>
+    p?.do_not_publish !== true && p?.render_status === "Native Photo Route" &&
+    /carousel|multi[\s-]?image|photo[\s-]?set/i.test(String(p.studio_output_type || "") + " " + String(p.platform_output_type || "")) &&
+    ["Ready for Review"].includes(p.output_status) && !p.test_run_id
+  ).map(p => [p.airtable_record_id,p])).values()];
+  for (let start = 0; start < candidates.length; start += 20) {
+    const chunk = candidates.slice(start,start+20);
+    const numbers = [...new Set(chunk.map(p=>Number(p.output_number)).filter(n=>Number.isSafeInteger(n)&&n>0))];
+    let rows = null;
+    if (numbers.length) {
+      try {
+        const filters = numbers.map(n=>"fields->PO_Output_ID.cs."+encodeURIComponent(JSON.stringify([n]))).join(",");
+        const limit = numbers.length * 12;
+        const response = await read("carousel_slides?deleted_from_carousel=eq.false&or=("+filters+")"+
+          "&select=airtable_record_id,current_order,deleted_from_carousel,fields&order=airtable_record_id.asc&limit="+limit);
+        if (Array.isArray(response) && response.length < limit) rows=response;
+      } catch { /* fail closed for this chunk only */ }
+    }
+    for (const parent of chunk) {
+      const subset = rows === null ? null : rows.filter(r=>Array.isArray(r?.fields?.PO_Output_ID) &&
+        r.fields.PO_Output_ID.includes(Number(parent.output_number)));
+      result.set(parent.airtable_record_id,inspectFactoryNativeSlideInventory(parent,subset));
+    }
+  }
+  return result;
+}
+
+// Home must consume the same exact gallery inventory as Factory rather than
+// deriving eligibility from a compact preview and selected count. A failed
+// inventory read cannot publish a verified zero to a Home snapshot.
+export async function readHomeFactoryReviewInventory(env, rows, options={}) {
+  const result=await readFactoryNativeSlideInventory(env,rows,options);
+  if ([...result.values()].some(item=>!item.verified && /temporarily unavailable/i.test(item.reason||""))) {
+    throw new Error("Home Factory review inventory unavailable; retain the last verified snapshot");
+  }
+  return result;
+}
+export function projectHomeFactoryReviewInventory(record,inventory) {
+  const evidence=inventory.get(record?.id);
+  return evidence ? {...record,fields:{...record.fields,SM_Factory_Native_Gallery_Inventory_2890:evidence}} : record;
+}
+
 export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120 } = {}) {
   const outCap = Math.max(50, Math.min(2000, Number(outputLimit) || 800));
   const reqCap = Math.max(20, Math.min(300, Number(requestLimit) || 120));
@@ -4724,11 +5277,14 @@ export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requ
   for (const row of [...(outputRows || []), ...(reviewReadyRows || []), ...protectedReworkRows, ...metaRecoveredRows, ...creativeQaRows]) {
     if (row?.airtable_record_id) outputById.set(row.airtable_record_id, row);
   }
+  const nativeInventory = await readFactoryNativeSlideInventory(env, [...outputById.values()]);
   const rawShapedOutputs = [...outputById.values()]
     .map(flattenOutputRow)
     .filter((row) => !String(row.test_run_id || "").trim())
     .map((row) => {
       const shaped = airtableShapedOutputFromSupabase(row);
+      const inventory = nativeInventory.get(row.airtable_record_id);
+      if (inventory) shaped.fields.SM_Factory_Native_Gallery_Inventory_2890 = inventory;
       const slideIds = candidateGalleryByOutputId.get(row.airtable_record_id);
       if (slideIds?.length) {
         shaped.fields.SM_Factory_Native_Gallery_Candidate_Review_2294 = true;
@@ -6466,7 +7022,7 @@ function productionRequestPublishStatusPatch(fields) {
     bag.Target_Platforms = Array.isArray(fields.Target_Platforms) ? fields.Target_Platforms : [];
   }
   for (const key of [
-    "Background_Music_Mode", "Voiceover_Mode", "Script_Mode", "Requested_Script",
+    "Background_Music_Mode", "Voiceover_Mode", "Voice_ID", "Voice_Name", "Script_Mode", "Requested_Script",
     "Video_Duration_Seconds", "Voiceover_Duration_Seconds", "Music_Start_Seconds",
     "Voiceover_Tail_Seconds", "Video_Clip_Count_Mode", "Video_Clip_Count_Exact",
   ]) {
@@ -7143,18 +7699,47 @@ export async function syncAirtableTransferQueueRowToSupabase(env, record, option
   }
   // Partial Ready/claim patches must merge densified payload keys. A replace
   // drops Transfer_ID / Production_Request_Record_ID and Frames flip to Error.
-  if (isPlainObject(row.payload) && options.create !== true) {
-    const existing = await supabaseRest(
-      env,
-      `studio_media_transfer_queue?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=payload&limit=1`,
-    ).catch(() => []);
-    const prior = isPlainObject(existing?.[0]?.payload) ? existing[0].payload : {};
-    row.payload = { ...prior, ...row.payload };
+  const governed = options.create !== true
+    && (studioWriteSource(env) === "supabase" || studioPhase6WriteSource(env) === "supabase");
+  let observed = null;
+  if (governed) {
+    const current = await supabaseRest(env,
+      `studio_media_transfer_queue?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=status,last_attempt_at,payload&limit=1`);
+    if (!Array.isArray(current)) throw new Error("Transfer claim state unavailable");
+    observed = current[0] || null;
   }
-  await upsertChunk(env, "studio_media_transfer_queue", [{
-    airtable_record_id: record.id,
-    ...row,
-  }]);
+  const isVariant = row.payload?.asset_kind === "Platform Variant"
+    || observed?.payload?.asset_kind === "Platform Variant";
+  let writeMode = "upsert";
+  if (governed && isVariant) {
+    if (!observed || !isPlainObject(observed.payload)) {
+      return {ok:false,reason:"canonical_variant_missing"};
+    }
+    if (observed.status === "Processing" || (observed.status === "Ready" && row.status && row.status !== "Ready")) {
+      console.warn("smv1_worker_claim_preserved", {record_id:record.id,status:observed.status});
+      return {ok:true,mode:"runner-claim-preserved"};
+    }
+    if (row.status === "Processing") return {ok:false,reason:"runner_claim_only"};
+    const prior = observed.payload;
+    if (isPlainObject(row.payload)) row.payload={...prior,...row.payload};
+    const stamp = observed.last_attempt_at == null ? "is.null" : "eq."+encodeURIComponent(observed.last_attempt_at);
+    const query = `studio_media_transfer_queue?airtable_record_id=eq.${encodeURIComponent(record.id)}&status=eq.${encodeURIComponent(observed.status)}&last_attempt_at=${stamp}&payload=eq.${encodeURIComponent(JSON.stringify(prior))}&select=airtable_record_id`;
+    const changed = await supabaseRest(env,query,{method:"PATCH",body:row,headers:{Prefer:"return=representation"}});
+    if (!Array.isArray(changed)) throw new Error("Transfer conditional write unverified");
+    if (changed.length === 0) return {ok:true,mode:"runner-claim-raced"};
+    if (changed.length !== 1 || changed[0]?.airtable_record_id !== record.id) throw new Error("Unexpected transfer write receipt");
+    writeMode="conditional-patch";
+  } else {
+    if (isPlainObject(row.payload) && options.create !== true) {
+      const existing = governed ? [observed] : await supabaseRest(
+        env,
+        `studio_media_transfer_queue?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=payload&limit=1`,
+      ).catch(() => []);
+      const prior = isPlainObject(existing?.[0]?.payload) ? existing[0].payload : {};
+      row.payload = {...prior,...row.payload};
+    }
+    await upsertChunk(env,"studio_media_transfer_queue",[{airtable_record_id:record.id,...row}]);
+  }
   let targets = { skipped: true, reason: "target_field_absent", ok: true, linked: 0 };
   if (record.fields && "Target_Production_Request_Outputs" in record.fields) {
     try {
@@ -7164,7 +7749,7 @@ export async function syncAirtableTransferQueueRowToSupabase(env, record, option
       targets = { ok: false, error: error?.message || String(error), linked: 0 };
     }
   }
-  return { ok: true, mode: "upsert", studio_media_transfer_targets: targets };
+  return { ok: true, mode: writeMode, studio_media_transfer_targets: targets };
 }
 
 export function studioSideEffectOutboxMissing(error) {
@@ -7417,15 +8002,20 @@ export function collapseSupersededSiblingOutputs(records) {
   return records.filter((_, index) => !drop.has(index));
 }
 
+// Explicit historical deletion authority only. Never infer retirement from
+// a sibling rank, status, title, missing receipt, or current publishing error.
+export function deletedOutputAuthority(row) {
+  if (deletedDuplicateOutputIdSet.has(String(row?.id || ""))) return "deleted_output_record_id";
+  const outputNumber = recordOutputNumber(row);
+  if (outputNumber && deletedDuplicateOutputNumberSet.has(outputNumber)) return "deleted_output_number";
+  const contentId = recordContentId(row);
+  if (deletedDuplicateContentIdSet.has(contentId)) return "deleted_parent_record_id";
+  return null;
+}
+
 export function stripDeletedDuplicateOutputRecords(records) {
   if (!Array.isArray(records) || !records.length) return records;
-  const filtered = records.filter((row) => {
-    if (deletedDuplicateOutputIdSet.has(String(row?.id || ""))) return false;
-    const outputNumber = recordOutputNumber(row);
-    if (outputNumber && deletedDuplicateOutputNumberSet.has(outputNumber)) return false;
-    const contentId = recordContentId(row);
-    return !deletedDuplicateContentIdSet.has(contentId);
-  });
+  const filtered = records.filter((row) => !deletedOutputAuthority(row));
   const next = collapseSupersededSiblingOutputs(filtered);
   return next.length === records.length ? records : next;
 }
@@ -8002,7 +8592,7 @@ function shapeSetting(row) {
 async function readIdeaRow(env, id) {
   const rows = await supabaseRest(
     env,
-    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(id)}&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at&limit=1`,
+    `idea_candidates?airtable_record_id=eq.${encodeURIComponent(id)}&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at${ideaProductionModeSelect(env)}&limit=1`,
   );
   const row = Array.isArray(rows) ? rows[0] : null;
   if (!row?.airtable_record_id) return null;
@@ -8234,6 +8824,37 @@ export async function listSupabaseRevisionOpenProductionRequests(env, { limit = 
     .filter(row => row?.id);
 }
 
+/** Ordinary Production UI only. Internal/operational queries remain unfiltered.
+ * No fallback to the legacy broad list if scope, schema or readback is unavailable.
+ */
+export async function listSupabaseManualProductionRequests(env, {profileId,organizationId,brandIds,limit=100}={}) {
+  assertManualListSchemaReady(env);
+  if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env)!=="supabase")
+    throw new Error("Canonical Production list unavailable");
+  const brands=[...new Set(brandIds||[])];
+  if (!brands.length) return [];
+  const [profileUuid,organizationUuid,...brandUuids]=await Promise.all([
+    resolveSupabaseProfileId(env,profileId),
+    resolveSupabaseLinkedId(env,"organizations",organizationId),
+    ...brands.map(id=>resolveSupabaseLinkedId(env,"brands",id)),
+  ]);
+  const scope={profileUuid,organizationUuid,brandUuids};
+  const query=manualProductionListQuery({scope,requestSelect:REQUEST_SELECT,limit});
+  const rows=await supabaseRest(env,query);
+  if (!Array.isArray(rows)) throw new Error("Manual Production list unavailable");
+  return rows.filter(row=>manualProductionRowVerified(row,scope)).map(row=>{
+    const shaped=airtableShapedProductionRequestFromSupabase(row);
+    // Override stale compatibility bags with the exact verified FK scope.
+    shaped.fields.Idea_Candidate=[row.idea_candidates.airtable_record_id];
+    shaped.fields.Content_Profile=[profileId];
+    shaped.fields.Organization=[organizationId];
+    shaped.fields.Brand=[brands[brandUuids.indexOf(row.brand_id)]];
+    shaped.fields.Studio_Production_Mode="manual";
+    shaped.fields.Studio_Production_Source="idea";
+    return {record:shaped,ideaTitle:row.idea_candidates.candidate_title||null};
+  });
+}
+
 export async function listSupabaseProductionRequestsByFormula(env, formula, { limit = 50 } = {}) {
   if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env) !== "supabase") return null;
   const filter = translateProductionRequestFormula(formula);
@@ -8303,7 +8924,7 @@ async function readIdeasForProfiles(env, profileIds, openOnly, limit) {
   if (!uuids.length) return [];
   const rows = await supabaseRest(
     env,
-    `idea_candidates?content_profile_id=in.(${uuids.map(encodeURIComponent).join(",")})&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at&order=created_at.desc&limit=${limit}`,
+    `idea_candidates?content_profile_id=in.(${uuids.map(encodeURIComponent).join(",")})&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at${ideaProductionModeSelect(env)}&order=created_at.desc&limit=${limit}`,
   );
   return (Array.isArray(rows) ? rows : [])
     .filter((row) => row?.airtable_record_id)
@@ -8326,7 +8947,7 @@ export async function listSupabaseIdeasForProfile(env, profileAirtableId, limit 
   });
   if (!uuid) return [];
   const unpromotedOnly = options.unpromotedOnly === true;
-  const select = "airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at";
+  const select = "airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at" + ideaProductionModeSelect(env);
   const profileFilter = `idea_candidates?content_profile_id=eq.${encodeURIComponent(uuid)}`;
   if (!unpromotedOnly) {
     const rows = await supabaseRest(
@@ -8583,13 +9204,14 @@ export async function listProfileSummaryRecords(env, tableId, options = {}) {
         + `&select=${OUTPUT_SELECT}&order=output_number.desc`,
       { pageSize: 1000, maxRows: limit },
     );
-    return (rows || []).map((row) => airtableShapedOutputFromSupabase(flattenOutputRow(row))).filter((row) => row?.id);
+    const inventory=await readHomeFactoryReviewInventory(env,rows);
+    return (rows || []).map((row) => projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flattenOutputRow(row)),inventory)).filter((row) => row?.id);
   }
   if (String(tableId) === ideaTable) {
     const rows = await supabaseRestAll(
       env,
       `idea_candidates?content_profile_id=eq.${profileUuid}`
-        + "&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,content_profiles(airtable_record_id)"
+        + "&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,content_profiles(airtable_record_id)" + ideaProductionModeSelect(env)
         + "&order=created_at.desc",
       { pageSize: 1000, maxRows: limit },
     );
@@ -8611,16 +9233,17 @@ export async function readProfileSummaryDirtyBatch(env, kind, ids) {
   const rows = kind === "idea"
     ? await supabaseRest(
       env,
-      `idea_candidates?airtable_record_id=in.(${quoted})&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,content_profiles(airtable_record_id)`,
+      `idea_candidates?airtable_record_id=in.(${quoted})&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,content_profiles(airtable_record_id)${ideaProductionModeSelect(env)}`,
     )
     : await supabaseRest(
       env,
       `platform_outputs?airtable_record_id=in.(${quoted})&select=${OUTPUT_SELECT}`,
     );
+  const inventory=kind==="idea" ? new Map() : await readHomeFactoryReviewInventory(env,rows);
   const shaped = (Array.isArray(rows) ? rows : []).map((row) => (
     kind === "idea"
       ? airtableShapedIdeaFromSupabase(flattenIdeaRow(row))
-      : airtableShapedOutputFromSupabase(flattenOutputRow(row))
+      : projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flattenOutputRow(row)),inventory)
   )).filter((row) => row?.id);
   if (!Array.isArray(rows)) return null;
   return shaped;
@@ -9741,7 +10364,7 @@ const REVIEW_LEDGER_TABLES = Object.freeze({
 });
 const REVIEW_LEDGER_FILTERS = new Set([
   "Output_Record_ID", "Session_ID", "Job_ID", "Attempt_ID", "Plan_Hash",
-  "Message_ID", "Requirement_ID", "Job_State", "Progress_Stage",
+  "Message_ID", "Requirement_ID", "Job_State", "Progress_Stage", "Profile_Record_ID",
 ]);
 function reviewLedgerRow(row) {
   const id = String(row?.airtable_record_id || "");
@@ -9753,6 +10376,15 @@ function reviewLedgerRow(row) {
 function reviewLedgerFormula(formula) {
   const cleaned = String(formula || "").trim().replace(/\s+/g, " ");
   if (!cleaned) return "";
+  // Workspace sessions are restricted to membership-authorized profile IDs.
+  // Accept only this exact OR shape; never broaden an unsupported predicate.
+  if (cleaned.startsWith("OR(") && cleaned.endsWith(")")) {
+    const clauses=splitQueueArgs(cleaned.slice(3,-1)) || [];
+    const ids=clauses.map(clause=>clause.trim().match(/^\{Profile_Record_ID\}="(rec[A-Za-z0-9]{14})"$/)?.[1]);
+    if(!ids.length||ids.length>20||ids.some(id=>!id)||new Set(ids).size!==ids.length)
+      throw new Error("rendering_review_filter_not_allowlisted");
+    return "&fields->>Profile_Record_ID=in.("+ids.map(encodeURIComponent).join(",")+")";
+  }
   const parts = cleaned.startsWith("AND(") && cleaned.endsWith(")")
     ? (splitQueueArgs(cleaned.slice(4,-1)) || []) : [cleaned];
   if (!parts.length || parts.length > 3) throw new Error("rendering_review_filter_not_allowlisted");
@@ -9779,6 +10411,42 @@ async function readReviewLedger(env, tableId, { id="", formula="", limit=30, off
     "&order=created_at.asc&limit=" + safeLimit + "&offset=" + safeOffset);
   if (!Array.isArray(rows)) throw new Error("rendering_review_ledger_unverified");
   return rows.map(reviewLedgerRow);
+}
+
+// The manual and autonomous Idea writers share the same 365-day title guard.
+ // Translate ONLY its exact generated formula; all other unsupported formulas stay fail-closed.
+async function readRecentTitleHistoryPage(env, kind, formula, params) {
+  const field = kind === "idea" ? "Candidate_Title" : kind === "content" ? "Content_Title" : null;
+  if (!field) return null;
+  const prefix = formula.match(/"\^([a-z0-9]{1,8})"\)\)$/)?.[1];
+  if (!prefix || formula !== studioIdeaTitleYearFormula(prefix, field)) return null;
+  const limit = Math.max(1, Math.min(100, Number(params.get("pageSize") || 100)));
+  const offset = Number(params.get("offset") || 0);
+  if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0 || offset > 1000)
+    throw new Error("Title history pagination invalid");
+  const table = kind === "idea" ? "idea_candidates" : "content_items";
+  const column = kind === "idea" ? "candidate_title" : "content_title";
+  // Equivalent to stripping ASCII non-alphanumerics from the lowercase title
+  // and testing its prefix. Restrict prefix to validated alphanumerics above.
+  const pattern = "^[^a-z0-9]*" + prefix.split("").join("[^a-z0-9]*");
+  const cutoff = new Date();
+  cutoff.setUTCHours(0, 0, 0, 0);
+  cutoff.setUTCDate(cutoff.getUTCDate() - IDEA_TITLE_UNIQUENESS_DAYS);
+  const query = new URLSearchParams({
+    select: "airtable_record_id," + column,
+    created_at: "gt." + cutoff.toISOString(),
+    [column]: "imatch." + pattern,
+    order: "airtable_record_id.asc",
+    limit: String(limit),
+    offset: String(offset),
+  });
+  if (kind === "idea") query.set("or", '(payload->>Test_Run_ID.is.null,payload->>Test_Run_ID.eq."")');
+  const rows = await supabaseRest(env, table + "?" + query.toString());
+  if (!Array.isArray(rows) || rows.length > limit ||
+      rows.some(row => !row?.airtable_record_id || typeof row[column] !== "string"))
+    throw new Error("Incomplete canonical title history");
+  const records = rows.map(row => ({ id: row.airtable_record_id, fields: { [field]: row[column] } }));
+  return { records, ...(rows.length === limit ? { offset: String(offset + rows.length) } : {}) };
 }
 
 export async function studioSideTableRead(env, tableId, pathOrParams) {
@@ -9848,6 +10516,8 @@ export async function studioSideTableRead(env, tableId, pathOrParams) {
     return null;
   }
   const formula = sideQuery(pathOrParams).get("filterByFormula") || "";
+  const titleHistory = await readRecentTitleHistoryPage(env, kind, formula, sideQuery(pathOrParams));
+  if (titleHistory !== null) return titleHistory;
   const limit = Math.max(1, Math.min(100, Number(sideQuery(pathOrParams).get("maxRecords") || sideQuery(pathOrParams).get("pageSize") || 50)));
   if (kind === "review_ledger") {
     const offset = Math.max(0, Number(sideQuery(pathOrParams).get("offset") || 0));
@@ -10085,17 +10755,83 @@ export async function studioSideTableRead(env, tableId, pathOrParams) {
   return null;
 }
 
-async function commitIdeaRecords(env, records) {
+export async function commitIdempotentVibeIdea(env, fields, identity) {
+  if(studioWriteSource(env)!=="supabase"||!ideaProductionModeSelect(env))
+    throw new Error("Canonical Vibe intake is unavailable");
+  const {fields:clean,typed}=splitIdeaProductionCapture(env,fields,{creating:true});
+  if(typed.production_mode!=="automatic"||typed.production_source!=="vibe_cut"||
+    clean.Candidate_Status!=="Generated"||!Array.isArray(clean.Content_Profile)||
+    clean.Content_Profile.length!==1||clean.Content_Profile[0]!==identity.profileId)
+    throw new Error("Canonical Vibe Idea creation context was not verified");
+  const profileUuid=await resolveSupabaseProfileId(env,identity.profileId);
+  if(!profileUuid)throw new Error("Canonical Vibe profile identity is missing");
+  const select="airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,production_mode,production_source";
+  const read=async()=>{
+    const rows=await supabaseRest(env,"idea_candidates?airtable_record_id=eq."+encodeURIComponent(identity.recordId)+"&select="+select+"&limit=2");
+    if(!Array.isArray(rows)||rows.length>1)throw new Error("Vibe Idea lookup was not verified");
+    return rows[0]||null;
+  };
+  const verify=row=>{
+    if(!vibeIdeaIntakeMatches(row,identity,profileUuid))throw new Error("Vibe intake key conflicts with an existing Idea or changed intent");
+    return airtableShapedIdeaFromSupabase(row);
+  };
+  const existing=await read();
+  if(existing)return verify(existing);
+  const payload={...clean,content_profile_airtable_id:identity.profileId,Studio_Vibe_Intake_Receipt:identity.receipt};
+  // Apply the same trusted opt-out normalization as the ordinary canonical writer.
+  delete payload.Studio_Candidate_Photo_Watch;
+  const watch=newCandidatePhotoWatch(clean,{creating:true,existing:false,source:typed.production_source});
+  if(watch)payload.Studio_Candidate_Photo_Watch=watch;
+  const body={airtable_record_id:identity.recordId,content_profile_id:profileUuid,candidate_title:clean.Candidate_Title,
+    idea_summary:clean.Idea_Summary||null,status:"Generated",payload,...typed,updated_at:new Date().toISOString()};
+  let inserted;
+  try{
+    inserted=await supabaseRest(env,"idea_candidates?select="+select,{
+      method:"POST",body:[body],headers:{Prefer:"return=representation"},
+    });
+  }catch(error){
+    // Unique conflict or lost insert response: read the exact identity once.
+    // Never retry with a new ID and never overwrite the first committed row.
+    const saved=await read();
+    if(saved)return verify(saved);
+    throw error;
+  }
+  const row=Array.isArray(inserted)&&inserted.length===1?inserted[0]:null;
+  if(row)return verify(row);
+  const saved=await read();
+  if(saved)return verify(saved);
+  throw new Error("Vibe Idea insert receipt was not confirmed");
+}
+
+async function commitIdeaRecords(env, records, { creating = false } = {}) {
   const saved = [];
   for (const record of records) {
+    const { fields, typed } = splitIdeaProductionCapture(env, record.fields, {creating});
+    const capturing = Object.keys(typed).length > 0;
     const existingRows = await supabaseRest(
       env,
-      `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=payload,content_profile_id,candidate_title,idea_summary,status&limit=1`,
-    ).catch(() => []);
+      `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=airtable_record_id,payload,content_profile_id,candidate_title,idea_summary,status,updated_at${ideaProductionModeSelect(env)}&limit=2`,
+    );
     const existing = Array.isArray(existingRows) ? existingRows[0] : null;
+    if (capturing && (!Array.isArray(existingRows) || existing)) throw new Error("New Idea mode identity is not unique");
+    if (!Array.isArray(existingRows) || existingRows.length > 1) throw new Error("Idea identity/watch inventory unavailable");
     const prior = isPlainObject(existing?.payload) ? existing.payload : {};
-    const fields = record.fields || {};
     const payload = { ...prior, ...fields };
+    // The Vibe replay receipt is immutable and never supplied by generic writers.
+    delete payload.Studio_Vibe_Intake_Receipt;
+    if(Object.hasOwn(prior,"Studio_Vibe_Intake_Receipt"))payload.Studio_Vibe_Intake_Receipt=prior.Studio_Vibe_Intake_Receipt;
+    // The watch is owned by the scoped candidate API, not generic snapshots.
+    delete payload.Studio_Candidate_Photo_Watch;
+    if (Object.hasOwn(prior,"Studio_Candidate_Photo_Watch"))
+      payload.Studio_Candidate_Photo_Watch = prior.Studio_Candidate_Photo_Watch;
+    const watch = newCandidatePhotoWatch(fields,{
+      creating:creating && Array.isArray(existingRows) && existingRows.length===0,
+      existing:Boolean(existing),source:typed.production_source || record.fields?.Studio_Production_Source,
+    });
+    if (watch) payload.Studio_Candidate_Photo_Watch=watch;
+    // Remove old JSON markers: the typed columns are the only mode authority.
+    delete payload.Studio_Production_Mode;
+    delete payload.Studio_Production_Source;
     const profileAirtableId = firstLink(fields.Content_Profile) || prior.content_profile_airtable_id || null;
     if (profileAirtableId) payload.content_profile_airtable_id = profileAirtableId;
     const body = {
@@ -10104,20 +10840,37 @@ async function commitIdeaRecords(env, records) {
       idea_summary: fields.Idea_Summary || existing?.idea_summary || payload.Idea_Summary || null,
       status: selectName(fields.Candidate_Status) || existing?.status || selectName(payload.Candidate_Status),
       payload,
+      ...typed,
       updated_at: new Date().toISOString(),
     };
     const profileUuid = profileAirtableId
       ? await resolveSupabaseProfileId(env, profileAirtableId).catch(() => null)
       : existing?.content_profile_id || null;
     if (profileUuid) body.content_profile_id = profileUuid;
+    let modeRow = existing;
     if (existing) {
-      await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}`, {
-        method: "PATCH",
-        body,
-        headers: { Prefer: "return=minimal" },
+      if (existing.airtable_record_id !== record.id || !existing.updated_at || !isPlainObject(existing.payload)) {
+        throw new Error("Idea revision unavailable; reload");
+      }
+      const receipt = await supabaseRest(env, `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}&updated_at=eq.${encodeURIComponent(existing.updated_at)}&select=airtable_record_id,updated_at,payload${ideaProductionModeSelect(env)}`, {
+        method: "PATCH", body, headers: { Prefer: "return=representation" },
       });
+      if (!Array.isArray(receipt) || receipt.length !== 1 || receipt[0].airtable_record_id !== record.id || !receipt[0].updated_at) {
+        throw new Error("Idea revision changed or write unverified; reload");
+      }
+      modeRow = receipt[0];
+    } else if (capturing) {
+      // Insert (not a merge-upsert): a repeated or conflicting identity must
+      // never replace a previously captured mode. Read the same write receipt.
+      const inserted = await supabaseRest(env, "idea_candidates?select=airtable_record_id,payload,production_mode,production_source", {
+        method: "POST", body: [body], headers: {Prefer: "return=representation"},
+      });
+      const row = Array.isArray(inserted) && inserted.length === 1 ? inserted[0] : null;
+      if (row?.airtable_record_id === record.id && row.production_mode === typed.production_mode && row.production_source === typed.production_source) modeRow = row;
+      else console.warn("New Idea Production mode receipt unverified", record.id);
     } else {
-      await upsertChunk(env, "idea_candidates", [body]);
+      // Missing rows use insert-only, never merge-overwrite a racing creator.
+      await supabaseRest(env,"idea_candidates",{method:"POST",body:[body],headers:{Prefer:"return=minimal"}});
     }
     await linkIdeaCandidateToBatch(env, record.id, firstLink(fields.Idea_Batch) || firstLink(prior.Idea_Batch)).catch((error) => {
       console.warn("idea batch link failed", String(error?.message || error));
@@ -10127,19 +10880,20 @@ async function commitIdeaRecords(env, records) {
     // real Idea number instead of falling back to the internal rec... key.
     // A temporary readback error must never turn a committed create into an
     // ambiguous failure that encourages a duplicate retry.
-    let canonicalNumber = payload.Candidate_ID ?? null;
-    if (!existing && !canonicalNumber) {
+    let canonicalNumber = modeRow?.payload?.Candidate_ID ?? payload.Candidate_ID ?? null;
+    if (!existing && (!canonicalNumber || (capturing && !modeRow))) {
       const readback = await supabaseRest(
         env,
-        `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=payload&limit=1`,
+        `idea_candidates?airtable_record_id=eq.${encodeURIComponent(record.id)}&select=payload${ideaProductionModeSelect(env)}&limit=1`,
       ).catch(() => []);
-      canonicalNumber = readback?.[0]?.payload?.Candidate_ID ?? null;
+      canonicalNumber = readback?.[0]?.payload?.Candidate_ID ?? canonicalNumber;
+      if (capturing && readback?.[0]?.production_mode === typed.production_mode && readback[0].production_source === typed.production_source) modeRow = readback[0];
     }
-    saved.push({ id: record.id, fields: {
+    saved.push({ id: record.id, fields: projectIdeaProductionMode(modeRow, {
       ...payload,
       ...(String(canonicalNumber || "").match(/^[0-9]+$/)
         ? { Candidate_ID: Number(canonicalNumber) } : {}),
-    } });
+    }) });
   }
   return saved;
 }
@@ -10367,7 +11121,7 @@ export async function studioSideTableCommit(env, tableId, method, pathOrParams, 
       : parseAirtableCreateFields(rawBody).map((fields) => ({ id: mintAirtableRecordId(), fields }));
     if (!parsed.length) return { ok: false, reason: "no_records" };
     let records = null;
-    if (kind === "idea") records = await commitIdeaRecords(env, parsed);
+    if (kind === "idea") records = await commitIdeaRecords(env, parsed, {creating:verb === "POST"});
     else if (kind === "idea_batch") records = await commitIdeaBatchRecords(env, parsed);
     else if (kind === "slides") records = await commitSlideRecords(env, parsed);
     else if (kind === "review_ledger") {

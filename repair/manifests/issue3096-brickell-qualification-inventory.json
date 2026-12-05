@@ -1,0 +1,33 @@
+{
+  "schema": "3096-historical-backlog-inventory-v1",
+  "owner_authorization_comment": 7264651050,
+  "source_run": "47480588147",
+  "observation_id": "fdddadd6-b739-4888-a17d-f78e9437539d",
+  "scanned_at": "2026-12-05T04:41:40.873909Z",
+  "targets": [
+    {
+      "output": 11246,
+      "record_id": "rechGp2O1CBjGyetM",
+      "platform": "Instagram",
+      "slot": "2026-11-29 19:21:00+00",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "recovery_lane": "owner_reviewed_bound_media_released_hold_scheduling_only"
+    },
+    {
+      "output": 11247,
+      "record_id": "recKuxwvLaWscxH96",
+      "platform": "Facebook",
+      "slot": "2026-11-30 03:18:00+00",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "recovery_lane": "owner_reviewed_bound_media_released_hold_scheduling_only"
+    },
+    {
+      "output": 11249,
+      "record_id": "recgr10CGfPa5AsIM",
+      "platform": "YouTube",
+      "slot": "2026-11-30 03:01:00+00",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "recovery_lane": "owner_reviewed_bound_media_released_hold_scheduling_only"
+    }
+  ]
+}

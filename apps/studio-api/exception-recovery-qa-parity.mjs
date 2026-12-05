@@ -21,6 +21,10 @@ export function compareIndependentQaCensus(source,qa,{maxSkewMs=300000}={}){
  if(source?.status!=="complete_census"||source?.exception_items_truncated!==false||
    !Array.isArray(source?.exception_items)||!source?.totals)
    return unavailable("source_census_incomplete_or_truncated");
+ if(source?.observation_id||qa?.observation_id){
+   if(!source?.observation_id||source.observation_id!==qa?.observation_id||Date.parse(source.scan_completed_at)!==Date.parse(qa?.as_of))
+     return unavailable("source_quality_agent_observation_mismatch");
+ }
  const sourceAt=Date.parse(source.scan_completed_at),qaAt=Date.parse(qa?.as_of);
  if(!Number.isFinite(sourceAt)||!Number.isFinite(qaAt)||
     Math.abs(qaAt-sourceAt)>maxSkewMs)return unavailable("source_quality_agent_generation_too_far_apart");

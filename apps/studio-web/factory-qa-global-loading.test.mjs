@@ -11,7 +11,10 @@ test("global Factory loading state must not ask for a missing Content Profile",(
 });
 test("routine navigation and focus refreshes reuse coalesced census; explicit refresh bypasses it",()=>{
   assert.match(js,/async function refresh\(force = false, freshCensus = false\)/);
-  assert.match(js,/if \(global && freshCensus\) query\.set\("fresh_output_failures", "1"\)/);
+  assert.match(js,/if \(freshCensus\) query\.set\("fresh_output_failures", "1"\)/);
+  assert.match(js,/query\.set\("quality_only", "1"\)/);
+  assert.match(js,/operationsFactoryBatchQualityRefresh"\)\?\.addEventListener\("click", refreshCensusSoon\)/);
+  assert.doesNotMatch(js,/if \(force\) query\.set\("fresh_output_failures"/);
   assert.match(js,/function refreshSoon\(\).*refresh\(true\)/s);
   assert.match(js,/function refreshCensusSoon\(\).*refresh\(true, true\)/s);
   assert.match(js,/factoryBatchQualityRefresh"\)\?\.addEventListener\("click", refreshCensusSoon\)/);

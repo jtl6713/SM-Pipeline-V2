@@ -34,3 +34,12 @@ test("stale, truncated, missing QA and inconsistent count evidence fail closed",
   assert.notEqual(x.failed.status,"matched");
  }
 });
+
+test("frozen QA parity requires identical observation and instant",()=>{
+ const frozenSource={...source,observation_id:"obs-x"};
+ const frozenQa={...qa,observation_id:"obs-x",as_of:"2026-10-25T10:23:00+00:00"};
+ assert.equal(compareIndependentQaCensus(frozenSource,frozenQa).status,"complete");
+ assert.equal(compareIndependentQaCensus(frozenSource,{...frozenQa,observation_id:"obs-y"}).reason,"source_quality_agent_observation_mismatch");
+ assert.equal(compareIndependentQaCensus(frozenSource,{...frozenQa,as_of:qa.as_of}).reason,"source_quality_agent_observation_mismatch");
+ assert.equal(compareIndependentQaCensus(frozenSource,qa).reason,"source_quality_agent_observation_mismatch");
+});

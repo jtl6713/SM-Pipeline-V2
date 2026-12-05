@@ -1,0 +1,26 @@
+name: Issue 3498 private render temp regression
+on:
+  pull_request:
+    paths:
+      - 'services/remotion-renderer/**'
+      - '.github/workflows/issue3498-remotion-private-temp-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'services/remotion-renderer/**'
+      - '.github/workflows/issue3498-remotion-private-temp-ci.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check services/remotion-renderer/render-server.js
+      - run: node --test services/remotion-renderer/private-render-temp.test.js services/remotion-renderer/remotion-cleanup.test.js

@@ -1,0 +1,39 @@
+name: Idea mode transition PostgreSQL contract
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/idea-mode-transition*.mjs'
+      - 'apps/studio-api/migrations/20261130_idea_mode_transition_3094.sql'
+      - 'apps/studio-api/tests/idea-mode-transition-3094.sql'
+      - '.github/workflows/idea-mode-transition-contract.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: idea_mode_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d idea_mode_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Transition and Factory routing behavior
+        run: node --test apps/studio-api/idea-mode-transition.test.mjs apps/studio-api/factory-producer-workflow.test.mjs
+      - name: Disposable PostgreSQL CAS and audit contract
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: fixture-only
+          PGDATABASE: idea_mode_fixture
+        run: psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/idea-mode-transition-3094.sql

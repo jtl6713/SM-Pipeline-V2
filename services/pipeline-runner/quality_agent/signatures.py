@@ -4,6 +4,30 @@ from typing import Any
 
 
 TIKTOK_DUPLICATE_SLIDES = "QA-TT-DUPLICATE-SLIDES"
+TIKTOK_MISSING_ROUTE = "QA-TT-MISSING-ROUTE-v1"
+
+
+def detect_tiktok_missing_route(
+    *, photo_route: bool, video_route: bool,
+) -> dict[str, Any] | None:
+    """Classify deterministic TTD0 route failure without granting rearm authority."""
+    if photo_route or video_route:
+        return None
+    return {
+        "id": TIKTOK_MISSING_ROUTE,
+        "platform": "TikTok",
+        "stage": "TTD0_ROUTE",
+        "action": "verify_and_restore_exact_approved_asset_route",
+        "auto_repair_safe": False,
+        "requires": [
+            "fresh_canonical_output_and_approval",
+            "exact_approved_ordered_assets",
+            "validated_route_metadata_and_media_bytes",
+            "provider_and_fence_reconciliation",
+            "explicit_fenced_rearm_preserving_attempt_history",
+        ],
+    }
+
 PROMOTED_PROFILE_DRIFT = "QA-PROMOTED-PROFILE-DRIFT"
 
 
@@ -300,3 +324,122 @@ def reconcile_ig_stale_upload(
              "reservation_id": result.get("reservation_id")}
     append_audit(event)
     return event
+
+
+STALLED_PENDING_CROPS = "QA-PRODUCTION-STALLED-PENDING-CROPS-v1"
+CREATIVE_IMAGE_ADVISORY = "QA-CREATIVE-IMAGE-ADVISORY-v1"
+# Interactive crop preparation: detect two minutes without canonical transfer progress.
+# This is a detection threshold only, not a lease timeout or permission to replay.
+PENDING_CROP_STALL_SECONDS = 2 * 60
+
+
+def detect_stalled_pending_crops(
+    *, request_id: str, request_status: str, master_status: str,
+    plan_status: str, master_count: int, confirmed_master_count: int,
+    ready_crops: int, target_crops: int, pending_crops: int,
+    pending_attempted_count: int, last_pending_change_utc: str,
+    now_utc: str, test_run_id: str | None = None,
+    threshold_seconds: int = PENDING_CROP_STALL_SECONDS,
+) -> dict[str, Any] | None:
+    """Classify a stalled exact-request crop queue, not a failed photo upload.
+
+    Counts must come from the same canonical request, current plan revision,
+    and unique linked transfers. A detector result never grants write authority.
+    Use actual transfer timestamps, not a regenerated manifest timestamp.
+    """
+    from datetime import datetime
+
+    if not request_id.startswith("rec") or test_run_id:
+        return None
+    if request_status not in {"Draft", "Ready", "Promoted"}:
+        return None
+    if master_status != "Ready" or plan_status != "Ready":
+        return None
+    counts = (master_count, confirmed_master_count, ready_crops, target_crops,
+              pending_crops, pending_attempted_count)
+    if any(type(n) is not int or n < 0 for n in counts):
+        return None
+    if not (master_count > 0 and confirmed_master_count == master_count
+            and target_crops > ready_crops and pending_crops == target_crops - ready_crops
+            and pending_attempted_count <= pending_crops):
+        return None
+    try:
+        last = datetime.fromisoformat(last_pending_change_utc.replace("Z", "+00:00"))
+        now = datetime.fromisoformat(now_utc.replace("Z", "+00:00"))
+        if last.tzinfo is None or now.tzinfo is None:
+            return None
+        age = (now - last).total_seconds()
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if age < max(60, threshold_seconds):
+        return None
+    return {
+        "id": STALLED_PENDING_CROPS,
+        "stage": "SMV1_PLATFORM_VARIANTS",
+        "record_id": request_id,
+        "confirmed_originals": confirmed_master_count,
+        "ready_crops": ready_crops,
+        "target_crops": target_crops,
+        "pending_unattempted_crops": pending_crops - pending_attempted_count,
+        "pending_attempted_crops": pending_attempted_count,
+        "age_seconds": int(age),
+        "action": "verify_and_drain_exact_existing_crop_queue",
+        "auto_repair_safe": False,
+        "requires": [
+            "fresh_exact_request_plan_and_transfer_identity",
+            "no_live_or_ambiguous_transfer_claim",
+            "governor_and_database_admission",
+            "bounded_existing_smv1_drain",
+            "canonical_variant_readback",
+        ],
+    }
+
+
+def creative_image_advisory(*, evidence: list[str] | None) -> dict[str, Any] | None:
+    """Creative suspicion is a human-review note, not an approval gate.
+
+    This does not clear an existing independent hold or certify missing bytes,
+    rights, tenant identity or technical package integrity.
+    """
+    notes = list(dict.fromkeys(_clean_ids(evidence)))[:20]
+    if not notes:
+        return None
+    return {
+        "id": CREATIVE_IMAGE_ADVISORY,
+        "severity": "warning",
+        "title": "Potential incorrect images identified",
+        "notes": [note[:450] for note in notes],
+        "blocks_approval": False,
+        "action": "return_to_production_for_refinement",
+    }
+
+
+A3_HISTORICAL_FRESH_VISUAL = "QA_A3_FRESH_VISUAL_3462"
+
+
+def detect_a3_historical_classification(record: dict[str, Any]) -> dict[str, Any] | None:
+    """Owner policy: replace stale AI classification with one fresh visual result.
+
+    Detection does not grant provider-call authority. The A3 durable ledger must
+    prove no active/ambiguous new attempt and persist the one-shot intent before
+    any provider call. Policy rejections and screening holds never qualify.
+    No source/profile reassignment, eligibility promotion or publication.
+    """
+    from a3.fresh_recovery import eligible
+    if not eligible(record):
+        return None
+    return {
+        "id": A3_HISTORICAL_FRESH_VISUAL,
+        "stage": "A3",
+        "record_id": record.get("id"),
+        "action": "fresh_visual_classification_replace_ai_descriptors",
+        "requires": ["fresh_canonical_identity", "normal_mode", "durable_one_shot_claim",
+                     "actual_visual_evidence", "durable_result", "canonical_readback"],
+        "auto_repair_safe": False,
+    }
+
+
+# A3 receipt commit failure: embedded image metadata may contain UTF-16 NULs.
+# The A3 processor normalizes classification evidence before saving and replaying
+# receipts; replay the existing result rather than paying for another AI call.
+A3_EMBEDDED_NUL_RECEIPT = "QA_A3_EMBEDDED_NUL_RECEIPT_3462"

@@ -8,6 +8,11 @@ on:
         required: false
         type: boolean
         default: false
+      refresh_home_snapshot:
+        description: 'Rebuild the Home overview calendar stamps from current rows, then stop'
+        required: false
+        type: boolean
+        default: false
       confirmation:
         description: 'Enter SHADOW-PROFILE-SUMMARY to allow reconcile or parity'
         required: true
@@ -126,6 +131,82 @@ jobs:
           cp /tmp/overview.json /tmp/overview-before.json
           BEFORE_AT=$(jq -r '.snapshot_at // 0' /tmp/overview-before.json)
           BEFORE_GENERATION=$(jq -r '.snapshot_generation // ""' /tmp/overview-before.json)
+
+          if [[ "${{ inputs.refresh_home_snapshot }}" == "true" ]]; then
+            echo "home_snapshot_stamp_refresh=start before_at=$BEFORE_AT before_generation=$BEFORE_GENERATION"
+            ACCEPTED=0
+            for attempt in 1 2 3 4 5 6; do
+              CODE=$(curl -sS --max-time 60 -o /tmp/overview-refresh-start.json -w '%{http_code}' -X POST "$BASE/overview-refresh" || true)
+              STATUS=$(jq -r '.refresh.status // .status // ""' /tmp/overview-refresh-start.json 2>/dev/null || true)
+              if [[ "$CODE" =~ ^20[02]$ ]] && [[ "$STATUS" == "refreshing" || "$STATUS" == "completed" ]]; then
+                ACCEPTED=1
+                break
+              fi
+              START_ERROR=$(jq -r '.error // .refresh.error // ""' /tmp/overview-refresh-start.json 2>/dev/null || true)
+              if [[ "$STATUS" == "cooling_down" || "$CODE" == "429" || "$START_ERROR" == *"cooling down"* ]]; then
+                RETRY_MS=$(jq -r '.refresh.retry_after_ms // .refresh.cooldown_remaining_ms // 8000' /tmp/overview-refresh-start.json)
+                SLEEP_SECS=$(( (RETRY_MS + 999) / 1000 ))
+                if (( SLEEP_SECS < 3 )); then SLEEP_SECS=3; fi
+                if (( SLEEP_SECS > 20 )); then SLEEP_SECS=20; fi
+                echo "Overview refresh cooling down http=$CODE status=$STATUS; sleep ${SLEEP_SECS}s" >&2
+                sleep "$SLEEP_SECS"
+                continue
+              fi
+              echo "Overview refresh start failed http=$CODE status=$STATUS" >&2
+              cat /tmp/overview-refresh-start.json >&2 || true
+              exit 1
+            done
+            test "$ACCEPTED" = "1"
+            COMPLETE=0
+            for attempt in $(seq 1 90); do
+              curl -fsS --max-time 60 "$BASE/overview-status" -o /tmp/overview-refresh-status.json
+              STATUS=$(jq -r '.refresh.status // .status // ""' /tmp/overview-refresh-status.json)
+              if [[ "$STATUS" == "completed" ]]; then
+                COMPLETE=1
+                break
+              fi
+              if [[ "$STATUS" == "failed" ]]; then
+                echo "Overview force refresh failed" >&2
+                cat /tmp/overview-refresh-status.json >&2 || true
+                exit 1
+              fi
+              sleep 2
+            done
+            test "$COMPLETE" = "1"
+            GENERATION=$(jq -er '.refresh.snapshot_generation' /tmp/overview-refresh-status.json)
+            SNAPSHOT_AT=$(jq -er '.refresh.snapshot_at' /tmp/overview-refresh-status.json)
+            jq -e '.refresh.component_status.outputs=="completed" and .refresh.component_status.ideas=="completed"' /tmp/overview-refresh-status.json >/dev/null
+            test -n "$GENERATION"
+            test "$GENERATION" != "$BEFORE_GENERATION"
+            test "$SNAPSHOT_AT" -gt "$BEFORE_AT"
+            curl -fsS --max-time 60 "$BASE/overview?generation=$GENERATION" -o /tmp/overview.json
+            jq -e --arg generation "$GENERATION" --argjson at "$SNAPSHOT_AT" '
+              .ok==true
+              and .snapshot_generation==$generation
+              and .snapshot_at==$at
+              and (.records|length)>=4
+            ' /tmp/overview.json >/dev/null
+            python - <<'PY'
+          import json, time
+          from pathlib import Path
+          now = time.time() * 1000
+          def slot_past(path):
+              data = json.loads(Path(path).read_text())
+              stored = sum(int(row.get("approved_past_due") or 0) for row in data["records"])
+              live = 0
+              for row in data["records"]:
+                  slots = row.get("approved_calendar_slots") or {}
+                  for dates in slots.values():
+                      live += sum(1 for due in dates if due <= now)
+              return stored, live, data.get("snapshot_generation"), data.get("snapshot_at")
+          before = slot_past("/tmp/overview-before.json")
+          after = slot_past("/tmp/overview.json")
+          print("home_stamps_before stored=%s live_slots=%s generation=%s at=%s" % before)
+          print("home_stamps_after stored=%s live_slots=%s generation=%s at=%s" % after)
+          PY
+            echo "home_snapshot_stamp_refresh=done"
+            exit 0
+          fi
 
           if [[ "${{ inputs.start_full_reconcile }}" == "true" ]]; then
             CODE=$(curl -sS --max-time 900 -o /tmp/reconcile-start.json -w '%{http_code}' -X POST "$BASE/summary-reconcile" || true)

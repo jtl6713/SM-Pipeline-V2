@@ -1,0 +1,43 @@
+name: Verify four ordinary TikTok destinations (read only)
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue3466-tiktok-owner-readback.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue3466-tiktok-owner-readback.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Read exact creator and scope status; never initiate or refresh a draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          failures=0
+          for spec in 'Chicago|auth|chicago.shining' 'LA|auth-la|lashining1' 'NYC|auth-nyc|nyshining8' 'Miami|auth-miami|miamishining'; do
+            IFS='|' read -r profile host expected <<< "$spec"
+            body=$(mktemp)
+            if code=$(curl --silent --show-error --max-time 20 --retry 1 --request GET --output "$body" --write-out '%{http_code}' "https://$host.chicagoshining.com/tiktok/status") && [[ "$code" == 200 ]]; then
+              username=$(jq -r '.creator_username // ""' "$body" | tr '[:upper:]' '[:lower:]' | sed 's/^@//')
+              if [[ "$username" == "$expected" ]] && jq -e '.ok == true and .authorized == true and (if has("inbox_draft_scopes_granted") then .inbox_draft_scopes_granted elif has("posting_scopes_granted") then .posting_scopes_granted else .required_scopes_granted end) == true' "$body" >/dev/null; then
+                echo "$profile expected=@$expected connected=@$username inbox_scopes=PASS"
+              else
+                authorized=$(jq -r '.authorized // false' "$body")
+                scopes=$(jq -r 'if has("inbox_draft_scopes_granted") then .inbox_draft_scopes_granted elif has("posting_scopes_granted") then .posting_scopes_granted else .required_scopes_granted end' "$body")
+                if [[ "$username" =~ ^[a-z0-9_.]{1,24}$ ]]; then creator="$username"; else creator="missing"; fi
+                echo "$profile expected=@$expected connected=@$creator authorized=$authorized inbox_scopes_granted=$scopes creator_or_scope_match=FAIL"
+                failures=$((failures+1))
+              fi
+            else
+              echo "$profile status_unavailable HTTP=${code:-unavailable}"
+              failures=$((failures+1))
+            fi
+            rm -f "$body"
+          done
+          test "$failures" -eq 0

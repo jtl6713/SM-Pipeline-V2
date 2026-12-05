@@ -459,3 +459,27 @@ test("occupancy load windows the Airtable query and sorts nearest-first", () => 
   );
   assert.match(occupyFn, /maeScheduleLaneKey/);
 });
+
+
+test("#3096 dense MAE planning remains deterministic across DST, cache churn and new occupancy", () => {
+  for (const zone of ["America/Chicago", "America/New_York", "America/Los_Angeles"]) {
+    const now = new Date("2026-10-25T12:00:00Z");
+    const occupied = fillMaeHorizon(zone, {year:2026,month:10,day:25}, 90);
+    const options = {now,timeZone:zone,horizonDays:90,laneOccupiedMs:occupied,platformOccupiedMs:occupied};
+    const started = performance.now();
+    const first = maeScheduleNextSlot(options);
+    const elapsed = performance.now()-started;
+    assert.equal(first.ok,true);
+    assert.equal(maeIsBlackoutLocalTime(Date.parse(first.iso),zone),false);
+    assert.ok(occupied.every(ms=>Math.abs(ms-Date.parse(first.iso))>=90*60000));
+    assert.deepEqual(maeScheduleNextSlot(options),first);
+    const next = maeScheduleNextSlot({...options,laneOccupiedMs:[...occupied,Date.parse(first.iso)],platformOccupiedMs:[...occupied,Date.parse(first.iso)]});
+    assert.equal(next.ok,true);assert.notEqual(next.iso,first.iso);
+    assert.ok(Math.abs(Date.parse(next.iso)-Date.parse(first.iso))>=90*60000);
+    for(let i=0;i<40;i++)maeZonedWallToUtcMs(2026,11,1,5,30,"Invalid/Zone"+i);
+    assert.deepEqual(maeScheduleNextSlot(options),first);
+    console.log("MAE_PLANNER_TIMING "+JSON.stringify({zone,horizon_days:90,occupied:occupied.length,elapsed_ms:Math.round(elapsed)}));
+    // Guard against catastrophic CPU regression, not a claim about network latency.
+    assert.ok(elapsed<3000,"dense 90-day planner exceeded 3s CPU budget");
+  }
+});

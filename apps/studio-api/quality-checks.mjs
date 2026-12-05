@@ -302,7 +302,7 @@ export const QUALITY_CHECKS = Object.freeze([
     lane: "service",
     kind: "ttd0_route_blank_draft",
     actor: "worker_heal",
-    heal: "stamp_video_draft_then_ttd0",
+    heal: "ticket_only",
   }),
   check({
     id: "facebook_fbs2_storage_disconnect",

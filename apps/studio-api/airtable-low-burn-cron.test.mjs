@@ -1,4 +1,5 @@
 import { readStudioWorkerSource } from "./worker-source-reader.mjs";
+import { windowsOutageCronInventoryAllowed } from "./windows-outage-control.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -39,11 +40,22 @@ test("Worker health advertises airtable burn-kill cron build", () => {
 });
 
 test("production Worker keeps five-minute Studio cron and isolates Factory one-minute recovery", () => {
-  assert.match(
-    deployWorkflow,
-    /'triggers':\{'crons':\['\*\/5 \* \* \* \*', '0 6 \* \* \*', '\* \* \* \* \*'\]\}/
-  );
-  assert.doesNotMatch(deployWorkflow, /'crons':\['\*\/2 \* \* \* \*'\]/);
+  // #3159: a normal release must preserve the actual scheduler inventory,
+  // including an intentional empty set during outage containment. Routing
+  // assertions below still test the one-minute and five-minute behaviors.
+  assert.match(deployWorkflow, /crons=schedules\(call\('GET'\)\)/);
+  assert.ok(deployWorkflow.includes("'triggers':{'crons':json.loads(Path('/tmp/production-crons-before.json').read_text())}"));
+  assert.ok(deployWorkflow.includes('if (!windowsOutageCronInventoryAllowed(JSON.parse(readFileSync("/tmp/production-crons-before.json","utf8")))) process.exit(1);'));
+  const now = Date.parse("2026-11-28T14:00:00Z");
+  assert.equal(windowsOutageCronInventoryAllowed([], now, null, false), true);
+  assert.equal(windowsOutageCronInventoryAllowed(["* * * * *"], now, null, false), false);
+  assert.equal(windowsOutageCronInventoryAllowed(["* * * * *"], now, null, true), true);
+  assert.equal(windowsOutageCronInventoryAllowed(["*/5 * * * *"], now, null, true), false);
+  assert.equal(windowsOutageCronInventoryAllowed(["* * * * *", "*/5 * * * *", "0 6 * * *"], now, null, true, false), false);
+  assert.equal(windowsOutageCronInventoryAllowed(["* * * * *", "*/5 * * * *", "0 6 * * *"], now, null, true, true), true);
+  assert.ok(deployWorkflow.includes("if schedules(call('GET')) != expected or config['triggers']['crons'] != expected:"));
+  assert.ok(deployWorkflow.includes("if observed != expected:"));
+  assert.doesNotMatch(deployWorkflow, /'crons':\s*\[/);
   const scheduled = scheduledBody();
   const isolated = scheduled.indexOf('String(event?.cron || "").trim() === "* * * * *"');
   const heavy = scheduled.indexOf("const cronInstant");
@@ -74,7 +86,13 @@ test("Idea harvest and five-minute photo-ready resume start independently of coo
   assert.match(independent, /resume_only: !atHour/);
   assert.match(independent, /runStudioAutonomousProduce/);
   assert.doesNotMatch(independent, /airtableCooldownWaitMs\(\)/);
-  assert.equal((scheduled.match(/runStudioAutonomousProduce\(null, env,/g) || []).length, 1);
+  // Exactly one normal-path owner. The staged outage branch returns before this path.
+  assert.equal((scheduled.slice(cronStart).match(/runStudioAutonomousProduce\(null, env,/g) || []).length, 1);
+  const staged = scheduled.slice(scheduled.indexOf("const maintenance = windowsOutageMaintenancePlan"), scheduled.indexOf("// #2853: verified independent"));
+  assert.match(staged, /maintenance === "hourly"/);
+  assert.match(staged, /maintenance === "receipts"/);
+  assert.match(staged, /return;/);
+  assert.equal((staged.match(/runStudioAutonomousProduce\(null, env,/g) || []).length, 2);
 });
 
 test("scheduled retries daily ideas throughout Chicago hour 1, not only heavy ticks", () => {
@@ -202,3 +220,11 @@ test("Generate Ideas clears stale Manual_Idea_Batch locks", () => {
   assert.match(worker, /Stale Complete\/Failed\/expired Manual_Idea_Batch/);
 });
 
+
+
+test("outage MAE maintenance uses the actual imported schedule horizon helper",()=>{
+  const source=fs.readFileSync(path.join(here,"worker.js"),"utf8");
+  assert.match(source,/import \{ studioScheduleHorizonDays as nycGalleryScheduleHorizonDays \} from/);
+  assert.match(source,/runOutageMaeRebookCron\(env,\{horizonDays:await nycGalleryScheduleHorizonDays\(env\),profileWaveEnabled:MAE_PROFILE_WAVE_RELEASE\.enabled\}\)/);
+  assert.doesNotMatch(source,/runOutageMaeRebookCron\(env,\{horizonDays:await studioScheduleHorizonDays\(env\)/);
+});

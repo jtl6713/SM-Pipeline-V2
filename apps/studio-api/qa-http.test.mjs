@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { QA_CATALOG } from "./qa-catalog.mjs";
+const expectedCatalog = JSON.parse(readFileSync(new URL("../../docs/qa-test-center/catalog.v1.json", import.meta.url), "utf8"));
+const expectedTestCount = expectedCatalog.tests.length;
 import {handleQaApi,computeQaGate,compareQaRunResults,qaEvidenceIntegrityBlockers,qaDeploymentBlockers,QA_WORKER_BUILD,QA_UI_BUILD,QA_RUNS_TABLE,QA_EVENTS_TABLE,verifiedRunnerVersion} from "./qa-http.mjs";
 
 function harness(overrides={}){
@@ -70,13 +73,18 @@ test("static QA catalog stays available without ledger credentials, but history 
   const body=await response.json();
   assert.equal(response.status,200);
   assert.equal(body.writeAuthority,"Supabase");
-  assert.equal(body.tests.length,90);
+  assert.equal(body.tests.length,expectedTestCount);
   await assert.rejects(()=>invoke("runs?limit=1"),e=>e.status===503&&/QA ledger URL unavailable/.test(e.message));
 });
 
-test("catalog exposes 90 versioned cases and read-only safe-check allowlist",async()=>{
+test("catalog exposes all versioned cases and read-only safe-check allowlist",async()=>{
   const h=harness(),r=await h.call("GET","catalog");const j=await r.json();
-  assert.equal(r.status,200);assert.equal(j.tests.length,90);
+  assert.equal(r.status,200);assert.equal(j.tests.length,expectedTestCount);
+  assert.deepEqual(QA_CATALOG,expectedCatalog);
+  assert.deepEqual(j.tests.map(t=>t.id),expectedCatalog.tests.map(t=>t.id));
+  const narrationCase=j.tests.find(t=>t.id==="QA-PROD-009");
+  assert.equal(narrationCase?.severity,"Critical");
+  assert.equal(narrationCase?.automation,"manual");
   assert.deepEqual(j.safeAutomations,["QA-DIAG-001","QA-CAT-001","QA-AT-001"]);
   assert.equal(j.writeAuthority,"Supabase");
 });
@@ -121,7 +129,7 @@ test("manual Pass creates immutable event and gate still blocks unexecuted tests
   assert.equal(h.rows.get(QA_EVENTS_TABLE).length,1);
   const gate=await (await h.call("GET","runs/"+created.run.runId+"/gate")).json();
   assert.equal(gate.gate.ready,false);assert.equal(gate.gate.passed.length,1);
-  assert.equal(gate.gate.blocked.length,89);
+  assert.equal(gate.gate.blocked.length,expectedTestCount-1);
 });
 test("falsely healthy assertion never passes and automated Pass needs independent approval",async()=>{
   const h=harness(),created=await (await h.call("POST","runs",{client_request_id:"ui-run-auto001"})).json();
@@ -209,7 +217,7 @@ test("catalog-integrity auto assertion records observed schema, not guessed Pass
   const result=await (await h.call("POST","runs/"+created.run.runId+"/execute/QA-CAT-001",
     {client_request_id:"ui-check-catalog01"})).json();
   assert.equal(result.event.payload.status,"Pass");
-  assert.equal(result.event.payload.evidence[0].totalTests,90);
+  assert.equal(result.event.payload.evidence[0].totalTests,expectedTestCount);
   assert.equal(result.event.payload.evidence[0].invalidCount,0);
   assert.equal(result.event.payload.requiresHumanApproval,true);
 });
@@ -456,6 +464,7 @@ test("Admin workload diagnostics proxy is read-only, bounded and never exposes r
     calls++;
     assert.equal(url,"https://pipeline.chicagoshining.com/internal/workload/snapshot");
     assert.equal(options.method,"GET");
+    assert.equal(options.redirect,"manual");
     assert.equal(options.headers["X-Pipeline-Secret"],secret);
     return new Response(JSON.stringify({
       ok:true,enabled:true,scope:"single_windows_host",

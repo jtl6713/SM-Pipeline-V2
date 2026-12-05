@@ -1,0 +1,1 @@
+Exact #11256 historical qualification after reviewed stale hold cleanup. Evidence-only, no direct schedule or provider writes.
