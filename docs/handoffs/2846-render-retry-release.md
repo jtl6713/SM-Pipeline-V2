@@ -1,0 +1,3 @@
+# #2846 exact Remotion retry activation
+
+This release uses the existing protected public/Runner/local admission fences and exact prior commit. It refuses to stop the listener if even one old in-memory consumer job remains. #3498 housekeeping stays enabled. No deletion, publication, approval, creative or schedule mutation. Do not weaken the consumer fence if the preflight fails; durable consumer-state migration is a separate prerequisite. Successful deployment requires exact manifest and local/public new runtime verification, all fence releases, and independent retry evidence. A preflight failure is not a deployed release.
