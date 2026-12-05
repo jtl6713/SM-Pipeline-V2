@@ -169,8 +169,9 @@ export function outageMaeSelectorPreflight(row,{bodyCas=false}={}){
 const safeMaePhases=new Set(["acquire","plan","reserve","heartbeat","begin_verify","write","verify","commit","release","after_commit"]);
 export function outageMaeSafeFailure(error){
   const phase=safeMaePhases.has(error?.schedule_reservation_phase)?error.schedule_reservation_phase:"unknown";
-  const reason=typeof error?.message==="string"&&/^overdue_mae_[a-z0-9_]{1,70}$/.test(error.message)?error.message:
-    typeof error?.code==="string"&&/^(schedule_reservation|reservation|lane|fencing|schedule)_[a-z0-9_]{1,65}$/.test(error.code)?error.code:
+  const reason=typeof error?.message==="string"&&/^(overdue_mae_|gallery_expired_|chicago_gallery_)[a-z0-9_]{1,70}$/.test(error.message)?error.message:
+    typeof error?.code==="string"&&/^(schedule_reservation|reservation|lane|fencing|schedule|predue_prior|expired_gallery)_[a-z0-9_]{1,65}$/.test(error.code)?error.code:
+    typeof error?.message==="string"&&/^Expired gallery recovery requires the atomic authority$/.test(error.message)?"gallery_expired_atomic_required":
     "transaction_requires_reconciliation";
   return {phase,reason};
 }

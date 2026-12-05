@@ -16,7 +16,7 @@ export const GALLERY_EXPIRED_PENDING="Studio_3096_Gallery_Expired_MAE_Pending_v1
 // approved JPEG associations matched SHA256 and predated Factory approval.
 // Renewed again when live Chicago 11129/11130 still deferred after Worker
 // 0.10.1100 — the 24h proof window must cover the next MAE ticks.
-export const GALLERY_EXPIRED_CHECKED_AT="2026-12-05T17:10:00.000Z";
+export const GALLERY_EXPIRED_CHECKED_AT="2026-12-05T17:30:00.000Z";
 const archiveKey="Studio_3096_Gallery_Expired_Archived_v1";
 const clipList=x=>x.slides.map((v,i)=>({order:i+1,url:v.url,googleDriveFileId:v.drive,mediaAssetRecordId:v.family,aspect_ratio:"4:5",source:"legacy_approved_slide_reconstruction"}));
 const scope=new Map(GALLERY_EXPIRED_SCOPE.map(x=>[x.rid,x]));
