@@ -3,7 +3,7 @@ import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-v
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation,historicalCompanionFloor,historicalCompanionMainId,exactReviewedFutureMiami} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation,historicalCompanionFloor,historicalCompanionMainId,historicalCompanionPlanHorizon,exactReviewedFutureMiami} from "./historical-backlog-mae.mjs";
 import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeBodyCasRequest,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives,shouldDrainExpiredProofs} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
@@ -653,6 +653,25 @@ test("both exact owner-approved Reel revisions qualify for scheduling only, neve
  }
 });
 
+
+test("exact Chicago Story 9698 may follow companion Reel beyond shared 30-day suggest horizon",()=>{
+ const r=fixture(),p=r.error_messages[HISTORICAL_PROOF];
+ Object.assign(r,{output_number:9698,airtable_record_id:"reckXdYRLQwD7TIRh",content_item_airtable_id:"rectSe2AYPXEhzipZ",platform:"Instagram",platform_output_type:"Instagram Story",studio_output_type:"Story",youtube_scheduled_publish_at:null});
+ r.error_messages.Output_Notes="Companion 10-second Story teaser. After the matching Instagram main post is live, attach that post URL as the Story link.";
+ const bag={...r.error_messages};delete bag[HISTORICAL_PROOF];
+ Object.assign(p,{output_record_id:r.airtable_record_id,media:historicalSnapshot(r),original_history:structuredClone(bag)});
+ const e=entry(r);e.record.id=r.airtable_record_id;
+ const due=new Date(at+37*86400000).toISOString();
+ const main={airtable_record_id:"rechzj3ciSq5yPR47",platform:"Instagram",platform_output_type:"Instagram Reel",content_item_airtable_id:r.content_item_airtable_id,content_profile_id:r.content_profile_id,published_at:null,platform_post_url:null,publish_status:"Ready to Schedule",review_status:"Approved",output_status:"Approved for Publishing",do_not_publish:false,auto_publish_enabled:true,publish_hold_reason:null,scheduled_post_date:due,studio_scheduled_at:due};
+ assert.equal(historicalCompanionMainId(r),main.airtable_record_id);
+ const floor=historicalCompanionFloor(r,main,at);assert.equal(floor.ok,true);assert.equal(floor.minimumMs,Date.parse(due)+600000);
+ assert.equal(historicalCompanionPlanHorizon(r,30,floor.minimumMs,at),39);
+ const plan=planHistoricalMae(e,{...context,companionMain:main});assert.equal(plan.ok,true,plan.reason);
+ assert.ok(Date.parse(plan.scheduled_for)>=Date.parse(due)+600000);
+ assert.ok(Date.parse(plan.scheduled_for)<=at+39*86400000);
+ const far=new Date(at+91*86400000).toISOString();
+ assert.equal(planHistoricalMae(e,{...context,companionMain:{...main,scheduled_post_date:far,studio_scheduled_at:far}}).ok,false);
+});
 
 test("exact Ferry companion recovery reserves after matching canonical main and never outside horizon",()=>{
  const r=fixture(),p=r.error_messages[HISTORICAL_PROOF];

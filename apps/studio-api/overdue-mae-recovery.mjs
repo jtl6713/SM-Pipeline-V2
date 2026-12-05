@@ -9,7 +9,7 @@ import {AUDIO_SEVEN_SCOPE,audioSevenEntry,audioSevenLaneAvailable,recoverAudioSe
 import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
 import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
-import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,historicalLegacyFbSentinel,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION,historicalCompanionMainId,historicalCompanionFloor } from "./historical-backlog-mae.mjs";
+import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,historicalLegacyFbSentinel,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION,historicalCompanionMainId,historicalCompanionFloor,historicalCompanionPlanHorizon } from "./historical-backlog-mae.mjs";
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
 import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -343,13 +343,38 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
             if(maeScheduleLaneKey(original.platform,other.output_type)===laneKey)lane.push(t);
           }
           const companionId=historicalBacklog?historicalCompanionMainId(original):null;
-          let companionMain=null;
+          let companionMain=null,planHorizon=horizonDays;
           if(companionId){
             const matching=await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(companionId)+"&select=airtable_record_id,platform,platform_output_type,content_item_airtable_id,content_profile_id,published_at,platform_post_url,publish_status,review_status,output_status,do_not_publish,auto_publish_enabled,publish_hold_reason,scheduled_post_date,studio_scheduled_at&limit=2");
             if(!Array.isArray(matching)||matching.length!==1)throw Error("overdue_mae_companion_main_unverified");
             companionMain=matching[0];
+            const floor=historicalCompanionFloor(original,companionMain,at);
+            if(!floor.ok)throw Error(floor.reason);
+            planHorizon=historicalCompanionPlanHorizon(original,horizonDays,floor.minimumMs,at);
           }
-          const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete,priorReservationVerified:preventive&&priorReservation!==null&&predue_prior_verified===true,companionMain};
+          if(planHorizon>horizonDays){
+            for(let offset=0;offset<3000;offset+=500){
+              const query="platform_outputs?content_profile_id=eq."+encodeURIComponent(entry.profileUuid)
+                +"&platform=eq."+encodeURIComponent(original.platform)
+                +"&scheduled_post_date=gte."+encodeURIComponent(new Date(at+horizonDays*86400000).toISOString())
+                +"&scheduled_post_date=lt."+encodeURIComponent(new Date(at+(planHorizon+2)*86400000).toISOString())
+                +"&select=airtable_record_id,platform_output_type,scheduled_post_date"
+                +"&order=scheduled_post_date.asc,airtable_record_id.asc&limit=500&offset="+offset;
+              const rows=await rest(query);
+              if(!Array.isArray(rows)||rows.length>500)throw Error("overdue_mae_occupancy_unavailable");
+              for(const other of rows){
+                if(other.airtable_record_id===id)continue;
+                const t=ms(other.scheduled_post_date);
+                if(!Number.isFinite(t))throw Error("overdue_mae_invalid_occupancy");
+                const key=other.airtable_record_id+"::"+t;
+                if(occupiedKeys.has(key))continue;
+                occupiedKeys.add(key);occupied.push(t);
+                if(maeScheduleLaneKey(original.platform,other.platform_output_type)===laneKey)lane.push(t);
+              }
+              if(rows.length<500)break;
+            }
+          }
+          const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays:planHorizon,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete,priorReservationVerified:preventive&&priorReservation!==null&&predue_prior_verified===true,companionMain};
           planned=historicalBacklog?planHistoricalMae(entry,planningContext):outageUnattempted===true?planOutageUnattemptedMaeReschedule(entry,planningContext):planAuditedEarlyHoldMaeReschedule(entry.record,planningContext);
           if(!planned.ok)throw Error(planned.reason);
           // Bind pending and committed evidence to the same durable operation.
@@ -731,14 +756,15 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
     const found=await bucket.get(key);
     return !!found&&JSON.stringify(JSON.parse(await found.text()))===JSON.stringify(receipt);
   };
-  // Owner-directed final Chicago galleries: no additional writer or tick.
-  // Prioritize the two distinct platform lanes before ordinary backlog and
-  // preventive selection; a no-commit observation is not a schedule write.
+  // Owner-directed final Chicago galleries + companion Story: one tick owner.
+  // Prioritize the two gallery lanes, then exact Story 9698, before ordinary
+  // backlog. A deferred gallery must not burn the hourly marker or starve 9698.
   if(env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_GALLERY_EXPIRED_RECOVERY_DISABLED!=="true"&&healthy()){
     const candidates=[],reasons=[];
     const slot=Math.floor(at/300000),hour=Math.floor(at/3600000);
     const fence=id=>bucket.get("studio/state/initial-publish-fence/v1/"+id+".json");
     const exact=["recbzkRN1wyWoBjOn","recpycdsTXLBTD5s6"];
+    const storyId="reckXdYRLQwD7TIRh";
     for(const id of exact){
       let reason="chicago_gallery_exact_read_unavailable";
       try{
@@ -758,8 +784,31 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
       }catch{}
       reasons.push({output:id===exact[0]?11129:11130,reason});
     }
-    if(candidates.length){
-      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].id,slot}))return {status:"budget_used",gallery_expired_selection:reasons};
+    let storyReason="chicago_story_not_selected",storyCandidate=null;
+    try{
+      const entry=(await read([storyId])).get(storyId);
+      if(!entry?.row?.error_messages?.[HISTORICAL_PROOF])storyReason="chicago_story_qualification_missing";
+      else if(entry.row.error_messages?.[HISTORICAL_RECEIPT])storyReason="chicago_story_receipt_present";
+      else if(!laneEnabled(entry.profileId,entry.row.platform)||await fence(storyId))storyReason="chicago_story_lane_or_fence";
+      else if(await bucket.get(prefix+"checked/"+storyId+"/"+hour+".json"))storyReason="chicago_story_checked_this_hour";
+      else{
+        const matching=await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(historicalCompanionMainId(entry.row))+"&select=airtable_record_id,platform,platform_output_type,content_item_airtable_id,content_profile_id,published_at,platform_post_url,publish_status,review_status,output_status,do_not_publish,auto_publish_enabled,publish_hold_reason,scheduled_post_date,studio_scheduled_at&limit=2");
+        const floor=historicalCompanionFloor(entry.row,Array.isArray(matching)&&matching.length===1?matching[0]:null,at);
+        if(!floor.ok)storyReason=floor.reason;
+        else if(floor.minimumMs>at+historicalCompanionPlanHorizon(entry.row,horizonDays,floor.minimumMs,at)*86400000)
+          storyReason="historical_companion_outside_horizon";
+        else{
+          const lane=await readLane({content_profile_id:entry.profileId,platform:entry.row.platform});
+          const observation=outageMaeLaneObservation(entry,lane,"generalized");
+          if(observation.reason!=="reservation_lane_available")storyReason=observation.reason;
+          else{storyCandidate={id:storyId,entry,floor};storyReason="chicago_story_booking_selected";}
+        }
+      }
+    }catch{storyReason="chicago_story_exact_read_unavailable";}
+    reasons.push({output:9698,reason:storyReason});
+    if(candidates.length||storyCandidate){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:(candidates[0]||storyCandidate).id,slot}))
+        return {status:"budget_used",gallery_expired_selection:reasons};
       const outcomes=[],started=now();
       for(const {id,g,probe} of candidates.slice(0,maxBatch)){
         if(!healthy()||now()-started>45000)break;
@@ -772,11 +821,18 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
             // the normal booking path may reacquire its own exclusive leases.
             if(out.status!=="reservation_reconciled_not_committed")continue;
           }
-          if(g.state==="bound"&&!await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour}))continue;
           const booked=await recoverChicagoGallery(id,{horizonDays,now});
           outcomes.push(booked);
-          if(booked.rescheduled!==true&&!expiredGalleryPrewriteDeferral(g,booked))break;
+          if(booked.rescheduled===true)await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour});
+          else if(!expiredGalleryPrewriteDeferral(g,booked))break;
         }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:id===exact[0]?11129:11130,...outageMaeSafeFailure(error)});break;}
+      }
+      if(storyCandidate&&healthy()&&now()-started<=45000){
+        try{
+          const booked=await recover(storyCandidate.id,{horizonDays,now,historicalBacklog:true});
+          outcomes.push({...booked,output:9698});
+          if(booked.rescheduled===true)await claim(prefix+"checked/"+storyId+"/"+hour+".json",{id:storyId,hour});
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:9698,...outageMaeSafeFailure(error)});}
       }
       return {status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_expired_selection:reasons,gallery_expired_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
     }
@@ -851,7 +907,8 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
           const matching=await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(companionId)+"&select=airtable_record_id,platform,platform_output_type,content_item_airtable_id,content_profile_id,published_at,platform_post_url,publish_status,review_status,output_status,do_not_publish,auto_publish_enabled,publish_hold_reason,scheduled_post_date,studio_scheduled_at&limit=2");
           const floor=historicalCompanionFloor(entry.row,Array.isArray(matching)&&matching.length===1?matching[0]:null,at);
           if(!floor.ok){recordDiagnostic(entry,floor.reason);continue;}
-          if(floor.minimumMs>at+horizonDays*86400000){recordDiagnostic(entry,"historical_companion_outside_horizon");continue;}
+          const companionHorizon=historicalCompanionPlanHorizon(entry.row,horizonDays,floor.minimumMs,at);
+          if(floor.minimumMs>at+companionHorizon*86400000){recordDiagnostic(entry,"historical_companion_outside_horizon");continue;}
         }catch{recordDiagnostic(entry,"historical_companion_main_read_unavailable");continue;}
       }
       if(!laneEnabled(entry.profileId,entry.row.platform)){

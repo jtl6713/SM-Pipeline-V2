@@ -154,8 +154,20 @@ export function galleryExpiredBooking(entry,lane){
  return {ok:true,prior:null};
 }
 export function galleryExpiredLaneAvailable(entry,lane){return galleryExpiredBooking(entry,lane).ok;}
-export async function verifyExpiredGalleryBytes(x,fetcher=fetch){
+export async function verifyExpiredGalleryBytes(x,fetcher=fetch,{bucket}={}){
+ const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
  for(const v of x.slides){
+   const key=String(v.url||"").replace(/^https:\/\/media\.chicagoshining\.com\//,"");
+   if(bucket&&key&&key!==v.url){
+     try{
+       const obj=await bucket.get(key);
+       if(obj){
+         const bytes=await obj.arrayBuffer();
+         if(bytes.byteLength>=100&&bytes.byteLength<=12*1024*1024&&await digest(bytes)===v.sha256)continue;
+         return false;
+       }
+     }catch{/* fall through to public HTTP verification */}
+   }
    // Keep the deadline through body consumption. The Worker runtime may not
    // expose AbortSignal.timeout even when AbortController is available.
    const controller=new AbortController();
@@ -165,8 +177,7 @@ export async function verifyExpiredGalleryBytes(x,fetcher=fetch){
      if(controller.signal.aborted||!r.ok||r.redirected||String(r.headers.get("content-type")||"").split(";")[0].trim().toLowerCase()!=="image/jpeg")return false;
      const size=Number(r.headers.get("content-length"));if(!Number.isFinite(size)||size<100||size>12*1024*1024)return false;
      const bytes=await r.arrayBuffer();if(controller.signal.aborted||bytes.byteLength!==size)return false;
-     const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
-     if(controller.signal.aborted||hash!==v.sha256)return false;
+     if(controller.signal.aborted||await digest(bytes)!==v.sha256)return false;
    }finally{clearTimeout(timer);}
  }
  return true;
@@ -197,7 +208,7 @@ export async function recoverGalleryExpiredMae(env,id,{horizonDays,now=Date.now}
    const assets=await rest("media_assets?airtable_record_id=in.("+x.slides.map(v=>v.family).join(",")+")&select=airtable_record_id,active,do_not_use,asset_status,google_drive_file_id,metadata&limit=10");
    return Array.isArray(assets)&&assets.length===x.count&&x.slides.every(v=>assets.some(a=>a.airtable_record_id===v.family&&a.google_drive_file_id===v.drive&&a.active===true&&a.do_not_use===false&&a.asset_status==="Available"&&a.metadata?.rights_status==="Owned"&&a.metadata?.content_profile_airtable_id===x.profile));
  });
- const verifyBytes=deps.verifyBytes||(()=>verifyExpiredGalleryBytes(x));
+ const verifyBytes=deps.verifyBytes||(()=>verifyExpiredGalleryBytes(x,fetch,{bucket}));
  const atomic=deps.atomic||((args,cbs)=>runAtomicScheduleTransaction(env,args,cbs,{maxWaitMs:2000}));
  if(!Number.isInteger(horizonDays)||horizonDays<1||horizonDays>90||
     !(deps.enabled?deps.enabled():scheduleReservationLaneEnabled(env,x.profile,x.platform)))

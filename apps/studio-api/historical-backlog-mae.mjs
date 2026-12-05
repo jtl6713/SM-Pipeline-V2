@@ -4,7 +4,7 @@ import {ownerReviewedMediaValid} from "./owner-reviewed-media-3096.mjs";
 import {scheduleReservationId,priorReservationOutputTypeMatches} from "./schedule-reservation-authority.mjs";
 // #3096: owner-authorized rolling recovery of previously approved missed slots; never a new approval.
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
-import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS,maeScheduleConflicts,maeIsBlackoutLocalTime,maeZonedDateTimeParts,MAE_PRIORITY_SCHEDULE_WINDOWS } from "./mae-schedule.mjs";
+import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS,maeScheduleConflicts,maeIsBlackoutLocalTime,maeZonedDateTimeParts,MAE_PRIORITY_SCHEDULE_WINDOWS,MAE_SCHEDULE_HORIZON_MAX } from "./mae-schedule.mjs";
 export const HISTORICAL_PROOF="Studio_3096_Historical_Qualification";
 export const HISTORICAL_RECEIPT="Studio_3096_Historical_MAE_Receipt";
 export const HISTORICAL_AUTHORIZATION="7264651050";
@@ -264,6 +264,16 @@ export function historicalCompanionFloor(row,main,nowMs){
    return deny("historical_companion_main_future_slot_unverified");
  return {ok:true,minimumMs:Math.max(nowMs,ms(main.scheduled_post_date)+600000)};
 }
+// Exact Chicago Story 9698 may follow its already-booked companion Reel beyond the
+// shared 30-day suggest horizon, still capped at the global MAE max (90).
+export function historicalCompanionPlanHorizon(row,horizonDays,minimumMs,nowMs){
+ const base=maeNormalizeHorizonDays(horizonDays);
+ if(!historicalCompanionMainId(row)||row?.airtable_record_id!=="reckXdYRLQwD7TIRh"||!Number.isFinite(minimumMs)||!Number.isFinite(nowMs))
+  return base;
+ const need=Math.ceil((minimumMs-nowMs)/86400000)+1;
+ if(!Number.isFinite(need)||need<=base)return base;
+ return Math.min(MAE_SCHEDULE_HORIZON_MAX,Math.max(base,need));
+}
 
 export function planHistoricalMae(entry,ctx){
  const e=historicalEvidence(entry,ctx?.nowMs);if(!e.ok)return e;
@@ -273,9 +283,10 @@ export function planHistoricalMae(entry,ctx){
     timeZone!==maeNormalizeTimeZone(timeZone)||horizonDays!==maeNormalizeHorizonDays(horizonDays))
    return deny("historical_schedule_context_required");
  const preventive=isPreDueQualification(e.proof), original=ms(e.proof.original_scheduled_at);
- // The caller has already validated the active shared MAE horizon (1–90).
- const horizon=horizonDays;
  const companion=historicalCompanionFloor(entry.row,ctx.companionMain,nowMs);if(!companion.ok)return companion;
+ // The caller has already validated the active shared MAE horizon (1–90).
+ // Exact Chicago companion Story may extend only far enough to clear its main.
+ const horizon=historicalCompanionPlanHorizon(entry.row,horizonDays,companion.minimumMs,nowMs);
  const planningNow=Math.max(nowMs,companion.minimumMs);
  // Reserve the original slot only with sufficient lead and no competing occupancy.
  const keep=preventive&&original>nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS&&
