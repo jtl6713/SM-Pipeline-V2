@@ -328,6 +328,8 @@ async function scrubSoftScratch(entry, { nowMs, rest }) {
     prior_attempt_count: softAttemptCount(entry),
     owner_directive: "issue_4038_predue_soft_scratch_scrub",
   };
+  const clock = Date.parse(String(row.studio_scheduled_at || ""));
+  const needClock = !Number.isFinite(clock) || clock !== Date.parse(dueIso);
   const bag = {
     ...bagOf(entry),
     [PREDUE_SOFT_SCRATCH_RECEIPT]: receipt,
@@ -342,12 +344,22 @@ async function scrubSoftScratch(entry, { nowMs, rest }) {
     IG_Story_Status: "",
     IG_Story_Response_JSON: "",
     ...(priorFactory && typeof priorFactory === "object"
-      ? { SM_Factory_Supabase_Approval_Receipt: priorFactory }
+      ? {
+        SM_Factory_Supabase_Approval_Receipt: {
+          ...priorFactory,
+          ...(needClock ? { scheduled_for: dueIso, scheduled_timezone: priorFactory.scheduled_timezone || entry.profileTimeZone || null } : {}),
+        },
+      }
       : {}),
   };
   const body = {
     updated_at: new Date().toISOString(),
     error_messages: bag,
+    // Same PATCH: soft scrub + clock sync so the row can still publish before tip.
+    ...(needClock ? {
+      studio_scheduled_at: dueIso,
+      ...(row.platform === "YouTube" ? { youtube_scheduled_publish_at: dueIso } : {}),
+    } : {}),
   };
   const selector = "platform_outputs?id=eq." + encodeURIComponent(row.id)
     + "&airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)

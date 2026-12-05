@@ -64,7 +64,12 @@ function countOf(entry, name) {
   const fields = entry?.record?.fields || {};
   return Number(fields[name] ?? bag[name] ?? 0) || 0;
 }
-function providerEvidence(entry) {
+const LOCK_FIELDS = [
+  "Publish_Locked_By", "Publish_Locked_At", "IG_Story_Locked_By", "IG_Story_Locked_At",
+];
+
+/** Live/remote/error/lock evidence — never auto-MAE these as soft scratch. */
+function hardRemoteEvidence(entry) {
   const row = entry?.row || {};
   const fields = entry?.record?.fields || {};
   const bag = bagOf(entry);
@@ -73,8 +78,39 @@ function providerEvidence(entry) {
   if (row.platform_publish_response && Object.keys(row.platform_publish_response).length) return true;
   if (present(fields.Publish_Error_Stage) || present(bag.Publish_Error_Stage)) return true;
   if (present(fields.Publish_Error_Message) || present(bag.Publish_Error_Message)) return true;
+  if (LOCK_FIELDS.some(name => present(fields[name]) || present(bag[name]))) return true;
+  const status = String(row.publish_status || fields.Publish_Status || "");
+  if (/published|posted|failed|publishing/i.test(status)) return true;
+  return false;
+}
+
+function providerEvidence(entry) {
+  if (hardRemoteEvidence(entry)) return true;
   if (countOf(entry, "Publish_Attempt_Count") !== 0) return true;
   return false;
+}
+
+/**
+ * #4038: Past Due tip with soft attempt/dispatch stamps and no remotes.
+ * Schedule-only MAE (clears soft scratch) — never provider replay.
+ * Proven: Miami/NYC IG Stories 7265/7697 + YT 7198/7702 soft-attempt tips.
+ */
+export function softScratchTipEvidence(entry, nowMs = Date.now()) {
+  const row = entry?.row;
+  if (!row || !VIDEO_TYPES.has(row.platform_output_type)) return false;
+  const due = Date.parse(String(row.scheduled_post_date || ""));
+  if (!Number.isFinite(due) || !Number.isFinite(nowMs) || due > nowMs) return false;
+  // Bound recovery to recent tips (48h) — older rows stay ticket/allowlist territory.
+  if (nowMs - due > 48 * 3600000) return false;
+  if (hardRemoteEvidence(entry)) return false;
+  const note = noteOf(entry);
+  if (PROVIDER_NOTE.test(note) || HOLD_NOTE.test(note)) return false;
+  const attempts = countOf(entry, "Publish_Attempt_Count");
+  if (attempts < 0 || attempts > 3) return false;
+  const dispatchCount = countOf(entry, "Studio_Publish_Dispatch_Count");
+  const dispatchAt = entry?.record?.fields?.Studio_Publish_Dispatch_At || bagOf(entry).Studio_Publish_Dispatch_At;
+  if (attempts === 0 && dispatchCount === 0 && !note && !present(dispatchAt)) return false;
+  return true;
 }
 function authenticatedReceipt(entry) {
   const receipt = entry?.record?.fields?.SM_Factory_Supabase_Approval_Receipt || bagOf(entry).SM_Factory_Supabase_Approval_Receipt;
@@ -132,6 +168,18 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
   const allowlisted = nycAmbiguousDispatchEvidence(entry, nowMs);
   if (allowlisted) {
     return { ok: true, kind: "ambiguous_dispatch_allowlist", due, approval: allowlisted };
+  }
+  // Soft-scratch tips before the hard provider gate: attempt/dispatch stamps
+  // alone must not trap Home Past Due when there is no remote/container.
+  if (softScratchTipEvidence(entry, nowMs)) {
+    if (row.do_not_publish !== false || row.auto_publish_enabled !== true
+        || row.publish_method !== "Automated" || row.review_status !== "Approved"
+        || row.output_status !== "Approved for Publishing" || row.publish_hold_reason) {
+      return { ok: false, reason: "provider_attempt_requires_reconciliation" };
+    }
+    const approval = missApproval(entry, { allowHistorical: true });
+    if (!approval) return { ok: false, reason: "approval_unverified" };
+    return { ok: true, kind: "soft_scratch_tip", due, approval };
   }
   if (PROVIDER_NOTE.test(note)) return { ok: false, reason: "provider_attempt_requires_reconciliation" };
   if (providerEvidence(entry) || row.do_not_publish !== false || row.auto_publish_enabled !== true
@@ -270,6 +318,7 @@ function laneReady(entry, lane, dueMs, { replaceMine = false } = {}) {
 
 async function bookNextSlot(env, entry, lane, {
   nowMs, rest, atomic, timeZone, dueMs, operationId, clearHold, approval,
+  clearSoftScratch = false,
 }) {
   const row = entry.row;
   const zone = maeNormalizeTimeZone(timeZone || entry.profileTimeZone);
@@ -279,7 +328,8 @@ async function bookNextSlot(env, entry, lane, {
     ? approval
     : null;
   const replaceMine = proof?.kind === "allowlisted" || proof?.kind === "miami_allowlisted"
-    || proof?.kind === "chicago_allowlisted" || proof?.kind === "la_miami_allowlisted";
+    || proof?.kind === "chicago_allowlisted" || proof?.kind === "la_miami_allowlisted"
+    || clearSoftScratch === true;
   if (!laneReady(entry, lane, dueMs, { replaceMine }) || typeof rest !== "function" || typeof atomic !== "function")
     return { ok: false, reason: "reservation_lane_unverified", provider_calls: 0, writes: 0 };
   if (!proof) return { ok: false, reason: "approval_unverified", provider_calls: 0, writes: 0 };
@@ -287,8 +337,8 @@ async function bookNextSlot(env, entry, lane, {
   const clearDispatch = clearHold || proof.kind === "allowlisted" || proof.kind === "miami_allowlisted"
     || proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted";
   const clearStaleHold = proof.kind === "miami_allowlisted" && proof.clear_stale_hold === true;
-  const clearStaleRemotes = (proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted")
-    && proof.clear_stale_remotes === true;
+  const clearStaleRemotes = ((proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted")
+    && proof.clear_stale_remotes === true) || clearSoftScratch === true;
   const resetPublishStatus = (proof.kind === "miami_allowlisted" || proof.kind === "chicago_allowlisted"
     || proof.kind === "la_miami_allowlisted")
     && proof.reset_publish_status === true;
@@ -627,6 +677,7 @@ export const SCHEDULE_MISS_OPERATION_PREFIX = Object.freeze({
   miami_past_due_allowlist: "miami-past-due:",
   la_miami_past_due_allowlist: "la-miami-past-due:",
   ambiguous_dispatch_allowlist: "nyc-ambiguous-dispatch:",
+  soft_scratch_tip: "soft-scratch-tip:",
   gallery_unreserved: "gallery-unreserved:",
 });
 
@@ -639,7 +690,8 @@ export function scheduleMissClearsHold(kind) {
     || kind === "ambiguous_dispatch_allowlist"
     || kind === "miami_past_due_allowlist"
     || kind === "chicago_past_due_allowlist"
-    || kind === "la_miami_past_due_allowlist";
+    || kind === "la_miami_past_due_allowlist"
+    || kind === "soft_scratch_tip";
 }
 
 /** Every schedule-miss kind is schedule-only (no provider send). */
@@ -659,6 +711,7 @@ export async function commitScheduleMiss(env, entry, lane, {
   return bookNextSlot(env, entry, lane, {
     nowMs, rest, atomic, timeZone, dueMs: miss.due,
     clearHold: scheduleMissClearsHold(miss.kind),
+    clearSoftScratch: miss.kind === "soft_scratch_tip",
     approval: miss.approval,
     operationId: operationPrefix + entry.row.airtable_record_id + (miss.approval.repeat_companion ? ":companion:" + new Date(miss.due).toISOString() : ""),
   });

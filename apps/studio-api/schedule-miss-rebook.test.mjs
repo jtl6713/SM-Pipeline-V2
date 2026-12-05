@@ -66,6 +66,15 @@ test("expired holds and unreserved galleries can be booked; provider notes canno
   const posted = entry("Facebook Photo Set", "");
   posted.record.fields.Platform_Post_ID = "999";
   assert.equal(scheduleMissClass(posted, late).reason, "provider_attempt_requires_reconciliation");
+  // Soft attempt stamps with no remotes are schedule-only MAE (not stuck Past Due).
+  const soft = entry("Instagram Story", "");
+  soft.record.fields.Publish_Attempt_Count = 1;
+  soft.row.error_messages.Publish_Attempt_Count = 1;
+  assert.equal(scheduleMissClass(soft, late).kind, "soft_scratch_tip");
+  const softYt = entry("YouTube Short", "");
+  softYt.record.fields.Publish_Attempt_Count = 1;
+  softYt.row.error_messages.Publish_Attempt_Count = 1;
+  assert.equal(scheduleMissClass(softYt, late).kind, "soft_scratch_tip");
   const audited = entry("Instagram Reel", "held until 2026-11-17T16:30:00.000Z");
   audited.row.scheduled_post_date = audited.record.fields.Scheduled_Post_Date = "2026-11-17T16:30:00.000Z";
   audited.record.fields.Studio_Publish_Dispatch_At = "2026-11-17T03:33:40.676Z";
