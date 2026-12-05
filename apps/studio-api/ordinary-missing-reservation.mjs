@@ -12,7 +12,7 @@ import { HISTORICAL_RECEIPT } from "./historical-backlog-mae.mjs";
 import { NYC_AMBIGUOUS_DISPATCH_RECEIPT, nycAmbiguousDispatchEvidence } from "./nyc-ambiguous-dispatch-mae.mjs";
 import { MIAMI_PAST_DUE_RECEIPT, miamiPastDueMaeEvidence } from "./miami-past-due-mae.mjs";
 import { CHICAGO_PAST_DUE_RECEIPT, chicagoPastDueMaeEvidence } from "./chicago-past-due-mae.mjs";
-import { LA_MIAMI_PAST_DUE_RECEIPT, laMiamiPastDueMaeEvidence } from "./la-miami-past-due-mae.mjs";
+import { LA_MIAMI_PAST_DUE_IDS, LA_MIAMI_PAST_DUE_RECEIPT, laMiamiPastDueMaeEvidence } from "./la-miami-past-due-mae.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
@@ -488,6 +488,8 @@ async function bookNextSlot(env, entry, lane, {
       ? "chicago_past_due_allowlist"
       : proof.kind === "miami_allowlisted"
       ? "miami_past_due_allowlist"
+      : proof.kind === "la_miami_allowlisted"
+        ? "la_miami_past_due_allowlist"
       : proof.kind === "allowlisted"
         ? "ambiguous_dispatch_allowlist"
         : (clearHold ? "expired_hold" : "unreserved");
@@ -521,6 +523,8 @@ export async function commitScheduleMiss(env, entry, lane, {
       ? "chicago-past-due:"
     : miss.kind === "miami_past_due_allowlist"
       ? "miami-past-due:"
+    : miss.kind === "la_miami_past_due_allowlist"
+      ? "la-miami-past-due:"
       : miss.kind === "ambiguous_dispatch_allowlist"
         ? "nyc-ambiguous-dispatch:"
         : "gallery-unreserved:";
@@ -529,7 +533,8 @@ export async function commitScheduleMiss(env, entry, lane, {
     clearHold: miss.kind === "expired_hold"
       || miss.kind === "ambiguous_dispatch_allowlist"
       || miss.kind === "miami_past_due_allowlist"
-      || miss.kind === "chicago_past_due_allowlist",
+      || miss.kind === "chicago_past_due_allowlist"
+      || miss.kind === "la_miami_past_due_allowlist",
     approval: miss.approval,
     operationId: operationPrefix + entry.row.airtable_record_id,
   });
