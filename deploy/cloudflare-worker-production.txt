@@ -1976,3 +1976,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 protected release #3953 merged cd152012cd1e1aa0a8d35c1a1466e7649b108db3; 20/20 CI passed, exact SQL media validator installed and negative tests passed. Exact #11190/#11194 owner-approved media only, preserve approval/retry/fences. No date/provider writes. Verify active Worker prior to binding and separately guard MAE admission.
 
 2026-12-05 UTC — #3096 protected release #3956 f11d2dc48a77b022e4020625577acbf4795d03a8, 22/22 CI green, SQL exact bound revision admission installed and live #11194 predicate true. #11190 independently has committed outage MAE gen103 and must not be rebooked; admission false. Existing atomic MAE finalizer only restores retry after durable future reservation and live fence check. Activate exact #11194 qualification #3959. Verify active Worker and committed ledger.
+
+2026-12-05 UTC — Deploy Worker 0.10.1088-postqual-quarantine-reconcile. Reconcile exact ambiguous outage reservations that qualified while fenced, retain two stable observations, and service quarantines before starting new MAE work.
