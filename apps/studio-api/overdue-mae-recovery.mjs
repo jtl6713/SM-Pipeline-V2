@@ -803,7 +803,11 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
       const checked=Boolean(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"));
       if(laneReason!=="reservation_lane_available"){
         recordDiagnostic(entry,laneReason,{checked_this_hour:checked,...laneDetails});
-        if((!historical||generalizedFor(entry))&&!selectedRecovery&&laneReason==="reservation_lane_quarantined"&&observation.exact_active&&
+        // The exact probe verifies the lock, active reservation and quarantine
+        // identity together, including an original outage reservation that
+        // became historically qualified while fenced. The observation's
+        // exact_active flag compares only the current scheduling family.
+        if((!historical||generalizedFor(entry))&&!selectedRecovery&&laneReason==="reservation_lane_quarantined"&&
            outageMaeNotCommittedProbe(entry,laneCache.get(laneKey),at,{historicalBacklog:generalizedFor(entry)}).ok)
           selectedRecovery={id,entry,historicalBacklog:generalizedFor(entry)};
         continue;
