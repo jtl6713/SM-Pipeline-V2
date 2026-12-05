@@ -10,6 +10,7 @@ import { maeNormalizeTimeZone, maeScheduleNextSlot, MAE_SUGGEST_HORIZON_DAYS, MA
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
 import { HISTORICAL_RECEIPT } from "./historical-backlog-mae.mjs";
 import { NYC_AMBIGUOUS_DISPATCH_RECEIPT, nycAmbiguousDispatchEvidence } from "./nyc-ambiguous-dispatch-mae.mjs";
+import { MIAMI_PAST_DUE_RECEIPT, miamiPastDueMaeEvidence } from "./miami-past-due-mae.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
@@ -108,12 +109,22 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
     return { ok: false, reason: "identity_unverified" };
   if (!row.updated_at || !Number.isFinite(Date.parse(String(row.scheduled_post_date || ""))))
     return { ok: false, reason: "identity_unverified" };
+  const due = Date.parse(String(row.scheduled_post_date));
+  if (!Number.isFinite(nowMs) || due > nowMs) return { ok: false, reason: "not_due" };
+  // Owner-directed exact allowlists run before the generic hold/provider gate so
+  // released Metromover authority text and Publishing-stuck Little Havana can MAE.
+  const miami = miamiPastDueMaeEvidence(entry, nowMs);
+  if (miami) {
+    return { ok: true, kind: "miami_past_due_allowlist", due, approval: miami };
+  }
+  const allowlisted = nycAmbiguousDispatchEvidence(entry, nowMs);
+  if (allowlisted) {
+    return { ok: true, kind: "ambiguous_dispatch_allowlist", due, approval: allowlisted };
+  }
   if (providerEvidence(entry) || row.do_not_publish !== false || row.auto_publish_enabled !== true
       || row.publish_method !== "Automated" || row.review_status !== "Approved"
       || row.output_status !== "Approved for Publishing" || row.publish_hold_reason)
     return { ok: false, reason: "provider_attempt_requires_reconciliation" };
-  const due = Date.parse(String(row.scheduled_post_date));
-  if (!Number.isFinite(nowMs) || due > nowMs) return { ok: false, reason: "not_due" };
   const hold = HOLD_NOTE.exec(note);
   if (hold) {
     if (exactOriginalScheduledHold(entry.record)) return { ok: false, reason: "audited_hold_unchanged" };
@@ -125,10 +136,6 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
     const approval = missApproval(entry, { allowHistorical: true });
     if (!approval) return { ok: false, reason: "approval_unverified" };
     return { ok: true, kind: "expired_hold", due, approval };
-  }
-  const allowlisted = nycAmbiguousDispatchEvidence(entry, nowMs);
-  if (allowlisted) {
-    return { ok: true, kind: "ambiguous_dispatch_allowlist", due, approval: allowlisted };
   }
   if (note || countOf(entry, "Studio_Publish_Dispatch_Count") !== 0)
     return { ok: false, reason: "provider_attempt_requires_reconciliation" };
@@ -194,12 +201,15 @@ async function bookNextSlot(env, entry, lane, {
     return { ok: false, reason: "reservation_lane_unverified", provider_calls: 0, writes: 0 };
   const row = entry.row;
   const zone = maeNormalizeTimeZone(timeZone || entry.profileTimeZone);
-  const proof = approval?.receipt && (approval.kind === "factory" || approval.kind === "historical" || approval.kind === "allowlisted")
+  const proof = approval?.receipt && (approval.kind === "factory" || approval.kind === "historical"
+    || approval.kind === "allowlisted" || approval.kind === "miami_allowlisted")
     ? approval
     : null;
   if (!proof) return { ok: false, reason: "approval_unverified", provider_calls: 0, writes: 0 };
   const receipt = proof.receipt;
-  const clearDispatch = clearHold || proof.kind === "allowlisted";
+  const clearDispatch = clearHold || proof.kind === "allowlisted" || proof.kind === "miami_allowlisted";
+  const clearStaleHold = proof.kind === "miami_allowlisted" && proof.clear_stale_hold === true;
+  const resetPublishStatus = proof.kind === "miami_allowlisted" && proof.reset_publish_status === true;
   let selected = "";
   try {
     const result = await atomic(env, {
@@ -222,6 +232,7 @@ async function bookNextSlot(env, entry, lane, {
         return { action: "move", previousIso: String(row.scheduled_post_date), selectedIso: selected };
       },
       async write(plan, { signal } = {}) {
+        const priorFactory = bagOf(entry).SM_Factory_Supabase_Approval_Receipt;
         const bag = {
           ...bagOf(entry),
           ...(proof.kind === "factory"
@@ -237,15 +248,34 @@ async function bookNextSlot(env, entry, lane, {
                   planned_at: new Date(nowMs).toISOString(),
                 },
               }
-              : {
-                [NYC_AMBIGUOUS_DISPATCH_RECEIPT]: {
-                  ...receipt,
-                  state: "committed",
-                  scheduled_for: plan.selectedIso,
-                  time_zone: zone,
-                  planned_at: new Date(nowMs).toISOString(),
-                },
-              }),
+              : proof.kind === "miami_allowlisted"
+                ? {
+                  [MIAMI_PAST_DUE_RECEIPT]: {
+                    ...receipt,
+                    state: "committed",
+                    scheduled_for: plan.selectedIso,
+                    time_zone: zone,
+                    planned_at: new Date(nowMs).toISOString(),
+                  },
+                  ...(priorFactory && typeof priorFactory === "object"
+                    ? {
+                      SM_Factory_Supabase_Approval_Receipt: {
+                        ...priorFactory,
+                        scheduled_for: plan.selectedIso,
+                        scheduled_timezone: zone,
+                      },
+                    }
+                    : {}),
+                }
+                : {
+                  [NYC_AMBIGUOUS_DISPATCH_RECEIPT]: {
+                    ...receipt,
+                    state: "committed",
+                    scheduled_for: plan.selectedIso,
+                    time_zone: zone,
+                    planned_at: new Date(nowMs).toISOString(),
+                  },
+                }),
           ...(clearDispatch ? { Studio_Publish_Dispatch_Note: "", Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: "" } : {}),
         };
         const body = {
@@ -254,7 +284,12 @@ async function bookNextSlot(env, entry, lane, {
           updated_at: new Date().toISOString(),
           error_messages: bag,
           ...(row.platform === "YouTube" ? { youtube_scheduled_publish_at: plan.selectedIso } : {}),
+          ...(resetPublishStatus ? { publish_status: "Ready to Schedule" } : {}),
+          ...(clearStaleHold ? { publish_hold_reason: null, publish_hold_set_at: null } : {}),
         };
+        const holdCas = clearStaleHold
+          ? "&publish_hold_released_at=not.is.null&publish_hold_reason=eq." + encodeURIComponent(String(row.publish_hold_reason || ""))
+          : "&publish_hold_set_at=is.null";
         const selector = "platform_outputs?id=eq." + encodeURIComponent(row.id)
           + "&airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
           + "&updated_at=eq." + encodeURIComponent(row.updated_at)
@@ -262,7 +297,7 @@ async function bookNextSlot(env, entry, lane, {
           + "&published_at=is.null&platform_post_url=is.null&do_not_publish=eq.false"
           + "&auto_publish_enabled=eq.true&publish_method=eq.Automated"
           + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
-          + "&publish_hold_set_at=is.null&test_run_id=is.null";
+          + holdCas + "&test_run_id=is.null";
         const updated = await rest(selector, {
           method: "PATCH", body, signal, headers: { Prefer: "return=representation" },
         });
@@ -271,7 +306,7 @@ async function bookNextSlot(env, entry, lane, {
       },
       async verify(written, plan) {
         const fresh = await rest("platform_outputs?id=eq." + encodeURIComponent(row.id)
-          + "&select=id,airtable_record_id,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,error_messages&limit=1");
+          + "&select=id,airtable_record_id,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,publish_status,publish_hold_reason,publish_hold_set_at,error_messages&limit=1");
         const saved = Array.isArray(fresh) ? fresh[0] : null;
         const source = saved?.airtable_record_id === row.airtable_record_id ? saved : written;
         if (source?.airtable_record_id !== row.airtable_record_id) throw new Error("schedule_miss_readback_identity");
@@ -290,6 +325,21 @@ async function bookNextSlot(env, entry, lane, {
           if (Date.parse(savedHist?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
           if (savedHist.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
           if (savedHist.reservation_id !== receipt.reservation_id) throw new Error("schedule_miss_actor_changed");
+        } else if (proof.kind === "miami_allowlisted") {
+          const savedAllow = source.error_messages?.[MIAMI_PAST_DUE_RECEIPT];
+          if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
+          if (Date.parse(savedAllow?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
+          if (savedAllow.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
+          if (savedAllow.owner_directive !== receipt.owner_directive) throw new Error("schedule_miss_actor_changed");
+          if (receipt.factory_request_id) {
+            const savedFactory = source.error_messages?.SM_Factory_Supabase_Approval_Receipt;
+            if (savedFactory?.request_id !== receipt.factory_request_id) throw new Error("schedule_miss_actor_changed");
+            if (Date.parse(savedFactory?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
+          }
+          if (clearStaleHold && (source.publish_hold_reason || source.publish_hold_set_at))
+            throw new Error("schedule_miss_hold_uncleared");
+          if (resetPublishStatus && source.publish_status !== "Ready to Schedule")
+            throw new Error("schedule_miss_publish_status");
         } else {
           const savedAllow = source.error_messages?.[NYC_AMBIGUOUS_DISPATCH_RECEIPT];
           if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
@@ -309,9 +359,11 @@ async function bookNextSlot(env, entry, lane, {
       return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
     }
     if (!selected || Date.parse(selected) <= nowMs) return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
-    const kind = proof.kind === "allowlisted"
-      ? "ambiguous_dispatch_allowlist"
-      : (clearHold ? "expired_hold" : "unreserved");
+    const kind = proof.kind === "miami_allowlisted"
+      ? "miami_past_due_allowlist"
+      : proof.kind === "allowlisted"
+        ? "ambiguous_dispatch_allowlist"
+        : (clearHold ? "expired_hold" : "unreserved");
     return { ok: true, scheduled_for: selected, provider_calls: 0, writes: 1, kind };
   } catch {
     return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
@@ -338,12 +390,16 @@ export async function commitScheduleMiss(env, entry, lane, {
   if (!miss.ok) return { ok: false, reason: miss.reason, provider_calls: 0, writes: 0 };
   const operationPrefix = miss.kind === "expired_hold"
     ? "expired-hold:"
-    : miss.kind === "ambiguous_dispatch_allowlist"
-      ? "nyc-ambiguous-dispatch:"
-      : "gallery-unreserved:";
+    : miss.kind === "miami_past_due_allowlist"
+      ? "miami-past-due:"
+      : miss.kind === "ambiguous_dispatch_allowlist"
+        ? "nyc-ambiguous-dispatch:"
+        : "gallery-unreserved:";
   return bookNextSlot(env, entry, lane, {
     nowMs, rest, atomic, timeZone, dueMs: miss.due,
-    clearHold: miss.kind === "expired_hold" || miss.kind === "ambiguous_dispatch_allowlist",
+    clearHold: miss.kind === "expired_hold"
+      || miss.kind === "ambiguous_dispatch_allowlist"
+      || miss.kind === "miami_past_due_allowlist",
     approval: miss.approval,
     operationId: operationPrefix + entry.row.airtable_record_id,
   });

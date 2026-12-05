@@ -1,7 +1,7 @@
 /**
  * Expired "held until" / scheduled-hold notes are not provider attempts.
  * Blank-note native galleries that never got a live reservation are the same
- * class of schedule miss. Exact NYC ambiguous-dispatch allowlisted videos are
+ * class of schedule miss. Exact NYC / Miami Past Due allowlisted videos are
  * schedule-only MAE moves under owner chat direction. One due row per tick is
  * moved to the next open slot and any hold/dispatch stamp is cleared. A webhook
  * failure or any other dispatch note is left unchanged.
@@ -12,6 +12,7 @@ import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest, studioWriteSource, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
+import { miamiPastDueMaeQuery } from "./miami-past-due-mae.mjs";
 
 const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "Instagram Carousel", "Facebook Photo Set"];
 const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
@@ -80,6 +81,32 @@ export async function runExpiredHoldRebook(env, {
       provider_calls: 0, writes: booked.writes || 0, kind: booked.kind || "expired_hold",
     };
   }
+  const miami = await rest(miamiPastDueMaeQuery(nowMs));
+  if (!Array.isArray(miami) || miami.length > 5) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  // Owner-directed Miami Past Due batch: book every exact fingerprint this tick
+  // so Home clears in one %5 collector pass instead of five staggered slots.
+  const miamiBatch = [];
+  for (const item of miami) {
+    const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
+    if (booked?.ok) {
+      miamiBatch.push({
+        output_record_id: item.airtable_record_id,
+        scheduled_for: booked.scheduled_for,
+        writes: booked.writes || 0,
+      });
+    }
+  }
+  if (miamiBatch.length) {
+    return {
+      status: "reservation_committed",
+      output_record_id: miamiBatch[0].output_record_id,
+      scheduled_for: miamiBatch[0].scheduled_for,
+      batch: miamiBatch,
+      provider_calls: 0,
+      writes: miamiBatch.reduce((sum, row) => sum + (row.writes || 0), 0),
+      kind: "miami_past_due_allowlist",
+    };
+  }
   const ambiguous = await rest(nycAmbiguousDispatchQuery(nowMs));
   if (!Array.isArray(ambiguous) || ambiguous.length > 4) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
   for (const item of ambiguous) {
@@ -100,8 +127,9 @@ export async function runExpiredHoldRebook(env, {
   }
   return {
     status: "no_expired_hold",
-    inspected: held.length + ambiguous.length + galleries.length,
+    inspected: held.length + miami.length + ambiguous.length + galleries.length,
     held: held.length,
+    miami: miami.length,
     ambiguous: ambiguous.length,
     galleries: galleries.length,
     provider_calls: 0,
