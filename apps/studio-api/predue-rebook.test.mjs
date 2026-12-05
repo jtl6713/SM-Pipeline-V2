@@ -88,7 +88,7 @@ test("clock-only 2h items are repair-eligible; ticket reasons are not", () => {
   assert.equal(preDueTicketOnlyEligible(item({ reasons: ["missing_video_pointer"] })), true);
   assert.equal(preDueTicketOnlyEligible(item()), false);
   assert.equal(preDueDeskFingerprint(item({ reasons: ["missing_video_pointer", "existing_hold"] })),
-    "predue_risk:recPredueClock001:existing_hold+missing_video_pointer");
+    `predue_risk:recPredueClock001:existing_hold+missing_video_pointer:${DUE_SAFE.replace(/[^0-9TZ:.-]/g, "").slice(0, 32)}`);
   assert.match(preDueDeskPayload(item({ reasons: ["tiktok_handoff_reconciliation"] })).payload.diagnosis, /#4038/);
 });
 
@@ -208,7 +208,13 @@ test("ticket-only 2h risks post desk_incident and do not mutate schedules", asyn
   assert.equal(JSON.parse(calls[0].opts.body).payload.kind, "predue_risk");
 
   let writes = 0;
-  const result = await runPreDueClockRebook({ STUDIO_MEDIA: {} }, {
+  const puts = [];
+  const result = await runPreDueClockRebook({
+    STUDIO_MEDIA: {
+      get: async () => null,
+      put: async (key, body) => { puts.push({ key, body }); return { etag: "1" }; },
+    },
+  }, {
     now: () => NOW,
     sourceOk: () => true,
     healthy: () => true,
@@ -223,8 +229,112 @@ test("ticket-only 2h risks post desk_incident and do not mutate schedules", asyn
   });
   assert.equal(result.status, "ticketed_only");
   assert.equal(result.ticketed.length, 1);
+  assert.equal(result.ticketed[0].skipped, false);
   assert.equal(writes, 0);
   assert.deepEqual(preDueCommittedIds(result), []);
+  assert.equal(puts.length, 1);
+});
+
+test("multi clock-sync in one tick repairs both YouTube clock mismatches", async () => {
+  const a = "recPredueClock00A";
+  const b = "recPredueClock00B";
+  const rows = {
+    [a]: entry({ due: DUE_SAFE, studio: null, platform: "YouTube", type: "YouTube Short" }),
+    [b]: entry({ due: DUE_SAFE, studio: null, platform: "YouTube", type: "YouTube Short" }),
+  };
+  rows[a].row.airtable_record_id = a;
+  rows[b].row.airtable_record_id = b;
+  let patches = 0;
+  const result = await runPreDueClockRebook({
+    STUDIO_MEDIA: { get: async () => null, put: async () => ({ etag: "1" }) },
+  }, {
+    now: () => NOW,
+    sourceOk: () => true,
+    healthy: () => true,
+    readiness: {
+      status: "structural_scan_only",
+      items: [
+        item({ id: a, output: 1, due: DUE_SAFE, reasons: ["schedule_clock_mismatch"] }),
+        item({ id: b, output: 2, due: DUE_SAFE, reasons: ["schedule_clock_mismatch"] }),
+      ],
+    },
+    rest: async (_query, options) => {
+      if (options?.method === "PATCH") {
+        patches += 1;
+        const id = String(_query).includes(a) ? a : b;
+        return [{
+          ...rows[id].row,
+          studio_scheduled_at: options.body.studio_scheduled_at,
+          youtube_scheduled_publish_at: options.body.youtube_scheduled_publish_at,
+          error_messages: options.body.error_messages,
+        }];
+      }
+      return [];
+    },
+    read: async (id) => rows[id],
+    lock: async (_id, fn) => fn(),
+  });
+  assert.equal(result.status, "repaired");
+  assert.equal(result.syncs, 2);
+  assert.equal(patches, 2);
+  assert.deepEqual(preDueCommittedIds(result).sort(), [a, b].sort());
+});
+
+test("blocked clock repair desks once and skips re-escalation on later ticks", async () => {
+  const b = "recPredueClock00B";
+  const blockedEntry = entry({ due: DUE_SAFE, studio: null, platform: "YouTube", type: "YouTube Short" });
+  blockedEntry.row.airtable_record_id = b;
+  blockedEntry.row.error_messages = {};
+  blockedEntry.record.fields = {};
+  const tickets = [];
+  const first = await runPreDueClockRebook({
+    STUDIO_MEDIA: { get: async () => null, put: async () => ({ etag: "1" }) },
+  }, {
+    now: () => NOW,
+    sourceOk: () => true,
+    healthy: () => true,
+    readiness: {
+      status: "structural_scan_only",
+      items: [item({ id: b, output: 2, due: DUE_SAFE, reasons: ["schedule_clock_mismatch"] })],
+    },
+    rest: async () => [],
+    read: async () => blockedEntry,
+    lock: async (_id, fn) => fn(),
+    ticketBlocked: async (risk, reason) => {
+      tickets.push({ id: risk.id, reason });
+      return { ok: true, fingerprint: `blocked:${risk.id}:${reason}` };
+    },
+  });
+  assert.equal(first.status, "ticketed_only");
+  assert.equal(tickets.length, 1);
+  assert.equal(tickets[0].reason, "approval_unverified");
+
+  const dueKey = DUE_SAFE.replace(/[^0-9TZ:.-]/g, "").slice(0, 32);
+  const prior = {
+    fingerprints: {
+      [`predue_risk:${b}:clock_repair_blocked:approval_unverified:${dueKey}`]: new Date(NOW).toISOString(),
+    },
+  };
+  let blockedCalls = 0;
+  const again = await runPreDueClockRebook({
+    STUDIO_MEDIA: { get: async () => null, put: async () => ({ etag: "1" }) },
+  }, {
+    now: () => NOW,
+    sourceOk: () => true,
+    healthy: () => true,
+    readiness: {
+      status: "structural_scan_only",
+      items: [item({ id: b, output: 2, due: DUE_SAFE, reasons: ["schedule_clock_mismatch"] })],
+    },
+    rest: async () => [],
+    read: async () => blockedEntry,
+    lock: async (_id, fn) => fn(),
+    ticketBlocked: async () => { blockedCalls += 1; return { ok: true, fingerprint: "x" }; },
+    loadDeskSent: async () => prior,
+  });
+  assert.equal(again.status, "ticketed_only");
+  assert.equal(again.ticketed[0].skipped, true);
+  assert.equal(blockedCalls, 0);
 });
 
 test("worker predue lease may clock-repair but still forbids provider dispatch owners", () => {

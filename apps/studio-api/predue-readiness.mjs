@@ -6,11 +6,15 @@ const nonempty=v=>v!=null&&v!==""&&(!Array.isArray(v)||v.length>0)&&
   (typeof v!=="object"||Object.keys(v).length>0);
 const profiles=new Set(["Facebook","Instagram","YouTube","TikTok"]);
 const gallery=new Set(["Instagram Carousel","Facebook Photo Set","TikTok Slideshow"]);
+/**
+ * #4038 true prevention: run the predue lease every collector minute while
+ * healthy (not every 5th). Gallery admission stays on %5===0; this lease uses
+ * runNormalCapacityMaintenance("predue") so it does not collide with that path.
+ * Worst lag before a 2h clock repair / predue_risk desk is ~1 minute.
+ */
 export function preDueTick({cron,scheduledMs,nowMs,healthy,disabled}={}){
   return healthy===true&&!disabled&&cron==="* * * * *"&&Number.isFinite(scheduledMs)&&
-    Number.isFinite(nowMs)&&nowMs>=scheduledMs&&nowMs-scheduledMs<60000&&
-    // Use the existing minute owner and predue lease, staggered from gallery admission.
-    new Date(scheduledMs).getUTCMinutes()%5===4;
+    Number.isFinite(nowMs)&&nowMs>=scheduledMs&&nowMs-scheduledMs<60000;
 }
 export function classifyPreDue(row,at){
   const due=ms(row?.scheduled_post_date);

@@ -85,6 +85,27 @@ Constants (`mae-schedule.mjs`): `MAE_SUGGEST_HORIZON_DAYS=30`, `MAE_SUGGEST_LEAD
 1. **Crossing → classification** — `predue-crossing-classify.mjs` on the predue lease after `runPreDueCrossingEvidence`: hold / TikTok handoff / clock mismatch / provider attempts / default calendar tip. Desk `predue_crossing:<rec>:<class>:<due>`.
 2. **Zero streak evidence** — `past-due-zero-streak.mjs` records America/Chicago calendar days with Home Past Due = 0 into R2 `studio/state/4038-past-due-zero-streak/v1.json`. `acceptance_met` when **streak_days ≥ 7**.
 
+### Shipped in fifth prevention PR (`0.10.1119`)
+
+1. **Return `items` from `runPreDueReadiness`** — R2 already had them; the in-lease return did not, so `runPreDueClockRebook` always saw `readiness_required` and never armed clock sync / `predue_risk` before tip.
+
+### Shipped in sixth prevention PR (`0.10.1120` true prevention)
+
+1. **Every-minute predue lease** — `preDueTick` runs on each healthy `* * * * *` collector minute (was `%5===4` only → ~5 min lag).
+2. **Multi clock-sync per minute** — up to **12** cheap `sync_clock` repairs + **1** MAE lead rebook per tick (today’s dual YouTube tip needed more than one).
+3. **Desk blocked repairs once** — gated/CAS-failed clock repairs desk as `predue_risk:<rec>:clock_repair_blocked:<gate>:<due>`; R2 `desk-sent.json` prevents every-minute re-escalation.
+
+### Proactive check cadence (live)
+
+| Signal | Cadence | What it does |
+|---|---|---|
+| Pre-due structural scan + clock repair + `predue_risk` desk | **Every minute** (healthy collector) | 48h inventory; **2h** risks sync/rebook or desk |
+| Crossing classify | **Every minute** (same lease) | Newly crossed dues → root class + desk |
+| Home Past Due health / sustained desk | **Every 5 min** (`minute % 5 === 0` light cron) | Alarm if Past Due > 0 for > ~5 min |
+| Past Due zero streak | Daily (with Home sample) | N=7 Chicago days at 0 |
+
+Worst lag from “clock drift appears” → repair attempt: **~1 minute**.
+
 ---
 
 ## Remaining to close #4038

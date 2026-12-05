@@ -12,12 +12,13 @@ test("lead time and independent risk flags never imply publish readiness",()=>{
   assert.equal(classifyPreDue({...row,scheduled_post_date:new Date(at+30*3600000).toISOString()},at).window,"48h");
   for(const bad of [{published_at:due},{scheduled_post_date:new Date(at).toISOString()},{review_status:"Pending"},{do_not_publish:true},{auto_publish_enabled:false}])assert.equal(classifyPreDue({...row,...bad},at),null);
 });
-test("minute fence, no emergency or unhealthy admission",()=>{
+test("every-minute fence while healthy; no emergency or unhealthy admission",()=>{
  const t={cron:"* * * * *",scheduledMs:at,nowMs:at+1000,healthy:true};
  assert.equal(preDueTick(t),true);
  for(let minute=0;minute<60;minute++){
    const tick=Date.parse("2026-12-01T22:00:00Z")+minute*60000;
-   assert.equal(preDueTick({...t,scheduledMs:tick,nowMs:tick+1000}),minute%5===4);
+   // #4038 true prevention: every collector minute, not %5===4 only.
+   assert.equal(preDueTick({...t,scheduledMs:tick,nowMs:tick+1000}),true);
  }
  for(const bad of [{disabled:true},{healthy:false},{nowMs:at+60000},{nowMs:at-1},{cron:"*/5 * * * *"}])assert.equal(preDueTick({...t,...bad}),false);
 });

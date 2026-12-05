@@ -1487,7 +1487,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1119-predue-readiness-items",
+          version: "0.10.1120-predue-true-prevention",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -5035,7 +5035,14 @@ export default {
               await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{
                 records:dirtyIds.map((id)=>({id})),
               });
-              console.info("4038 predue clock Home dirty",JSON.stringify({dirtyIds,action:rebook.action,kind:rebook.kind}));
+              console.info("4038 predue clock Home dirty",JSON.stringify({
+                dirtyIds,
+                action:rebook.action,
+                kind:rebook.kind,
+                syncs:rebook.syncs||0,
+                rebooks:rebook.rebooks||0,
+                repaired:Array.isArray(rebook.repaired)?rebook.repaired.length:dirtyIds.length,
+              }));
             }
           }catch{rebook={status:"unavailable",reason:"predue_rebook_failed"};}
           // Same lease; one extra narrow scalar read, no provider writes.

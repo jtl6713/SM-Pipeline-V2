@@ -3,6 +3,12 @@
  * Schedule/clock sync when the due slot is still reachable; schedule-only MAE
  * rebook only inside the MAE lead window. Caption/media/TikTok/hold risks are
  * desk-ticketed only — never auto-allowlisted.
+ *
+ * True-prevention hardening (0.10.1120):
+ * - Sync every eligible clock-only row in-lease (bounded), not just the first.
+ * - At most one MAE lead-window rebook per tick.
+ * - Desk gated/failed clock repairs once per fingerprint (R2 desk-sent receipt).
+ * - Desk ticket-only risks once per fingerprint (no minute spam).
  */
 import { MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
 import { commitPreDueClockRepair } from "./ordinary-missing-reservation.mjs";
@@ -29,6 +35,13 @@ export const PRE_DUE_TICKET_REASONS = Object.freeze([
 
 export const PREDUE_CLOCK_RECEIPT = "Studio_4038_PreDue_Clock_Repair_Receipt";
 export const PREDUE_CLOCK_OP_PREFIX = "predue-clock:";
+/** Cheap Supabase clock syncs per predue minute (no provider calls). */
+export const PREDUE_CLOCK_SYNC_LIMIT = 12;
+/** MAE rebooks are heavier; keep one per minute. */
+export const PREDUE_CLOCK_REBOOK_LIMIT = 1;
+export const PREDUE_DESK_SENT_KEY = "studio/state/predue-readiness-v1/desk-sent.json";
+const DESK_SENT_TTL_MS = 36 * 60 * 60 * 1000;
+const DESK_SENT_MAX = 400;
 
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
 const REMOTE_FIELDS = [
@@ -81,7 +94,14 @@ export function preDueTicketOnlyEligible(item) {
 
 export function preDueDeskFingerprint(item) {
   const reasons = [...new Set(item?.reasons || [])].sort().join("+") || "unknown";
-  return `predue_risk:${item?.id || "unknown"}:${reasons}`;
+  const due = String(item?.due || "unknown").replace(/[^0-9TZ:.-]/g, "").slice(0, 32) || "unknown";
+  return `predue_risk:${item?.id || "unknown"}:${reasons}:${due}`;
+}
+
+export function preDueRepairBlockedFingerprint(item, reason) {
+  const due = String(item?.due || "unknown").replace(/[^0-9TZ:.-]/g, "").slice(0, 32) || "unknown";
+  const code = String(reason || "unknown").replace(/[^a-z0-9_:-]/gi, "").slice(0, 80) || "unknown";
+  return `predue_risk:${item?.id || "unknown"}:clock_repair_blocked:${code}:${due}`;
 }
 
 export function preDueDeskPayload(item, { nowMs = Date.now() } = {}) {
@@ -96,6 +116,23 @@ export function preDueDeskPayload(item, { nowMs = Date.now() } = {}) {
       kind: "predue_risk",
       record_id: item?.id || "",
       diagnosis: `#4038 pre-due 2h risk before tip. output=${item?.output || "?"} platform=${item?.platform || "?"} due=${item?.due || "?"} reasons=${(item?.reasons || []).join(",") || "none"} observed=${new Date(nowMs).toISOString()}. Clock-only risks auto-repair; this row needs human/heal reconciliation — do not fingerprint-allowlist by default.`,
+    },
+  };
+}
+
+export function preDueRepairBlockedDeskPayload(item, reason, { nowMs = Date.now() } = {}) {
+  const code = String(reason || "unknown");
+  return {
+    task_id: 1,
+    agent_id: 3,
+    type: "desk_incident",
+    payload: {
+      status: "open",
+      fingerprint: preDueRepairBlockedFingerprint(item, code),
+      class: "transient",
+      kind: "predue_risk",
+      record_id: item?.id || "",
+      diagnosis: `#4038 pre-due clock repair blocked before tip. output=${item?.output || "?"} platform=${item?.platform || "?"} due=${item?.due || "?"} reasons=${(item?.reasons || []).join(",") || "none"} gate=${code} observed=${new Date(nowMs).toISOString()}. Fix the gate (approval/provider evidence/CAS) so sync/rebook can keep the due; do not fingerprint-allowlist by default.`,
     },
   };
 }
@@ -118,6 +155,67 @@ export async function postPreDueDeskIncident(env, item, { fetchImpl = fetch, now
       error: String(error?.message || error).slice(0, 160),
     };
   }
+}
+
+export async function postPreDueRepairBlockedDeskIncident(env, item, reason, {
+  fetchImpl = fetch,
+  nowMs = Date.now(),
+} = {}) {
+  const endpoint = String(env?.TASKS_ACTIVITY_URL || "https://tasks.chicagoshining.com/agent-activity/log-event").replace(/\/$/, "");
+  const body = preDueRepairBlockedDeskPayload(item, reason, { nowMs });
+  try {
+    const res = await fetchImpl(endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { ok: !!res?.ok, status: res?.status || 0, fingerprint: body.payload.fingerprint };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      fingerprint: body.payload.fingerprint,
+      error: String(error?.message || error).slice(0, 160),
+    };
+  }
+}
+
+/** Durable once-per-fingerprint desk posts so every-minute ticks do not escalate. */
+export async function loadPredueDeskSent(bucket, nowMs = Date.now()) {
+  if (!bucket?.get) return { fingerprints: {} };
+  try {
+    const obj = await bucket.get(PREDUE_DESK_SENT_KEY);
+    if (!obj) return { fingerprints: {} };
+    const data = JSON.parse(await obj.text());
+    const raw = data?.fingerprints && typeof data.fingerprints === "object" ? data.fingerprints : {};
+    const fingerprints = {};
+    for (const [fp, iso] of Object.entries(raw)) {
+      const at = Date.parse(String(iso || ""));
+      if (!Number.isFinite(at) || nowMs - at > DESK_SENT_TTL_MS) continue;
+      if (typeof fp !== "string" || fp.length > 220) continue;
+      fingerprints[fp] = new Date(at).toISOString();
+    }
+    return { fingerprints };
+  } catch {
+    return { fingerprints: {} };
+  }
+}
+
+export async function rememberPredueDeskSent(bucket, prior, fingerprint, nowMs = Date.now()) {
+  if (!bucket?.put || typeof fingerprint !== "string" || !fingerprint) return false;
+  const fingerprints = { ...(prior?.fingerprints || {}) };
+  fingerprints[fingerprint] = new Date(nowMs).toISOString();
+  const ranked = Object.entries(fingerprints)
+    .sort((a, b) => Date.parse(b[1]) - Date.parse(a[1]))
+    .slice(0, DESK_SENT_MAX);
+  const body = {
+    version: 1,
+    updated_at: new Date(nowMs).toISOString(),
+    fingerprints: Object.fromEntries(ranked),
+  };
+  return !!await bucket.put(PREDUE_DESK_SENT_KEY, JSON.stringify(body), {
+    httpMetadata: { contentType: "application/json" },
+  });
 }
 
 function factoryApproval(entry) {
@@ -211,8 +309,32 @@ async function syncStudioClock(entry, { nowMs, rest }) {
 }
 
 export function preDueCommittedIds(result) {
-  if (!result || result.status !== "repaired") return [];
+  if (!result) return [];
+  if (Array.isArray(result.repaired) && result.repaired.length) {
+    return [...new Set(result.repaired
+      .map((row) => String(row?.output_record_id || ""))
+      .filter((id) => RECORD.test(id)))];
+  }
+  if (result.status !== "repaired") return [];
   return RECORD.test(String(result.output_record_id || "")) ? [result.output_record_id] : [];
+}
+
+async function ticketOnce(env, {
+  fingerprint,
+  deskSent,
+  nowMs,
+  ticket,
+  bucket,
+}) {
+  if (deskSent.fingerprints[fingerprint]) {
+    return { ok: true, fingerprint, skipped: true };
+  }
+  const desk = await ticket();
+  if (desk?.ok) {
+    await rememberPredueDeskSent(bucket, deskSent, fingerprint, nowMs);
+    deskSent.fingerprints[fingerprint] = new Date(nowMs).toISOString();
+  }
+  return { ...desk, skipped: false };
 }
 
 export async function runPreDueClockRebook(env, {
@@ -229,6 +351,8 @@ export async function runPreDueClockRebook(env, {
   sourceOk = () => studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env),
   healthy = () => true,
   ticket = (item, opts) => postPreDueDeskIncident(env, item, opts),
+  ticketBlocked = (item, reason, opts) => postPreDueRepairBlockedDeskIncident(env, item, reason, opts),
+  loadDeskSent = (bucket, nowMs) => loadPredueDeskSent(bucket, nowMs),
 } = {}) {
   if (!sourceOk() || !env?.STUDIO_MEDIA || !healthy()) {
     return { status: "unavailable", reason: "canonical_source_required", provider_calls: 0, output_writes: 0 };
@@ -237,47 +361,110 @@ export async function runPreDueClockRebook(env, {
     return { status: "unavailable", reason: "readiness_required", provider_calls: 0, output_writes: 0 };
   }
   const nowMs = now();
+  const deskSent = await loadDeskSent(env.STUDIO_MEDIA, nowMs);
   const ticketed = [];
+
   for (const item of readiness.items) {
     if (!preDueTicketOnlyEligible(item)) continue;
     if (preDueClockRepairEligible(item, nowMs)) continue;
-    const desk = await ticket(item, { nowMs });
-    ticketed.push({ id: item.id, fingerprint: desk.fingerprint, ok: desk.ok });
+    const fingerprint = preDueDeskFingerprint(item);
+    const desk = await ticketOnce(env, {
+      fingerprint,
+      deskSent,
+      nowMs,
+      bucket: env.STUDIO_MEDIA,
+      ticket: () => ticket(item, { nowMs }),
+    });
+    ticketed.push({
+      id: item.id,
+      fingerprint: desk.fingerprint || fingerprint,
+      ok: desk.ok,
+      skipped: !!desk.skipped,
+    });
   }
 
   const candidates = readiness.items
     .filter((item) => preDueClockRepairEligible(item, nowMs))
     .sort((a, b) => Date.parse(a.due) - Date.parse(b.due) || String(a.id).localeCompare(String(b.id)));
 
+  const repaired = [];
+  let syncs = 0;
+  let rebooks = 0;
+  let outputWrites = 0;
+  const blocked = [];
+
   for (const item of candidates) {
+    if (syncs >= PREDUE_CLOCK_SYNC_LIMIT && rebooks >= PREDUE_CLOCK_REBOOK_LIMIT) break;
     try {
       const booked = await lock(item.id, async () => {
         const entry = await read(item.id);
         const gate = preDueEntryRepairable(entry, nowMs);
-        if (!gate.ok) return { ok: false, reason: gate.reason };
+        if (!gate.ok) return { ok: false, reason: gate.reason, stage: "gate" };
         if (gate.mode === "sync_clock") {
+          if (syncs >= PREDUE_CLOCK_SYNC_LIMIT) return { ok: false, reason: "sync_budget", stage: "budget" };
           return syncStudioClock(entry, { nowMs, rest });
         }
+        if (rebooks >= PREDUE_CLOCK_REBOOK_LIMIT) return { ok: false, reason: "rebook_budget", stage: "budget" };
         const lane = await reservation(entry);
         return commitPreDueClockRepair(env, entry, lane, {
           nowMs, rest, atomic, timeZone: entry.profileTimeZone,
         });
       });
+
       if (booked?.ok) {
-        return {
-          status: "repaired",
+        const action = booked.action || (booked.kind === "predue_clock_sync" ? "sync_clock" : "rebook");
+        if (action === "sync_clock") syncs += 1;
+        else rebooks += 1;
+        outputWrites += booked.writes || 1;
+        repaired.push({
           output_record_id: item.id,
           scheduled_for: booked.scheduled_for,
-          action: booked.action || (booked.kind === "predue_clock_sync" ? "sync_clock" : "rebook"),
-          kind: booked.kind || "predue_clock_rebook",
-          provider_calls: 0,
-          output_writes: booked.writes || 1,
-          ticketed,
-        };
+          action,
+          kind: booked.kind || (action === "sync_clock" ? "predue_clock_sync" : "predue_clock_rebook"),
+        });
+        continue;
       }
+
+      const reason = booked?.reason || "repair_failed";
+      if (booked?.stage === "budget" || reason === "not_pre_due") continue;
+      const fingerprint = preDueRepairBlockedFingerprint(item, reason);
+      const desk = await ticketOnce(env, {
+        fingerprint,
+        deskSent,
+        nowMs,
+        bucket: env.STUDIO_MEDIA,
+        ticket: () => ticketBlocked(item, reason, { nowMs }),
+      });
+      blocked.push({
+        id: item.id,
+        reason,
+        fingerprint: desk.fingerprint || fingerprint,
+        ok: desk.ok,
+        skipped: !!desk.skipped,
+      });
+      ticketed.push(blocked[blocked.length - 1]);
     } catch {
       // try next candidate
     }
+  }
+
+  if (repaired.length) {
+    const first = repaired[0];
+    return {
+      status: "repaired",
+      output_record_id: first.output_record_id,
+      scheduled_for: first.scheduled_for,
+      action: first.action,
+      kind: first.kind,
+      repaired,
+      syncs,
+      rebooks,
+      provider_calls: 0,
+      output_writes: outputWrites,
+      ticketed,
+      blocked,
+      inspected: candidates.length,
+    };
   }
 
   return {
@@ -285,6 +472,10 @@ export async function runPreDueClockRebook(env, {
     provider_calls: 0,
     output_writes: 0,
     ticketed,
+    blocked,
+    repaired: [],
+    syncs: 0,
+    rebooks: 0,
     inspected: candidates.length,
   };
 }
