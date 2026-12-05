@@ -64,6 +64,18 @@ DECLARE r public.platform_outputs; altered public.platform_outputs; n int:=0;
 BEGIN
  FOR r IN SELECT * FROM public.platform_outputs WHERE output_number IN (11190,11194) LOOP
  n:=n+1;
+ -- #11190 was independently rebooked by existing outage MAE while retry remained disabled.
+ -- Do not admit a second reservation, or infer retry restoration from this receipt.
+ IF r.output_number=11190 AND r.error_messages->'SM_3159_Outage_MAE_Receipt'->>'state'='committed' THEN
+  IF r.airtable_record_id IS DISTINCT FROM 'recHAiu7VkP4VRiUI'
+   OR r.scheduled_post_date IS DISTINCT FROM '2027-02-13T00:30:00Z'::timestamptz
+   OR r.studio_scheduled_at IS DISTINCT FROM r.scheduled_post_date
+   OR r.error_messages->'SM_3159_Outage_MAE_Receipt'->>'reservation_id' IS DISTINCT FROM 'recHAiu7VkP4VRiUI::outage-mae-3159:recHAiu7VkP4VRiUI:2026-12-04T11:31:00+00:00'
+   OR r.error_messages->'SM_3159_Outage_MAE_Receipt'->>'fencing_generation' IS DISTINCT FROM '103'
+   OR public.studio_3096_released_story_retry_valid(r) IS DISTINCT FROM false
+  THEN RAISE EXCEPTION 'already rebooked output drifted or re-admitted'; END IF;
+  CONTINUE;
+ END IF;
  IF public.studio_3096_released_story_retry_valid(r) IS DISTINCT FROM true THEN RAISE EXCEPTION 'exact bound row not eligible %',r.output_number; END IF;
  altered:=r;altered.publish_hold_reason:='new hold';
  IF public.studio_3096_released_story_retry_valid(altered) IS DISTINCT FROM false THEN RAISE EXCEPTION 'new hold accepted'; END IF;
