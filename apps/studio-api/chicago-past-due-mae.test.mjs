@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  CHICAGO_PAST_DUE_IDS,
+  CHICAGO_PAST_DUE_RECEIPT,
+  chicagoPastDueMaeEvidence,
+  chicagoPastDueMaeQuery,
+} from "./chicago-past-due-mae.mjs";
+import { scheduleMissClass, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
+import { runExpiredHoldRebook } from "./schedule-miss-rebook.mjs";
+import { MIAMI_PAST_DUE_IDS } from "./miami-past-due-mae.mjs";
+
+const NOW = Date.parse("2026-12-05T18:30:00.000Z");
+const PROFILE = "recT2rbKX3MF7cVFU";
+const PROFILE_UUID = "3d0d5221-9e53-4513-972c-67b70963a97d";
+
+const FIXTURES = {
+  2485: {
+    rid: "recTaV6Xg4MkJCqwK", platform: "Instagram", type: "Instagram Reel",
+    content: "recdVc94z0qkDcMmp", due: "2026-11-26T04:25:00.000Z",
+    dispatch: "2026-11-13T00:41:23.587Z",
+    final: "https://drive.google.com/file/d/1yzbAiVZ8wc-8ecvS31D-DErJS7WqqigG/view",
+    kick: 1, note: "overdue-rescue: skipped: publish_status_not_ready",
+    status: "Ready to Publish",
+  },
+  2059: {
+    rid: "recaTOH5IlXi9xdbh", platform: "Instagram", type: "Instagram Story",
+    content: "recOpA3EJldubRVE0", due: "2026-11-28T09:31:00.000Z",
+    dispatch: "2026-11-13T01:50:36.269Z",
+    final: "https://drive.google.com/file/d/1gwQPxhYCOOoIugA9qK-8jTrH5R-EOZ25/view",
+    kick: 1, note: "overdue-rescue: skipped: publish_status_not_ready",
+    status: "Ready to Publish",
+  },
+  4869: {
+    rid: "recHCEthuFv2vyqvu", platform: "YouTube", type: "YouTube Short",
+    content: "reccuHpJ8PKC2pQDp", due: "2026-11-29T09:31:00.000Z",
+    dispatch: "2026-11-13T00:41:04.322Z",
+    final: "https://drive.google.com/file/d/1VPVzm-yucryfq2iGAlv8zefiIpwbS9Wm/view",
+    kick: 2, note: "overdue-rescue: skipped: youtube_stage_not_yt2",
+    status: "Publishing",
+  },
+  5414: {
+    rid: "recxkfrJVk9S0ueaA", platform: "Instagram", type: "Instagram Reel",
+    content: "recjWl0Ez3Ooysjpv", due: "2026-11-29T09:31:00.000Z",
+    dispatch: "2026-11-13T01:50:41.002Z",
+    final: "https://drive.google.com/file/d/1EmJGIsEE-wQ83i31Da5FOQtLgXWcT8-p/view",
+    kick: 2, note: "overdue-rescue: skipped: publish_status_not_ready",
+    status: "Ready to Publish",
+  },
+  3519: {
+    rid: "recKVaCmYRozKBrx9", platform: "Facebook", type: "Facebook Reel",
+    content: "recCNTO8EXkzdDzLR", due: "2026-11-30T04:06:00.000Z",
+    dispatch: "2026-11-13T00:43:36.709Z",
+    final: "https://drive.google.com/file/d/1Hv0BgFlJTp4qP4xDKA-4AEmUIq_sHs2K/view",
+    kick: 2, note: "overdue-rescue: skipped: slideshow_status_not_ready",
+    status: "Ready to Publish",
+  },
+  5415: {
+    rid: "reca3M6smtxmq5oO3", platform: "Instagram", type: "Instagram Story",
+    content: "recjWl0Ez3Ooysjpv", due: "2026-12-04T09:31:00.000Z",
+    dispatch: "2026-11-13T01:56:17.508Z",
+    final: "https://drive.google.com/file/d/1lktupqh-TF-EMOG2Diim5k-wfx-Q9DrQ/view",
+    kick: 2, note: "overdue-rescue: skipped: publish_status_not_ready",
+    status: "Ready to Publish",
+  },
+};
+
+function entryFor(n, overrides = {}) {
+  const x = FIXTURES[n];
+  const bag = {
+    Studio_Publish_Dispatch_Count: x.kick,
+    Studio_Publish_Dispatch_At: x.dispatch,
+    Studio_Publish_Dispatch_Note: x.note,
+  };
+  const row = {
+    id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    airtable_record_id: x.rid,
+    output_number: n,
+    platform: x.platform,
+    platform_output_type: x.type,
+    content_item_airtable_id: x.content,
+    content_profile_id: PROFILE_UUID,
+    render_status: "Rendered",
+    final_file_url: x.final,
+    do_not_publish: false,
+    auto_publish_enabled: true,
+    publish_method: "Automated",
+    review_status: "Approved",
+    output_status: "Approved for Publishing",
+    publish_status: x.status,
+    scheduled_post_date: x.due,
+    studio_scheduled_at: x.due,
+    updated_at: "2026-12-04T18:00:00.000Z",
+    publish_hold_reason: null,
+    error_messages: bag,
+    ...overrides.row,
+  };
+  return {
+    profileId: PROFILE,
+    profileUuid: PROFILE_UUID,
+    profileTimeZone: "America/Chicago",
+    record: { id: x.rid, fields: { ...bag, ...(overrides.fields || {}) } },
+    row,
+  };
+}
+
+test("exact Chicago Past Due fingerprints are eligible for schedule-miss", () => {
+  for (const n of [2485, 2059, 4869, 5414, 3519, 5415]) {
+    const entry = entryFor(n);
+    const evidence = chicagoPastDueMaeEvidence(entry, NOW);
+    assert.equal(evidence?.kind, "chicago_allowlisted", String(n));
+    assert.equal(evidence.reset_publish_status, n === 4869, String(n));
+    const miss = scheduleMissClass(entry, NOW);
+    assert.equal(miss.ok, true, String(n));
+    assert.equal(miss.kind, "chicago_past_due_allowlist", String(n));
+    assert.equal(miss.approval.kind, "chicago_allowlisted", String(n));
+  }
+});
+
+test("remote identity or note drift blocks the Chicago allowlist", () => {
+  const remote = entryFor(2485);
+  remote.row.error_messages.Instagram_Reel_Container_ID = "1789";
+  assert.equal(chicagoPastDueMaeEvidence(remote, NOW), null);
+  assert.equal(scheduleMissClass(remote, NOW).reason, "provider_attempt_requires_reconciliation");
+
+  const drifted = entryFor(5414, {
+    fields: { Studio_Publish_Dispatch_Note: "overdue-rescue: skipped: scheduled-hold" },
+  });
+  drifted.row.error_messages.Studio_Publish_Dispatch_Note = "overdue-rescue: skipped: scheduled-hold";
+  assert.equal(chicagoPastDueMaeEvidence(drifted, NOW), null);
+
+  const review = entryFor(2059, {
+    fields: { Review_Decision_At: "2026-11-01T00:00:00.000Z" },
+  });
+  review.row.error_messages.Review_Decision_At = "2026-11-01T00:00:00.000Z";
+  assert.equal(chicagoPastDueMaeEvidence(review, NOW), null);
+});
+
+test("commitScheduleMiss resets Publishing Short 4869 and clears kick", async () => {
+  const entry = entryFor(4869);
+  const writes = [];
+  const lane = {
+    ok: true,
+    lane: { content_profile_id: PROFILE, platform: "youtube" },
+    recent_reservations: [],
+    lock: { owner_operation_id: null, state: "Released" },
+  };
+  const booked = await commitScheduleMiss({}, entry, lane, {
+    nowMs: NOW,
+    rest: async (query, options) => {
+      if (options?.method === "PATCH") {
+        writes.push(options.body);
+        return [{ ...entry.row, ...options.body, error_messages: options.body.error_messages }];
+      }
+      if (String(query).includes("scheduled_post_date=gt.")) return [];
+      if (String(query).includes("select=id,airtable_record_id")) {
+        const body = writes[writes.length - 1];
+        return [{
+          id: entry.row.id,
+          airtable_record_id: entry.row.airtable_record_id,
+          scheduled_post_date: body.scheduled_post_date,
+          studio_scheduled_at: body.studio_scheduled_at,
+          youtube_scheduled_publish_at: body.youtube_scheduled_publish_at,
+          published_at: null,
+          platform_post_url: null,
+          publish_status: body.publish_status,
+          publish_hold_reason: null,
+          publish_hold_set_at: null,
+          error_messages: body.error_messages,
+        }];
+      }
+      return [];
+    },
+    atomic: async (_env, _op, callbacks) => {
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      const written = await callbacks.write(plan);
+      await callbacks.verify(written, plan);
+      return { ok: true };
+    },
+  });
+  assert.equal(booked.ok, true);
+  assert.equal(booked.kind, "chicago_past_due_allowlist");
+  assert.equal(writes[0].publish_status, "Ready to Schedule");
+  assert.equal(writes[0].error_messages.Studio_Publish_Dispatch_Count, 0);
+  assert.equal(writes[0].error_messages.Studio_Publish_Dispatch_Note, "");
+  assert.equal(writes[0].error_messages[CHICAGO_PAST_DUE_RECEIPT].state, "committed");
+  assert.equal(
+    writes[0].error_messages[CHICAGO_PAST_DUE_RECEIPT].owner_directive,
+    "owner_chat_resolve_chicago_past_due_2026-12-05",
+  );
+  assert.equal(writes[0].error_messages[CHICAGO_PAST_DUE_RECEIPT].original_dispatch_count, 2);
+  assert.ok(Date.parse(writes[0].scheduled_post_date) > NOW);
+  assert.ok(Date.parse(writes[0].youtube_scheduled_publish_at) > NOW);
+});
+
+test("schedule-miss cron prefers Chicago Past Due before Miami/NYC/galleries", async () => {
+  const current = entryFor(2485);
+  let saved = null;
+  let miamiSeen = false;
+  let nycSeen = false;
+  let gallerySeen = false;
+  const result = await runExpiredHoldRebook({ STUDIO_MEDIA: {} }, {
+    now: () => NOW,
+    sourceOk: () => true,
+    rest: async (query, options) => {
+      if (options?.method === "PATCH") {
+        saved = { ...current.row, ...options.body, error_messages: options.body.error_messages };
+        return [saved];
+      }
+      if (String(query).includes("select=id,airtable_record_id")) {
+        return [{
+          id: current.row.id,
+          airtable_record_id: current.row.airtable_record_id,
+          scheduled_post_date: saved.scheduled_post_date,
+          studio_scheduled_at: saved.studio_scheduled_at,
+          published_at: null,
+          platform_post_url: null,
+          publish_status: saved.publish_status || "Ready to Publish",
+          publish_hold_reason: null,
+          publish_hold_set_at: null,
+          error_messages: saved.error_messages,
+        }];
+      }
+      if (String(query).includes("held%20until") || String(query).includes("scheduled-hold")) return [];
+      if (String(query).includes("airtable_record_id=in.") && CHICAGO_PAST_DUE_IDS.every((id) => String(query).includes(id))) {
+        return [{ airtable_record_id: "recTaV6Xg4MkJCqwK" }];
+      }
+      if (String(query).includes("airtable_record_id=in.") && MIAMI_PAST_DUE_IDS.every((id) => String(query).includes(id))) {
+        miamiSeen = true;
+        return [{ airtable_record_id: "recNcPJ2XnzJq7Zo2" }];
+      }
+      if (String(query).includes("airtable_record_id=in.") && String(query).includes("recZ4N4wlmbX4AIOa")) {
+        nycSeen = true;
+        return [{ airtable_record_id: "recZ4N4wlmbX4AIOa" }];
+      }
+      if (String(query).includes("Native%20Photo%20Route")) {
+        gallerySeen = true;
+        return [{ airtable_record_id: "recGALLERYXXXXXXX" }];
+      }
+      return [];
+    },
+    read: async () => current,
+    lock: async (_id, fn) => fn(),
+    reservation: async () => ({
+      ok: true,
+      lane: { content_profile_id: PROFILE, platform: "instagram" },
+      recent_reservations: [],
+      lock: { owner_operation_id: null, state: "Released" },
+    }),
+    atomic: async (_env, args, callbacks) => {
+      assert.equal(args.operation_id, "chicago-past-due:recTaV6Xg4MkJCqwK");
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      const written = await callbacks.write(plan);
+      await callbacks.verify(written, plan);
+      return { ok: true };
+    },
+  });
+  assert.equal(result.status, "reservation_committed");
+  assert.equal(result.kind, "chicago_past_due_allowlist");
+  assert.equal(result.output_record_id, "recTaV6Xg4MkJCqwK");
+  assert.equal(result.batch?.length, 1);
+  assert.equal(miamiSeen, false);
+  assert.equal(nycSeen, false);
+  assert.equal(gallerySeen, false);
+  assert.ok(chicagoPastDueMaeQuery(NOW).includes("recTaV6Xg4MkJCqwK"));
+  assert.equal(CHICAGO_PAST_DUE_IDS.length, 6);
+});

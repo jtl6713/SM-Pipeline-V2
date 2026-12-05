@@ -11,6 +11,7 @@ import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction
 import { HISTORICAL_RECEIPT } from "./historical-backlog-mae.mjs";
 import { NYC_AMBIGUOUS_DISPATCH_RECEIPT, nycAmbiguousDispatchEvidence } from "./nyc-ambiguous-dispatch-mae.mjs";
 import { MIAMI_PAST_DUE_RECEIPT, miamiPastDueMaeEvidence } from "./miami-past-due-mae.mjs";
+import { CHICAGO_PAST_DUE_RECEIPT, chicagoPastDueMaeEvidence } from "./chicago-past-due-mae.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
@@ -112,7 +113,12 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
   const due = Date.parse(String(row.scheduled_post_date));
   if (!Number.isFinite(nowMs) || due > nowMs) return { ok: false, reason: "not_due" };
   // Owner-directed exact allowlists run before the generic hold/provider gate so
-  // released Metromover authority text and Publishing-stuck Little Havana can MAE.
+  // released Metromover authority text, Publishing-stuck Little Havana, and the
+  // Chicago overdue-rescue skip batch can MAE without provider replay.
+  const chicago = chicagoPastDueMaeEvidence(entry, nowMs);
+  if (chicago) {
+    return { ok: true, kind: "chicago_past_due_allowlist", due, approval: chicago };
+  }
   const miami = miamiPastDueMaeEvidence(entry, nowMs);
   if (miami) {
     return { ok: true, kind: "miami_past_due_allowlist", due, approval: miami };
@@ -208,14 +214,17 @@ async function bookNextSlot(env, entry, lane, {
   const row = entry.row;
   const zone = maeNormalizeTimeZone(timeZone || entry.profileTimeZone);
   const proof = approval?.receipt && (approval.kind === "factory" || approval.kind === "historical"
-    || approval.kind === "allowlisted" || approval.kind === "miami_allowlisted")
+    || approval.kind === "allowlisted" || approval.kind === "miami_allowlisted"
+    || approval.kind === "chicago_allowlisted")
     ? approval
     : null;
   if (!proof) return { ok: false, reason: "approval_unverified", provider_calls: 0, writes: 0 };
   const receipt = proof.receipt;
-  const clearDispatch = clearHold || proof.kind === "allowlisted" || proof.kind === "miami_allowlisted";
+  const clearDispatch = clearHold || proof.kind === "allowlisted" || proof.kind === "miami_allowlisted"
+    || proof.kind === "chicago_allowlisted";
   const clearStaleHold = proof.kind === "miami_allowlisted" && proof.clear_stale_hold === true;
-  const resetPublishStatus = proof.kind === "miami_allowlisted" && proof.reset_publish_status === true;
+  const resetPublishStatus = (proof.kind === "miami_allowlisted" || proof.kind === "chicago_allowlisted")
+    && proof.reset_publish_status === true;
   let selected = "";
   try {
     const result = await atomic(env, {
@@ -273,6 +282,16 @@ async function bookNextSlot(env, entry, lane, {
                     }
                     : {}),
                 }
+                : proof.kind === "chicago_allowlisted"
+                  ? {
+                    [CHICAGO_PAST_DUE_RECEIPT]: {
+                      ...receipt,
+                      state: "committed",
+                      scheduled_for: plan.selectedIso,
+                      time_zone: zone,
+                      planned_at: new Date(nowMs).toISOString(),
+                    },
+                  }
                 : {
                   [NYC_AMBIGUOUS_DISPATCH_RECEIPT]: {
                     ...receipt,
@@ -346,6 +365,14 @@ async function bookNextSlot(env, entry, lane, {
             throw new Error("schedule_miss_hold_uncleared");
           if (resetPublishStatus && source.publish_status !== "Ready to Schedule")
             throw new Error("schedule_miss_publish_status");
+        } else if (proof.kind === "chicago_allowlisted") {
+          const savedAllow = source.error_messages?.[CHICAGO_PAST_DUE_RECEIPT];
+          if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
+          if (Date.parse(savedAllow?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
+          if (savedAllow.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
+          if (savedAllow.owner_directive !== receipt.owner_directive) throw new Error("schedule_miss_actor_changed");
+          if (resetPublishStatus && source.publish_status !== "Ready to Schedule")
+            throw new Error("schedule_miss_publish_status");
         } else {
           const savedAllow = source.error_messages?.[NYC_AMBIGUOUS_DISPATCH_RECEIPT];
           if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
@@ -365,7 +392,9 @@ async function bookNextSlot(env, entry, lane, {
       return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
     }
     if (!selected || Date.parse(selected) <= nowMs) return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
-    const kind = proof.kind === "miami_allowlisted"
+    const kind = proof.kind === "chicago_allowlisted"
+      ? "chicago_past_due_allowlist"
+      : proof.kind === "miami_allowlisted"
       ? "miami_past_due_allowlist"
       : proof.kind === "allowlisted"
         ? "ambiguous_dispatch_allowlist"
@@ -396,6 +425,8 @@ export async function commitScheduleMiss(env, entry, lane, {
   if (!miss.ok) return { ok: false, reason: miss.reason, provider_calls: 0, writes: 0 };
   const operationPrefix = miss.kind === "expired_hold"
     ? "expired-hold:"
+    : miss.kind === "chicago_past_due_allowlist"
+      ? "chicago-past-due:"
     : miss.kind === "miami_past_due_allowlist"
       ? "miami-past-due:"
       : miss.kind === "ambiguous_dispatch_allowlist"
@@ -405,7 +436,8 @@ export async function commitScheduleMiss(env, entry, lane, {
     nowMs, rest, atomic, timeZone, dueMs: miss.due,
     clearHold: miss.kind === "expired_hold"
       || miss.kind === "ambiguous_dispatch_allowlist"
-      || miss.kind === "miami_past_due_allowlist",
+      || miss.kind === "miami_past_due_allowlist"
+      || miss.kind === "chicago_past_due_allowlist",
     approval: miss.approval,
     operationId: operationPrefix + entry.row.airtable_record_id,
   });
