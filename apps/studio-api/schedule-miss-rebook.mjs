@@ -66,7 +66,11 @@ export function unreservedGalleryQuery(nowMs) {
     + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=8";
 }
 
-/** #4038 soft-scratch Past Due tips: attempt stamps with no remotes (Stories/YT). */
+/**
+ * #4038 soft-scratch Past Due tips (Stories/YT). Discover attempt/dispatch
+ * stamps OR schedule-only notes (`held until` / `youtube_handoff_not_due`).
+ * tryBook still fail-closes on remotes/provider evidence.
+ */
 export function softScratchTipQuery(nowMs) {
   const due = encodeURIComponent(new Date(nowMs).toISOString());
   const from = encodeURIComponent(new Date(nowMs - 48 * 3600000).toISOString());
@@ -77,7 +81,11 @@ export function softScratchTipQuery(nowMs) {
     + "&scheduled_post_date=gt." + from
     + "&scheduled_post_date=lte." + due
     + "&platform_output_type=in.(" + types + ")"
-    + "&or=(error_messages->>Publish_Attempt_Count.gt.0,error_messages->>Studio_Publish_Dispatch_Count.gt.0)"
+    + "&or=(error_messages->>Publish_Attempt_Count.gt.0"
+    + ",error_messages->>Studio_Publish_Dispatch_Count.gt.0"
+    + ",error_messages->>Studio_Publish_Dispatch_Note.like." + encodeURIComponent('"held until*"')
+    + ",error_messages->>Studio_Publish_Dispatch_Note.like." + encodeURIComponent('"*youtube_handoff_not_due*"')
+    + ")"
     + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=8";
 }
 

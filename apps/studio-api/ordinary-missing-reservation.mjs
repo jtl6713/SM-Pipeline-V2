@@ -90,10 +90,14 @@ function providerEvidence(entry) {
   return false;
 }
 
+/** Publisher skip that is schedule-only (not a Graph/webhook attempt). */
+const YOUTUBE_HANDOFF_SKIP = /^skipped:\s*youtube_handoff_not_due\b/i;
+
 /**
  * #4038: Past Due tip with soft attempt/dispatch stamps and no remotes.
  * Schedule-only MAE (clears soft scratch) — never provider replay.
- * Proven: Miami/NYC IG Stories 7265/7697 + YT 7198/7702 soft-attempt tips.
+ * Proven Home tip set: Miami 7265 Story (`held until` expired) + 7198 YT
+ * (`skipped: youtube_handoff_not_due`); NYC 7697 Story + 7702 YT.
  */
 export function softScratchTipEvidence(entry, nowMs = Date.now()) {
   const row = entry?.row;
@@ -104,11 +108,21 @@ export function softScratchTipEvidence(entry, nowMs = Date.now()) {
   if (nowMs - due > 48 * 3600000) return false;
   if (hardRemoteEvidence(entry)) return false;
   const note = noteOf(entry);
-  if (PROVIDER_NOTE.test(note) || HOLD_NOTE.test(note)) return false;
+  if (PROVIDER_NOTE.test(note)) return false;
   const attempts = countOf(entry, "Publish_Attempt_Count");
   if (attempts < 0 || attempts > 3) return false;
   const dispatchCount = countOf(entry, "Studio_Publish_Dispatch_Count");
   const dispatchAt = entry?.record?.fields?.Studio_Publish_Dispatch_At || bagOf(entry).Studio_Publish_Dispatch_At;
+  if (HOLD_NOTE.test(note)) {
+    // Open scheduled-hold must stay held. Expired held-until with Publish_Attempt
+    // stamps (Stories 7265/7697) is soft-scratch MAE; virgin expired holds
+    // (dispatch-count-only helper stamps) stay on the expired_hold path.
+    const hold = HOLD_NOTE.exec(note);
+    const heldAt = hold?.[1] ? Date.parse(hold[1]) : due;
+    if (!Number.isFinite(heldAt) || heldAt > nowMs) return false;
+    return attempts > 0;
+  }
+  if (YOUTUBE_HANDOFF_SKIP.test(note)) return true;
   if (attempts === 0 && dispatchCount === 0 && !note && !present(dispatchAt)) return false;
   return true;
 }

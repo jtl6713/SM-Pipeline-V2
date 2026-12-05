@@ -104,6 +104,12 @@ OTHER_EXACT_POWERSHELL_GUARDS = {
         "foreach($bad in @('-Method Post','-Method Patch','-Method Put','-Method Delete','/media_publish','__AIRT_HOST__','/stages/ap1_igs','Publish_Retry_Eligible=true')){",
         "if($s.Contains($bad)){throw ('mutating_operation_found: '+$bad)}",
     ),
+    # #4050 finish-only static guard: upload_phase=''…'' escapes keep the
+    # generic foreach parser from matching; pin the exact negative-token line.
+    ".github/workflows/issue4038-11011-facebook-finish-only.yml": (
+        "foreach($bad in @('-Method Put','-Method Delete','/photos','/media_publish','__AIRT_HOST__','Write-Output $secret','Write-Host $secret','upload_phase=''start''','upload_phase=''transfer''','rupload.facebook.com')){",
+        "if($src.Contains($bad)){throw 'provider_write_or_unsafe_operation_prohibited'}",
+    ),
 
 }
 
