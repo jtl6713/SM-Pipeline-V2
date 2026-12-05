@@ -95,11 +95,14 @@ function chicagoReconciledMove(x,lane){
  // clear active.owner_operation_id while preserving Reconciled identity.
  // Live Facebook 11130 kept authoritative_iso only on recovery_probe after
  // reconcile; accept that probe (or previous_iso) when it still matches the slot.
+ // content_item_id may be omitted from some status projections; the exact
+ // interrupted reservation id + prior ledger still bind the Content Item.
  const authoritative=a?.authoritative_iso||a?.recovery_probe?.authoritative_iso||a?.previous_iso;
  return !!z&&chicagoPriorMatches(x,lane)&&!lane.quarantine&&l?.state==="Released"&&!l.owner_operation_id&&l.external_commit_possible===false&&
     a?.state==="Reconciled"&&a.committed===false&&a.reservation_id===scheduleReservationId(x.rid,interruptedOp(x))&&
     (a.owner_operation_id===recoveryOp(x)||a.owner_operation_id==null)&&
-    a.fencing_generation===l.fencing_generation&&a.fencing_generation>z.generation&&a.platform_output_record_id===x.rid&&a.content_item_id===x.item&&same(authoritative,x.slot)&&same(a.previous_iso,x.slot)&&same(a.selected_iso,z.selected);
+    a.fencing_generation===l.fencing_generation&&a.fencing_generation>z.generation&&a.platform_output_record_id===x.rid&&
+    (!a.content_item_id||a.content_item_id===x.item)&&same(authoritative,x.slot)&&same(a.previous_iso,x.slot)&&same(a.selected_iso,z.selected);
 }
 export async function reconcileChicagoGalleryQuarantine(env,id,{now=Date.now}={},deps={}){
  const x=scope.get(id);if(!x||!CHICAGO_INTERRUPTED.has(id))return skip(x,"chicago_gallery_outside_scope");
@@ -279,7 +282,13 @@ export async function recoverGalleryExpiredMae(env,id,{horizonDays,now=Date.now}
        for(const other of occupied_reservations){if(other.platform_output_record_id===id)continue;const t=ms(other.scheduled_iso);
          if(!Number.isFinite(t))throw Error("gallery_expired_ledger_occupancy_invalid");occupied.push(t);
          if(maeScheduleLaneKey(x.platform,other.output_type)===key)lane.push(t);}
-       const pick=maeScheduleNextSlot({timeZone:x.tz,now:new Date(at),horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
+       // Reuse the already-selected future iso from a released Reconciled move
+       // (live 11130 → 2026-12-29) instead of searching MAE again.
+       const live=await readLane(),active=live?.active_reservation;
+       const reconciledIso=chicagoReconciledMove(x,live)&&Number.isFinite(ms(active?.selected_iso))&&ms(active.selected_iso)>at+HISTORICAL_MAE_RECOVERY_LEAD_MS&&
+         !maeScheduleConflicts(ms(active.selected_iso),lane)&&!maeScheduleConflicts(ms(active.selected_iso),occupied)
+         ?active.selected_iso:null;
+       const pick=reconciledIso?{ok:true,iso:reconciledIso}:maeScheduleNextSlot({timeZone:x.tz,now:new Date(at),horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
        if(!pick.ok||ms(pick.iso)<=at+HISTORICAL_MAE_RECOVERY_LEAD_MS||token?.platform_output_record_id!==id||
          token.owner_operation_id!==op(x)||reservation_id!==scheduleReservationId(id,op(x))||!Number.isSafeInteger(fencing_generation)||fencing_generation<1)
          throw Error("gallery_expired_reservation_unverified");

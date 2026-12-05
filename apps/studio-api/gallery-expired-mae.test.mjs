@@ -153,6 +153,12 @@ test("Chicago exact interrupted move admits only fenced no-commit probe with ori
  assert.equal(galleryExpiredPrior(e,recovered).reservation_id,lane.recent_reservations[0].reservation_id);
  recovered.active_reservation.authoritative_iso=null;recovered.active_reservation.recovery_probe={observation:"not_committed",authoritative_iso:x.slot};
  assert.equal(galleryExpiredPrior(e,recovered).reservation_id,lane.recent_reservations[0].reservation_id);
+ // Live Facebook 11130 status projections omit content_item_id after reconcile.
+ recovered.active_reservation.content_item_id=null;
+ assert.equal(galleryExpiredPrior(e,recovered).reservation_id,lane.recent_reservations[0].reservation_id);
+ recovered.active_reservation.content_item_id="wrong";
+ assert.equal(galleryExpiredPrior(e,recovered),null);
+ recovered.active_reservation.content_item_id=x.item;
  recovered.active_reservation.authoritative_iso=a.selected_iso;recovered.active_reservation.recovery_probe=null;assert.equal(galleryExpiredPrior(e,recovered),null);
 });
 
