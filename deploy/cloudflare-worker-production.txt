@@ -2003,3 +2003,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 protected release #3999 (214878e34f93871cdab04382b169bc137ae6d247, 7/7 CI green). Exclude exact Chicago #11129/#11130 from competing ordinary gallery scheduler; preserve exact prior ledger and settle/lease/fence safeguards during re-reconciliation. No direct date or provider writes.
 
 2026-12-05 UTC — #3096 release #4002 (a5146158121d9b0c15a35fe398a10c22233034d5, 24/24 CI green). Exact existing Chicago Story #9698 owner accepts measured five-second media as-is; no new render, preserve main #9697 dependency and all qualification/MAE/provider guards.
+
+2026-12-05 UTC — #3096 protected release #4004 (3e96f21880261786e36441334525d359361b8a52, 23/23 CI passed): prioritize final Chicago gallery pair in existing atomic MAE recovery tick; preserve all guards and single writer. Verify exact three live receipts and Home exit.
