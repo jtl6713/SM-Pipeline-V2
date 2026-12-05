@@ -1982,3 +1982,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 
 2026-12-05 UTC — Deploy Worker 0.10.1090-postqual-cron-selection. #3096: select the exact original outage quarantine through the existing full reconciliation probe after historical qualification; preserve two-observation fencing, immutable tick ownership and no provider calls.
 2026-12-05 UTC — Deploy Worker 0.10.1091-schedule-miss-rebook. Expired scheduled holds and unreserved carousels or photo sets are booked onto the next verified slot. Failed webhooks and other provider dispatch notes are not resent.
+
+2026-12-05 UTC — #3096 exact legacy Story companion scheduling: canonical main identity and verified future clock read under existing atomic platform lane; reserve after main within verified horizon. Exact #5727/#5730/#10666 only. No provider replay, preserve original approvals and link dependency.

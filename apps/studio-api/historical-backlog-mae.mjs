@@ -223,6 +223,34 @@ function originalPriorityWindow(msValue,zone){
  const minutes=s=>{const [h,m]=s.split(":").map(Number);return h*60+m;};
  return MAE_PRIORITY_SCHEDULE_WINDOWS.some(w=>{const [from,to]=w.split("-").map(minutes);return minute>=from&&minute<=to;});
 }
+// These approved legacy companion Stories explicitly require their main post.
+// Read the matching main from canonical Supabase under the same platform lane.
+// A reservation can follow the main slot; it is not proof of the public link.
+const historicalCompanionScope=new Map([
+ ["recZgLcR5l5kRyfCQ",["recNq5PSnwtUw4JPU","Instagram","recOn3KJSaUJ9EsJH"]],
+ ["recbqWwoSW5uJx2BK",["recwtxxtozS2m7Fhe","Facebook","recOn3KJSaUJ9EsJH"]],
+ ["recEKHTkZGNeZcPQl",["recdWF4TeFQjPui5U","Instagram","recKaL0AZjd9ykK1r"]]
+]);
+export function historicalCompanionMainId(row){return historicalCompanionScope.get(row?.airtable_record_id)?.[0]||null;}
+export function historicalCompanionFloor(row,main,nowMs){
+ const s=historicalCompanionScope.get(row?.airtable_record_id);
+ if(!s)return {ok:true,minimumMs:nowMs};
+ if(row.platform!==s[1]||row.platform_output_type!==s[1]+" Story"||row.content_item_airtable_id!==s[2]||
+    !String(row.error_messages?.Output_Notes||"").includes("After the matching "+s[1]+" main post is live, attach that post URL as the Story link.")||
+    main?.airtable_record_id!==s[0]||main.platform!==s[1]||main.platform_output_type!==s[1]+" Reel"||
+    main.content_item_airtable_id!==s[2]||main.content_profile_id!==row.content_profile_id)
+   return deny("historical_companion_main_identity_unverified");
+ if(main.published_at&&main.platform_post_url&&main.publish_status==="Published"&&Number.isFinite(ms(main.published_at)))
+   return {ok:true,minimumMs:Math.max(nowMs,ms(main.published_at)+600000)};
+ if(main.published_at||main.platform_post_url||main.review_status!=="Approved"||main.output_status!=="Approved for Publishing"||
+    main.do_not_publish!==false||main.auto_publish_enabled!==true||main.publish_hold_reason||
+    !["Ready to Schedule","Ready to Publish"].includes(main.publish_status)||
+    !Number.isFinite(ms(main.scheduled_post_date))||ms(main.scheduled_post_date)<=nowMs||
+    ms(main.scheduled_post_date)!==ms(main.studio_scheduled_at))
+   return deny("historical_companion_main_future_slot_unverified");
+ return {ok:true,minimumMs:Math.max(nowMs,ms(main.scheduled_post_date)+600000)};
+}
+
 export function planHistoricalMae(entry,ctx){
  const e=historicalEvidence(entry,ctx?.nowMs);if(!e.ok)return e;
  const {nowMs,timeZone,horizonDays,laneOccupiedMs,platformOccupiedMs,occupancyComplete}=ctx;
@@ -233,6 +261,8 @@ export function planHistoricalMae(entry,ctx){
  const preventive=isPreDueQualification(e.proof), original=ms(e.proof.original_scheduled_at);
  // The caller has already validated the active shared MAE horizon (1–90).
  const horizon=horizonDays;
+ const companion=historicalCompanionFloor(entry.row,ctx.companionMain,nowMs);if(!companion.ok)return companion;
+ const planningNow=Math.max(nowMs,companion.minimumMs);
  // Reserve the original slot only with sufficient lead and no competing occupancy.
  const keep=preventive&&original>nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS&&
    original<=nowMs+horizon*86400000&&(ctx.priorReservationVerified===true||originalPriorityWindow(original,timeZone))&&
@@ -240,9 +270,9 @@ export function planHistoricalMae(entry,ctx){
    !maeScheduleConflicts(original,laneOccupiedMs);
  // Existing committed occupancy may only be repaired in place; never move it.
  if(preventive&&ctx.priorReservationVerified===true&&!keep)return deny("predue_prior_slot_conflict_or_expired");
- const pick=keep?{ok:true,iso:new Date(original).toISOString()}:maeScheduleNextSlot({now:new Date(preventive?Math.max(nowMs,original-HISTORICAL_MAE_RECOVERY_LEAD_MS):nowMs),timeZone,horizonDays:horizon,laneOccupiedMs,platformOccupiedMs,
+ const pick=keep?{ok:true,iso:new Date(original).toISOString()}:maeScheduleNextSlot({now:new Date(preventive?Math.max(planningNow,original-HISTORICAL_MAE_RECOVERY_LEAD_MS):planningNow),timeZone,horizonDays:horizon,laneOccupiedMs,platformOccupiedMs,
    leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
- if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS||
+ if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS||ms(pick.iso)<companion.minimumMs||(historicalCompanionMainId(entry.row)&&ms(pick.iso)>nowMs+horizon*86400000)||
    (preventive&&(ms(pick.iso)<original||ms(pick.iso)>nowMs+horizon*86400000)))return deny("historical_no_future_mae_capacity");
  return {ok:true,scheduled_for:pick.iso,receipt:{...(preventive?{version:PREDUE_RECEIPT_VERSION,authorization_scope:PREDUE_AUTHORIZATION}:{version:"3096-historical-mae-v1",authorization_comment:HISTORICAL_AUTHORIZATION}),
    output_record_id:entry.row.airtable_record_id,profile_record_id:entry.profileId,platform:entry.row.platform,

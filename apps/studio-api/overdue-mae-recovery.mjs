@@ -9,7 +9,7 @@ import {AUDIO_SEVEN_SCOPE,audioSevenEntry,audioSevenLaneAvailable,recoverAudioSe
 import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
 import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
-import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,historicalLegacyFbSentinel,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION } from "./historical-backlog-mae.mjs";
+import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,historicalLegacyFbSentinel,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION,historicalCompanionMainId } from "./historical-backlog-mae.mjs";
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
 import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -342,7 +342,14 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
             occupiedKeys.add(key);occupied.push(t);
             if(maeScheduleLaneKey(original.platform,other.output_type)===laneKey)lane.push(t);
           }
-          const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete,priorReservationVerified:preventive&&priorReservation!==null&&predue_prior_verified===true};
+          const companionId=historicalBacklog?historicalCompanionMainId(original):null;
+          let companionMain=null;
+          if(companionId){
+            const matching=await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(companionId)+"&select=airtable_record_id,platform,platform_output_type,content_item_airtable_id,content_profile_id,published_at,platform_post_url,publish_status,review_status,output_status,do_not_publish,auto_publish_enabled,publish_hold_reason,scheduled_post_date,studio_scheduled_at&limit=2");
+            if(!Array.isArray(matching)||matching.length!==1)throw Error("overdue_mae_companion_main_unverified");
+            companionMain=matching[0];
+          }
+          const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete,priorReservationVerified:preventive&&priorReservation!==null&&predue_prior_verified===true,companionMain};
           planned=historicalBacklog?planHistoricalMae(entry,planningContext):outageUnattempted===true?planOutageUnattemptedMaeReschedule(entry,planningContext):planAuditedEarlyHoldMaeReschedule(entry.record,planningContext);
           if(!planned.ok)throw Error(planned.reason);
           // Bind pending and committed evidence to the same durable operation.
