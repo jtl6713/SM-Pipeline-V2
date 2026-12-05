@@ -1,0 +1,160 @@
+name: Issue 3096 Two original Ferry Stories exact qualification
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3096-historical-qualify.py'
+      - 'repair/manifests/issue3096-ferry-two-story-inventory.json'
+      - '.github/workflows/issue3096-ferry-two-story-qualification.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/issue3096-ferry-two-story-qualification.txt'
+permissions:
+  contents: read
+concurrency:
+  # Isolate hermetic PR checks; preserve the shared protected production lock.
+  group: ${{ github.event_name == 'pull_request' && format('issue3096-ferry-two-story-qualification-ci-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      offsets: ${{ steps.scope.outputs.offsets }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test qualification boundaries without production access
+        id: scope
+        run: |
+          python3 -m py_compile repair/scripts/issue3096-historical-qualify.py
+          python3 repair/scripts/issue3096-historical-qualify.py --self-test
+          python3 - <<'PY'
+          import ast,json,pathlib,os
+          s=pathlib.Path('repair/scripts/issue3096-historical-qualify.py').read_text()
+          ast.parse(s)
+          m=json.loads(pathlib.Path('repair/manifests/issue3096-ferry-two-story-inventory.json').read_text())
+          assert m['owner_authorization_comment']==7264651050 and 0<len(m['targets'])<=1000
+          assert len({t['record_id'] for t in m['targets']})==len(m['targets'])
+          assert {t['output'] for t in m['targets']}=={5727,5730}
+          for forbidden in ('requests.patch','requests.put','requests.delete','media_publish','Publish Now'):
+              assert forbidden not in s
+          for required in ('studio_3096_historical_qualify','resource_slot','full_decode','modifiedTime','ownedByMe','mutation_entered','provider_publish_writes'):
+              assert required in s
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              print('offsets='+json.dumps([0]),file=f)
+          calls=[n for n in ast.walk(ast.parse(s)) if isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='request' and len(n.args)>1]
+          assert len(calls)==1 and ast.literal_eval(calls[0].args[0])=='rpc/studio_3096_historical_qualify'
+          PY
+  qualify:
+    if: github.event_name == 'push'
+    needs: static-safety
+    strategy:
+      fail-fast: true
+      max-parallel: 1
+      matrix:
+        offset: ${{ fromJSON(needs.static-safety.outputs.offsets) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+      QUALIFICATION_OFFSET: ${{ matrix.offset }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate existing Ops runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            test -n "$candidate" || continue
+            code=$(curl -sS --max-time 20 -o /tmp/qualification-catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/qualification-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "QUALIFICATION_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo 'Ops authentication unavailable';exit 1
+      - name: Pin reviewed source and frozen manifest to this main commit
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          commit=os.environ['GITHUB_SHA'];run=os.environ['GITHUB_RUN_ID'];offset=int(os.environ['QUALIFICATION_OFFSET'])
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit) and run.isdecimal()
+          assert offset in range(0,1000,50)
+          paths=['repair/scripts/issue3096-historical-qualify.py','repair/manifests/issue3096-ferry-two-story-inventory.json']
+          cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+          names=['$qualificationScript','$qualificationManifest']
+          for path,name in zip(paths,names):
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              filename='issue3096-qualification-'+str(offset)+('-source.py' if path.endswith('.py') else '-manifest.json')
+              cmd+=f"{name}=Join-Path $env:TEMP '{filename}';"
+              url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}'
+              cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile {name} -UseBasicParsing -TimeoutSec 55;"
+              cmd+=f"if((Get-FileHash -LiteralPath {name} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+=f"try{{& python -u $qualificationScript --manifest $qualificationManifest --offset {offset} --outputs '5727,5730' --commit '{commit}' --run '{run}' --qualify;"
+          cmd+="if($LASTEXITCODE -ne 0){throw 'qualification_execution_failed'}}"
+          cmd+="finally{Remove-Item -LiteralPath $qualificationScript,$qualificationManifest -Force -ErrorAction SilentlyContinue}"
+          pathlib.Path('/tmp/qualification-request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+      - name: Admit one bounded evidence-only batch without replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          admitted=false
+          for attempt in $(seq 1 25); do
+            code=$(curl -sS --max-time 30 -o /tmp/qualification-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $QUALIFICATION_OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/qualification-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then admitted=true;break;fi
+            if [[ "$code" != 409 ]];then echo "Qualification admission unconfirmed ($code); no replay";exit 2;fi
+            sleep 12
+          done
+          [[ "$admitted" == true ]] || { echo 'Existing Ops owner remains active';exit 2; }
+          job=$(jq -er '.job.id // .jobId' /tmp/qualification-start.json)
+          for poll in $(seq 1 600); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $QUALIFICATION_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/qualification-status.json
+            state=$(jq -r '.job.status // empty' /tmp/qualification-status.json)
+            if [[ "$state" == ok ]]; then
+              python3 - <<'PY'
+          import json,pathlib,re
+          obj=json.loads(pathlib.Path('/tmp/qualification-status.json').read_text())
+          frames=re.findall(r'(?m)^ISSUE3096_HISTORICAL_QUALIFICATION=(\{[^\r\n]+\})\s*$',obj.get('job',{}).get('log',''))
+          assert len(frames)==1
+          evidence=json.loads(frames[0]);assert evidence['schedule_writes']==evidence['provider_publish_writes']==0
+          pathlib.Path('/tmp/qualification-evidence.json').write_text(json.dumps(evidence))
+          rows=evidence['outcomes'];assert len(rows)==2 and {r['output'] for r in rows}=={5727,5730}
+          print('ISSUE3096_QUALIFICATION_OUTCOMES='+json.dumps({'offset':evidence['offset'],'outcomes':rows},separators=(',',':')))
+          print(json.dumps({'checked_at':evidence['checked_at'],'offset':evidence['offset'],'inspected':len(rows),'qualified':sum(r['qualified'] for r in rows),'schedule_writes':0,'provider_publish_writes':0}))
+          PY
+              exit 0
+            elif [[ "$state" == failed ]];then echo 'Qualification failed; inspect protected evidence, no replay';exit 3;fi
+            sleep 3
+          done
+          echo 'Qualification status unknown; no replay';exit 4
+      - name: Record sanitized terminal failure without replay
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import importlib.util,json,os,pathlib
+          status=pathlib.Path('/tmp/qualification-status.json')
+          if status.exists():
+              spec=importlib.util.spec_from_file_location('failure','repair/scripts/issue3096-qualification-failure-readonly.py')
+              module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+              summary=module.summarize(json.loads(status.read_text()).get('job',{}))
+              summary.update(original_run=os.environ['GITHUB_RUN_ID'],offset=int(os.environ['QUALIFICATION_OFFSET']))
+              pathlib.Path('/tmp/qualification-failure-evidence.json').write_text(json.dumps(summary))
+              if summary['status']!='ok': print(json.dumps(summary))
+          PY
+      - name: Retain sanitized per-output evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-historical-qualification-${{ matrix.offset }}
+          path: |
+            /tmp/qualification-evidence.json
+            /tmp/qualification-failure-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
+
