@@ -86,6 +86,22 @@ test("#3096 future matching saved Reel uses verified source identity, not hard-c
  const receipt=await verifyExactFbs4Receipt(source.row,{settings:{FACEBOOK_PAGE_ACCESS_TOKEN:"test"},expectedPageId:"123456789",fetcher,now:()=>fbNow});
  assert.equal(receipt.verified_public,true);
  assert.equal(exactFbs4Patch(entry,source,receipt,fbNow).ok,true);
+ // Ordinary first dispatch may have exactly one saved attempt and dispatch.
+ // Both independently read source projections must agree before status CAS.
+ entry.row.error_messages.Studio_Publish_Dispatch_Count=1;
+ assert.equal(exactFbs4Patch(entry,source,receipt,fbNow).ok,false);
+ Object.assign(source.row.fields,{Studio_Publish_Dispatch_Count:1,Publish_Attempt_Count:1});
+ const first=exactFbs4Patch(entry,source,receipt,fbNow);
+ assert.equal(first.ok,true);assert.equal(first.body.error_messages.Studio_Publish_Dispatch_Count,1);
+ assert.equal(first.body.error_messages.Publish_Attempt_Count,1);
+ assert.equal(Object.hasOwn(first.body,"scheduled_post_date"),false);
+ for(const invalid of [0,3,8,null]){
+  entry.row.error_messages.Studio_Publish_Dispatch_Count=invalid;
+  source.row.fields.Studio_Publish_Dispatch_Count=invalid;
+  assert.equal(exactFbs4Patch(entry,source,receipt,fbNow).ok,false);
+ }
+ entry.row.error_messages.Studio_Publish_Dispatch_Count=1;
+ source.row.fields.Studio_Publish_Dispatch_Count=1;
  for(const change of [{Content_Item:["rec12345678901240"]},{Content_Profile:["rec12345678901241"]},{Output_ID:12002},{Scheduled_Post_Date:"2026-12-03T10:00:00Z"},{Review_Decision_At:"2026-12-02T12:00:00Z"},{Platform_Post_ID:"999999999"},{Review_Status:"Rejected"}]){
   assert.equal(exactFbs4Patch(entry,{...source,row:{...source.row,fields:{...source.row.fields,...change}}},receipt,fbNow).ok,false);
  }
