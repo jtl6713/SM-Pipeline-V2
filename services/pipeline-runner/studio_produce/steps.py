@@ -1509,10 +1509,10 @@ def _repair_failed_story_terminal(client, ctx, output):
         return False
     from studio_produce.verified_story_terminal_retry import rearm, RetryNotProven, SIGNATURE
     try:
-        rearm(client,ctx,output)
+        receipt=rearm(client,ctx,output)
     except RetryNotProven as exc:
         raise StepBlocked(SIGNATURE+": "+str(exc)) from exc
-    return True
+    return receipt.get("route")!="harvest_existing"
 
 
 def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
@@ -1589,7 +1589,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         # Recheck only the precise stale missing-sentence guard when fresh
         # creator narration now qualifies. All other blocks, including paid
         # attempt receipts, stay fenced; R4 retains its normal validation.
-        from studio_produce.story_voiceover import rearm_story_sentence_guard
+        from studio_produce.story_voiceover import rearm_story_sentence_guard, needs_story_voiceover
         fresh = rearm_story_sentence_guard(client, fresh, ctx.get("parent"))
         render_status = field_str(fresh, "Render_Status")
         native = is_native_photo(
@@ -1614,7 +1614,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                     if _repair_failed_story_terminal(client,ctx,harvested):
                         remaining.append(harvested["id"])
                         continue
-                    if not exact_story and _is_delay_render_failure(harvested):
+                    if not exact_story and not needs_story_voiceover(harvested) and _is_delay_render_failure(harvested):
                         _requeue_failed_render(client, harvested["id"])
                         remaining.append(harvested["id"])
                         continue
@@ -1640,7 +1640,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             # Failed + Remotion_Job_ID usually means harvest timed out after Remotion
             # already finished — keep polling R5 instead of abandoning the package.
             if render_status.lower() in {"rendering", "failed"} and field_str(fresh, "Remotion_Job_ID"):
-                if not exact_story and render_status.lower() == "failed" and _is_delay_render_failure(fresh):
+                if not exact_story and not needs_story_voiceover(fresh) and render_status.lower() == "failed" and _is_delay_render_failure(fresh):
                     _requeue_failed_render(client, fresh["id"])
                     remaining.append(fresh["id"])
                     continue
@@ -1653,7 +1653,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 if field_str(harvested, "Render_Status").lower()=="failed" and _repair_failed_story_terminal(client,ctx,harvested):
                     remaining.append(harvested["id"])
                     continue
-                if not exact_story and field_str(harvested, "Render_Status").lower() == "failed" and _is_delay_render_failure(harvested):
+                if not exact_story and not needs_story_voiceover(harvested) and field_str(harvested, "Render_Status").lower() == "failed" and _is_delay_render_failure(harvested):
                     _requeue_failed_render(client, harvested["id"])
                     remaining.append(harvested["id"])
                     continue
