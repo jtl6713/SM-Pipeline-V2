@@ -148,3 +148,5 @@ jobs:
                   assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
                   print('issue3096_gallery_helper_deleted=true')
           PY
+
+# 2026-12-05 UTC: refresh existing bounded proof before applying merged #3878; no logic change.
