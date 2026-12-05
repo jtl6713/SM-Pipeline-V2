@@ -1,0 +1,62 @@
+name: Issue 2853 Gantry terminal renderer evidence
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue2853-gantry-render-diagnostic.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue2853-gantry-render-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  read-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Read exact failed job and source delivery evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,json,re,urllib.request,urllib.error
+          base="https://render.chicagoshining.com"
+          job="job-20261204215936-2bfaf441-40dd0e86f66bfa78f8cfee3386df89fe"
+          def get(url,limit):
+              try:
+                  with urllib.request.urlopen(url,timeout=20) as res:
+                      data=res.read(limit+1)
+                      assert len(data)<=limit,"response bound"
+                      return res.status,data
+              except urllib.error.HTTPError as exc:
+                  return exc.code,b""
+          code,data=get(base+"/health",256000)
+          assert code==200
+          h=json.loads(data)
+          print("GANTRY_HEALTH="+json.dumps({k:h.get(k) for k in ("remotionActiveRenders","remotionInFlightJobs","remotionQueuedRenders","remotionMaxConcurrent")}))
+          code,data=get(base+"/status/"+job,1000000)
+          result={"http":code}
+          if code==200:
+              status=json.loads(data);p=status.get("data") if isinstance(status.get("data"),dict) else status
+              result.update({"same_job":p.get("jobId",p.get("job_id"))==job,
+                  "state":p.get("status"),"keys":sorted(str(k) for k in p)})
+              # Emit only classified evidence, not raw props, URLs, credentials or paths.
+              raw=json.dumps({k:p.get(k) for k in ("error","message","stderr","stderrTail","log","logs","errorDetails","detail","reason","stdout","output")}).lower()
+              result["diagnostic_classes"]=[k for k,v in {
+                  "connection_reset":r"econnreset|connection reset",
+                  "asset_access_denied":r"403|forbidden|access denied",
+                  "missing_asset":r"404|not found",
+                  "media_decode":r"could not extract frame|invalid data|decode|codec",
+                  "browser_delay":r"delayrender|delay-render|timed out|timeout",
+                  "audio":r"audio|mp3|music|ffmpeg",
+                  "memory":r"out of memory|heap|enomem",
+                  "disk":r"enospc|disk full|no space",
+                  "exit_code_1":r"exit code 1",
+              }.items() if re.search(v,raw)]
+          print("GANTRY_TERMINAL="+json.dumps(result))
+          for label,url,expected in [
+              ("image","https://media.chicagoshining.com/studio/previews/item4/recWz4cmYNpDuxbsy/2853-gantry-verified-v1.jpg","cfd9e5437bf4520b12bd1b95dec8eb7cfb13147b47e8d17b385c93c50f2652f3"),
+              ("narration","https://media.chicagoshining.com/studio/previews/story-voiceover/rec4dPzGEJe0WbZpv/ce0c7f0f78062d033f32bace9fc7fa1719c27bd05bc02b6d1b43efc64899bf23.mp3","13682267e470c96dae80d7569f107bbc0ae7571cd924ab14cb450ced8e543b80")]:
+              code,data=get(url,8*1024*1024)
+              print("GANTRY_SOURCE="+json.dumps({"role":label,"http":code,"bytes":len(data),"sha_matches":code==200 and hashlib.sha256(data).hexdigest()==expected}))
+          print("GANTRY_READ_ONLY=true")
+          PY
