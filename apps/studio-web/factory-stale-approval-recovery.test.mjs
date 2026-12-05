@@ -193,7 +193,7 @@ function rejectedFenceFixture(response, { age = 120000, retryBlocked = true } = 
   };
   const store = new Map([[recoveryKey, JSON.stringify(snapshot)], [waitingKey, JSON.stringify([A,B,C])]]);
   const state = {selectedOutputs:new Set([A,B,C]), desk:null};
-  const calls = { post:0, accepted:[], render:0 };
+  const calls = { post:0, accepted:[], render:0, verifiedAbsent:[] };
   const localStorage = {
     getItem:key => store.get(key) ?? null,
     setItem:(key,value) => store.set(key,value),
@@ -214,6 +214,7 @@ function rejectedFenceFixture(response, { age = 120000, retryBlocked = true } = 
     retrySavedFactoryPlan:async()=>{calls.post++;return null;},
     factoryTerminalEligibilityError:()=>false, factoryUnrecoverableSubmitError:()=>false,
     rememberFactoryAccepted:ids=>calls.accepted.push(...ids),
+    rememberFactoryVerifiedAbsent:(_saved,plans)=>calls.verifiedAbsent.push(...plans.map(plan=>plan.request_id)),
     waitingFactorySelection:()=>JSON.parse(store.get(waitingKey)||"[]"),
     saveFactorySelection:()=>{}, setStatus:()=>{}, setBatchSubmissionError:()=>{},
     factoryRecoveryEntries:()=>[], renderDesk:()=>{calls.render++;},
@@ -229,6 +230,7 @@ test("rejected saved request with exact absence after grace releases fence for f
   assert.equal(f.store.has(recoveryKey),false);
   assert.equal(f.calls.post,0);
   assert.deepEqual(f.calls.accepted,[]);
+  assert.deepEqual(f.calls.verifiedAbsent,["factory_rejected_2371"]);
   assert.deepEqual([...f.state.selectedOutputs],[C]);
   assert.deepEqual(JSON.parse(f.store.get(waitingKey)),[C]);
 });
@@ -238,6 +240,7 @@ test("rejected saved request without exact proof, or within grace, stays fenced"
     assert.equal((await f.run()).resolved,false);
     assert.equal(f.store.has(recoveryKey),true);
     assert.deepEqual([...f.state.selectedOutputs],[A,B,C]);
+    assert.deepEqual(f.calls.verifiedAbsent,[]);
   }
 });
 test("an exact committed request retains history and never issues another POST",async()=>{
