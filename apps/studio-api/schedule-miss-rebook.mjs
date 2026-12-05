@@ -14,6 +14,7 @@ import { readScheduleReservationLane } from "./schedule-reservation-authority.mj
 import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
 import { miamiPastDueMaeQuery } from "./miami-past-due-mae.mjs";
 import { chicagoPastDueMaeQuery } from "./chicago-past-due-mae.mjs";
+import { laMiamiPastDueMaeQuery, laMiamiPastDueMaeEvidence } from "./la-miami-past-due-mae.mjs";
 
 const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "Instagram Carousel", "Facebook Photo Set"];
 const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
@@ -55,10 +56,14 @@ async function tryBook(env, id, {
       const entry = await read(id);
       if (!entry?.row) return { ok: false, reason: "identity_unverified" };
       if (["recO9rgm7IHHqVVZx","rec99SXAXwxbqT7Mz","recLKGQq64tzMfpEb","recOYtHNRakWOu8ZT","recNodOWl46u3DttX","rec2ZkAwEZgbu1OrK"].includes(id)) {
-        // Recheck the protected production fence immediately before booking.
-        if (typeof env.STUDIO_MEDIA?.head !== "function" ||
-            await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+id+".json"))
-          return {ok:false,reason:"initial_publish_fence_unverified"};
+        // Exact LA/Miami Past Due allowlist is schedule-only and may pass the
+        // initial-publish fence without a provider send. All other fenced IDs
+        // still require the fence object to be absent.
+        if (!laMiamiPastDueMaeEvidence(entry, nowMs)) {
+          if (typeof env.STUDIO_MEDIA?.head !== "function" ||
+              await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+id+".json"))
+            return {ok:false,reason:"initial_publish_fence_unverified"};
+        }
       }
       const lane = await reservation(entry);
       return commitScheduleMiss(env, entry, lane, { nowMs, rest, atomic, timeZone: entry.profileTimeZone });
@@ -140,6 +145,30 @@ export async function runExpiredHoldRebook(env, {
       kind: "miami_past_due_allowlist",
     };
   }
+  const laMiami = await rest(laMiamiPastDueMaeQuery(nowMs));
+  if (!Array.isArray(laMiami) || laMiami.length > 3) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  const laMiamiBatch = [];
+  for (const item of laMiami) {
+    const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
+    if (booked?.ok) {
+      laMiamiBatch.push({
+        output_record_id: item.airtable_record_id,
+        scheduled_for: booked.scheduled_for,
+        writes: booked.writes || 0,
+      });
+    }
+  }
+  if (laMiamiBatch.length) {
+    return {
+      status: "reservation_committed",
+      output_record_id: laMiamiBatch[0].output_record_id,
+      scheduled_for: laMiamiBatch[0].scheduled_for,
+      batch: laMiamiBatch,
+      provider_calls: 0,
+      writes: laMiamiBatch.reduce((sum, row) => sum + (row.writes || 0), 0),
+      kind: "la_miami_past_due_allowlist",
+    };
+  }
   const ambiguous = await rest(nycAmbiguousDispatchQuery(nowMs));
   if (!Array.isArray(ambiguous) || ambiguous.length > 10) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
   for (const item of ambiguous) {
@@ -160,10 +189,11 @@ export async function runExpiredHoldRebook(env, {
   }
   return {
     status: "no_expired_hold",
-    inspected: held.length + chicago.length + miami.length + ambiguous.length + galleries.length,
+    inspected: held.length + chicago.length + miami.length + laMiami.length + ambiguous.length + galleries.length,
     held: held.length,
     chicago: chicago.length,
     miami: miami.length,
+    la_miami: laMiami.length,
     ambiguous: ambiguous.length,
     galleries: galleries.length,
     provider_calls: 0,

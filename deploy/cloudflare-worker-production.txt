@@ -2025,3 +2025,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 release Worker 0.10.1109-chicago-pastdue-batch4: scrub stale IG containers / FB photo scratch and MAE-reschedule Chicago Past Due 9954/7759/7817/10152.
 2026-12-05 UTC — #3096 release Worker 0.10.1110-chicago-10152-factory: exact Factory receipt fingerprint for Chicago Past Due 10152; preserve real Factory approval while MAE-rescheduling.
 2026-12-05 UTC — #3096 release Worker 0.10.1111-tiktok-handoff-pastdue: stamp emailed TikTok inbox drafts and dirty Home V6 ledger so LA/Miami/NYC Past Due 6305/7245/7731 leave Approved Past Due (Manual Needed owns them).
+2026-12-05 UTC — #3096 release Worker 0.10.1112-tiktok-handoff-light: light-cron TikTok handoff Home dirty + schedule-only MAE for All-Profiles Past Due LA 6686/6777 and Miami 5988 (fence bypass for allowlist).

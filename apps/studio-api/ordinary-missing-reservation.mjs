@@ -12,6 +12,7 @@ import { HISTORICAL_RECEIPT } from "./historical-backlog-mae.mjs";
 import { NYC_AMBIGUOUS_DISPATCH_RECEIPT, nycAmbiguousDispatchEvidence } from "./nyc-ambiguous-dispatch-mae.mjs";
 import { MIAMI_PAST_DUE_RECEIPT, miamiPastDueMaeEvidence } from "./miami-past-due-mae.mjs";
 import { CHICAGO_PAST_DUE_RECEIPT, chicagoPastDueMaeEvidence } from "./chicago-past-due-mae.mjs";
+import { LA_MIAMI_PAST_DUE_RECEIPT, laMiamiPastDueMaeEvidence } from "./la-miami-past-due-mae.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
@@ -119,6 +120,10 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
   if (chicago) {
     return { ok: true, kind: "chicago_past_due_allowlist", due, approval: chicago };
   }
+  const laMiami = laMiamiPastDueMaeEvidence(entry, nowMs);
+  if (laMiami) {
+    return { ok: true, kind: "la_miami_past_due_allowlist", due, approval: laMiami };
+  }
   const miami = miamiPastDueMaeEvidence(entry, nowMs);
   if (miami) {
     return { ok: true, kind: "miami_past_due_allowlist", due, approval: miami };
@@ -216,20 +221,21 @@ async function bookNextSlot(env, entry, lane, {
   const zone = maeNormalizeTimeZone(timeZone || entry.profileTimeZone);
   const proof = approval?.receipt && (approval.kind === "factory" || approval.kind === "historical"
     || approval.kind === "allowlisted" || approval.kind === "miami_allowlisted"
-    || approval.kind === "chicago_allowlisted")
+    || approval.kind === "chicago_allowlisted" || approval.kind === "la_miami_allowlisted")
     ? approval
     : null;
   const replaceMine = proof?.kind === "allowlisted" || proof?.kind === "miami_allowlisted"
-    || proof?.kind === "chicago_allowlisted";
+    || proof?.kind === "chicago_allowlisted" || proof?.kind === "la_miami_allowlisted";
   if (!laneReady(entry, lane, dueMs, { replaceMine }) || typeof rest !== "function" || typeof atomic !== "function")
     return { ok: false, reason: "reservation_lane_unverified", provider_calls: 0, writes: 0 };
   if (!proof) return { ok: false, reason: "approval_unverified", provider_calls: 0, writes: 0 };
   const receipt = proof.receipt;
   const clearDispatch = clearHold || proof.kind === "allowlisted" || proof.kind === "miami_allowlisted"
-    || proof.kind === "chicago_allowlisted";
+    || proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted";
   const clearStaleHold = proof.kind === "miami_allowlisted" && proof.clear_stale_hold === true;
   const clearStaleRemotes = proof.kind === "chicago_allowlisted" && proof.clear_stale_remotes === true;
-  const resetPublishStatus = (proof.kind === "miami_allowlisted" || proof.kind === "chicago_allowlisted")
+  const resetPublishStatus = (proof.kind === "miami_allowlisted" || proof.kind === "chicago_allowlisted"
+    || proof.kind === "la_miami_allowlisted")
     && proof.reset_publish_status === true;
   let selected = "";
   try {
@@ -307,6 +313,16 @@ async function bookNextSlot(env, entry, lane, {
                         },
                       }
                       : {}),
+                  }
+                : proof.kind === "la_miami_allowlisted"
+                  ? {
+                    [LA_MIAMI_PAST_DUE_RECEIPT]: {
+                      ...receipt,
+                      state: "committed",
+                      scheduled_for: plan.selectedIso,
+                      time_zone: zone,
+                      planned_at: new Date(nowMs).toISOString(),
+                    },
                   }
                 : {
                   [NYC_AMBIGUOUS_DISPATCH_RECEIPT]: {
@@ -414,6 +430,12 @@ async function bookNextSlot(env, entry, lane, {
               || String(cleared.FB_Last_Checked_At || "").trim())
               throw new Error("schedule_miss_remote_uncleared");
           }
+        } else if (proof.kind === "la_miami_allowlisted") {
+          const savedAllow = source.error_messages?.[LA_MIAMI_PAST_DUE_RECEIPT];
+          if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
+          if (Date.parse(savedAllow?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
+          if (savedAllow.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
+          if (savedAllow.owner_directive !== receipt.owner_directive) throw new Error("schedule_miss_actor_changed");
         } else {
           const savedAllow = source.error_messages?.[NYC_AMBIGUOUS_DISPATCH_RECEIPT];
           if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
