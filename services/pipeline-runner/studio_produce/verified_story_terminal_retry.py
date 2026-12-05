@@ -13,7 +13,7 @@ import io
 import json
 import re
 from datetime import datetime, timezone
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import requests
 
@@ -63,6 +63,10 @@ def classify_terminal_failure(payload, expected_job):
     if re.search(r"delayrender|delay-render",text) and re.search(
             r"not cleared|never cleared|not been cleared|timed out|timeout",text):
         return "delay_render_timeout"
+    # Remotion CLI reports an explicit TimeoutError and elapsed timeout for
+    # browser/protocol setup. This is not the generic process exit code.
+    if re.search(r"timeouterror",text) and re.search(r"timed out after\s+\d{3,7}\s*ms",text):
+        return "browser_timeout"
     return None
 
 def read_json(url):
@@ -172,6 +176,12 @@ def rearm(client,ctx,output,*,get_json=read_json):
                 "http://127.0.0.1:3333/status/"+job),"exact_renderer_job_unverified")
     require(bag.get("Remotion_Error_Message") and len(str(bag["Remotion_Error_Message"]))<=1500,"failure_receipt_missing")
     status=get_json("http://127.0.0.1:3333/status/"+job)
+    if (status.get("jobId")==job and
+            (status.get("status") in {"completed","complete","done","rendered"} and status.get("renderUrl")
+             or status.get("status") in {"queued","preparing","rendering","processing"})):
+        # R5 is the authority for harvesting a completed exact job. Do not
+        # reset it just because the canonical render label says Failed.
+        return {"route":"harvest_existing"}
     failure_kind=classify_terminal_failure(status,job)
     require(failure_kind,"terminal_failure_not_proven_transient")
     receipt=parse_json_field(field(output,RECEIPT)) or {}
