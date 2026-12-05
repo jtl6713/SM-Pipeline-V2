@@ -228,6 +228,7 @@ async function bookNextSlot(env, entry, lane, {
   const clearDispatch = clearHold || proof.kind === "allowlisted" || proof.kind === "miami_allowlisted"
     || proof.kind === "chicago_allowlisted";
   const clearStaleHold = proof.kind === "miami_allowlisted" && proof.clear_stale_hold === true;
+  const clearStaleRemotes = proof.kind === "chicago_allowlisted" && proof.clear_stale_remotes === true;
   const resetPublishStatus = (proof.kind === "miami_allowlisted" || proof.kind === "chicago_allowlisted")
     && proof.reset_publish_status === true;
   let selected = "";
@@ -307,6 +308,15 @@ async function bookNextSlot(env, entry, lane, {
                   },
                 }),
           ...(clearDispatch ? { Studio_Publish_Dispatch_Note: "", Studio_Publish_Dispatch_Count: 0, Studio_Publish_Dispatch_At: "" } : {}),
+          ...(clearStaleRemotes ? {
+            Platform_Media_ID: "",
+            Publish_Error_Stage: "",
+            Publish_Error_Message: "",
+            Publish_Attempt_Count: 0,
+            FB_Photo_IDs_JSON: "",
+            FB_Photo_Count: 0,
+            FB_Last_Checked_At: "",
+          } : {}),
         };
         const body = {
           scheduled_post_date: plan.selectedIso,
@@ -378,6 +388,17 @@ async function bookNextSlot(env, entry, lane, {
           if (savedAllow.owner_directive !== receipt.owner_directive) throw new Error("schedule_miss_actor_changed");
           if (resetPublishStatus && source.publish_status !== "Ready to Schedule")
             throw new Error("schedule_miss_publish_status");
+          if (clearStaleRemotes) {
+            const cleared = source.error_messages || {};
+            if (String(cleared.Platform_Media_ID || "").trim()
+              || String(cleared.Publish_Error_Stage || "").trim()
+              || String(cleared.Publish_Error_Message || "").trim()
+              || Number(cleared.Publish_Attempt_Count || 0) !== 0
+              || String(cleared.FB_Photo_IDs_JSON || "").trim()
+              || Number(cleared.FB_Photo_Count || 0) !== 0
+              || String(cleared.FB_Last_Checked_At || "").trim())
+              throw new Error("schedule_miss_remote_uncleared");
+          }
         } else {
           const savedAllow = source.error_messages?.[NYC_AMBIGUOUS_DISPATCH_RECEIPT];
           if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");

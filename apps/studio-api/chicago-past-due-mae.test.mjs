@@ -107,18 +107,58 @@ const FIXTURES = {
     err_msg: "Meta previously refused Story publishing due to platform request limit; defer once/day until cooldown window",
     status: "Ready to Schedule",
   },
+  9954: {
+    rid: "rec1FxdkMFliNYcK5", platform: "Facebook", type: "Facebook Photo Set",
+    content: "reco5T3TxBrGaR72D", due: "2026-12-01T09:31:00.000Z",
+    dispatch: "2026-11-13T00:41:38.843Z",
+    render: "Native Photo Route", final: null,
+    kick: 2, note: "overdue-rescue: skipped: facebook_not_ready_for_photo_media",
+    fb_ids: '["122151612825022170","122151612873022170","122151612921022170","122151612969022170","122151613017022170","122151613065022170","122151613113022170"]',
+    status: "Ready to Publish",
+  },
+  7759: {
+    rid: "recKdrUjP2KjjR7YR", platform: "Instagram", type: "Instagram Reel",
+    content: "recj6A77R7aSWXQkZ", due: "2026-12-03T09:31:00.000Z",
+    dispatch: "2026-12-03T09:33:23.842Z", review: "2026-10-20T23:55:37.747Z",
+    final: "https://drive.google.com/file/d/1JHiEQeFNlPYJkujkTDZ9dairLWKtjoCm/view",
+    kick: 2, attempts: 2, note: "skipped: container_in_progress",
+    err_stage: "RESCUE_SKIP", err_msg: "skipped: container_in_progress",
+    media: "17913671943575604",
+    status: "Publishing",
+  },
+  7817: {
+    rid: "rec9UMOmPNzkwYk7A", platform: "Instagram", type: "Instagram Reel",
+    content: "reczBmJv9oE7jj4AL", due: "2026-12-04T11:30:00.000Z",
+    dispatch: "2026-12-04T11:32:27.312Z", review: "2026-10-20T23:58:03.854Z",
+    final: "https://drive.google.com/file/d/1YKMczz8NA-acrKzsw02fAQzbJgaO8CDt/view",
+    kick: 2, attempts: 2, note: "skipped: container_in_progress",
+    err_stage: "RESCUE_SKIP", err_msg: "skipped: container_in_progress",
+    media: "17913802263575604",
+    status: "Publishing",
+  },
+  10152: {
+    rid: "recUtsS6GMxN8wDs3", platform: "Facebook", type: "Facebook Photo Set",
+    content: "rec68vHt7WwmfWxue", due: "2026-12-05T16:30:00.000Z",
+    dispatch: null, review: "2026-11-18T20:21:20.739Z",
+    render: "Native Photo Route", final: null,
+    kick: 2, attempts: 1,
+    note: "overdue-rescue: target=FB1 | webhook=ok",
+    status: "Ready to Publish",
+  },
 };
 
 function entryFor(n, overrides = {}) {
   const x = FIXTURES[n];
   const bag = {
     Studio_Publish_Dispatch_Count: x.kick,
-    Studio_Publish_Dispatch_At: x.dispatch,
+    ...(x.dispatch ? { Studio_Publish_Dispatch_At: x.dispatch } : {}),
     Studio_Publish_Dispatch_Note: x.note,
     ...(x.review ? { Review_Decision_At: x.review } : {}),
     ...(x.attempts ? { Publish_Attempt_Count: x.attempts } : {}),
     ...(x.err_stage ? { Publish_Error_Stage: x.err_stage } : {}),
     ...(x.err_msg ? { Publish_Error_Message: x.err_msg } : {}),
+    ...(x.media ? { Platform_Media_ID: x.media } : {}),
+    ...(x.fb_ids ? { FB_Photo_IDs_JSON: x.fb_ids, FB_Photo_Count: 7, FB_Last_Checked_At: "2026-11-15T11:02:42Z" } : {}),
   };
   const row = {
     id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
@@ -153,11 +193,12 @@ function entryFor(n, overrides = {}) {
 }
 
 test("exact Chicago Past Due fingerprints are eligible for schedule-miss", () => {
-  for (const n of [2485, 2059, 4869, 5414, 3519, 5415, 2885, 5199, 5437, 1023, 3541]) {
+  for (const n of [2485, 2059, 4869, 5414, 3519, 5415, 2885, 5199, 5437, 1023, 3541, 9954, 7759, 7817, 10152]) {
     const entry = entryFor(n);
     const evidence = chicagoPastDueMaeEvidence(entry, NOW);
     assert.equal(evidence?.kind, "chicago_allowlisted", String(n));
-    assert.equal(evidence.reset_publish_status, n === 4869, String(n));
+    assert.equal(evidence.reset_publish_status, n === 4869 || n === 7759 || n === 7817, String(n));
+    assert.equal(evidence.clear_stale_remotes, [9954, 7759, 7817, 10152].includes(n), String(n));
     const miss = scheduleMissClass(entry, NOW);
     assert.equal(miss.ok, true, String(n));
     assert.equal(miss.kind, "chicago_past_due_allowlist", String(n));
@@ -313,7 +354,58 @@ test("schedule-miss cron prefers Chicago Past Due before Miami/NYC/galleries", a
   assert.ok(chicagoPastDueMaeQuery(NOW).includes("recTaV6Xg4MkJCqwK"));
   assert.ok(chicagoPastDueMaeQuery(NOW).includes("rec400MhnHObWREzn"));
   assert.ok(chicagoPastDueMaeQuery(NOW).includes("recTzbN9jAcIgv7l8"));
-  assert.equal(CHICAGO_PAST_DUE_IDS.length, 11);
+  assert.ok(chicagoPastDueMaeQuery(NOW).includes("recKdrUjP2KjjR7YR"));
+  assert.equal(CHICAGO_PAST_DUE_IDS.length, 15);
+});
+
+test("batch-4 clears stale IG container media and resets Publishing", async () => {
+  const entry = entryFor(7759);
+  const writes = [];
+  const lane = {
+    ok: true,
+    lane: { content_profile_id: PROFILE, platform: "instagram" },
+    recent_reservations: [],
+    lock: { owner_operation_id: null, state: "Released" },
+  };
+  const booked = await commitScheduleMiss({}, entry, lane, {
+    nowMs: NOW,
+    rest: async (query, options) => {
+      if (options?.method === "PATCH") {
+        writes.push(options.body);
+        return [{ ...entry.row, ...options.body, error_messages: options.body.error_messages }];
+      }
+      if (String(query).includes("scheduled_post_date=gt.")) return [];
+      if (String(query).includes("select=id,airtable_record_id")) {
+        const body = writes[writes.length - 1];
+        return [{
+          id: entry.row.id,
+          airtable_record_id: entry.row.airtable_record_id,
+          scheduled_post_date: body.scheduled_post_date,
+          studio_scheduled_at: body.studio_scheduled_at,
+          published_at: null,
+          platform_post_url: null,
+          publish_status: body.publish_status,
+          publish_hold_reason: null,
+          publish_hold_set_at: null,
+          error_messages: body.error_messages,
+        }];
+      }
+      return [];
+    },
+    atomic: async (_env, _op, callbacks) => {
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      const written = await callbacks.write(plan);
+      await callbacks.verify(written, plan);
+      return { ok: true };
+    },
+  });
+  assert.equal(booked.ok, true);
+  assert.equal(writes[0].publish_status, "Ready to Schedule");
+  assert.equal(writes[0].error_messages.Platform_Media_ID, "");
+  assert.equal(writes[0].error_messages.Publish_Error_Stage, "");
+  assert.equal(writes[0].error_messages.Publish_Attempt_Count, 0);
+  assert.equal(writes[0].error_messages[CHICAGO_PAST_DUE_RECEIPT].provider_disposition,
+    "stale_provider_scratch_cleared_without_confirmed_publication");
 });
 
 test("allowlisted Chicago carousel replaces a foreign prior reservation", async () => {

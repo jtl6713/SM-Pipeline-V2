@@ -8,12 +8,14 @@
  * Batch 3: carousel 1023 (QA attachment stage, no remotes) and FB Story 3541
  * (Graph rate-limit webhook FAILED, no remotes) — schedule-only so Past Due
  * clears without republishing into the cooldown.
- * Schedule-only MAE moves each to the next open slot and clears the stale
- * dispatch stamp. Never calls a provider. Never fabricates a Factory receipt.
+ * Batch 4: the four Home Past Due rows still carrying stale provider scratch
+ * (expired IG Reel containers 7759/7817, FB Photo Set 9954 with unpublished
+ * photo IDs, FB Photo Set 10152 webhook=ok with no remotes). Scrub those
+ * scratch fields, reset Publishing, and MAE-reschedule. Never calls a
+ * provider. Never fabricates a Factory receipt.
  *
- * Still deferred: YT 5201 with Video_ID, webhook=ok 10152,
- * IG Publishing with Platform_Media_ID 7759/7817, TikTok draft 7767,
- * FB Photo Set 9954 with FB_Photo_IDs_JSON.
+ * Still deferred: TikTok inbox draft 7767 (operator finishes cover in-app),
+ * YT 5201 with Video_ID / Not Ready.
  */
 export const CHICAGO_PAST_DUE_RECEIPT = "Studio_Chicago_Past_Due_MAE_Receipt_v1";
 export const CHICAGO_PAST_DUE_IDS = Object.freeze([
@@ -28,6 +30,10 @@ export const CHICAGO_PAST_DUE_IDS = Object.freeze([
   "rec400MhnHObWREzn",
   "rec8okeb4bPKvt6FP",
   "recTzbN9jAcIgv7l8",
+  "rec1FxdkMFliNYcK5",
+  "recKdrUjP2KjjR7YR",
+  "rec9UMOmPNzkwYk7A",
+  "recUtsS6GMxN8wDs3",
 ]);
 
 const PROFILE = "recT2rbKX3MF7cVFU";
@@ -135,13 +141,61 @@ const EXACT = Object.freeze(new Map([
     err_msg: "Meta previously refused Story publishing due to platform request limit; defer once/day until cooldown window",
     statuses: Object.freeze(["Ready to Schedule"]),
   })],
+  [9954, Object.freeze({
+    rid: "rec1FxdkMFliNYcK5", platform: "Facebook", type: "Facebook Photo Set",
+    content: "reco5T3TxBrGaR72D", due: "2026-12-01T09:31:00.000Z",
+    dispatch: "2026-11-13T00:41:38.843Z", review: null,
+    render: "Native Photo Route",
+    final: null,
+    kick: 2, attempts: 0,
+    note: "overdue-rescue: skipped: facebook_not_ready_for_photo_media",
+    fb_ids: '["122151612825022170","122151612873022170","122151612921022170","122151612969022170","122151613017022170","122151613065022170","122151613113022170"]',
+    clear_remotes: true,
+    statuses: Object.freeze(["Ready to Publish"]),
+  })],
+  [7759, Object.freeze({
+    rid: "recKdrUjP2KjjR7YR", platform: "Instagram", type: "Instagram Reel",
+    content: "recj6A77R7aSWXQkZ", due: "2026-12-03T09:31:00.000Z",
+    dispatch: "2026-12-03T09:33:23.842Z", review: "2026-10-20T23:55:37.747Z",
+    render: "Rendered",
+    final: "https://drive.google.com/file/d/1JHiEQeFNlPYJkujkTDZ9dairLWKtjoCm/view",
+    kick: 2, attempts: 2, note: "skipped: container_in_progress",
+    err_stage: "RESCUE_SKIP", err_msg: "skipped: container_in_progress",
+    media: "17913671943575604",
+    clear_remotes: true,
+    statuses: Object.freeze(["Publishing"]),
+  })],
+  [7817, Object.freeze({
+    rid: "rec9UMOmPNzkwYk7A", platform: "Instagram", type: "Instagram Reel",
+    content: "reczBmJv9oE7jj4AL", due: "2026-12-04T11:30:00.000Z",
+    dispatch: "2026-12-04T11:32:27.312Z", review: "2026-10-20T23:58:03.854Z",
+    render: "Rendered",
+    final: "https://drive.google.com/file/d/1YKMczz8NA-acrKzsw02fAQzbJgaO8CDt/view",
+    kick: 2, attempts: 2, note: "skipped: container_in_progress",
+    err_stage: "RESCUE_SKIP", err_msg: "skipped: container_in_progress",
+    media: "17913802263575604",
+    clear_remotes: true,
+    statuses: Object.freeze(["Publishing"]),
+  })],
+  [10152, Object.freeze({
+    rid: "recUtsS6GMxN8wDs3", platform: "Facebook", type: "Facebook Photo Set",
+    content: "rec68vHt7WwmfWxue", due: "2026-12-05T16:30:00.000Z",
+    dispatch: null, review: "2026-11-18T20:21:20.739Z",
+    render: "Native Photo Route",
+    final: null,
+    kick: 2, attempts: 1,
+    note: "overdue-rescue: target=FB1 | webhook=ok",
+    clear_remotes: true,
+    statuses: Object.freeze(["Ready to Publish"]),
+  })],
 ]));
 
-const REMOTE = [
-  "Platform_Post_ID", "Platform_Media_ID", "YouTube_Video_ID", "YouTube_Upload_Job_ID",
+// Fingerprinted Platform_Media_ID / FB_Photo_IDs_JSON are allowed on batch 4.
+const FOREIGN_REMOTE = [
+  "Platform_Post_ID", "YouTube_Video_ID", "YouTube_Upload_Job_ID",
   "IG_Carousel_Parent_Container_ID", "IG_Carousel_Published_Media_ID",
   "IG_Story_Container_ID", "IG_Story_Post_ID", "Instagram_Reel_Container_ID",
-  "TikTok_Draft_Publish_ID", "FB_Slideshow_Meta_Video_ID", "FB_Photo_IDs_JSON",
+  "TikTok_Draft_Publish_ID", "FB_Slideshow_Meta_Video_ID",
 ];
 
 const ms = (value) => Date.parse(String(value || ""));
@@ -165,7 +219,7 @@ export function chicagoPastDueMaeQuery(nowMs) {
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
     + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
     + "&scheduled_post_date=lte." + due
-    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=11";
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=15";
 }
 
 /** Live fingerprint gate for owner-directed Chicago Past Due outputs. */
@@ -184,7 +238,11 @@ export function chicagoPastDueMaeEvidence(entry, nowMs = Date.now()) {
   if (!exact.statuses.includes(String(row.publish_status || ""))) return null;
   if (row.published_at || row.platform_post_url || row.test_run_id || row.publish_hold_reason) return null;
   if (bag[CHICAGO_PAST_DUE_RECEIPT]) return null;
-  if (REMOTE.some((name) => has(fields[name]) || has(bag[name]))) return null;
+  if (FOREIGN_REMOTE.some((name) => has(fields[name]) || has(bag[name]))) return null;
+  const media = String(fields.Platform_Media_ID ?? bag.Platform_Media_ID ?? "").trim();
+  const fbIds = String(fields.FB_Photo_IDs_JSON ?? bag.FB_Photo_IDs_JSON ?? "").trim();
+  if ((exact.media || "") !== media) return null;
+  if ((exact.fb_ids || "") !== fbIds) return null;
   if (response(row.platform_publish_response) || response(row.platform_publish_response_text)) return null;
   const errStage = String(fields.Publish_Error_Stage ?? bag.Publish_Error_Stage ?? "").trim();
   const errMsg = String(fields.Publish_Error_Message ?? bag.Publish_Error_Message ?? "").trim();
@@ -201,13 +259,18 @@ export function chicagoPastDueMaeEvidence(entry, nowMs = Date.now()) {
   } else if (!same(bag.Review_Decision_At || fields.Review_Decision_At, exact.review)) {
     return null;
   }
-  if (!same(bag.Studio_Publish_Dispatch_At || fields.Studio_Publish_Dispatch_At, exact.dispatch)) return null;
+  if (exact.dispatch == null) {
+    if (has(bag.Studio_Publish_Dispatch_At) || has(fields.Studio_Publish_Dispatch_At)) return null;
+  } else if (!same(bag.Studio_Publish_Dispatch_At || fields.Studio_Publish_Dispatch_At, exact.dispatch)) {
+    return null;
+  }
   if (has(row.studio_scheduled_at) && !same(row.studio_scheduled_at, exact.due)) return null;
   if (bag.SM_Factory_Supabase_Approval_Receipt || fields.SM_Factory_Supabase_Approval_Receipt) return null;
 
   return {
     kind: "chicago_allowlisted",
     clear_stale_hold: false,
+    clear_stale_remotes: exact.clear_remotes === true,
     reset_publish_status: String(row.publish_status) === "Publishing",
     factory_request_id: null,
     receipt: {
@@ -225,9 +288,13 @@ export function chicagoPastDueMaeEvidence(entry, nowMs = Date.now()) {
       original_dispatch_at: exact.dispatch,
       original_dispatch_count: exact.kick,
       original_dispatch_note: exact.note,
+      original_platform_media_id: exact.media || "",
+      original_fb_photo_ids_json: exact.fb_ids || "",
       final_file_url: exact.final,
       historical_nonpublication_proved: false,
-      provider_disposition: "prior_dispatch_without_confirmed_remote_publication",
+      provider_disposition: exact.clear_remotes
+        ? "stale_provider_scratch_cleared_without_confirmed_publication"
+        : "prior_dispatch_without_confirmed_remote_publication",
     },
   };
 }
