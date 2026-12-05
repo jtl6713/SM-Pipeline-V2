@@ -1,6 +1,6 @@
 -- #3096 exact metadata precision repair; no scheduling, approval, or retry change.
--- PostgREST JSON number roundtrip changes 26.8333333333333333 to
--- 26.833333333333332. This single non-roundtrippable scalar in each row
+-- PostgREST JSON numeric transport loses the full 26.8333333333333333 precision.
+-- Use six decimal seconds (26.833333), stable under both PG float output modes and Python/JS. This single non-roundtrippable scalar in each row
 -- prevents the exact qualification CAS. 805 frames / 30fps remains authoritative.
 BEGIN;
 DO $fix$
@@ -11,9 +11,9 @@ BEGIN
  d:=pg_get_functiondef(f::oid);
  IF md5(d)<>'9ef4c82a62be89a700989e347e041c89' THEN RAISE EXCEPTION 'eligibility definition drift'; END IF;
  FOR item IN SELECT * FROM (VALUES
- (11246,'rechGp2O1CBjGyetM','1c50ce8c728e4e18eeb2c0660f651567','ef2daadb27db1dd6983d72029d00a044','df4970a200d7f8df4b767d9f47c82220'),
- (11247,'recKuxwvLaWscxH96','b9aabb1ffceb20f668178c801b15a7ae','d227f0453f2943ea27b84c61cb7dcc52','ec100001379bfb72cdf2727d303d268f'),
- (11249,'recgr10CGfPa5AsIM','a29a76d0de527a7cc1f8b63c114a5d09','6a13797d4c30baab8227961293ccfb36','6856ef049820fabb6cf3d921312f2dcb')
+ (11246,'rechGp2O1CBjGyetM','1c50ce8c728e4e18eeb2c0660f651567','ef2daadb27db1dd6983d72029d00a044','0e2fc6e4b2430602e7a0d2a3acb68820'),
+ (11247,'recKuxwvLaWscxH96','b9aabb1ffceb20f668178c801b15a7ae','d227f0453f2943ea27b84c61cb7dcc52','11897f8b7f0b9adcbcaaa92e13d6bf16'),
+ (11249,'recgr10CGfPa5AsIM','a29a76d0de527a7cc1f8b63c114a5d09','6a13797d4c30baab8227961293ccfb36','1193b1f3be4af87c8a0aa514230c8968')
  ) t(output,rid,row_hash,old_bag,new_bag) LOOP
  SELECT * INTO STRICT r FROM public.platform_outputs WHERE output_number=item.output AND airtable_record_id=item.rid FOR UPDATE;
  IF md5(to_jsonb(r)::text) IS DISTINCT FROM item.row_hash OR NOT public.studio_3096_brickell_released_retry_valid(r)
@@ -24,7 +24,7 @@ BEGIN
  THEN RAISE EXCEPTION 'exact prior approved row changed %',item.output; END IF;
  IF (length(d)-length(replace(d,item.old_bag,'')))<>length(item.old_bag) THEN RAISE EXCEPTION 'fingerprint drift'; END IF;
  d:=replace(d,item.old_bag,item.new_bag);
- UPDATE public.platform_outputs SET error_messages=jsonb_set(r.error_messages,'{Studio_3096_Owner_Reviewed_Media_v1,target_seconds}','26.833333333333332'::jsonb),updated_at=clock_timestamp()
+ UPDATE public.platform_outputs SET error_messages=jsonb_set(r.error_messages,'{Studio_3096_Owner_Reviewed_Media_v1,target_seconds}','26.833333'::jsonb),updated_at=clock_timestamp()
  WHERE id=r.id AND md5(to_jsonb(platform_outputs)::text)=item.row_hash RETURNING * INTO STRICT a;
  IF (to_jsonb(a)-ARRAY['error_messages','updated_at']) IS DISTINCT FROM (to_jsonb(r)-ARRAY['error_messages','updated_at'])
  OR jsonb_set(a.error_messages,'{Studio_3096_Owner_Reviewed_Media_v1,target_seconds}','26.8333333333333333'::jsonb) IS DISTINCT FROM r.error_messages
