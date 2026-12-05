@@ -189,6 +189,9 @@ test("schedule-miss cron prefers allowlisted NYC ambiguous rows before galleries
       if (String(query).includes("airtable_record_id=in.") && String(query).includes("recNcPJ2XnzJq7Zo2")) {
         return [];
       }
+      if (String(query).includes("airtable_record_id=in.") && String(query).includes("reczrPYhxyLKkip6k")) {
+        return [];
+      }
       if (String(query).includes("airtable_record_id=in.")) {
         assert.ok(NYC_AMBIGUOUS_DISPATCH_IDS.every((id) => String(query).includes(id)));
         return [{ airtable_record_id: "recZ4N4wlmbX4AIOa" }];

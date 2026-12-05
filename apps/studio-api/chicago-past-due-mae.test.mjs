@@ -326,6 +326,9 @@ test("schedule-miss cron prefers Chicago Past Due before Miami/NYC/galleries", a
         miamiSeen = true;
         return [{ airtable_record_id: "recNcPJ2XnzJq7Zo2" }];
       }
+      if (String(query).includes("airtable_record_id=in.") && String(query).includes("reczrPYhxyLKkip6k")) {
+        return [];
+      }
       if (String(query).includes("airtable_record_id=in.") && String(query).includes("recZ4N4wlmbX4AIOa")) {
         nycSeen = true;
         return [{ airtable_record_id: "recZ4N4wlmbX4AIOa" }];

@@ -1484,7 +1484,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1111-tiktok-handoff-pastdue",
+          version: "0.10.1113-la-6325-mae",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -5504,6 +5504,17 @@ export default {
         if (healed?.length) console.info("TTD missing-publish-id cron heal", JSON.stringify({ count: healed.length, heavy: cadence.heavy, healed }));
       })
       .catch((error) => console.warn("TTD missing-publish-id cron heal unavailable", error)));
+    // Emailed TikTok inbox drafts must leave Home Past Due on every tick — not
+    // only the heavy :00/:30 sweep — so the V6 ledger dirty applies promptly.
+    ctx.waitUntil(studioHealTikTokEmailedHandoffPastDue(env, { limit: 6 })
+      .then(async (handoff) => {
+        if (!handoff?.dirtyIds?.length) return;
+        await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+          records: handoff.dirtyIds.map((id) => ({ id })),
+        });
+        console.info("TikTok handoff Home Past Due light heal", JSON.stringify(handoff));
+      })
+      .catch((error) => console.warn("TikTok handoff Home Past Due light heal unavailable", error)));
     // Existing YouTube upload-job YTS1 GET polls were stranded late behind
     // heavy maintenance. Confirm the EXACT saved job ID; never upload again.
     // Light-only, bounded and independent of the heavy YTS1 pipeline sweep.
@@ -5954,18 +5965,6 @@ export default {
         await studioQualityAuditApprovedPastDue(env, { limit: 8 });
       } catch (error) {
         console.warn("Quality Agent approved-past-due audit unavailable", error);
-      }
-      try {
-        const handoff = await studioHealTikTokEmailedHandoffPastDue(env, { limit: 6 });
-        if (handoff?.dirtyIds?.length) {
-          await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
-            records: handoff.dirtyIds.map((id) => ({ id })),
-          }).catch((error) => {
-            console.warn("tiktok handoff home heal dirty notify failed", error);
-          });
-        }
-      } catch (error) {
-        console.warn("studio TikTok handoff Home Past Due heal failed", error);
       }
       try {
         await studioHealTtd0RouteBlankDraft(env, { limit: 4 });
