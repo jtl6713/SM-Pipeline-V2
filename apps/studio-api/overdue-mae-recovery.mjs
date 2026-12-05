@@ -834,8 +834,14 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
           outcomes.push(booked);
           if(booked.rescheduled===true)await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour});
           else if(!expiredGalleryPrewriteDeferral(g,booked))break;
-        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:id===exact[0]?11129:11130,...outageMaeSafeFailure(error)});break;}
+        }catch(error){
+          // One gallery throwing must not starve the sibling lane in the same
+          // tick (live 11129 → 11130 after Instagram Story 9698 booked).
+          outcomes.push({status:"transaction_unconfirmed_no_replay",output:id===exact[0]?11129:11130,...outageMaeSafeFailure(error)});
+          continue;
+        }
       }
+      try{await bucket.put(prefix+"chicago-final/last.json",JSON.stringify({at:new Date(at).toISOString(),reasons,outcomes}),{httpMetadata:{contentType:"application/json"}});}catch{/* best-effort diagnosis only */}
       return {status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_expired_selection:reasons,gallery_expired_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
     }
   }

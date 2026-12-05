@@ -3,6 +3,8 @@ name: Issue 3096 final Chicago live reservation proof
 # capacity-1097 live probe
 # capacity-1098 live probe
 # companion-1099 live probe
+# r2-bytes-1100 live probe
+# conflicts-1101 live probe
 on:
   pull_request:
     paths: ['.github/workflows/issue3096-final-chicago-live-proof.yml']
@@ -91,6 +93,7 @@ jobs:
             const tick=Math.floor(Date.now()/300000);
             const ticks=[];
             for(let t=tick-2;t<=tick;t++){const h=await env.STUDIO_MEDIA.head('studio/state/3159-outage-mae/v1/tick/'+t+'.json');ticks.push({tick:t,claimed:!!h});}
+            let last=null;try{const o=await env.STUDIO_MEDIA.get('studio/state/3159-outage-mae/v1/chicago-final/last.json');if(o)last=JSON.parse(await o.text());}catch{last=null;}
             for(const [n,rid,profile,platform] of ROWS){
               try{const h=await env.STUDIO_MEDIA.head('studio/state/initial-publish-fence/v1/'+rid+'.json');
                 const checked=await env.STUDIO_MEDIA.head('studio/state/3159-outage-mae/v1/checked/'+rid+'/'+hour+'.json');
@@ -105,7 +108,7 @@ jobs:
                   reservation_id:lane.active_reservation.reservation_id,owner_operation_id:lane.lock?.owner_operation_id,lock_state:lane.lock?.state,active_state:lane.active_reservation.state,action:lane.active_reservation.action,committed:lane.active_reservation.committed,previous_iso:lane.active_reservation.previous_iso,selected_iso:lane.active_reservation.selected_iso,commit_started_timestamp:lane.active_reservation.commit_started_timestamp,external_commit_possible:lane.lock?.external_commit_possible,lease_expired:lane.lock?.lease_expired,lock_generation:lane.lock?.fencing_generation,active_generation:lane.active_reservation.fencing_generation,quarantine_generation:lane.quarantine?.fencing_generation,recovery_probe:lane.active_reservation.recovery_probe||null}:null});}
               catch{rows.push({output:n,fence_observation:'unverified'});}
             }
-            return Response.json({read_only:true,rows,ticks},{headers:{'Cache-Control':'no-store'}});
+            return Response.json({read_only:true,rows,ticks,last},{headers:{'Cache-Control':'no-store'}});
           }};
           """.replace('__ROWS__',json.dumps(exact)).replace('__ROUTE__',json.dumps(route))
           metadata={'main_module':'worker.mjs','compatibility_date':'2026-10-01','bindings':[{'type':'r2_bucket','name':'STUDIO_MEDIA','bucket_name':buckets[0]},{'type':'durable_object_namespace','name':'STUDIO_SCHEDULE_RESERVATIONS','namespace_id':namespaces[0]}]}
@@ -147,7 +150,7 @@ jobs:
               assert result and result['read_only'] is True and len(result['rows'])==len(exact),'helper_exact_response_unavailable'
               obs={x['output']:x for x in result['rows']}
               rows=[{'output':n,**obs[n],'lane_enabled':enabled and profile+'::'+platform in lanes} for n,rid,profile,platform in exact]
-              print('ISSUE3096_FINAL_CHICAGO_FENCE_LANE='+json.dumps({'read_only':True,'worker_version':version,'authority_enabled':enabled,'rows':rows,'ticks':result.get('ticks',[]),'output_writes':0,'provider_writes':0},separators=(',',':')),flush=True)
+              print('ISSUE3096_FINAL_CHICAGO_FENCE_LANE='+json.dumps({'read_only':True,'worker_version':version,'authority_enabled':enabled,'rows':rows,'ticks':result.get('ticks',[]),'last':result.get('last'),'output_writes':0,'provider_writes':0},separators=(',',':')),flush=True)
               assert all(x['fence_observation'] in ('present','not_found') for x in rows),'fence_head_unavailable'
           finally:
               if owned:
