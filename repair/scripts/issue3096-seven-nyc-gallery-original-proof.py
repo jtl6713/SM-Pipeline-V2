@@ -7,11 +7,11 @@ from urllib.parse import urlencode,urlparse
 
 TARGETS=[
     {
-        "output": 10889,
-        "record_id": "recxRQboMpZuig6Cb",
-        "platform": "Instagram",
+        "output": 10890,
+        "record_id": "rec9AF6BoVoPvhjbS",
+        "platform": "Facebook",
         "profile_id": "recgtK8Z7eNADNtVy",
-        "approval": "2026-11-21T16:00:29.219Z",
+        "approval": "2026-11-21T16:00:28.672Z",
         "request_id": "rec8JA6CPgUMS0xKS"
     },
     {
@@ -23,7 +23,7 @@ TARGETS=[
         "request_id": "recBiDsEj1JVat2pR"
     }
 ]
-SCOPE={10889,10893}
+SCOPE={10890,10893}
 
 def require(ok,reason):
     if not ok: raise ValueError(reason)
