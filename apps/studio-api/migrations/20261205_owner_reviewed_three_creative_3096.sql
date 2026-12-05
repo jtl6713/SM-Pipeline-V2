@@ -53,7 +53,7 @@ BEGIN
    AND (s->>'archive_file_id' IS NULL OR a->'archives'->0->>'file_id'=s->>'archive_file_id')
    AND r->>'final_file_url'='https://drive.google.com/file/d/'||(a->'archives'->0->>'file_id')||'/view',false);
 EXCEPTION WHEN OTHERS THEN RETURN false;
-END $function$
+END $function$;
 
 REVOKE ALL ON FUNCTION public.studio_3096_owner_reviewed_media_valid(jsonb,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_3096_owner_reviewed_media_valid(jsonb,jsonb) TO service_role;
