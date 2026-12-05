@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  selectedVoCandidate, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches,
+  selectedVoCandidate, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches,
   selectedVoSceneIdsMatch, selectedVoManifestMatches,
 } from "./selected-voiceover-intake.mjs";
 
@@ -73,4 +73,23 @@ test("browser and API handoff preserve permission, canonical CAS and automatic q
   assert.match(automatic, /runnerWorkerLease\(env, "release"/);
   assert.doesNotMatch(automatic, /publishPlatform|approveFactory|schedulePlatform|openProductionRequestForIdea/);
   assert.ok(automatic.indexOf('status: "Approved", updated_at:') < automatic.indexOf('readyProductionEnqueue(env.STUDIO_MEDIA'));
+});
+
+test("automatic claim requires exact canonical actor, request and media acceptance; a draft marker alone is insufficient", () => {
+  const requestId = "rec12345678901234";
+  const approved = {...fields, Candidate_Status: "Approved", Studio_Selected_VO_Receipt: {
+    schema: "studio.selected-vo.1", request_id: requestId, actor_id: "rec00000000000099",
+    selected_ids: ids, accepted_at: "2026-12-05T23:00:00Z",
+  }};
+  const marker = selectedVoMarker(ids);
+  assert.equal(selectedVoAcceptedMarker(fields, marker, requestId), false);
+  assert.equal(selectedVoAcceptedMarker({...fields, Candidate_Status: "Approved"}, marker, requestId), false);
+  assert.equal(selectedVoAcceptedMarker(approved, marker, requestId), true);
+  assert.equal(selectedVoAcceptedMarker(approved, marker, "rec99999999999999"), false);
+  assert.equal(selectedVoAcceptedMarker({...approved, Studio_Production_Mode: "manual"}, marker, requestId), false);
+  assert.equal(selectedVoAcceptedMarker({...approved, Studio_Matched_Media_Assets: ids.slice(1)}, marker, requestId), false);
+  const producer = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
+  assert.match(producer, /selectedVoAcceptedMarker\(idea.fields, notes, requestRecord.id\)/);
+  assert.match(producer, /selected_vo_acceptance_unverified/);
+  assert.match(producer, /selectedVoAcceptedMarker\(canonical.fields, f\(current, "Production_Notes"\), current.id\)/);
 });
