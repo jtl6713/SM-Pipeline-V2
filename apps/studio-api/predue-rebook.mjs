@@ -7,6 +7,8 @@
  * True-prevention hardening (0.10.1120):
  * - Sync every eligible clock-only row in-lease (bounded), not just the first.
  * - At most one MAE lead-window rebook per tick.
+ * - Soft-scratch scrub: zero soft attempt/dispatch stamps with no remote IDs
+ *   so publishers can still fire before tip (IG Story attempt=1 tips).
  * - Desk gated/failed clock repairs once per fingerprint (R2 desk-sent receipt).
  * - Desk ticket-only risks once per fingerprint (no minute spam).
  */
@@ -33,15 +35,27 @@ export const PRE_DUE_TICKET_REASONS = Object.freeze([
   "tiktok_handoff_reconciliation",
 ]);
 
+/** Soft stamps we may clear when no remote/provider hard evidence exists. */
+export const PRE_DUE_SOFT_SCRATCH_REASONS = Object.freeze([
+  "historical_dispatch_without_native_attempt",
+  "attempt_history_requires_reconciliation",
+]);
+
 export const PREDUE_CLOCK_RECEIPT = "Studio_4038_PreDue_Clock_Repair_Receipt";
+export const PREDUE_SOFT_SCRATCH_RECEIPT = "Studio_4038_PreDue_Soft_Scratch_Scrub_Receipt";
 export const PREDUE_CLOCK_OP_PREFIX = "predue-clock:";
 /** Cheap Supabase clock syncs per predue minute (no provider calls). */
 export const PREDUE_CLOCK_SYNC_LIMIT = 12;
+/** Soft-scratch scrubs per minute (no provider calls). */
+export const PREDUE_SOFT_SCRATCH_LIMIT = 8;
 /** MAE rebooks are heavier; keep one per minute. */
 export const PREDUE_CLOCK_REBOOK_LIMIT = 1;
 export const PREDUE_DESK_SENT_KEY = "studio/state/predue-readiness-v1/desk-sent.json";
 const DESK_SENT_TTL_MS = 36 * 60 * 60 * 1000;
 const DESK_SENT_MAX = 400;
+const LOCK_FIELDS = [
+  "Publish_Locked_By", "Publish_Locked_At", "IG_Story_Locked_By", "IG_Story_Locked_At",
+];
 
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
 const REMOTE_FIELDS = [
@@ -60,7 +74,8 @@ function present(value) {
   return value != null && String(value).trim() !== "";
 }
 
-function providerEvidence(entry) {
+/** Hard evidence that must never be auto-scrubbed (live/remote/error/lock). */
+function hardRemoteEvidence(entry) {
   const row = entry?.row || {};
   const fields = entry?.record?.fields || {};
   const bag = bagOf(entry);
@@ -69,10 +84,26 @@ function providerEvidence(entry) {
   if (row.platform_publish_response && Object.keys(row.platform_publish_response).length) return true;
   if (present(fields.Publish_Error_Stage) || present(bag.Publish_Error_Stage)) return true;
   if (present(fields.Publish_Error_Message) || present(bag.Publish_Error_Message)) return true;
+  if (LOCK_FIELDS.some((name) => present(fields[name]) || present(bag[name]))) return true;
+  const status = String(row.publish_status || fields.Publish_Status || "");
+  if (/published|posted|failed|publishing/i.test(status)) return true;
+  return false;
+}
+
+function providerEvidence(entry) {
+  const fields = entry?.record?.fields || {};
+  const bag = bagOf(entry);
+  if (hardRemoteEvidence(entry)) return true;
   if (Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0) !== 0) return true;
   if (Number(fields.Studio_Publish_Dispatch_Count ?? bag.Studio_Publish_Dispatch_Count ?? 0) !== 0) return true;
   if (String(fields.Studio_Publish_Dispatch_Note || bag.Studio_Publish_Dispatch_Note || "").trim()) return true;
   return false;
+}
+
+function softAttemptCount(entry) {
+  const fields = entry?.record?.fields || {};
+  const bag = bagOf(entry);
+  return Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0) || 0;
 }
 
 export function preDueClockRepairEligible(item, nowMs = Date.now()) {
@@ -90,6 +121,22 @@ export function preDueTicketOnlyEligible(item) {
   if (!RECORD.test(String(item.id || ""))) return false;
   if (!Array.isArray(item.reasons) || !item.reasons.length) return false;
   return item.reasons.some((r) => PRE_DUE_TICKET_REASONS.includes(r));
+}
+
+/**
+ * Soft attempt/dispatch scratch with no remote IDs — clear so the publisher
+ * can still fire before tip. Compatible with clock drift (scrub then sync).
+ * Holds / caption / media / TikTok handoff stay ticket-only.
+ */
+export function preDueSoftScratchEligible(item, nowMs = Date.now()) {
+  if (!item || item.window !== "2h") return false;
+  if (!RECORD.test(String(item.id || ""))) return false;
+  if (!Array.isArray(item.reasons) || !item.reasons.length) return false;
+  if (!item.reasons.some((r) => PRE_DUE_SOFT_SCRATCH_REASONS.includes(r))) return false;
+  const allowed = new Set([...PRE_DUE_SOFT_SCRATCH_REASONS, ...PRE_DUE_CLOCK_REASONS]);
+  if (!item.reasons.every((r) => allowed.has(r))) return false;
+  const due = Date.parse(item.due);
+  return Number.isFinite(due) && due > nowMs;
 }
 
 export function preDueDeskFingerprint(item) {
@@ -240,6 +287,102 @@ export function preDueEntryRepairable(entry, nowMs = Date.now()) {
   return { ok: true, due, mode: due > nowMs + MAE_SUGGEST_LEAD_MS ? "sync_clock" : "rebook" };
 }
 
+export function preDueSoftScratchRepairable(entry, nowMs = Date.now()) {
+  const row = entry?.row;
+  if (!row || !RECORD.test(String(row.airtable_record_id || ""))) return { ok: false, reason: "identity_unverified" };
+  if (row.publish_method !== "Automated") return { ok: false, reason: "not_automated" };
+  if (row.review_status !== "Approved" || row.output_status !== "Approved for Publishing") {
+    return { ok: false, reason: "not_approved_for_publishing" };
+  }
+  if (row.do_not_publish !== false || row.auto_publish_enabled !== true) return { ok: false, reason: "publish_gates" };
+  if (row.published_at || row.platform_post_url || row.publish_hold_reason) return { ok: false, reason: "provider_or_hold" };
+  if (hardRemoteEvidence(entry)) return { ok: false, reason: "hard_provider_evidence" };
+  if (!factoryApproval(entry)) return { ok: false, reason: "approval_unverified" };
+  const due = Date.parse(String(row.scheduled_post_date || ""));
+  if (!Number.isFinite(due) || due <= nowMs) return { ok: false, reason: "not_pre_due" };
+  const attempts = softAttemptCount(entry);
+  if (attempts < 0 || attempts > 3) return { ok: false, reason: "attempt_count_out_of_soft_range" };
+  const bag = bagOf(entry);
+  const fields = entry?.record?.fields || {};
+  const dispatchCount = Number(fields.Studio_Publish_Dispatch_Count ?? bag.Studio_Publish_Dispatch_Count ?? 0) || 0;
+  const dispatchNote = String(fields.Studio_Publish_Dispatch_Note || bag.Studio_Publish_Dispatch_Note || "").trim();
+  const dispatchAt = fields.Studio_Publish_Dispatch_At || bag.Studio_Publish_Dispatch_At || row.dispatch_at;
+  const hasSoft = attempts > 0 || dispatchCount !== 0 || !!dispatchNote || present(dispatchAt);
+  if (!hasSoft) return { ok: false, reason: "no_soft_scratch" };
+  return { ok: true, due, attempts, dispatchCount };
+}
+
+async function scrubSoftScratch(entry, { nowMs, rest }) {
+  const row = entry.row;
+  const dueIso = new Date(Date.parse(row.scheduled_post_date)).toISOString();
+  const priorFactory = bagOf(entry).SM_Factory_Supabase_Approval_Receipt;
+  const receipt = {
+    state: "committed",
+    action: "scrub_soft_scratch",
+    output_record_id: row.airtable_record_id,
+    profile_record_id: entry.profileId,
+    platform: row.platform,
+    output_type: row.platform_output_type,
+    scheduled_for: dueIso,
+    planned_at: new Date(nowMs).toISOString(),
+    prior_attempt_count: softAttemptCount(entry),
+    owner_directive: "issue_4038_predue_soft_scratch_scrub",
+  };
+  const bag = {
+    ...bagOf(entry),
+    [PREDUE_SOFT_SCRATCH_RECEIPT]: receipt,
+    Publish_Attempt_Count: 0,
+    Last_Publish_Attempt_At: "",
+    Publish_Started_At: "",
+    Studio_Publish_Dispatch_Count: 0,
+    Studio_Publish_Dispatch_Note: "",
+    Studio_Publish_Dispatch_At: "",
+    IG_Story_Attempt_Count: 0,
+    IG_Story_Last_Attempt_At: "",
+    IG_Story_Status: "",
+    IG_Story_Response_JSON: "",
+    ...(priorFactory && typeof priorFactory === "object"
+      ? { SM_Factory_Supabase_Approval_Receipt: priorFactory }
+      : {}),
+  };
+  const body = {
+    updated_at: new Date().toISOString(),
+    error_messages: bag,
+  };
+  const selector = "platform_outputs?id=eq." + encodeURIComponent(row.id)
+    + "&airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
+    + "&updated_at=eq." + encodeURIComponent(row.updated_at)
+    + "&scheduled_post_date=eq." + encodeURIComponent(row.scheduled_post_date)
+    + "&published_at=is.null&platform_post_url=is.null&do_not_publish=eq.false"
+    + "&auto_publish_enabled=eq.true&publish_method=eq.Automated"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+    + "&publish_hold_set_at=is.null&test_run_id=is.null";
+  const updated = await rest(selector, {
+    method: "PATCH",
+    body,
+    headers: { Prefer: "return=representation" },
+  });
+  if (!Array.isArray(updated) || updated.length !== 1) {
+    return { ok: false, reason: "soft_scratch_cas_miss", provider_calls: 0, writes: 0 };
+  }
+  const source = updated[0];
+  const cleared = source?.error_messages || {};
+  if (Number(cleared.Publish_Attempt_Count || 0) !== 0) {
+    return { ok: false, reason: "soft_scratch_readback", provider_calls: 0, writes: 0 };
+  }
+  if (Number(cleared.Studio_Publish_Dispatch_Count || 0) !== 0) {
+    return { ok: false, reason: "soft_scratch_readback", provider_calls: 0, writes: 0 };
+  }
+  return {
+    ok: true,
+    scheduled_for: dueIso,
+    provider_calls: 0,
+    writes: 1,
+    kind: "predue_soft_scratch_scrub",
+    action: "scrub_soft_scratch",
+  };
+}
+
 async function syncStudioClock(entry, { nowMs, rest }) {
   const row = entry.row;
   const dueIso = new Date(Date.parse(row.scheduled_post_date)).toISOString();
@@ -363,10 +506,70 @@ export async function runPreDueClockRebook(env, {
   const nowMs = now();
   const deskSent = await loadDeskSent(env.STUDIO_MEDIA, nowMs);
   const ticketed = [];
+  const repaired = [];
+  let syncs = 0;
+  let rebooks = 0;
+  let scrubs = 0;
+  let outputWrites = 0;
+  const blocked = [];
+  const scrubbedIds = new Set();
 
+  // Soft-scratch first: clear attempt/dispatch stamps with no remotes so the
+  // publisher can still fire (IG Story attempt=1 tips). Then ticket leftovers.
+  const softCandidates = readiness.items
+    .filter((item) => preDueSoftScratchEligible(item, nowMs))
+    .sort((a, b) => Date.parse(a.due) - Date.parse(b.due) || String(a.id).localeCompare(String(b.id)));
+
+  for (const item of softCandidates) {
+    if (scrubs >= PREDUE_SOFT_SCRATCH_LIMIT) break;
+    try {
+      const booked = await lock(item.id, async () => {
+        const entry = await read(item.id);
+        const gate = preDueSoftScratchRepairable(entry, nowMs);
+        if (!gate.ok) return { ok: false, reason: gate.reason, stage: "gate" };
+        return scrubSoftScratch(entry, { nowMs, rest });
+      });
+      if (booked?.ok) {
+        scrubs += 1;
+        outputWrites += booked.writes || 1;
+        scrubbedIds.add(item.id);
+        repaired.push({
+          output_record_id: item.id,
+          scheduled_for: booked.scheduled_for,
+          action: "scrub_soft_scratch",
+          kind: "predue_soft_scratch_scrub",
+        });
+        continue;
+      }
+      const reason = booked?.reason || "soft_scratch_failed";
+      if (reason === "not_pre_due" || reason === "no_soft_scratch") continue;
+      const fingerprint = preDueRepairBlockedFingerprint(item, reason);
+      const desk = await ticketOnce(env, {
+        fingerprint,
+        deskSent,
+        nowMs,
+        bucket: env.STUDIO_MEDIA,
+        ticket: () => ticketBlocked(item, reason, { nowMs }),
+      });
+      blocked.push({
+        id: item.id,
+        reason,
+        fingerprint: desk.fingerprint || fingerprint,
+        ok: desk.ok,
+        skipped: !!desk.skipped,
+      });
+      ticketed.push(blocked[blocked.length - 1]);
+    } catch {
+      // try next soft-scratch candidate
+    }
+  }
+
+  const blockedIds = new Set(blocked.map((row) => row.id));
   for (const item of readiness.items) {
     if (!preDueTicketOnlyEligible(item)) continue;
     if (preDueClockRepairEligible(item, nowMs)) continue;
+    if (scrubbedIds.has(item.id) || blockedIds.has(item.id)) continue;
+    // Soft-eligible but not scrubbed this tick still desks once (desk-sent).
     const fingerprint = preDueDeskFingerprint(item);
     const desk = await ticketOnce(env, {
       fingerprint,
@@ -386,12 +589,6 @@ export async function runPreDueClockRebook(env, {
   const candidates = readiness.items
     .filter((item) => preDueClockRepairEligible(item, nowMs))
     .sort((a, b) => Date.parse(a.due) - Date.parse(b.due) || String(a.id).localeCompare(String(b.id)));
-
-  const repaired = [];
-  let syncs = 0;
-  let rebooks = 0;
-  let outputWrites = 0;
-  const blocked = [];
 
   for (const item of candidates) {
     if (syncs >= PREDUE_CLOCK_SYNC_LIMIT && rebooks >= PREDUE_CLOCK_REBOOK_LIMIT) break;
@@ -459,11 +656,12 @@ export async function runPreDueClockRebook(env, {
       repaired,
       syncs,
       rebooks,
+      scrubs,
       provider_calls: 0,
       output_writes: outputWrites,
       ticketed,
       blocked,
-      inspected: candidates.length,
+      inspected: candidates.length + softCandidates.length,
     };
   }
 
@@ -476,6 +674,7 @@ export async function runPreDueClockRebook(env, {
     repaired: [],
     syncs: 0,
     rebooks: 0,
-    inspected: candidates.length,
+    scrubs: 0,
+    inspected: candidates.length + softCandidates.length,
   };
 }

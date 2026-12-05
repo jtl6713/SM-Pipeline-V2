@@ -5,9 +5,12 @@ import { MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
 import {
   PRE_DUE_CLOCK_REASONS,
   PREDUE_CLOCK_RECEIPT,
+  PREDUE_SOFT_SCRATCH_RECEIPT,
   PREDUE_CLOCK_OP_PREFIX,
   preDueClockRepairEligible,
   preDueTicketOnlyEligible,
+  preDueSoftScratchEligible,
+  preDueSoftScratchRepairable,
   preDueDeskFingerprint,
   preDueDeskPayload,
   preDueEntryRepairable,
@@ -233,6 +236,59 @@ test("ticket-only 2h risks post desk_incident and do not mutate schedules", asyn
   assert.equal(writes, 0);
   assert.deepEqual(preDueCommittedIds(result), []);
   assert.equal(puts.length, 1);
+});
+
+test("soft scratch scrub clears attempt stamps without remotes", async () => {
+  assert.equal(preDueSoftScratchEligible(item({
+    reasons: ["attempt_history_requires_reconciliation"],
+  }), NOW), true);
+  assert.equal(preDueSoftScratchEligible(item({
+    reasons: ["attempt_history_requires_reconciliation", "approved_caption_missing"],
+  }), NOW), false);
+
+  const story = entry({ due: DUE_SAFE, studio: DUE_SAFE, platform: "Instagram", type: "Instagram Story" });
+  story.row.error_messages.Publish_Attempt_Count = 1;
+  story.record.fields.Publish_Attempt_Count = 1;
+  assert.equal(preDueSoftScratchRepairable(story, NOW).ok, true);
+  story.row.error_messages.IG_Story_Container_ID = "17841400000000000";
+  assert.equal(preDueSoftScratchRepairable(story, NOW).ok, false);
+
+  const clean = entry({ due: DUE_SAFE, studio: DUE_SAFE, platform: "Instagram", type: "Instagram Story" });
+  clean.row.error_messages.Publish_Attempt_Count = 1;
+  clean.record.fields.Publish_Attempt_Count = 1;
+  let patched = null;
+  const result = await runPreDueClockRebook({
+    STUDIO_MEDIA: { get: async () => null, put: async () => ({ etag: "1" }) },
+  }, {
+    now: () => NOW,
+    sourceOk: () => true,
+    healthy: () => true,
+    readiness: {
+      status: "structural_scan_only",
+      items: [item({
+        reasons: ["attempt_history_requires_reconciliation"],
+        platform: "Instagram",
+      })],
+    },
+    rest: async (_q, options) => {
+      if (options?.method === "PATCH") {
+        patched = options.body;
+        return [{
+          ...clean.row,
+          error_messages: options.body.error_messages,
+        }];
+      }
+      return [];
+    },
+    read: async () => clean,
+    lock: async (_id, fn) => fn(),
+  });
+  assert.equal(result.status, "repaired");
+  assert.equal(result.scrubs, 1);
+  assert.equal(result.action, "scrub_soft_scratch");
+  assert.equal(patched.error_messages.Publish_Attempt_Count, 0);
+  assert.equal(patched.error_messages[PREDUE_SOFT_SCRATCH_RECEIPT].action, "scrub_soft_scratch");
+  assert.deepEqual(preDueCommittedIds(result), [OUTPUT]);
 });
 
 test("multi clock-sync in one tick repairs both YouTube clock mismatches", async () => {

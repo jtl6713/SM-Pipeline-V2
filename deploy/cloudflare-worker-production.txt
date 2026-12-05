@@ -2034,4 +2034,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #4038 release Worker 0.10.1117-mae-capacity-signal: occupancy audit + measure-only MAE capacity exhaustion R2 receipt/desk (no aggressive rebook).
 2026-12-05 UTC — #4038 release Worker 0.10.1118-crossing-zero-streak: classify deadline crossings + desk; durable Past Due=0 Chicago streak toward N=7 acceptance.
 2026-12-05 UTC — #4038 release Worker 0.10.1119-predue-readiness-items: return structural-scan items to the predue lease so 2h clock repair + predue_risk desk actually run before tip (crossing classify already worked).
-2026-12-05 UTC — #4038 release Worker 0.10.1120-predue-true-prevention: every-minute predue lease, multi clock-sync per tick, desk-once on blocked repairs.
+2026-12-05 UTC — #4038 release Worker 0.10.1120-predue-true-prevention: every-minute predue lease, multi clock-sync, soft-scratch scrub for attempt/dispatch stamps without remotes, desk-once on blocked repairs.

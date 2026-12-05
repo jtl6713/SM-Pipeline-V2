@@ -93,7 +93,8 @@ Constants (`mae-schedule.mjs`): `MAE_SUGGEST_HORIZON_DAYS=30`, `MAE_SUGGEST_LEAD
 
 1. **Every-minute predue lease** — `preDueTick` runs on each healthy `* * * * *` collector minute (was `%5===4` only → ~5 min lag).
 2. **Multi clock-sync per minute** — up to **12** cheap `sync_clock` repairs + **1** MAE lead rebook per tick (today’s dual YouTube tip needed more than one).
-3. **Desk blocked repairs once** — gated/CAS-failed clock repairs desk as `predue_risk:<rec>:clock_repair_blocked:<gate>:<due>`; R2 `desk-sent.json` prevents every-minute re-escalation.
+3. **Soft-scratch scrub** — 2h rows with `attempt_history` / `historical_dispatch` and **no** remote IDs/errors/locks clear soft attempt+dispatch stamps (up to **8**/min) so publishers can still fire. Proven tip class: IG Stories 7265/7697 (`provider_attempt_unresolved`, attempt=1, Ready to Schedule).
+4. **Desk blocked repairs once** — gated/CAS-failed clock/scrub repairs desk as `predue_risk:<rec>:clock_repair_blocked:<gate>:<due>`; R2 `desk-sent.json` prevents every-minute re-escalation.
 
 ### Proactive check cadence (live)
 

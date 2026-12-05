@@ -5041,6 +5041,7 @@ export default {
                 kind:rebook.kind,
                 syncs:rebook.syncs||0,
                 rebooks:rebook.rebooks||0,
+                scrubs:rebook.scrubs||0,
                 repaired:Array.isArray(rebook.repaired)?rebook.repaired.length:dirtyIds.length,
               }));
             }
