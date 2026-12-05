@@ -9,7 +9,7 @@ import {AUDIO_SEVEN_SCOPE,audioSevenEntry,audioSevenLaneAvailable,recoverAudioSe
 import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
 import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
-import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION } from "./historical-backlog-mae.mjs";
+import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,historicalLegacyFbSentinel,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION } from "./historical-backlog-mae.mjs";
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
 import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -362,7 +362,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
         if(!historicalLedgerMatches(entry,lane,planned.receipt))
           throw Error("overdue_mae_historical_durable_commit_unverified");
       }
-      if(historicalBacklog&&historicalReleasedStoryRetry(pending)&&
+      if(historicalBacklog&&(historicalReleasedStoryRetry(pending)||historicalLegacyFbSentinel(pending,current.profileId))&&
          (ms(pending.scheduled_post_date)<=now()+30*60000||await (deps.fenceExists||(key=>bucket.get(key)))(fenceKey)))
         throw Error("overdue_mae_released_story_finalization_blocked");
       const updated = await writeSchedule(pending,
@@ -371,6 +371,8 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
       const finalized=verify(await read(),original,planned,"committed",receiptKey);
       if(historicalBacklog&&historicalReleasedStoryRetry(original)&&finalized.publish_retry_eligible!==true)
         throw Error("overdue_mae_released_story_retry_not_restored");
+      if(historicalBacklog&&historicalLegacyFbSentinel(original,current.profileId)&&finalized.publish_next_retry_at!==null)
+        throw Error("overdue_mae_legacy_fb_sentinel_not_cleared");
       if(historicalBacklog&&!generalizedHistoricalEvidence(await read(),now(),{committed:true}).ok)
         throw Error("overdue_mae_historical_final_readback_failed");
       return {id,rescheduled:true,scheduled_for:planned.scheduled_for};
@@ -394,9 +396,9 @@ export async function finalizeHistoricalPendingMae(env,id,{now=Date.now}={},deps
  try{return await lock(async()=>{
    const entry=await read(),r=entry?.row,receipt=r?.error_messages?.[HISTORICAL_RECEIPT];
    if(receipt?.state!=="pending_commit")return skip(id,"historical_pending_receipt_required");
-   const releasedStory=historicalReleasedStoryRetry(r);
-   if(releasedStory&&ms(r.scheduled_post_date)<=now()+30*60000)return skip(id,"released_story_future_slot_required");
-   const proposed={...receipt,state:"committed"},check={...entry,row:{...r,...(releasedStory?{publish_retry_eligible:true}:{}),error_messages:{...r.error_messages,[HISTORICAL_RECEIPT]:proposed}}};
+   const releasedStory=historicalReleasedStoryRetry(r),legacyFbSentinel=historicalLegacyFbSentinel(r,entry.profileId);
+   if((releasedStory||legacyFbSentinel)&&ms(r.scheduled_post_date)<=now()+30*60000)return skip(id,"released_story_future_slot_required");
+   const proposed={...receipt,state:"committed"},check={...entry,row:{...r,...(releasedStory?{publish_retry_eligible:true}:{}),...(legacyFbSentinel?{publish_next_retry_at:null}:{}),error_messages:{...r.error_messages,[HISTORICAL_RECEIPT]:proposed}}};
    const ledger=await lane({content_profile_id:entry.profileId,platform:r.platform});
    if(!generalizedHistoricalEvidence(check,now(),{committed:true}).ok||!historicalLedgerMatches(entry,ledger,receipt)||
       await (deps.fenceExists||(key=>bucket.get(key)))("studio/state/initial-publish-fence/v1/"+id+".json"))
@@ -408,7 +410,7 @@ export async function finalizeHistoricalPendingMae(env,id,{now=Date.now}={},deps
      updated_at:new Date(now()).toISOString(),error_messages:{...r.error_messages,[HISTORICAL_RECEIPT]:proposed}});
    if(!Array.isArray(rows)||rows.length!==1||rows[0].id!==r.id)throw Error("overdue_mae_historical_pending_cas_unverified");
    const after=await read(),afterLane=await lane({content_profile_id:entry.profileId,platform:r.platform});
-   if((releasedStory&&after?.row?.publish_retry_eligible!==true)||!generalizedHistoricalEvidence(after,now(),{committed:true}).ok||!historicalLedgerMatches(after,afterLane,proposed))
+   if((releasedStory&&after?.row?.publish_retry_eligible!==true)||(legacyFbSentinel&&after?.row?.publish_next_retry_at!==null)||!generalizedHistoricalEvidence(after,now(),{committed:true}).ok||!historicalLedgerMatches(after,afterLane,proposed))
      throw Error("overdue_mae_historical_pending_readback_failed");
    return {id,rescheduled:true,receipt_finalized:true,scheduled_for:r.scheduled_post_date};
  });}finally{await release(before.profileId,owner);}
