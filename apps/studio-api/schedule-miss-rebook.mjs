@@ -66,6 +66,21 @@ export function unreservedGalleryQuery(nowMs) {
     + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=8";
 }
 
+/** #4038 soft-scratch Past Due tips: attempt stamps with no remotes (Stories/YT). */
+export function softScratchTipQuery(nowMs) {
+  const due = encodeURIComponent(new Date(nowMs).toISOString());
+  const from = encodeURIComponent(new Date(nowMs - 48 * 3600000).toISOString());
+  const types = HOLD_TYPES.map(type => encodeURIComponent(type)).join(",");
+  return "platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
+    + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
+    + "&scheduled_post_date=gt." + from
+    + "&scheduled_post_date=lte." + due
+    + "&platform_output_type=in.(" + types + ")"
+    + "&or=(error_messages->>Publish_Attempt_Count.gt.0,error_messages->>Studio_Publish_Dispatch_Count.gt.0)"
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=8";
+}
+
 async function tryBook(env, id, {
   nowMs, rest, read, lock, reservation, atomic,
 }) {
@@ -197,6 +212,32 @@ export async function runExpiredHoldRebook(env, {
       provider_calls: 0, writes: booked.writes || 0, kind: booked.kind || "ambiguous_dispatch_allowlist",
     };
   }
+  // Soft-scratch tips before galleries: attempt/dispatch stamps with no remotes
+  // must leave Home Past Due via schedule-only MAE (Miami/NYC Stories + YT).
+  const softScratch = await rest(softScratchTipQuery(nowMs));
+  if (!Array.isArray(softScratch) || softScratch.length > 8) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  const softBatch = [];
+  for (const item of softScratch) {
+    const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
+    if (booked?.ok) {
+      softBatch.push({
+        output_record_id: item.airtable_record_id,
+        scheduled_for: booked.scheduled_for,
+        writes: booked.writes || 0,
+      });
+    }
+  }
+  if (softBatch.length) {
+    return {
+      status: "reservation_committed",
+      output_record_id: softBatch[0].output_record_id,
+      scheduled_for: softBatch[0].scheduled_for,
+      batch: softBatch,
+      provider_calls: 0,
+      writes: softBatch.reduce((sum, row) => sum + (row.writes || 0), 0),
+      kind: "soft_scratch_tip",
+    };
+  }
   const galleries = await rest(unreservedGalleryQuery(nowMs));
   if (!Array.isArray(galleries) || galleries.length > 8) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
   for (const item of galleries) {
@@ -208,12 +249,13 @@ export async function runExpiredHoldRebook(env, {
   }
   return {
     status: "no_expired_hold",
-    inspected: held.length + chicago.length + miami.length + laMiami.length + ambiguous.length + galleries.length,
+    inspected: held.length + chicago.length + miami.length + laMiami.length + ambiguous.length + softScratch.length + galleries.length,
     held: held.length,
     chicago: chicago.length,
     miami: miami.length,
     la_miami: laMiami.length,
     ambiguous: ambiguous.length,
+    soft_scratch: softScratch.length,
     galleries: galleries.length,
     provider_calls: 0,
   };
