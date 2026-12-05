@@ -47,6 +47,7 @@ function fixture(snapshot) {
   const store = new Map([[recoveryKey, JSON.stringify(snapshot)]]);
   const state = { selectedOutputs: new Set([A, B, C]) };
   let selectionWrites = 0;
+  const preflightAudits = [];
   const localStorage = {
     removeItem(key) { store.delete(key); },
     getItem(key) { return store.get(key) ?? null; },
@@ -61,17 +62,19 @@ function fixture(snapshot) {
     pendingFactoryApproval: () => null,
     saveFactorySelection: () => { selectionWrites++; },
     setBatchSubmissionError: () => {},
+    rememberFactoryPreflightRejection: (saved, id) => preflightAudits.push({request_id: saved.batches?.[0]?.request_id, id}),
   };
   const api = vm.runInNewContext(extracted + "\n({factoryRejectedOutputId,dropFactoryRecoveryEntry,clearFactoryRecoveryFences})", context, {
     timeout: 1000,
   });
-  return { api, store, state, get selectionWrites() { return selectionWrites; } };
+  return { api, store, state, preflightAudits, get selectionWrites() { return selectionWrites; } };
 }
 
 test("exact server-identified stale output is removed without discarding other approvals", () => {
   const row = saved("Output #102: output is no longer ready for approval. No new batch was accepted.");
-  const { api, store, state } = fixture(row);
+  const { api, store, state, preflightAudits } = fixture(row);
   const result = api.dropFactoryRecoveryEntry(recoveryKey, row, "Skipped expired output");
+  assert.deepEqual(preflightAudits, [{request_id: "factory_test_1234", id: B}]);
   assert.equal(result.dropped, true);
   assert.equal(result.skipped_output_id, B);
   assert.equal(result.remaining, 2);
@@ -190,7 +193,7 @@ function rejectedFenceFixture(response, { age = 120000, retryBlocked = true } = 
   };
   const store = new Map([[recoveryKey, JSON.stringify(snapshot)], [waitingKey, JSON.stringify([A,B,C])]]);
   const state = {selectedOutputs:new Set([A,B,C]), desk:null};
-  const calls = { post:0, accepted:[], render:0 };
+  const calls = { post:0, accepted:[], render:0, verifiedAbsent:[] };
   const localStorage = {
     getItem:key => store.get(key) ?? null,
     setItem:(key,value) => store.set(key,value),
@@ -211,6 +214,7 @@ function rejectedFenceFixture(response, { age = 120000, retryBlocked = true } = 
     retrySavedFactoryPlan:async()=>{calls.post++;return null;},
     factoryTerminalEligibilityError:()=>false, factoryUnrecoverableSubmitError:()=>false,
     rememberFactoryAccepted:ids=>calls.accepted.push(...ids),
+    rememberFactoryVerifiedAbsent:(_saved,plans)=>calls.verifiedAbsent.push(...plans.map(plan=>plan.request_id)),
     waitingFactorySelection:()=>JSON.parse(store.get(waitingKey)||"[]"),
     saveFactorySelection:()=>{}, setStatus:()=>{}, setBatchSubmissionError:()=>{},
     factoryRecoveryEntries:()=>[], renderDesk:()=>{calls.render++;},
@@ -226,6 +230,7 @@ test("rejected saved request with exact absence after grace releases fence for f
   assert.equal(f.store.has(recoveryKey),false);
   assert.equal(f.calls.post,0);
   assert.deepEqual(f.calls.accepted,[]);
+  assert.deepEqual(f.calls.verifiedAbsent,["factory_rejected_2371"]);
   assert.deepEqual([...f.state.selectedOutputs],[C]);
   assert.deepEqual(JSON.parse(f.store.get(waitingKey)),[C]);
 });
@@ -235,6 +240,7 @@ test("rejected saved request without exact proof, or within grace, stays fenced"
     assert.equal((await f.run()).resolved,false);
     assert.equal(f.store.has(recoveryKey),true);
     assert.deepEqual([...f.state.selectedOutputs],[A,B,C]);
+    assert.deepEqual(f.calls.verifiedAbsent,[]);
   }
 });
 test("an exact committed request retains history and never issues another POST",async()=>{

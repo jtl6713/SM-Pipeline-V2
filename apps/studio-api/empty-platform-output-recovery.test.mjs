@@ -32,8 +32,11 @@ test("root repair is per-profile, exact-plan and zero-output only",()=>{
    body.indexOf('finalizeProductionRequestPromotion(env,sampled.id'));
  assert.match(body,/recoveryHold:true,skipDirectiveSync:true/);
  assert.match(body,/real\.length===rows\.length/);
- assert.match(body,/recoveryReviewOnly:true/);
- assert.match(body,/real\.every\(row=>f\(row,"Do_Not_Publish"\)===false/);
+ assert.match(body,/STUDIO_3017_ZERO_OUTPUT_REVIEW_ONLY_REQUEST_ID/);
+ assert.match(body,/reviewOnlyRequestId === sampled\.id/);
+ assert.match(body,/recoveryHold:true,skipDirectiveSync:true,recoveryReviewOnly,/);
+ assert.match(body,/recoveryReviewOnly \? \(f\(row,"Do_Not_Publish"\)===false/);
+ assert.match(body,/f\(row,"Do_Not_Publish"\)===true && f\(row,"Auto_Publish_Enabled"\)!==true/);
  for (const field of ["Output_Status","Review_Status","Publish_Status","Auto_Publish_Enabled","Review_Decision_At","Published_At","Platform_Post_URL","YouTube_Video_ID","Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"]) {
    assert.ok(body.includes('f(row,"'+field+'")'), "recovery verifies "+field);
  }
@@ -145,15 +148,16 @@ test("execute real seed: ordinary recovery cannot arm publication; legacy and te
 
 test("review-only cron executes exact isolated recovery and refuses unsafe readback",async()=>{
  const source=section("studioRecoverEmptyPlatformOutputCron").replace(/^export /,"");
- for (const mode of ["safe","blocked","held","armed","provider","existing","finished","claimed"]) {
-   const req={id:"req",fields:{Request_Status:"Submitted",Production_Notes:"origin=autonomous",
+ for (const mode of ["safe","blocked","held","armed","provider","existing","finished","claimed","default","other","invalid","legacy-finished"]) {
+   const legacy=["default","other","invalid","legacy-finished"].includes(mode);
+   const req={id:"rec00000000000002",fields:{Request_Status:"Submitted",Production_Notes:"origin=autonomous",
      Idea_Candidate:["idea"],Promoted_Content_Item:["parent"],Studio_Master_Asset_Status:"Ready",
      Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Ready",Studio_Master_Assets_JSON:"[1]",
      Studio_Output_Plan_JSON:JSON.stringify({schema_version:"item4.output-plan.1",items:[{platform:"Instagram",output_type:"Story"}]})}};
    const idea={id:"idea",fields:{Candidate_Status:"Promoted",Promoted_Content_Record_ID:"parent"}};
-   const parent={id:"parent",fields:{Production_Request:["req"],Content_Status:"In Production"}};
+   const parent={id:"parent",fields:{Production_Request:[req.id],Content_Status:"In Production"}};
    const pro={id:"pro",fields:{Platform:"Instagram",Output_Type:"Story",Enabled:true}};
-   const fields={Platform:"Instagram",Studio_Output_Type:"Story",Do_Not_Publish:mode==="held",
+   const fields={Platform:"Instagram",Studio_Output_Type:"Story",Do_Not_Publish:legacy||mode==="held",
      Auto_Publish_Enabled:mode==="armed",Output_Status:"In Production",Review_Status:"Pending Review",
      Publish_Status:"Not Ready",Render_Status:mode==="blocked"?"Blocked":"Ready for Render",
      Platform_Media_ID:mode==="provider"?"provider-id":null};
@@ -161,6 +165,7 @@ test("review-only cron executes exact isolated recovery and refuses unsafe readb
    let committed=false,finalized=0,resumes=0;
    const receipts=[];
    const env={AIRTABLE_IDEA_TABLE_ID:"ideas",AIRTABLE_CONTENT_TABLE_ID:"contents",
+     ...(mode==="default"||mode==="legacy-finished"?{}:{STUDIO_3017_ZERO_OUTPUT_REVIEW_ONLY_REQUEST_ID:mode==="other"?"rec00000000000003":mode==="invalid"?"*":req.id}),
      STUDIO_MEDIA:{get:async()=>null,put:async(k,v,options)=>{
        if(options.onlyIf&&mode==="claimed")return null;
        receipts.push(JSON.parse(v));return {};
@@ -174,9 +179,9 @@ test("review-only cron executes exact isolated recovery and refuses unsafe readb
      outputRowsForProductionRequest:async()=>[committed?{...pro,fields:{...pro.fields,Platform_Output_Exists:true}}:pro],
      listSupabaseContentPlatformOutputs:async()=>committed||mode==="existing"?[po]:[],
      item4ParseJson:(x,d)=>x?JSON.parse(x):d,productionRequestRevisionOpen:()=>false,
-     studioFinishedOriginKind:()=>mode==="finished"?"finished-video":"",Headers,console:{info(){},warn(){},error(){}},
+     studioFinishedOriginKind:()=>["finished","legacy-finished"].includes(mode)?"finished-video":"",Headers,console:{info(){},warn(){},error(){}},
      finalizeProductionRequestPromotion:async(e,id,i,ctx,opts)=>{
-       assert.equal(opts.recoveryReviewOnly,true);
+       assert.equal(opts.recoveryReviewOnly,!legacy);
        assert.equal(opts.recoveryHold,true);
        assert.equal(opts.skipDirectiveSync,true);
        finalized++;committed=true;
@@ -189,8 +194,10 @@ test("review-only cron executes exact isolated recovery and refuses unsafe readb
      assert.equal(finalized,0,mode);assert.equal(resumes,0,mode);continue;
    }
    assert.equal(finalized,1,mode);
-   assert.equal(result.verified,["safe","blocked"].includes(mode),mode);
-   assert.equal(resumes,mode==="safe"?1:0,mode);
+   assert.equal(result.verified,legacy||["safe","blocked"].includes(mode),mode);
+   assert.equal(resumes,legacy||mode==="safe"?1:0,mode);
+   assert.equal(receipts.at(-1).recovery_mode,legacy?undefined:"review_only_exact_pilot",mode);
+   if(legacy)assert.equal(result.status,"verified_held_outputs_resumed",mode);
    assert.equal(receipts.at(-1).publication_authorized,false);
    assert.equal(receipts.at(-1).publish_actions,0);
    assert.equal(receipts.at(-1).schedule_actions,0);

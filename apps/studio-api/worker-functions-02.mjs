@@ -12076,7 +12076,8 @@ export async function studioResumeFreeSkylineHeldProduceCron(env) {
  * skips when PO count is zero, guaranteeing a UI dead end. This repair verifies
  * the original Idea/PR/Content/plan ownership and reuses standard I3/I4
  * creation. Recover only output identities; retain non-publishable lifecycle
- * states, no scheduling, and pending human review without a discretionary hold.
+ * states, no scheduling, and pending human review. Only the exact opt-in
+ * #3017 pilot omits the discretionary hold; the legacy default is unchanged.
  */
 export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA)
@@ -12098,7 +12099,13 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
       && String(f(row,"Production_Notes") || "").includes("origin=autonomous")
       && !String(f(row,"Test_Run_ID") || "").trim();
   }).reverse();
+  // Stage #3017 without activating it. Only a separately authorized exact
+  // request ID can use the review-only pilot; absent/malformed/unmatched
+  // configuration preserves the original held recovery for every request.
+  const reviewOnlyRequestId = String(env.STUDIO_3017_ZERO_OUTPUT_REVIEW_ONLY_REQUEST_ID || "").trim();
   for (const sampled of eligible) {
+    const recoveryReviewOnly = /^rec[A-Za-z0-9]{14}$/.test(reviewOnlyRequestId)
+      && reviewOnlyRequestId === sampled.id;
     const receiptKey = "studio/recovery/empty-output-fanout-v1/" + sampled.id + ".json";
     if (await env.STUDIO_MEDIA.get(receiptKey)) continue;
     let requestRecord,idea,parent,rows,outputs,ideaId,contentId;
@@ -12131,7 +12138,7 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
       && String(f(requestRecord,"Production_Notes")||"").includes("origin=autonomous")
       && !productionRequestRevisionOpen(requestRecord)
       && !String(f(requestRecord,"Test_Run_ID")||"").trim()
-      && studioFinishedOriginKind(requestRecord)!=="finished-video"
+      && (!recoveryReviewOnly || studioFinishedOriginKind(requestRecord)!=="finished-video")
       && String(f(requestRecord,"Studio_Master_Asset_Status")||"")==="Ready"
       && String(f(requestRecord,"Studio_Output_Plan_Status")||"")==="Ready"
       && String(f(requestRecord,"Studio_Variant_Status")||"")==="Ready"
@@ -12153,7 +12160,7 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
     const start={schema:"studio.empty-output-fanout.1",request:sampled.id,idea:ideaId,
       content:contentId,expected:rows.length,status:"attempted",
       started_at:new Date().toISOString(),publish_actions:0,schedule_actions:0,
-      publication_authorized:false};
+      publication_authorized:false,...(recoveryReviewOnly?{recovery_mode:"review_only_exact_pilot"}:{})};
     const claimed=await env.STUDIO_MEDIA.put(receiptKey,JSON.stringify(start),{
       onlyIf:new Headers({"If-None-Match":"*"}),
       httpMetadata:{contentType:"application/json"},
@@ -12161,7 +12168,7 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
     if(!claimed)return {request:sampled.id,skipped:"concurrent_claim"};
     try{
       const result=await finalizeProductionRequestPromotion(env,sampled.id,idea,ctx,{
-        recoveryHold:true,skipDirectiveSync:true,recoveryReviewOnly:true,
+        recoveryHold:true,skipDirectiveSync:true,recoveryReviewOnly,
       });
       const [real,links]=await Promise.all([
         listSupabaseContentPlatformOutputs(env,contentId,{limit:60}),
@@ -12175,7 +12182,7 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
         && Number(result?.outputFanout?.blocked_count||0)===0
         && links.every(row=>Boolean(f(row,"Platform_Output_Exists")))
         && actual.size===planned.size && [...planned].every(item=>actual.has(item))
-        && real.every(row=>f(row,"Do_Not_Publish")===false
+        && real.every(row=>(recoveryReviewOnly ? (f(row,"Do_Not_Publish")===false
           && f(row,"Output_Status")==="In Production"
           && f(row,"Review_Status")==="Pending Review"
           && f(row,"Publish_Status")==="Not Ready"
@@ -12188,7 +12195,8 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
             "Publish_Started_At","Publish_Locked_By","Publish_Locked_At","Studio_Publish_Dispatch_At",
             "Last_Publish_Attempt_At"].every(field=>!f(row,field))
           && Number(f(row,"Publish_Attempt_Count")||0)===0
-          && Number(f(row,"Studio_Publish_Dispatch_Count")||0)===0
+          && Number(f(row,"Studio_Publish_Dispatch_Count")||0)===0)
+          : (f(row,"Do_Not_Publish")===true && f(row,"Auto_Publish_Enabled")!==true))
           && !f(row,"Scheduled_Post_Date") && !f(row,"Studio_Scheduled_At")
           && !f(row,"YouTube_Scheduled_Publish_At"));
       const needsMedia=real.some(row=>String(f(row,"Render_Status")||"")==="Blocked");
@@ -12203,8 +12211,9 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
       const done={...start,finished_at:new Date().toISOString(),
         routed:Number(result?.outputFanout?.routed_count||0),outputs:real.length,
         verified,needs_media:needsMedia,resumed,resume_reason:resumeReason,
-        status:!verified?"needs_investigation":needsMedia?"held_media_selection_required":
-          resumed?"verified_held_outputs_resumed":"verified_held_outputs_resume_pending"};
+        status:!verified?"needs_investigation":recoveryReviewOnly
+          ? (needsMedia?"review_only_media_selection_required":resumed?"verified_review_only_outputs_resumed":"verified_review_only_outputs_resume_pending")
+          : (needsMedia?"held_media_selection_required":resumed?"verified_held_outputs_resumed":"verified_held_outputs_resume_pending")};
       await env.STUDIO_MEDIA.put(receiptKey,JSON.stringify(done),{
         httpMetadata:{contentType:"application/json"},
       });
