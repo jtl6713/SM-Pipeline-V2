@@ -1,5 +1,5 @@
 import {restoredTikTokPhotoCount} from "./native-tiktok-restored-guard.mjs";
-import {ordinaryTikTokPhotoCount,ordinaryTikTokPhotoMatches} from "./ordinary-tiktok-photo-guard.mjs";
+import {ordinaryTikTokPhotoCount,ordinaryTikTokPhotoMatches,recoveredOrdinaryTikTokPhoto} from "./ordinary-tiktok-photo-guard.mjs";
 import {WINDOWS_OUTAGE_RESUMED_AT} from "./windows-outage-control.mjs";
 import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 // #3159 fresh, already-approved video admission. Never a backlog drain.
@@ -29,7 +29,8 @@ const no=reason=>({ok:false,reason});
 export const TIKTOK_INBOX_LEAD_MS=15*60000;
 // New authenticated approvals remain ordinary even when their due window passes.
 // The historical recovery lane and prior provider evidence remain separate.
-export function ordinaryTikTokSchedule(record){
+export function ordinaryTikTokSchedule(record,nowMs=Date.now()){
+ if(recoveredOrdinaryTikTokPhoto(record,nowMs))return true;
  const f=record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt,due=ms(f.Scheduled_Post_Date),approved=ms(a?.approved_at);
  return f.Platform==="TikTok"&&["TikTok Video","TikTok Slideshow"].includes(f.Platform_Output_Type)&&
    (a?.tiktok_forward_schedule==="ordinary-tiktok-v1"||a?.tiktok_photo_package?.version==="ordinary-tiktok-photo-v1")&&
@@ -82,7 +83,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     renderingReviewHoldPresent(key=>f[key])||f.SM_2618_Creative_QA_Hold?.publishing_permitted===false)
     return no("fresh_approved_video_required");
   const originalHold=exactOriginalScheduledHold(record);
-  const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs),ordinaryTiktok=ordinaryTikTokSchedule(record);
+  const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs),ordinaryTiktok=ordinaryTikTokSchedule(record,nowMs);
   const ordinaryVideo=ordinaryFreshVideoSchedule(record);
   const committedCatchup=committedHistoricalSameDay(record,due,nowMs);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
