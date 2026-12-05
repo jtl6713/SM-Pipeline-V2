@@ -345,8 +345,14 @@ test("historical reconciliation retains two-probe authority and refuses initial 
  assert.equal((await reconcileOutageMaeQuarantine({STUDIO_MEDIA:{}},id,opts,deps)).reason,"historical_recovery_disabled");
  assert.equal(calls,1);
 });
-test("historical cron prioritizes exact quarantine observation over a new available lane",async()=>{
+for(const family of ["historical","post-qualification-outage","post-qualification-outage-second-probe","unrelated"]){
+test("historical cron prioritizes only a verified exact quarantine: "+family,async()=>{
  const {e,status}=historicalQuarantineFixture(),objects=new Map(),writes=[];let probes=0,schedules=0;
+ if(family!=="historical"){
+   const op=(family==="unrelated"?"unrelated:":"outage-mae-3159:")+id+":"+e.row.scheduled_post_date;
+   for(const item of [status.lock,status.active_reservation,status.quarantine])item.reservation_id=id+"::"+op;
+   status.lock.owner_operation_id=family==="post-qualification-outage-second-probe"?"outage-mae-reconcile-3159:"+id+":"+new Date(e.row.scheduled_post_date).toISOString():op;
+ }
  const secondId="recBBBBBBBBBBBBBB",available=structuredClone(e);
  available.row.airtable_record_id=secondId;available.row.output_number=6097;available.row.platform="Facebook";available.row.platform_output_type="Facebook Reel";
  available.row.error_messages[HISTORICAL_PROOF].output_record_id=secondId;
@@ -361,9 +367,14 @@ test("historical cron prioritizes exact quarantine observation over a new availa
   recover:async()=>{schedules++;return {rescheduled:true};},
   reconcileQuarantine:async(rid,opts)=>{assert.equal(rid,id);assert.equal(opts.historicalBacklog,true);probes++;return {status:"reconciliation_probe_recorded"};}
  });
- assert.equal(result.status,"reconciliation_probe_recorded",result.reason);
- assert.equal(probes,1);assert.equal(schedules,0);assert.equal(writes.length,1);assert.ok(writes[0].includes("/tick/"));
+ if(family==="unrelated"){
+   assert.equal(probes,0);assert.equal(schedules,1);
+ }else{
+   assert.equal(result.status,"reconciliation_probe_recorded",result.reason);
+   assert.equal(probes,1);assert.equal(schedules,0);assert.equal(writes.length,1);assert.ok(writes[0].includes("/tick/"));
+ }
 });
+}
 
 test("historical MAE planning cannot select a near-term slot rejected by the 30-minute pending-commit CAS",()=>{
  assert.equal(HISTORICAL_MAE_RECOVERY_LEAD_MS,35*60000);

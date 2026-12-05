@@ -1979,3 +1979,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 
 2026-12-05 UTC — Deploy Worker 0.10.1088-postqual-quarantine-reconcile. Reconcile exact ambiguous outage reservations that qualified while fenced, retain two stable observations, and service quarantines before starting new MAE work.
 2026-12-05 UTC — Deploy Worker 0.10.1089-ordinary-missing-reservation. Ordinary authenticated first-sends with no reservation are booked onto the next verified slot and the reservation is committed. No provider call, and prior attempts, holds, and empty-ring inference stay refused.
+
+2026-12-05 UTC — Deploy Worker 0.10.1090-postqual-cron-selection. #3096: select the exact original outage quarantine through the existing full reconciliation probe after historical qualification; preserve two-observation fencing, immutable tick ownership and no provider calls.
