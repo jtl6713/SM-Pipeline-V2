@@ -22,6 +22,7 @@ import { chicagoPastDueMaeQuery } from "./chicago-past-due-mae.mjs";
 import { miamiPastDueMaeQuery } from "./miami-past-due-mae.mjs";
 import { laMiamiPastDueMaeQuery } from "./la-miami-past-due-mae.mjs";
 import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
+import { calendarPastDueMaeQuery, CALENDAR_PAST_DUE_BATCH_LIMIT } from "./calendar-past-due-mae.mjs";
 
 const KINDS = [
   "expired_hold",
@@ -29,6 +30,7 @@ const KINDS = [
   "miami_past_due_allowlist",
   "la_miami_past_due_allowlist",
   "ambiguous_dispatch_allowlist",
+  "calendar_past_due_allowlist",
   "soft_scratch_tip",
   "gallery_unreserved",
 ];
@@ -57,6 +59,8 @@ test("clearHold and fence-bypass policies are explicit per kind", () => {
   assert.equal(scheduleMissClearsHold("ambiguous_dispatch_allowlist"), true);
   assert.equal(scheduleMissClearsHold("soft_scratch_tip"), true);
   assert.equal(scheduleMissOperationPrefix("soft_scratch_tip"), "soft-scratch-tip:");
+  assert.equal(scheduleMissClearsHold("calendar_past_due_allowlist"), true);
+  assert.equal(scheduleMissOperationPrefix("calendar_past_due_allowlist"), "calendar-past-due:");
   for (const kind of KINDS) {
     assert.equal(scheduleMissBypassesInitialPublishFence(kind), true, kind);
   }
@@ -80,7 +84,7 @@ test("scheduleMissCommittedIds extracts batch and single commits for Home dirty"
   }), ["recOYtHNRakWOu8ZT", "recCoWqBGxvTPvZfm"]);
 });
 
-test("schedule-miss cron preference order: holds → Chicago → Miami → LA/Miami → NYC → soft-scratch → galleries", async () => {
+test("schedule-miss cron preference order: holds → Chicago → Miami → LA/Miami → NYC → calendar → soft-scratch → galleries", async () => {
   const nowMs = Date.parse("2026-12-05T20:00:00.000Z");
   const seen = [];
   const result = await runExpiredHoldRebook({ STUDIO_MEDIA: { head: async () => null } }, {
@@ -92,6 +96,7 @@ test("schedule-miss cron preference order: holds → Chicago → Miami → LA/Mi
       if (query === miamiPastDueMaeQuery(nowMs)) { seen.push("miami"); return []; }
       if (query === laMiamiPastDueMaeQuery(nowMs)) { seen.push("la_miami"); return []; }
       if (query === nycAmbiguousDispatchQuery(nowMs)) { seen.push("nyc"); return []; }
+      if (query === calendarPastDueMaeQuery(nowMs)) { seen.push("calendar"); return []; }
       if (query === softScratchTipQuery(nowMs)) { seen.push("soft_scratch"); return []; }
       if (query === unreservedGalleryQuery(nowMs)) { seen.push("gallery"); return []; }
       throw new Error("unexpected query " + query.slice(0, 80));
@@ -100,6 +105,8 @@ test("schedule-miss cron preference order: holds → Chicago → Miami → LA/Mi
     lock: async (_id, fn) => fn(),
     reservation: async () => ({ ok: false }),
   });
-  assert.deepEqual(seen, ["hold", "chicago", "miami", "la_miami", "nyc", "soft_scratch", "gallery"]);
+  assert.deepEqual(seen, ["hold", "chicago", "miami", "la_miami", "nyc", "calendar", "soft_scratch", "gallery"]);
   assert.equal(result.status, "no_expired_hold");
+  assert.equal(result.calendar, 0);
+  assert.equal(CALENDAR_PAST_DUE_BATCH_LIMIT, 20);
 });

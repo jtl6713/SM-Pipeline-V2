@@ -19,6 +19,7 @@ import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
 import { miamiPastDueMaeQuery } from "./miami-past-due-mae.mjs";
 import { chicagoPastDueMaeQuery } from "./chicago-past-due-mae.mjs";
 import { laMiamiPastDueMaeQuery } from "./la-miami-past-due-mae.mjs";
+import { calendarPastDueMaeQuery, CALENDAR_PAST_DUE_BATCH_LIMIT } from "./calendar-past-due-mae.mjs";
 
 const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "Instagram Carousel", "Facebook Photo Set"];
 const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
@@ -220,6 +221,35 @@ export async function runExpiredHoldRebook(env, {
       provider_calls: 0, writes: booked.writes || 0, kind: booked.kind || "ambiguous_dispatch_allowlist",
     };
   }
+  // General calendar Past Due MAE: batch every recent tip without confirmed
+  // remotes so Home clears in one %5 pass (virgin Stories, soft galleries,
+  // stale error/webhook scratch). Soft-scratch still covers Factory-approved tips.
+  const calendar = await rest(calendarPastDueMaeQuery(nowMs));
+  if (!Array.isArray(calendar) || calendar.length > CALENDAR_PAST_DUE_BATCH_LIMIT) {
+    return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  }
+  const calendarBatch = [];
+  for (const item of calendar) {
+    const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
+    if (booked?.ok) {
+      calendarBatch.push({
+        output_record_id: item.airtable_record_id,
+        scheduled_for: booked.scheduled_for,
+        writes: booked.writes || 0,
+      });
+    }
+  }
+  if (calendarBatch.length) {
+    return {
+      status: "reservation_committed",
+      output_record_id: calendarBatch[0].output_record_id,
+      scheduled_for: calendarBatch[0].scheduled_for,
+      batch: calendarBatch,
+      provider_calls: 0,
+      writes: calendarBatch.reduce((sum, row) => sum + (row.writes || 0), 0),
+      kind: "calendar_past_due_allowlist",
+    };
+  }
   // Soft-scratch tips before galleries: attempt/dispatch stamps with no remotes
   // must leave Home Past Due via schedule-only MAE (Miami/NYC Stories + YT).
   const softScratch = await rest(softScratchTipQuery(nowMs));
@@ -257,12 +287,14 @@ export async function runExpiredHoldRebook(env, {
   }
   return {
     status: "no_expired_hold",
-    inspected: held.length + chicago.length + miami.length + laMiami.length + ambiguous.length + softScratch.length + galleries.length,
+    inspected: held.length + chicago.length + miami.length + laMiami.length + ambiguous.length
+      + calendar.length + softScratch.length + galleries.length,
     held: held.length,
     chicago: chicago.length,
     miami: miami.length,
     la_miami: laMiami.length,
     ambiguous: ambiguous.length,
+    calendar: calendar.length,
     soft_scratch: softScratch.length,
     galleries: galleries.length,
     provider_calls: 0,
