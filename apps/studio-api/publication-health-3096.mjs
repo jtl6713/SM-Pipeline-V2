@@ -1,7 +1,9 @@
-// #3096: durable operational alarm, no output/approval/provider mutations.
+// #3096 / #4038: durable operational alarm, no output/approval/provider mutations.
+// #4038: Past Due > 0 for more than one light-cron cycle (~5 min) is a desk incident.
 const PREFIX="studio/state/3096-publication-health/";
 const PAST=PREFIX+"past-due.json", GALLERY=PREFIX+"gallery.json";
-const LIMIT=30*60000, MAX_GAP=11*60000;
+/** One schedule-miss / light-cron cycle (Worker collector % 5 === 0). */
+const LIMIT=5*60000, MAX_GAP=11*60000;
 const validScope=s=>typeof s==="string"&&s.length<=300&&s.split(",").every(x=>/^rec[A-Za-z0-9]{14}$/.test(x))&&new Set(s.split(",")).size===s.split(",").length&&s===s.split(",").sort().join(",");
 const validCount=n=>Number.isSafeInteger(n)&&n>=0;
 const validTime=t=>Number.isSafeInteger(t)&&t>0;
@@ -19,13 +21,13 @@ export function nextPastDueHealth(prior,head,now){
  const status=count===0?"clear":head.observedAt-positiveSince>=LIMIT?"alarm":"watch";
  return {version:1,scope:head.scope,observedAt:head.observedAt,count,positiveSince,status};
 }
-export async function recordPastDueHealth(bucket,head,{now=Date.now(),alarm=event=>console.error("HOME_PAST_DUE_ALARM_3096",JSON.stringify(event))}={}){
+export async function recordPastDueHealth(bucket,head,{now=Date.now(),alarm=event=>console.error("HOME_PAST_DUE_ALARM_4038",JSON.stringify(event))}={}){
  if(!bucket?.get||!bucket?.put)return {status:"unavailable"};
  const prior=await read(bucket,PAST),next=nextPastDueHealth(prior?.data,head,now);
  if(!next)return {status:"no_new_verified_sample"};
  if(!await store(bucket,PAST,prior,next))return {status:"contended"};
  if(next.status==="alarm"&&(prior?.data?.status!=="alarm"||prior.data.positiveSince!==next.positiveSince))
-  alarm({count:next.count,positiveSince:next.positiveSince,observedAt:next.observedAt});
+  await Promise.resolve(alarm({count:next.count,positiveSince:next.positiveSince,observedAt:next.observedAt,scope:next.scope}));
  return {status:next.status,count:next.count,observedAt:next.observedAt};
 }
 export async function recordGalleryHealth(bucket,result,observedAt=Date.now()){
@@ -48,4 +50,39 @@ export async function readPublicationHealth(bucket,ids,now=Date.now()){
  const gallery=g?.version===1&&validTime(g.observedAt)&&g.observedAt<=now?
   {status:now-g.observedAt>MAX_GAP?"unknown":g.status,reason:g.reason,observedAt:g.observedAt}:{status:"unknown",reason:null,observedAt:null};
  return {pastDue,gallery};
+}
+
+/** #4038: unexplained Home Past Due sustained past one light-cron cycle. */
+export function homePastDueDeskPayload(event={}){
+ const count=Number.isSafeInteger(event.count)?event.count:0;
+ const observedAt=validTime(event.observedAt)?event.observedAt:null;
+ const positiveSince=validTime(event.positiveSince)?event.positiveSince:null;
+ return {
+  task_id:1,
+  agent_id:3,
+  type:"desk_incident",
+  payload:{
+   status:"open",
+   fingerprint:"home_past_due_sustained:all_profiles:count_"+count,
+   class:"transient",
+   kind:"home_past_due_sustained",
+   record_id:"all_profiles",
+   diagnosis:"Home APPROVED · PAST DUE stayed at "+count
+    +" for more than one light-cron cycle (#4038). positiveSince="
+    +(positiveSince?new Date(positiveSince).toISOString():"unknown")
+    +" observedAt="+(observedAt?new Date(observedAt).toISOString():"unknown")
+    +". Classify tip root cause; do not open a fingerprint allowlist by default.",
+  },
+ };
+}
+
+export async function postHomePastDueDeskIncident(env,event,{fetchImpl=fetch}={}){
+ const endpoint=String(env?.TASKS_ACTIVITY_URL||"https://tasks.chicagoshining.com/agent-activity/log-event").replace(/\/$/,"");
+ const body=homePastDueDeskPayload(event);
+ try{
+  const res=await fetchImpl(endpoint,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+  return {ok:!!res?.ok,status:res?.status||0,fingerprint:body.payload.fingerprint};
+ }catch(error){
+  return {ok:false,status:0,fingerprint:body.payload.fingerprint,error:String(error?.message||error).slice(0,160)};
+ }
 }

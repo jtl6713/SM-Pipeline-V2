@@ -2,14 +2,14 @@ import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
-import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth } from "./publication-health-3096.mjs";
+import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth, postHomePastDueDeskIncident } from "./publication-health-3096.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
 import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
 import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
 import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./worker-functions-02.mjs";
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
-import { runExpiredHoldRebook } from "./schedule-miss-rebook.mjs";
+import { runExpiredHoldRebook, scheduleMissCommittedIds } from "./schedule-miss-rebook.mjs";
 import { runOutageMaeRebookCron, MAE_PROFILE_WAVE_RELEASE } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
@@ -1484,7 +1484,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1114-la-miami-mae-op",
+          version: "0.10.1115-past-due-prevention",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4814,8 +4814,14 @@ export default {
         });
         await refreshDashboardCache(env, profiles);
         const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
-        const health=await recordPastDueHealth(env.STUDIO_MEDIA,head);
-        console.info("HOME_PAST_DUE_HEALTH_3096",JSON.stringify(health));
+        const health=await recordPastDueHealth(env.STUDIO_MEDIA,head,{
+          alarm: async (event) => {
+            console.error("HOME_PAST_DUE_ALARM_4038", JSON.stringify(event));
+            const desk = await postHomePastDueDeskIncident(env, event);
+            console.info("HOME_PAST_DUE_DESK_4038", JSON.stringify(desk));
+          },
+        });
+        console.info("HOME_PAST_DUE_HEALTH_4038",JSON.stringify(health));
       })().catch(error => console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160))));
     }
     // #3334: candidate-only listening has its own bounded scheduler owner.
@@ -4913,6 +4919,15 @@ export default {
               try {
                 const result = await runExpiredHoldRebook(env);
                 console.info("schedule miss rebook", JSON.stringify(result));
+                // #4038: every schedule mutation that moves scheduled_post_date
+                // must dirty Home V6 so Past Due / future stamps stay in sync.
+                const dirtyIds = scheduleMissCommittedIds(result);
+                if (dirtyIds.length) {
+                  await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+                    records: dirtyIds.map((id) => ({ id })),
+                  });
+                  console.info("schedule miss Home dirty", JSON.stringify({ dirtyIds, kind: result?.kind || null }));
+                }
               } catch {
                 console.warn("schedule miss rebook unavailable");
               }

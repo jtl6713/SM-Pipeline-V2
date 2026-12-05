@@ -512,29 +512,45 @@ export async function commitOrdinaryMissingReservation(env, entry, lane, {
   });
 }
 
+/** Shared map for schedule-miss op IDs — never fall through to gallery-unreserved. */
+export const SCHEDULE_MISS_OPERATION_PREFIX = Object.freeze({
+  expired_hold: "expired-hold:",
+  chicago_past_due_allowlist: "chicago-past-due:",
+  miami_past_due_allowlist: "miami-past-due:",
+  la_miami_past_due_allowlist: "la-miami-past-due:",
+  ambiguous_dispatch_allowlist: "nyc-ambiguous-dispatch:",
+  gallery_unreserved: "gallery-unreserved:",
+});
+
+export function scheduleMissOperationPrefix(kind) {
+  return SCHEDULE_MISS_OPERATION_PREFIX[kind] || null;
+}
+
+export function scheduleMissClearsHold(kind) {
+  return kind === "expired_hold"
+    || kind === "ambiguous_dispatch_allowlist"
+    || kind === "miami_past_due_allowlist"
+    || kind === "chicago_past_due_allowlist"
+    || kind === "la_miami_past_due_allowlist";
+}
+
+/** Every schedule-miss kind is schedule-only (no provider send). */
+export function scheduleMissBypassesInitialPublishFence(kind) {
+  return scheduleMissOperationPrefix(kind) != null;
+}
+
 export async function commitScheduleMiss(env, entry, lane, {
   nowMs = Date.now(), rest, atomic = runAtomicScheduleTransaction, timeZone,
 } = {}) {
   const miss = scheduleMissClass(entry, nowMs);
   if (!miss.ok) return { ok: false, reason: miss.reason, provider_calls: 0, writes: 0 };
-  const operationPrefix = miss.kind === "expired_hold"
-    ? "expired-hold:"
-    : miss.kind === "chicago_past_due_allowlist"
-      ? "chicago-past-due:"
-    : miss.kind === "miami_past_due_allowlist"
-      ? "miami-past-due:"
-    : miss.kind === "la_miami_past_due_allowlist"
-      ? "la-miami-past-due:"
-      : miss.kind === "ambiguous_dispatch_allowlist"
-        ? "nyc-ambiguous-dispatch:"
-        : "gallery-unreserved:";
+  const operationPrefix = scheduleMissOperationPrefix(miss.kind);
+  if (!operationPrefix) {
+    return { ok: false, reason: "schedule_miss_kind_unmapped", provider_calls: 0, writes: 0 };
+  }
   return bookNextSlot(env, entry, lane, {
     nowMs, rest, atomic, timeZone, dueMs: miss.due,
-    clearHold: miss.kind === "expired_hold"
-      || miss.kind === "ambiguous_dispatch_allowlist"
-      || miss.kind === "miami_past_due_allowlist"
-      || miss.kind === "chicago_past_due_allowlist"
-      || miss.kind === "la_miami_past_due_allowlist",
+    clearHold: scheduleMissClearsHold(miss.kind),
     approval: miss.approval,
     operationId: operationPrefix + entry.row.airtable_record_id,
   });

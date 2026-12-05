@@ -6,7 +6,11 @@
  * per tick is moved to the next open slot and any hold/dispatch stamp is
  * cleared. A webhook failure or any other dispatch note is left unchanged.
  */
-import { commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
+import {
+  commitScheduleMiss,
+  scheduleMissClass,
+  scheduleMissBypassesInitialPublishFence,
+} from "./ordinary-missing-reservation.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest, studioWriteSource, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
@@ -14,10 +18,25 @@ import { readScheduleReservationLane } from "./schedule-reservation-authority.mj
 import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
 import { miamiPastDueMaeQuery } from "./miami-past-due-mae.mjs";
 import { chicagoPastDueMaeQuery } from "./chicago-past-due-mae.mjs";
-import { LA_MIAMI_PAST_DUE_IDS, laMiamiPastDueMaeQuery, laMiamiPastDueMaeEvidence } from "./la-miami-past-due-mae.mjs";
+import { laMiamiPastDueMaeQuery } from "./la-miami-past-due-mae.mjs";
 
 const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "Instagram Carousel", "Facebook Photo Set"];
 const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
+/** Historical NYC fence objects still block unless the miss is schedule-only. */
+const FENCED_INITIAL_PUBLISH_IDS = Object.freeze([
+  "recO9rgm7IHHqVVZx", "rec99SXAXwxbqT7Mz", "recNodOWl46u3DttX", "rec2ZkAwEZgbu1OrK",
+]);
+
+/** Home V6 dirty targets after a schedule-miss commit (batches + single). */
+export function scheduleMissCommittedIds(result) {
+  if (result?.status !== "reservation_committed") return [];
+  if (Array.isArray(result.batch) && result.batch.length) {
+    return [...new Set(result.batch.map((row) => row?.output_record_id).filter((id) => /^rec[A-Za-z0-9]{14}$/.test(String(id || ""))))];
+  }
+  return /^rec[A-Za-z0-9]{14}$/.test(String(result.output_record_id || ""))
+    ? [result.output_record_id]
+    : [];
+}
 
 export function expiredHoldQuery(nowMs) {
   const due = encodeURIComponent(new Date(nowMs).toISOString());
@@ -55,14 +74,15 @@ async function tryBook(env, id, {
     return await lock(id, async () => {
       const entry = await read(id);
       if (!entry?.row) return { ok: false, reason: "identity_unverified" };
-      if (LA_MIAMI_PAST_DUE_IDS.includes(id)) {
-        // Exact LA/Miami Past Due allowlist is schedule-only and may pass the
-        // initial-publish fence without a provider send.
-      } else if (["recO9rgm7IHHqVVZx","rec99SXAXwxbqT7Mz","recNodOWl46u3DttX","rec2ZkAwEZgbu1OrK"].includes(id)) {
-        // Remaining fenced IDs still require the fence object to be absent.
-        if (typeof env.STUDIO_MEDIA?.head !== "function" ||
-            await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+id+".json"))
-          return {ok:false,reason:"initial_publish_fence_unverified"};
+      const miss = scheduleMissClass(entry, nowMs);
+      // Schedule-only MAE must not be blocked by the initial-publish fence
+      // (fence exists to stop provider replay, not calendar moves).
+      if (!(miss?.ok && scheduleMissBypassesInitialPublishFence(miss.kind))
+          && FENCED_INITIAL_PUBLISH_IDS.includes(id)) {
+        if (typeof env.STUDIO_MEDIA?.head !== "function"
+            || await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/" + id + ".json")) {
+          return { ok: false, reason: "initial_publish_fence_unverified" };
+        }
       }
       const lane = await reservation(entry);
       return commitScheduleMiss(env, entry, lane, { nowMs, rest, atomic, timeZone: entry.profileTimeZone });
