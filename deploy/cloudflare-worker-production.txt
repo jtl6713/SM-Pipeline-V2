@@ -1966,3 +1966,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 
 2026-12-04 #2853 bounded unresolved-production Quality Agent scan
 2026-12-05 UTC — #2853 protected Creative Editor recovery release; failed render retry/remix, current-revision failure state, no publishing or approval changes. Verify Worker and Pages live before credit.
+
+2026-12-05 UTC — #3096 protected #3927 release 2fd825388b20e40377a3bdb8a529d3fb0e4b320c; all ten exact-head CI workflows successful. Exact #10857 original approved four slides and cover verified by protected run47477611644; preserve approval, require historical qualification and actual committed atomic MAE reservation, revalidate bytes and existing first-send fence. No provider writes in release; verify active Worker before qualification and count only real Home exit.
