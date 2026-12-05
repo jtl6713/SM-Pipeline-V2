@@ -103,7 +103,35 @@ export function laMiamiPastDueMaeEvidence(entry, nowMs = Date.now()) {
   if (row.review_status !== "Approved" || row.output_status !== "Approved for Publishing") return null;
   if (!exact.statuses.includes(String(row.publish_status || ""))) return null;
   if (row.published_at || row.platform_post_url || row.test_run_id || row.publish_hold_reason) return null;
-  if (bag[LA_MIAMI_PAST_DUE_RECEIPT]) return null;
+  if (bag[LA_MIAMI_PAST_DUE_RECEIPT]) {
+    // #4038: the first 6325 move missed again because its main Reel moved to
+    // February. Only the exact committed prior move may be rebooked; archive
+    // all prior attempt evidence, never erase another remote or approve media.
+    const prior=bag[LA_MIAMI_PAST_DUE_RECEIPT], q=bag.Studio_3096_Historical_Qualification;
+    const due="2026-12-05T20:03:00.000Z";
+    if (Number(row.output_number)!==6325 || row.publish_status!=="Ready to Schedule" ||
+        prior.state!=="committed" || prior.output_record_id!==exact.rid || prior.profile_record_id!==LA ||
+        prior.original_ig_story_container_id!=="18130229137917943" ||
+        !same(prior.scheduled_for,due) || !same(row.scheduled_post_date,due) || !same(row.studio_scheduled_at,due) ||
+        nowMs<ms(due) || !Number.isFinite(nowMs) || row.publish_hold_set_at || row.publish_hold_released_at ||
+        bag.SM_Factory_Supabase_Approval_Receipt ||
+        FOREIGN_REMOTE.some(k=>has(fields[k])||has(bag[k])) ||
+        ["IG_Story_Container_ID","IG_Story_Status","Publish_Locked_By","Publish_Locked_At","IG_Story_Locked_By","IG_Story_Locked_At","Publish_Error_Stage","Publish_Error_Message","Studio_Publish_Dispatch_Note","Studio_Publish_Dispatch_At"].some(k=>has(fields[k])||has(bag[k])) ||
+        Number(fields.Publish_Attempt_Count??bag.Publish_Attempt_Count??0)!==0 ||
+        Number(fields.Studio_Publish_Dispatch_Count??bag.Studio_Publish_Dispatch_Count??0)!==0 ||
+        response(row.platform_publish_response)||response(row.platform_publish_response_text) ||
+        !same(bag.Review_Decision_At||fields.Review_Decision_At,exact.review) ||
+        q?.output_record_id!==exact.rid || q?.profile_record_id!==LA ||
+        q?.workflow_run!=="47390733184" || q?.media?.final_file_url!==exact.final ||
+        q?.media?.studio_preview_url!==row.studio_preview_url ||
+        q?.technical?.full_decode!==true || q?.technical?.source_ownership!==true ||
+        q?.technical?.geometry_duration_audio!==true || q?.technical?.original_approved_revision!==true) return null;
+    return {kind:"la_miami_allowlisted",repeat_companion:true,
+      receipt:{...prior,state:"seed",original_scheduled_at:due,prior_mae_receipt:prior,
+        owner_directive:"owner_chat_resolve_4038_2026-12-05",companion_record_id:"rechL1SjXCqTUQRzT",
+        provider_disposition:"calendar_move_only_prior_container_preserved_in_receipt",
+        provider_retry_authorized:false}};
+  }
   if (FOREIGN_REMOTE.some((name) => has(fields[name]) || has(bag[name]))) return null;
   const igStory = String(fields.IG_Story_Container_ID ?? bag.IG_Story_Container_ID ?? "").trim();
   if ((exact.ig_story || "") !== igStory) return null;
