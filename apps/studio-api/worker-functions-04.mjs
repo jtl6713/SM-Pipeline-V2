@@ -1,3 +1,5 @@
+import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoSceneIdsMatch, selectedVoManifestMatches } from "./selected-voiceover-intake.mjs";
+import { candidateMediaIds as selectedVoCandidateMediaIds } from "./idea-candidate-media.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
@@ -14020,6 +14022,9 @@ function readyProductionExistingDraftEligible(idea, requestRecord) {
   if (!(Number(f(requestRecord, "Studio_Master_Asset_Count") || 0) > 0)) return false;
   const notes = String(f(requestRecord, "Production_Notes") || "");
   if (productionNotesRevisionOpen(notes)) return false;
+  // A selected-VO draft is not acceptance. The canonical Approved receipt
+  // must agree with the exact saved photos before even discovery enqueues it.
+  if (hasSelectedVoMarker(notes)) return selectedVoAcceptedMarker(idea.fields, notes);
   // Vibe Cut upload is an explicit user request to create an edit. Once its
   // one original is saved and verified, proceed to Factory review without
   // requiring the newly generated Idea to be Approved first.
@@ -14317,6 +14322,17 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
       completed_reason: "manual_production", production_request_id: requestRecord?.id || null,
     });
   }
+  if (requestRecord && hasSelectedVoMarker(f(requestRecord, "Production_Notes"))) {
+    const selected = selectedVoCandidateMediaIds(idea.fields);
+    const timeline = timedScriptFromNotes(f(requestRecord, "Production_Notes"));
+    if (!selectedVoAcceptedMarker(idea.fields, f(requestRecord, "Production_Notes")) ||
+        !selectedVoSceneIdsMatch(timeline, selected) ||
+        !selectedVoManifestMatches(item4AssetManifest(requestRecord), timeline.segments.map(segment => segment.asset_id)))
+      return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
+        status: "blocked", stage: "selected_vo_acceptance_unverified",
+        completed_reason: "selected_vo_acceptance_unverified", production_request_id: requestRecord.id,
+      });
+  }
   if (!readyProductionIdeaEligible(idea, requestRecord,env)) {
     const promoted = String(f(idea, "Promoted_Content_Record_ID") || "").trim()
       || linkedRecordIds(f(idea, "Content Items"))[0]
@@ -14333,7 +14349,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   // as ordinary generated ideas. Never reactivate operator-disabled profiles.
   const requestNotesForGate = String(f(requestRecord, "Production_Notes") || "");
   const verifiedVibeDraft = Boolean(requestRecord && readyProductionVerifiedVibeDraft(requestRecord));
-  if (requestRecord && !verifiedVibeDraft
+  if (requestRecord && !verifiedVibeDraft && !hasSelectedVoMarker(requestNotesForGate)
       && String(f(idea, "Studio_Photo_Wait_Status") || "").trim() !== "Ready"
       && !/(?:^|\s)origin=(?:autonomous|prepare-to-review)(?:\s|$)/i.test(requestNotesForGate)) {
     const profileId = firstLinkedRecordId(f(idea, "Content_Profile"));
@@ -14398,7 +14414,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
       method: "PATCH",
       body: JSON.stringify({
-        fields: { Production_Notes: stampPrepareToReviewNotes(notes) },
+        fields: { Production_Notes: hasSelectedVoMarker(notes) ? "origin=prepare-to-review\n" + notes : stampPrepareToReviewNotes(notes) },
         typecast: true,
       }),
     });
