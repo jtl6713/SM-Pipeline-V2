@@ -42,6 +42,12 @@ jobs:
           OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
         run: |
           set -euo pipefail
+          public_code=$(curl -sS --max-time 20 -H 'Cache-Control: no-cache' -o /tmp/remotion-public.json -w '%{http_code}' 'https://render.chicagoshining.com/health' || true)
+          test "$public_code" = 200
+          jq -e '.ok==true and .version=="2026-12-04-2853-render-retry-v2" and .cleanup.artifactLifecycleV1==true and .cleanup.privateRenderTempEnabled==true and .cleanup.cleanupAuthorizationConfigured==true and .admissionFence.admissionClosed==false' /tmp/remotion-public.json >/dev/null
+          code=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' 'https://render.chicagoshining.com/render' || true)
+          test "$code" = 404
+          echo REMOTION2846_PUBLIC_HEALTH_PASS
           BASE=https://ops.chicagoshining.com
           selected=''
           for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
@@ -89,7 +95,7 @@ jobs:
           job=json.loads(Path('/tmp/status.json').read_text())['job']
           lines=job.get('log','').splitlines()
           for line in lines:
-              if re.fullmatch(r'REMOTION2846_RELEASE_ERROR=[A-Za-z_]+',line):print(line)
+              if re.fullmatch(r'REMOTION2846_RELEASE_ERROR=[A-Za-z_0-9:]+',line):print(line)
           proofs=[x for x in lines if re.fullmatch(r'REMOTION2846_RELEASE_PROOF=\{.*\}',x)]
           assert job['status']=='ok' and len(proofs)==1,'live_release_proof_missing'
           obj=json.loads(proofs[0].split('=',1)[1])
