@@ -11,6 +11,21 @@ function Read-EnvValue([string]$name){
   if($line.Count -ne 1){throw 'missing_runner_config'}
   return $parts[1].Trim().Trim('"',"'")
 }
+function Resolve-NycFacebookSettings($settings){
+  $flat=@($settings | ForEach-Object { $_ })
+  if($flat.Count -eq 0 -or $flat.Count -ge 500){throw 'settings_incomplete'}
+  $cfg=@{}
+  foreach($s in $flat){
+    $f=$s.payload
+    if($null -eq $f -or $f -is [array]){throw 'settings_shape_invalid'}
+    $n=[string]$f.Setting_Name
+    if([string]$f.source -eq 'pipeline' -and [string]$f.Active -eq 'true' -and $n -in @('NYC_FACEBOOK_PAGE_ID','NYC_FACEBOOK_PAGE_ACCESS_TOKEN','NYC_FACEBOOK_GRAPH_API_VERSION','FACEBOOK_GRAPH_API_VERSION')){
+      if($cfg.ContainsKey($n)){throw 'duplicate_setting'}
+      $cfg[$n]=([string]$f.Setting_Value).Trim()
+    }
+  }
+  return $cfg
+}
 function GraphGet([string]$path,[hashtable]$params){
   $r.provider_get_calls++
   if($r.provider_get_calls -gt 2){throw 'read_budget_exceeded'}
@@ -36,16 +51,9 @@ try {
   $p=@(Invoke-RestMethod ($url+'/rest/v1/content_profiles?id=eq.'+$o.content_profile_id+'&select=airtable_record_id,market_name,active&limit=2') -Headers $h -Method Get -TimeoutSec 20)
   if($p.Count -ne 1 -or $p[0].airtable_record_id -ne 'recgtK8Z7eNADNtVy' -or $p[0].market_name -ne 'New York City' -or $p[0].active -ne $true){throw 'profile_drift'}
   $proofStep='settings_read'
-  $settings=@(Invoke-RestMethod ($url+'/rest/v1/engagement_settings?select=payload&limit=500') -Headers $h -Method Get -TimeoutSec 20)
+  $settings=Invoke-RestMethod ($url+'/rest/v1/engagement_settings?select=payload&limit=500') -Headers $h -Method Get -TimeoutSec 20
   if($settings.Count -ge 500){throw 'settings_incomplete'}
-  $cfg=@{}
-  foreach($s in $settings){
-    $f=$s.payload;$n=[string]$f.Setting_Name
-    if([string]$f.source -eq 'pipeline' -and [string]$f.Active -eq 'true' -and $n -in @('NYC_FACEBOOK_PAGE_ID','NYC_FACEBOOK_PAGE_ACCESS_TOKEN','NYC_FACEBOOK_GRAPH_API_VERSION','FACEBOOK_GRAPH_API_VERSION')){
-      if($cfg.ContainsKey($n)){throw 'duplicate_setting'}
-      $cfg[$n]=[string]$f.Setting_Value
-    }
-  }
+  $cfg=Resolve-NycFacebookSettings $settings
   $proofStep='settings_identity'
   $page=$cfg['NYC_FACEBOOK_PAGE_ID'];$secret=$cfg['NYC_FACEBOOK_PAGE_ACCESS_TOKEN']
   $version=$cfg['NYC_FACEBOOK_GRAPH_API_VERSION'];if(-not $version){$version=$cfg['FACEBOOK_GRAPH_API_VERSION']}
@@ -67,7 +75,7 @@ try {
   $r.reason='owner_or_session_unavailable_no_retry'
   $r['failed_step']=$proofStep
   $r['error_type']=$_.Exception.GetType().Name
-  $known=@('source_unverified','missing_runner_config','row_identity','row_drift','profile_drift','settings_incomplete','duplicate_setting','owner_config_unavailable','owner_identity_unverified','remote_identity_unverified','read_budget_exceeded','unexpected_graph_path')
+  $known=@('source_unverified','missing_runner_config','row_identity','row_drift','profile_drift','settings_incomplete','settings_shape_invalid','duplicate_setting','owner_config_unavailable','owner_identity_unverified','remote_identity_unverified','read_budget_exceeded','unexpected_graph_path')
   $r['failure_code']=if($_.Exception.Message -in $known){$_.Exception.Message}else{'transport_or_runtime_failure'}
 }
 Write-Output ('FB11011_STATUS='+($r|ConvertTo-Json -Compress -Depth 5))

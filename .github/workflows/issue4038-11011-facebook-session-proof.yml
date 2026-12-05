@@ -48,6 +48,17 @@ jobs:
             try { Read-EnvValue 'ABSENT' | Out-Null } catch { $blocked=$true }
             if(-not $blocked){throw 'missing_config_not_rejected'}
           } finally { Remove-Item -LiteralPath $envfile -Force }
+          $resolve=$ast.Find({param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Resolve-NycFacebookSettings'},$true)
+          if(-not $resolve){throw 'settings_resolver_missing'}
+          . ([scriptblock]::Create($resolve.Extent.Text))
+          $fixtures='[{"payload":{"Setting_Name":"NYC_FACEBOOK_PAGE_ID","Setting_Value":"123456","source":"pipeline","Active":true}},{"payload":{"Setting_Name":"NYC_FACEBOOK_PAGE_ACCESS_TOKEN","Setting_Value":"synthetic-token","source":"pipeline","Active":true}},{"payload":{"Setting_Name":"FACEBOOK_GRAPH_API_VERSION","Setting_Value":"v27.0","source":"pipeline","Active":true}},{"payload":{"Setting_Name":"NYC_FACEBOOK_PAGE_ID","Setting_Value":"999999","source":"pipeline","Active":false}}]' | ConvertFrom-Json
+          foreach($fixture in @(@{rows=$fixtures},@{rows=(,$fixtures)})){
+            $resolved=Resolve-NycFacebookSettings $fixture.rows
+            if($resolved.Count -ne 3 -or $resolved['NYC_FACEBOOK_PAGE_ID'] -ne '123456' -or $resolved['NYC_FACEBOOK_PAGE_ACCESS_TOKEN'] -ne 'synthetic-token' -or $resolved['FACEBOOK_GRAPH_API_VERSION'] -ne 'v27.0'){throw 'settings_array_fixture_failed'}
+          }
+          $duplicateBlocked=$false
+          try { Resolve-NycFacebookSettings (@($fixtures)+@($fixtures[0])) | Out-Null } catch { $duplicateBlocked=$true }
+          if(-not $duplicateBlocked){throw 'duplicate_setting_not_rejected'}
           Write-Output 'FB11011_EXACT_STATUS_STATIC_PASS'
   live-owner-readback:
     if: github.event_name == 'push'
