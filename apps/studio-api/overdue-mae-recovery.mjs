@@ -807,9 +807,18 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
     }catch{storyReason="chicago_story_exact_read_unavailable";}
     reasons.push({output:9698,reason:storyReason});
     if(candidates.length||storyCandidate){
-      if(!await claim(prefix+"tick/"+slot+".json",{id:(candidates[0]||storyCandidate).id,slot}))
+      if(!await claim(prefix+"tick/"+slot+".json",{id:(storyCandidate||candidates[0]).id,slot}))
         return {status:"budget_used",gallery_expired_selection:reasons};
       const outcomes=[],started=now();
+      // Book Story 9698 first so a Retryable Failure on the shared Instagram
+      // lane cannot starve gallery 11129, then the two gallery lanes.
+      if(storyCandidate&&healthy()&&now()-started<=45000){
+        try{
+          const booked=await recover(storyCandidate.id,{horizonDays,now,historicalBacklog:true});
+          outcomes.push({...booked,output:9698});
+          if(booked.rescheduled===true)await claim(prefix+"checked/"+storyId+"/"+hour+".json",{id:storyId,hour});
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:9698,...outageMaeSafeFailure(error)});}
+      }
       for(const {id,g,probe} of candidates.slice(0,maxBatch)){
         if(!healthy()||now()-started>45000)break;
         try{
@@ -826,13 +835,6 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
           if(booked.rescheduled===true)await claim(prefix+"checked/"+id+"/"+hour+".json",{id,hour});
           else if(!expiredGalleryPrewriteDeferral(g,booked))break;
         }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:id===exact[0]?11129:11130,...outageMaeSafeFailure(error)});break;}
-      }
-      if(storyCandidate&&healthy()&&now()-started<=45000){
-        try{
-          const booked=await recover(storyCandidate.id,{horizonDays,now,historicalBacklog:true});
-          outcomes.push({...booked,output:9698});
-          if(booked.rescheduled===true)await claim(prefix+"checked/"+storyId+"/"+hour+".json",{id:storyId,hour});
-        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:9698,...outageMaeSafeFailure(error)});}
       }
       return {status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_expired_selection:reasons,gallery_expired_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
     }

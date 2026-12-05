@@ -151,7 +151,9 @@ test("Chicago exact interrupted move admits only fenced no-commit probe with ori
  assert.equal((await reconcileChicagoGalleryQuarantine({},x.rid,{now:()=>at},{...deps,fence:async()=>true})).reason,"chicago_gallery_quarantine_unverified");assert.equal(calls,1);
  const recovered=structuredClone(lane);recovered.lock={...recovered.lock,owner_operation_id:null,state:"Released",external_commit_possible:false,fencing_generation:7756};recovered.quarantine=null;recovered.active_reservation={...a,state:"Reconciled",owner_operation_id:p.recovery_operation_id,fencing_generation:7756,authoritative_iso:x.slot};
  assert.equal(galleryExpiredPrior(e,recovered).reservation_id,lane.recent_reservations[0].reservation_id);
- recovered.active_reservation.authoritative_iso=a.selected_iso;assert.equal(galleryExpiredPrior(e,recovered),null);
+ recovered.active_reservation.authoritative_iso=null;recovered.active_reservation.recovery_probe={observation:"not_committed",authoritative_iso:x.slot};
+ assert.equal(galleryExpiredPrior(e,recovered).reservation_id,lane.recent_reservations[0].reservation_id);
+ recovered.active_reservation.authoritative_iso=a.selected_iso;recovered.active_reservation.recovery_probe=null;assert.equal(galleryExpiredPrior(e,recovered),null);
 });
 
 import {runOutageMaeRebookCron} from "./overdue-mae-recovery.mjs";
