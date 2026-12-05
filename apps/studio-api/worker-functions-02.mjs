@@ -1,6 +1,6 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
-import { selectedVoCandidate, selectedVoAccepted, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches } from "./selected-voiceover-intake.mjs";
+import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches } from "./selected-voiceover-intake.mjs";
 import { candidateAssetIsNew } from "./idea-candidate-media.mjs";
 import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
@@ -14549,6 +14549,8 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         !studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase" ||
         studioPhase6WriteSource(env) !== "supabase" || !env.STUDIO_MEDIA)
       throw new HttpError(409, "Automatic selected-photo voiceover is not available.");
+    const actorId = String(authorization?.user?.record_id || "");
+    if (!/^rec[A-Za-z0-9]{14}$/.test(actorId)) throw new HttpError(403, "Verified operator identity is required.");
     const profileLinks = f(idea, "Content_Profile");
     if (!Array.isArray(profileLinks) || profileLinks.length !== 1)
       throw new HttpError(409, "Idea profile is not verified. Reopen Manage.");
@@ -14602,7 +14604,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
           (!alreadyAccepted && ["queued", "running", "retry_wait", "awaiting_review"].includes(job.status))))
         throw new HttpError(409, "Existing Production work must finish or reconcile before creating a timeline.");
       let timeline = draft && timedScriptFromNotes(f(draft, "Production_Notes"));
-      if (alreadyAccepted && (!draft || !selectedVoSceneIdsMatch(timeline, ids) ||
+      if (alreadyAccepted && (!draft || !selectedVoAcceptedMarker(idea.fields, f(draft, "Production_Notes"), draft.id) || !selectedVoSceneIdsMatch(timeline, ids) ||
           !selectedVoManifestMatches(item4AssetManifest(draft), timeline.segments.map(segment => segment.asset_id))))
         throw new HttpError(409, "Accepted voiceover media requires reconciliation. No duplicate was created.");
       if (!alreadyAccepted) {
@@ -14686,6 +14688,10 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         exactSelectedVoIds(latest.current.fields, ids);
         const payload = {...latest.row.payload,
           Candidate_Status: "Approved", Approved_At: new Date().toISOString(),
+          Studio_Selected_VO_Receipt: {
+            schema: "studio.selected-vo.1", request_id: draft.id, actor_id: actorId,
+            accepted_at: new Date().toISOString(), selected_ids: ids,
+          },
           Production_Content_Type: "Vertical Short Video", Production_Include_Voiceover: "Yes",
           Production_Video_Clip_Count: sceneIds.length, Production_Carousel_Image_Mode: "Manual Upload",
           Studio_Matched_Media_Assets: ids, Studio_Photo_Wait_Status: "Not Needed",
@@ -14708,7 +14714,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       // handoff. Never stamp that origin on an unaccepted acquisition brief.
       await assertLease();
       const accepted = (await readCurrent()).current;
-      if (!selectedVoAccepted(accepted.fields))
+      if (!selectedVoAcceptedMarker(accepted.fields, f(draft, "Production_Notes"), draft.id))
         throw new HttpError(409, "Idea acceptance or hold changed. No new work was queued.");
       exactSelectedVoIds(accepted.fields, ids);
       const priorNotes = String(f(draft, "Production_Notes") || "");
