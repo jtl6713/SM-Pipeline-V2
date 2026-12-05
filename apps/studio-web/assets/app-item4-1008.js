@@ -3894,7 +3894,7 @@
   let candidateMediaBusy = false;
   const selectedVoInFlight = new Set();
   function automaticSelectedVoCandidate(idea) {
-    return ordinaryEditorGuardActive && candidateMediaUiAllowed(idea) &&
+    return ordinaryEditorGuardActive && idea?.candidate_media_editable === true &&
       !ideaIsPromoted(idea) && !idea?.is_on_hold && idea?.production_mode !== "manual" &&
       (!idea?.production_source || idea.production_source === "idea") &&
       ["", "Not Needed"].includes(String(idea?.photo_wait_status || ""));
@@ -3920,11 +3920,14 @@
       if (result?.automatic_selected_media !== true || result?.queued !== true ||
           result?.record?.id !== idea.id || result.scene_count !== ids.length)
         throw new Error("Automatic handoff not confirmed. Refresh Ideas and check the existing request before retrying.");
-      if (activeIdea?.id === idea.id) updateIdeaDrawer(result.record);
-      setManageMessage(result.message || "Voiceover saved. Studio will prepare the video for Approval Factory. Nothing publishes.", "success");
+      if (activeIdea?.id === idea.id) {
+        updateIdeaDrawer(result.record);
+        setManageMessage(result.message || "Voiceover saved. Studio will prepare the video for Approval Factory. Nothing publishes.", "success");
+      } else setIdeasAutonomousMessage(result.message || "Voiceover saved for Automatic Production.", "success");
       await Promise.all([loadIdeas(), loadDashboard()]).catch(() => {});
     } catch (error) {
-      setManageMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
+      if (activeIdea?.id === idea.id) setManageMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
+      else setIdeasAutonomousMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
     } finally {
       selectedVoInFlight.delete(idea.id);
       if (button) button.textContent = "Create VO timeline";
