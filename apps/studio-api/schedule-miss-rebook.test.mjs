@@ -242,3 +242,32 @@ test("the gallery scan books one unreserved photo set when holds are empty", asy
   assert.equal(result.kind, "unreserved");
   assert.equal(result.provider_calls, 0);
 });
+
+test("a released lane lock is idle and does not block schedule-miss booking", async () => {
+  const current = entry("Instagram Carousel", "");
+  const writes = [];
+  const booked = await commitScheduleMiss({}, current, {
+    ...lane("instagram"),
+    lock: { owner_operation_id: null, state: "Released", reservation_id: "other::done" },
+  }, {
+    nowMs: late,
+    rest: async (query, options) => {
+      if (options?.method === "PATCH") { writes.push(options.body); return [{ ...current.row, ...options.body }]; }
+      if (String(query).includes("id=eq.")) return [{ ...current.row, ...(writes.at(-1) || {}) }];
+      return [];
+    },
+    atomic: async (_env, _args, callbacks) => {
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      const written = await callbacks.write(plan, {});
+      await callbacks.verify(written, plan);
+      return { atomic_schedule: true };
+    },
+  });
+  assert.equal(booked.ok, true);
+  assert.ok(Date.parse(booked.scheduled_for) > late);
+  const blocked = await commitScheduleMiss({}, current, {
+    ...lane("instagram"),
+    lock: { owner_operation_id: "live-owner", state: "Acquired" },
+  }, { nowMs: late, rest: async () => [], atomic: async () => { throw new Error("must not book"); } });
+  assert.equal(blocked.reason, "reservation_lane_unverified");
+});
