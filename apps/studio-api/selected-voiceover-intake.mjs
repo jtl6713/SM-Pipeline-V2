@@ -20,15 +20,21 @@ export function selectedVoCandidate(fields = {}) {
   return candidateMediaEligible(fields) && fields.Candidate_Status !== "On Hold" && selectedVoOrdinaryScope(fields);
 }
 export function selectedVoAccepted(fields = {}) {
+  const receipt = fields.Studio_Selected_VO_Receipt;
   return fields.Candidate_Status === "Approved" && selectedVoOrdinaryScope(fields) &&
-    !fields.Promoted_Content_Record_ID && !list(fields["Content Items"]).length;
+    !fields.Promoted_Content_Record_ID && !list(fields["Content Items"]).length &&
+    receipt?.schema === "studio.selected-vo.1" && recordId.test(String(receipt.request_id || "")) &&
+    recordId.test(String(receipt.actor_id || "")) && Number.isFinite(Date.parse(receipt.accepted_at || ""));
 }
 export function hasSelectedVoMarker(notes) {
   return String(notes || "").split(/\r?\n/).some(line => line.trim().startsWith(SELECTED_VO_MARKER + " "));
 }
-export function selectedVoAcceptedMarker(fields, notes) {
+export function selectedVoAcceptedMarker(fields, notes, requestId) {
   if (!selectedVoAccepted(fields)) return false;
   const ids = candidateMediaIds(fields);
+  const receipt = fields.Studio_Selected_VO_Receipt;
+  if (receipt.request_id !== requestId || !Array.isArray(receipt.selected_ids) ||
+      receipt.selected_ids.join(",") !== ids.join(",")) return false;
   try { exactSelectedVoIds(fields, ids); } catch { return false; }
   return selectedVoMarkerMatches(notes, ids);
 }
