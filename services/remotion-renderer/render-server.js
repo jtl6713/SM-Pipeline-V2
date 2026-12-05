@@ -7,10 +7,13 @@ const https = require('https');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { registerRemotionCleanup } = require('./remotion-cleanup');
+const {createPrivateRenderTemp}=require('./private-render-temp');
 const {createAdmissionFence,authorized:authorizeDrain} = require('./remotion-admission-fence');
 const { authoritativeRenderPlan } = require('./authoritative-duration');
 const { verifyFirstFrame } = require('./first-frame-verify');
+const { classifyRenderFailure, runRenderAttempts } = require('./render-retry-policy');
 
+const housekeepingConfigured = require('./housekeeping-config').configureRenderer(__dirname);
 const app = express();
 
 const PORT = Number(process.env.PORT || 3333);
@@ -22,7 +25,7 @@ const DEFAULT_MUSIC_END_FADE_SECONDS = 0.5;
 const PIPELINE_RUNNER_INTERNAL_URL = String(
     process.env.PIPELINE_RUNNER_INTERNAL_URL || 'http://127.0.0.1:3350'
 ).replace(/\/$/, '');
-const SERVICE_VERSION = '2026-11-30-3498-render-artifact-fence-v1';
+const SERVICE_VERSION = '2026-12-04-2853-render-retry-v2';
 const PROJECT_DIR = __dirname;
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const OUT_DIR = path.join(PROJECT_DIR, 'out');
@@ -48,8 +51,16 @@ app.set('trust proxy', true);
 
 app.use(express.json({ limit: '100mb' }));
 
-const jobs = new Map();
+const jobs = require('./terminal-status-handoff').loadTerminalHandoff(PROJECT_DIR);
 const admissionFence = createAdmissionFence();
+// Controlled cutover can start the new listener closed before it accepts work.
+// The owner value is ephemeral, not a credential; the normal authenticated
+// end route releases the lease. Ordinary boots have no bootstrap owner.
+const bootstrapAdmissionOwner = process.env.REMOTION_BOOTSTRAP_ADMISSION_OWNER;
+if (bootstrapAdmissionOwner !== undefined) {
+    if (!housekeepingConfigured || !admissionFence.begin(bootstrapAdmissionOwner))
+        throw Error('controlled_first_boot_admission_unverified');
+}
 // Token is independent of cleanup authority. No configured secret = no control.
 app.post('/admin/admission-fence', (req,res)=>{
     if(!authorizeDrain(req.headers.authorization, process.env.REMOTION_ADMISSION_TOKEN))return res.status(403).json({ok:false});
@@ -164,6 +175,9 @@ app.get('/health', (req, res) => {
             enabled: true,
             legacyReportOnly: true,
             artifactLifecycleV1: true,
+            privateRenderTempV1: true,
+            privateRenderTempEnabled: process.env.REMOTION_PRIVATE_RENDER_TEMP === '1',
+            cleanupAuthorizationConfigured: String(process.env.REMOTION_CLEANUP_TOKEN || '').trim().length >= 32,
             staleHours: remotionCleanup.staleHours,
             sweepIntervalMs: remotionCleanup.sweepIntervalMs,
             lastSweep: remotionCleanup.getLastSweep(),
@@ -1059,25 +1073,11 @@ async function rewriteWatermarkAsset({ watermarkUrl, jobAssetDir, job }) {
     return toPublicSrc(destination);
 }
 
-function compactRemotionFailure(job, exitCode) {
-    const chunks = Array.isArray(job?.logs) ? job.logs : [];
-    const clean = (value) => String(value || '')
-        .replace(/\u001b\[[0-9;]*m/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-    const candidates = [];
-    for (const chunk of chunks.slice(-24)) {
-        for (const line of String(chunk || '').split(/\r?\n/)) {
-            const text = clean(line);
-            if (!text) continue;
-            if (/Error loading image with src:|ERR_BLOCKED_BY_ORB|Download failed 403|HTTP status code: 403/i.test(text)) {
-                candidates.push(text);
-            }
-        }
-    }
-    const detail = candidates[candidates.length - 1] || '';
-    const base = `Remotion render failed with exit code ${exitCode}`;
-    return detail ? `${base}: ${detail}`.slice(0, 2000) : base;
+function compactRemotionFailure(job, exitCode, diagnostic, spawnError) {
+    const failure = classifyRenderFailure({exitCode, diagnostic, spawnError});
+    const error = new Error(`Remotion render failed with exit code ${exitCode} [${failure.code}]: ${failure.reason}`);
+    error.renderFailure = failure;
+    return error;
 }
 
 async function rewriteYouTubeFirstFrame({ config, originalClips, rewrittenClips, jobAssetDir, job }) {
@@ -1410,12 +1410,13 @@ async function savePropsFile({ jobId, props }) {
     return propsFilePath;
 }
 
-function runRemotionRender({ jobId, compositionId, filename, propsFilePath }) {
+function runRemotionRenderAttempt({ jobId, compositionId, filename, propsFilePath }) {
     const job = jobs.get(jobId);
 
     return (async () => {
         await acquireRemotionSlot(job);
         try {
+            if (job.status === 'failed') throw Error(job.error || 'Render cancelled.');
             await new Promise((resolve, reject) => {
                 const outputRelative = `out/${filename}`;
                 const propsRelative = `./${toProjectRelative(propsFilePath)}`;
@@ -1443,33 +1444,37 @@ function runRemotionRender({ jobId, compositionId, filename, propsFilePath }) {
                     cwd: PROJECT_DIR,
                     shell: true,
                     windowsHide: true,
+                    ...(job.privateTemp ? {env:{...process.env,TEMP:job.privateTemp.dir,TMP:job.privateTemp.dir,TMPDIR:job.privateTemp.dir}} : {}),
                 });
                 job.childPid = child.pid || null;
 
-                child.stdout.on('data', (data) => {
-                    appendLog(job, data.toString());
-                });
-
-                child.stderr.on('data', (data) => {
-                    appendLog(job, data.toString());
-                });
-
-                child.on('error', (error) => {
-                    job.status = 'failed';
-                    job.error = error.message;
-                    job.updatedAt = nowIso();
-
-                    appendLog(job, `Render process error: ${error.message}`);
-                    notifyStudioR5Done(job);
-                    reject(error);
+                let diagnostic = '';
+                let spawnError = null;
+                const capture = data => {
+                    const text = data.toString();
+                    diagnostic = (diagnostic + text).slice(-65536);
+                    appendLog(job, text);
+                };
+                child.stdout.on('data', capture);
+                child.stderr.on('data', capture);
+                // Node emits close after error. Do not release the slot or
+                // authorize another attempt while the child may still exist.
+                child.on('error', error => {
+                    spawnError = error;
+                    capture(`Render process error: ${error.message}`);
                 });
 
                 child.on('close', async (code) => {
                     job.exitCode = code;
                     job.updatedAt = nowIso();
                     job.childPid = null;
+                    job.privateTempChildExited = code === 0 && !spawnError;
+                    if (job.status === 'failed') {
+                        reject(Error(job.error || 'Render cancelled.'));
+                        return;
+                    }
 
-                    if (code === 0) {
+                    if (code === 0 && !spawnError) {
                         try {
                             if (job.props?.youtubeFirstFrame?.enabled) {
                                 const coverPath = resolvePublicAssetPath(job.props.youtubeFirstFrame.src);
@@ -1481,12 +1486,10 @@ function runRemotionRender({ jobId, compositionId, filename, propsFilePath }) {
                                 appendLog(job, 'YouTube first encoded frame verified against the intended Studio cover.');
                             }
                         } catch (error) {
-                            job.status = 'failed';
-                            job.error = 'YouTube first-frame verification failed: ' + error.message;
-                            job.updatedAt = nowIso();
-                            appendLog(job, job.error);
-                            notifyStudioR5Done(job);
-                            reject(error);
+                            job.status = 'preparing';
+                            const failure = new Error('YouTube first-frame verification failed: ' + error.message);
+                            appendLog(job, failure.message);
+                            reject(failure);
                             return;
                         }
                         job.status = 'completed';
@@ -1495,19 +1498,54 @@ function runRemotionRender({ jobId, compositionId, filename, propsFilePath }) {
                         notifyStudioR5Done(job);
                         resolve();
                     } else {
-                        job.status = 'failed';
-                        job.error = compactRemotionFailure(job, code);
-                        appendLog(job, job.error);
-                        notifyStudioR5Done(job);
-                        reject(new Error(job.error));
+                        // The process is closed. Keep the existing admitted
+                        // job active while deciding whether a retry is safe.
+                        job.status = 'preparing';
+                        const failure = compactRemotionFailure(job, code, diagnostic, Boolean(spawnError));
+                        job.retryDisposition = failure.renderFailure.code;
+                        appendLog(job, failure.message);
+                        reject(failure);
                     }
                 });
             });
         } finally {
-            releaseRemotionSlot(job);
+            if (job.holdsRemotionSlot) releaseRemotionSlot(job);
             reconcileRemotionSlots('render-finally');
         }
     })();
+}
+
+async function runRemotionRender(args) {
+    const job = jobs.get(args.jobId);
+    try {
+        await runRenderAttempts({
+            canContinue: () => jobs.get(args.jobId) === job && job.status !== 'failed',
+            attempt: async attempts => {
+                job.renderAttempts = attempts;
+                job.nextRetryAt = null;
+                await runRemotionRenderAttempt(args);
+            },
+            onRetry: ({attempts, delay, failure}) => {
+                job.status = 'preparing';
+                job.updatedAt = nowIso();
+                job.nextRetryAt = new Date(Date.now() + delay).toISOString();
+                job.retryDisposition = failure.code;
+                appendLog(job, `QA same-job retry scheduled after attempt ${attempts} (${failure.code})`);
+            },
+        });
+    } catch (error) {
+        // Explicit operator cancellation/force-release already sent its own
+        // terminal callback. Never overwrite or retry that decision.
+        if (job.status !== 'failed') {
+            job.status = 'failed';
+            job.error = error.message;
+            job.nextRetryAt = null;
+            job.updatedAt = nowIso();
+            appendLog(job, job.error);
+            notifyStudioR5Done(job);
+        }
+        throw error;
+    }
 }
 
 app.get('/status/:jobId', (req, res) => {
@@ -1521,9 +1559,11 @@ app.get('/status/:jobId', (req, res) => {
         return;
     }
 
+    // Never expose private ownership nonce or absolute temp path.
+    const {privateTemp, ...publicJob} = job;
     res.json({
         found: true,
-        ...job,
+        ...publicJob,
     });
 });
 
@@ -1693,6 +1733,9 @@ app.post('/render', async (req, res) => {
                 job.updatedAt = nowIso();
                 appendLog(job, 'Prepare complete; starting Remotion');
 
+                if (managed && process.env.REMOTION_PRIVATE_RENDER_TEMP === '1') {
+                    job.privateTemp = await createPrivateRenderTemp(PROJECT_DIR,jobId);
+                }
                 await runRemotionRender({
                     jobId,
                     compositionId,
@@ -1701,11 +1744,12 @@ app.post('/render', async (req, res) => {
                 });
             } catch (error) {
                 const failedJob = jobs.get(jobId);
-                if (failedJob) {
+                if (failedJob && failedJob.status !== 'failed') {
                     failedJob.status = 'failed';
                     failedJob.error = error.message;
                     failedJob.updatedAt = nowIso();
                     appendLog(failedJob, `Prepare/render failed: ${error.message}`);
+                    notifyStudioR5Done(failedJob);
                 }
             }
         })().catch((error) => {

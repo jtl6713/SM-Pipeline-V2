@@ -39,6 +39,7 @@ export function factoryDashboardEvidence(r){
  if(/origin=az-finished-video/i.test(notes)||(/az-auto-queue=1/i.test(notes)&&/ez-input=finished-video/i.test(notes)))return null;
  if(!['ready for review','changes requested'].includes(lower(r.output_status))&&lower(r.review_status)!=='changes requested'&& !homeAwaitingApprovalVisible(r))return null;
  const record=homeMappedApprovalRecord(r),readiness=evaluateReviewPackage(record);
+ if(r.factory_review_block_reason)return {stage:r.factory_review_block_reason==='creative_source_replacement_pending'?'Repair / revision indicated':'Blocked review package',readiness:{...readiness,readiness:'BLOCKED',reason:r.factory_review_block_reason}};
  if(formalFactoryApprovalReady(record,readiness)&&homeAwaitingApprovalVisible(r))return {stage:'Ready for approval',readiness};
  if(r.meta_repair_required===true||readiness.reason==='revision_held'||readiness.reason==='required_processing_failed')return {stage:'Repair / revision indicated',readiness};
  if(readiness.reason==='incomplete_review_package'||readiness.readiness==='FAILED')return {stage:'Blocked review package',readiness};

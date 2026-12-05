@@ -423,3 +423,151 @@ test("exact recovery target CAS rejects changed generation or output before fenc
   assert.equal(final.status,200);assert.equal(final.body.committed,false);
   assert.equal((await get(lane)).body.quarantine,null);
 });
+
+test("pre-due acquire re-verifies full prior ledger and cannot move or vacate it",async()=>{
+ const {lane,state}=makeLane(),iso="2026-10-18T10:40:00.000Z";
+ const original={...op("recOutA","op-a"),output_type:"TikTok Video",content_item_id:"recContentA"};
+ await post(lane,"/acquire",original);
+ await post(lane,"/reserve",{...original,fencing_generation:1,selected_iso:iso});
+ await post(lane,"/begin-verify",{...original,fencing_generation:1});
+ await post(lane,"/commit",{...original,fencing_generation:1,authoritative_iso:iso});
+ await post(lane,"/release",{...original,fencing_generation:1});
+ const prior=(await get(lane)).body.recent_reservations[0];
+ const next={...op("recOutA","predue-new"),output_type:original.output_type,content_item_id:original.content_item_id};
+ const p={reservation_id:prior.reservation_id,fencing_generation:prior.fencing_generation,scheduled_iso:prior.scheduled_iso,committed_timestamp:prior.committed_timestamp};
+ for(const expected of [null,{...p,fencing_generation:2},{...p,scheduled_iso:"2026-10-18T10:41:00.000Z"}]){
+  const result=await post(lane,"/acquire",{...next,predue_prior_reservation:expected});
+  assert.equal(result.body.code,"predue_prior_changed");
+ }
+ const key="reservation:"+prior.reservation_id,full=await state.storage.get(key);
+ await state.storage.put(key,{...full,committed:false});
+ assert.equal((await post(lane,"/acquire",{...next,predue_prior_reservation:p})).body.code,"predue_prior_unverified");
+ await state.storage.put(key,full);
+ const acquired=await post(lane,"/acquire",{...next,predue_prior_reservation:p});
+ assert.equal(acquired.status,200);assert.equal(acquired.body.predue_prior_verified,true);
+ const fenced={...next,fencing_generation:acquired.body.fencing_generation};
+ assert.equal((await post(lane,"/reserve",{...fenced,action:"move",previous_iso:iso,selected_iso:"2026-10-19T10:40:00.000Z"})).body.code,"predue_prior_slot_change");
+ assert.equal((await post(lane,"/reserve",{...fenced,action:"vacate",previous_iso:iso})).body.code,"predue_prior_slot_change");
+ assert.equal((await post(lane,"/reserve",{...fenced,action:"move",previous_iso:iso,selected_iso:iso})).status,200);
+ assert.equal((await get(lane)).body.recent_reservations[0].reservation_id,original.reservation_id);
+ await post(lane,"/begin-verify",fenced);
+ assert.equal((await post(lane,"/commit",{...fenced,authoritative_iso:iso})).status,200);
+ await post(lane,"/release",fenced);
+ const recent=(await get(lane)).body.recent_reservations;
+ assert.equal(recent.length,1);assert.equal(recent[0].scheduled_iso,iso);assert.equal(recent[0].reservation_id,next.reservation_id);
+ assert.deepEqual(await state.storage.get(key),full);
+});
+
+
+test("legacy Facebook Story prior reservation preserves only the same verified slot",async()=>{
+ const {lane,state}=makeLane(),iso="2026-10-18T10:40:00.000Z";
+ const original={...op("recOutA","legacy-story"),platform:"Facebook",output_type:"Story",content_item_id:"recContentA"};
+ assert.equal((await post(lane,"/acquire",original)).status,200);
+ const token={...original,fencing_generation:1};
+ assert.equal((await post(lane,"/reserve",{...token,selected_iso:iso})).status,200);
+ assert.equal((await post(lane,"/begin-verify",token)).status,200);
+ assert.equal((await post(lane,"/commit",{...token,authoritative_iso:iso})).status,200);
+ assert.equal((await post(lane,"/release",token)).status,200);
+ const prior=(await get(lane)).body.recent_reservations[0];
+ const next={...op("recOutA","predue-story"),platform:"Facebook",output_type:"Facebook Story",content_item_id:"recContentA"};
+ const p={reservation_id:prior.reservation_id,fencing_generation:prior.fencing_generation,scheduled_iso:prior.scheduled_iso,committed_timestamp:prior.committed_timestamp,prior_output_type:"Story"};
+ const {prior_output_type,...missing}=p;
+ for(const expected of [missing,{...p,prior_output_type:"Reel"},{...p,scheduled_iso:"2026-10-18T10:41:00.000Z"}])assert.equal((await post(lane,"/acquire",{...next,predue_prior_reservation:expected})).body.code,"predue_prior_changed");
+ for(const changed of [{...next,output_type:"Facebook Reel"},{...next,content_item_id:"other"}])assert.equal((await post(lane,"/acquire",{...changed,predue_prior_reservation:p})).body.code,"predue_prior_changed");
+ const key="reservation:"+prior.reservation_id,full=await state.storage.get(key);
+ for(const changed of [{...full,output_type:"Facebook Story"},{...full,committed:false},{...full,action:"vacate"}]){
+  await state.storage.put(key,changed);
+  assert.equal((await post(lane,"/acquire",{...next,predue_prior_reservation:p})).body.code,"predue_prior_unverified");
+ }
+ await state.storage.put(key,full);
+ const acquired=await post(lane,"/acquire",{...next,predue_prior_reservation:p});assert.equal(acquired.status,200);assert.equal(acquired.body.predue_prior_verified,true);
+ const fenced={...next,fencing_generation:acquired.body.fencing_generation};
+ assert.equal((await post(lane,"/reserve",{...fenced,action:"move",previous_iso:iso,selected_iso:"2026-10-19T10:40:00.000Z"})).body.code,"predue_prior_slot_change");
+ assert.equal((await post(lane,"/reserve",{...fenced,action:"vacate",previous_iso:iso})).body.code,"predue_prior_slot_change");
+ assert.equal((await post(lane,"/reserve",{...fenced,action:"move",previous_iso:iso,selected_iso:iso})).status,200);
+ assert.equal((await post(lane,"/begin-verify",fenced)).status,200);
+ assert.equal((await post(lane,"/commit",{...fenced,authoritative_iso:iso})).status,200);
+ assert.equal((await post(lane,"/release",fenced)).status,200);
+ const recent=(await get(lane)).body.recent_reservations;assert.equal(recent.length,1);assert.equal(recent[0].scheduled_iso,iso);assert.equal(recent[0].output_type,"Facebook Story");assert.deepEqual(await state.storage.get(key),full);
+});
+
+
+test("exact expired gallery prior ledger is immutable and can only move to a verified future slot",async()=>{
+ const {lane,state,setNow}=makeLane(),iso="2026-12-02T00:27:00.000Z",future="2026-12-03T16:30:00.000Z";
+ const rid="recQidcyvqmvpwGv7";
+ const original={...op(rid,"original-gallery-10014"),content_profile_id:"recgtK8Z7eNADNtVy",platform:"Facebook",output_type:"Facebook Photo Set",content_item_id:"recpmZx0XrDTP2Ry4"};
+ setNow(Date.parse("2026-12-01T23:00:00Z"));
+ assert.equal((await post(lane,"/acquire",original)).status,200);
+ const originalToken={...original,fencing_generation:1};
+ assert.equal((await post(lane,"/reserve",{...originalToken,selected_iso:iso})).status,200);
+ assert.equal((await post(lane,"/begin-verify",originalToken)).status,200);
+ assert.equal((await post(lane,"/commit",{...originalToken,authoritative_iso:iso})).status,200);
+ assert.equal((await post(lane,"/release",originalToken)).status,200);
+ const prior=(await get(lane)).body.recent_reservations[0],key="reservation:"+prior.reservation_id,full=await state.storage.get(key);
+ const owner="expired-gallery-mae-3096:"+rid+":fixture";
+ const next={...original,owner_operation_id:owner,reservation_id:scheduleReservationId(rid,owner)};
+ const p={reservation_id:prior.reservation_id,fencing_generation:prior.fencing_generation,scheduled_iso:prior.scheduled_iso,committed_timestamp:prior.committed_timestamp};
+ assert.equal((await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:p})).body.code,"expired_gallery_scope_unverified");
+ setNow(Date.parse("2026-12-02T15:30:00Z"));
+ for(const x of [{...next,content_item_id:"other"},{...next,output_type:"Facebook Reel"},{...next,content_profile_id:"other"},{...next,owner_operation_id:"other",reservation_id:scheduleReservationId(rid,"other")}])assert.equal((await post(lane,"/acquire",{...x,expired_gallery_prior_reservation:p})).body.code,"expired_gallery_scope_unverified");
+ assert.equal((await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:null})).body.code,"expired_gallery_scope_unverified");
+ assert.equal((await post(lane,"/acquire",{...next,predue_prior_reservation:p,expired_gallery_prior_reservation:p})).body.code,"expired_gallery_scope_unverified");
+ assert.equal((await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:{...p,fencing_generation:2}})).body.code,"predue_prior_changed");
+ await state.storage.put(key,{...full,committed:false});
+ assert.equal((await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:p})).body.code,"predue_prior_unverified");
+ await state.storage.put(key,full);
+ const acquired=await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:p});
+ assert.equal(acquired.status,200);assert.equal(acquired.body.expired_gallery_prior_verified,true);assert.equal(acquired.body.predue_prior_verified,false);
+ const token={...next,fencing_generation:acquired.body.fencing_generation};
+ for(const plan of [{action:"vacate",previous_iso:iso},{action:"reserve",selected_iso:future},{action:"move",previous_iso:"2026-12-02T00:28:00.000Z",selected_iso:future},{action:"move",previous_iso:iso,selected_iso:iso},{action:"move",previous_iso:iso,selected_iso:"2026-12-02T15:40:00.000Z"}])
+   assert.equal((await post(lane,"/reserve",{...token,...plan})).body.code,"expired_gallery_future_move_required");
+ assert.equal((await post(lane,"/reserve",{...token,action:"move",previous_iso:iso,selected_iso:future})).status,200);
+ assert.equal((await get(lane)).body.recent_reservations[0].reservation_id,original.reservation_id);
+ assert.equal((await post(lane,"/begin-verify",token)).status,200);
+ assert.equal((await post(lane,"/commit",{...token,authoritative_iso:future})).status,200);
+ assert.equal((await post(lane,"/release",token)).status,200);
+ const recent=(await get(lane)).body.recent_reservations;assert.equal(recent.length,1);assert.equal(recent[0].scheduled_iso,future);assert.equal(recent[0].reservation_id,next.reservation_id);
+ assert.deepEqual(await state.storage.get(key),full);
+ const newer=await state.storage.get("reservation:"+next.reservation_id);assert.equal(newer.expired_gallery_prior_reservation_id,original.reservation_id);assert.equal(newer.expired_gallery_prior_generation,1);
+});
+
+test("exact no-prior gallery acquisition rejects a racing prior and requires future move",async()=>{
+ const rid="recX9tOrTfQldqs32",iso="2026-12-02T13:03:00.000Z",future="2026-12-03T16:30:00.000Z";
+ const original={...op(rid,"original-gallery"),content_profile_id:"recgtK8Z7eNADNtVy",platform:"Facebook",output_type:"Facebook Photo Set",content_item_id:"recbxdvQZTDm61Ctq"};
+ const owner="expired-gallery-mae-3096:"+rid+":fixture",next={...original,owner_operation_id:owner,reservation_id:scheduleReservationId(rid,owner),expired_gallery_prior_reservation:null};
+ const f=makeLane();f.setNow(Date.parse("2026-12-02T15:30:00Z"));
+ assert.equal((await post(f.lane,"/acquire",{...next,content_item_id:"wrong"})).body.code,"expired_gallery_scope_unverified");
+ const acq=await post(f.lane,"/acquire",next);assert.equal(acq.status,200);assert.equal(acq.body.expired_gallery_prior_verified,true);
+ const token={...next,fencing_generation:acq.body.fencing_generation};
+ assert.equal((await post(f.lane,"/reserve",{...token,action:"move",previous_iso:iso,selected_iso:iso})).body.code,"expired_gallery_future_move_required");
+ assert.equal((await post(f.lane,"/reserve",{...token,action:"move",previous_iso:iso,selected_iso:future})).status,200);
+ const race=makeLane();race.setNow(Date.parse("2026-12-02T12:00:00Z"));
+ assert.equal((await post(race.lane,"/acquire",original)).status,200);
+ const ot={...original,fencing_generation:1};
+ assert.equal((await post(race.lane,"/reserve",{...ot,selected_iso:iso})).status,200);
+ assert.equal((await post(race.lane,"/begin-verify",ot)).status,200);
+ assert.equal((await post(race.lane,"/commit",{...ot,authoritative_iso:iso})).status,200);
+ assert.equal((await post(race.lane,"/release",ot)).status,200);
+ race.setNow(Date.parse("2026-12-02T15:30:00Z"));
+ assert.equal((await post(race.lane,"/acquire",next)).body.code,"predue_prior_changed");
+});
+
+test("only scoped expired immediate gallery aliases may move their exact committed prior",async()=>{
+ for(const x of [{rid:"recbzkRN1wyWoBjOn",platform:"Instagram",type:"Instagram Carousel",prior:"Carousel",iso:"2026-12-05T00:52:09.089Z"},{rid:"recpycdsTXLBTD5s6",platform:"Facebook",type:"Facebook Photo Set",prior:"Multi-Image Post",iso:"2026-12-05T00:52:06.492Z"}]){
+  const {lane,setNow}=makeLane();setNow(Date.parse("2026-12-04T23:00:00Z"));
+  const original={...op(x.rid,"original-immediate"),content_profile_id:"recT2rbKX3MF7cVFU",platform:x.platform,output_type:x.prior,content_item_id:"recMX8tNjBxznRjRW"};
+  assert.equal((await post(lane,"/acquire",original)).status,200);
+  const token={...original,fencing_generation:1};
+  assert.equal((await post(lane,"/reserve",{...token,selected_iso:x.iso})).status,200);
+  assert.equal((await post(lane,"/begin-verify",token)).status,200);
+  assert.equal((await post(lane,"/commit",{...token,authoritative_iso:x.iso})).status,200);
+  assert.equal((await post(lane,"/release",token)).status,200);
+  const p=(await get(lane)).body.recent_reservations[0],expected={reservation_id:p.reservation_id,fencing_generation:p.fencing_generation,scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp};
+  const owner="expired-gallery-mae-3096:"+x.rid+":fixture",next={...original,output_type:x.type,owner_operation_id:owner,reservation_id:scheduleReservationId(x.rid,owner)};
+  setNow(Date.parse("2026-12-05T04:00:00Z"));
+  assert.equal((await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:null})).body.code,"expired_gallery_scope_unverified");
+  assert.equal((await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:expected})).body.code,"predue_prior_changed");
+  assert.equal((await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:{...expected,prior_output_type:"wrong"}})).body.code,"predue_prior_changed");
+  const acq=await post(lane,"/acquire",{...next,expired_gallery_prior_reservation:{...expected,prior_output_type:x.prior}});assert.equal(acq.status,200);assert.equal(acq.body.expired_gallery_prior_verified,true);
+ }
+});

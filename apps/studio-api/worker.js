@@ -1,15 +1,19 @@
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
-import { refreshDashboardCache } from "./home-dashboard-cache.mjs";
+import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
+import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth } from "./publication-health-3096.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
 import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
 import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
 import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./worker-functions-02.mjs";
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
-import { runOutageMaeRebookCron } from "./overdue-mae-recovery.mjs";
+import { runExpiredHoldRebook } from "./schedule-miss-rebook.mjs";
+import { runOutageMaeRebookCron, MAE_PROFILE_WAVE_RELEASE } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
+import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
+import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
@@ -27,7 +31,8 @@ import {
   runQualityFactoryHandoffCron,
 } from "./quality-factory-handoff-cron.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
-import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
+import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
+import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
 import { resumePilsenNativeCompanions } from "./studio-native-gallery-companion-recovery.mjs";
 import { manualQualityCanaryTarget } from "./quality-native-manual-canary.mjs";
 import { loadAuthoritativeFactoryCorrection } from "./factory-correction-authority.mjs";
@@ -737,6 +742,7 @@ import {
   ideaLibraryHasToken,
   getMediaLibraryStills,
   getIdeaLibrarySuggestions,
+  reviewOrOverrideExistingIdeaPhoto,
   attachItem4LibraryAssets,
   studioHealRfrMissingDeliverable,
   buildItem4OutputPlan,
@@ -1059,6 +1065,7 @@ export default {
       const isVibeCutPlanRoute = url.pathname === "/api/vibe-cut/plan";
       const isVibeCutAnotherRoute = url.pathname === "/api/vibe-cut/another";
       const isIdeaLibrarySuggestionsRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/library-suggestions$/.test(url.pathname);
+      const ideaLibraryOverrideMatch = /^\/api\/ideas\/(rec[A-Za-z0-9]+)\/library-overlay-override\/(rec[A-Za-z0-9]+)$/.exec(url.pathname);
       const isIdeaProductionRequestRoute = /^\/api\/ideas\/rec[A-Za-z0-9]+\/production-request$/.test(url.pathname);
       const isIdeaGenerateRoute = url.pathname === "/api/ideas/generate";
       const isScriptedShortProposeRoute = url.pathname === "/api/scripted-short/propose";
@@ -1331,6 +1338,7 @@ export default {
         isScriptedShortAcceptWrite ||
         (storyboardHandoffMatch && request.method === "POST") ||
         (isStoryFirstSceneMediaRoute && request.method === "POST") ||
+        (ideaLibraryOverrideMatch && request.method === "POST") ||
         isIdeaEditRoute ||
         isIdeaDeleteRoute ||
         isIdeaHoldWrite ||
@@ -1475,7 +1483,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1087-tiktok-ordinary-inbox-3466",
+          version: "0.10.1092-nyc-gallery-schedule-miss",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4042,7 +4050,13 @@ export default {
 
       if (url.pathname === "/api/profiles/overview") {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
-        return profilesOverview(request, env, authorization, ctx);
+        const response=await profilesOverview(request, env, authorization, ctx);
+        if(!response.ok)return response;
+        try{
+          const body=await response.clone().json();
+          const health=await readPublicationHealth(env.STUDIO_MEDIA,(body.records||[]).map(row=>row.id));
+          return health?respond(request,env,{...body,publication_health:health},response.status):response;
+        }catch{return response;}
       }
 
       if (url.pathname === "/api/dashboard") {
@@ -4155,6 +4169,12 @@ export default {
         assertWriteRequest(request, env);
         requirePermission(authorization, "production_configure");
         return anotherVibeCutRoute(request, env, authorization);
+      }
+
+      if (ideaLibraryOverrideMatch) {
+        requirePermission(authorization,"production_configure");
+        if(request.method==="POST")assertWriteRequest(request,env);
+        return await reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaLibraryOverrideMatch[1],ideaLibraryOverrideMatch[2]);
       }
 
       if (isIdeaLibrarySuggestionsRoute) {
@@ -4792,6 +4812,9 @@ export default {
           return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};
         });
         await refreshDashboardCache(env, profiles);
+        const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
+        const health=await recordPastDueHealth(env.STUDIO_MEDIA,head);
+        console.info("HOME_PAST_DUE_HEALTH_3096",JSON.stringify(health));
       })().catch(error => console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160))));
     }
     // #3334: candidate-only listening has its own bounded scheduler owner.
@@ -4821,8 +4844,25 @@ export default {
         .then(results => console.info("A3_AUTONOMOUS_3437", JSON.stringify(results)))
         .catch(error => console.warn("A3_AUTONOMOUS_3437 deferred", String(error?.message || error).slice(0,160))));
     }
+    // #3743: use the existing Quality maintenance lease before the guarded
+    // scheduler return. Never run during outage, pause or circuit-open state.
+    const galleryHandoffHealthy = () => !windowsOutageState().active && !windowsOutageProductionPaused()
+      && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
+      && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()
+      && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true"
+      && env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true"
+      && env.QUALITY_GALLERY_HANDOFF_3743_DISABLED !== "true";
+    if (collectorCron === "* * * * *" && collectorMinute % 5 === 3
+        && env.STUDIO_MEDIA && Number.isFinite(scheduledAt) && scheduledAt<=Date.now()
+        && Date.now()-scheduledAt<60000 && galleryHandoffHealthy()) {
+      ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"quality",()=>runQualityGalleryHandoff(env),
+        {healthy:galleryHandoffHealthy})
+        .then(receipt=>console.info("QA_NATIVE_GALLERY_HANDOFF_3743",JSON.stringify(receipt)))
+        .catch(()=>console.warn("QA_NATIVE_GALLERY_HANDOFF_3743_UNAVAILABLE")));
+    }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {
+      const fastQuality = !windowsOutageState().active && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true" && !!env.STUDIO_MEDIA;
       if (windowsOutageState().active) console.info("WINDOWS_OUTAGE_SCHEDULED_ADMISSION_PAUSED");
       else console.info("GUARDED_SCHEDULER_ACTIVE");
       // Stage 1 permits only the minute cadence, normal bounded admission and
@@ -4864,14 +4904,42 @@ export default {
         // Stage 3B: one independently fenced native-gallery active at a time.
         // The next output is admitted only after exact prior public receipt proof.
         if (collectorMinute % 5 === 0) {
+          const galleryObservedAt=Date.now();
+          if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
+            ctx.waitUntil(runExpiredHoldRebook(env)
+              .then(result=>console.info("schedule miss rebook",JSON.stringify(result)))
+              .catch(()=>console.warn("schedule miss rebook unavailable")));
+          }
           ctx.waitUntil(runStagedGalleryRecovery(env)
-            .then(result=>console.info("3159 staged gallery",JSON.stringify(result)))
-            .catch(()=>console.warn("3159 staged gallery unavailable")));
+            .then(async result=>{
+              console.info("3159 staged gallery",JSON.stringify(result));
+              await recordGalleryHealth(env.STUDIO_MEDIA,result,galleryObservedAt).catch(()=>console.warn("3096 gallery health write unavailable"));
+            })
+            .catch(async()=>{
+              console.warn("3159 staged gallery unavailable");
+              await recordGalleryHealth(env.STUDIO_MEDIA,{status:"unavailable"},galleryObservedAt).catch(()=>{});
+            }));
         }
-        // Stage 3A: preserve independent exact existing receipt reconciliation.
-        if (collectorMinute % 5 === 4) {
-          ctx.waitUntil(studioPublicationRecoveryCron(env, { stagedPublicReceipts: true })
-            .then(result=>console.info("3159 staged public receipt reconciliation",JSON.stringify(result)))
+        // #3096: poll exact recent saved provider IDs every minute; preserve
+        // the five-minute historical fallback and one immutable minute budget.
+        if (!recoverySupabaseCircuitOpen()) {
+          ctx.waitUntil(studioPublicationRecoveryCron(env, { stagedPublicReceipts: true, accelerated:true, recentOnly:collectorMinute % 5 !== 4 })
+            .then(async result=>{
+              console.info("3159 staged public receipt reconciliation",JSON.stringify(result));
+              if(result.status!=="verified_public_reconciled"||recoverySupabaseCircuitOpen())return;
+              // Only a verified canonical commit triggers a fresh projection.
+              // Existing Home generation protection/leases remain authoritative.
+              const refreshes=await Promise.allSettled([
+                refreshStudioProfilesOverviewSnapshot(env,null),
+                (async()=>{
+                  const rows=await dashboardActiveProfiles(env,{activeOnly:true,limit:100});
+                  if(!Array.isArray(rows)||!rows.length||rows.length>20)throw Error("profile_scope_unavailable");
+                  const profiles=rows.map(p=>{const m=mapDashboardProfile(p);return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};});
+                  return refreshDashboardCache(env,profiles,{force:true});
+                })(),
+              ]);
+              console.info("3096 publication completion refresh",JSON.stringify({output:result.output,overview:refreshes[0].status,dashboard:refreshes[1].status}));
+            })
             .catch(()=>console.warn("3159 staged public receipt reconciliation unavailable")));
         }
         // Stage 2: restore only bounded non-publishing maintenance. Spread
@@ -4909,9 +4977,75 @@ export default {
                 logger: receipt => console.info("3159 staged Quality handoff", JSON.stringify(receipt)),
               });
             }
-            await sweepSchedulingApprovalPreflight(env, { limit: 2 });
+            if (!fastQuality) await sweepSchedulingApprovalPreflight(env, { limit: 2 });
           })().catch(error => console.warn("3159 staged technical QA unavailable", String(error?.message || error))));
         }
+      }
+      // #3159 normal capacity batch 1: lift maintenance-only cadence limits,
+      // without changing the initial publisher, TikTok or historical MAE owners.
+      const fastMaintenance = !windowsOutageState().active && env.STUDIO_NORMAL_CAPACITY_MAINTENANCE_DISABLED !== "true" && !!env.STUDIO_MEDIA;
+      const capacityHealthy = () => !windowsOutageState().active && !windowsOutageProductionPaused()
+        && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
+        && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen();
+      // #3159 preventive readiness inventory: independent of historical recovery.
+      if(env.STUDIO_MEDIA&&preDueTick({cron:collectorCron,scheduledMs:scheduledAt,nowMs:Date.now(),
+          healthy:capacityHealthy(),disabled:env.STUDIO_PREDUE_READINESS_DISABLED==="true"})){
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"predue",async()=>{
+          const args={read:path=>adminHoldSupabaseRest(env,path),bucket:env.STUDIO_MEDIA,healthy:capacityHealthy};
+          let qualification;
+          try{qualification=await runQualificationWatchdog(args);}catch{qualification={status:"unavailable",alert:true,reason:"watchdog_failed"};}
+          if(qualification.alert)console.warn("3159_QUALIFICATION_HEARTBEAT",JSON.stringify(qualification));
+          const readiness=await runPreDueReadiness(args);
+          // Same lease; one extra narrow scalar read, no provider or output writes.
+          let crossing;
+          try{crossing=await runPreDueCrossingEvidence(args);}catch{crossing={status:"unavailable",reason:"crossing_read_failed"};}
+          return {...readiness,crossing,qualification};
+        },{healthy:capacityHealthy}).then(result=>console.info("3159_PREDUE_READINESS",JSON.stringify(result)))
+          .catch(()=>console.warn("3159_PREDUE_READINESS unavailable")));
+      }
+      const qualityLanes = normalCapacityQualityPlan({
+        cron: collectorCron, scheduledMs: scheduledAt, active: windowsOutageState().active,
+        paused: windowsOutageProductionPaused(), canonical: studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase" && studioSupabaseConfigured(env),
+        circuitOpen: recoverySupabaseCircuitOpen(), disabled: !fastQuality,
+      });
+      for(const lane of qualityLanes){
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,lane,async()=>{
+          if(lane==="quality"){
+            // Existing one-shot exact parent/plan/ownership and held-output
+            // recovery. Never make an approval or provider operation here.
+            if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};
+            const result=await studioRecoverEmptyPlatformOutputCron(env,ctx);
+            return {status:result?.status||null,skipped:result?.skipped||null,verified:result?.verified===true};
+          }
+          // Technical-only receipt; the adapter retains CAS, media, and
+          // human-approval gates. No schedule or publication authority.
+          return sweepSchedulingApprovalPreflight(env,{limit:8});
+        },{healthy:capacityHealthy}).then(result=>console.info("3159_NORMAL_CAPACITY_QUALITY",JSON.stringify({lane,...result})))
+          .catch(()=>console.warn("3159_NORMAL_CAPACITY_QUALITY deferred",lane)));
+      }
+      const normalMaintenance = normalCapacityMaintenancePlan({
+        cron: collectorCron, scheduledMs: scheduledAt, active: windowsOutageState().active,
+        paused: windowsOutageProductionPaused(), canonical: studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase" && studioSupabaseConfigured(env),
+        circuitOpen: recoverySupabaseCircuitOpen(), disabled: !fastMaintenance,
+      });
+      for(const lane of normalMaintenance){
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,lane.lane,async()=>{
+          if(lane.lane==="ideas"){
+            const result=await runStudioAutonomousProduce(null,env,{permissions:{tenant_admin:true}},ctx,{scheduled:true,cron:collectorCron,cronMinute:collectorMinute,resume_only:!lane.refill});
+            return {status:result?.status||null,skipped:result?.skipped||null,refill:lane.refill};
+          }
+          if(lane.lane==="assets"){
+            const transfer=await item4HealPendingVibeMasterTransfer(env);
+            if(!capacityHealthy())return {transfer_attempted:transfer?.attempted===true,deferred:"circuit"};
+            const crop=await item4DrainAllPendingWork(env,{maxMs:20000});
+            return {transfer_attempted:transfer?.attempted===true,requests:crop?.request_ids?.length||0,drained:crop?.drained?.length||0,deferred:crop?.deferred?.length||0};
+          }
+          const listen=await autoListenOpenPhotoIdeas(env,{limit:10,initializeOnly:true});
+          if(!capacityHealthy())return {listened:listen?.evaluated||0,deferred:"circuit"};
+          const matches=await runWaitingIdeaPhotoMatches(env,{limit:10});
+          return {listened:listen?.evaluated||0,matched:matches?.evaluated||0,ready:matches?.ready||0};
+        },{healthy:capacityHealthy}).then(result=>console.info("3159_NORMAL_CAPACITY_MAINTENANCE",JSON.stringify({lane:lane.lane,...result})))
+        .catch(()=>console.warn("3159_NORMAL_CAPACITY_MAINTENANCE deferred",lane.lane)));
       }
       // Stage 4 restores only these bounded normal maintenance owners on the
       // saved five-minute/daily triggers. The legacy light/heavy publisher
@@ -4930,13 +5064,13 @@ export default {
           if (maintenance === "daily") {
             await task("i1_daily", () => runStudioDailyIdeas(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron }));
           } else if (maintenance === "hourly") {
-            await task("idea_refill", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: false }));
+            if (!fastMaintenance) await task("idea_refill", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: false }));
             await task("insights", () => studioSweepPublishedInsights(env, { limit: 4 }));
           } else if (maintenance === "assets") {
-            await task("asset_transfer", () => item4HealPendingVibeMasterTransfer(env));
-            await task("asset_crops", () => item4DrainAllPendingWork(env, { maxMs: 10000 }));
-            await task("idea_listen", () => autoListenOpenPhotoIdeas(env, { limit: 2 }));
-            await task("idea_matching", () => runWaitingIdeaPhotoMatches(env, { limit: 2 }));
+            if (!fastMaintenance) await task("asset_transfer", () => item4HealPendingVibeMasterTransfer(env));
+            if (!fastMaintenance) await task("asset_crops", () => item4DrainAllPendingWork(env, { maxMs: 10000 }));
+            if (!fastMaintenance) await task("idea_listen", () => autoListenOpenPhotoIdeas(env, { limit: 2 }));
+            if (!fastMaintenance) await task("idea_matching", () => runWaitingIdeaPhotoMatches(env, { limit: 2 }));
           } else if (maintenance === "receipts") {
             await task("existing_tiktok_drafts", () => studioReconcileTiktokProcessing(env, { limit: 2, deferEmail: true }));
             if (!windowsOutageState().active) {
@@ -4947,12 +5081,12 @@ export default {
               });
             }
             await task("existing_youtube_uploads", () => studioReconcileYoutubeUploadProcessing(env, { limit: 2 }));
-            await task("idea_resume", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: true }));
+            if (!fastMaintenance) await task("idea_resume", () => runStudioAutonomousProduce(null, env, { permissions: { tenant_admin: true } }, ctx, { scheduled: true, cron: collectorCron, cronMinute: collectorMinute, resume_only: true }));
           }
           if (maintenance !== "daily") {
             await task("outage_mae_rebooking", async () => {
-              const result = await runOutageMaeRebookCron(env,{horizonDays:await nycGalleryScheduleHorizonDays(env)});
-              console.info("3159 outage MAE",JSON.stringify(result));
+              const result = await runOutageMaeRebookCron(env,{horizonDays:await nycGalleryScheduleHorizonDays(env),profileWaveEnabled:MAE_PROFILE_WAVE_RELEASE.enabled});
+              console.info("3159 outage MAE",JSON.stringify({...result,profile_wave_release_marker:MAE_PROFILE_WAVE_RELEASE.marker}));
               return result;
             });
           }
@@ -4987,7 +5121,7 @@ export default {
     })) {
       ctx.waitUntil(runQualityFactoryHandoffCron({
         read: path=>adminHoldSupabaseRest(env,path),
-        limit:4,
+        limit:4,minute:collectorMinute,
         canaryRecordId: env.QUALITY_FACTORY_HANDOFF_REPAIR_CANARY_RECORD_ID || null,
         repair: report=>recoverNativeReviewWithRebuild(env,report),
         logger: receipt=>console.info("QA_FACTORY_HANDOFF_E2E_2846",
@@ -5011,6 +5145,26 @@ export default {
         read:path=>adminHoldSupabaseRest(env,path),
         logger:receipt=>console.info("QA_A3_PRIVATE_EVIDENCE_3498",JSON.stringify(receipt)),
       }).catch(()=>console.warn("QA_A3_PRIVATE_EVIDENCE_3498_UNAVAILABLE")));
+      // Hourly backlog and renderer evidence, separate from the 15-minute
+      // new-producer census. No provider mutation from this listener.
+      if(collectorMinute===11){
+        ctx.waitUntil(runSharedPreviewEvidenceCensus({
+          read:path=>adminHoldSupabaseRest(env,path),
+          logger:receipt=>console.info("QA_SHARED_PREVIEW_3498",JSON.stringify(receipt)),
+        }).catch(()=>console.warn("QA_SHARED_PREVIEW_3498_UNAVAILABLE")));
+        ctx.waitUntil(runHistoricalDerivativeReconciliation({
+          read:path=>adminHoldSupabaseRest(env,path),
+          logger:receipt=>console.info("QA_HISTORICAL_DERIVATIVE_3498",JSON.stringify(receipt)),
+        }).catch(()=>console.warn("QA_HISTORICAL_DERIVATIVE_3498_UNAVAILABLE")));
+        ctx.waitUntil(runRenderHousekeepingEvidence({
+          readHealth:async()=>{
+            const res=await fetch("https://render.chicagoshining.com/health",{method:"GET",redirect:"error",signal:AbortSignal.timeout(10000)});
+            if(!res.ok)throw Error("renderer_health_unavailable");
+            return await res.json();
+          },
+          logger:receipt=>console.info("QA_RENDER_HOUSEKEEPING_3498",JSON.stringify(receipt)),
+        }).catch(()=>console.warn("QA_RENDER_HOUSEKEEPING_3498_UNAVAILABLE")));
+      }
     }
     // #2618: Old R3 records can have a complete render package in the JSON bag
     // while R4's typed filename/frame selectors are null. Recover only exact
@@ -6837,6 +6991,7 @@ const IDEA_LIBRARY_NAMED_PLACES = [
 /*__STUDIO_WORKER_EXTRACT:mapIdeaLibraryAsset__*/
 /*__STUDIO_WORKER_EXTRACT:getMediaLibraryStills__*/
 /*__STUDIO_WORKER_EXTRACT:getIdeaLibrarySuggestions__*/
+/*__STUDIO_WORKER_EXTRACT:reviewOrOverrideExistingIdeaPhoto__*/
 /*__STUDIO_WORKER_EXTRACT:ideaLibraryRejectReason__*/
 /*__STUDIO_WORKER_EXTRACT:studioProfileRequiresChicagoWatermark__*/
 /*__STUDIO_WORKER_EXTRACT:item4ProductionProfileRecord__*/

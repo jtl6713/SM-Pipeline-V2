@@ -41,59 +41,62 @@ def list_output_slides(
     return sorted(rows, key=_sort_key)
 
 
+def instagram_first_ten(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep original slots 1..10; never substitute overflow for a missing slot."""
+    selected = {}
+    for row in rows:
+        if field(row, "Deleted From Carousel") is True:
+            continue
+        order = current_order(row)
+        if not 1 <= order <= MAX_SLIDES:
+            continue
+        if order in selected or not row.get("id"):
+            return []
+        selected[order] = row
+    return [selected[k] for k in sorted(selected)]
+
+
+def _complete_prefix(rows: list[dict[str, Any]]) -> bool:
+    return (len(rows) >= 2
+            and [current_order(row) for row in rows] == list(range(1, len(rows) + 1)))
+
+
 def list_final_slides(client: AirtableClient, output_id: str) -> list[dict[str, Any]]:
-    # Airtable applies max_records before our Python sort. Fetch beyond the
-    # Instagram Graph limit, sort by Current Order, then keep the first 10.
-    rows = list_output_slides(
-        client,
-        output_id,
-        view=C9_FINAL_SLIDES_VIEW,
+    rows = instagram_first_ten(list_output_slides(
+        client, output_id, view=C9_FINAL_SLIDES_VIEW,
         max_records=max(40, MAX_SLIDES * 4),
-    )
-    # The C9 view can omit a separately approved cover while still returning
-    # MAX_SLIDES other rows. If so, AP1C would publish slides 1..10 without the
-    # actual cover (QA1050 / output 1076). Prefer the canonical approved,
-    # public-ready set ONLY when it has one explicit cover, a unique contiguous
-    # Current Order and an approved source for every selected slide.
-    if not any(bool(field(row, "Is Cover")) for row in rows[:MAX_SLIDES]):
-        ready = list_ready_public_assets(client, output_id)
-        ordered = ready[:MAX_SLIDES]
-        orders = [current_order(row) for row in ordered]
-        covers = [row for row in ordered if bool(field(row, "Is Cover"))]
-        if (len(ordered) >= 2 and len(covers) == 1
+    ))
+    # C9 can omit an approved cover (#1076). Never substitute slide 11.
+    if not _complete_prefix(rows) or not any(bool(field(row, "Is Cover")) for row in rows):
+        ready = instagram_first_ten(list_ready_public_assets(client, output_id))
+        covers = [row for row in ready if bool(field(row, "Is Cover"))]
+        if (_complete_prefix(ready) and len(covers) == 1
                 and current_order(covers[0]) == 1
-                and orders == list(range(1, len(ordered) + 1))
-                and all(bool(field(row, "Approved For Final")) for row in ordered)):
-            return ordered
-    return rows[:MAX_SLIDES]
+                and all(bool(field(row, "Approved For Final")) for row in ready)):
+            return ready
+    return rows if _complete_prefix(rows) else []
 
 
 def list_child_slides(client: AirtableClient, output_id: str) -> list[dict[str, Any]]:
-    # Airtable applies max_records before our Python sort. Fetch beyond Graph's
-    # 10-child limit, sort deterministically by Current Order, then keep the
-    # first 10. Otherwise a stale overflow slide can displace a real child.
-    rows = list_output_slides(
-        client,
-        output_id,
-        extra='{IG_Child_Container_ID}!=BLANK()',
+    return instagram_first_ten(list_output_slides(
+        client, output_id, extra='{IG_Child_Container_ID}!=BLANK()',
         max_records=max(40, MAX_SLIDES * 4),
-    )
-    return rows[:MAX_SLIDES]
+    ))
 
 
 def list_finished_children(client: AirtableClient, output_id: str) -> list[dict[str, Any]]:
-    rows = list_output_slides(
-        client,
-        output_id,
+    return instagram_first_ten(list_output_slides(
+        client, output_id,
         extra=f'{{IG_Child_Container_Status}}="{CHILD_FINISHED}",{{IG_Child_Container_ID}}!=BLANK()',
         max_records=max(40, MAX_SLIDES * 4),
-    )
-    return rows[:MAX_SLIDES]
+    ))
 
 
 def list_ready_public_assets(client: AirtableClient, output_id: str) -> list[dict[str, Any]]:
-    return list_output_slides(client, output_id, extra=f'{{IG_Public_Asset_Status}}="{ASSET_READY}"',
-                              max_records=max(40, MAX_SLIDES * 4))
+    return instagram_first_ten(list_output_slides(
+        client, output_id, extra=f'{{IG_Public_Asset_Status}}="{ASSET_READY}"',
+        max_records=max(40, MAX_SLIDES * 4),
+    ))
 
 
 def current_order(slide: dict[str, Any]) -> int:

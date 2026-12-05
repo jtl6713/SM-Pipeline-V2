@@ -1,0 +1,138 @@
+name: Issue 3159 upcoming technical evidence
+on:
+  pull_request:
+    paths: ['repair/scripts/issue3159-predue-evidence.py','repair/scripts/issue3159-predue-heartbeat.py','repair/scripts/issue3096-historical-qualify.py','.github/workflows/issue3159-predue-evidence.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue3159-predue-evidence.py','.github/workflows/issue3159-predue-evidence.yml','deploy/3159-predue-qualification-enabled.txt','deploy/3159-predue-durable-heartbeat-enabled.txt']
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['Issue 3159 ten-minute governed recovery sweep']
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '8,23,38,53 * * * *'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('issue3159-predue-ci-{0}', github.event.pull_request.number) || 'issue3159-p0-meta-provider-history-getonly' }}
+  cancel-in-progress: false
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m py_compile repair/scripts/issue3159-predue-evidence.py repair/scripts/issue3096-historical-qualify.py
+          python3 repair/scripts/issue3159-predue-evidence.py --core repair/scripts/issue3096-historical-qualify.py --self-test
+          python3 repair/scripts/issue3159-predue-heartbeat.py --self-test
+  cadence:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.event == 'schedule'))
+    needs: static
+    runs-on: ubuntu-latest
+    outputs:
+      admit: ${{ steps.gate.outputs.admit }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check last actual qualification before fallback
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT_NAME" == workflow_run ]]; then
+            python3 repair/scripts/issue3159-predue-heartbeat.py --gate
+          else
+            echo 'admit=true' >> "$GITHUB_OUTPUT"
+          fi
+  evidence:
+    if: needs.cadence.outputs.admit == 'true'
+    needs: [static, cadence]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin and run bounded read-only source through existing Ops
+        id: qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          # GET-only availability retries; never retry an uncertain shell POST.
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops authentication or availability unverified; no shell admitted'; exit 1; }
+          python3 - <<'PY'
+          import hashlib,json,os,re,pathlib
+          sha=os.environ['GITHUB_SHA'];run=os.environ['GITHUB_RUN_ID']
+          assert re.fullmatch(r'[a-f0-9]{40}',sha) and run.isdecimal()
+          cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+          for var,path in [('core','repair/scripts/issue3096-historical-qualify.py'),('audit','repair/scripts/issue3159-predue-evidence.py')]:
+              digest=hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+              cmd+=f"${var}=Join-Path $env:TEMP 'predue-{run}-{var}.py';Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -OutFile ${var} -UseBasicParsing -TimeoutSec 55;if((Get-FileHash -LiteralPath ${var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          marker=pathlib.Path('deploy/3159-predue-qualification-enabled.txt')
+          mode=' --qualify-predue' if marker.is_file() and marker.read_text().strip()=='3159-predue-correction-v1' else ''
+          heartbeat_marker=pathlib.Path('deploy/3159-predue-durable-heartbeat-enabled.txt')
+          if mode and heartbeat_marker.is_file() and heartbeat_marker.read_text().strip()=='3159-durable-heartbeat-v1': mode+=' --durable-heartbeat'
+          pathlib.Path('/tmp/qualification-mode.txt').write_text('enabled' if mode else 'disabled')
+          cmd+=f"try{{& python -u $audit --core $core --commit '{sha}' --run '{run}'{mode};if($LASTEXITCODE -ne 0){{throw 'audit_failed'}}}}finally{{Remove-Item -LiteralPath $core,$audit -Force -ErrorAction SilentlyContinue}}"
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "admission unconfirmed; no replay"; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 280); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python3 - <<'PY'
+          import json,pathlib
+          job=json.loads(pathlib.Path('/tmp/status.json').read_text())['job']
+          lines=[l for l in job.get('log','').splitlines() if l.startswith('ISSUE3159_PREDUE_EVIDENCE=')]
+          assert job['status']=='ok' and len(lines)==1
+          result=json.loads(lines[0].split('=',1)[1])
+          assert result['provider_writes']==result['schedule_writes']==0 and result['publication_authorized'] is False and len(result['outcomes'])<=12
+          mode=pathlib.Path('/tmp/qualification-mode.txt').read_text()
+          assert result['output_writes']==result['qualification_writes']==sum(o.get('qualification_state')=='committed' for o in result['outcomes'])<=12
+          if mode!='enabled': assert result['output_writes']==0
+          pathlib.Path('/tmp/evidence.json').write_text(json.dumps(result))
+          assert not any(o.get('qualification_state')=='unconfirmed' for o in result['outcomes']), 'qualification outcome requires reconciliation'
+          print(lines[0])
+          PY
+      - name: Validate exact qualification heartbeat
+        if: always()
+        env:
+          QUALIFICATION_SUCCEEDED: ${{ steps.qualification.outcome == 'success' }}
+        run: python3 repair/scripts/issue3159-predue-heartbeat.py --evidence /tmp/evidence.json --output /tmp/predue-heartbeat.json --succeeded "$QUALIFICATION_SUCCEEDED"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: predue-evidence
+          path: |
+            /tmp/evidence.json
+            /tmp/predue-heartbeat.json
+          if-no-files-found: error
+          retention-days: 30

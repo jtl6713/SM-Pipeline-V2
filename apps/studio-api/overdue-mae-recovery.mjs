@@ -1,9 +1,15 @@
 import {LEGACY_YT0_SCOPE,legacyYt0Entry,legacyYt0LaneAvailable,recoverLegacyYt0Mae} from "./legacy-yt0-mae.mjs";
 import {FB0_DISABLED_SCOPE,fb0DisabledEntry,fb0DisabledLaneAvailable,recoverFb0DisabledMae} from "./fb0-disabled-mae.mjs";
+import {IG401_FIVE_SCOPE,ig401FiveEntry,ig401FiveLaneAvailable,recoverIg401FiveMae} from "./ig401-five-mae.mjs";
+import {GALLERY_SEVEN_SCOPE,gallerySevenEntry,gallerySevenLaneAvailable,recoverGallerySevenMae} from "./gallery-seven-mae.mjs";
+import {GALLERY_FOUR_SCOPE,galleryFourEntry,galleryFourLaneAvailable,recoverGalleryFourMae} from "./gallery-four-mae.mjs";
+import {selectExpiredGalleryCandidates,expiredGalleryPrewriteDeferral,recoverGalleryExpiredMae} from "./gallery-expired-mae.mjs";
+import {GALLERY_10014_SCOPE,gallery10014Entry,gallery10014LaneAvailable,recoverGallery10014Mae} from "./gallery-10014-mae.mjs";
+import {AUDIO_SEVEN_SCOPE,audioSevenEntry,audioSevenLaneAvailable,recoverAudioSevenMae} from "./audio-seven-mae.mjs";
 import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
 import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
-import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry } from "./historical-backlog-mae.mjs";
+import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,historicalLegacyFbSentinel,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION,historicalCompanionMainId } from "./historical-backlog-mae.mjs";
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
 import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -90,17 +96,31 @@ export function historicalMaeBodyCasRequest(row,patch,preflight=false){
   if(!preflight&&!["pending_commit","committed"].includes(patch?.error_messages?.[HISTORICAL_RECEIPT]?.state))
     throw Error("overdue_mae_historical_receipt_required");
   const body={p_expected:Object.fromEntries(HISTORICAL_CAS_KEYS.map(k=>[k,row[k]])),p_patch:patch};
-  if(new TextEncoder().encode(JSON.stringify(body)).length>BODY_LIMIT)throw Error("overdue_mae_historical_payload_too_large");
-  return body;
+  const bytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;
+  if(bytes(body)<=BODY_LIMIT)return body;
+  // Retain the full exact expected row, but send only the receipt delta for
+  // large historical requests. The SQL owner rebuilds the bag from its
+  // locked row after the existing full CAS. Pre-due uses its unchanged RPC.
+  const receipt=patch?.error_messages?.[HISTORICAL_RECEIPT];
+  const {error_messages:bag,...clocks}=patch||{};
+  const previous={...row.error_messages};delete previous[HISTORICAL_RECEIPT];
+  const proposed={...bag};delete proposed[HISTORICAL_RECEIPT];
+  if(!isPreDueQualification(row.error_messages[HISTORICAL_PROOF])&&
+     ["pending_commit","committed"].includes(receipt?.state)&&historicalSame(previous,proposed)&&
+     Object.keys(clocks).length===4&&["scheduled_post_date","studio_scheduled_at","youtube_scheduled_publish_at","updated_at"].every(k=>Object.hasOwn(clocks,k))){
+    const compact={p_expected:body.p_expected,p_patch:{...clocks,receipt_delta:receipt}};
+    if(bytes(compact)<=BODY_LIMIT)return compact;
+  }
+  throw Error("overdue_mae_historical_payload_too_large");
 }
 export function historicalMaeSelectorPreflight(entry,nowMs){
  try{
   const row=entry.row,p=row.error_messages[HISTORICAL_PROOF],iso=new Date(nowMs+86400000).toISOString();
-  const plan={ok:true,scheduled_for:iso,receipt:{version:"3096-historical-mae-v1",authorization_comment:"7264651050",
+  const plan={ok:true,scheduled_for:iso,receipt:{...(isPreDueQualification(p)?{version:PREDUE_RECEIPT_VERSION,authorization_scope:PREDUE_AUTHORIZATION}:{version:"3096-historical-mae-v1",authorization_comment:"7264651050"}),
    output_record_id:row.airtable_record_id,profile_record_id:entry.profileId,platform:row.platform,output_type:row.platform_output_type,
    original_scheduled_at:p.original_scheduled_at,original_approval_at:p.original_approval_at,qualification_run:p.workflow_run,
    qualification_commit:p.source_commit,planned_at:new Date(nowMs).toISOString(),scheduled_for:iso,time_zone:"x".repeat(128),
-   historical_nonpublication_proved:false,reservation_id:"x".repeat(220),owner_operation_id:"x".repeat(180),fencing_generation:Number.MAX_SAFE_INTEGER}};
+   historical_nonpublication_proved:false,...(isPreDueQualification(p)?{scope_source:p.scope_source}:{}),reservation_id:"x".repeat(220),owner_operation_id:"x".repeat(180),fencing_generation:Number.MAX_SAFE_INTEGER}};
   const patch=overdueMaeSchedulePatch(row,plan,"pending_commit",nowMs,HISTORICAL_RECEIPT);
   historicalMaeBodyCasRequest(row,patch);
   const pending={...row,...patch};
@@ -110,7 +130,8 @@ export function historicalMaeSelectorPreflight(entry,nowMs){
 }
 export async function writeHistoricalMaeSchedule(rest,row,patch,{signal}={}){
   const body=historicalMaeBodyCasRequest(row,patch);
-  try{return await rest("rpc/studio_3096_historical_mae_body_cas",
+  const rpc=isPreDueQualification(row.error_messages?.[HISTORICAL_PROOF])?"rpc/studio_3159_predue_mae_body_cas":"rpc/studio_3096_historical_mae_body_cas";
+  try{return await rest(rpc,
     {method:"POST",body,signal,headers:{Prefer:"return=representation"}});}
   catch{throw Error("overdue_mae_historical_cas_unconfirmed");}
 }
@@ -214,6 +235,8 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
     const selector=historicalMaeSelectorPreflight(before,now());
     if(!selector.ok)return skip(id,selector.reason);
   }
+  const preventive=historicalBacklog&&isPreDueQualification(before?.row?.error_messages?.[HISTORICAL_PROOF]);
+  if(preventive&&env.STUDIO_3159_PREDUE_CORRECTION_DISABLED==="true")return skip(id,"predue_correction_disabled");
   const bodyCas=bodyCasEnabled&&outageMaeBodyCasSupported(before?.row);
   if (!before?.row || !RECORD_ID.test(before.profileId) || !before.profileUuid ||
       !enabled(before.profileId,before.row.platform)) return skip(id,"overdue_mae_atomic_lane_unavailable");
@@ -248,15 +271,24 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
       const fenceKey = "studio/state/initial-publish-fence/v1/"+id+".json";
       if (await (deps.fenceExists || (key=>bucket.get(key)))(fenceKey))
         return skip(id,"prior_fenced_dispatch_requires_provider_reconciliation");
+      let priorReservation=null;
+      if(preventive){
+        const status=await (deps.readLane||((args)=>readScheduleReservationLane(env,args)))({content_profile_id:current.profileId,platform:row.platform});
+        const candidate=preduePriorReservation(current,status);
+        if(!candidate.ok)return skip(id,candidate.reason);
+        priorReservation=candidate.prior;
+      }
       let planned = null, original = null;
       const result = await atomic({
         content_profile_id:current.profileId, platform:row.platform,
         output_type:row.platform_output_type, platform_output_record_id:id,
         content_item_id:row.content_item_airtable_id || null,
-        owner_operation_id:historicalBacklog?"historical-mae-3096:"+id+":"+String(row.scheduled_post_date):(outageUnattempted===true?"outage-mae-3159:":"overdue-mae-3096:")+id+":"+String(row.scheduled_post_date),
+        ...(preventive?{predue_prior_reservation:priorReservation}:{}),
+        owner_operation_id:historicalBacklog?(preventive?"predue-mae-3159:":"historical-mae-3096:")+id+":"+String(row.scheduled_post_date):(outageUnattempted===true?"outage-mae-3159:":"overdue-mae-3096:")+id+":"+String(row.scheduled_post_date),
       },{
         legacy:async()=>{throw Error("overdue_mae_atomic_lane_required");},
-        plan:async({occupied_reservations=[],token,reservation_id,fencing_generation})=>{
+        plan:async({occupied_reservations=[],token,reservation_id,fencing_generation,predue_prior_verified})=>{
+          if(preventive&&predue_prior_verified!==true)throw Error("predue_prior_reservation_not_verified_under_lane");
           const entry = await read();
           original = entry?.row;
           if (!original || original.id !== row.id || original.updated_at !== row.updated_at
@@ -277,6 +309,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
           const at = now(), occupied=[], lane=[];
           const laneKey = maeScheduleLaneKey(original.platform,original.platform_output_type);
           let complete=false;
+          const occupiedKeys=new Set();
           for(let offset=0;offset<3000;offset+=500){
             const query="platform_outputs?content_profile_id=eq."+encodeURIComponent(entry.profileUuid)
               +"&platform=eq."+encodeURIComponent(original.platform)
@@ -290,19 +323,33 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
               if(other.airtable_record_id===id)continue;
               const t=ms(other.scheduled_post_date);
               if(!Number.isFinite(t))throw Error("overdue_mae_invalid_occupancy");
+              occupiedKeys.add(other.airtable_record_id+"::"+t);
               occupied.push(t);
               if(maeScheduleLaneKey(original.platform,other.platform_output_type)===laneKey)lane.push(t);
             }
             if(rows.length<500){complete=true;break;}
           }
+          if(preventive&&(!Array.isArray(occupied_reservations)||occupied_reservations.some(x=>x.platform_output_record_id===id)))
+            throw Error("overdue_mae_predue_existing_reservation");
           for(const other of occupied_reservations){
             if(other.platform_output_record_id===id)continue;
             const t=ms(other.scheduled_iso);
             if(!Number.isFinite(t))throw Error("overdue_mae_invalid_durable_occupancy");
-            occupied.push(t);
+            // The same canonical output and same durable slot are one post, not two.
+            // A differing timestamp remains an independent blocker.
+            const key=other.platform_output_record_id+"::"+t;
+            if(occupiedKeys.has(key))continue;
+            occupiedKeys.add(key);occupied.push(t);
             if(maeScheduleLaneKey(original.platform,other.output_type)===laneKey)lane.push(t);
           }
-          const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete};
+          const companionId=historicalBacklog?historicalCompanionMainId(original):null;
+          let companionMain=null;
+          if(companionId){
+            const matching=await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(companionId)+"&select=airtable_record_id,platform,platform_output_type,content_item_airtable_id,content_profile_id,published_at,platform_post_url,publish_status,review_status,output_status,do_not_publish,auto_publish_enabled,publish_hold_reason,scheduled_post_date,studio_scheduled_at&limit=2");
+            if(!Array.isArray(matching)||matching.length!==1)throw Error("overdue_mae_companion_main_unverified");
+            companionMain=matching[0];
+          }
+          const planningContext={nowMs:at,timeZone:entry.profileTimeZone,horizonDays,laneOccupiedMs:lane,platformOccupiedMs:occupied,occupancyComplete:complete,priorReservationVerified:preventive&&priorReservation!==null&&predue_prior_verified===true,companionMain};
           planned=historicalBacklog?planHistoricalMae(entry,planningContext):outageUnattempted===true?planOutageUnattemptedMaeReschedule(entry,planningContext):planAuditedEarlyHoldMaeReschedule(entry.record,planningContext);
           if(!planned.ok)throw Error(planned.reason);
           // Bind pending and committed evidence to the same durable operation.
@@ -336,7 +383,7 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
         if(!historicalLedgerMatches(entry,lane,planned.receipt))
           throw Error("overdue_mae_historical_durable_commit_unverified");
       }
-      if(historicalBacklog&&historicalReleasedStoryRetry(pending)&&
+      if(historicalBacklog&&(historicalReleasedStoryRetry(pending)||historicalLegacyFbSentinel(pending,current.profileId))&&
          (ms(pending.scheduled_post_date)<=now()+30*60000||await (deps.fenceExists||(key=>bucket.get(key)))(fenceKey)))
         throw Error("overdue_mae_released_story_finalization_blocked");
       const updated = await writeSchedule(pending,
@@ -345,6 +392,8 @@ export async function recoverAuditedOverdueMae(env, id, {horizonDays, now=Date.n
       const finalized=verify(await read(),original,planned,"committed",receiptKey);
       if(historicalBacklog&&historicalReleasedStoryRetry(original)&&finalized.publish_retry_eligible!==true)
         throw Error("overdue_mae_released_story_retry_not_restored");
+      if(historicalBacklog&&historicalLegacyFbSentinel(original,current.profileId)&&finalized.publish_next_retry_at!==null)
+        throw Error("overdue_mae_legacy_fb_sentinel_not_cleared");
       if(historicalBacklog&&!generalizedHistoricalEvidence(await read(),now(),{committed:true}).ok)
         throw Error("overdue_mae_historical_final_readback_failed");
       return {id,rescheduled:true,scheduled_for:planned.scheduled_for};
@@ -368,9 +417,9 @@ export async function finalizeHistoricalPendingMae(env,id,{now=Date.now}={},deps
  try{return await lock(async()=>{
    const entry=await read(),r=entry?.row,receipt=r?.error_messages?.[HISTORICAL_RECEIPT];
    if(receipt?.state!=="pending_commit")return skip(id,"historical_pending_receipt_required");
-   const releasedStory=historicalReleasedStoryRetry(r);
-   if(releasedStory&&ms(r.scheduled_post_date)<=now()+30*60000)return skip(id,"released_story_future_slot_required");
-   const proposed={...receipt,state:"committed"},check={...entry,row:{...r,...(releasedStory?{publish_retry_eligible:true}:{}),error_messages:{...r.error_messages,[HISTORICAL_RECEIPT]:proposed}}};
+   const releasedStory=historicalReleasedStoryRetry(r),legacyFbSentinel=historicalLegacyFbSentinel(r,entry.profileId);
+   if((releasedStory||legacyFbSentinel)&&ms(r.scheduled_post_date)<=now()+30*60000)return skip(id,"released_story_future_slot_required");
+   const proposed={...receipt,state:"committed"},check={...entry,row:{...r,...(releasedStory?{publish_retry_eligible:true}:{}),...(legacyFbSentinel?{publish_next_retry_at:null}:{}),error_messages:{...r.error_messages,[HISTORICAL_RECEIPT]:proposed}}};
    const ledger=await lane({content_profile_id:entry.profileId,platform:r.platform});
    if(!generalizedHistoricalEvidence(check,now(),{committed:true}).ok||!historicalLedgerMatches(entry,ledger,receipt)||
       await (deps.fenceExists||(key=>bucket.get(key)))("studio/state/initial-publish-fence/v1/"+id+".json"))
@@ -382,7 +431,7 @@ export async function finalizeHistoricalPendingMae(env,id,{now=Date.now}={},deps
      updated_at:new Date(now()).toISOString(),error_messages:{...r.error_messages,[HISTORICAL_RECEIPT]:proposed}});
    if(!Array.isArray(rows)||rows.length!==1||rows[0].id!==r.id)throw Error("overdue_mae_historical_pending_cas_unverified");
    const after=await read(),afterLane=await lane({content_profile_id:entry.profileId,platform:r.platform});
-   if((releasedStory&&after?.row?.publish_retry_eligible!==true)||!generalizedHistoricalEvidence(after,now(),{committed:true}).ok||!historicalLedgerMatches(after,afterLane,proposed))
+   if((releasedStory&&after?.row?.publish_retry_eligible!==true)||(legacyFbSentinel&&after?.row?.publish_next_retry_at!==null)||!generalizedHistoricalEvidence(after,now(),{committed:true}).ok||!historicalLedgerMatches(after,afterLane,proposed))
      throw Error("overdue_mae_historical_pending_readback_failed");
    return {id,rescheduled:true,receipt_finalized:true,scheduled_for:r.scheduled_post_date};
  });}finally{await release(before.profileId,owner);}
@@ -397,7 +446,7 @@ export function outageMaeLaneObservation(entry, status, historical=false) {
   if (lane && (lane.content_profile_id!==entry.profileId || lane.platform!==String(entry.row.platform).toLowerCase()))
     return {reason:"reservation_lane_identity_mismatch"};
   const lock=status.lock, active=status.active_reservation;
-  const op=(historical==="generalized"?"historical-mae-3096:":historical?"overdue-mae-3096:":"outage-mae-3159:")+entry.row.airtable_record_id+":"+String(entry.row.scheduled_post_date);
+  const op=(historical==="generalized"?(isPreDueQualification(entry.row.error_messages?.[HISTORICAL_PROOF])?"predue-mae-3159:":"historical-mae-3096:"):historical?"overdue-mae-3096:":"outage-mae-3159:")+entry.row.airtable_record_id+":"+String(entry.row.scheduled_post_date);
   const exact=scheduleReservationId(entry.row.airtable_record_id,op);
   const recent=(status.recent_reservations||[]).some(r=>r.reservation_id===exact);
   const observation={
@@ -431,15 +480,25 @@ export function outageMaeNotCommittedProbe(entry,status,nowMs,{historicalBacklog
      (r.platform==="YouTube"&&r.youtube_scheduled_publish_at!=null&&!sameTime(r.youtube_scheduled_publish_at,r.scheduled_post_date))||
      (status?.recent_reservations||[]).some(x=>x.platform_output_record_id===r.airtable_record_id)))
     return {ok:false,reason:"historical_quarantine_original_clocks_or_ledger_changed"};
-  const originalOp=(historicalBacklog?"historical-mae-3096:":"outage-mae-3159:")+r.airtable_record_id+":"+String(r.scheduled_post_date);
-  const reservationId=scheduleReservationId(r.airtable_record_id,originalOp);
-  const recoveryId=(historicalBacklog?"historical-mae-reconcile-3096:":"outage-mae-reconcile-3159:")+r.airtable_record_id+":"+new Date(original).toISOString();
+  const suffix=r.airtable_record_id+":"+String(r.scheduled_post_date),recoverySuffix=r.airtable_record_id+":"+new Date(original).toISOString();
+  const families=historicalBacklog?
+    [{originalOp:(isPreDueQualification(evidence.proof)?"predue-mae-3159:":"historical-mae-3096:")+suffix,
+      recoveryId:(isPreDueQualification(evidence.proof)?"predue-mae-reconcile-3159:":"historical-mae-reconcile-3096:")+recoverySuffix},
+     // Qualification may land after an exact outage transaction entered the
+     // ambiguous-commit fence. Keep that original reservation identity and
+     // reconcile it before the qualified historical lane attempts a new slot.
+     ...(!isPreDueQualification(evidence.proof)?[{originalOp:"outage-mae-3159:"+suffix,
+       recoveryId:"outage-mae-reconcile-3159:"+recoverySuffix}]:[])]:
+    [{originalOp:"outage-mae-3159:"+suffix,recoveryId:"outage-mae-reconcile-3159:"+recoverySuffix}];
+  const observed=families.map(x=>({...x,reservationId:scheduleReservationId(r.airtable_record_id,x.originalOp)})).find(x=>
+    lock?.reservation_id===x.reservationId&&a?.reservation_id===x.reservationId&&q?.reservation_id===x.reservationId&&
+    [x.originalOp,x.recoveryId].includes(lock?.owner_operation_id));
   const g=lock?.fencing_generation;
   if(status?.ok!==true||status.bypass||status.schema!=="studio.schedule-reservation-lane.1"||
      status.lane?.content_profile_id!==entry.profileId||status.lane?.platform!==r.platform.toLowerCase()||
      lock?.state!=="Recovery Required"||a?.state!=="Recovery Required"||!q||
      !Number.isSafeInteger(g)||g<=0||a.fencing_generation!==g||q.fencing_generation!==g||
-     lock.reservation_id!==reservationId||a.reservation_id!==reservationId||q.reservation_id!==reservationId||
+     !observed||
      lock.platform_output_record_id!==r.airtable_record_id||a.platform_output_record_id!==r.airtable_record_id||
      a.content_profile_id!==entry.profileId||a.platform!==r.platform.toLowerCase()||
      a.output_type!==r.platform_output_type||a.content_item_id!==r.content_item_airtable_id||
@@ -447,13 +506,12 @@ export function outageMaeNotCommittedProbe(entry,status,nowMs,{historicalBacklog
      !sameTime(a.previous_iso,r.scheduled_post_date)||!Number.isFinite(ms(a.selected_iso))||
      sameTime(a.selected_iso,a.previous_iso)||!Number.isFinite(ms(a.commit_started_timestamp))||
      nowMs-ms(a.commit_started_timestamp)<SCHEDULE_RESERVATION_AMBIGUOUS_SETTLE_MS||
-     ![originalOp,recoveryId].includes(lock.owner_operation_id)||
-     (lock.owner_operation_id!==recoveryId&&lock.lease_expired!==true))
+     (lock.owner_operation_id!==observed.recoveryId&&lock.lease_expired!==true))
     return {ok:false,reason:"exact_quarantine_evidence_unverified"};
   return {ok:true,args:{content_profile_id:entry.profileId,platform:r.platform,
-    recovery_operation_id:recoveryId,observation:"not_committed",
+    recovery_operation_id:observed.recoveryId,observation:"not_committed",
     authoritative_iso:new Date(original).toISOString(),
-    expected_reservation_id:reservationId,expected_fencing_generation:g,
+    expected_reservation_id:observed.reservationId,expected_fencing_generation:g,
     expected_platform_output_record_id:r.airtable_record_id}};
 }
 
@@ -511,7 +569,96 @@ export async function reconcileOutageMaeQuarantine(env,id,{now=Date.now,historic
 
 // Up to two sequential distinct-lane reservations per five-minute window, no provider calls. The exact
 // original authenticated approval is retained; pending commits are never replayed.
-export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now()),finalizePending=(id,opts)=>finalizeHistoricalPendingMae(env,id,opts)}={}) {
+// An unused expired preventive proof must not strand an output outside both
+// normal eligibility and the rolling historical qualification process.
+// Archive it only under the existing leases, exact CAS, and no ledger/fence.
+export function unusedExpiredPreDueQualification(entry,at){
+ const r=entry?.row,p=r?.error_messages?.[HISTORICAL_PROOF],checked=ms(p?.checked_at);
+ if(!Number.isFinite(checked)||checked>at||!historicalSafety(entry,at).ok||
+    !generalizedHistoricalEvidence(entry,checked).ok||r.error_messages[HISTORICAL_RECEIPT])return false;
+ if(isPreDueQualification(p))return at-checked>24*3600000||ms(r.scheduled_post_date)<=at-20*60000;
+ // Reuse the immutable archive owner for stale historical proofs, not receipts.
+ // Exact original slot, unchanged history and media, and a fresh no-fence/lane
+ // check remain mandatory. The next rolling run must fully decode again.
+ return at-checked>24*3600000&&ms(r.scheduled_post_date)<=at-20*60000&&
+   [null,undefined,"rolling_canonical_overdue"].includes(p.scope_source)&&
+   (r.studio_scheduled_at==null||ms(r.studio_scheduled_at)===ms(r.scheduled_post_date));
+}
+// Selection-only guard: avoid consuming the immutable tick on an expired proof
+// already known to have a reservation/fence. The existing locked CAS rechecks
+// all of these conditions independently; this helper never authorizes a write.
+export function expiredPreDueLaneClear(entry,status,fenced){
+ const row=entry?.row;
+ return !!row&&status?.ok===true&&!status.bypass&&!status.quarantine&&!status.lock?.owner_operation_id&&
+   status.lane?.content_profile_id===entry.profileId&&status.lane?.platform===row.platform.toLowerCase()&&
+   status.active_reservation?.platform_output_record_id!==row.airtable_record_id&&Array.isArray(status.recent_reservations)&&
+   !status.recent_reservations.some(x=>x.platform_output_record_id===row.airtable_record_id)&&fenced===false;
+}
+export async function archiveUnusedPreDueQualification(env,id,{now=Date.now}={},deps={}){
+ const bucket=env.STUDIO_MEDIA,read=deps.read||(async()=>(await factorySupabaseReservationRows(env,[id])).get(id));
+ const rest=deps.rest||((q,o)=>supabaseRest(env,q,o));
+ const claim=deps.claim||((p,o,at)=>factoryBatchLock(bucket,p,o,at));
+ const release=deps.release||((p,o)=>factoryBatchUnlock(bucket,p,o));
+ const lock=deps.lock||(fn=>withOutputApprovalLock(bucket,id,fn));
+ const lane=deps.readLane||(args=>readScheduleReservationLane(env,args));
+ const fence=deps.fenceExists||(key=>bucket.get(key));
+ const before=await read(),owner="predue-expired-"+crypto.randomUUID();
+ if(!RECORD_ID.test(id)||before?.row?.airtable_record_id!==id||!unusedExpiredPreDueQualification(before,now()))
+   return skip(id,"predue_expired_proof_not_exact");
+ if(!await claim(before.profileId,owner,now()))return skip(id,"overdue_mae_factory_profile_busy");
+ try{return await lock(async()=>{
+  const e=await read(),row=e?.row;
+  if(!unusedExpiredPreDueQualification(e,now())||!historicalSame(row,before.row))return skip(id,"predue_expired_revision_changed");
+  const status=await lane({content_profile_id:e.profileId,platform:row.platform});
+  if(status?.ok!==true||status.bypass||status.quarantine||status.lock?.owner_operation_id||
+     status.lane?.content_profile_id!==e.profileId||status.lane?.platform!==row.platform.toLowerCase()||
+     status.active_reservation?.platform_output_record_id===id||!Array.isArray(status.recent_reservations)||
+     status.recent_reservations.some(x=>x.platform_output_record_id===id)||
+     await fence("studio/state/initial-publish-fence/v1/"+id+".json"))
+    return skip(id,"predue_expired_provider_or_ledger_unverified");
+  if(HISTORICAL_CAS_KEYS.some(k=>!Object.hasOwn(row,k)))return skip(id,"predue_expired_projection_incomplete");
+  const result=await rest("rpc/studio_3159_archive_unused_predue_qualification",{method:"POST",
+    body:{p_expected:Object.fromEntries(HISTORICAL_CAS_KEYS.map(k=>[k,row[k]]))},headers:{Prefer:"return=representation"}});
+  if(!Array.isArray(result)||result.length!==1||result[0].id!==row.id)throw Error("overdue_mae_predue_archive_unconfirmed");
+  const after=(await read())?.row;
+  const expected={...row,error_messages:row.error_messages[HISTORICAL_PROOF].original_history};
+  for(const k of HISTORICAL_CAS_KEYS)if(k!=="updated_at"&&!historicalSame(after?.[k],expected[k]))throw Error("overdue_mae_predue_archive_readback_failed");
+  return {id,status:"expired_qualification_archived",output:row.output_number,schedule_writes:0,provider_writes:0};
+ });}finally{await release(before.profileId,owner);}
+}
+// Only one immutable tick owner; each archive repeats exact row/lease/lane/fence
+// checks and uses the existing archive CAS. Stop on any ambiguous mutation.
+export function shouldDrainExpiredProofs(selected,expired,slot,at){
+ if(!expired.length)return false;
+ if(!selected.length)return true;
+ return Number.isSafeInteger(slot)&&slot%2===0&&selected.every(x=>ms(x.entry?.row?.scheduled_post_date)>at);
+}
+export async function drainExpiredPreDueArchives(ids,{now=Date.now,healthy=()=>true,maxBatch=1,archive}){
+ const outcomes=[],started=now();
+ for(const id of [...new Set(ids)].slice(0,Math.min(8,maxBatch))){
+  if(!healthy()||now()-started>=30000)break;
+  try{outcomes.push(await archive(id));}
+  catch(error){return {status:"transaction_unconfirmed_no_replay",archive_outcomes:outcomes,...outageMaeSafeFailure(error)};}
+ }
+ const archived_count=outcomes.filter(o=>o.status==="expired_qualification_archived").length;
+ return {status:archived_count?"expired_qualification_archived":"deferred",archive_outcomes:outcomes,archived_count,schedule_writes:0,provider_writes:0};
+}
+// Independent profile locks are stronger than distinct platform lanes: the
+// existing Factory profile claim is shared by all platforms in that profile.
+// The opt-in wave never admits archive-special cases or duplicate profiles.
+export const MAE_PROFILE_WAVE_RELEASE = Object.freeze({enabled:true,marker:"3159-mae-profile-wave-trial-on-v1"});
+export function selectMaeProfileWave(batch,eligible,limit=4){
+  if(!Array.isArray(batch)||!batch.length||!eligible(batch[0]))return [];
+  const profiles=new Set(),ids=new Set(),wave=[];
+  for(const candidate of batch){
+    const profile=candidate?.entry?.profileId,id=candidate?.id;
+    if(!RECORD_ID.test(profile||"")||!RECORD_ID.test(id||"")||profiles.has(profile)||ids.has(id)||!eligible(candidate))continue;
+    profiles.add(profile);ids.add(id);wave.push(candidate);
+    if(wave.length>=Math.min(4,Math.max(1,limit)))break;
+  }
+  return wave;
+}
+export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled=env.STUDIO_3159_MAE_PROFILE_WAVE_ENABLED==="true",now=Date.now,rest=(q,o)=>supabaseRest(env,q,o),read=ids=>factorySupabaseReservationRows(env,ids),recover=(id,opts)=>recoverAuditedOverdueMae(env,id,opts),sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env),laneEnabled=(profile,platform)=>scheduleReservationLaneEnabled(env,profile,platform),readLane=args=>readScheduleReservationLane(env,args),reconcileQuarantine=(id,opts)=>reconcileOutageMaeQuarantine(env,id,opts),healthy=()=>!supabaseCircuitOpen(now()),finalizePending=(id,opts)=>finalizeHistoricalPendingMae(env,id,opts)}={}) {
   const maxBatch=env.STUDIO_3159_MAE_SINGLE_TRANSACTION==="true"?1:env.STUDIO_3096_MAE_BATCH_DISABLED==="true"?2:8;
   const scanLimit=120;
   const bodyCasFor=row=>env.STUDIO_3159_MAE_BODY_CAS_DISABLED!=="true"&&outageMaeBodyCasSupported(row);
@@ -551,18 +698,28 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       archived=found.slice(start).concat(found.slice(0,start)).slice(0,80);
     }catch{archiveInventoryAvailable=false;}
   }
-  let qualified=[];
+  let qualified=[],preDue=[];
   if(env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"){
     const hq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&scheduled_post_date=lte."+encodeURIComponent(upper)+
       "&error_messages->"+HISTORICAL_PROOF+"=not.is.null&error_messages->"+HISTORICAL_RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=401";
     try{const found=await rest(hq);if(!Array.isArray(found)||found.length>400)throw Error("historical_inventory_unverified");
       const start=found.length?Math.floor(at/300000)*40%found.length:0;
       qualified=found.slice(start).concat(found.slice(0,start)).slice(0,80);
+      if(env.STUDIO_3159_PREDUE_CORRECTION_DISABLED!=="true"){
+        const pq="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&published_at=is.null&scheduled_post_date=gt."+encodeURIComponent(new Date(at+10*60000).toISOString())+
+          "&error_messages->"+HISTORICAL_PROOF+"->>scope_source=eq.predue_canonical_future&error_messages->"+HISTORICAL_RECEIPT+"=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=21";
+        const candidates=await rest(pq.replace("limit=21","limit=81"));if(!Array.isArray(candidates)||candidates.length>81)throw Error("predue_inventory_unverified");
+        // Exact row admission does not depend on inventory completeness. Keep a
+        // near-deadline prefix plus rotating candidates so blocked rows cannot starve the lane.
+        const bounded=candidates.slice(0,80), urgent=bounded.slice(0,10), remaining=bounded.slice(10);
+        const cursor=remaining.length?Math.floor(at/300000)*10%remaining.length:0;
+        preDue=urgent.concat(remaining.slice(cursor),remaining.slice(0,cursor)).slice(0,20);
+      }
     }catch{archiveInventoryAvailable=false;}
   }
-  const ids=[...new Set([...list.slice(0,20),...qualified,...archived,...list].map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))].slice(0,scanLimit);
+  const ids=[...new Set([...qualified,...list.slice(0,20),...preDue,...archived,...list].map(x=>x.airtable_record_id).filter(x=>RECORD_ID.test(x||"")))].slice(0,scanLimit);
   const generalizedFor=e=>env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&!!e?.row?.error_messages?.[HISTORICAL_PROOF];
-  const evidenceFor=(entry,at)=>generalizedFor(entry)?generalizedHistoricalEvidence(entry,at):historicalEvidencePresent(entry)?historicalEvidence(entry,at):outageUnattemptedEvidence(entry,at);
+  const evidenceFor=(entry,at)=>isPreDueQualification(entry?.row?.error_messages?.[HISTORICAL_PROOF])&&env.STUDIO_3159_PREDUE_CORRECTION_DISABLED==="true"?{ok:false,reason:"predue_correction_disabled"}:generalizedFor(entry)?generalizedHistoricalEvidence(entry,at):historicalEvidencePresent(entry)?historicalEvidence(entry,at):outageUnattemptedEvidence(entry,at);
   const historicalFor=e=>generalizedFor(e)||historicalEvidencePresent(e);
   const selectorFor=entry=>{
     if(generalizedFor(entry))return historicalMaeSelectorPreflight(entry,now());
@@ -615,13 +772,24 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   // rereads canonical state and the lane after the previous commit; the
   // reservation engine acquires its own exclusive lane lease and rereads occupancy.
   const archiveSerialDrain=env.STUDIO_3096_ARCHIVE_SERIAL_DRAIN_DISABLED!=="true"&&maxBatch===8;
-  let selectedRecovery=null;
+  let selectedRecovery=null;const expiredPreDue=[];
   const hour=Math.floor(at/3600000),slot=Math.floor(at/300000);
   for(let offset=0;offset<ids.length;offset+=20){
     const entries=await read(ids.slice(offset,offset+20));
     for(const id of ids.slice(offset,offset+20)){
       const entry=entries.get(id),historical=historicalFor(entry),evidence=evidenceFor(entry,at);
-      if(!evidence.ok){recordDiagnostic(entry,evidence.reason);continue;}
+      if(!evidence.ok){
+        if(expiredPreDue.length<maxBatch&&env.STUDIO_3159_PREDUE_CORRECTION_DISABLED!=="true"&&unusedExpiredPreDueQualification(entry,at)){
+          try{
+            const row=entry.row,key=entry.profileId+"::"+row.platform;
+            if(!laneCache.has(key))laneCache.set(key,await readLane({content_profile_id:entry.profileId,platform:row.platform}));
+            const fenced=!!await bucket.get("studio/state/initial-publish-fence/v1/"+id+".json");
+            if(expiredPreDueLaneClear(entry,laneCache.get(key),fenced))expiredPreDue.push(id);
+            else recordDiagnostic(entry,"predue_expired_provider_or_ledger_unverified");
+          }catch{recordDiagnostic(entry,"predue_expired_authority_unavailable");}
+        }
+        recordDiagnostic(entry,evidence.reason);continue;
+      }
       const selector=selectorFor(entry);
       if(!selector.ok){recordDiagnostic(entry,selector.reason);continue;}
       if(!laneEnabled(entry.profileId,entry.row.platform)){
@@ -632,12 +800,21 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
         try{laneCache.set(laneKey,await readLane({content_profile_id:entry.profileId,platform:entry.row.platform}));}
         catch{laneCache.set(laneKey,null);}
       }
-      const observation=outageMaeLaneObservation(entry,laneCache.get(laneKey),generalizedFor(entry)?"generalized":historical);
+      const currentLane=laneCache.get(laneKey);
+      if(isPreDueQualification(entry.row.error_messages?.[HISTORICAL_PROOF])){
+        const prior=preduePriorReservation(entry,currentLane);
+        if(!prior.ok){recordDiagnostic(entry,prior.reason);continue;}
+      }
+      const observation=outageMaeLaneObservation(entry,currentLane,generalizedFor(entry)?"generalized":historical);
       const {reason:laneReason,...laneDetails}=observation;
       const checked=Boolean(await bucket.get(prefix+"checked/"+id+"/"+hour+".json"));
       if(laneReason!=="reservation_lane_available"){
         recordDiagnostic(entry,laneReason,{checked_this_hour:checked,...laneDetails});
-        if((!historical||generalizedFor(entry))&&!selectedRecovery&&laneReason==="reservation_lane_quarantined"&&observation.exact_active&&
+        // The exact probe verifies the lock, active reservation and quarantine
+        // identity together, including an original outage reservation that
+        // became historically qualified while fenced. The observation's
+        // exact_active flag compares only the current scheduling family.
+        if((!historical||generalizedFor(entry))&&!selectedRecovery&&laneReason==="reservation_lane_quarantined"&&
            outageMaeNotCommittedProbe(entry,laneCache.get(laneKey),at,{historicalBacklog:generalizedFor(entry)}).ok)
           selectedRecovery={id,entry,historicalBacklog:generalizedFor(entry)};
         continue;
@@ -660,7 +837,7 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   if(archiveSerialDrain)selectedBatch.push(...archiveOverflow.slice(0,maxBatch-selectedBatch.length));
   const selected=selectedBatch[0];
   const diagnostics={inspected:ids.length,archive_inventory_available:archiveInventoryAvailable,blocked,candidate_diagnostics};
-  if(!selected&&selectedRecovery){
+  if(selectedRecovery){
     const {id,entry}=selectedRecovery;
     if(!await claim(prefix+"tick/"+slot+".json",{id,slot}))return {status:"budget_used",...diagnostics};
     // Do not mark the candidate checked for an entire hour: this is a read/
@@ -669,6 +846,38 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       const result=await reconcileQuarantine(id,{now,historicalBacklog:selectedRecovery.historicalBacklog});
       return {...result,output:entry.row.output_number,...diagnostics};
     }catch{return {status:"reconciliation_deferred",reason:"exact_reservation_reconciliation_unverified",output:entry.row.output_number,...diagnostics};}
+  }
+  // Reserve alternate existing ticks for safe unused-proof archive when no
+  // currently overdue reservation is selected. Preventive bookings retain the
+  // other ticks and must never starve expired qualification repair.
+  if(shouldDrainExpiredProofs(selectedBatch,expiredPreDue,slot,at)){
+    if(!await claim(prefix+"tick/"+slot+".json",{id:expiredPreDue[0],slot}))return {status:"budget_used",...diagnostics};
+    return {...diagnostics,...await drainExpiredPreDueArchives(expiredPreDue,{now,healthy,maxBatch,archive:id=>archiveUnusedPreDueQualification(env,id,{now},{rest,read:async()=> (await read([id])).get(id),readLane})})};
+  }
+  // #3096: prioritize already-qualified expired gallery packages ahead of
+  // exhausted historical fallback cohorts, without preempting ordinary MAE.
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_GALLERY_EXPIRED_RECOVERY_DISABLED!=="true"&&healthy()){
+    const {candidates,reasons}=await selectExpiredGalleryCandidates({
+      at,read,readLane,laneEnabled,
+      fence:id=>bucket.get("studio/state/initial-publish-fence/v1/"+id+".json"),
+      checked:id=>bucket.get(prefix+"checked/"+id+"/"+hour+".json")
+    });
+    diagnostics.gallery_expired_selection=reasons;
+    for(const row of reasons)candidate_diagnostics.push(row);
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverGalleryExpiredMae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);
+          if(out.rescheduled!==true&&!expiredGalleryPrewriteDeferral(g,out))break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_expired_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
   }
   // Exact five audited terminal YT0 packages are still disabled. Only use
   // the same global tick once ordinary historical candidates are exhausted.
@@ -782,6 +991,141 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
       return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",fb0_disabled_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
     }
   }
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_IG401_FIVE_RECOVERY_DISABLED!=="true"&&healthy()){
+    const candidates=[];
+    try{
+      const entries=await read(IG401_FIVE_SCOPE.map(x=>x.rid));
+      for(const x of IG401_FIVE_SCOPE){
+        const entry=entries.get(x.rid),g=ig401FiveEntry(entry,at);
+        if(!g.ok||!laneEnabled(x.profile,x.platform)||await bucket.get("studio/state/initial-publish-fence/v1/"+x.rid+".json"))continue;
+        const lane=await readLane({content_profile_id:x.profile,platform:x.platform});
+        if(g.state==="pending_commit"?(ms(g.receipt.scheduled_for)>at+30*60000&&historicalLedgerMatches(entry,lane,g.receipt)):
+          (ig401FiveLaneAvailable(entry,lane)&&!await bucket.get(prefix+"checked/"+x.rid+"/"+hour+".json")))candidates.push({x,g});
+      }
+    }catch{/* Do not consume global tick on an incomplete exact read. */candidates.length=0;}
+    candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverIg401FiveMae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);if(out.rescheduled!==true)break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",ig401_five_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
+  }
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_AUDIO_SEVEN_RECOVERY_DISABLED!=="true"&&healthy()){
+    const candidates=[];
+    try{
+      const entries=await read(AUDIO_SEVEN_SCOPE.map(x=>x.rid));
+      for(const x of AUDIO_SEVEN_SCOPE){
+        const entry=entries.get(x.rid),g=audioSevenEntry(entry,at);
+        if(!g.ok||!laneEnabled(x.profile,x.platform)||await bucket.get("studio/state/initial-publish-fence/v1/"+x.rid+".json"))continue;
+        const lane=await readLane({content_profile_id:x.profile,platform:x.platform});
+        if(g.state==="pending_commit"?(ms(g.receipt.scheduled_for)>at+30*60000&&historicalLedgerMatches(entry,lane,g.receipt)):
+          (audioSevenLaneAvailable(entry,lane)&&!await bucket.get(prefix+"checked/"+x.rid+"/"+hour+".json")))candidates.push({x,g});
+      }
+    }catch{/* Do not consume global tick on an incomplete exact read. */candidates.length=0;}
+    candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverAudioSevenMae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);if(out.rescheduled!==true)break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",audio_seven_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
+  }
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_GALLERY_SEVEN_RECOVERY_DISABLED!=="true"&&healthy()){
+    const candidates=[];
+    try{
+      const entries=await read(GALLERY_SEVEN_SCOPE.map(x=>x.rid));
+      for(const x of GALLERY_SEVEN_SCOPE){
+        const entry=entries.get(x.rid),g=gallerySevenEntry(entry,at);
+        if(!g.ok||!laneEnabled(x.profile,x.platform)||await bucket.get("studio/state/initial-publish-fence/v1/"+x.rid+".json"))continue;
+        const lane=await readLane({content_profile_id:x.profile,platform:x.platform});
+        if(g.state==="pending_commit"?(ms(g.receipt.scheduled_for)>at+30*60000&&historicalLedgerMatches(entry,lane,g.receipt)):
+          (gallerySevenLaneAvailable(entry,lane)&&!await bucket.get(prefix+"checked/"+x.rid+"/"+hour+".json")))candidates.push({x,g});
+      }
+    }catch{/* Do not consume global tick on an incomplete exact read. */candidates.length=0;}
+    candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverGallerySevenMae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);if(out.rescheduled!==true)break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_seven_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
+  }
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_GALLERY_FOUR_RECOVERY_DISABLED!=="true"&&healthy()){
+    const candidates=[];
+    try{
+      const entries=await read(GALLERY_FOUR_SCOPE.map(x=>x.rid));
+      for(const x of GALLERY_FOUR_SCOPE){
+        const entry=entries.get(x.rid),g=galleryFourEntry(entry,at);
+        if(!g.ok||!laneEnabled(x.profile,x.platform)||await bucket.get("studio/state/initial-publish-fence/v1/"+x.rid+".json"))continue;
+        const lane=await readLane({content_profile_id:x.profile,platform:x.platform});
+        if(g.state==="pending_commit"?(ms(g.receipt.scheduled_for)>at+30*60000&&historicalLedgerMatches(entry,lane,g.receipt)):
+          (galleryFourLaneAvailable(entry,lane)&&!await bucket.get(prefix+"checked/"+x.rid+"/"+hour+".json")))candidates.push({x,g});
+      }
+    }catch{/* Do not consume global tick on an incomplete exact read. */candidates.length=0;}
+    candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverGalleryFourMae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);if(out.rescheduled!==true)break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_four_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
+  }
+  if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_GALLERY_10014_RECOVERY_DISABLED!=="true"&&healthy()){
+    const candidates=[];
+    try{
+      const entries=await read(GALLERY_10014_SCOPE.map(x=>x.rid));
+      for(const x of GALLERY_10014_SCOPE){
+        const entry=entries.get(x.rid),g=gallery10014Entry(entry,at);
+        if(!g.ok||!laneEnabled(x.profile,x.platform)||await bucket.get("studio/state/initial-publish-fence/v1/"+x.rid+".json"))continue;
+        const lane=await readLane({content_profile_id:x.profile,platform:x.platform});
+        if(g.state==="pending_commit"?(ms(g.receipt.scheduled_for)>at+30*60000&&historicalLedgerMatches(entry,lane,g.receipt)):
+          (gallery10014LaneAvailable(entry,lane)&&!await bucket.get(prefix+"checked/"+x.rid+"/"+hour+".json")))candidates.push({x,g});
+      }
+    }catch{/* Do not consume global tick on an incomplete exact read. */candidates.length=0;}
+    candidates.sort((a,b)=>Number(b.g.state==="pending_commit")-Number(a.g.state==="pending_commit"));
+    if(candidates.length){
+      if(!await claim(prefix+"tick/"+slot+".json",{id:candidates[0].x.rid,slot}))return {status:"budget_used",...diagnostics};
+      const outcomes=[],started=now();
+      for(const {x,g} of candidates.slice(0,maxBatch)){
+        if(!healthy()||now()-started>45000)break;
+        if(g.state==="bound"&&!await claim(prefix+"checked/"+x.rid+"/"+hour+".json",{id:x.rid,hour}))continue;
+        try{
+          const out=await recoverGallery10014Mae(env,x.rid,{horizonDays,now});
+          outcomes.push(out);if(out.rescheduled!==true)break;
+        }catch(error){outcomes.push({status:"transaction_unconfirmed_no_replay",output:x.n,...outageMaeSafeFailure(error)});break;}
+      }
+      return {...diagnostics,status:outcomes.some(o=>o.rescheduled===true)?"rescheduled":"deferred",gallery_10014_outcomes:outcomes,committed_count:outcomes.filter(o=>o.rescheduled===true).length};
+    }
+  }
   if(!selected&&env.STUDIO_3096_HISTORICAL_MAE_ENABLED==="true"&&env.STUDIO_3096_FB0_10748_RECOVERY_DISABLED!=="true"&&healthy()){
     const candidates=[];
     try{
@@ -822,6 +1166,40 @@ export async function runOutageMaeRebookCron(env,{horizonDays,now=Date.now,rest=
   // Start the mutation budget after discovery. Keep the immutable five-minute
   // tick and the same serial lane/transaction guards; discovery is not a write.
   const executionStarted=now();
+  // #3159 controlled opt-in: a single existing immutable tick can launch one
+  // independent transaction per profile. All claims and revalidation happen
+  // before launch; after this wave, never enter the serial tail or replay.
+  // Existing output/profile leases, atomic lane occupancy and CAS remain final
+  // authorities. An ambiguous transaction cannot authorize more work.
+  if(profileWaveEnabled===true&&maxBatch===8){
+    const wave=selectMaeProfileWave(selectedBatch,c=>!isPreDueQualification(c.entry.row.error_messages?.[HISTORICAL_PROOF])&&(!c.historical||(generalizedFor(c.entry)&&!historicalReleasedStoryRetry(c.entry.row))));
+    const healthyWindow=()=>sourceOk()&&healthy()&&now()>=executionStarted&&now()-executionStarted<30000&&Math.floor(now()/300000)===slot;
+    if(wave.length>1&&healthyWindow()){
+      const ready=[selected],deferrals=[];
+      for(const candidate of wave.slice(1)){
+        if(!healthyWindow())break;
+        try{
+          const fresh=(await read([candidate.id])).get(candidate.id);
+          if(!fresh||fresh.profileId!==candidate.entry.profileId||fresh.row.platform!==candidate.entry.row.platform||
+             fresh.row.id!==candidate.entry.row.id||fresh.row.updated_at!==candidate.entry.row.updated_at||
+             historicalFor(fresh)!==candidate.historical||!evidenceFor(fresh,now()).ok||!selectorFor(fresh).ok||
+             !laneEnabled(fresh.profileId,fresh.row.platform)||
+             outageMaeLaneObservation(fresh,await readLane({content_profile_id:fresh.profileId,platform:fresh.row.platform}),generalizedFor(fresh)?"generalized":candidate.historical).reason!=="reservation_lane_available"||
+             await bucket.get("studio/state/initial-publish-fence/v1/"+candidate.id+".json")||!healthyWindow()){
+            deferrals.push({output:candidate.entry.row.output_number,reason:"profile_wave_revalidation_blocked"});continue;
+          }
+          if(!await claim(prefix+"checked/"+candidate.id+"/"+hour+".json",{id:candidate.id,hour}))continue;
+          ready.push({...candidate,entry:fresh});
+        }catch{deferrals.push({output:candidate.entry.row.output_number,reason:"profile_wave_revalidation_unavailable"});break;}
+      }
+      if(!healthyWindow())return {status:"deferred",reason:"profile_wave_window_closed",...diagnostics,committed_count:0,batch_preflight_deferrals:deferrals};
+      // No subsequent transaction starts after these independent admissions.
+      const results=await Promise.all(ready.map(candidate=>attempt(candidate)));
+      return {...results[0],...diagnostics,profile_wave:true,profile_wave_width:ready.length,
+        batch_attempts:results,batch_preflight_deferrals:deferrals,committed_count:results.filter(x=>x.status==="rescheduled").length,
+        discovery_ms:executionStarted-at,execution_budget_ms:30000};
+    }
+  }
   const first=await attempt(selected);
   const response={...first,...diagnostics,discovery_ms:executionStarted-at,committed_count:first.status==="rescheduled"?1:0};
   // One immutable global tick owner, serial transactions: distinct lanes first,

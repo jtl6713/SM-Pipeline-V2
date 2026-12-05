@@ -1,0 +1,22 @@
+name: Issue 2846 unattended Remotion retry end-to-end
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue2846-unattended-remotion-canary.cjs'
+      - '.github/workflows/issue2846-unattended-remotion-canary.yml'
+permissions:
+  contents: read
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: services/remotion-renderer
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: node ../../repair/scripts/issue2846-unattended-remotion-canary.cjs

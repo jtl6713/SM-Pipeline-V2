@@ -83,6 +83,7 @@ async function safeRelease(env, token) {
  */
 export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {}, options = {}) {
   if (!scheduleReservationLaneEnabled(env, args.content_profile_id || args.profile_id, args.platform)) {
+    if(Object.hasOwn(args,"expired_gallery_prior_reservation"))throw new Error("Expired gallery recovery requires the atomic authority");
     if (typeof callbacks.legacy !== "function") {
       throw new Error("Atomic schedule feature is disabled and no legacy callback was provided");
     }
@@ -116,6 +117,8 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     factory_batch_id: clean(args.factory_batch_id, 180) || null,
     output_type: clean(args.output_type || args.platform_output_type, 120) || null,
     content_item_id: clean(args.content_item_id, 128) || null,
+    ...(Object.hasOwn(args,"predue_prior_reservation")?{predue_prior_reservation:args.predue_prior_reservation}:{}),
+    ...(Object.hasOwn(args,"expired_gallery_prior_reservation")?{expired_gallery_prior_reservation:args.expired_gallery_prior_reservation}:{}),
   };
 
   let phase = "acquire";
@@ -199,6 +202,8 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
       token,
       fencing_generation: token.fencing_generation,
       reservation_id: token.reservation_id,
+      predue_prior_verified: acquired.predue_prior_verified===true,
+      expired_gallery_prior_verified: acquired.expired_gallery_prior_verified===true,
       occupied_reservations: Array.isArray(acquired.occupied_reservations)
         ? acquired.occupied_reservations
         : [],

@@ -36,6 +36,8 @@ export function exactPreparedOrdinaryPhotos(before,after){
  if(!r||!a||!Array.isArray(urls)||!ordinaryTikTokPhotoMatches(before)||after.profileId!==before.profileId||
     !identityFields.every(k=>historicalSame(r[k],a[k]))||
     !historicalSame(p,f(after,"SM_Factory_Supabase_Approval_Receipt"))||
+    !historicalSame(r.error_messages?.Studio_3096_Historical_Qualification,a.error_messages?.Studio_3096_Historical_Qualification)||
+    !historicalSame(r.error_messages?.Studio_3096_Historical_MAE_Receipt,a.error_messages?.Studio_3096_Historical_MAE_Receipt)||
     a.tiktok_draft_status!=="Ready for Delivery"||a.publish_status!=="Ready to Publish"||
     f(after,"TikTok_Draft_Publish_ID")||f(after,"TikTok_Draft_Response_JSON")||a.platform_publish_response||a.platform_publish_response_text||
     f(after,"Publish_Locked_By")||f(after,"Publish_Locked_At"))return false;

@@ -1,3 +1,8 @@
+2026-12-04 UTC — UI 0.6.1134-render-recovery: failed creative render retry, immediate click acknowledgment and current-revision progress. Preserve all approval and publish gates.
+2026-12-03 UTC — UI 0.6.1133-start-request-field: Start a request opens its prefilled field above the sticky footer so it can be typed in. Hard-refresh and confirm the footer says UI build 0.6.1133-start-request-field.
+2026-12-03 UTC — UI 0.6.1130-publication-health-3096: surface actual gallery receipt blocker and durable Home Past Due alarm. #3811 30/30 exact-head CI, protected Worker release 47059499683 succeeded with active source and authenticated Home refresh. Preserve existing Home counts and all publishing protections. Verify custom-domain build and asset identity.
+2026-12-03 UTC — #3780 retry UI 0.6.1129 with corrected release contract test; retain same-commit Worker gate.
+2026-12-03 UTC — #3780 verified Geneva owner override release; UI 0.6.1129; require same-commit Worker verified before Pages upload.
 Deploy manual media authority fix 2026-10-04. UI 0.6.475 / API 0.10.438. Preserve operator deletes, selection and order. 38 targeted tests passed.
 Deploy profile schedule regeneration fix PR #501 / fd0788a. Trigger Studio Pages production deployment.
 Deploy UI 0.6.476 profile schedule pass/cache-bust fix. Strict profile-wide regeneration.
@@ -1008,3 +1013,9 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-11-30 UTC — Studio UI 0.6.1124-ideas-action-grid: owner-approved compact Current Ideas layout; Status column Hold/Auto segmented mode radios, separate lifecycle badge, color-coded 2x2 actions. Preserve exact existing eligibility, photo watch, deletion confirmation, promotion and publication safeguards. Protected Pages deployment and live BUILD_ID verification required.
 
 2026-11-30 UTC — Studio UI 0.6.1125-ideas-mode-slider: clear sliding mode selection, no duplicate On Hold badge, truthful legacy unset and visible Auto eligibility reason. Existing server mode eligibility, acquisition/lifecycle holds, exact PATCH, media and publishing safeguards unchanged. Protected Pages deployment and live BUILD_ID verification required.
+
+2026-12-02 UTC — Studio UI 0.6.1126-factory-health-profile: #3743 selected-profile Factory Quality Agent refresh; scoped read-only census and independent unavailable status. Protected deployment and live API verification required.
+
+2026-12-02 UTC — Studio UI 0.6.1127-pipeline-calendar-view: default Content List; opt-in independent profile calendar, canonical schedule reads, mobile selector and pagination regressions. Verify Worker strict calendar route before Pages custom-domain BUILD_ID. No scheduling or publication actions during deployment.
+
+2026-12-02 UTC — #3780 Studio UI 0.6.1128-idea-library-restrictions, merged #3782. Protected Worker source including the restricted search response deployed and active-source checked in 46962474655 (#3788). Show explicit restricted matches separately, retain no auto-selection or hold changes. Verify live custom-domain BUILD_ID; authenticated Geneva picker acceptance and existing-asset owner override remain open. No publish or promotion actions.

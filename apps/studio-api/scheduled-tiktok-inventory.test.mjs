@@ -412,3 +412,51 @@ test("#3466 route repair denies uncertain provider history, changed source, owne
   assert.equal(got.ok,false,mode);assert.equal(writes,0,mode);
  }
 });
+
+
+import {planApprovedPhotoRouteRepair,repairApprovedPhotoRoute} from "./quality-approved-photo-route-repair.mjs";
+function repairFixture(){
+ const e=fixture(),r=e.row,f=e.record.fields;
+ const clips=[{order:1,media_asset_record_id:"rec00000000000003",google_drive_file_id:"abcdefghijklmno",url:"https://media.chicagoshining.com/studio/previews/a.jpg"}];
+ const cover="https://media.chicagoshining.com/studio/previews/thumbnails/abc/cover-9x16.png";
+ const slot=new Date(now+3600000).toISOString();
+ Object.assign(r,{platform_output_type:"TikTok Slideshow",render_status:"Native Photo Route",image_output_selected:false,asset_aspect_family:null,selected_clip_count:1,image_count:null,tiktok_draft_type:null,thumbnail_url:cover,selected_assets:{selected_clips:clips},render_clip_list:structuredClone(clips),updated_at:new Date(now-1000).toISOString(),scheduled_post_date:slot,studio_scheduled_at:slot,publish_status:"Failed",tiktok_draft_status:"Needs Asset Repair"});
+ const a={authority:"supabase",actor_provenance:"authenticated_factory_submission",approval_actor_record_id:"rec00000000000004",output_record_id:id,profile_record_id:profile,output_number:1,request_id:"original-request",approved_at:new Date(now-5000).toISOString(),scheduled_for:slot,scheduled:true,published:false,tiktok_photo_package:{version:"ordinary-tiktok-photo-v1",identity:[id,1,profile,null,cover,r.output_title,r.output_caption,[[1,clips[0].media_asset_record_id,clips[0].google_drive_file_id,clips[0].url]]]}};
+ r.error_messages={SM_Factory_Supabase_Approval_Receipt:a,Publish_Error_Stage:"TTD0_ROUTE",Publish_Attempt_Count:701,Studio_Publish_Dispatch_Count:1};
+ Object.assign(f,{Platform_Output_Type:"TikTok Slideshow",Output_ID:1,Render_Status:"Native Photo Route",Selected_Clip_Count:1,Thumbnail_URL:cover,Output_Caption:r.output_caption,Scheduled_Post_Date:slot,SM_Factory_Supabase_Approval_Receipt:a});
+ return e;
+}
+test("#3466 receipt-backed metadata repair restores route without rearming",async()=>{
+ let e=repairFixture(),writes=0;
+ const plan=planApprovedPhotoRouteRepair(e,now);
+ assert.equal(plan.fields.image_count,1);
+ assert.equal(plan.fields.tiktok_draft_type,"Single Photo");
+ const result=await repairApprovedPhotoRoute({},id,{
+  now:()=>now,lock:async fn=>fn(),read:async()=>structuredClone(e),verify:async projected=>projected.row.image_count===1,
+  rest:async(q,o)=>{
+   if(q.startsWith("media_assets?"))return [{airtable_record_id:"rec00000000000003",google_drive_file_id:"abcdefghijklmno",active:true,do_not_use:false,metadata:{rights_status:"Owned",content_profile_airtable_id:profile}}];
+   if(q.startsWith("tiktok_handoff_claims?"))return [];
+   assert.equal(o.method,"PATCH");writes++;
+   e.row={...e.row,...o.body};return [{id:e.row.id}];
+  }
+ });
+ assert.equal(result.status,"repaired_metadata");assert.equal(writes,1);
+ assert.equal(e.row.tiktok_draft_status,"Needs Asset Repair");
+ assert.equal(e.row.publish_status,"Failed");
+ assert.equal(e.row.error_messages.Publish_Attempt_Count,701);
+ assert.equal(e.row.error_messages.Studio_Publish_Dispatch_Count,1);
+ assert.equal(e.row.error_messages.Publish_Error_Stage,"TTD0_ROUTE");
+ assert.equal(e.row.scheduled_post_date,new Date(now+3600000).toISOString());
+ assert.equal(planApprovedPhotoRouteRepair(e,now),null);
+});
+test("#3466 route repair refuses absent approval, changed creative, holds and remote evidence",()=>{
+ for(const edit of [
+  e=>delete e.row.error_messages.SM_Factory_Supabase_Approval_Receipt,
+  e=>e.row.output_caption="changed",
+  e=>e.row.render_clip_list[0].url="https://media.chicagoshining.com/studio/previews/changed.jpg",
+  e=>e.row.do_not_publish=true,
+  e=>e.row.error_messages.TikTok_Draft_Publish_ID="existing",
+  e=>e.row.image_count=3,
+  e=>e.row.scheduled_post_date=due,
+ ]){const e=repairFixture();edit(e);assert.equal(planApprovedPhotoRouteRepair(e,now),null);}
+});

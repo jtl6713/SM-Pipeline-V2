@@ -1,4 +1,5 @@
 // Exact nine approved native prep packages. No provider call, no new approval.
+import {ownerReviewed10711Valid} from "./owner-reviewed-media-3096.mjs";
 import {NATIVE_PREP_SCOPE} from "./native-prep-mae-manifest.mjs";
 import {inspectNativeGalleryPublicationPackage} from "./native-gallery-package-guard.mjs";
 import {factorySupabaseReservationRows} from "./factory-supabase-approval.mjs";
@@ -14,7 +15,10 @@ export {NATIVE_PREP_SCOPE};
 export const NATIVE_PREP_PENDING="Studio_3096_Native_Prep_MAE_Pending_v1";
 const proofKey="Studio_3096_Native_Original_Ratio_Proof_v1";
 const scope=new Map(NATIVE_PREP_SCOPE.map(x=>[x.rid,x]));
-const checkedAt=Date.parse("2026-12-01T04:42:01.0002965Z");
+const checkedAt=x=>Date.parse(x.checked_at||"2026-12-01T04:42:01.0002965Z");
+const run=x=>x.qualification_run||"46577399068",commit=x=>x.qualification_commit||"b45986a158172918bd28d5f81b52b988c4d1ab35";
+const reviewedKey="Studio_3096_10711_Owner_Reviewed_Slide_v1";
+const reviewedProof=(r,x)=>({original_approval_at:x.approval,original_scheduled_at:x.slot,checked_at:x.checked_at,technical:{sha256:x.hashes,owner_reviewed_repair:r.error_messages[reviewedKey]}});
 const ms=v=>Date.parse(String(v??""));
 const same=(a,b)=>Number.isFinite(ms(a))&&ms(a)===ms(b);
 const present=v=>v!=null&&v!==false&&!["","null","{}","[]"].includes(typeof v==="object"?JSON.stringify(v):String(v).trim());
@@ -33,9 +37,8 @@ export function nativePrepEntry(entry,nowMs=Date.now()){
     r.publish_hold_reason||r.published_at||r.platform_post_url||present(r.platform_publish_response)||present(r.platform_publish_response_text)||
     b[HISTORICAL_RECEIPT]||b.Studio_3096_Historical_Qualification||b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
     b.SM_2618_Creative_QA_Hold?.publishing_permitted===false||b.Studio_Render_Review_Hold_Active||b.Manual_Fallback_Required||
-    m?.media_run!=="46574455620"||m.renewed_media_run!=="46577399068"||m.owner_run!=="46574455639"||
-    m.record_id!==x.rid||!historicalSame(m.sha256,x.hashes)||m.selected_count!==x.count||
-    m.historical_nonpublication_proved!==false||m.retry_authorized!==false||
+    (x.reviewed?!ownerReviewed10711Valid(r,reviewedProof(r,x))||b.IG_Carousel_Parent_Status!=="Not Created"||b.IG_Carousel_Last_Completed_Stage!=="None":
+    m?.media_run!=="46574455620"||m.renewed_media_run!=="46577399068"||m.owner_run!=="46574455639"||m.record_id!==x.rid||!historicalSame(m.sha256,x.hashes)||m.selected_count!==x.count||m.historical_nonpublication_proved!==false||m.retry_authorized!==false)||
     b.Review_Decision_At!==x.approval||b.Studio_Publish_Dispatch_Note!==x.note||
     String(b.Publish_Attempt_Count)!==x.attempts||String(b.Studio_Publish_Dispatch_Count)!==x.dispatch_count||
     (x.platform==="Facebook"?(r.fb_publish_status!=="Ready for Assets"||r.fb_resolved_publish_mode!=="Multi-Photo Collage"||r.assets_ready_count!==x.count):
@@ -46,18 +49,18 @@ export function nativePrepEntry(entry,nowMs=Date.now()){
  if(!s){
    if(!same(r.scheduled_post_date,x.slot)||
       (x.secondary==null?r.studio_scheduled_at!=null:!same(r.studio_scheduled_at,x.secondary))||
-      !Number.isFinite(nowMs)||nowMs<checkedAt||nowMs-checkedAt>86400000||ms(x.slot)>=nowMs)
+      !Number.isFinite(nowMs)||nowMs<checkedAt(x)||nowMs-checkedAt(x)>86400000||ms(x.slot)>=nowMs)
      return bad("native_prep_original_slot_or_proof_changed");
    return {ok:true,state:"bound",scope:x};
  }
  if(s.version!=="3096-historical-mae-v1"||s.state!=="pending_commit"||s.output_record_id!==x.rid||
     s.profile_record_id!==x.profile||s.platform!==x.platform||s.output_type!==x.type||
-    s.authorization_comment!=="7264651050"||s.qualification_run!=="46577399068"||
-    s.qualification_commit!=="b45986a158172918bd28d5f81b52b988c4d1ab35"||
+    s.authorization_comment!=="7264651050"||s.qualification_run!==run(x)||
+    s.qualification_commit!==commit(x)||
     s.historical_nonpublication_proved!==false||s.original_approval_at!==x.approval||!same(s.original_scheduled_at,x.slot)||
     s.owner_operation_id!==op(x)||s.reservation_id!==scheduleReservationId(x.rid,op(x))||
     !Number.isSafeInteger(s.fencing_generation)||s.fencing_generation<1||s.time_zone!==x.tz||
-    !Number.isFinite(ms(s.planned_at))||ms(s.planned_at)<checkedAt||ms(s.planned_at)>nowMs||
+    !Number.isFinite(ms(s.planned_at))||ms(s.planned_at)<checkedAt(x)||ms(s.planned_at)>nowMs||
     ms(s.scheduled_for)<=ms(s.planned_at)+HISTORICAL_MAE_RECOVERY_LEAD_MS||
     !same(r.scheduled_post_date,s.scheduled_for)||!same(r.studio_scheduled_at,s.scheduled_for))
   return bad("native_prep_pending_commit_changed");
@@ -150,7 +153,7 @@ export async function recoverNativePrepMae(env,id,{horizonDays,now=Date.now}={},
          throw Error("native_prep_reservation_unverified");
        pending={version:"3096-historical-mae-v1",state:"pending_commit",authorization_comment:"7264651050",
          output_record_id:id,profile_record_id:x.profile,platform:x.platform,output_type:x.type,
-         original_scheduled_at:x.slot,original_approval_at:x.approval,qualification_run:"46577399068",qualification_commit:"b45986a158172918bd28d5f81b52b988c4d1ab35",
+         original_scheduled_at:x.slot,original_approval_at:x.approval,qualification_run:run(x),qualification_commit:commit(x),
          planned_at:new Date(at).toISOString(),scheduled_for:pick.iso,time_zone:x.tz,historical_nonpublication_proved:false,
          reservation_id,owner_operation_id:op(x),fencing_generation};
        return {action:"move",previousIso:original.scheduled_post_date,selectedIso:pick.iso};

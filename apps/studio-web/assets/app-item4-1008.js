@@ -290,6 +290,9 @@
   let pipelineContentRecords = [];
   let pipelineScheduleGridRecords = [];
   let pipelineScheduleGridOpen = false;
+  let pipelineScheduleGridVerified = false;
+  let platformCalendarVerified = false;
+  let pipelineScheduleSelectedRecord = null;
   let pipelineScheduleBlackoutHoursOpen = false;
   let pipelineScheduleGridAnchorDate = null;
   let pipelineScheduleGridLoadGeneration = 0;
@@ -353,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1125-ideas-mode-slider";
+  const BUILD_ID = "item4-0.6.1134-render-recovery";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -741,7 +744,7 @@
       clearProfileScopedFeedback();
       pipelineOutputs = [];
       pipelineContentRecords = [];
-      pipelineScheduleGridRecords = [];
+      resetPipelineCalendarWorkspace();
       pipelineListExceptionScope = false;
       pipelineListUnverified = true;
       pipelineTiktokUrlDrafts.clear();
@@ -1033,6 +1036,7 @@
     if (next === "support") $("studioHelpLink")?.setAttribute("aria-current", "page");
     else $("studioHelpLink")?.removeAttribute("aria-current");
     if (next === "outputs") {
+      setPipelineWorkspace("list");
       const requestedFilter = String(options.pipelineFilter || "").trim();
       pipelineViewFilter = requestedFilter || "all";
       if (previous !== "outputs") {
@@ -1077,6 +1081,52 @@
 
   document.querySelectorAll("[data-refresh]").forEach((button) => {
     button.addEventListener("click", () => loadPage(button.dataset.refresh, true));
+  });
+
+  function pipelineWorkspaceIsCalendar() {
+    return $("page-outputs")?.dataset.pipelineWorkspace === "calendar";
+  }
+
+  function resetPipelineCalendarWorkspace() {
+    pipelineScheduleGridLoadGeneration += 1;
+    pipelineScheduleGridVerified = false;
+    pipelineScheduleGridRecords = [];
+    pipelineScheduleGridAnchorDate = null;
+    pipelineScheduleSelectedRecord = null;
+    pipelineScheduleSelectedOutputId = "";
+    pipelineScheduleDragOutputId = "";
+    const grid = $("pipelineScheduleGrid");
+    if (grid) grid.innerHTML = '<div class="empty">Loading schedule…</div>';
+    const summary = $("pipelineScheduleGridSummary");
+    if (summary) summary.textContent = "Loading the next seven days…";
+    setPipelineScheduleGridMessage("");
+  }
+
+  function setPipelineWorkspace(view = "list") {
+    const page = $("page-outputs");
+    if (!page) return;
+    const next = view === "calendar" ? "calendar" : "list";
+    if (page.dataset.pipelineWorkspace !== next) {
+      resetPipelineCalendarWorkspace();
+      pipelineOwnerActionRequestGeneration += 1;
+      pipelineListUnverified = true;
+      updatePipelineApproveAllButton();
+    }
+    page.dataset.pipelineWorkspace = next;
+    pipelineScheduleGridOpen = next === "calendar";
+    $("pipelineScheduleOverview")?.classList.toggle("pipeline-schedule-collapsed", !pipelineScheduleGridOpen);
+    page.querySelectorAll("[data-pipeline-workspace-view]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.pipelineWorkspaceView === next));
+    });
+  }
+
+  document.querySelectorAll("[data-pipeline-workspace-view]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const next = button.dataset.pipelineWorkspaceView;
+      if ($("page-outputs")?.dataset.pipelineWorkspace === next) return;
+      setPipelineWorkspace(next);
+      loadPage("outputs");
+    });
   });
 
   $("pipelineContentPrev")?.addEventListener("click", () => {
@@ -3872,6 +3922,7 @@
     const pickerWasOpen = sameIdea && picker && !picker.hidden;
     const preservedSelected = pickerWasOpen ? new Set(ideaLibrarySelected) : null;
     const preservedItems = pickerWasOpen ? ideaLibraryPickerItems.slice() : null;
+    const preservedRestrictions = pickerWasOpen ? ideaLibraryRestrictionPack : null;
     const preservedSuggested = pickerWasOpen ? new Set(ideaLibrarySuggestedIds) : null;
     const preservedSeeded = pickerWasOpen ? ideaLibrarySeeded : false;
     const preservedSearch = pickerWasOpen ? String($("ideaLibrarySearch")?.value || "") : "";
@@ -3977,6 +4028,7 @@
     restoreIdeaLibraryPickerAfterDrawerUpdate(idea, pickerWasOpen ? {
       selected: preservedSelected,
       items: preservedItems,
+      restrictions: preservedRestrictions,
       suggested: preservedSuggested,
       seeded: preservedSeeded,
       search: preservedSearch,
@@ -5012,6 +5064,13 @@
       if (ezWizardBusy) return;
       showEzPortal();
     });
+    document.addEventListener("toggle", (event) => {
+      const details = event.target;
+      if (!(details instanceof HTMLDetailsElement) || !details.open) return;
+      if (!details.matches(".az-optional-fields, .ez-option-group, #ezAdvancedOptions, .timed-script-scene")) return;
+      const field = details.querySelector("textarea, input:not([type=hidden])");
+      requestAnimationFrame(() => scrollStudioControlIntoReach(field));
+    }, true);
     showEzPortal({ silent: true });
   }
 
@@ -6998,7 +7057,11 @@ function timedScriptAssetLabel(asset, index) {
     syncEzStructureCounts();
     syncEzIdeaIdentityFields();
     loadEzAudioOptions().catch(() => {});
-    setTimeout(() => $("ezIdeaTitle")?.focus(), 0);
+    setTimeout(() => {
+      const title = $("ezIdeaTitle");
+      title?.focus();
+      scrollStudioControlIntoReach(title);
+    }, 0);
   }
 
   function enterEzIdeaPath() {
@@ -9024,6 +9087,24 @@ function timedScriptAssetLabel(asset, index) {
     });
   }
 
+  function studioControlReachDelta(rect, viewportHeight, footerHeight) {
+    const bottomLimit = viewportHeight - footerHeight - 16;
+    const topLimit = 72;
+    if (rect.bottom > bottomLimit) return rect.bottom - bottomLimit;
+    if (rect.top < topLimit) return rect.top - topLimit;
+    return 0;
+  }
+
+  function scrollStudioControlIntoReach(el) {
+    if (!el || typeof el.getBoundingClientRect !== "function") return;
+    const footer = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--studio-footer-height")) || 72;
+    const delta = studioControlReachDelta(el.getBoundingClientRect(), window.innerHeight, footer);
+    if (!delta) return;
+    el.scrollIntoView({ block: "center", inline: "nearest" });
+    const overlap = studioControlReachDelta(el.getBoundingClientRect(), window.innerHeight, footer);
+    if (overlap > 0) window.scrollBy(0, overlap);
+  }
+
   function ezWizardShowForm(html, onSubmit) {
     const form = $("ezWizardForm");
     if (!form) return;
@@ -9033,6 +9114,8 @@ function timedScriptAssetLabel(asset, index) {
       event.preventDefault();
       onSubmit(new FormData(form));
     };
+    const field = form.querySelector("input:not([type=hidden]), textarea");
+    requestAnimationFrame(() => scrollStudioControlIntoReach(field));
   }
 
   function ezWizardHideForm() {
@@ -16199,6 +16282,7 @@ function timedScriptAssetLabel(asset, index) {
   };
 
   let ideaLibraryPickerItems = [];
+  let ideaLibraryRestrictionPack = null;
   let ideaLibrarySelected = new Set();
   let ideaLibrarySuggestedIds = new Set();
   let ideaLibrarySeeded = false;
@@ -16208,6 +16292,7 @@ function timedScriptAssetLabel(asset, index) {
 
   function resetIdeaLibraryPicker() {
     ideaLibraryPickerItems = [];
+    ideaLibraryRestrictionPack = null;
     ideaLibrarySelected = new Set();
     ideaLibrarySuggestedIds = new Set();
     ideaLibrarySeeded = false;
@@ -16230,6 +16315,7 @@ function timedScriptAssetLabel(asset, index) {
       // photos the operator just unchecked even though photo listening is paused.
       ideaLibrarySelected = new Set(preserved.selected || []);
       ideaLibraryPickerItems = preserved.items || [];
+      ideaLibraryRestrictionPack = preserved.restrictions || null;
       ideaLibrarySuggestedIds = preserved.suggested || new Set();
       ideaLibrarySeeded = Boolean(preserved.seeded);
       ideaLibraryPickerTouched = true;
@@ -16308,6 +16394,11 @@ function timedScriptAssetLabel(asset, index) {
     return {
       suggested: Array.isArray(result?.suggested) ? result.suggested : [],
       matches: Array.isArray(result?.matches) ? result.matches : [],
+      restrictions: Array.isArray(result?.restricted) ? {
+        items: result.restricted, count: Number(result.restricted_count) || 0,
+        selectableCount: Number(result.selectable_count) || 0,
+        mayBeTruncated: result.search_scan_may_be_truncated === true,
+      } : null,
     };
   }
 
@@ -16415,6 +16506,77 @@ function timedScriptAssetLabel(asset, index) {
     if (selectNone) selectNone.checked = ideaLibrarySelected.size === 0;
   }
 
+  async function finishPreparedExistingIdeaPhoto(item, button) {
+    const ideaId=activeIdea?.id;
+    if(!ideaId||!item?.override_resume_asset_id)return;
+    button.disabled=true;
+    try {
+      const path="/api/ideas/"+encodeURIComponent(ideaId)+"/library-overlay-override/"+encodeURIComponent(item.override_resume_asset_id);
+      const result=await api(path,{method:"POST",retries:1,body:JSON.stringify({resume_prepared:true})});
+      if(activeIdea?.id===ideaId){
+        setManageMessage(result.message||"Prepared override saved.");
+        await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
+      }
+    } catch(error){setManageMessage(error?.message||"Prepared override could not be confirmed","error-text");}
+    finally{button.disabled=false;}
+  }
+
+  async function reviewAndOverrideExistingIdeaPhoto(item, button) {
+    const ideaId = activeIdea?.id;
+    if (!ideaId || !item?.override_asset_id || !item?.override_revision) return;
+    const path = "/api/ideas/" + encodeURIComponent(ideaId) + "/library-overlay-override/" + encodeURIComponent(item.override_asset_id);
+    button.disabled = true;
+    let imageUrl = "";
+    let dialog;
+    try {
+      const response = await fetch(apiBase + withStudioProfile(path), {
+        method:"GET",credentials:"same-origin",cache:"no-store",signal:abortSignalWithTimeout(30000),
+      });
+      const mime = String(response.headers.get("Content-Type") || "").split(";")[0].toLowerCase();
+      if (!response.ok || !/^image\/(jpeg|png|webp|gif|avif|bmp|x-ms-bmp)$/.test(mime))
+        throw new Error("Original review unavailable. No restriction was changed.");
+      const bytes = await response.arrayBuffer();
+      if (!bytes.byteLength || bytes.byteLength > 25*1024*1024) throw new Error("Original is not a bounded photo");
+      const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256",bytes))].map(v=>v.toString(16).padStart(2,"0")).join("");
+      imageUrl = URL.createObjectURL(new Blob([bytes],{type:mime}));
+      dialog = document.createElement("dialog");
+      dialog.setAttribute("aria-label","Review restricted original");
+      dialog.style.cssText = "max-width:min(92vw,640px);max-height:90vh;overflow:auto;padding:20px;border-radius:12px;color:var(--text,#222);background:var(--surface,#fff);";
+      dialog.innerHTML = '<h3>Review / Override</h3><p></p><img alt="Original photograph" style="width:100%;max-height:42vh;object-fit:contain"><p>This action releases only the recorded visual screening hold on this asset. The original is preserved. Studio will prepare and classify the photo before selection.</p><label>Reason for override<textarea required minlength="8" maxlength="500" rows="3" style="display:block;width:100%"></textarea></label><p><label><input type="checkbox"> I confirm I have permission to use this photograph, including any visible third-party branding.</label></p><p role="status"></p><button type="button" data-cancel>Cancel</button> <button type="button" data-confirm>Confirm override</button>';
+      dialog.querySelector("p").textContent = String(item.name || "") + " — " + (item.reasons || []).join("; ");
+      dialog.querySelector("img").src = imageUrl;
+      const reason = dialog.querySelector("textarea"), rights = dialog.querySelector("input"), confirm = dialog.querySelector("[data-confirm]"), status = dialog.querySelector("[role=status]"), cancel=dialog.querySelector("[data-cancel]");
+      confirm.disabled=true;
+      const ready=()=>{confirm.disabled=!(rights.checked&&reason.value.trim().length>=8&&reason.value.trim().length<=500);};
+      reason.addEventListener("input",ready);rights.addEventListener("change",ready);
+      cancel.addEventListener("click",()=>dialog.close());
+      document.body.appendChild(dialog);
+      await new Promise(resolve=>{
+        dialog.addEventListener("close",resolve,{once:true});
+        confirm.addEventListener("click",async()=>{
+          if(activeIdea?.id!==ideaId||!rights.checked||reason.value.trim().length<8){status.textContent="Reopen the Idea to review this asset.";return;}
+          confirm.disabled=true;cancel.disabled=true;reason.disabled=true;rights.disabled=true;
+          status.textContent="Preparing the verified original…";
+          const guard=e=>e.preventDefault();dialog.addEventListener("cancel",guard);
+          try {
+            const result=await api(path,{method:"POST",retries:1,timeoutMs:180000,body:JSON.stringify({confirmed:true,rights_confirmed:true,reason:reason.value.trim(),expected_revision:item.override_revision,source_sha256:digest})});
+            status.textContent=result.message || "Override saved; classification pending.";
+            if(activeIdea?.id===ideaId)await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
+          } catch(error) {
+            status.textContent=(error?.message||"Override could not be confirmed") + " Refresh the search to check the saved state; do not repeat an unconfirmed preparation.";
+          } finally {
+            dialog.removeEventListener("cancel",guard);cancel.textContent="Close";cancel.disabled=false;
+          }
+        });
+        dialog.showModal();
+      });
+    } catch(error) {
+      setManageMessage(error?.message||"Unable to review the original","error-text");
+    } finally {
+      dialog?.remove();if(imageUrl)URL.revokeObjectURL(imageUrl);button.disabled=false;
+    }
+  }
+
   function renderIdeaLibraryPicker() {
     const grid = $("ideaLibraryGrid");
     const hint = $("ideaLibraryPickerHint");
@@ -16430,6 +16592,12 @@ function timedScriptAssetLabel(asset, index) {
       "data-library-id",
       { flat: operatorSearch }
     );
+    if (operatorSearch && ideaLibraryRestrictionPack?.items?.length) {
+      const restricted = ideaLibraryRestrictionPack.items;
+      grid.insertAdjacentHTML("afterbegin", `<div class="idea-library-block"><p class="idea-library-section">Restricted matches — unavailable for selection</p><ul>${restricted.map((item,i) => `<li>${escapeHtml(String(item.name || "Unnamed asset"))}: ${escapeHtml((Array.isArray(item.reasons) ? item.reasons : []).join("; ") || "Review required")} ${item.override_resume_asset_id ? `<button type="button" data-overlay-finish-index="${i}">Finish prepared override</button>` : item.override_pending ? `<span>Override preparation unconfirmed — review required</span>` : item.override_asset_id ? `<button type="button" data-overlay-review-index="${i}">Review / Override</button>` : ""}</li>`).join("")}</ul></div>`);
+      grid.querySelectorAll("[data-overlay-review-index]").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();void reviewAndOverrideExistingIdeaPhoto(restricted[Number(button.dataset.overlayReviewIndex)],button);}));
+      grid.querySelectorAll("[data-overlay-finish-index]").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();void finishPreparedExistingIdeaPhoto(restricted[Number(button.dataset.overlayFinishIndex)],button);}));
+    }
     if (hint) {
       const checked = ideaLibrarySelected.size;
       const suggested = ideaLibrarySuggestedIds.size;
@@ -16440,6 +16608,11 @@ function timedScriptAssetLabel(asset, index) {
           : (suggested
             ? `${suggested} suggested. ${checked} checked. Uncheck to drop, search to add.`
             : `No place match yet. ${checked} checked. Search the Drive library and check photos or clips to add.`));
+      if (operatorSearch && ideaLibraryRestrictionPack) {
+        const pack = ideaLibraryRestrictionPack;
+        const truncated = pack.mayBeTruncated || pack.selectableCount > ideaLibraryPickerItems.length || pack.count > pack.items.length;
+        hint.textContent = `${ideaLibraryPickerItems.length} selectable · ${pack.items.length} restricted shown for “${searchValue}”. ${checked} checked.${truncated ? " Results may be incomplete; narrow your search." : ""}`;
+      }
     }
     syncIdeaLibraryContinue();
     item4BindClipPlayers(grid);
@@ -16478,6 +16651,7 @@ function timedScriptAssetLabel(asset, index) {
       ? new Set()
       : new Set(suggested.map((item) => item.id).filter(Boolean));
     ideaLibraryPickerItems = quoted.items;
+    ideaLibraryRestrictionPack = operatorSearch ? (ideaPack.restrictions || null) : null;
     ideaLibrarySelected = seedLibrarySelection(
       ideaLibrarySelected,
       (operatorSearch || quoted.phrase) ? [] : suggested,
@@ -16487,7 +16661,7 @@ function timedScriptAssetLabel(asset, index) {
     );
     ideaLibrarySeeded = true;
     renderIdeaLibraryPicker();
-    if (!ideaLibraryPickerItems.length) {
+    if (!ideaLibraryPickerItems.length && !ideaLibraryRestrictionPack?.items?.length) {
       const detail = suggestionError?.message || browseError?.message || (q
         ? `No classified Drive photos or clips matched “${q}”.`
         : "No classified Drive photos or clips were returned for this profile.");
@@ -19500,7 +19674,8 @@ function timedScriptAssetLabel(asset, index) {
     if (phase6OutputHasVideoFinal(output) && !(handoff?.active && handoff?.overall_status === "active")) return false;
     const render = String(output?.render_status || "").trim();
     const status = String(output?.output_status || "").trim();
-    if (["Ready for Render", "Rendering"].includes(render)) return true;
+    if (["Ready for Render", "Rendering", "Waiting in Render Queue"].includes(render)) return true;
+    if (render === "Failed" || handoff?.overall_status === "error" || handoff?.handoff_state === "render_failed") return false;
     // In Production alone is not enough — package rebuild leaves that status
     // while Pipeline used to still show Ready for Review from stale Review Sent.
     if (status === "In Production" && !String(output?.final_file_url || "").trim() && !String(output?.studio_preview_url || "").trim()) {
@@ -19526,6 +19701,18 @@ function timedScriptAssetLabel(asset, index) {
       }
     }
     if (reset && reset.dataset.busy !== "true") reset.disabled = !creativeEditorDirty;
+    const rerender = $("creativeRequestChanges");
+    if (rerender && rerender.dataset.busy !== "true" && activeCreativeOutput) {
+      const failed = String(activeCreativeOutput.render_status || "").trim() === "Failed";
+      rerender.textContent = failed ? (creativeEditorDirty ? "Save & remix" : "Retry render")
+        : creativeWatchOnly()
+          ? (creativeFeatures?.visual_timeline_v1 ? "Apply visual/audio changes & rerender" : "Apply mix & rerender")
+          : "Save & rerender preview";
+      if (failed && badge && !creativeEditorDirty) {
+        badge.textContent = "Render failed";
+        badge.className = "creative-save-state";
+      }
+    }
     phase6UpdatePreviewFreshness();
   }
 
@@ -19640,8 +19827,9 @@ function timedScriptAssetLabel(asset, index) {
     if (!activeCreativeOutputId) return null;
     const result = await api(`/api/outputs/${encodeURIComponent(activeCreativeOutputId)}/creative/handoff/status`, { timeoutMs: 25000 });
     const handoff = result?.handoff || null;
-    renderCreativeChangeProgress(handoff);
     if (result?.output) activeCreativeOutput = { ...(activeCreativeOutput || {}), ...result.output };
+    renderCreativeChangeProgress(handoff);
+    phase6UpdateSaveState();
     if (updateMessage && handoff?.message) {
       if (handoff.overall_status === "error") phase6Message(handoff.message, "error-text");
       else phase6Message("");
@@ -21681,7 +21869,7 @@ function timedScriptAssetLabel(asset, index) {
     };
   }
 
-  async function saveActiveCreative({ quiet = false } = {}) {
+  async function saveActiveCreative({ quiet = false, keepBusy = false } = {}) {
     if (!activeCreativeOutputId) throw new Error("Open an output before saving creative settings.");
     const payload = collectCreativePayload();
     setCreativeBusy(true);
@@ -21709,7 +21897,7 @@ function timedScriptAssetLabel(asset, index) {
         });
         phase6Message("Draft saved. The rendered preview is unchanged until you choose Save & rerender preview.", "success");
         refreshCreativeChangeProgress().catch(() => {});
-      } else {
+      } else if (!keepBusy) {
         setCreativeBusy(false);
       }
       return result;
@@ -21750,6 +21938,8 @@ function timedScriptAssetLabel(asset, index) {
           body: "{}",
           timeoutMs: 30000,
         });
+        if (token !== creativeHandoffPollToken || activeCreativeOutputId !== outputId) return;
+        if (step.record?.id === outputId) activeCreativeOutput = { ...(activeCreativeOutput || {}), ...step.record };
         state = step.handoff_state || state;
         if (step.handoff) renderCreativeChangeProgress(step.handoff);
         else await refreshCreativeChangeProgress().catch(() => null);
@@ -23666,11 +23856,17 @@ function timedScriptAssetLabel(asset, index) {
 
   async function reviewActiveCreative(action, scheduleOverride = null) {
     if (!activeCreativeOutputId) return;
+    const mix = action === "changes_requested" || action === "apply_audio_mix";
+    const outputId = activeCreativeOutputId;
+    const rerender = $("creativeRequestChanges");
+    if (mix && rerender?.dataset.busy === "true") return;
     try {
-      if (!creativeWatchOnly() || action === "changes_requested" || action === "apply_audio_mix") await saveActiveCreative({ quiet: true });
       const publishing = action === "approve_for_publishing" || (action === "approve" && creativeWatchOnly());
-      phase6Message(publishing ? "Saving publish approval…" : (action === "approve" ? "Saving review approval…" : "Applying mix and starting render…"));
+      phase6Message(publishing ? "Saving publish approval…" : (action === "approve" ? "Saving review approval…" : "Saving creative changes and starting render…"));
       setCreativeBusy(true);
+      if (mix && rerender) rerender.textContent = "Starting render…";
+      if (!creativeWatchOnly() || mix) await saveActiveCreative({ quiet: true, keepBusy: true });
+      if (activeCreativeOutputId !== outputId) return;
       const reviewBody = { action, notes: $("creativeReviewNotes").value || "", ...(scheduleOverride || collectCreativeSchedulePayload()) };
       if (action === "apply_audio_mix" || action === "changes_requested") {
         const collected = collectCreativePayload();
@@ -23689,10 +23885,11 @@ function timedScriptAssetLabel(asset, index) {
       if (publishing && result.message) phase6Message(result.message, "success");
       else if (refreshed?.handoff?.overall_status === "error") phase6Message(refreshed.handoff.message || result.message || "Review state needs attention.", "error-text");
       else phase6Message("");
-      await loadOutputs();
-      if (action !== "approve" && action !== "approve_for_publishing" && phase6HandoffNeedsContinuation(result.handoff_state)) {
-        continueCreativeHandoff(result).catch((e) => phase6Message(e.message, "error-text"));
+      if (mix && phase6HandoffNeedsContinuation(result.handoff_state)) {
+        // A slow Pipeline refresh must not prevent an accepted render handoff.
+        continueCreativeHandoff(result).catch((e) => { phase6Message(e.message, "error-text"); setCreativeBusy(false); });
       }
+      await loadOutputs();
     } catch (e) {
       if (action !== "approve" && action !== "approve_for_publishing" && isTimeoutError(e) && activeCreativeOutputId) {
         phase6Message("The save/review request is still being processed. Studio is resuming the handoff automatically…", "success");
@@ -24678,35 +24875,40 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function loadPipelineScheduleGridWindow(message = "", options = {}) {
+    if (!pipelineWorkspaceIsCalendar()) return;
+    const profileAtRequest = selectedProfileId;
     const generation = ++pipelineScheduleGridLoadGeneration;
-    if (message) setPipelineScheduleGridMessage(message);
+    const isCurrent = () => pipelineWorkspaceIsCalendar()
+      && generation === pipelineScheduleGridLoadGeneration
+      && profileAtRequest === selectedProfileId;
+    if (message) {
+      pipelineScheduleGridVerified = false;
+      setPipelineScheduleGridMessage(message);
+    }
     try {
       const result = await api(pipelineScheduleGridApiPath({ fresh: Boolean(options?.fresh) }), { timeoutMs: 15000, retries: 1 });
-      if (generation !== pipelineScheduleGridLoadGeneration) return;
-      pipelineScheduleGridRecords = mergeCalendarYouTubePublishedRows(result?.records || []);
-      renderPipelineScheduleGrid(pipelineScheduleGridRecords, String(result?.schedule_error || ""));
-      const selected = (pipelineOutputs || []).find((row) => row.id === pipelineScheduleSelectedOutputId);
+      if (!isCurrent()) return;
+      if (result?.read_source !== "supabase" || !Array.isArray(result.records) || result.schedule_error) {
+        throw new Error("Authoritative schedule unavailable. No schedule changes are enabled.");
+      }
+      pipelineScheduleGridRecords = result.records;
+      pipelineScheduleGridVerified = true;
+      renderPipelineScheduleGrid(pipelineScheduleGridRecords);
+      const selectedCurrent = pipelineScheduleGridRecords.find((row) => row.id === pipelineScheduleSelectedOutputId);
+      if (selectedCurrent) pipelineScheduleSelectedRecord = selectedCurrent;
+      const selected = pipelineScheduleSelectedRecord;
       if (selected) {
         setPipelineScheduleGridMessage(
           `Selected Platform Output ${pipelineScheduleEntryOutputId(selected)}. Choose a future slot in ${pipelineScheduleWindowLabel()}.`
         );
-      } else if (message) {
-        setPipelineScheduleGridMessage("");
-      }
+      } else if (message) setPipelineScheduleGridMessage("");
     } catch (error) {
-      if (generation !== pipelineScheduleGridLoadGeneration) return;
-      const fallback = mergeCalendarYouTubePublishedRows((pipelineOutputs || []).filter((row) => {
-        const effective = studioEffectiveScheduleIso(row);
-        if (!effective || row?.do_not_publish) return false;
-        if (creativeIsPublished(row)) {
-          if (pipelineRecordIsScheduled(row)) return true;
-          const ms = Date.parse(effective);
-          return !Number.isFinite(ms) || ms <= Date.now();
-        }
-        return true;
-      }));
-      pipelineScheduleGridRecords = fallback;
-      renderPipelineScheduleGrid(fallback, error?.message || "Schedule view unavailable");
+      if (!isCurrent()) return;
+      pipelineScheduleGridVerified = false;
+      pipelineScheduleGridRecords = [];
+      pipelineScheduleSelectedRecord = null;
+      pipelineScheduleSelectedOutputId = "";
+      renderPipelineScheduleGrid([], error?.message || "Schedule view unavailable");
       setPipelineScheduleGridMessage(error?.message || "Could not load that 7-day window.", true);
     }
   }
@@ -24808,8 +25010,8 @@ function timedScriptAssetLabel(asset, index) {
     const helper = globalThis.PipelineScheduleGrid;
     const recordId = String(record?.id || "").trim();
     if (!recordId) return "";
-    const fullRecord = (pipelineOutputs || []).find((row) => row.id === recordId) || record;
-    const canMove = creativeCanSetSchedule(fullRecord);
+    const fullRecord = record;
+    const canMove = pipelineScheduleGridVerified && fullRecord.do_not_publish === false && creativeCanSetSchedule(fullRecord);
     const pending = pipelineScheduleMovePending.has(recordId);
     const selected = pipelineScheduleSelectedOutputId === recordId;
     const platform = String(record?.platform || fullRecord?.platform || "Platform").trim() || "Platform";
@@ -24863,19 +25065,21 @@ function timedScriptAssetLabel(asset, index) {
 
   async function savePipelineScheduleFromGrid(outputId, scheduleIso) {
     const id = String(outputId || "").trim();
-    const record = (pipelineOutputs || []).find((row) => row.id === id);
+    const record = pipelineScheduleGridRecords.find((row) => row.id === id)
+      || (pipelineScheduleSelectedRecord?.id === id ? pipelineScheduleSelectedRecord : null);
+    const profileAtRequest = selectedProfileId;
     const stamp = Date.parse(scheduleIso || "");
-    if (!id || !record || !creativeCanSetSchedule(record)) {
+    if (!pipelineWorkspaceIsCalendar() || !pipelineScheduleGridVerified || !id || !record || record.do_not_publish !== false || !creativeCanSetSchedule(record)) {
       setPipelineScheduleGridMessage("That output cannot be rescheduled from the calendar.", true);
       return;
     }
-    if (!Number.isFinite(stamp) || stamp <= Date.now()) {
-      setPipelineScheduleGridMessage("Choose a future 30-minute slot.", true);
+    if (!Number.isFinite(stamp) || stamp <= Date.now() || pipelineScheduleIsBlackout(new Date(stamp).toISOString(), workingStudioTimeZone())) {
+      setPipelineScheduleGridMessage("Choose a future 30-minute slot outside blackout hours.", true);
       return;
     }
     if (pipelineScheduleMovePending.has(id)) return;
 
-    const priorIso = pipelineRecordScheduleIso(record);
+    const priorIso = studioEffectiveScheduleIso(record);
     if (priorIso && Math.abs(Date.parse(priorIso) - stamp) < 60000) {
       setPipelineScheduleGridMessage(`Platform Output ${pipelineScheduleEntryOutputId(record)} is already in that slot.`);
       return;
@@ -24900,7 +25104,9 @@ function timedScriptAssetLabel(asset, index) {
         method: "POST",
         body: JSON.stringify(pipelineSchedulePostBody(new Date(stamp).toISOString(), { manual_schedule_override: true })),
       });
+      if (profileAtRequest !== selectedProfileId) return;
       const saved = result?.record || { ...record, scheduled_post_date: new Date(stamp).toISOString() };
+      pipelineScheduleSelectedRecord = saved;
       applySavedPipelineSchedule(saved);
       if (activeCreativeOutput?.id === id) {
         activeCreativeOutput = { ...activeCreativeOutput, ...saved };
@@ -24926,9 +25132,11 @@ function timedScriptAssetLabel(asset, index) {
       finalMessage = error.message || "Could not save the schedule. The output stayed in its previous slot.";
     } finally {
       pipelineScheduleMovePending.delete(id);
-      pipelineScheduleDragOutputId = "";
-      renderPipelineScheduleGrid(pipelineScheduleGridRecords);
-      setPipelineScheduleGridMessage(finalMessage, finalError);
+      if (profileAtRequest === selectedProfileId && pipelineWorkspaceIsCalendar()) {
+        pipelineScheduleDragOutputId = "";
+        renderPipelineScheduleGrid(pipelineScheduleGridRecords);
+        setPipelineScheduleGridMessage(finalMessage, finalError);
+      }
     }
   }
 
@@ -24944,7 +25152,8 @@ function timedScriptAssetLabel(asset, index) {
         if (!id || button.classList.contains("is-locked")) return;
         pipelineScheduleSelectedOutputId = id;
         syncPipelineScheduleSelectionVisual(target);
-        const record = (pipelineOutputs || []).find((row) => row.id === id);
+        const record = pipelineScheduleGridRecords.find((row) => row.id === id);
+        pipelineScheduleSelectedRecord = record || null;
         setPipelineScheduleGridMessage(`Selected Platform Output ${pipelineScheduleEntryOutputId(record)}. Click a future slot or drag it there.`);
       });
       button.addEventListener("dragstart", (event) => {
@@ -24954,6 +25163,7 @@ function timedScriptAssetLabel(asset, index) {
         }
         pipelineScheduleDragOutputId = id;
         pipelineScheduleSelectedOutputId = id;
+        pipelineScheduleSelectedRecord = pipelineScheduleGridRecords.find(row => row.id === id) || null;
         button.classList.add("is-dragging");
         syncPipelineScheduleSelectionVisual(target);
         if (event.dataTransfer) {
@@ -25019,7 +25229,7 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function pipelineScheduleRecordVisible(record) {
-    const fullRecord = (pipelineOutputs || []).find((row) => row?.id === record?.id) || record;
+    const fullRecord = record;
     if (fullRecord?.do_not_publish) return false;
     // Published YouTube uploads with a future YouTube_Scheduled_Publish_At are
     // intentionally visible: YouTube already has the asset, but the public release
@@ -25052,6 +25262,7 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function renderPipelineScheduleGrid(records = pipelineScheduleGridRecords, error = "") {
+    if (!pipelineWorkspaceIsCalendar()) return;
     const target = $("pipelineScheduleGrid");
     const summary = $("pipelineScheduleGridSummary");
     const panel = $("pipelineScheduleOverview");
@@ -25059,7 +25270,10 @@ function timedScriptAssetLabel(asset, index) {
     const helper = globalThis.PipelineScheduleGrid;
     if (!target || !helper?.sevenDayWindow || !helper?.aggregate || !helper?.slotDate || !helper?.slotKey) return;
 
-    ensurePipelineBulkRegenerateControl();
+    // Bulk regeneration derives its scope from the paginated content list;
+    // do not expose that partial-scope action in the independent calendar.
+    const regenerate = $("pipelineScheduleBulkRegenerate");
+    if (regenerate) regenerate.hidden = true;
     bindPipelineSchedulePlatformFilters();
     // Render the same anchored window used by Previous/Next 7 days and the schedule-grid API.
     // Using new Date() here reset only the visible headers back to the current week after navigation.
@@ -25071,7 +25285,7 @@ function timedScriptAssetLabel(asset, index) {
     const rangeLabel = pipelineScheduleWindowLabel(windowValue);
     if (summary) {
       summary.textContent = error
-        ? `${total} scheduled in the loaded Pipeline rows · schedule service retrying · ${rangeLabel} · ${timezone}`
+        ? `Schedule unavailable · retrying · ${rangeLabel} · ${timezone}`
         : `${total} scheduled output${total === 1 ? "" : "s"} · ${rangeLabel} · ${timezone} · blackout hours ${pipelineScheduleBlackoutHoursOpen ? "shown" : "collapsed"} (10:30 PM–3:30 AM, off limits)`;
     }
 
@@ -25123,7 +25337,7 @@ function timedScriptAssetLabel(asset, index) {
           isPast ? "is-past" : "",
           isBlackout ? "is-blackout" : "",
         ].filter(Boolean).join(" ");
-        const interactive = !isPast && !isBlackout;
+        const interactive = pipelineScheduleGridVerified && !isPast && !isBlackout;
         const aria = isBlackout
           ? `Off limits: ${date.toLocaleString(undefined, { timeZone: workingStudioTimeZone(), weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} (10:30 PM–3:30 AM local)`
           : `Schedule selected output for ${date.toLocaleString(undefined, { timeZone: workingStudioTimeZone(), weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
@@ -25162,7 +25376,7 @@ function timedScriptAssetLabel(asset, index) {
 
   function pipelineScheduleGridApiPath(options = {}) {
     const windowValue = pipelineScheduleWindow();
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ source: "supabase" });
     if (windowValue) {
       params.set("start", windowValue.now.toISOString());
       params.set("end", windowValue.end.toISOString());
@@ -25251,7 +25465,7 @@ function timedScriptAssetLabel(asset, index) {
         ? "Overnight blackout: 10:30 PM–3:30 AM local is shaded and not available."
         : (spacing?.message || "");
     }
-    if (save) save.disabled = past || blackout;
+    if (save) save.disabled = !platformCalendarVerified || past || blackout;
     if (rerender) renderPlatformScheduleCalendar();
   }
 
@@ -25363,15 +25577,21 @@ function timedScriptAssetLabel(asset, index) {
     const helper = globalThis.PlatformScheduleCalendar;
     if (!helper || !platformCalendarWeek || !platformCalendarOutputId) return;
     const token = ++platformCalendarLoadToken;
+    platformCalendarVerified = false;
+    platformCalendarRecords = [];
+    const save = $("platformCalendarSave");
+    if (save) save.disabled = true;
     renderPlatformScheduleCalendar({ loading: true });
     const padding = helper.DEFAULT_WARNING_MS || (3 * 60 * 60 * 1000);
     const start = new Date(platformCalendarWeek.start.getTime() - padding);
     const end = new Date(platformCalendarWeek.end.getTime() + padding);
     try {
-      const params = new URLSearchParams({ start: start.toISOString(), end: end.toISOString() });
+      const params = new URLSearchParams({ start: start.toISOString(), end: end.toISOString(), source: "supabase" });
       const result = await api(`/api/outputs/schedule-grid?${params.toString()}`);
       if (token !== platformCalendarLoadToken || !platformCalendarOutputId) return;
-      platformCalendarRecords = mergeCalendarYouTubePublishedRows(result?.records || []);
+      if (result?.read_source !== "supabase" || !Array.isArray(result.records)) throw new Error("Authoritative platform calendar unavailable");
+      platformCalendarRecords = result.records;
+      platformCalendarVerified = true;
       renderPlatformScheduleCalendar({ scrollToHour: 0 });
       updatePlatformCalendarSelection();
     } catch (error) {
@@ -25404,6 +25624,7 @@ function timedScriptAssetLabel(asset, index) {
 
   function closePlatformScheduleCalendar() {
     platformCalendarLoadToken += 1;
+    platformCalendarVerified = false;
     platformCalendarOutputId = null;
     platformCalendarPlatform = "";
     platformCalendarWeek = null;
@@ -25429,7 +25650,7 @@ function timedScriptAssetLabel(asset, index) {
     const record = activePlatformCalendarRecord();
     const save = $("platformCalendarSave");
     const message = $("platformCalendarMessage");
-    if (!id || !record || !platformCalendarSelectedIso || Date.parse(platformCalendarSelectedIso) <= Date.now()) return;
+    if (!platformCalendarVerified || !id || !record || !platformCalendarSelectedIso || Date.parse(platformCalendarSelectedIso) <= Date.now() || pipelineScheduleIsBlackout(platformCalendarSelectedIso, workingStudioTimeZone())) return;
     if (save) save.disabled = true;
     if (message) message.textContent = "Saving schedule…";
     try {
@@ -25665,6 +25886,11 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function refreshPipelineOutputs({ silent = false, force = false } = {}) {
+    if (pipelineWorkspaceIsCalendar()) {
+      if (silent && !force && (pipelineScheduleDragOutputId || pipelineScheduleMovePending.size)) return;
+      await loadPipelineScheduleGridWindow(silent ? "" : "Loading scheduling calendar…", { fresh: force });
+      return;
+    }
     const target = $("outputsList");
     if (!target) return;
     if (silent && pipelinePollInFlight && !force) return;
@@ -25708,8 +25934,6 @@ function timedScriptAssetLabel(asset, index) {
       setPipelineLiveHint("Refreshing…");
     }
     try {
-      const scheduleGeneration = pipelineScheduleGridLoadGeneration;
-      const schedulePath = pipelineScheduleGridApiPath();
       const settled = (promise) => promise.then(
         (value) => ({ ok: true, value }),
         (error) => ({ ok: false, error }),
@@ -25747,7 +25971,6 @@ function timedScriptAssetLabel(asset, index) {
       // latest outputs from other content groups into the requested page.
       const latestPromise = settled(Promise.resolve({ records: [] }));
       const fullPromise = settled(api(pipelineContentPageApiPath(), { timeoutMs: 20000, retries: 1 }));
-      const schedulePromise = settled(Promise.resolve({ records: [] }));
       const latestSettled = await latestPromise;
       if (profileAtRequest !== selectedProfileId) return;
       const latestRows = latestSettled.ok && Array.isArray(latestSettled.value?.records)
@@ -25760,25 +25983,15 @@ function timedScriptAssetLabel(asset, index) {
         pipelineListUnverified = true;
         setPipelineLiveHint("Newest outputs checked live · loading full Pipeline…");
       }
-      const [outputsSettled, scheduleSettled] = await Promise.all([fullPromise, schedulePromise]);
-      if (profileAtRequest !== selectedProfileId || pageScopeAtRequest !== pipelineContentPageScope()) return;
+      const outputsSettled = await fullPromise;
+      if (pipelineWorkspaceIsCalendar() || profileAtRequest !== selectedProfileId || pageScopeAtRequest !== pipelineContentPageScope() || ownerActionGeneration !== pipelineOwnerActionRequestGeneration) return;
       if (!outputsSettled.ok && !latestRows.length) throw outputsSettled.error || new Error("Outputs unavailable");
       const outputsResult = outputsSettled.ok ? outputsSettled.value : { records: [], stale: true };
       const contentResult = { records: Array.isArray(outputsResult.content_groups) ? outputsResult.content_groups : [] };
-      const scheduleResult = scheduleSettled.ok
-        ? scheduleSettled.value
-        : { records: [], schedule_error: scheduleSettled.error?.message || "Schedule view unavailable" };
       if (!Array.isArray(outputsResult?.records)) throw new Error("Pipeline API returned no verified output list");
       const records = outputsSettled.ok ? outputsResult.records : mergePipelineFreshOutputs(pipelineOutputs, latestRows);
       if (outputsResult.refreshing && !records.length) throw new Error("Pipeline is still loading");
       const contentRecords = contentResult?.records || [];
-      const scheduleError = String(scheduleResult?.schedule_error || (!scheduleSettled.ok ? (scheduleSettled.error?.message || "Schedule view unavailable") : ""));
-      if (scheduleGeneration === pipelineScheduleGridLoadGeneration) {
-        pipelineScheduleGridRecords = scheduleError
-          ? records.filter((row) => String(row?.scheduled_post_date || "").trim())
-          : (scheduleResult?.records || []);
-        renderPipelineScheduleGrid(pipelineScheduleGridRecords, scheduleError);
-      }
       const unchanged = !force
         && silent
         && target.querySelector("table")
@@ -25862,7 +26075,6 @@ function timedScriptAssetLabel(asset, index) {
       // Nothing verified yet. Do not invent rows from the Home snapshot.
       pipelineOutputs = [];
       pipelineContentRecords = [];
-      pipelineScheduleGridRecords = [];
       updatePipelineQuickTabs([]);
       updatePipelineApproveAllButton();
       const stillLoading = /timed out|still loading|signal timed|abort/i.test(message);

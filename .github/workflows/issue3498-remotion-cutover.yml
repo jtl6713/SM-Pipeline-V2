@@ -1,5 +1,5 @@
 name: Issue 3498 controlled Remotion upgrade
-# Retry only after the first attempt stopped before any mutation: Ops auth transport.
+# Owner-authorized final housekeeping activation, serialized with Runner releases.
 on:
   pull_request:
     paths: ['repair/scripts/issue3498-remotion-cutover.py','repair/scripts/issue3498-remotion-cutover.ps1','.github/workflows/issue3498-remotion-cutover.yml']
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: issue3498-remotion-controlled-cutover
+  group: production-pipeline-runner
   cancel-in-progress: false
 jobs:
   check:
@@ -25,7 +25,7 @@ jobs:
             $null=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) $path),[ref]$tokens,[ref]$errors)
             if($errors.Count -gt 0){throw 'PowerShell parse failed'}
           }
-      - run: node --test services/remotion-renderer/remotion-admission-fence.test.js services/remotion-renderer/remotion-cleanup.test.js
+      - run: node --test services/remotion-renderer/remotion-admission-fence.test.js services/remotion-renderer/remotion-cleanup.test.js services/remotion-renderer/housekeeping-config.test.js services/remotion-renderer/private-render-temp.test.js
   cutover:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
     needs: check
@@ -39,4 +39,8 @@ jobs:
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
       - uses: actions/checkout@v6
+      - name: Verify renderer and deployment source unchanged on current main
+        run: |
+          git fetch --no-tags origin main
+          git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue3498-remotion-cutover.py repair/scripts/issue3498-remotion-cutover.ps1
       - run: python3 repair/scripts/issue3498-remotion-cutover.py

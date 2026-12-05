@@ -1021,6 +1021,11 @@ export function airtableShapedLibraryAssetFromSupabase(row) {
       Duration_Seconds: projectedMediaDuration(row, meta),
       Intake_Date: meta.intake_date || null,
       Intake_Batch_ID: meta.intake_batch_id || null,
+      Potential_Match_Notes: meta.potential_match_notes || null,
+      Intake_Source_Drive_ID: meta.intake_source_drive_id || null,
+      Asset_Record_ID: row.airtable_record_id,
+      Asset_Revision: row.updated_at || null,
+      Existing_Overlay_Override: meta.existing_overlay_override || null,
     },
   };
 }
@@ -1076,6 +1081,7 @@ export async function listSupabaseAssetLibraryRecords(env, {
   query = "",
   searchTokens = null,
   classificationPending = false,
+  includeActiveHeld = false,
   kind = "",
   needsProfile = false,
   profileId = "",
@@ -1117,12 +1123,14 @@ export async function listSupabaseAssetLibraryRecords(env, {
     };
   }
 
+  if (includeActiveHeld && (classificationPending || needsProfile || !/^rec[A-Za-z0-9]+$/.test(String(profileId || ""))))
+    throw new Error("Restricted media search requires an exact scoped profile");
   const filters = [
     "media_class=in.(Image,Graphic,Video)",
     "or=(asset_role.is.null,asset_role.eq.,asset_role.neq.Music)",
     "asset_name=not.ilike.*fill-crop*",
     // Keep explicitly retired assets available by ID, but not in ordinary browse.
-    "or=(active.is.null,active.eq.true,do_not_use.is.null,do_not_use.eq.false)",
+    includeActiveHeld ? "active=eq.true" : "or=(active.is.null,active.eq.true,do_not_use.is.null,do_not_use.eq.false)",
   ];
   if (classificationPending) {
     filters.push("active=eq.true", "do_not_use=not.is.true",
@@ -2448,9 +2456,58 @@ export async function listSupabasePipelineTitleSearch(env, { profileAirtableId, 
   };
 }
 
-export async function listSupabaseScheduleGrid(env, { profileAirtableId, startIso, endIso } = {}) {
+export async function listSupabaseScheduleGrid(env, { profileAirtableId, startIso, endIso, strict = false } = {}) {
   const profileId = await resolveSupabaseProfileId(env, profileAirtableId);
   if (!profileId) return { records: [], profileMissing: true };
+  // The restored workspace reads the complete selected-profile window, not
+  // the content list page or legacy 500-row calendar projection.
+  if (strict) {
+    const start = encodeURIComponent(startIso);
+    const end = encodeURIComponent(endIso);
+    const range = `or=(and(scheduled_post_date.gt.${start},scheduled_post_date.lt.${end}),and(platform.eq.YouTube,youtube_scheduled_publish_at.gt.${start},youtube_scheduled_publish_at.lt.${end}))`;
+    const select = "id,airtable_record_id,output_number,platform,output_title,format,platform_output_type,studio_output_type,scheduled_post_date,youtube_scheduled_publish_at,studio_scheduled_at,publish_status,output_status,review_status,render_status,do_not_publish,published_at,platform_post_url,content_items(airtable_record_id,content_number,content_title)";
+    const rows = [];
+    const size = 500;
+    for (let offset = 0; offset <= 6000; offset += size) {
+      const batch = await supabaseRest(env, `platform_outputs?content_profile_id=eq.${profileId}&do_not_publish=eq.false&test_run_id=is.null&${range}&select=${select}&order=scheduled_post_date.asc.nullslast,id.asc&limit=${size}&offset=${offset}`);
+      if (!Array.isArray(batch)) throw new Error("Schedule grid returned an invalid page");
+      if (rows.length + batch.length > 6000) throw new Error("Schedule grid exceeds safety ceiling");
+      rows.push(...batch);
+      if (batch.length < size) {
+        const records = rows.map(flattenOutputRow).map(row => {
+          const uploadedYoutube = String(row.platform || "").toLowerCase() === "youtube"
+            && (row.output_status === "Published" || row.publish_status === "Published" || Boolean(row.published_at) || Boolean(row.platform_post_url));
+          const scheduled = uploadedYoutube && row.youtube_scheduled_publish_at
+            ? row.youtube_scheduled_publish_at : row.scheduled_post_date;
+          return {
+            id: row.airtable_record_id || row.id,
+            output_id: row.output_number,
+            platform: row.platform,
+            output_title: row.output_title,
+            content_item_id: row.content_item_airtable_id,
+            content_id: row.content_number,
+            content_title: row.content_title || row.output_title,
+            scheduled_post_date: scheduled,
+            youtube_scheduled_publish_at: row.youtube_scheduled_publish_at,
+            studio_scheduled_at: row.studio_scheduled_at,
+            publish_status: row.publish_status,
+            output_status: row.output_status,
+            review_status: row.review_status,
+            render_status: row.render_status,
+            do_not_publish: row.do_not_publish,
+            published_at: row.published_at,
+            platform_post_url: row.platform_post_url,
+            format: row.format,
+            platform_output_type: row.platform_output_type,
+            studio_output_type: row.studio_output_type,
+          };
+        }).filter(row => row.id && Date.parse(row.scheduled_post_date) > Date.parse(startIso)
+          && Date.parse(row.scheduled_post_date) < Date.parse(endIso));
+        return { profileMissing: false, records: stripDeletedDuplicateOutputRecords(records) };
+      }
+    }
+    throw new Error("Schedule grid completeness could not be verified");
+  }
   const rows = await supabaseRest(
     env,
     `platform_outputs?content_profile_id=eq.${profileId}`
@@ -4774,12 +4831,13 @@ export async function listSupabaseOverviewPack(env, { profileAirtableIds = [], o
       throw new Error("Profiles overview ideas exceeded complete-scan safety ceiling");
     }
 
+    const reviewInventory = observation ? new Map() : await readHomeFactoryReviewInventory(env, outputRows, {read:path=>supabaseRest(env,path,{signal,headers:pageHeaders})});
     const shapeOutput = (row) => {
       const flat = flattenOutputRow(row);
       if (!flat.content_profile_airtable_id) {
         flat.content_profile_airtable_id = airtableByUuid.get(row.content_profile_id) || null;
       }
-      return airtableShapedOutputFromSupabase(flat);
+      return projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flat),reviewInventory);
     };
     const normalizeIdeaLinks = (linked) => {
       if (Array.isArray(linked)) return linked;
@@ -5019,6 +5077,21 @@ export async function readFactoryNativeSlideInventory(env, parents, { read = pat
     }
   }
   return result;
+}
+
+// Home must consume the same exact gallery inventory as Factory rather than
+// deriving eligibility from a compact preview and selected count. A failed
+// inventory read cannot publish a verified zero to a Home snapshot.
+export async function readHomeFactoryReviewInventory(env, rows, options={}) {
+  const result=await readFactoryNativeSlideInventory(env,rows,options);
+  if ([...result.values()].some(item=>!item.verified && /temporarily unavailable/i.test(item.reason||""))) {
+    throw new Error("Home Factory review inventory unavailable; retain the last verified snapshot");
+  }
+  return result;
+}
+export function projectHomeFactoryReviewInventory(record,inventory) {
+  const evidence=inventory.get(record?.id);
+  return evidence ? {...record,fields:{...record.fields,SM_Factory_Native_Gallery_Inventory_2890:evidence}} : record;
 }
 
 export async function listSupabaseFactoryDeskPack(env, { outputLimit = 800, requestLimit = 120 } = {}) {
@@ -9131,7 +9204,8 @@ export async function listProfileSummaryRecords(env, tableId, options = {}) {
         + `&select=${OUTPUT_SELECT}&order=output_number.desc`,
       { pageSize: 1000, maxRows: limit },
     );
-    return (rows || []).map((row) => airtableShapedOutputFromSupabase(flattenOutputRow(row))).filter((row) => row?.id);
+    const inventory=await readHomeFactoryReviewInventory(env,rows);
+    return (rows || []).map((row) => projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flattenOutputRow(row)),inventory)).filter((row) => row?.id);
   }
   if (String(tableId) === ideaTable) {
     const rows = await supabaseRestAll(
@@ -9165,10 +9239,11 @@ export async function readProfileSummaryDirtyBatch(env, kind, ids) {
       env,
       `platform_outputs?airtable_record_id=in.(${quoted})&select=${OUTPUT_SELECT}`,
     );
+  const inventory=kind==="idea" ? new Map() : await readHomeFactoryReviewInventory(env,rows);
   const shaped = (Array.isArray(rows) ? rows : []).map((row) => (
     kind === "idea"
       ? airtableShapedIdeaFromSupabase(flattenIdeaRow(row))
-      : airtableShapedOutputFromSupabase(flattenOutputRow(row))
+      : projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase(flattenOutputRow(row)),inventory)
   )).filter((row) => row?.id);
   if (!Array.isArray(rows)) return null;
   return shaped;

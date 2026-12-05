@@ -75,8 +75,20 @@ def owner_index_add(index,table,row):
     if table not in ("platform_outputs","production_requests","studio_media_transfer_queue"):return
     # Retain only small ownership fields, not large scene plans or payloads.
     reduced={k:row.get(k) for k in ("id","airtable_record_id","studio_preview_url","final_file_url","published_at","platform_post_url","remotion_job_id","source_media_asset_id","generated_media_asset_id")}
-    for field in ("id","airtable_record_id"):
-        alias=row.get(field)
+    aliases=[row.get("id"),row.get("airtable_record_id")]
+    if table=="studio_media_transfer_queue":
+        payload=row.get("payload") if isinstance(row.get("payload"),dict) else {}
+        # The real Item4 producer uses Transfer_ID, not the queue record ID.
+        # Keep the exact request relation and generated/source IDs separately.
+        # Conflicting aliases remain ambiguous; never use a fuzzy match.
+        aliases.append(payload.get("transfer_id"))
+        reduced["request_record_id"]=payload.get("production_request_record_id")
+        reduced["transfer_id"]=payload.get("transfer_id")
+        reduced["status"]=row.get("status")
+        reduced["source_payload_id"]=payload.get("source_media_asset_id")
+        reduced["generated_payload_id"]=payload.get("generated_media_asset_id")
+        reduced["preview_paths"]=sorted(preview_paths(payload))
+    for alias in aliases:
         if isinstance(alias,str) and alias:
             index.setdefault(table,{}).setdefault(alias,{})[row["id"]]=reduced
 
@@ -105,7 +117,18 @@ def lineage_evidence(key,index,complete):
         req=exact_owner(index,"production_requests",m[1])
         transfer=exact_owner(index,"studio_media_transfer_queue",m[2])
         if not req or not transfer:return "item4_owner_or_transfer_missing_or_ambiguous"
-        if not transfer.get("source_media_asset_id") or not transfer.get("generated_media_asset_id"):
+        if transfer.get("transfer_id")!=m[2]:
+            return "item4_transfer_identity_unverified"
+        linked=transfer.get("request_record_id")
+        if not isinstance(linked,str) or exact_owner(index,"production_requests",linked)!=req:
+            return "item4_request_relation_unverified"
+        if key in transfer.get("preview_paths",[]):
+            return "item4_current_transfer_preview_protected"
+        if transfer.get("status")!="Ready":
+            return "item4_transfer_not_ready"
+        source=transfer.get("source_media_asset_id") or transfer.get("source_payload_id")
+        generated=transfer.get("generated_media_asset_id") or transfer.get("generated_payload_id")
+        if not isinstance(source,str) or not source or not isinstance(generated,str) or not generated or source==generated:
             return "item4_source_or_generated_asset_missing"
         return "item4_shared_dependency_and_identity_readback_required"
     return "producer_key_shape_unverified"
@@ -289,9 +312,10 @@ def object_head(session,key):
 def identity(row):
     return tuple(row.get(k) for k in ("key","size","etag","uploaded"))
 
-def stream_hash(media,row,deadline):
+def stream_hash(media,row,deadline,max_bytes=64*1024*1024):
     check(time.monotonic()<deadline,"proof_runtime_budget")
-    check(0<row["size"]<=64*1024*1024,"proof_object_size_budget")
+    check(type(max_bytes) is int and 0<max_bytes<=128*1024*1024,"invalid_proof_budget")
+    check(0<row["size"]<=max_bytes,"proof_object_size_budget")
     key=row["key"]
     check(re.fullmatch(r"studio/previews/[A-Za-z0-9_-]+/(?:jobs/[A-Za-z0-9_.-]+|current)\.mp4",key) is not None,"proof_key_scope")
     sha=hashlib.sha256();n=0
@@ -304,10 +328,13 @@ def stream_hash(media,row,deadline):
     check(n==row["size"],"proof_size_mismatch")
     return sha.hexdigest()
 
-def verify_priority(session,priority,index,refs,env):
+def verify_priority(session,priority,index,refs,env,large_only=False):
     import requests
     reasons=collections.defaultdict(lambda:[0,0]);pairs=[]
     deadline=time.monotonic()+100
+    max_bytes=128*1024*1024 if large_only else 64*1024*1024
+    if large_only:
+        priority=[row for row in priority if type(row.get("size")) is int and 64*1024*1024<row["size"]<=max_bytes]
     creds={k:str(env.get(k) or "").strip() for k in ("GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET","GOOGLE_REFRESH_TOKEN")}
     with requests.Session() as drive,requests.Session() as media:
         drive.trust_env=False;media.trust_env=False
@@ -339,7 +366,7 @@ def verify_priority(session,priority,index,refs,env):
                 check(response.status_code==200,"drive_final_unavailable")
                 final=response.json()
                 check(final.get("id")==fid and final.get("trashed") is False and final.get("mimeType")=="video/mp4" and str(final.get("size"))==str(size) and re.fullmatch(r"[a-f0-9]{64}",str(final.get("sha256Checksum") or "")),"drive_final_identity_or_size_mismatch")
-                a=stream_hash(media,old,deadline);b=stream_hash(media,new,deadline)
+                a=stream_hash(media,old,deadline,max_bytes);b=stream_hash(media,new,deadline,max_bytes)
                 check(a==b==final["sha256Checksum"],"different_revision_bytes")
                 check(identity(object_head(session,key))==identity(old) and identity(object_head(session,keep))==identity(new),"provider_identity_changed")
                 pairs.append({"candidate":dict(zip(("key","size","etag","uploaded"),identity(old))),"retain_preview":dict(zip(("key","size","etag","uploaded"),identity(new))),"owner_id":owner["id"],"retain_drive_id":fid,"sha256":a,"bytes":size})
@@ -349,7 +376,7 @@ def verify_priority(session,priority,index,refs,env):
             except Exception:
                 reason="provider_readback_unverified"
             reasons[reason][0]+=1;reasons[reason][1]+=size
-    result={"reviewed":len(priority),"by_reason":dict(reasons),"exact_duplicate_pairs":len(pairs),"exact_duplicate_bytes":sum(p["bytes"] for p in pairs),"deletion_authority":False,"snapshot_atomic":False}
+    result={"large_only":large_only,"max_object_bytes":max_bytes,"reviewed":len(priority),"by_reason":dict(reasons),"exact_duplicate_pairs":len(pairs),"exact_duplicate_bytes":sum(p["bytes"] for p in pairs),"deletion_authority":False,"snapshot_atomic":False}
     if pairs:
         payload={"schema":1,"action":"owner_review_only","provider":"r2_upload_binding","approved":False,"requires_fresh_dependency_and_identity_recheck":True,"requires_recoverable_quarantine":True,"pairs":pairs}
         raw=(json.dumps(payload,sort_keys=True,separators=(",",":"))+"\n").encode()
@@ -400,7 +427,7 @@ def main():
             emit("PREFIX",row)
         complete=all(row["status"]=="complete_pagination" for row in rows)
         if complete and coverage["complete_pagination"]:
-            emit("EXACT_DUPLICATE_REVIEW",verify_priority(session,priority,owner_index,refs,env))
+            emit("EXACT_DUPLICATE_REVIEW",verify_priority(session,priority,owner_index,refs,env,large_only=True))
         emit("PASS" if complete else "PARTIAL",{"read_only":True,"complete_allowed_prefixes":complete,
                     "other_bucket_verified":False,"reference_pagination_complete":coverage["complete_pagination"],"reference_snapshot_atomic":False,"objects":sum(r["objects"] for r in rows),
                     "bytes":sum(r["bytes"] for r in rows),"deleted":0,
@@ -449,7 +476,22 @@ def self_test():
     assert lineage_evidence(key,index,True)=="revision_owner_missing_or_ambiguous"
     owner_index_add(index,"production_requests",{"id":"request"})
     owner_index_add(index,"studio_media_transfer_queue",{"id":"transfer","source_media_asset_id":"source","generated_media_asset_id":"generated"})
-    assert lineage_evidence("studio/previews/item4/request/transfer.jpg",index,True)=="item4_shared_dependency_and_identity_readback_required"
+    assert lineage_evidence("studio/previews/item4/request/transfer.jpg",index,True)=="item4_transfer_identity_unverified"
+    for limit in (0,129*1024*1024):
+        try:stream_hash(None,{"size":1},time.monotonic()+5,limit)
+        except RuntimeError as exc:assert str(exc)=="invalid_proof_budget"
+        else:raise AssertionError("unsafe read budget accepted")
+    # Exact producer transfer aliases must join to the same request, not
+    # merely a similarly named queue record.
+    idx={}
+    req={"id":"request-uuid","airtable_record_id":"recRequest"}
+    tr={"id":"transfer-uuid","airtable_record_id":"recQueue","status":"Ready","payload":{"transfer_id":"ITEM4-VARIANT-X","production_request_record_id":"recRequest","source_media_asset_id":"source","generated_media_asset_id":"generated"}}
+    key="studio/previews/item4/recRequest/ITEM4-VARIANT-X.jpg"
+    owner_index_add(idx,"production_requests",req)
+    owner_index_add(idx,"studio_media_transfer_queue",tr)
+    assert lineage_evidence(key,idx,True)=="item4_shared_dependency_and_identity_readback_required"
+    owner_index_add(idx,"studio_media_transfer_queue",{**tr,"id":"duplicate"})
+    assert lineage_evidence(key,idx,True)=="item4_owner_or_transfer_missing_or_ambiguous"
     print("reference and canonical lineage fixtures passed")
 
 if __name__=="__main__":

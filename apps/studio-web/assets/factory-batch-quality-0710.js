@@ -180,11 +180,12 @@
     const censusOk = failures?.status === "ok" && Array.isArray(failures.items);
     const allFailures = censusOk ? failures.items : [];
     const visibleFailures = [...allFailures];
+    const scopedProfile = data.scope === "profile" ? data.profile_id : null;
     const seen = new Set(visibleFailures.map(item => item.record_id));
     // Retain the original output cards while saving and after a fresh census
     // removes successfully recovered outputs. Dismiss is an explicit action.
     for (const item of state.recovery?.items || []) {
-      if (!seen.has(item.record_id)) visibleFailures.push(item);
+      if ((!scopedProfile || item.profile_id === scopedProfile) && !seen.has(item.record_id)) visibleFailures.push(item);
     }
     const categories = { review: 0, recover: 0, verify: 0, blocked: 0 };
     for (const item of visibleFailures) categories[failureCategory(item)]++;
@@ -213,7 +214,7 @@
     const failureMarkup =
       verificationMarkup +
       (censusOk
-        ? '<p class="factory-batch-quality-heading">Unresolved output failures across all profiles: ' +
+        ? '<p class="factory-batch-quality-heading">' + (scopedProfile ? 'Unresolved output failures for this profile: ' : 'Unresolved output failures across all profiles: ') +
           (Number(failures.count) || 0) + '</p>'
         : '<p class="factory-batch-quality-unavailable">Failed-output Quality Agent status unavailable. Unresolved output count is unknown; do not treat this as zero.</p>') +
       recoveryProgressMarkup() +
@@ -395,8 +396,8 @@
     try {
       const query = global ? new URLSearchParams({ scope: "all" }) : new URLSearchParams({ profile: profileId });
       if (global && profileId) query.set("factory_profile", profileId);
-      if (global) query.set("quality_only", "1");
-      if (global && freshCensus) query.set("fresh_output_failures", "1");
+      query.set("quality_only", "1");
+      if (freshCensus) query.set("fresh_output_failures", "1");
       const response = await fetch("/api/factory/approval-batches?" + query, {
         method: "GET", credentials: "same-origin", cache: "no-store",
         headers: { Accept: "application/json" }

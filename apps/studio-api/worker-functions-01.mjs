@@ -1,8 +1,11 @@
+import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent } from "./existing-photo-overlay-override.mjs";
+import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
 import { supabaseRest } from "./supabase-pipeline-reads.mjs";
+import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
 import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
@@ -97,7 +100,6 @@ import {
   classifyPublishDispatch,
   classifyPublishFailed,
   classifyPublishLiveFailedStatus,
-  classifyTtd0RouteBlankDraft,
   classifyFacebookPublishRateLimit,
   isFacebookPublishRateLimitError,
   classifyIgCarouselTooManyChildren,
@@ -619,6 +621,7 @@ import {
   libraryProfileScopeFormula,
   resolveLibraryScopeProfileId,
   assetLibraryFilterFormula,
+  promoteStudioAssetToDrive,
   deferItem4MakeHardening,
   item4EnsureR2StudioExactSourceGuard,
   item4EnsureP3StudioSourceAuthority,
@@ -2950,7 +2953,10 @@ export function mapOutput(record, job = null, queueMeta = null, contentRecord = 
     ? staleInstagramPublishingDisplay(record) : null;
   if (stalePublishDisplay) studioState = stalePublishDisplay.label;
   const studioJob = job && typeof job === "object" ? job : null;
+  const explicitReviewEvidence=f(record,"SM_Factory_Native_Gallery_Inventory_2890")||f(record,"SM_NYC_Creative_Copy_Repair_20261122");
+  const reviewReason=explicitReviewEvidence?evaluateReviewPackage(record).reason:null;
   const mapped = {
+    factory_review_block_reason:["native_slide_inventory_unverified","creative_source_replacement_pending"].includes(reviewReason)?reviewReason:null,
     id: record.id,
     created_at: record.createdTime || f(record, "Created_At") || null,
     output_id: f(record, "Output_ID"),
@@ -7589,6 +7595,7 @@ export function ideaLibraryIsEligibleVideo(record) {
 /*__STUDIO_WORKER_END:ideaLibraryIsEligibleVideo__*/
 
 export function ideaLibraryIsEligibleImage(record, { allowLowQuality = false } = {}) {
+  if (!ownerOverrideReceiptCurrent(record)) return false;
   const mediaClass = String(f(record, "Media_Class") || "").trim().toLowerCase();
   const mime = String(f(record, "MIME_Type") || "").trim().toLowerCase();
   const classification = String(f(record, "Classification_Status") || "").trim().toLowerCase();
@@ -7723,6 +7730,7 @@ async function listIdeaLibraryMediaRecords(env, {
   profileId = "",
   filterFormula = null,
   canonicalOnly = false,
+  includeActiveHeld = false,
 } = {}) {
   if (preferSupabaseIdeaLibraryMedia(env)) {
     try {
@@ -7732,6 +7740,7 @@ async function listIdeaLibraryMediaRecords(env, {
         searchTokens,
         kind,
         profileId,
+        includeActiveHeld: canonicalOnly && includeActiveHeld,
         sortField: "Added_At",
         sortDirection: "desc",
       });
@@ -7855,6 +7864,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     kind: includeVideo ? "" : "photo",
     profileId: profileId || "",
     canonicalOnly: candidateOnly,
+    includeActiveHeld: candidateOnly && operatorSearch,
     filterFormula: combineAirtableFormulas(
       phrase
         ? ideaLibraryNamePhraseFormula(phrase, { includeVideo })
@@ -7865,11 +7875,30 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     ),
   });
   const ranked = [];
+  const restricted = [];
   for (const record of records) {
     if (candidateOnly && firstLinkedRecordId(f(record, "Content_Profile")) !== profileId) continue;
     const eligible = ideaLibraryIsEligibleImage(record, { allowLowQuality: true })
       || (includeVideo && ideaLibraryIsEligibleVideo(record));
-    if (!eligible) continue;
+    if (!eligible) {
+      // Exact authorized candidate scope, explicit operator search only. Never return
+      // these records as selectable matches or expose their media URLs/identifiers.
+      if (candidateOnly && operatorSearch &&
+          (phrase ? libraryNameHasPhrase(f(record, "Asset Name"), phrase)
+            : queryTokens.some(token => ideaLibrarySearchHit(ideaLibraryHaystack(record), token)))) {
+        restricted.push({ name: String(f(record, "Asset Name") || "Unnamed asset"),
+          reasons: describeRestrictedIdeaAsset(record.fields),
+          ...(ownerMayOverride(authorization) && overrideReviewFields(record.fields, profileId)
+            ? { override_asset_id: record.id, override_revision: f(record, "Asset_Revision") } : {}),
+          ...(ownerMayOverride(authorization) && ["preparing","runner_preparing","prepared"].includes(f(record, "Existing_Overlay_Override")?.state)
+            ? { override_pending: true } : {}),
+          ...(ownerMayOverride(authorization) && f(record, "Existing_Overlay_Override")?.state==="prepared"
+              && f(record, "Existing_Overlay_Override")?.actor===authorization.user.record_id
+            ? { override_resume_asset_id:record.id } : {}),
+        });
+      }
+      continue;
+    }
     if (phrase) {
       const name = f(record, "Asset Name");
       if (!libraryNameHasPhrase(name, phrase)) continue;
@@ -7940,6 +7969,12 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
       scan_limit: scanLimit,
       place_filter_active: !operatorSearch && filterKeys.length > 0,
     },
+    ...(candidateOnly && operatorSearch ? {
+      restricted_count: restricted.length,
+      restricted: restricted.sort((a, b) => libraryNameSort(a.name, b.name)).slice(0, 200),
+      selectable_count: ranked.length,
+      search_scan_may_be_truncated: records.length >= scanLimit,
+    } : {}),
     // Typed search never auto-suggests — every hit is an unchecked match for the operator.
     suggested: operatorSearch ? [] : capped.filter((row) => row.preselected),
     matches: operatorSearch ? capped : capped.filter((row) => !row.preselected),
@@ -7947,7 +7982,72 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
 }
 /*__STUDIO_WORKER_END:getIdeaLibrarySuggestions__*/
 
+export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId) {
+  if (!ownerMayOverride(authorization)) throw new HttpError(403,"Owner permission required");
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env)!=="supabase" || studioPhase6WriteSource(env)!=="supabase")
+    throw new HttpError(503,"Existing photo override requires canonical Supabase storage");
+  const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
+  const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+  const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+  if (!idea || idea.id!==ideaId || !profileId ||
+      firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
+    throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  const profile=await resolveWorkingContentProfile(env,authorization,profileId);
+  if(!profile || profile.id!==profileId)throw new HttpError(403,"Asset profile unavailable");
+  const loadOriginal=async row=>{
+    const runner=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+    const secret=String(env.PIPELINE_RUNNER_SHARED_SECRET||"");
+    if(!runner||!secret)throw new HttpError(503,"Protected original review is unavailable");
+    const res=await fetch(runner+"/jobs/studio-existing-photo-review/"+encodeURIComponent(row.google_drive_file_id),{
+      headers:{"X-Pipeline-Secret":secret},redirect:"error",signal:AbortSignal.timeout(25000),
+    });
+    if(!res.ok)throw new HttpError(503,"Private original could not be verified (Runner HTTP "+res.status+")");
+    const mime=String(res.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
+    if(!/^image\/(jpeg|png|webp|gif|avif|bmp|x-ms-bmp)$/.test(mime))throw new HttpError(409,"Original is not a supported photo");
+    const bytes=await res.arrayBuffer();
+    if(!bytes.byteLength||bytes.byteLength>25*1024*1024||bytes.byteLength!==Number(row.file_size_bytes))
+      throw new HttpError(409,"Original size changed or exceeds limit");
+    return {bytes,mime};
+  };
+  const protectedPrepare=async payload=>{
+    const runner=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+    const secret=String(env.PIPELINE_RUNNER_SHARED_SECRET||"");
+    if(!runner||!secret)throw new HttpError(503,"Protected original preparation is unavailable");
+    const response=await fetch(runner+"/jobs/studio-existing-photo-overlay",{
+      method:"POST",headers:{"Content-Type":"application/json","X-Pipeline-Secret":secret},
+      body:JSON.stringify(payload),redirect:"error",signal:AbortSignal.timeout(payload.action==="prepare"?95000:30000),
+    });
+    const result=await response.json().catch(()=>null);
+    if(!response.ok||result?.ok!==true)throw new HttpError(response.status===409?409:503,
+      result?.error||"Protected preparation could not be confirmed");
+    return result;
+  };
+  try {
+    if(request.method==="GET"){
+      const {row}=await readOverrideAsset(env,{assetId,profileId},supabaseRest);
+      if(!overlayOnlyHold(row,profileId))throw new HttpError(409,"This asset does not have an overrideable overlay-only hold");
+      const original=await loadOriginal(row);
+      return new Response(original.bytes,{headers:{...corsHeaders(request,env),"Content-Type":original.mime,
+        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+    }
+    if(request.method!=="POST")throw new HttpError(405,"Method not allowed");
+    let input;try{input=await request.json()}catch{throw new HttpError(400,"Valid confirmation required")}
+    const result=await executeOwnerPhotoOverride(env,{assetId,profileId,
+      profileName:String(f(profile,"Profile_Name")||""),authorization,input},{
+      rest:supabaseRest,
+      review:row=>protectedPrepare({action:"review",asset_id:row.airtable_record_id,profile_id:profileId}),
+      prepare:args=>protectedPrepare({action:"prepare",...args}),
+    });
+    return respond(request,env,result);
+  } catch(error) {
+    if(error instanceof HttpError)throw error;
+    throw new HttpError(Number(error?.status)||503,Number(error?.status)?error.message:"Existing photo override could not be confirmed");
+  }
+}
+/*__STUDIO_WORKER_END:reviewOrOverrideExistingIdeaPhoto__*/
+
 export function ideaLibraryRejectReason(record, { allowVideo = false, allowLowQuality = false, approvedStoryboard = false } = {}) {
+  if (!ownerOverrideReceiptCurrent(record)) return "Owner overlay override no longer matches the prepared source";
   const mediaClass = String(f(record, "Media_Class") || "").trim().toLowerCase();
   const mime = String(f(record, "MIME_Type") || "").trim().toLowerCase();
   const name = String(f(record, "Asset Name") || record.id);
@@ -13722,60 +13822,33 @@ export async function studioHealLiveFailedPublishStatus(env, options = {}) {
 /*__STUDIO_WORKER_END:studioHealLiveFailedPublishStatus__*/
 
 export async function studioHealTtd0RouteBlankDraft(env, options = {}) {
-  const limit = Math.max(1, Math.min(8, Number(options.limit || 4)));
-  const outputTable = env.AIRTABLE_OUTPUT_TABLE_ID;
-  const rows = await studioListDeskHealOutputs(env, "ttd0_blank_draft", {
-    limit: Math.max(limit * 3, 18),
-    sortField: "Output_ID",
-    sortDirection: "desc",
-    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Platform}="TikTok",{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Publish_Status}="Failed",OR({Publish_Error_Stage}="TTD0_ROUTE",FIND("TTD0 found neither",{Publish_Error_Message}&"")>0))',
-  }).catch(() => []);
-  const healed = [];
-  for (const record of rows || []) {
-    if (healed.length >= limit) break;
-    if (!studioDeskHealAutoPublishEnabled(record)) continue;
-    const row = mapDeskInventoryOutput(record);
-    const finding = classifyTtd0RouteBlankDraft(row);
-    if (!finding) continue;
-    const cdn = String(f(record, "Publish_Asset_URL") || f(record, "Final_File_URL") || "").trim();
+  // Replace the legacy counter-reset/rearm shortcut with bounded, exact
+  // receipt-backed repair. Supabase is the sole authority; no archive fallback.
+  if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA) return [];
+  const limit = Math.max(1, Math.min(4, Number(options.limit || 4)));
+  // Keep expired rows out of the future-only repair worklist.
+  const at=Date.now(),lower=encodeURIComponent(new Date(at+15*60000).toISOString()),upper=encodeURIComponent(new Date(at+48*3600000).toISOString());
+  const common="platform=eq.TikTok&platform_output_type=eq.TikTok%20Slideshow&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&do_not_publish=eq.false&auto_publish_enabled=eq.true&test_run_id=is.null&published_at=is.null&platform_post_url=is.null&scheduled_post_date=gt."+lower+"&error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package=not.is.null&error_messages->Studio_3466_Autonomous_Photo_Route_Repair_v1=is.null";
+  const rows = await supabaseRest(env, "platform_outputs?"+common+"&error_messages->>Publish_Error_Stage=in.(TTD0_ROUTE,TTD0_ASSETS)&order=scheduled_post_date.asc&select=airtable_record_id&limit="+limit);
+  if (!Array.isArray(rows)) throw Error("approved_photo_route_inventory_unavailable");
+  const results = [];
+  for (const row of rows) {
     try {
-      await airtableFetch(env, outputTable, record.id, {
-        method: "PATCH",
-        body: JSON.stringify({
-          fields: {
-            TikTok_Draft_Type: "Video",
-            ...(cdn.startsWith("https://media.chicagoshining.com/")
-              ? { Publish_Asset_URL: cdn, Publish_Asset_Host: "Cloudflare R2" }
-              : {}),
-            TikTok_Draft_Status: "Ready for Assets",
-            Publish_Status: "Ready to Publish",
-            Publish_Error_Message: "",
-            Publish_Error_Stage: "",
-            Publish_Retry_Eligible: true,
-            Publish_Next_Retry_At: null,
-            Publish_Locked_By: "",
-            Publish_Locked_At: null,
-            Studio_Publish_Dispatch_Count: 0,
-          },
-          typecast: true,
-        }),
-      });
-      healed.push({
-        key: "TTD0_ROUTE_BLANK_DRAFT",
-        id: record.id,
-        output_id: row.output_id || null,
-        fingerprint: finding.fingerprint,
-      });
-    } catch (error) {
-      healed.push({
-        key: "TTD0_ROUTE_BLANK_DRAFT",
-        id: record.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      results.push(await repairApprovedPhotoRoute(env, row.airtable_record_id));
+    } catch {
+      results.push({status:"unverified",reason:"repair_requires_reconciliation",publish_actions:0,schedule_actions:0});
     }
   }
-  if (healed.length) console.log("Studio TTD0 blank-draft heal", JSON.stringify({ count: healed.length, healed }));
-  return healed;
+  if(env.STUDIO_3159_PREDUE_PHOTO_REPAIR_DISABLED!=="true"){
+    const upcoming=await supabaseRest(env,"platform_outputs?"+common+"&and=(scheduled_post_date.lte."+upper+")&publish_status=in.(Ready%20to%20Schedule,Ready%20to%20Publish)&error_messages->>Publish_Error_Stage=is.null&or=(image_count.is.null,asset_aspect_family.is.null,tiktok_draft_type.is.null,image_output_selected.is.null,error_messages->>Image_Publish_Mode.is.null,error_messages->>Image_Output_Type.is.null)&order=scheduled_post_date.asc,airtable_record_id.asc&select=airtable_record_id&limit=2");
+    if(!Array.isArray(upcoming)||upcoming.length>2)throw Error("predue_photo_inventory_unavailable");
+    for(const row of upcoming){
+      try{results.push(await repairApprovedPhotoRoute(env,row.airtable_record_id,{preventive:true}));}
+      catch{results.push({status:"unverified",reason:"predue_repair_requires_reconciliation",publish_actions:0,schedule_actions:0});break;}
+    }
+  }
+  if (results.length) console.log("Studio approved TikTok route repair", JSON.stringify(results));
+  return results;
 }
 /*__STUDIO_WORKER_END:studioHealTtd0RouteBlankDraft__*/
 

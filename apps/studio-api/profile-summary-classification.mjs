@@ -51,7 +51,7 @@ export function homeMappedApprovalRecord(row) {
 export function homeAwaitingApprovalVisible(row) {
   if (!row) return false;
   // Prefer the Factory-computed gate when present (ops queue cards).
-  if (row.review_package_ready === false) return false;
+  if (row.review_package_ready === false || row.factory_review_block_reason) return false;
   if (row.review_package_ready === true && row.kind === "output") {
     // Still honor terminal / AZ exclusions below via formal visibility.
   }

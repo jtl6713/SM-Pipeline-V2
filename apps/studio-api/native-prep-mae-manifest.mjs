@@ -1,4 +1,4 @@
-// Exact approved, media-verified nine native galleries; do not broaden.
+// Exact ten approved, media-verified native galleries; do not broaden.
 export const NATIVE_PREP_SCOPE=Object.freeze([
   {
     "n": 10639,
@@ -250,5 +250,54 @@ export const NATIVE_PREP_SCOPE=Object.freeze([
     "dispatch_count": "2",
     "slide_hash": "8e8968e306cb83c7ed693e73f0e817ab",
     "tz": "America/Los_Angeles"
+  },
+  {
+    "n": 10711,
+    "rid": "rec2ckV8CFnyqu0l6",
+    "id": "e9186c79-688a-435e-9a6f-cc2df624c4f1",
+    "uuid": "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+    "profile": "recF7UAn0LkMZZrWZ",
+    "item": "recSl4S8ibLZQlJvd",
+    "platform": "Instagram",
+    "type": "Instagram Carousel",
+    "slot": "2026-11-24T23:20:00.000Z",
+    "secondary": null,
+    "approval": "2026-11-17T05:51:36.243Z",
+    "hashes": [
+      "1b08b57f4841da091b866e9fb4ae8a065decc747f60c2ccaa71b9e38a9bfb7d4",
+      "0bd25c176ff7a1e87f327d5503ffdea8bdf77e2c163e4bf3e993eef89c6567ba",
+      "f91168f3bfe0dd8a2eb310baae2c37531e0c7b1ea66e57bc66bf62c6b876e7c9",
+      "a2c7d52dadf506d5d49873a916efd0fd046b69a01b18354fdde31ae466923885",
+      "80a34fff33af978ae54b8acf2f53ca325b7f33aa22e3bc0a89ce58122302691a",
+      "d78325b523e101bed119c4b6741e7e425d0d2c01477802b89304660d9b46a1b2",
+      "7b36877cf0dc1f3a35bb7ac471d86a99053bf6986405f7e8bc06f3553ce6cae4",
+      "f51f9f258dac5694ecfdf5ea1ae145746bfe6fe6c755e55bed6f1654d9d12c76"
+    ],
+    "stable": "4ac0fbf8472c881b12c4ad68fcb87a2e",
+    "bag": "7d3d2cd45686326ccae54a74878a8485",
+    "count": 8,
+    "note": "overdue-rescue: target=AP0C | webhook=ok",
+    "attempts": "1",
+    "dispatch_count": "2",
+    "slide_hash": "0eb820e8fe472986a13e0ce7b246f71e",
+    "tz": "America/Los_Angeles",
+    "reviewed": true,
+    "approval_comment": "7336803267",
+    "archive_id": "1JpGM6pW-zFcMYRcsesDPEO_P1uVoqBsW",
+    "urls": [
+      "https://media.chicagoshining.com/studio/previews/lettered/rec2ckV8CFnyqu0l6/0.jpg",
+      "https://media.chicagoshining.com/studio/previews/lettered/rec2ckV8CFnyqu0l6/1.jpg",
+      "https://media.chicagoshining.com/studio/previews/lettered/rec2ckV8CFnyqu0l6/2.jpg",
+      "https://media.chicagoshining.com/studio/previews/lettered/rec2ckV8CFnyqu0l6/3.jpg",
+      "https://media.chicagoshining.com/studio/previews/repairs/issue3096/review-gallery/rec2ckV8CFnyqu0l6/slide-5-80a34fff33af978ae54b8acf2f53ca325b7f33aa22e3bc0a89ce58122302691a.jpg",
+      "https://media.chicagoshining.com/studio/previews/lettered/rec2ckV8CFnyqu0l6/5.jpg",
+      "https://media.chicagoshining.com/studio/previews/lettered/rec2ckV8CFnyqu0l6/6.jpg",
+      "https://media.chicagoshining.com/studio/previews/lettered/rec2ckV8CFnyqu0l6/7.jpg"
+    ],
+    "checked_at": "2026-12-02T07:21:58.444931+00:00",
+    "qualification_run": "46831665211",
+    "qualification_commit": "f1fcb7cafc22b45554408be19e2429a10e536b18",
+    "provider_run": "46831665169",
+    "provider_status": "no_text_match_in_recent_history_no_negative_proof"
   }
 ]);

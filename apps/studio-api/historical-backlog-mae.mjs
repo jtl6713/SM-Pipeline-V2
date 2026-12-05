@@ -1,10 +1,10 @@
 import {historicalTikTokCatchupScope} from "./tiktok-inbox-schedule.mjs";
 export {historicalTikTokCatchupScope,historicalTikTokCatchupIds} from "./tiktok-inbox-schedule.mjs";
 import {ownerReviewedMediaValid} from "./owner-reviewed-media-3096.mjs";
-import {scheduleReservationId} from "./schedule-reservation-authority.mjs";
+import {scheduleReservationId,priorReservationOutputTypeMatches} from "./schedule-reservation-authority.mjs";
 // #3096: owner-authorized rolling recovery of previously approved missed slots; never a new approval.
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
-import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
+import { maeScheduleNextSlot,maeNormalizeTimeZone,maeNormalizeHorizonDays,MAE_SUGGEST_LEAD_MS,maeScheduleConflicts,maeIsBlackoutLocalTime,maeZonedDateTimeParts,MAE_PRIORITY_SCHEDULE_WINDOWS } from "./mae-schedule.mjs";
 export const HISTORICAL_PROOF="Studio_3096_Historical_Qualification";
 export const HISTORICAL_RECEIPT="Studio_3096_Historical_MAE_Receipt";
 export const HISTORICAL_AUTHORIZATION="7264651050";
@@ -41,7 +41,35 @@ export function historicalSnapshot(row){
 // #11196 only: the formal review release intentionally disabled retries,
 // but a later authenticated approval and exact audio proof supersede that
 // disposition. Never use this exception for publication or a different row.
+// Exact owner-reviewed Brickell revisions; reuse scheduling-only released-retry
+// finalization. Never restore eligibility until durable future reservation.
+const brickellRetryScope=new Map([[11246,["rechGp2O1CBjGyetM","Instagram","Instagram Reel","2026-11-29T17:01:31.740Z","2026-11-29T19:21:00Z"]],[11247,["recKuxwvLaWscxH96","Facebook","Facebook Reel","2026-11-29T17:01:34.699Z","2026-11-30T03:18:00Z"]],[11249,["recgr10CGfPa5AsIM","YouTube","YouTube Short","2026-11-29T17:01:28.881Z","2026-11-30T03:01:00Z"]]]);
+function historicalBrickellReleasedRetry(row){
+ const s=brickellRetryScope.get(row?.output_number),b=row?.error_messages,a=b?.SM_Factory_Supabase_Approval_Receipt,p=b?.[HISTORICAL_PROOF],e=b?.Studio_3096_Brickell_Repair_Proof_v1;
+ return !!s&&row.airtable_record_id===s[0]&&row.platform===s[1]&&row.platform_output_type===s[2]&&
+ row.content_profile_id==="65e9071a-d2fd-4898-88a4-111bf8a3bfb5"&&row.content_item_airtable_id==="recAdiURMeoS8VJnJ"&&
+ row.publish_retry_eligible===false&&row.publish_hold_reason==null&&row.publish_next_retry_at==null&&
+ a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&a.output_record_id===s[0]&&a.profile_record_id==="recpNlNn6U6eq0M9r"&&a.request_id==="45cd739a-9cdb-4e1a-bd04-6a96c2e1168e"&&a.approved_at===s[3]&&a.scheduled===true&&a.published===false&&
+ e?.archive_run==="47480305826"&&e.candidate_run==="47479590218"&&e.fence_run==="47480588147"&&e.sha256==="bc45193fa056f27605a2ba32ce2985256310c451730234e1b1839389177d1e78"&&e.voice_verified===true&&e.music_verified===true&&e.visual_packet_identical===true&&e.technical_hold_resolved===true&&e.retry_remains_disabled===true&&
+ p?.original_approval_at===s[3]&&ms(p.original_scheduled_at)===ms(s[4])&&ownerReviewedMediaValid(row,p)&&
+ !["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At"].some(k=>has(b[k]))&&Number(b.Publish_Attempt_Count||0)===0&&Number(b.Studio_Publish_Dispatch_Count||0)===0;
+}
+
+// Scheduling-only authority for the two exact owner-reviewed Reel revisions.
+// Retry remains false until existing atomic future reservation finalization.
+const twoReelRetryScope=new Map([[11190,["recHAiu7VkP4VRiUI","Instagram","aa4b857d-e588-46aa-97ba-77cdd3c25dff","recH2iWwVquEQUtia","recF7UAn0LkMZZrWZ","b4380e5d-5c5e-457b-a541-80d5cdc7868d","2026-11-25T02:16:14.021Z","2026-12-04T11:31:00Z","8edcf0394c449b43ef7698b2679e71323c20fe9634aafd386a5764043222ea8e",null]],[11194,["recgtoz6TcTHKgg00","Facebook","3d0d5221-9e53-4513-972c-67b70963a97d","rec9qS53G7HDoyCL5","recT2rbKX3MF7cVFU","870162cd-7e8c-44b8-9fce-3aecbb1cfe52","2026-11-25T02:07:30.130Z","2026-12-05T00:52:01.848Z","4c875a368d7035e6c119bb12a3893f32571c4e58355a9fb8269b8f93013706f1",114]]]);
+function historicalTwoReelReleasedRetry(row){
+ const s=twoReelRetryScope.get(row?.output_number),b=row?.error_messages,a=b?.SM_Factory_Supabase_Approval_Receipt,p=b?.[HISTORICAL_PROOF],e=b?.Studio_3096_Two_Reel_Repair_Proof_v1;
+ return !!s&&row.airtable_record_id===s[0]&&row.platform===s[1]&&row.platform_output_type===s[1]+" Reel"&&row.content_profile_id===s[2]&&row.content_item_airtable_id===s[3]&&
+ row.publish_retry_eligible===false&&row.publish_hold_reason==null&&row.publish_next_retry_at==null&&
+ a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&a.output_record_id===s[0]&&a.profile_record_id===s[4]&&a.request_id===s[5]&&a.approved_at===s[6]&&a.scheduled===true&&a.published===false&&
+ e?.archive_run==="47483016524"&&e.candidate_run==="47481557546"&&e.fence_run==="47483110000"&&e.sha256===s[8]&&e.prior_expired_reservation_generation===s[9]&&e.voice_verified===true&&e.music_verified===true&&e.scene_order_preserved===true&&e.technical_hold_resolved===true&&e.retry_remains_disabled===true&&
+ p?.original_approval_at===s[6]&&ms(p.original_scheduled_at)===ms(s[7])&&ownerReviewedMediaValid(row,p)&&
+ !["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At"].some(k=>has(b[k]))&&Number(b.Publish_Attempt_Count||0)===0&&Number(b.Studio_Publish_Dispatch_Count||0)===0;
+}
+
 export function historicalReleasedStoryRetry(row){
+ if(historicalBrickellReleasedRetry(row)||historicalTwoReelReleasedRetry(row))return true;
  const b=row?.error_messages,a=b?.SM_Factory_Supabase_Approval_Receipt,e=b?.Studio_3096_Released_Music_Resolution_v1,p=b?.[HISTORICAL_PROOF];
  return row?.output_number===11196&&row.airtable_record_id==="recoheiAMq2vG48V3"&&
   row.content_profile_id==="3d0d5221-9e53-4513-972c-67b70963a97d"&&row.content_item_airtable_id==="rec9qS53G7HDoyCL5"&&
@@ -59,7 +87,25 @@ export function historicalReleasedStoryRetry(row){
   !["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message"].some(k=>has(b[k]))&&
   Number(b.Publish_Attempt_Count||0)===0&&Number(b.Studio_Publish_Dispatch_Count||0)===0;
 }
-export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false}={}){
+// Exact ten historical missing-URL dispatch skips, not a general cooldown override.
+// The provider batch has no positive receipt; it cannot prove nonpublication.
+// Keep the 2099 fence through qualification and pending durable reservation.
+const legacyFbSentinelScope=new Map([[3694,["rec7ZzKmKkikllcKY","recT2rbKX3MF7cVFU"]],[4012,["recG89hWRUOc5aPAL","recT2rbKX3MF7cVFU"]],[4144,["rec2VPxcum4SHsiZK","recT2rbKX3MF7cVFU"]],[4742,["recWnOCxpMir77Nvc","recgtK8Z7eNADNtVy"]],[4957,["recO9EfwXTIHcgjY8","recpNlNn6U6eq0M9r"]],[5307,["recbmmosIe4MmcugT","recpNlNn6U6eq0M9r"]],[5313,["recjp4TC0oUU7gUMj","recpNlNn6U6eq0M9r"]],[5379,["reclCIZTWxKRtRKeR","recF7UAn0LkMZZrWZ"]],[5570,["recPISIIpQO1KkoUS","recpNlNn6U6eq0M9r"]],[5595,["recQSo502EBsWpKfw","recpNlNn6U6eq0M9r"]]]);
+export function historicalLegacyFbSentinel(row,profileId){
+ const b=row?.error_messages,p=b?.[HISTORICAL_PROOF],lane=b?.Studio_Overdue_Provider_Lane_V2_20261120,audit=b?.Studio_Overdue_Evidence_Audit_20261120;
+ const identity=legacyFbSentinelScope.get(row?.output_number);
+ return !!identity&&identity[0]===row.airtable_record_id&&identity[1]===profileId&&
+  p?.profile_record_id===profileId&&historicalSame(p.legacy_fb_sentinel,{"provider_audit_run":"47464898922","original_retry_at":"2099-01-01T00:00:00Z","provider_scan_nonpublication_proved":false})&&
+  ms(row.publish_next_retry_at)===ms("2099-01-01T00:00:00Z")&&
+  row.platform==="Facebook"&&row.platform_output_type==="Facebook Reel"&&row.publish_status==="Ready to Publish"&&
+  row.render_status==="Rendered"&&row.aspect_ratio==="9:16"&&
+  b.Backlog_Prep_20261120_Prior_Retry_At===""&&b.Studio_Publish_Dispatch_Note==="overdue-rescue: skipped: missing_slideshow_public_url"&&
+  b.FB_Slideshow_Status==="Video Ready"&&has(row.publish_asset_url)&&b.FB_Slideshow_Public_URL===row.publish_asset_url&&
+  !has(b.Publish_Error_Stage)&&!has(b.Publish_Error_Message)&&
+  lane?.lane==="prior_dispatch_no_exact_remote_id"&&lane.new_upload_authorized===false&&lane.provider_visibility_proven===false&&
+  audit?.category==="prior_dispatch_without_confirmed_remote_publication"&&audit.provider_verification==="NOT VERIFIED"&&audit.automatic_provider_retry_authorized===false;
+}
+export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false,allowLegacyFbSentinel=false}={}){
  const r=entry?.row,b=r?.error_messages,f=entry?.record?.fields;
  if(!r||!b||Array.isArray(b)||!f||entry.record.id!==r.airtable_record_id||!id(r.airtable_record_id)||
     !profiles.has(entry.profileId)||entry.profileUuid!==r.content_profile_id||
@@ -75,7 +121,7 @@ export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false}={})
     remoteKeys.some(k=>has(f[k]??b[k]))||responseKeys.some(k=>!empty(f[k]??b[k]))||
     ["Publish_Locked_By","Publish_Locked_At","IG_Story_Locked_By","IG_Story_Locked_At"].some(k=>has(f[k]??b[k]))||
     b.SM_FB_Original_Photo_Stories_20261122||
-    (has(r.publish_next_retry_at)&&(!Number.isFinite(ms(r.publish_next_retry_at))||ms(r.publish_next_retry_at)>nowMs)))
+    (has(r.publish_next_retry_at)&&(!Number.isFinite(ms(r.publish_next_retry_at))||ms(r.publish_next_retry_at)>nowMs)&&!(allowLegacyFbSentinel&&historicalLegacyFbSentinel(r,entry.profileId))))
    return deny("historical_operation_requires_reconciliation");
  if(["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"].some(k=>{
    const value=f[k]??b[k];return has(value)&&(!Number.isFinite(ms(value))||ms(value)>=nowMs-HISTORICAL_RECENT_OPERATION_MS);
@@ -84,15 +130,35 @@ export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false}={})
    return deny("historical_media_not_ready");
  return {ok:true};
 }
+// #3159: exact original future clock, absent or matching with stale dispatch evidence.
+export const PREDUE_SCOPE="predue_canonical_future";
+export const PREDUE_PROOF_VERSION="3159-predue-qualification-v1",PREDUE_RECEIPT_VERSION="3159-predue-mae-v1",PREDUE_AUTHORIZATION="3159-prevention-owner-directive";
+export function isPreDueQualification(p){return p?.scope_source===PREDUE_SCOPE;}
+function preDueProofValid(p){
+ const b=p?.original_history,due=ms(p?.original_scheduled_at),checked=ms(p?.checked_at),approved=ms(p?.original_approval_at);
+ if(!isPreDueQualification(p)||p.version!==PREDUE_PROOF_VERSION||p.authorization_scope!==PREDUE_AUTHORIZATION||!Object.hasOwn(p,"original_studio_scheduled_at")||(p.original_studio_scheduled_at!==null&&
+    (typeof p.original_studio_scheduled_at!=="string"||ms(p.original_studio_scheduled_at)!==due))||
+    !b||typeof b!=="object"||Array.isArray(b)||b.SM_Factory_Supabase_Approval_Receipt!=null||
+    b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
+    !Number.isFinite(checked)||!Number.isFinite(due)||!Number.isFinite(approved)||approved>checked||
+    due<=checked+30*60000||due>checked+48*3600000||p.technical?.original_approved_revision!==true||
+    /^held until /i.test(String(b.Studio_Publish_Dispatch_Note||""))||
+    ["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At","Publish_Error_Stage","Publish_Error_Message","Manual_Completion_Status"].some(k=>has(b[k]))||
+    Object.entries(b).some(([k,v])=>/attempt_count$/i.test(k)&&has(v)&&!/^0+$/.test(String(v))))return false;
+ const d=b.Studio_Publish_Dispatch_At;
+ return (!has(d)||(Number.isFinite(ms(d))&&ms(d)<=checked-3600000))&&
+   (p.original_studio_scheduled_at===null||has(d));
+}
 export function historicalEvidence(entry,nowMs,{committed=false}={}){
- const safe=historicalSafety(entry,nowMs,{allowReleasedStoryRetry:!committed});if(!safe.ok)return safe;
+ const safe=historicalSafety(entry,nowMs,{allowReleasedStoryRetry:!committed,allowLegacyFbSentinel:!committed});if(!safe.ok)return safe;
  const r=entry.row,b=r.error_messages,p=b[HISTORICAL_PROOF],receipt=b[HISTORICAL_RECEIPT];
- if(!p||p.version!=="3096-historical-qualification-v1"||p.authorization_comment!==HISTORICAL_AUTHORIZATION||
+ const preventive=isPreDueQualification(p);
+ if(!p||(preventive?(p.version!==PREDUE_PROOF_VERSION||p.authorization_scope!==PREDUE_AUTHORIZATION):(p.version!=="3096-historical-qualification-v1"||p.authorization_comment!==HISTORICAL_AUTHORIZATION))||
     p.output_record_id!==r.airtable_record_id||p.profile_record_id!==entry.profileId||
     p.historical_nonpublication_proved!==false||p.provider_disposition!=="no_known_success_or_active_operation"||
     !/^[a-f0-9]{40}$/.test(p.source_commit||"")||!/^\d+$/.test(p.workflow_run||"")||
     !Number.isFinite(ms(p.checked_at))||ms(p.checked_at)>nowMs||
-    !Number.isFinite(ms(p.original_scheduled_at))||ms(p.original_scheduled_at)>=ms(p.checked_at)||
+    !Number.isFinite(ms(p.original_scheduled_at))||(isPreDueQualification(p)?!preDueProofValid(p):ms(p.original_scheduled_at)>=ms(p.checked_at))||
     !Number.isFinite(ms(p.original_approval_at))||ms(p.original_approval_at)>ms(p.original_scheduled_at)||
     (p.technical?.original_approved_revision!==true&&!ownerReviewedMediaValid(r,p))||p.technical?.full_decode!==true||
     p.technical?.geometry_duration_audio!==true||p.technical?.source_ownership!==true||
@@ -106,14 +172,17 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
  if(!historicalSame(bag,p.original_history))return deny("historical_attempt_history_changed");
  if(!committed){
    if(receipt||b.Studio_Overdue_MAE_Recovery_Receipt||b.SM_3159_Outage_MAE_Receipt||
-      ms(r.scheduled_post_date)!==ms(p.original_scheduled_at)||ms(r.scheduled_post_date)>=nowMs||
+      ms(r.scheduled_post_date)!==ms(p.original_scheduled_at)||
+      (isPreDueQualification(p)?((p.original_studio_scheduled_at===null?r.studio_scheduled_at!==null:ms(r.studio_scheduled_at)!==ms(p.original_studio_scheduled_at))||r.publish_hold_set_at||r.publish_hold_released_at||
+        ms(r.scheduled_post_date)<=nowMs+10*60000):ms(r.scheduled_post_date)>=nowMs)||
       nowMs-ms(p.checked_at)>24*3600000)return deny("historical_original_slot_or_audit_expired");
    return {ok:true,proof:p};
  }
- if(receipt?.version!=="3096-historical-mae-v1"||receipt.state!=="committed"||
-    receipt.authorization_comment!==HISTORICAL_AUTHORIZATION||receipt.output_record_id!==r.airtable_record_id||
+ if((preventive?(receipt?.version!==PREDUE_RECEIPT_VERSION||receipt.authorization_scope!==PREDUE_AUTHORIZATION):(receipt?.version!=="3096-historical-mae-v1"||receipt.authorization_comment!==HISTORICAL_AUTHORIZATION))||receipt.state!=="committed"||
+    receipt.output_record_id!==r.airtable_record_id||
     receipt.profile_record_id!==entry.profileId||receipt.platform!==r.platform||receipt.output_type!==r.platform_output_type||
     receipt.qualification_run!==p.workflow_run||receipt.qualification_commit!==p.source_commit||
+    (preventive&&(receipt.scope_source!==PREDUE_SCOPE||ms(receipt.planned_at)>=ms(p.original_scheduled_at)-10*60000||ms(receipt.scheduled_for)<ms(p.original_scheduled_at)))||
     ms(receipt.original_scheduled_at)!==ms(p.original_scheduled_at)||receipt.original_approval_at!==p.original_approval_at||
     !has(receipt.reservation_id)||!has(receipt.owner_operation_id)||
     !Number.isSafeInteger(receipt.fencing_generation)||receipt.fencing_generation<1||
@@ -125,6 +194,63 @@ export function historicalEvidence(entry,nowMs,{committed=false}={}){
    return deny("historical_mae_commit_unverified");
  return {ok:true,proof:p,receipt};
 }
+// A recent occupancy is only a candidate for same-slot repair. The durable
+// authority must prove the full prior committed ledger atomically at acquire.
+export function preduePriorReservation(entry,status){
+ const r=entry?.row, lane=status?.lane;
+ if(!r||status?.ok!==true||status.schema!=="studio.schedule-reservation-lane.1"||
+    status.bypass||status.quarantine||status.lock?.owner_operation_id||
+    lane?.content_profile_id!==entry.profileId||lane.platform!==String(r.platform).toLowerCase()||
+    !Array.isArray(status.recent_reservations))return deny("predue_existing_or_unverified_reservation");
+ const hits=status.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
+ const active=status.active_reservation;
+ if(hits.length===0)return active?.platform_output_record_id===r.airtable_record_id?
+    deny("predue_existing_or_unverified_reservation"):{ok:true,prior:null};
+ const p=hits[0];
+ if(hits.length!==1||!Number.isSafeInteger(p.fencing_generation)||p.fencing_generation<1||
+    typeof p.reservation_id!=="string"||!p.reservation_id.startsWith(r.airtable_record_id+"::")||
+    p.reservation_id===scheduleReservationId(r.airtable_record_id,"predue-mae-3159:"+r.airtable_record_id+":"+String(r.scheduled_post_date))||
+    !priorReservationOutputTypeMatches(lane.platform,p.output_type,r.platform_output_type)||p.content_item_id!==r.content_item_airtable_id||
+    !p.content_item_id||ms(p.scheduled_iso)!==ms(r.scheduled_post_date)||!Number.isFinite(ms(p.committed_timestamp))||
+    (active?.platform_output_record_id===r.airtable_record_id&&
+      (active.reservation_id!==p.reservation_id||active.committed!==true)))
+   return deny("predue_existing_or_unverified_reservation");
+ return {ok:true,prior:{reservation_id:p.reservation_id,fencing_generation:p.fencing_generation,
+   scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp,...(p.output_type!==r.platform_output_type?{prior_output_type:p.output_type}:{})}};
+}
+function originalPriorityWindow(msValue,zone){
+ const p=maeZonedDateTimeParts(new Date(msValue),zone),minute=p.hour*60+p.minute;
+ const minutes=s=>{const [h,m]=s.split(":").map(Number);return h*60+m;};
+ return MAE_PRIORITY_SCHEDULE_WINDOWS.some(w=>{const [from,to]=w.split("-").map(minutes);return minute>=from&&minute<=to;});
+}
+// These approved legacy companion Stories explicitly require their main post.
+// Read the matching main from canonical Supabase under the same platform lane.
+// A reservation can follow the main slot; it is not proof of the public link.
+const historicalCompanionScope=new Map([
+ ["recZgLcR5l5kRyfCQ",["recNq5PSnwtUw4JPU","Instagram","recOn3KJSaUJ9EsJH"]],
+ ["recbqWwoSW5uJx2BK",["recwtxxtozS2m7Fhe","Facebook","recOn3KJSaUJ9EsJH"]],
+ ["recEKHTkZGNeZcPQl",["recdWF4TeFQjPui5U","Instagram","recKaL0AZjd9ykK1r"]]
+]);
+export function historicalCompanionMainId(row){return historicalCompanionScope.get(row?.airtable_record_id)?.[0]||null;}
+export function historicalCompanionFloor(row,main,nowMs){
+ const s=historicalCompanionScope.get(row?.airtable_record_id);
+ if(!s)return {ok:true,minimumMs:nowMs};
+ if(row.platform!==s[1]||row.platform_output_type!==s[1]+" Story"||row.content_item_airtable_id!==s[2]||
+    !String(row.error_messages?.Output_Notes||"").includes("After the matching "+s[1]+" main post is live, attach that post URL as the Story link.")||
+    main?.airtable_record_id!==s[0]||main.platform!==s[1]||main.platform_output_type!==s[1]+" Reel"||
+    main.content_item_airtable_id!==s[2]||main.content_profile_id!==row.content_profile_id)
+   return deny("historical_companion_main_identity_unverified");
+ if(main.published_at&&main.platform_post_url&&main.publish_status==="Published"&&Number.isFinite(ms(main.published_at)))
+   return {ok:true,minimumMs:Math.max(nowMs,ms(main.published_at)+600000)};
+ if(main.published_at||main.platform_post_url||main.review_status!=="Approved"||main.output_status!=="Approved for Publishing"||
+    main.do_not_publish!==false||main.auto_publish_enabled!==true||main.publish_hold_reason||
+    !["Ready to Schedule","Ready to Publish"].includes(main.publish_status)||
+    !Number.isFinite(ms(main.scheduled_post_date))||ms(main.scheduled_post_date)<=nowMs||
+    ms(main.scheduled_post_date)!==ms(main.studio_scheduled_at))
+   return deny("historical_companion_main_future_slot_unverified");
+ return {ok:true,minimumMs:Math.max(nowMs,ms(main.scheduled_post_date)+600000)};
+}
+
 export function planHistoricalMae(entry,ctx){
  const e=historicalEvidence(entry,ctx?.nowMs);if(!e.ok)return e;
  const {nowMs,timeZone,horizonDays,laneOccupiedMs,platformOccupiedMs,occupancyComplete}=ctx;
@@ -132,14 +258,28 @@ export function planHistoricalMae(entry,ctx){
     [...laneOccupiedMs,...platformOccupiedMs].some(t=>!Number.isFinite(t))||
     timeZone!==maeNormalizeTimeZone(timeZone)||horizonDays!==maeNormalizeHorizonDays(horizonDays))
    return deny("historical_schedule_context_required");
- const pick=maeScheduleNextSlot({now:new Date(nowMs),timeZone,horizonDays,laneOccupiedMs,platformOccupiedMs,
+ const preventive=isPreDueQualification(e.proof), original=ms(e.proof.original_scheduled_at);
+ // The caller has already validated the active shared MAE horizon (1–90).
+ const horizon=horizonDays;
+ const companion=historicalCompanionFloor(entry.row,ctx.companionMain,nowMs);if(!companion.ok)return companion;
+ const planningNow=Math.max(nowMs,companion.minimumMs);
+ // Reserve the original slot only with sufficient lead and no competing occupancy.
+ const keep=preventive&&original>nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS&&
+   original<=nowMs+horizon*86400000&&(ctx.priorReservationVerified===true||originalPriorityWindow(original,timeZone))&&
+   !maeIsBlackoutLocalTime(original,timeZone)&&!maeScheduleConflicts(original,platformOccupiedMs)&&
+   !maeScheduleConflicts(original,laneOccupiedMs);
+ // Existing committed occupancy may only be repaired in place; never move it.
+ if(preventive&&ctx.priorReservationVerified===true&&!keep)return deny("predue_prior_slot_conflict_or_expired");
+ const pick=keep?{ok:true,iso:new Date(original).toISOString()}:maeScheduleNextSlot({now:new Date(preventive?Math.max(planningNow,original-HISTORICAL_MAE_RECOVERY_LEAD_MS):planningNow),timeZone,horizonDays:horizon,laneOccupiedMs,platformOccupiedMs,
    leadMs:HISTORICAL_MAE_RECOVERY_LEAD_MS});
- if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS)return deny("historical_no_future_mae_capacity");
- return {ok:true,scheduled_for:pick.iso,receipt:{version:"3096-historical-mae-v1",authorization_comment:HISTORICAL_AUTHORIZATION,
+ if(!pick.ok||ms(pick.iso)<=nowMs+HISTORICAL_MAE_RECOVERY_LEAD_MS||ms(pick.iso)<companion.minimumMs||(historicalCompanionMainId(entry.row)&&ms(pick.iso)>nowMs+horizon*86400000)||
+   (preventive&&(ms(pick.iso)<original||ms(pick.iso)>nowMs+horizon*86400000)))return deny("historical_no_future_mae_capacity");
+ return {ok:true,scheduled_for:pick.iso,receipt:{...(preventive?{version:PREDUE_RECEIPT_VERSION,authorization_scope:PREDUE_AUTHORIZATION}:{version:"3096-historical-mae-v1",authorization_comment:HISTORICAL_AUTHORIZATION}),
    output_record_id:entry.row.airtable_record_id,profile_record_id:entry.profileId,platform:entry.row.platform,
    output_type:entry.row.platform_output_type,original_scheduled_at:e.proof.original_scheduled_at,
    original_approval_at:e.proof.original_approval_at,qualification_run:e.proof.workflow_run,qualification_commit:e.proof.source_commit,
-   planned_at:new Date(nowMs).toISOString(),scheduled_for:pick.iso,time_zone:timeZone,historical_nonpublication_proved:false}};
+   planned_at:new Date(nowMs).toISOString(),scheduled_for:pick.iso,time_zone:timeZone,historical_nonpublication_proved:false,
+   ...(preventive?{scope_source:PREDUE_SCOPE}:{})}};
 }
 export function historicalLedgerMatches(entry,lane,receipt){
  if(!receipt||receipt.reservation_id!==scheduleReservationId(entry.row.airtable_record_id,receipt.owner_operation_id)||lane?.ok!==true||lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||

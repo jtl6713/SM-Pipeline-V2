@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey,originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey,freshVideoTickBudget,originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 const at=Date.parse("2026-11-29T08:33:00Z"),due="2026-11-29T08:31:00Z",id="recAAAAAAAAAAAAAA",profile="recBBBBBBBBBBBBBB",parent="recDDDDDDDDDDDDDD";
 function fixture(){
@@ -78,7 +78,7 @@ test("Instagram Story uses only the normal native AP1-IGS route",()=>{
   e.record.fields.IG_Story_Container_ID="123456789";
   assert.equal(freshVideoEntryGate(e,at).ok,false);
 });
-test("three distinct canonical profile/platform lanes use a shared immutable primary and two supplemental slots",async()=>{
+test("four distinct canonical profile/platform lanes use a shared immutable primary and three supplemental slots",async()=>{
   const h=harness(),ids=[id,"recEEEEEEEEEEEEEE","recFFFFFFFFFFFFFF","recGGGGGGGGGGGGGG"];
   const entries=ids.map((rid,i)=>{
     const e=fixture(); e.row.airtable_record_id=rid;e.record.id=rid;
@@ -90,10 +90,18 @@ test("three distinct canonical profile/platform lanes use a shared immutable pri
   h.deps.rest=async()=>ids.map(airtable_record_id=>({airtable_record_id}));
   h.deps.read=async rid=>entries.find(e=>e.row.airtable_record_id===rid);
   h.deps.reservation=async e=>{const l=lane();l.lane.content_profile_id=e.profileId;l.recent_reservations[0].platform_output_record_id=e.row.airtable_record_id;return l;};
+  assert.equal(freshVideoTickBudget(h.env),4);
   for(let i=0;i<3;i++)assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
-  assert.equal(h.calls(),3);
+  h.env.STUDIO_3159_VIDEO_FOURTH_SLOT_DISABLED="true";
+  assert.equal(freshVideoTickBudget(h.env),3);
   assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"budget_used");
-  for(let i=0;i<3;i++)assert.ok(h.storage.has(freshVideoTickKey(Math.floor(at/300000),i)));
+  assert.equal(h.calls(),3);
+  delete h.env.STUDIO_3159_VIDEO_FOURTH_SLOT_DISABLED;
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+  assert.equal(h.calls(),4);
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"budget_used");
+  for(let i=0;i<4;i++)assert.ok(h.storage.has(freshVideoTickKey(Math.floor(at/300000),i)));
+  assert.throws(()=>freshVideoTickKey(Math.floor(at/300000),4));
 });
 
 test("older exact Factory receipt may use canonical slot only when no conflicting ledger state",()=>{
@@ -223,4 +231,68 @@ test("#3466 ordinary TikTok video uses the normal fifteen-minute lead without hi
   assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
   assert.equal(h.calls(),1);
   await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(h.calls(),1);
+});
+
+test("3096 durable due admission is exclusively new authenticated original-schedule non-TikTok first-send",()=>{
+ const e=fixture(),a=e.record.fields.SM_Factory_Supabase_Approval_Receipt,d=Date.parse(due);
+ a.approved_at="2026-11-29T06:30:00Z";
+ for(const offset of [0,300000,1799999,1800000,86400000,7*86400000])assert.equal(freshVideoEntryGate(e,d+offset).ordinaryVideo,true);
+ assert.equal(freshVideoEntryGate(e,d-1).ok,false);
+ const mutate=[
+   e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-28T14:00:00Z",
+   e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.actor_provenance=null,
+   e=>e.record.fields.SM_3159_Outage_MAE_Receipt={state:"committed"},
+   e=>e.record.fields.Studio_3096_Historical_Qualification={},
+   e=>e.record.fields.Studio_Publish_Dispatch_Count=1,
+   e=>e.record.fields.Studio_Publish_Dispatch_Note="overdue-rescue: graph_failed",
+   e=>e.record.fields.Publish_Attempt_Count=1,
+   e=>e.record.fields.Platform_Post_ID="already-sent",
+   e=>e.row.publish_hold_reason="owner hold",
+   e=>e.row.publish_hold_reason="Music duration not verified; repair before rendering.",
+   e=>e.row.studio_scheduled_at="2026-11-29T08:32:00Z",
+ ];
+ for(const change of mutate){const x=structuredClone(e);change(x);assert.equal(freshVideoEntryGate(x,d+600000).ok,false);}
+});
+test("3159 ordinary grace discovery preserves normal due priority, immutable initial fence, rollback and exact lane",async()=>{
+ const e=fixture(),late=Date.parse(due)+2*86400000;
+ e.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-29T06:30:00Z";
+ const h=harness();h.deps.now=()=>late;h.deps.read=async()=>e;
+ const queries=[];
+ h.deps.rest=async query=>{queries.push(query);return query.includes("actor_provenance=eq.authenticated_factory_submission")?[{airtable_record_id:id}]:[];};
+ assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).ordinary_grace,true);
+ assert.equal(queries.length,3);assert.equal(h.calls(),1);
+ assert.ok(queries[2].includes("Studio_3096_Historical_MAE_Receipt->>state=eq.committed"));
+ assert.ok(queries[2].includes("scheduled_post_date=gte."));
+ assert.ok(queries[2].includes("studio_scheduled_at=not.is.null"));
+ assert.ok(queries[2].endsWith("&limit=20"));
+ assert.ok(queries[1].includes("Studio_Publish_Dispatch_Count.eq.0"));
+ assert.ok(queries[1].includes("publish_hold_reason=is.null"));
+ assert.ok(queries[2].includes("publish_hold_reason=is.null"));
+ assert.ok(!queries[1].includes("Music%20duration"));
+ assert.ok(!queries[2].includes("Music%20duration"));
+ assert.ok(queries[1].includes("Studio_Publish_Dispatch_Note.is.null"));
+ assert.ok(!queries[1].includes(encodeURIComponent(new Date(late-1800000).toISOString())));
+ assert.ok(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"));
+ await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(h.calls(),1);
+ const k=harness();k.deps.now=()=>late;k.deps.read=async()=>e;k.env.STUDIO_3159_ORDINARY_GRACE_DISABLED="true";
+ assert.equal((await runStagedFreshVideoPublish(k.env,k.deps)).status,"no_eligible_fresh_video");
+ assert.equal(k.calls(),0);assert.equal(k.storage.size,0);
+ const j=harness();j.deps.now=()=>late;j.deps.read=async()=>e;j.deps.reservation=async()=>({...lane(),recent_reservations:[]});
+ assert.equal((await runStagedFreshVideoPublish(j.env,j.deps)).status,"no_eligible_fresh_video");
+ assert.equal(j.calls(),0);
+});
+
+test("#3096 lease contention and failed candidate reads do not starve untouched video",async()=>{
+ const h=harness(),bad="recEEEEEEEEEEEEEE",busy="recFFFFFFFFFFFFFF";
+ h.deps.rest=async()=>[busy,bad,id].map(airtable_record_id=>({airtable_record_id}));
+ h.deps.lock=async(rid,fn)=>{if(rid===busy)throw Object.assign(Error("busy"),{code:"OUTPUT_APPROVAL_LOCK_BUSY"});return fn();};
+ h.deps.read=async rid=>{if(rid===bad)throw Error("unavailable");return fixture();};
+ assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+ assert.equal(h.calls(),1);assert.equal(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+bad+".json"),false);
+});
+test("#3096 never enter fresh video dispatch with any recorded dispatch note or counter",async()=>{
+ for(const fields of [{Studio_Publish_Dispatch_Count:1},{Studio_Publish_Dispatch_Note:"held until "+due},{Studio_Publish_Dispatch_At:due}]){
+  const h=harness();h.deps.read=async()=>{const e=fixture();Object.assign(e.record.fields,fields);return e;};
+  const result=await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(result.status,"no_eligible_fresh_video");assert.equal(result.deferrals[0].reason,"prior_attempt_or_dispatch_note");assert.equal(h.calls(),0);assert.equal(h.storage.size,0);
+ }
 });

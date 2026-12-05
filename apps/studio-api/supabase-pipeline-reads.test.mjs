@@ -1431,7 +1431,7 @@ test("desk heal candidate lists read Supabase and keep the note bag", async () =
     assert.match(staleAudit, /observed\.id\)/);
     const worker = readStudioWorkerSource();
     for (const marker of [
-      "stale_rfr", "phantom_rerender", "live_failed", "ttd0_blank_draft",
+      "stale_rfr", "phantom_rerender", "live_failed",
       "ttd_processing_missing_id", "tiktok_wiped_approval",
       "native_photo", "ig_too_many", "ig_verify_race", "ig_poll_failure", "ig_rate_limit",
       "fb_story_evidenced", "fb_note_recovery",
@@ -1441,6 +1441,19 @@ test("desk heal candidate lists read Supabase and keep the note bag", async () =
     for (const marker of ["fb_story_remote", "fb_preapproval", "failed_status"]) {
       assert.match(worker, new RegExp(`studioScanDeskHealOutputs\\(env, "${marker}"`));
     }
+    // #3466: the direct Supabase-only receipt-backed adapter replaces the
+    // old generic desk candidate reader and counter-reset shortcut.
+    const routeRepair = worker.slice(
+      worker.indexOf("async function studioHealTtd0RouteBlankDraft"),
+      worker.indexOf("async function studioHealTtdProcessingMissingPublishId"),
+    );
+    assert.ok(routeRepair.length > 0);
+    assert.match(routeRepair, /studioWriteSource\(env\) !== "supabase"/);
+    assert.match(routeRepair, /supabaseRest\(env, "platform_outputs\?/);
+    assert.match(routeRepair, /Publish_Error_Stage=in\.\(TTD0_ROUTE,TTD0_ASSETS\)/);
+    assert.match(routeRepair, /SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package=not\.is\.null/);
+    assert.match(routeRepair, /repairApprovedPhotoRoute\(env, row\.airtable_record_id\)/);
+    assert.doesNotMatch(routeRepair, /studioListDeskHealOutputs|listRecords\(|airtableFetch\(|Studio_Publish_Dispatch_Count\s*:|studioPulseTtd/);
     const native = worker.slice(
       worker.indexOf("async function studioHealNativePhotoReviewStrands"),
       worker.indexOf("async function studioHealAwaitingApprovalStaleRfr"),

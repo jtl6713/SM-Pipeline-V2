@@ -37,6 +37,7 @@ on:
     branches: [main]
     paths:
       - 'deploy/cloudflare-worker-production.txt'
+      - 'deploy/mae-profile-wave-3159.json'
       - 'deploy/quality-native-rebuild-canary.json'
       - 'deploy/issue2593-ferry-typed-resume.txt'
       - 'deploy/issue2532-owner-global-prompt.txt'
@@ -101,6 +102,19 @@ jobs:
           test "$snapshot_code" = "401"
           jq -e '.error=="Invalid pipeline secret"' /tmp/governor-snapshot-denied.json >/dev/null
           echo 'qa_runner_workload_snapshot_live_and_auth_gated=PASS'
+      - name: Verify existing photo override Runner routes before dependent Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq '0.6.1129-existing-photo-override' apps/studio-web/index.html; then exit 0; fi
+          review=$(curl -sS --max-time 20 -o /tmp/overlay-review-denied.json -w '%{http_code}' 'https://pipeline.chicagoshining.com/jobs/studio-existing-photo-review/fixtureNotARealDriveId')
+          prepare=$(curl -sS --max-time 20 -o /tmp/overlay-prepare-denied.json -w '%{http_code}' -X POST 'https://pipeline.chicagoshining.com/jobs/studio-existing-photo-overlay' -H 'Content-Type: application/json' --data '{}')
+          test "$review" = 401
+          test "$prepare" = 401
+          jq -e '.error=="Invalid pipeline secret"' /tmp/overlay-review-denied.json /tmp/overlay-prepare-denied.json >/dev/null
+          node --test apps/studio-api/existing-photo-overlay-override.test.mjs apps/studio-api/idea-library-restriction-display.test.mjs
+          echo 'existing_photo_runner_auth_gate=PASS'
+
       - name: Verify exact Quality Agent runner route and focused tests
         shell: bash
         run: |
@@ -200,6 +214,7 @@ jobs:
           node --test apps/studio-api/profiles-overview-force-refresh-contract.test.mjs
           node --test apps/studio-api/overview-dispatch-counts.test.mjs
           PYTHONPATH=repair/scripts python -m unittest studio_api_binding_contract_test studio_api_rollback_lifecycle_test
+          node --test apps/studio-api/historical-backlog-mae.test.mjs
           node --test apps/studio-api/profile-summary-controller.test.mjs apps/studio-api/profile-summary-classification.test.mjs
           node --check apps/studio-api/schedule-reservation-authority.mjs
           node --check apps/studio-api/schedule-reservation-transaction.mjs
@@ -374,6 +389,8 @@ jobs:
           module.assert_global_factory_binding_tuple(active_vars,'Predeploy Worker',allow_absent=True)
           historical=json.loads(Path('deploy/historical-mae-3096.json').read_text())
           active_vars.update(module.historical_mae_manifest_values(historical))
+          wave=module.validate_mae_profile_wave_release(json.loads(Path('deploy/mae-profile-wave-3159.json').read_text()),Path('apps/studio-api/overdue-mae-recovery.mjs').read_text())
+          print('mae_profile_wave_source_trial_requested='+str(wave).lower()+'; no new binding')
           idea_mode_release=module.validate_idea_mode_release(json.loads(Path('deploy/idea-mode-transition-3334.json').read_text()),Path('apps/studio-api/production-mode-capture.mjs').read_text())
           print('existing_idea_mode_source_release='+str(idea_mode_release).lower()+'; no new binding')
           active_vars.update(factory_vars)
@@ -634,7 +651,7 @@ jobs:
               raise SystemExit('Worker lost or changed a predeploy binding type')
           prior_plain=json.loads(Path('/tmp/active-plain-vars.json').read_text())
           after_plain={str(b['name']):str(b['text']) for b in bindings if b.get('type')=='plain_text' and 'text' in b}
-          from studio_api_binding_contract import global_factory_manifest_values, assert_global_factory_binding_tuple, historical_mae_manifest_values, validate_idea_mode_release
+          from studio_api_binding_contract import global_factory_manifest_values, assert_global_factory_binding_tuple, historical_mae_manifest_values, validate_mae_profile_wave_release, validate_idea_mode_release
           rollout=json.loads(Path('deploy/factory-batch-production-rollout.json').read_text())
           visual_rollout=json.loads(Path('deploy/visual-voiceover-production-rollout.json').read_text())
           expected={
@@ -651,6 +668,9 @@ jobs:
               if after_plain.get(name)!=prior_plain.get(name):
                   raise SystemExit('Unexpected canary runtime binding change: '+name)
           expected.update(historical_mae_manifest_values(json.loads(Path('deploy/historical-mae-3096.json').read_text())))
+          validate_mae_profile_wave_release(json.loads(Path('deploy/mae-profile-wave-3159.json').read_text()),Path('apps/studio-api/overdue-mae-recovery.mjs').read_text())
+          if 'STUDIO_3159_MAE_PROFILE_WAVE_ENABLED' in after_plain:
+              raise SystemExit('MAE source release unexpectedly consumed a binding')
           validate_idea_mode_release(json.loads(Path('deploy/idea-mode-transition-3334.json').read_text()),Path('apps/studio-api/production-mode-capture.mjs').read_text())
           expected['STUDIO_HOME_PROFILE_SUMMARY_READS']='false'
           expected['STUDIO_REFILL_PROFILE_SUMMARY_READS']='false'
@@ -755,6 +775,15 @@ jobs:
               return value.replace(b'\r\n', b'\n')
           repo = Path('apps/studio-api/worker.js').read_bytes()
           live = out.read_bytes()
+          import json
+          manifest=json.loads(Path('deploy/mae-profile-wave-3159.json').read_text())
+          state='on' if manifest['enabled'] else 'off'
+          other='off' if manifest['enabled'] else 'on'
+          wanted=('3159-mae-profile-wave-trial-'+state+'-v1').encode()
+          unwanted=('3159-mae-profile-wave-trial-'+other+'-v1').encode()
+          if wanted not in live or unwanted in live:
+              raise SystemExit('MAE profile wave source release marker not verified in active bundle')
+          print('mae_profile_wave_active_source_verified='+state)
           if norm(repo) == norm(live):
               print('active_source_byte_match=PASS')
           else:
@@ -835,6 +864,7 @@ jobs:
               const qualityFacebookPreview = url.pathname === "/$TOKEN/quality-facebook-preview";
               const previewOutputId = String(url.searchParams.get("output_id") || "");
               if (qualityFacebookPreview && !/^rec[A-Za-z0-9]+$/.test(previewOutputId)) return new Response("Invalid output", {status:400});
+              const genevaPicker = url.pathname === "/$TOKEN/geneva-picker-3780" && request.method === "GET";
               const ideaModeCapability = url.pathname === "/$TOKEN/idea-mode-capability" && request.method === "GET";
               const overview = url.pathname === "/$TOKEN/overview";
               const overviewRefresh = url.pathname === "/$TOKEN/overview-refresh";
@@ -842,9 +872,10 @@ jobs:
               const readyProductionDiagnostic = url.pathname === "/$TOKEN/ready-production-diagnostic";
               const summary = url.pathname === "/$TOKEN/summary";
               const summaryReconcile = url.pathname === "/$TOKEN/summary-reconcile";
-              if (url.pathname !== "/$TOKEN" && !ideaModeCapability && !factoryStatus && !factoryDesk && !pilsenPreview && !chicagoCanary && !globalCanary && !failedOutputCensus && !qualityFacebookPreview && !overview && !overviewRefresh && !overviewStatus && !readyProductionDiagnostic && !summary && !summaryReconcile && !reviewSessions && !reviewQueue && !scriptedFeedbackProbe && !qaCatalog && !qaRuns && !qaUnauthenticated && !qaNativeRun && !qaWorkload) return new Response("Not found", {status:404});
+              if (url.pathname !== "/$TOKEN" && !genevaPicker && !ideaModeCapability && !factoryStatus && !factoryDesk && !pilsenPreview && !chicagoCanary && !globalCanary && !failedOutputCensus && !qualityFacebookPreview && !overview && !overviewRefresh && !overviewStatus && !readyProductionDiagnostic && !summary && !summaryReconcile && !reviewSessions && !reviewQueue && !scriptedFeedbackProbe && !qaCatalog && !qaRuns && !qaUnauthenticated && !qaNativeRun && !qaWorkload) return new Response("Not found", {status:404});
               const generation = String(url.searchParams.get("generation") || "");
-              const path = ideaModeCapability ? "/api/production-mode/capabilities"
+              const path = genevaPicker ? "/api/ideas/rec9892fa65d1ab7e/library-suggestions?q=Geneva&include=video&candidate_only=1"
+                : ideaModeCapability ? "/api/production-mode/capabilities"
                 : qaWorkload ? "/api/admin/qa/workload"
                 : qaNativeRun ? "/api/admin/qa/quality-native-repair/run"
                 : qaCatalog || qaUnauthenticated ? "/api/admin/qa/catalog"
@@ -885,6 +916,43 @@ jobs:
                   : ((overviewRefresh || summaryReconcile) ? "{}" : undefined),
               });
               const response = await env.STUDIO_API.fetch(internal);
+              if (genevaPicker) {
+                const d=await response.json().catch(()=>({}));
+                const matches=Array.isArray(d.matches)?d.matches:[];
+                const restricted=Array.isArray(d.restricted)?d.restricted:[];
+                const expected={"reckqZvBihxyeGv8J":"Geneva Illinois 01.JPG","reccdK6BiRZy6586i":"Geneva Illinois 03.WEBP"};
+                const reviewable=Object.entries(expected).every(([id,name])=>restricted.some(x=>x.name===name&&x.override_asset_id===id&&x.override_revision));
+                const selectableNames=matches.map(x=>x.name);
+                const six=[2,4,5,6,7,8].every(n=>selectableNames.some(name=>String(name).toLowerCase().startsWith("geneva illinois 0"+n+".")));
+                const noRestrictedSelected=matches.every(x=>!Object.hasOwn(expected,x.id));
+                const previews=[];
+                if(reviewable){
+                  for(const id of Object.keys(expected)){
+                    const preview=await env.STUDIO_API.fetch(new Request("https://studio.chicagoshining.com/api/ideas/rec9892fa65d1ab7e/library-overlay-override/"+id,{headers}));
+                    const mime=preview.headers.get("Content-Type")||"";
+                    const image=mime.startsWith("image/");
+                    let failure="none";
+                    let size=0;
+                    if(image){size=(await preview.arrayBuffer()).byteLength;}
+                    else {
+                      const data=await preview.json().catch(()=>({}));
+                      const message=String(data.error||data.message||"");
+                      const runner=/^Private original could not be verified \(Runner HTTP ([1-5][0-9][0-9])\)$/.exec(message);
+                      failure=runner?"runner_http_"+runner[1]:({
+                        "Protected original review is unavailable":"runner_configuration",
+                        "Existing photo override requires canonical Supabase storage":"canonical_configuration",
+                        "Existing photo override could not be confirmed":"unexpected_review_error",
+                        "Original size changed or exceeds limit":"source_size",
+                        "Original is not a supported photo":"source_mime",
+                        "Reopen this Idea before reviewing its media":"idea_state",
+                        "This asset does not have an overrideable overlay-only hold":"hold_state"
+                      }[message]||"unclassified");
+                    }
+                    previews.push({http:preview.status,image,nonempty:size>0,failure});
+                  }
+                }
+                return Response.json({http:response.status,ok:d.ok===true,selectable:matches.length,restricted:restricted.length,reviewable,six,noRestrictedSelected,previews},{headers:{"Cache-Control":"no-store"}});
+              }
               if (pilsenPreview) {
                 const d=await response.json().catch(()=>({}));
                 const slides=Array.isArray(d.slides)?d.slides:[];
@@ -980,6 +1048,23 @@ jobs:
               echo "global_production_mode_live_capabilities=PASS"
             fi
           fi
+
+      - name: Verify live Geneva eight-result owner picker and private reviews
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BEFORE_SHA"
+          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-03 UTC — #3780 verified Geneva owner override release' >/dev/null; then exit 0; fi
+          SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain.json)
+          TOKEN=$(cat /tmp/verify-token.txt)
+          BASE="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN"
+          curl -fsS --max-time 100 "$BASE/geneva-picker-3780" -o /tmp/geneva-picker-proof.json
+          jq -c . /tmp/geneva-picker-proof.json
+          jq -e '.http==200 and .ok and .selectable==6 and .restricted==2 and .six and .reviewable and .noRestrictedSelected and (.previews|length)==2 and all(.previews[]; .http==200 and .image and .nonempty)' /tmp/geneva-picker-proof.json >/dev/null
+          echo 'LIVE_GENEVA_8_RESULTS_BOTH_OWNER_REVIEWS=PASS'
 
       - name: Verify exact live Pilsen TikTok Creative photo package through authenticated service binding
         if: github.event_name == 'push'

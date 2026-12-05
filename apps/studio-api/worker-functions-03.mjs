@@ -6,7 +6,7 @@ import {factorySupabaseApprovalRows} from "./factory-supabase-approval.mjs";
 import { commitCandidateMedia, candidateUploadEligible } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutagePublishBlock } from "./windows-outage-control.mjs";
-import { freshVideoEntryGate, freshVideoRecordGate, freshVideoReservationMatches, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, ordinaryTikTokTickKey, FRESH_VIDEO_MAX_PER_TICK } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate, freshVideoRecordGate, freshVideoReservationMatches, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, ordinaryTikTokTickKey, freshVideoTickBudget } from "./staged-fresh-video-policy.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
 import {
   airtableAiClassification,
@@ -1872,6 +1872,32 @@ export async function listOutputScheduleGrid(request, env, url, authorization) {
   }
   if (endMs - startMs > 8 * 24 * 60 * 60 * 1000) {
     throw new HttpError(400, "Schedule grid range cannot exceed 8 days");
+  }
+
+  // The explicit calendar workspace must never consult the retired Airtable
+  // fallback, including on refresh or after a manual schedule change.
+  if (String(url.searchParams.get("source") || "").trim().toLowerCase() === "supabase") {
+    const read = async () => {
+      const grid = await listSupabaseScheduleGrid(env, {
+        profileAirtableId: profile.id,
+        startIso: new Date(startMs - 1000).toISOString(),
+        endIso: new Date(endMs).toISOString(),
+        strict: true,
+      });
+      if (grid.profileMissing) throw new HttpError(503, "Supabase calendar profile unavailable");
+      return {
+        ok: true,
+        start: new Date(startMs).toISOString(),
+        end: new Date(endMs).toISOString(),
+        records: grid.records,
+        profile: mapStudioContentProfile(profile),
+        read_source: "supabase",
+      };
+    };
+    const fresh = ["1", "true", "yes"].includes(String(url.searchParams.get("fresh") || "").trim().toLowerCase());
+    const body = fresh ? await read()
+      : await studioReadCoalesce(`schedule-grid-supabase:${profile.id}:${startMs}:${endMs}`, 25000, read);
+    return respond(request, env, body);
   }
 
   // fresh=1 (UI during schedule regen) bypasses Supabase + coalesce so the calendar
@@ -10047,8 +10073,14 @@ export function phase6CreativeHandoffStatus(record, slides = []) {
   const pendingVoice = phase6PendingVoicePrepSlides(slides);
   const voiceFailures = (Array.isArray(slides) ? slides : []).filter((slide) => /fail|error/i.test(String(slide?.voiceover?.status || "")));
   const renderError = renderStatus === "Failed" ? String(f(record, "Remotion_Error_Message") || "Render failed") : null;
-  const finalError = String(f(record, "Final_File_Error_Message") || "").trim() || null;
   const currentRender = phase6CurrentRenderStartedAfterReview(record);
+  // A previous renderer failure is historical after a new review revision is queued.
+  // Only attribute a finalization error to this attempt after it actually starts.
+  const rawFinalError = String(f(record, "Final_File_Error_Message") || "").trim() || null;
+  const finalError = renderStatus !== "Ready for Render"
+    && renderStatus !== "Waiting in Render Queue"
+    && (renderStatus === "Failed" || currentRender || renderStatus === "Rendered")
+    ? rawFinalError : null;
   const currentFinal = phase6CurrentFinalFileAfterReview(record);
   const renderComplete = previewReady || (renderStatus === "Rendered" && currentRender);
   const finalComplete = previewReady || (renderComplete && storageStatus === "Uploaded" && Boolean(f(record, "Final_File_URL")) && currentFinal);
@@ -14617,7 +14649,8 @@ export async function studioDispatchOutageFreshVideo(env, entry, marker) {
   // reservation-bound package, Python route and both durable claims.
   const gate=freshVideoEntryGate(entry,Date.now());
   const budgetIndex=marker?.budget_index??0;
-  if(!Number.isInteger(budgetIndex)||budgetIndex<0||budgetIndex>=FRESH_VIDEO_MAX_PER_TICK||!gate.ok||!env.STUDIO_MEDIA||(!gate.ordinaryTiktok&&env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true")||
+  if(!Number.isInteger(budgetIndex)||budgetIndex<0||budgetIndex>=freshVideoTickBudget(env)||!gate.ok||!env.STUDIO_MEDIA||(!gate.ordinaryTiktok&&env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true")||
+      (gate.ordinaryVideo&&Date.now()-gate.due>=300000&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED==="true")||
       !marker||JSON.stringify(marker)!==JSON.stringify(freshVideoMarker(entry,gate,marker.started_ms,budgetIndex))||
       !Number.isFinite(marker.started_ms)||(!gate.ordinaryTiktok&&Math.floor(marker.started_ms/300000)!==Math.floor(Date.now()/300000))||
       studioPublishDispatchTarget(entry.record)?.target!==gate.target||

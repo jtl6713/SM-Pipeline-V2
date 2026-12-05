@@ -4,11 +4,15 @@ on:
     paths:
       - 'apps/studio-api/historical-backlog-mae*.mjs'
       - 'apps/studio-api/overdue-mae-recovery.mjs'
+      - 'apps/studio-api/schedule-reservation-authority*.mjs'
+      - 'apps/studio-api/schedule-reservation-transaction*.mjs'
       - 'apps/studio-api/approved-publish-flow.mjs'
       - 'apps/studio-api/staged-*.mjs'
       - 'apps/studio-api/migrations/20261130_historical_mae_body_cas_3096.sql'
       - 'apps/studio-api/migrations/20261130_historical_observation_time_3096.sql'
       - 'apps/studio-api/migrations/20261130_rolling_historical_mae_3096.sql'
+      - 'apps/studio-api/migrations/20261202_predue_qualification_3159.sql'
+      - 'apps/studio-api/migrations/20261202_predue_configured_horizon_3159.sql'
       - 'apps/studio-api/tests/historical-mae-body-cas-3096.sql'
       - '.github/workflows/historical-backlog-atomic-mae-contract.yml'
 permissions:
@@ -33,7 +37,7 @@ jobs:
         with:
           node-version: '22'
       - name: Historical and ordinary scheduling and publisher regressions
-        run: node --test apps/studio-api/historical-backlog-mae.test.mjs apps/studio-api/approved-publish-flow.test.mjs apps/studio-api/outage-mae-rebook.test.mjs apps/studio-api/staged-fresh-video-policy.test.mjs apps/studio-api/staged-gallery-recovery.test.mjs
+        run: node --test apps/studio-api/historical-backlog-mae.test.mjs apps/studio-api/approved-publish-flow.test.mjs apps/studio-api/outage-mae-rebook.test.mjs apps/studio-api/staged-fresh-video-policy.test.mjs apps/studio-api/staged-gallery-recovery.test.mjs apps/studio-api/schedule-reservation-authority.test.mjs apps/studio-api/schedule-reservation-transaction.test.mjs
       - name: Isolated full-body CAS database contract
         env:
           PGHOST: 127.0.0.1

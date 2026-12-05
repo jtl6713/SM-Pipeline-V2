@@ -706,6 +706,8 @@ def _queue_row(record: dict) -> dict:
             payload[column] = int(fields.get(airtable_key))
         except (TypeError, ValueError):
             pass
+    if isinstance(fields.get("Preview_Artifact_Lifecycle"), dict):
+        payload["preview_artifact_lifecycle_v1"] = fields["Preview_Artifact_Lifecycle"]
     if "Target_Production_Request_Outputs" in fields:
         payload["target_production_request_output_ids"] = _queue_target_ids(
             fields.get("Target_Production_Request_Outputs")

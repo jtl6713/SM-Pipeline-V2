@@ -29,7 +29,7 @@ jobs:
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
       - uses: actions/checkout@v6
-      - name: Stage exact three-copy R2 recovery evidence only
+      - name: Verify approved R2 cohort final dry-run, no physical removal
         shell: bash
         run: |
           set -euo pipefail
@@ -44,11 +44,15 @@ jobs:
           done
           test -n "$selected"
           echo "::add-mask::$selected"
+          for phase in preflight; do
+            export PHASE="$phase"
           python3 - <<'PY'
           import hashlib, json, os, re
           from pathlib import Path
           commit = os.environ["GITHUB_SHA"]
           assert re.fullmatch(r"[0-9a-f]{40}", commit)
+          phase=os.environ["PHASE"]
+          assert phase == "preflight"
           path = "repair/scripts/issue3498-r2-quarantine-stage.py"
           src = Path(path).read_bytes()
           digest = hashlib.sha256(src).hexdigest()
@@ -63,7 +67,7 @@ jobs:
             f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'diagnostic_hash_mismatch'}};"
             f"Invoke-WebRequest -Uri '{inv_url}' -Method Get -OutFile $inv -UseBasicParsing -TimeoutSec 55;"
             f"if((Get-FileHash -LiteralPath $inv -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{inv_sha}'){{throw 'inventory_hash_mismatch'}};"
-            "try{& python $tmp $inv;if($LASTEXITCODE -ne 0){throw 'r2_quarantine_stage_not_verified'}}"
+            f"try{{& python -u $tmp $inv '{phase}';if($LASTEXITCODE -ne 0){{throw 'r2_quarantine_stage_not_verified'}}}}"
             "finally{Remove-Item -LiteralPath $tmp,$inv -Force -ErrorAction SilentlyContinue}")
           assert len(command)<8000
           Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
@@ -88,15 +92,20 @@ jobs:
             curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
             state=$(jq -r '.job.status // empty' /tmp/status.json)
             if [[ "$state" == ok || "$state" == failed ]]; then
-              jq -r '.job.log // ""' /tmp/status.json | grep '^R2QUARANTINE3498_' | tee /tmp/3498-evidence.txt || true
+              jq -r '.job.log // ""' /tmp/status.json | grep '^R2QUARANTINE3498_' | tee -a /tmp/3498-evidence.txt || true
               test "$state" == ok
-              grep -q '^R2QUARANTINE3498_PASS=' /tmp/3498-evidence.txt
-              exit 0
+              if [[ "$phase" == stage ]]; then
+                grep -q '^R2QUARANTINE3498_STAGED=' /tmp/3498-evidence.txt
+              else
+                grep -q '^R2QUARANTINE3498_PASS=' /tmp/3498-evidence.txt
+              fi
+              break
             fi
             sleep 5
           done
-          echo 'r2_worker_inventory_not_confirmed'
-          exit 1
+          [[ "$state" == ok ]]
+          done
+          grep -q '^R2QUARANTINE3498_PASS=' /tmp/3498-evidence.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

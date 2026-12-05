@@ -892,3 +892,116 @@ def test_new_story_binding_requires_exact_durable_current_voice(monkeypatch, voi
         with pytest.raises(story.StoryVoiceoverError):
             story.confirm_new_story_binding(client, expected, p, digest, 10)
     client.update_record.assert_not_called()
+
+
+def _reserved_highline_fixture():
+    p=parent()
+    p["id"]=story.HIGHLINE_RESERVED_PARENT
+    p["fields"]["Voiceover_Script"]=story.HIGHLINE_RESERVED_SOURCE
+    p["fields"]["Voice_ID"]="hv8WzBOrsvuSUeIQGOCM"
+    keys=("asset_name","media_asset_record_id","source_asset_id","google_drive_file_id")
+    rows={}
+    for ident,date in story.HIGHLINE_RESERVED_DATES.items():
+        row=output(Content_Item=[p["id"]],Output_Status="In Production",Render_Status="Blocked",
+            Remotion_Error_Message=next(iter(story.STORY_CACHE_ERRORS-{story.STORY_VERIFIED_CACHE_ERROR})),
+            Composition_ID="Story",Render_Clip_List_JSON='[{"durationFrames":300}]',
+            Scheduled_Post_Date=date,Publish_Status="Ready to Publish",Do_Not_Publish=False,
+            Output_Caption=story.HIGHLINE_RESERVED_OLD_CAPTION,
+            Output_Hashtags=story.HIGHLINE_RESERVED_OLD_CAPTION.rsplit("\n\n",1)[-1],
+            Selected_Assets_JSON=json.dumps({"target_total_frames":300,
+                "selected_clips":[dict(zip(keys,story.HIGHLINE_RESERVED_CLIP))]}))
+        row["id"]=ident
+        rows[ident]=row
+    return p,rows
+
+
+def test_reserved_highline_fence_is_exact_and_expiring(monkeypatch):
+    from copy import deepcopy
+    from datetime import datetime, timezone
+    p,rows=_reserved_highline_fixture()
+    now=datetime(2026,12,4,tzinfo=timezone.utc)
+    check=story.reserved_highline_identity
+    monkeypatch.setattr(story,"reserved_highline_identity",lambda o,p:check(o,p,now=now))
+    for row in rows.values():
+        assert story.reserved_highline_identity(row,p)
+        assert story.story_sentence_recovery_candidate(row,p,cached_only=True)
+        assert not story.story_sentence_recovery_candidate(row,p,cached_only=False)
+        assert not check(row,p,now=datetime(2026,12,24,tzinfo=timezone.utc))
+        for patch in (
+            {"Scheduled_Post_Date":"2026-12-25T19:15:00+00:00"},
+            {"Review_Status":"Approved"}, {"Auto_Publish_Enabled":True},
+            {"Production_Approved_At":"2026-12-01"}, {"Publish_Attempt_Count":1},
+            {"Output_Caption":"Wrong location"}, {"Output_Hashtags":"#Wrong"},
+            {"Selected_Assets_JSON":"{}"}, {"Do_Not_Publish":True},
+            {"Studio_Scheduled_At":"2026-12-23"},
+        ):
+            drift=deepcopy(row);drift["fields"].update(patch)
+            assert not story.reserved_highline_identity(drift,p)
+            assert not story.story_sentence_recovery_candidate(drift,p,cached_only=True)
+        unrelated=deepcopy(row);unrelated["id"]="recUnrelated"
+        assert not story.reserved_highline_identity(unrelated,p)
+        bad_parent=deepcopy(p);bad_parent["fields"]["Voiceover_Script"]="Other words."
+        assert not story.reserved_highline_identity(row,bad_parent)
+
+
+def test_reserved_highline_reuses_original_once_and_repairs_only_story_copy(monkeypatch):
+    from copy import deepcopy
+    from contextlib import nullcontext
+    from datetime import datetime,timezone
+    import hashlib
+    from airtable.constants import CONTENT_ITEMS_TABLE, PLATFORM_OUTPUTS_TABLE
+    from studio_produce import workload_governor, context, story_history_recovery, story_generation_claim
+    from p2 import elevenlabs_client, normalizer_client
+    from integrations.r2_upload import R2UploadClient
+    from item4 import settings as item_settings
+    p,rows=_reserved_highline_fixture()
+    original=deepcopy(p)
+    check=story.reserved_highline_identity
+    monkeypatch.setattr(story,"reserved_highline_identity",lambda o,p:check(o,p,now=datetime(2026,12,4,tzinfo=timezone.utc)))
+    evidence=story_history_recovery.HISTORY_RECOVERY[p["id"]]
+    digest=evidence["fingerprint"]
+    url=f"https://media.chicagoshining.com/studio/previews/story-voiceover/{p['id']}/{digest}.mp3"
+    owner="recGWbCjBIVt7B7nG"
+    rows[owner]["fields"][story.RECEIPT]=json.dumps({"state":"failed","fingerprint":digest,"url":url})
+    class Client:
+        def get_record(self,table,rid):
+            return deepcopy(p if table==CONTENT_ITEMS_TABLE else rows[rid])
+        def update_record(self,table,rid,patch,**kw):
+            assert table==PLATFORM_OUTPUTS_TABLE and rid in rows
+            assert not set(patch)&{"Scheduled_Post_Date","Studio_Scheduled_At","Review_Status","Auto_Publish_Enabled","Do_Not_Publish"}
+            if "Publish_Status" in patch:
+                assert patch["Publish_Status"]=="Not Ready"
+            rows[rid]["fields"].update(patch)
+    client=Client()
+    monkeypatch.setattr(workload_governor,"enabled",lambda:True)
+    monkeypatch.setattr(workload_governor,"resource_slot",lambda *a,**k:nullcontext())
+    monkeypatch.setattr(elevenlabs_client,"resolve_content_voice_id",lambda *a,**k:p["fields"]["Voice_ID"])
+    paid=Mock(side_effect=AssertionError("paid generation forbidden"))
+    monkeypatch.setattr(elevenlabs_client,"synthesize_voiceover_by_id",paid)
+    history=Mock(return_value=b"raw")
+    monkeypatch.setattr(story_history_recovery,"download_audited_history",history)
+    monkeypatch.setattr(story_history_recovery,"fit_short_audited_history",lambda *a:b"paced")
+    monkeypatch.setattr(normalizer_client,"normalize_voiceover",lambda *a,**k:(None,b"normalized"))
+    monkeypatch.setattr(item_settings,"pipeline_settings",lambda *_:{})
+    monkeypatch.setattr(context,"load_outputs",lambda *_:deepcopy(list(rows.values())))
+    stored={}
+    monkeypatch.setattr(R2UploadClient,"story_audio_exists",lambda self,key:key in stored)
+    monkeypatch.setattr(R2UploadClient,"put_object",lambda self,key,data,*a:stored.__setitem__(key,data))
+    monkeypatch.setattr(R2UploadClient,"read_story_audio",lambda self,key,sha:stored[key])
+    monkeypatch.setattr(story,"checked_voice",lambda *_:2.24)
+    for ident in (owner,"recLsIWmTB2oKGlNA"):
+        result=story.rearm_story_sentence_guard(client,deepcopy(rows[ident]),p)
+        fields=result["fields"]
+        assert fields["Render_Status"]=="Ready for Render"
+        assert fields["Publish_Status"]=="Not Ready"
+        assert fields["Scheduled_Post_Date"]==story.HIGHLINE_RESERVED_DATES[ident]
+        assert fields["Output_Caption"]==story.HIGHLINE_RESERVED_CAPTION
+        assert "#Chicago" not in fields["Output_Hashtags"]
+        rec=json.loads(fields[story.RECEIPT])
+        assert rec["state"]=="verified" and rec["history_original_sha256"]==evidence["sha256"]
+        assert rec["sha256"]==hashlib.sha256(b"normalized").hexdigest()
+        # R4 can read verified bytes again without another provider request.
+        story.ensure_story_voiceover(client,deepcopy(result),p)
+    history.assert_called_once()
+    paid.assert_not_called()
+    assert p==original

@@ -36,6 +36,7 @@ jobs:
           node --check apps/studio-web/assets/profile-admin-creative.js
           node apps/studio-web/ui-release-contract.mjs
           node --test apps/studio-web/ui-release-contract.test.mjs apps/studio-web/pages-production-deploy-contract.test.mjs
+          node --test apps/studio-api/idea-library-restriction-display.test.mjs
 
 
       - name: Verify Pipeline headings on phone, tablet and desktop
@@ -252,8 +253,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! grep -Fq '0.6.1111-owner-manual-action-3255' apps/studio-web/index.html; then exit 0; fi
-          for attempt in $(seq 1 36); do
+          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override' apps/studio-web/index.html; then exit 0; fi
+          for attempt in $(seq 1 60); do
             state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
               --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
             if [[ "$state" == "success" ]]; then
