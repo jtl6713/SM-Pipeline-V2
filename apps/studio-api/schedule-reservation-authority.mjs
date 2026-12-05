@@ -54,8 +54,10 @@ export const SCHEDULE_RESERVATION_STATES = Object.freeze({
 const EXPIRED_GALLERY_PRIOR_SCOPE = Object.freeze({
   recQidcyvqmvpwGv7: ["recgtK8Z7eNADNtVy","facebook","Facebook Photo Set","recpmZx0XrDTP2Ry4","2026-12-02T00:27:00.000Z"],
   recX9tOrTfQldqs32: ["recgtK8Z7eNADNtVy","facebook","Facebook Photo Set","recbxdvQZTDm61Ctq","2026-12-02T13:03:00.000Z"],
-  recbzkRN1wyWoBjOn: ["recT2rbKX3MF7cVFU","instagram","Instagram Carousel","recMX8tNjBxznRjRW","2026-11-30T09:31:00.000Z"],
-  recpycdsTXLBTD5s6: ["recT2rbKX3MF7cVFU","facebook","Facebook Photo Set","recMX8tNjBxznRjRW","2026-12-01T04:06:00.000Z"],
+  recbzkRN1wyWoBjOn: ["recT2rbKX3MF7cVFU","instagram","Instagram Carousel","recMX8tNjBxznRjRW","2026-12-05T00:52:09.089Z","Carousel"],
+  recpycdsTXLBTD5s6: ["recT2rbKX3MF7cVFU","facebook","Facebook Photo Set","recMX8tNjBxznRjRW","2026-12-05T00:52:06.492Z","Multi-Image Post"],
+  recu4dKOY5gGme2IM: ["recgtK8Z7eNADNtVy","facebook","Facebook Photo Set","recv4NVg3vTlvFAfx","2026-12-02T14:33:00.000Z"],
+  rec1p9SOjrpxtpQkV: ["recgtK8Z7eNADNtVy","instagram","Instagram Carousel","recbxdvQZTDm61Ctq","2026-12-03T03:01:00.000Z"],
 });
 const EXPIRED_GALLERY_MIN_AGE_MS = 60*60*1000;
 const EXPIRED_GALLERY_FUTURE_LEAD_MS = 30*60*1000;
@@ -459,7 +461,7 @@ export class ScheduleReservationLane {
     const expiredGallery=Object.hasOwn(payload,"expired_gallery_prior_reservation");
     if(expiredGallery){
       const x=EXPIRED_GALLERY_PRIOR_SCOPE[op.platform_output_record_id],p=payload.expired_gallery_prior_reservation;
-      if(Object.hasOwn(payload,"predue_prior_reservation")||!x||(p===null?op.platform_output_record_id==="recQidcyvqmvpwGv7":!p)||
+      if(Object.hasOwn(payload,"predue_prior_reservation")||!x||(p===null?(op.platform_output_record_id==="recQidcyvqmvpwGv7"||!!x[5]):!p)||
         lane.content_profile_id!==x[0]||lane.platform!==x[1]||op.output_type!==x[2]||op.content_item_id!==x[3]||
         (p!==null&&p.scheduled_iso!==x[4])||Date.parse(x[4])>nowMs-EXPIRED_GALLERY_MIN_AGE_MS||
         !op.owner_operation_id.startsWith("expired-gallery-mae-3096:"+op.platform_output_record_id+":"))
@@ -580,7 +582,8 @@ export class ScheduleReservationLane {
           if(!expected||hits.length!==1||p.reservation_id!==expected.reservation_id||p.reservation_id===op.reservation_id||
             p.fencing_generation!==expected.fencing_generation||p.scheduled_iso!==expected.scheduled_iso||
             p.committed_timestamp!==expected.committed_timestamp||
-            !priorReservationOutputTypeMatches(lane.platform,p.output_type,op.output_type)||
+            !(priorReservationOutputTypeMatches(lane.platform,p.output_type,op.output_type)||
+              (expiredGallery&&EXPIRED_GALLERY_PRIOR_SCOPE[op.platform_output_record_id]?.[5]===p.output_type))||
             (p.output_type!==op.output_type&&expected.prior_output_type!==p.output_type)||
             (Object.hasOwn(expected,"prior_output_type")&&expected.prior_output_type!==p.output_type)||p.content_item_id!==op.content_item_id)
             throw authorityError(409,"predue_prior_changed","Prior occupancy changed before acquisition");
