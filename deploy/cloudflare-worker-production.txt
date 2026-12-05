@@ -1986,3 +1986,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 exact legacy Story companion scheduling: canonical main identity and verified future clock read under existing atomic platform lane; reserve after main within verified horizon. Exact #5727/#5730/#10666 only. No provider replay, preserve original approvals and link dependency.
 2026-12-05 UTC — Deploy Worker 0.10.1092-nyc-gallery-schedule-miss. Book overdue NYC native galleries and expired holds (including committed historical MAE) onto the next verified slot. Failed webhooks stay untouched.
 2026-12-05 UTC — Deploy Worker 0.10.1093-schedule-miss-idle-lane. Treat a released reservation lock as idle so overdue gallery/hold schedule-miss rebooking can acquire the next MAE slot.
+
+2026-12-05 UTC — #3096 release of #3978 (dc9737c340fab56a129f3d732b5d06ccda1e48ed, all 22 CI successful). Exact #10666/#10893/#10894 owner-reviewed media validator only; SQL validator installed with service-role-only access. Guarded binding and qualification follow verified active Worker. Preserve companion dependency and all existing publishing safety.
