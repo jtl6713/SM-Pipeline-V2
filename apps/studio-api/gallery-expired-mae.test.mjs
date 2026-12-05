@@ -68,7 +68,7 @@ test("approved gallery byte proof works without AbortSignal.timeout and retains 
  t.mock.method(AbortSignal,"timeout",()=>{throw Error("runtime timeout API unavailable");});
  const good=()=>new Response(bytes,{headers:{"content-type":"image/jpeg","content-length":"128"}});
  assert.equal(await verifyExpiredGalleryBytes(x,async(url,options)=>{
-   assert.equal(url,x.slides[0].url);assert.equal(options.redirect,"error");
+   assert.equal(url,x.slides[0].url);assert.equal(options.redirect,"manual");
    assert.equal(options.headers?.Accept,"image/jpeg");
    assert.match(String(options.headers?.["User-Agent"]||""),/ChicagoShiningGalleryProof/);
    assert.ok(options.signal instanceof AbortSignal);assert.equal(options.signal.aborted,false);return good();

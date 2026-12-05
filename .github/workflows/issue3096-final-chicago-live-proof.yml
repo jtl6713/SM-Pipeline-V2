@@ -10,6 +10,7 @@ name: Issue 3096 final Chicago live reservation proof
 # prior-type-1102 post-deploy live probe
 # auth-iso-1103 live probe
 # auth-iso-1103 post-deploy live probe
+# redirect-1104 live probe
 on:
   pull_request:
     paths: ['.github/workflows/issue3096-final-chicago-live-proof.yml']

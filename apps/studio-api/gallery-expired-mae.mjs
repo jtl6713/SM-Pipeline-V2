@@ -187,8 +187,11 @@ export async function verifyExpiredGalleryBytes(x,fetcher=fetch,{bucket}={}){
    const controller=new AbortController();
    const timer=setTimeout(()=>controller.abort(),12000);
    try{
-     const r=await fetcher(v.url,{redirect:"error",signal:controller.signal,headers:{"User-Agent":"Mozilla/5.0 ChicagoShiningGalleryProof/1.0","Accept":"image/jpeg"}});
-     if(controller.signal.aborted||!r.ok||r.redirected||String(r.headers.get("content-type")||"").split(";")[0].trim().toLowerCase()!=="image/jpeg")return false;
+     // Workers reject redirect:"error" unless fetch_redirect_error is enabled.
+   // Manual mode still proves the public JPEG without following a bounce.
+   const r=await fetcher(v.url,{redirect:"manual",signal:controller.signal,headers:{"User-Agent":"Mozilla/5.0 ChicagoShiningGalleryProof/1.0","Accept":"image/jpeg"}});
+     if(controller.signal.aborted||!r.ok||r.redirected||r.type==="opaqueredirect"||(r.status>=300&&r.status<400)||
+        String(r.headers.get("content-type")||"").split(";")[0].trim().toLowerCase()!=="image/jpeg")return false;
      const bytes=await r.arrayBuffer();
      // Prefer Content-Length when present, but Cloudflare/R2 public fetches
      // sometimes omit it (Number(null)===0). Exact SHA-256 remains the proof.
@@ -243,7 +246,10 @@ export async function recoverGalleryExpiredMae(env,id,{horizonDays,now=Date.now}
  try{return await lock(async()=>{
    let entry=await read(),g=galleryExpiredEntry(entry,now());
    if(!g.ok)return skip(x,g.reason);
-   if(await fence()||!await packageReady(entry)||!await verifyBytes())return skip(x,"gallery_expired_provider_or_package_unverified");
+   let packageOk=false,bytesOk=false;
+   try{packageOk=await packageReady(entry);}catch{packageOk=false;}
+   try{bytesOk=await verifyBytes();}catch{bytesOk=false;}
+   if(await fence()||!packageOk||!bytesOk)return skip(x,"gallery_expired_provider_or_package_unverified");
    const finish=async()=>{
      const latest=await read(),s=galleryExpiredEntry(latest,now());
      if(!s.ok||s.state!=="pending_commit"||await fence()||!await packageReady(latest))return skip(x,"gallery_expired_pending_state_changed");
