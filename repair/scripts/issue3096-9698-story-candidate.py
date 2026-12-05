@@ -1,4 +1,4 @@
-"""Stage a separate 10-second single-photo Story candidate, never change live output."""
+"""Stage a separate 10-second approved-excerpt Story candidate, never change live output."""
 import argparse, importlib.util, json, os, sys, tempfile
 from pathlib import Path
 RID="reckXdYRLQwD7TIRh"
@@ -11,8 +11,8 @@ def module(name,path):
     spec=importlib.util.spec_from_file_location(name,path)
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 def make(h,src,main,dest,w=1080,height=1920):
-    # Single still-photo zoom: preserve the exact branded approved image
-    # trajectory, over ten seconds. Retain music at its original tempo.
+    # Candidate only: extend exact approved visual excerpt to ten seconds.
+    # No new source frames or claimed original-photo rerender. Music stays at original tempo.
     h.run(["ffmpeg","-nostdin","-v","error","-y","-i",str(src),"-i",str(main),
            "-vf","setpts=2*PTS,fps=30,tpad=stop_mode=clone:stop_duration=0.1,trim=end_frame=300",
            "-af","atrim=0:10,asetpts=PTS-STARTPTS,afade=t=out:st=9.5:d=0.5",
@@ -56,10 +56,14 @@ def main(q,h):
     with resource_slot("recovery_media_stage",key="issue3096-9698-story-candidate",limit=1,wait_seconds=0),tempfile.TemporaryDirectory() as td:
         before=preflight();r,p,s,approval=before
         drive=GoogleDriveClient();r2=R2UploadClient()
-        q.owner(drive,DRIVE,approval);q.owner(drive,PHOTO,approval);q.owner(drive,q.drive_id(s["final_file_url"]),q.stamp(q.qualification_clock()))
+        q.owner(drive,DRIVE,approval);q.owner(drive,q.drive_id(s["final_file_url"]),q.stamp(q.qualification_clock()))
+        # Metadata only: the historical selected clip is a large MP4, not a
+        # photograph. Do not download it or claim a newly rendered photo.
+        meta=requests.get("https://www.googleapis.com/drive/v3/files/"+PHOTO,params={"fields":"id,ownedByMe,trashed,modifiedTime,size,mimeType","supportsAllDrives":"true"},headers={"Authorization":"Bearer "+drive.access_token()},timeout=30)
+        q.require(meta.ok,"selected_clip_metadata_unavailable");asset=meta.json()
+        q.require(asset.get("id")==PHOTO and asset.get("ownedByMe") is True and asset.get("trashed") is False and asset.get("mimeType")=="video/mp4" and int(asset.get("size",0))==712335425 and q.stamp(asset["modifiedTime"])<=q.stamp(approval)+300,"selected_clip_identity_changed")
         raw,mime=drive.download_file(DRIVE,timeout=90)
-        photo,pmime=drive.download_file(PHOTO,timeout=90)
-        q.require(str(mime).startswith("video/") and 0<len(raw)<100*1024*1024 and q.sha(raw)==q.sha(q.cdn(URL)) and str(pmime).startswith("image/") and 0<len(photo)<40*1024*1024,"original_source_unverified")
+        q.require(str(mime).startswith("video/") and 0<len(raw)<100*1024*1024 and q.sha(raw)==q.sha(q.cdn(URL)),"original_source_unverified")
         music,mmime=drive.download_file(q.drive_id(s["final_file_url"]),timeout=90)
         q.require(str(mmime).startswith("video/") and q.sha(music)==MAIN_SHA==q.sha(q.cdn(MAIN)),"companion_bytes_unverified")
         a,b,c=[Path(td)/name for name in ("source.mp4","companion.mp4","candidate.mp4")]
@@ -76,7 +80,7 @@ def main(q,h):
         r2.put_object(key,payload,"video/mp4")
         q.require(q.sha(q.cdn(url))==sha,"candidate_readback_mismatch")
         q.require(preflight()==before,"canonical_revision_changed_after_stage")
-        print("ISSUE3096_9698_STORY="+json.dumps(dict(output=9698,verified=True,candidate_url=url,candidate_sha256=sha,original_sha256=q.sha(raw),source_photo_sha256=q.sha(photo),companion_sha256=MAIN_SHA,candidate_frames=300,candidate_seconds=10,original_music_overlap_correlation=correlation,original_tempo_retention=retained,fresh_factory_review_required=True,candidates_bound=False,canonical_writes=0,provider_writes=0,schedule_writes=0),separators=(",",":")),flush=True)
+        print("ISSUE3096_9698_STORY="+json.dumps(dict(output=9698,verified=True,candidate_url=url,candidate_sha256=sha,original_sha256=q.sha(raw),source_clip_metadata_verified=True,source_clip_bytes_not_downloaded=True,visual_source="exact_approved_five_second_excerpt_slowed_for_review",companion_sha256=MAIN_SHA,candidate_frames=300,candidate_seconds=10,original_music_overlap_correlation=correlation,original_tempo_retention=retained,fresh_factory_review_required=True,candidates_bound=False,canonical_writes=0,provider_writes=0,schedule_writes=0),separators=(",",":")),flush=True)
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--self-test",action="store_true");p.add_argument("--qualifier");p.add_argument("--duration",required=True);a=p.parse_args()
     h=module("duration",a.duration)
