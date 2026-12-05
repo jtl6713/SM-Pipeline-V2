@@ -13,6 +13,8 @@ GRANT SELECT,UPDATE ON public.carousel_slides TO service_role;
 GRANT SELECT,UPDATE ON public.media_assets TO service_role;
 \ir ../migrations/20261202_gallery_expired_mae_3096.sql
 \ir ../migrations/20261202_gallery_expired_no_prior_3096.sql
+\ir ../migrations/20261203_gallery_expired_evidence_renewal_3096.sql
+\ir ../migrations/20261205_gallery_expired_six_renewal_3096.sql
 SET timezone='UTC';
 -- Existing rows are synthetic test fixtures only.
 DELETE FROM public.platform_outputs;
@@ -21,7 +23,7 @@ DO $setup$
 DECLARE scope jsonb:=(substring(pg_get_functiondef('public.studio_3096_gallery_expired_mae_cas(uuid,timestamptz,jsonb,text,jsonb)'::regprocedure) from '\$scope\$(.*?)\$scope\$'))::jsonb;
  t jsonb; v jsonb; o public.platform_outputs; def text; clips jsonb; bag jsonb; fields jsonb; idx integer;
 BEGIN
- IF jsonb_array_length(scope)<>4 THEN RAISE EXCEPTION 'scope not four'; END IF;
+ IF jsonb_array_length(scope)<>6 THEN RAISE EXCEPTION 'scope not six'; END IF;
  IF has_function_privilege('anon','public.studio_3096_gallery_expired_mae_cas(uuid,timestamptz,jsonb,text,jsonb)','EXECUTE') OR has_function_privilege('authenticated','public.studio_3096_gallery_expired_mae_cas(uuid,timestamptz,jsonb,text,jsonb)','EXECUTE') OR NOT has_function_privilege('service_role','public.studio_3096_gallery_expired_mae_cas(uuid,timestamptz,jsonb,text,jsonb)','EXECUTE') THEN RAISE EXCEPTION 'unexpected grants'; END IF;
  def:=pg_get_functiondef('public.studio_3096_gallery_expired_mae_cas(uuid,timestamptz,jsonb,text,jsonb)'::regprocedure);
  FOR t IN SELECT value FROM jsonb_array_elements(scope) LOOP
@@ -44,7 +46,7 @@ BEGIN
   def:=replace(def,t->>'bag',md5(o.error_messages::text));
   def:=replace(def,t->>'slide_hash',(SELECT md5(jsonb_agg(to_jsonb(s) ORDER BY s.current_order,s.airtable_record_id)::text) FROM public.carousel_slides s WHERE s.fields->'PO_Output_ID' @> jsonb_build_array(o.output_number)));
  END LOOP;
- def:=replace(def,'2026-12-02T15:26:47.917Z',to_char(now()-interval '1 minute','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
+ def:=replace(def,'2026-12-05T03:50:22.009Z',to_char(now()-interval '1 minute','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
  EXECUTE def;
 END $setup$;
 SET ROLE service_role;
@@ -55,10 +57,14 @@ BEGIN
  FOR t IN SELECT value FROM jsonb_array_elements(scope) LOOP
   SELECT * INTO STRICT old FROM public.platform_outputs p WHERE p.id=(t->>'id')::uuid;
   op:='expired-gallery-mae-3096:'||(t->>'rid')||':'||(t->'hashes'->>0);
-  receipt:=jsonb_build_object('version','3096-historical-mae-v1','state','pending_commit','authorization_comment','7264651050','output_record_id',t->>'rid','profile_record_id',t->>'profile','platform',t->>'platform','output_type',t->>'type','qualification_run',t->>'run','qualification_commit',t->>'commit','prior_reservation',jsonb_build_object('reservation_id',(t->>'rid')||'::old','fencing_generation',1,'scheduled_iso',t->>'slot','committed_timestamp',now()-interval '2 hours'),'historical_nonpublication_proved',false,'original_approval_at',t->>'approval','original_scheduled_at',t->>'slot','planned_at',now(),'scheduled_for',now()+interval '2 hours','time_zone',t->>'tz','owner_operation_id',op,'reservation_id',(t->>'rid')||'::'||op,'fencing_generation',7);
-  IF (t->>'old_historical')::boolean THEN
+  receipt:=jsonb_build_object('version','3096-historical-mae-v1','state','pending_commit','authorization_comment','7264651050','output_record_id',t->>'rid','profile_record_id',t->>'profile','platform',t->>'platform','output_type',t->>'type','qualification_run',t->>'run','qualification_commit',t->>'commit','prior_reservation',jsonb_build_object('reservation_id',(t->>'rid')||'::old','fencing_generation',1,'scheduled_iso',t->>'slot','committed_timestamp',now()-interval '2 hours','prior_output_type',t->>'prior_type'),'historical_nonpublication_proved',false,'original_approval_at',t->>'approval','original_scheduled_at',t->>'slot','planned_at',now(),'scheduled_for',now()+interval '2 hours','time_zone',t->>'tz','owner_operation_id',op,'reservation_id',(t->>'rid')||'::'||op,'fencing_generation',7);
+  IF (t->>'old_historical')::boolean OR t->>'prior_type' IS NOT NULL THEN
    SELECT count(*) INTO n FROM public.studio_3096_gallery_expired_mae_cas(old.id,old.updated_at,old.error_messages,'reserve',jsonb_set(receipt,'{prior_reservation}','null'));
    IF n<>0 THEN RAISE EXCEPTION 'known prior receipt cannot disappear'; END IF;
+   IF t->>'prior_type' IS NOT NULL THEN
+    SELECT count(*) INTO n FROM public.studio_3096_gallery_expired_mae_cas(old.id,old.updated_at,old.error_messages,'reserve',jsonb_set(receipt,'{prior_reservation,prior_output_type}','"wrong"'));
+    IF n<>0 THEN RAISE EXCEPTION 'wrong prior alias admitted'; END IF;
+   END IF;
   ELSE
    receipt:=jsonb_set(receipt,'{prior_reservation}','null');
   END IF;
@@ -85,4 +91,4 @@ BEGIN
  END LOOP;
 END $test$;
 RESET ROLE;
-SELECT 'four original galleries reserve/finalize/negative/privilege contracts passed' AS result;
+SELECT 'six original galleries reserve/finalize/negative/privilege contracts passed' AS result;

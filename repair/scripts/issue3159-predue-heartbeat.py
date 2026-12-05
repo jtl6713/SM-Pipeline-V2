@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-MAX_AGE_SECONDS = 75 * 60
+MAX_AGE_SECONDS = 20 * 60
 
 def timestamp(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
@@ -109,7 +109,8 @@ def selftest():
     def decision(conclusion="success", completed="2026-12-02T02:00:00Z", runs=None):
         return catchup_decision(runs or [prior], lambda _: [{"name":"evidence","conclusion":conclusion,"completed_at":completed}],42,now)
     assert decision() == "catchup_due"
-    assert decision(completed="2026-12-02T03:30:00Z") == "fresh"
+    assert decision(completed="2026-12-02T03:40:01Z") == "fresh"
+    assert decision(completed="2026-12-02T03:40:00Z") == "catchup_due"
     assert decision("failure") == "prior_execution_requires_reconciliation"
     assert decision("skipped") == "prior_execution_unverified"
     assert decision(runs=[{**prior,"status":"queued"}]) == "other_run_pending"

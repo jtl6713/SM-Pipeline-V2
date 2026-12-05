@@ -1,4 +1,4 @@
-// Exact canonical approved gallery scope, original sources and hashes.
+// Exact approved gallery scope; refreshed original SHA and canonical revisions.
 export const GALLERY_EXPIRED_SCOPE=Object.freeze([
   {
     "n": 10014,
@@ -76,8 +76,8 @@ export const GALLERY_EXPIRED_SCOPE=Object.freeze([
       "bc018fc1229d7745bdf255e8c20adb8dcdf470ab91b3832942fd80b6c7eb51db",
       "8892d7f071265d72f486b50389a708a81ad0a0d47d5797b4b96503bf21afe123"
     ],
-    "run": "46758123678",
-    "commit": "914a836a7f6015c4a7c5c6211554b48ad4792197",
+    "run": "47475383754",
+    "commit": "eaaf5ec28b344a452bde0c36e7363d523f024781",
     "old_historical": true
   },
   {
@@ -196,8 +196,8 @@ export const GALLERY_EXPIRED_SCOPE=Object.freeze([
       "85d7c338a4df1e95e7b7a8d1a4dd05d32c8317c1b4c3edfc6a12364a1226c781",
       "a13f2cfe636c85e763a5f88e553f9ba7618c3202bb35710abf8d4970c6fb55a8"
     ],
-    "run": "46883574625",
-    "commit": "484ab83c1b4a9b433801a4b5ca473b072a3b8c4e",
+    "run": "47475383754",
+    "commit": "eaaf5ec28b344a452bde0c36e7363d523f024781",
     "old_historical": false
   },
   {
@@ -211,7 +211,7 @@ export const GALLERY_EXPIRED_SCOPE=Object.freeze([
     "platform": "Instagram",
     "type": "Instagram Carousel",
     "studio_type": "Carousel",
-    "publish_status": "Ready to Schedule",
+    "publish_status": "Ready to Publish",
     "stage": "Ready for Asset Prep",
     "fb_stage": null,
     "fb_mode": null,
@@ -225,9 +225,9 @@ export const GALLERY_EXPIRED_SCOPE=Object.freeze([
     "attempts": null,
     "dispatch_count": null,
     "parent": null,
-    "slot": "2026-11-30T09:31:00.000Z",
-    "secondary": "2026-11-30T09:31:00.000Z",
-    "stable": "e9b513390bfc8e0c9e829fa9db3af7ad",
+    "slot": "2026-12-05T00:52:09.089Z",
+    "secondary": null,
+    "stable": "893e24a8261083519b2f8203a9abdc66",
     "bag": "1a724a5f6d29d0640eaac2f420513698",
     "slide_hash": "616bb12d3235025da5fdfb24fb4208b9",
     "slides": [
@@ -276,9 +276,10 @@ export const GALLERY_EXPIRED_SCOPE=Object.freeze([
       "905909916f4a09c2531ecee534cd7aa16b537668d94903e77e8a135abe4befd7",
       "c3a9a3838a2a140eeec7f6e7089b57726fb3e70194bc7099cd710c57be3f9449"
     ],
-    "run": "46878368561",
-    "commit": "f47c892da0e4fc819b5a4608fee06a28dc802f87",
-    "old_historical": false
+    "run": "47475383754",
+    "commit": "eaaf5ec28b344a452bde0c36e7363d523f024781",
+    "old_historical": false,
+    "prior_type": "Carousel"
   },
   {
     "n": 11130,
@@ -291,7 +292,7 @@ export const GALLERY_EXPIRED_SCOPE=Object.freeze([
     "platform": "Facebook",
     "type": "Facebook Photo Set",
     "studio_type": "Multi-Image Post",
-    "publish_status": "Ready to Schedule",
+    "publish_status": "Ready to Publish",
     "stage": null,
     "fb_stage": "Ready for Assets",
     "fb_mode": "Multi-Photo Collage",
@@ -305,9 +306,9 @@ export const GALLERY_EXPIRED_SCOPE=Object.freeze([
     "attempts": null,
     "dispatch_count": null,
     "parent": null,
-    "slot": "2026-12-01T04:06:00.000Z",
-    "secondary": "2026-12-01T04:06:00.000Z",
-    "stable": "8419010ae3a5a0a9d67cce55051aa6c0",
+    "slot": "2026-12-05T00:52:06.492Z",
+    "secondary": null,
+    "stable": "43da4344ba98167969657ae46004e8c6",
     "bag": "7a247f2ae260862c2de24c25f2d72953",
     "slide_hash": "f80d8aec237851ca2a471521651d9a24",
     "slides": [
@@ -356,8 +357,209 @@ export const GALLERY_EXPIRED_SCOPE=Object.freeze([
       "905909916f4a09c2531ecee534cd7aa16b537668d94903e77e8a135abe4befd7",
       "c3a9a3838a2a140eeec7f6e7089b57726fb3e70194bc7099cd710c57be3f9449"
     ],
-    "run": "46878368561",
-    "commit": "f47c892da0e4fc819b5a4608fee06a28dc802f87",
+    "run": "47475383754",
+    "commit": "eaaf5ec28b344a452bde0c36e7363d523f024781",
+    "old_historical": false,
+    "prior_type": "Multi-Image Post"
+  },
+  {
+    "n": 10876,
+    "id": "3fd5146f-f467-4930-aa81-748f96d0ac4c",
+    "rid": "recu4dKOY5gGme2IM",
+    "profile": "recgtK8Z7eNADNtVy",
+    "tz": "America/New_York",
+    "uuid": "63c2e81b-0cd1-423d-a033-11366e69bdee",
+    "item": "recv4NVg3vTlvFAfx",
+    "platform": "Facebook",
+    "type": "Facebook Photo Set",
+    "studio_type": "Multi-Image Post",
+    "publish_status": "Ready to Schedule",
+    "stage": null,
+    "fb_stage": "Ready for Assets",
+    "fb_mode": "Multi-Photo Collage",
+    "fb_resolved": null,
+    "retry": false,
+    "auto": true,
+    "count": 4,
+    "selected_clip_count": 4,
+    "approval": "2026-12-02T12:25:28.145Z",
+    "note": null,
+    "attempts": null,
+    "dispatch_count": null,
+    "parent": null,
+    "slot": "2026-12-02T14:33:00.000Z",
+    "secondary": "2026-12-02T14:33:00.000Z",
+    "stable": "582e7cc1dbe0305bc761b56cb2d3defd",
+    "bag": "5f57cc8d7385fe88dbd65d9ce1dfd2b4",
+    "slide_hash": "b6c4c83b052a5b63f8c75126c9d322e5",
+    "slides": [
+      {
+        "id": "rec04b0bc649b91bc23",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2371/nyc-2226/shared-small-bottom-right/slide-01-c9f410aa6726604b.jpg",
+        "child": null,
+        "drive": "1sf_xe5Ms17y7mo9ahPoQr0tZdifPxjbP",
+        "family": "recGYENqQEAuw93yf",
+        "review": "Final Approved",
+        "sha256": "c9f410aa6726604b50396e0aabb692726ab2454666debf7e5e6580371232dfaa"
+      },
+      {
+        "id": "recf4576366f3c9b68f",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2371/nyc-2226/shared-small-bottom-right/slide-02-37c78b19be1ffdcc.jpg",
+        "child": null,
+        "drive": "1h-CcZOXJFY7uISPVjnbYAasL3pbTtrK1",
+        "family": "recLERZVmaGlR9CbF",
+        "review": "Final Approved",
+        "sha256": "37c78b19be1ffdcc125488b801ac2ab7d91f29ba916214e1ee663efc62e430fd"
+      },
+      {
+        "id": "rec23e52de24b4da9e7",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2371/nyc-2226/shared-small-bottom-right/slide-03-43426bf52e57c8ca.jpg",
+        "child": null,
+        "drive": "1CyAUYmCiyvZBFTTetQKGqTo6pFJ9P0Ew",
+        "family": "recNOK3Ns5jRdoNYU",
+        "review": "Final Approved",
+        "sha256": "43426bf52e57c8ca5e03cae04968696c2389e146926e6649855878bb0f1875f6"
+      },
+      {
+        "id": "rec06b47d285d372185",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue2371/nyc-2226/shared-small-bottom-right/slide-04-a3347ae5c5f3612c.jpg",
+        "child": null,
+        "drive": "1hccpW_kkBgtZc4pdAUA96d-aWJ_TYo8z",
+        "family": "recv8g3KYEOKoxHh7",
+        "review": "Final Approved",
+        "sha256": "a3347ae5c5f3612cdf0cacd89c8c860322f9ebcc090eb42d366b8d531586703d"
+      }
+    ],
+    "reconstruct": false,
+    "missing_render": false,
+    "hashes": [
+      "c9f410aa6726604b50396e0aabb692726ab2454666debf7e5e6580371232dfaa",
+      "37c78b19be1ffdcc125488b801ac2ab7d91f29ba916214e1ee663efc62e430fd",
+      "43426bf52e57c8ca5e03cae04968696c2389e146926e6649855878bb0f1875f6",
+      "a3347ae5c5f3612cdf0cacd89c8c860322f9ebcc090eb42d366b8d531586703d"
+    ],
+    "run": "47475383754",
+    "commit": "eaaf5ec28b344a452bde0c36e7363d523f024781",
+    "old_historical": false
+  },
+  {
+    "n": 10992,
+    "id": "2b3b32b2-0e4b-41da-aabd-8f8929f2e49f",
+    "rid": "rec1p9SOjrpxtpQkV",
+    "profile": "recgtK8Z7eNADNtVy",
+    "tz": "America/New_York",
+    "uuid": "63c2e81b-0cd1-423d-a033-11366e69bdee",
+    "item": "recbxdvQZTDm61Ctq",
+    "platform": "Instagram",
+    "type": "Instagram Carousel",
+    "studio_type": "Carousel",
+    "publish_status": "Ready to Schedule",
+    "stage": "Ready for Asset Prep",
+    "fb_stage": null,
+    "fb_mode": null,
+    "fb_resolved": null,
+    "retry": false,
+    "auto": true,
+    "count": 8,
+    "selected_clip_count": 8,
+    "approval": "2026-12-02T12:47:20.912Z",
+    "note": null,
+    "attempts": null,
+    "dispatch_count": null,
+    "parent": null,
+    "slot": "2026-12-03T03:01:00.000Z",
+    "secondary": "2026-12-03T03:01:00.000Z",
+    "stable": "18af0b7b75d353980ebb51fdf0f27683",
+    "bag": "4a35f4701e4a7c9bd8fc084624ae6640",
+    "slide_hash": "39c9ddd776e4a823f1ce597874ddd676",
+    "slides": [
+      {
+        "id": "rec1ed7e26a58385b",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue3743/gallery-2239/slide-01-be1c0f6934daadba.jpg",
+        "child": null,
+        "drive": "1po1UDleSiRaf9Jxow7wWOz4dToJo7snT",
+        "family": "recNysDZ8eTEItfhA",
+        "review": "Final Approved",
+        "sha256": "be1c0f6934daadba31109328f52bf8668550e0613684625f45ca7676b39547b1"
+      },
+      {
+        "id": "rec8612b9fca929b9",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue3743/gallery-2239/slide-02-2b2777b17532f854.jpg",
+        "child": null,
+        "drive": "18pB-cjG___DX4gMsuQqAFV23pnGu2mkJ",
+        "family": "recwjoNLYRtjdmn4q",
+        "review": "Final Approved",
+        "sha256": "2b2777b17532f854c03fe708d10192ece5f0b29110411f501edcf66eab2ac272"
+      },
+      {
+        "id": "rec6882f0583430ab",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue3743/gallery-2239/slide-03-ba57d9d5fbfef1bf.jpg",
+        "child": null,
+        "drive": "1TpzJtmtjnjHwU44ODqZtHbGKAqEH0LK1",
+        "family": "rec7mAEWKnxpFOeq7",
+        "review": "Final Approved",
+        "sha256": "ba57d9d5fbfef1bf1c66e6102ff6072ed7e08971c795a0fe534c2900e01cf0f2"
+      },
+      {
+        "id": "recaeb483219cd50b",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue3743/gallery-2239/slide-04-9a63a08fb1c65e4e.jpg",
+        "child": null,
+        "drive": "1L7EBh93Ydfjd-2ClufULz6-sU3gN5hmW",
+        "family": "recIw5xuV40gaUxds",
+        "review": "Final Approved",
+        "sha256": "9a63a08fb1c65e4ef6866b000955bc74eecedee3b91f46040c0d3749566abd45"
+      },
+      {
+        "id": "recbe73f68b06ecf9",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue3743/gallery-2239/slide-05-5b19f87bad4a7992.jpg",
+        "child": null,
+        "drive": "1LMI441BJJ7jirsqFBqF6r5IT3lsdlwys",
+        "family": "recIdbxeyZ4zCKIbb",
+        "review": "Final Approved",
+        "sha256": "5b19f87bad4a7992cf97e8e74477e189b3032ed7e96a301c1b4d6e340d69e4c0"
+      },
+      {
+        "id": "recd7e5b776c43e9a",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue3743/gallery-2239/slide-06-8fcb89413a954d29.jpg",
+        "child": null,
+        "drive": "1_ppTzUIfpobiIxmyorM2g3M2fHe3ezIE",
+        "family": "recqVw4ijxhQvuTrD",
+        "review": "Final Approved",
+        "sha256": "8fcb89413a954d296b96a7ab7f7dae555bf86cc1c0e65c22b961c29e83bb9c4d"
+      },
+      {
+        "id": "reccd62af0fd26403",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue3743/gallery-2239/slide-07-85d7c338a4df1e95.jpg",
+        "child": null,
+        "drive": "1N4f_BAavImhARVHAabl56U3A_1ENSpHP",
+        "family": "recLCeoAMCJKbwRrx",
+        "review": "Final Approved",
+        "sha256": "85d7c338a4df1e95e7b7a8d1a4dd05d32c8317c1b4c3edfc6a12364a1226c781"
+      },
+      {
+        "id": "recf26e037f6ef8c6",
+        "url": "https://media.chicagoshining.com/studio/previews/repairs/issue3743/gallery-2239/slide-08-a13f2cfe636c85e7.jpg",
+        "child": null,
+        "drive": "1uoHUL8XGCIPlVN3VWcJxhA11mUjJ2mye",
+        "family": "recnDqkyqghKRxJX0",
+        "review": "Final Approved",
+        "sha256": "a13f2cfe636c85e763a5f88e553f9ba7618c3202bb35710abf8d4970c6fb55a8"
+      }
+    ],
+    "reconstruct": false,
+    "missing_render": false,
+    "hashes": [
+      "be1c0f6934daadba31109328f52bf8668550e0613684625f45ca7676b39547b1",
+      "2b2777b17532f854c03fe708d10192ece5f0b29110411f501edcf66eab2ac272",
+      "ba57d9d5fbfef1bf1c66e6102ff6072ed7e08971c795a0fe534c2900e01cf0f2",
+      "9a63a08fb1c65e4ef6866b000955bc74eecedee3b91f46040c0d3749566abd45",
+      "5b19f87bad4a7992cf97e8e74477e189b3032ed7e96a301c1b4d6e340d69e4c0",
+      "8fcb89413a954d296b96a7ab7f7dae555bf86cc1c0e65c22b961c29e83bb9c4d",
+      "85d7c338a4df1e95e7b7a8d1a4dd05d32c8317c1b4c3edfc6a12364a1226c781",
+      "a13f2cfe636c85e763a5f88e553f9ba7618c3202bb35710abf8d4970c6fb55a8"
+    ],
+    "run": "47475383754",
+    "commit": "eaaf5ec28b344a452bde0c36e7363d523f024781",
     "old_historical": false
   }
 ]);

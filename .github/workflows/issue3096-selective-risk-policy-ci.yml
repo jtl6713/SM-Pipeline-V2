@@ -1,0 +1,28 @@
+name: Selective duplicate-risk MAE policy
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/selective-duplicate-risk-mae-policy*.mjs'
+      - 'apps/studio-api/mae-schedule.mjs'
+      - '.github/workflows/issue3096-selective-risk-policy-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/studio-api/selective-duplicate-risk-mae-policy*.mjs'
+      - 'apps/studio-api/mae-schedule.mjs'
+      - '.github/workflows/issue3096-selective-risk-policy-ci.yml'
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate exact canary policy without network or production secrets
+        run: |
+          node --check apps/studio-api/selective-duplicate-risk-mae-policy.mjs
+          node --test apps/studio-api/selective-duplicate-risk-mae-policy.test.mjs

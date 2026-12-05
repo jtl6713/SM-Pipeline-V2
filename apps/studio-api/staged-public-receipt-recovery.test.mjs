@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stagedReceiptPatch,runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
+import { stagedReceiptPatch,runStagedPublicReceiptRecovery,stagedReceiptSource } from "./staged-public-receipt-recovery.mjs";
+import {verifyAuthenticatedInstagramReceipt} from "./exception-recovery-authenticated-receipt.mjs";
+import {homeApprovedCalendarCounts} from "./home-approved-calendar-counts.mjs";
+import {reconcileExceptionCensus} from "./exception-recovery-counts.mjs";
 import {FBS4_SCOPE,verifyExactFbs4Receipt,exactFbs4Patch} from "./fbs4-exact-receipt-3096.mjs";
 const now=Date.parse("2026-11-28T15:10:00Z"),id="rec12345678901234",profile="rec12345678901235";
 const fixture=()=>({
@@ -83,7 +86,101 @@ test("#3096 future matching saved Reel uses verified source identity, not hard-c
  const receipt=await verifyExactFbs4Receipt(source.row,{settings:{FACEBOOK_PAGE_ACCESS_TOKEN:"test"},expectedPageId:"123456789",fetcher,now:()=>fbNow});
  assert.equal(receipt.verified_public,true);
  assert.equal(exactFbs4Patch(entry,source,receipt,fbNow).ok,true);
+ // Ordinary first dispatch may have exactly one saved attempt and dispatch.
+ // Both independently read source projections must agree before status CAS.
+ entry.row.error_messages.Studio_Publish_Dispatch_Count=1;
+ assert.equal(exactFbs4Patch(entry,source,receipt,fbNow).ok,false);
+ Object.assign(source.row.fields,{Studio_Publish_Dispatch_Count:1,Publish_Attempt_Count:1});
+ const first=exactFbs4Patch(entry,source,receipt,fbNow);
+ assert.equal(first.ok,true);assert.equal(first.body.error_messages.Studio_Publish_Dispatch_Count,1);
+ assert.equal(first.body.error_messages.Publish_Attempt_Count,1);
+ assert.equal(Object.hasOwn(first.body,"scheduled_post_date"),false);
+ for(const invalid of [0,3,8,null]){
+  entry.row.error_messages.Studio_Publish_Dispatch_Count=invalid;
+  source.row.fields.Studio_Publish_Dispatch_Count=invalid;
+  assert.equal(exactFbs4Patch(entry,source,receipt,fbNow).ok,false);
+ }
+ entry.row.error_messages.Studio_Publish_Dispatch_Count=1;
+ source.row.fields.Studio_Publish_Dispatch_Count=1;
  for(const change of [{Content_Item:["rec12345678901240"]},{Content_Profile:["rec12345678901241"]},{Output_ID:12002},{Scheduled_Post_Date:"2026-12-03T10:00:00Z"},{Review_Decision_At:"2026-12-02T12:00:00Z"},{Platform_Post_ID:"999999999"},{Review_Status:"Rejected"}]){
   assert.equal(exactFbs4Patch(entry,{...source,row:{...source.row,fields:{...source.row.fields,...change}}},receipt,fbNow).ok,false);
  }
+});
+
+
+test("#3096 fast receipt path checks recent exact publications on minute cadence and excludes the published row from Home and QA",async()=>{
+ const {entry,source,receipt}=fixture(),objects=new Map();let clock=now,gets=0,writes=0,queries=[];
+ entry.row.scheduled_post_date=new Date(now-60000).toISOString();
+ const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+ const deps={bucket,now:()=>clock,accelerated:true,recentOnly:true,
+ rest:async(q,o)=>{if(o?.method==="PATCH"){writes++;Object.assign(entry.row,o.body);return [entry.row];}queries.push(q);return q.includes("platform=eq.Facebook")?[]:[{airtable_record_id:id}];},
+ read:async()=>structuredClone(entry),readSource:async()=>source,verifyRemote:async()=>{gets++;return receipt;},lock:async(_,fn)=>fn()};
+ const result=await runStagedPublicReceiptRecovery(deps);
+ assert.equal(result.status,"verified_public_reconciled");assert.equal(gets,1);assert.equal(writes,1);
+ assert.equal(queries.length,2);assert.ok(queries.every(q=>q.includes("scheduled_post_date=gte.")));
+ const mapped={id,platform:"Instagram",review_status:"Approved",output_status:entry.row.output_status,publish_status:entry.row.publish_status,published_at:entry.row.published_at,platform_post_url:entry.row.platform_post_url,scheduled_post_date:entry.row.scheduled_post_date};
+ assert.equal(homeApprovedCalendarCounts([mapped],clock,{includeExceptionIds:true}).past_due,0);
+ const raw={id,fields:{Platform:"Instagram",Review_Status:"Approved",Output_Status:"Published",Publish_Status:"Published",Published_At:mapped.published_at,Platform_Post_URL:mapped.platform_post_url,Scheduled_Post_Date:mapped.scheduled_post_date}};
+ const qa=reconcileExceptionCensus([raw],()=>mapped,{atMs:clock});assert.equal(qa.totals.approved_past_due,0);assert.equal(qa.exception_items.some(x=>x.categories.includes("approved_past_due")),false);
+ clock+=60000;await runStagedPublicReceiptRecovery(deps);assert.equal(gets,1);assert.equal(writes,1);
+ const unresolved={...mapped,published_at:null,platform_post_url:null,publish_status:"Publishing",output_status:"Approved for Publishing"};assert.equal(homeApprovedCalendarCounts([unresolved],clock).past_due,1);
+});
+
+test("#3096 recent Facebook pending phase rechecks only after two minutes and stops on unknown provider evidence",async()=>{
+ const x={...FBS4_SCOPE[0],n:12002,id:"rec12345678901238",item:"rec12345678901239",video:"3456789012345678",slot:"2026-12-02T23:29:00Z"};
+ const {entry,source}=fbFixture(x);Object.assign(source.row.fields,{Content_Item:[x.item],Output_ID:x.n,Review_Decision_At:x.approval,Scheduled_Post_Date:x.slot,FB_Slideshow_Status:"Reel Processing",Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Status:"Publishing"});
+ entry.row.updated_at=x.slot;
+ for(const finish of [false,true]){
+  const objects=new Map();let clock=fbNow,gets=0,writes=0;
+  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+  const deps={bucket,now:()=>clock,accelerated:true,recentOnly:true,
+   rest:async(q,o)=>{if(o?.method==="PATCH"){writes++;Object.assign(entry.row,o.body);return [entry.row];}return [{airtable_record_id:x.id}];},
+   read:async()=>structuredClone(entry),readSource:async()=>source,lock:async(_,fn)=>fn(),
+   verifyRemote:async()=>{gets++;return gets===1?{verified_public:false,evidence:"fbs4_exact_video_processing"}:finish?{platform:"Facebook",profile_id:x.profile,remote_id:x.video,account_id:"123456789",permalink:"https://www.facebook.com/reel/"+x.video+"/",published_at:x.slot,checked_at:new Date(clock).toISOString(),verified_public:true,verified_delivery:true,ownership_verified:true,evidence:"owned_page_exact_reel_complete_phase_provider_permalink_time"}:{verified_public:false,evidence:"fbs4_authenticated_provider_unavailable"};}};
+  assert.equal((await runStagedPublicReceiptRecovery(deps)).status,"unverified_no_write");assert.equal(gets,1);assert.equal(writes,0);
+  clock+=60000;await runStagedPublicReceiptRecovery(deps);assert.equal(gets,1);
+  clock+=60000;const final=await runStagedPublicReceiptRecovery(deps);assert.equal(gets,2);
+  assert.equal(final.status,finish?"verified_public_reconciled":"unverified_no_write");assert.equal(writes,Number(finish));
+  clock+=180000;await runStagedPublicReceiptRecovery(deps);assert.equal(gets,2);
+ }
+});
+
+test("#3096 stalled Reel candidate requires exact account membership, never a new provider operation",async()=>{
+ const {entry,source}=fixture(),media="18119370782139610";
+ entry.row.platform_output_type="Instagram Reel";
+ entry.row.scheduled_post_date=new Date(now-3600000).toISOString();
+ entry.row.error_messages={Platform_Media_ID:media,Publish_Error_Stage:"RESCUE_SKIP",Publish_Error_Message:"skipped: container_in_progress"};
+ source.row.fields.Platform_Output_Type="Instagram Reel";
+ delete source.row.fields.IG_Carousel_Published_Media_ID;
+ source.row.fields.Platform_Media_ID=media;
+ const verifiedSource=stagedReceiptSource(entry,source);
+ assert.equal(verifiedSource.fields.Platform_Post_ID,media);
+ assert.equal(source.row.fields.Platform_Post_ID,undefined);
+ const settings={META_GRAPH_API_ACCESS_TOKEN:"fixture"};
+ for(const member of [false,true]){
+  const objects=new Map();let gets=0,writes=0;
+  const bucket={get:async k=>objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}};
+  const candidate=structuredClone(entry);
+  const deps={bucket,now:()=>now,rest:async(q,o)=>{
+   if(o?.method==="PATCH"){writes++;Object.assign(candidate.row,o.body);return [candidate.row];}
+   // The exact FBS4 allowlist query has no platform predicate; it is not Instagram inventory.
+   if(q.includes("platform=eq.Facebook")||q.startsWith("platform_outputs?airtable_record_id=in.("))return [];
+   assert.ok(q.includes("error_messages->>Platform_Media_ID.not.is.null"));
+   return [{airtable_record_id:id}];},
+   read:async()=>structuredClone(candidate),readSource:async()=>source,lock:async(_,fn)=>fn(),
+   verifyRemote:async row=>verifyAuthenticatedInstagramReceipt(row,{settings,expectedAccountId:"123456789",now:()=>now,fetcher:async(url,opts)=>{
+    gets++;assert.equal(opts.method,"GET");assert.match(new URL(url).pathname,/\/123456789\/media$/);
+    return {ok:true,status:200,json:async()=>({data:member?[{id:media,permalink:"https://www.instagram.com/reel/abc/",timestamp:new Date(now-2000).toISOString(),media_type:"VIDEO"}]:[]})};}})};
+  const result=await runStagedPublicReceiptRecovery(deps);
+  assert.equal(result.status,member?"verified_public_reconciled":"unverified_no_write");
+  assert.equal(gets,1);assert.equal(writes,Number(member));
+  assert.equal(source.row.fields.Platform_Post_ID,undefined);
+  if(member)assert.equal(candidate.row.error_messages.SM_3159_Verified_Public_Receipt.remote_id,media);
+ }
+ for(const change of [{platform_output_type:"Instagram Story"},{publish_status:"Ready to Publish"},{do_not_publish:true},{review_status:"Rejected"},
+   {error_messages:{...entry.row.error_messages,Platform_Media_ID:"999999999"}},{error_messages:{...entry.row.error_messages,Publish_Error_Message:"different"}}]){
+  assert.equal(stagedReceiptSource({...entry,row:{...entry.row,...change}},source),source.row);
+ }
+ const conflict={...source,row:{...source.row,fields:{...source.row.fields,Platform_Post_ID:"999999999"}}};
+ assert.equal(stagedReceiptSource(entry,conflict),conflict.row);
 });

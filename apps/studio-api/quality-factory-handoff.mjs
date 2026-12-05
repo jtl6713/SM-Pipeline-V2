@@ -406,6 +406,16 @@ export function assessProductionFactoryHandoff({
     if(!proof || !required.every(k=>proof[k]===true)) missingProof=true;
     report.ready_count++;
   }
+  // An exhausted producer with unresolved outputs remains a real incident,
+  // even when the active Production tile excludes failed renders. A completed
+  // or already-approved package is not reopened solely by an old parent label.
+  if (/^(blocked|failed|error|escalated)$/i.test(str(request.production_job?.step))
+      && report.ready_count+alreadyPastFactory<plan.length
+      && canonical.some(row=>!terminalOutput(row))) {
+    report.findings.push(incident({stage:"produce",kind:"production_factory_handoff",
+      reason:"unresolved_producer_terminal_failure",remediation:"Keep this failure in the Quality Agent queue; reconcile exact renderer and durable narration/source receipts, then prove actual Factory handoff before closing",
+      more:{repair_signature:"QA-PRODUCTION-ESCALATION-VISIBILITY-v1",producer_step:str(request.production_job.step),automatic_retry_authorized:false}}));
+  }
   if(report.findings.length){
     const order=["produce","media","holds","factory","publish"];
     report.findings.sort((a,b)=>order.indexOf(a.stage)-order.indexOf(b.stage));
@@ -452,15 +462,18 @@ export function auditFactoryCardProjection(sourceRows,needsEyesCards){
  * This sampler never runs from an untrusted public browser.
  */
 export async function scanRecentProductionFactoryHandoffs({
-  read,limit=4,checkedAt=new Date().toISOString(),
+  read,limit=4,checkedAt=new Date().toISOString(),scope="recent",
 }={}) {
   if(typeof read!=="function") throw Error("authoritative Supabase read required");
   const n=Math.max(1,Math.min(8,Number(limit)||4));
+  const failureScope=scope==="unresolved_oldest"||scope==="unresolved_newest";
+  if(scope!=="recent"&&!failureScope)throw Error("unknown handoff scan scope");
+  const scopeName=failureScope?"unresolved_production_requests":"latest_ready_production_requests";
   const requests=await read("production_requests?request_status=in.(Promoted,Submitted)"
-    +"&output_plan_status=eq.Ready"
+    +(failureScope?"&production_job->>step=in.(blocked,failed,error,escalated)":"&output_plan_status=eq.Ready")
     +"&select=airtable_record_id,promoted_content_item_id,"
     +"request_status,output_plan,production_job,updated_at"
-    +"&order=updated_at.desc&limit="+n);
+    +"&order=updated_at."+(scope==="unresolved_oldest"?"asc":"desc")+",id.asc&limit="+n);
   if(!Array.isArray(requests)||requests.length>n)throw Error("handoff request inventory unavailable");
   const ids=[...new Set(requests.map(r=>str(r.promoted_content_item_id)).filter(x=>
     /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(x)))];
@@ -479,7 +492,7 @@ export async function scanRecentProductionFactoryHandoffs({
         status:r.status,stage:r.stage,expected_count:r.expected_count,
         actual_count:r.actual_count,ready_count:r.ready_count,
         terminal:r.terminal,publishing_authorized:false})),
-      scope:"latest_ready_production_requests", 
+      scope:scopeName, 
       note:"No linked content owner in sampled requests; verify promotion before any fanout repair",
     };
   }
@@ -515,7 +528,7 @@ export async function scanRecentProductionFactoryHandoffs({
       actual_count:r.actual_count,ready_count:r.ready_count,
       terminal:r.terminal,publishing_authorized:false,
     })),
-    scope:"latest_ready_production_requests",
+    scope:scopeName,
     note:"Native slide/CDN byte and Factory browser visibility require exact second-stage verification; they are not treated as clear from a compact scan",
   };
 }

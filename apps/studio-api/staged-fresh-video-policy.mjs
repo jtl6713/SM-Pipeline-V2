@@ -1,11 +1,12 @@
 import {restoredTikTokPhotoCount} from "./native-tiktok-restored-guard.mjs";
-import {ordinaryTikTokPhotoCount,ordinaryTikTokPhotoMatches} from "./ordinary-tiktok-photo-guard.mjs";
+import {ordinaryTikTokPhotoCount,ordinaryTikTokPhotoMatches,recoveredOrdinaryTikTokPhoto} from "./ordinary-tiktok-photo-guard.mjs";
 import {WINDOWS_OUTAGE_RESUMED_AT} from "./windows-outage-control.mjs";
 import {HISTORICAL_RECEIPT,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,historicalTikTokCatchupScope} from "./historical-backlog-mae.mjs";
 // #3159 fresh, already-approved video admission. Never a backlog drain.
 import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
+import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
 export const FRESH_VIDEO_TICK_PREFIX = "studio/state/3159-gallery-v1/tick/";
@@ -28,7 +29,8 @@ const no=reason=>({ok:false,reason});
 export const TIKTOK_INBOX_LEAD_MS=15*60000;
 // New authenticated approvals remain ordinary even when their due window passes.
 // The historical recovery lane and prior provider evidence remain separate.
-export function ordinaryTikTokSchedule(record){
+export function ordinaryTikTokSchedule(record,nowMs=Date.now()){
+ if(recoveredOrdinaryTikTokPhoto(record,nowMs))return true;
  const f=record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt,due=ms(f.Scheduled_Post_Date),approved=ms(a?.approved_at);
  return f.Platform==="TikTok"&&["TikTok Video","TikTok Slideshow"].includes(f.Platform_Output_Type)&&
    (a?.tiktok_forward_schedule==="ordinary-tiktok-v1"||a?.tiktok_photo_package?.version==="ordinary-tiktok-photo-v1")&&
@@ -42,9 +44,9 @@ export function ordinaryTikTokTickKey(slot,profile,type){
  if(!Number.isInteger(slot)||!id(profile)||!["TikTok Video","TikTok Slideshow"].includes(type))throw Error("invalid_ordinary_tiktok_lane");
  return "studio/state/tiktok-ordinary/v1/tick/"+slot+"/"+profile+"/"+(type==="TikTok Video"?"video":"photo")+".json";
 }
-// #3159 owner-approved ordinary first-send grace. No old reservations,
+// #3096 durable ordinary first-send eligibility. No old reservations,
 // historical recovery, previous attempt, hold-release reconstruction or
-// provider identity becomes eligible merely because of the longer window.
+// provider identity becomes eligible merely because the due window elapsed.
 export const ORDINARY_FRESH_VIDEO_GRACE_MS=30*60000;
 export function ordinaryFreshVideoSchedule(record){
   const f=record?.fields||{},a=f.SM_Factory_Supabase_Approval_Receipt,due=ms(f.Scheduled_Post_Date),approved=ms(a?.approved_at);
@@ -56,7 +58,19 @@ export function ordinaryFreshVideoSchedule(record){
     Number.isFinite(approved)&&approved>=ms(WINDOWS_OUTAGE_RESUMED_AT)&&approved<=due&&ms(a.scheduled_for)===due&&ms(f.Studio_Scheduled_At)===due&&
     [HISTORICAL_RECEIPT,"Studio_3096_Historical_Qualification","Studio_Overdue_MAE_Recovery_Receipt","SM_3159_Outage_MAE_Receipt",REVIEWED_REPAIR_KEY,
      "Studio_Archived_Hold_Evidence_3096","Studio_Early_Hold_Recovery_Proof"].every(k=>f[k]==null)&&
-    !has(f.Studio_Publish_Dispatch_At)&&Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0;
+    !has(f.Studio_Publish_Dispatch_At)&&!has(f.Studio_Publish_Dispatch_Note)&&Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0;
+}
+// #3096: exact committed historical non-TikTok video may catch its already-due slot
+// during the same Chicago day, never acquire a new schedule or override a fence.
+export function historicalCatchupDayStart(nowMs){
+  const p=maeZonedDateTimeParts(new Date(nowMs),"America/Chicago");
+  return maeZonedWallToUtcMs(p.year,p.month,p.day,0,0,"America/Chicago");
+}
+function committedHistoricalSameDay(record,due,nowMs){
+  const f=record?.fields||{};
+  return ["Facebook","Instagram","YouTube"].includes(f.Platform)&&
+    f[HISTORICAL_RECEIPT]?.state==="committed"&&Number.isFinite(due)&&Number.isFinite(nowMs)&&
+    due<=nowMs&&due>=historicalCatchupDayStart(nowMs)&&historicalRecordEvidence(record,nowMs).ok;
 }
 export function freshVideoRecordGate(record,nowMs=Date.now()){
   const f=record?.fields||{},route=routes.get(f.Platform_Output_Type),due=ms(f.Scheduled_Post_Date);
@@ -69,12 +83,13 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     renderingReviewHoldPresent(key=>f[key])||f.SM_2618_Creative_QA_Hold?.publishing_permitted===false)
     return no("fresh_approved_video_required");
   const originalHold=exactOriginalScheduledHold(record);
-  const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs),ordinaryTiktok=ordinaryTikTokSchedule(record);
+  const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs),ordinaryTiktok=ordinaryTikTokSchedule(record,nowMs);
   const ordinaryVideo=ordinaryFreshVideoSchedule(record);
+  const committedCatchup=committedHistoricalSameDay(record,due,nowMs);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&nowMs-due>=(ordinaryVideo?ORDINARY_FRESH_VIDEO_GRACE_MS:300000))))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!committedCatchup&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;

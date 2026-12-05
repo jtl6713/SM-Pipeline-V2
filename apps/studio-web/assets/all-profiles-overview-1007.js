@@ -29,6 +29,7 @@
     refreshOperationId: "",
     refreshMessage: "",
     refreshTone: "",
+    publicationHealth: null,
   };
 
   function approvedCalendarCounts(row, now = Date.now()) {
@@ -312,6 +313,18 @@
     return "";
   }
 
+  function publicationHealthText() {
+    const h=state.publicationHealth;if(!h)return "";
+    const messages=[];
+    if(h.pastDue?.status==="alarm")messages.push(`Past Due alarm: ${Number(h.pastDue.count)} overdue at last verified sample; nonzero for at least 30 minutes.`);
+    if(h.pastDue?.status==="unknown")messages.push("Past Due monitoring has no fresh verified sample.");
+    const g=h.gallery;
+    if(g?.status==="blocked"&&g.reason==="previous_gallery_receipt_unverified")messages.push("Gallery publishing blocked: previous public receipt unverified. Do not reschedule galleries.");
+    else if(g?.status==="blocked")messages.push("Gallery publishing blocked: "+String(g.reason||"active receipt unresolved").replaceAll("_"," ")+".");
+    else if(["stage_unconfirmed","finalization_unconfirmed_no_replay","unavailable","unknown"].includes(g?.status))messages.push("Gallery publishing receipt or lane health is not verified.");
+    return messages.join(" ");
+  }
+
   function render({ stale = false, error = "", cooling = false } = {}) {
     if (!state.rows.length) {
       if (state.manualRefreshing) {
@@ -376,6 +389,7 @@
       }).join(""),
     };
     const statusText = refreshStatusText({ stale, error, cooling });
+    const publicationWarning=publicationHealthText();
     const refreshText = state.manualRefreshing ? "Refreshing…" : "Refresh";
     const disabled = state.manualRefreshing ? ' disabled aria-disabled="true"' : "";
     const visibleHeading = host.querySelector(".all-profiles-heading");
@@ -406,6 +420,8 @@
           }
         }
       });
+      const healthWarning=host.querySelector(".home-publication-health");
+      if(healthWarning){healthWarning.textContent=publicationWarning;healthWarning.hidden=!publicationWarning;}
       const currentStatus = visibleHeading.querySelector(".all-profiles-stale");
       if (!statusText) currentStatus?.remove();
       else if (currentStatus) {
@@ -445,6 +461,7 @@
         </section>
         <section class="home-dashboard-section" aria-label="Issues requiring attention">
           <div class="home-dashboard-section-heading"><h2>Issues requiring attention</h2><p>Click a count to inspect the affected outputs.</p></div>
+          <p class="home-publication-health overview-tone-failed" role="alert"${publicationWarning?"":" hidden"}>${esc(publicationWarning)}</p>
           ${table("issues", [
             ["Approved · Past due", "Approved but unpublished after scheduled date"],
             ["Approved · No date", "Approved and unpublished without a valid scheduled date"],
@@ -516,6 +533,7 @@
         && (nextVersion === 0 || nextVersion === state.summaryVersion)) return false;
     state.summaryVersion = nextVersion;
     state.rows = mapRows(rows);
+    state.publicationHealth=data?.publication_health||null;
     if (snapshotAt > 0) state.cacheAt = snapshotAt;
     if (data?.snapshot_generation != null) state.snapshotGeneration = String(data.snapshot_generation || "");
     if (data?.ideas_at != null) state.ideasAt = Number(data.ideas_at || 0);

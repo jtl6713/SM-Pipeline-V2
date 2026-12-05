@@ -2,7 +2,7 @@
 export const QA_CATALOG = Object.freeze({
   "schemaVersion": 1,
   "source": "QA Test Center comprehensive Studio regression plan expanded from 2026-10-31 baseline",
-  "catalogVersion": "2026-11-29.3",
+  "catalogVersion": "2026-12-04.1",
   "tests": [
     {
       "id": "QA-AUTH-001",
@@ -2920,6 +2920,44 @@ export const QA_CATALOG = Object.freeze({
         "unbounded_mutation",
         "release_publication_hold",
         "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-RENDER-2853-RETRY",
+      "title": "Remotion retry and customer recovery",
+      "category": "RENDER",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Isolated QA output and approved nonpublishing fault-injection scope",
+        "Authenticated QA administrator; exact render job and canonical revision evidence"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Inject a transient process failure followed by success; inspect the same job ID, attempt count, backoff and slot/admission receipts."
+        },
+        {
+          "order": 2,
+          "instruction": "Inject a deterministic file-size, missing-media or memory failure; verify no unchanged-input retry and a specific QA reason."
+        },
+        {
+          "order": 3,
+          "instruction": "On a failed QA output, open Creative Editor and click Retry render unchanged, or adjust volume and click Save & remix; confirm immediate acknowledgment and preserved creative settings."
+        },
+        {
+          "order": 4,
+          "instruction": "Verify exact revision, MP4 media checks, Drive upload, preview playback and Factory visibility without approval or publication; inspect QA/Becky escalation when retry budget is exhausted."
+        }
+      ],
+      "expectedResults": [
+        "Transient failures retry within one job; permanent failures surface actionable QA reasons; failed editor controls remain usable; no duplicate paid generation or public posts; real preview required before completion."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation"
       ],
       "version": 1
     }

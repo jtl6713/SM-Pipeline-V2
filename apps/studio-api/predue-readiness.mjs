@@ -9,7 +9,8 @@ const gallery=new Set(["Instagram Carousel","Facebook Photo Set","TikTok Slidesh
 export function preDueTick({cron,scheduledMs,nowMs,healthy,disabled}={}){
   return healthy===true&&!disabled&&cron==="* * * * *"&&Number.isFinite(scheduledMs)&&
     Number.isFinite(nowMs)&&nowMs>=scheduledMs&&nowMs-scheduledMs<60000&&
-    new Date(scheduledMs).getUTCMinutes()%15===9;
+    // Use the existing minute owner and predue lease, staggered from gallery admission.
+    new Date(scheduledMs).getUTCMinutes()%5===4;
 }
 export function classifyPreDue(row,at){
   const due=ms(row?.scheduled_post_date);

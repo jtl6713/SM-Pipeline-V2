@@ -21,13 +21,17 @@ def approved_caption_ready(r):
 
 def corrective_candidate(r,now,due):
     b=r.get("error_messages") or {}
-    if r.get("studio_scheduled_at") is not None or r.get("publish_hold_set_at") or r.get("publish_hold_released_at") or r.get("publish_retry_eligible") is False:return False
+    if r.get("publish_hold_set_at") or r.get("publish_hold_released_at") or r.get("publish_retry_eligible") is False:return False
     if not now+30*60<due<=now+48*3600 or b.get("SM_Factory_Supabase_Approval_Receipt") is not None:return False
     if str(b.get("Studio_Publish_Dispatch_Note") or "").lower().startswith("held until "):return False
     if any(b.get(k) not in (None,"") for k in ("Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At","Publish_Error_Stage","Publish_Error_Message","Manual_Completion_Status")):return False
     if any(re.search(r"attempt_count$",k,re.I) and v is not None and str(v)!="" and not re.fullmatch(r"0+",str(v)) for k,v in b.items()):return False
     d=b.get("Studio_Publish_Dispatch_At")
-    if d and datetime.fromisoformat(d.replace("Z","+00:00")).timestamp()>now-3600:return False
+    typed=r.get("studio_scheduled_at")
+    try:
+        if typed is not None and (not isinstance(typed,str) or not d or datetime.fromisoformat(typed.replace("Z","+00:00")).timestamp()!=due):return False
+        if d and (not isinstance(d,str) or datetime.fromisoformat(d.replace("Z","+00:00")).timestamp()>now-3600):return False
+    except (ValueError,TypeError,OverflowError,AttributeError):return False
     return True
 
 def route(reason):
@@ -53,13 +57,27 @@ def worklist(rows,now,limit=12):
         missing_video=not gallery and not r.get("final_file_url") and not r.get("publish_asset_url")
         if clock_matches and not b.get("Studio_Publish_Dispatch_At") and not missing_manifest and not missing_video:continue
         candidates.append(r)
-    # Rotate within each 2h/24h/48h cohort to avoid permanent starvation.
-    result=[]
+    # Reserve half of the existing governor-bounded batch for candidates
+    # that can actually enter the existing corrective CAS. Prefer earliest
+    # deadlines while they still have the required lead. This is selection,
+    # not authorization: full canonical/media/operation checks still follow.
+    def deadline(r):
+        return datetime.fromisoformat(r["scheduled_post_date"].replace("Z","+00:00")).timestamp()
+    actionable=sorted((r for r in candidates if corrective_candidate(r,now,deadline(r))),
+                      key=lambda r:(deadline(r),r.get("airtable_record_id") or ""))
+    repair_first=actionable[:max(1,limit//2)] if limit>0 else []
+    actionable_ids={id(r) for r in actionable}
+    selected={id(r) for r in repair_first}
+    # Preserve bounded diagnostic coverage, including otherwise ineligible
+    # imminent risks; rotate every 15-minute cycle instead of every hour.
+    # If fewer diagnostic candidates exist, fill the remainder with repairs.
+    result=list(repair_first)
     for lo,hi in [(0,2),(2,24),(24,48)]:
-        group=[r for r in candidates if lo*3600<datetime.fromisoformat(r["scheduled_post_date"].replace("Z","+00:00")).timestamp()-now<=hi*3600]
+        group=[r for r in candidates if id(r) not in actionable_ids and lo*3600<deadline(r)-now<=hi*3600]
         if group:
-            k=(int(now//3600)*7)%len(group)
+            k=(int(now//900)*7)%len(group)
             result.extend(group[k:]+group[:k])
+    result.extend(r for r in actionable if id(r) not in selected)
     return result[:limit]
 
 def record_heartbeat(q,args,observed,state,selected=None,inspected=None,writes=None):
@@ -109,7 +127,7 @@ def catchup_decision(rows, now):
     if state=="unconfirmed":
         return "unconfirmed_requires_reconciliation"
     if state=="complete":
-        return ("stale" if age>75*60 else "fresh") if inspected==selected else "invalid_heartbeat"
+        return ("stale" if age>=20*60 else "fresh") if inspected==selected else "invalid_heartbeat"
     return ("partial_retry" if age>=30*60 else "partial_cooldown") if inspected<selected else "invalid_heartbeat"
 
 def run(q,args):
@@ -146,7 +164,7 @@ def run_admitted(q,args,healthy,observed,GoogleDriveClient):
     profiles=q.request("content_profiles?"+urlencode({"select":"id,airtable_record_id","airtable_record_id":"in.("+",".join(sorted(q.PROFILES))+")","active":"eq.true","limit":"5"}))
     q.require(len(profiles)==4 and {p["airtable_record_id"] for p in profiles}==q.PROFILES,"profile_scope_invalid")
     byid={p["id"]:p["airtable_record_id"] for p in profiles}
-    rows=q.request("platform_outputs?"+urlencode({"select":"airtable_record_id,output_number,content_profile_id,platform,platform_output_type,scheduled_post_date,studio_scheduled_at,error_messages,selected_assets,render_clip_list,final_file_url,publish_asset_url","content_profile_id":"in.("+",".join(sorted(byid))+")","review_status":"eq.Approved","output_status":"eq.Approved for Publishing","publish_status":"in.(Ready to Schedule,Ready to Publish)","publish_method":"eq.Automated","auto_publish_enabled":"eq.true","do_not_publish":"eq.false","published_at":"is.null","platform_post_url":"is.null","test_run_id":"is.null","publish_hold_reason":"is.null","error_messages->Studio_3096_Historical_MAE_Receipt":"is.null","error_messages->Studio_3096_Historical_Qualification":"is.null","scheduled_post_date":"gt."+observed,"and":"(scheduled_post_date.lte."+datetime.fromtimestamp(now+48*3600,timezone.utc).isoformat()+")","order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"601"}))
+    rows=q.request("platform_outputs?"+urlencode({"select":"airtable_record_id,output_number,content_profile_id,platform,platform_output_type,scheduled_post_date,studio_scheduled_at,publish_hold_set_at,publish_hold_released_at,publish_retry_eligible,error_messages,selected_assets,render_clip_list,final_file_url,publish_asset_url","content_profile_id":"in.("+",".join(sorted(byid))+")","review_status":"eq.Approved","output_status":"eq.Approved for Publishing","publish_status":"in.(Ready to Schedule,Ready to Publish)","publish_method":"eq.Automated","auto_publish_enabled":"eq.true","do_not_publish":"eq.false","published_at":"is.null","platform_post_url":"is.null","test_run_id":"is.null","publish_hold_reason":"is.null","error_messages->Studio_3096_Historical_MAE_Receipt":"is.null","error_messages->Studio_3096_Historical_Qualification":"is.null","scheduled_post_date":"gt."+observed,"and":"(scheduled_post_date.lte."+datetime.fromtimestamp(now+48*3600,timezone.utc).isoformat()+")","order":"scheduled_post_date.asc,airtable_record_id.asc","limit":"601"}))
     q.require(isinstance(rows,list) and len(rows)<=600 and len({r["airtable_record_id"] for r in rows})==len(rows),"upcoming_scope_incomplete")
     targets=worklist(rows,now)
     jobs=[]
@@ -179,7 +197,7 @@ def run_admitted(q,args,healthy,observed,GoogleDriveClient):
             observed_now=q.qualification_clock()
             if args.qualify_predue and healthy() and corrective_candidate(r,q.stamp(observed_now),q.stamp(target["slot"])):
                 proof={"version":"3159-predue-qualification-v1","authorization_scope":"3159-prevention-owner-directive",
-                    "scope_source":"predue_canonical_future","original_studio_scheduled_at":None,
+                    "scope_source":"predue_canonical_future","original_studio_scheduled_at":r["studio_scheduled_at"],
                     "output_record_id":rid,"profile_record_id":target["profile_id"],"historical_nonpublication_proved":False,
                     "provider_disposition":"no_known_success_or_active_operation","source_commit":args.commit,"workflow_run":args.run,
                     "checked_at":observed_now,"original_scheduled_at":r["scheduled_post_date"],"original_approval_at":approved,
@@ -234,12 +252,32 @@ if __name__=="__main__":
         assert worklist([missing],at)==[missing]
         missing_video={**same,"final_file_url":None}
         assert worklist([missing_video],at)==[missing_video]
+        # A technically inspectable row is not necessarily correctable.
+        # Under a full queue of blockers, reserve six of twelve for actual
+        # repair candidates, earliest first; still inspect six diagnostic rows.
+        def risk(i,minutes,correctable):
+            return {**same,"airtable_record_id":"rec"+str(i).zfill(14),
+                    "scheduled_post_date":datetime.fromtimestamp(at+minutes*60,timezone.utc).isoformat(),
+                    "studio_scheduled_at":None if correctable else slot,
+                    "error_messages":{"Studio_Publish_Dispatch_At":"2026-11-20T00:00:00Z"},
+                    "publish_retry_eligible":True}
+        blocked=[risk(i,10+i,False) for i in range(1,16)]
+        actionable=[risk(i,40+i-20,True) for i in range(20,32)]
+        chosen=worklist(blocked+list(reversed(actionable)),at)
+        assert len(chosen)==12 and chosen[:6]==actionable[:6]
+        assert len({r["airtable_record_id"] for r in chosen})==12
+        assert all(r in blocked for r in chosen[6:])
+        assert worklist(blocked,at)==worklist(blocked,at)
+        assert len(worklist(blocked+actionable,at,limit=0))==0
+        assert worklist(actionable,at)==actionable
+        assert len(worklist(blocked[:1]+actionable,at))==12
+        assert blocked[0] in worklist(blocked[:1]+actionable,at)
         assert route("known_remote_or_active_operation")=="provider_reconciliation"
         event={"workflow_run":"42","source_commit":"a"*40,"phase":"finished","state":"complete","observed_at":slot,"recorded_at":slot,"selected":0,"inspected":0,"qualification_writes":0}
         t0=q.stamp(slot)
         assert catchup_decision([],t0)=="missing"
-        assert catchup_decision([event],t0+75*60)=="fresh"
-        assert catchup_decision([event],t0+75*60+1)=="stale"
+        assert catchup_decision([event],t0+20*60-1)=="fresh"
+        assert catchup_decision([event],t0+20*60)=="stale"
         partial={**event,"state":"partial","selected":12,"inspected":4,"qualification_writes":2}
         assert catchup_decision([partial],t0+1799)=="partial_cooldown"
         assert catchup_decision([partial],t0+1800)=="partial_retry"
@@ -252,6 +290,13 @@ if __name__=="__main__":
         future={**row,"studio_scheduled_at":None}
         assert corrective_candidate(future,at,q.stamp(slot))
         assert not corrective_candidate({**future,"studio_scheduled_at":slot},at,q.stamp(slot))
+        typed={**future,"studio_scheduled_at":"2026-12-02T12:00:00+00:00","error_messages":{**future["error_messages"],"Studio_Publish_Dispatch_At":"2026-12-02T09:00:00Z"}}
+        assert corrective_candidate(typed,at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"studio_scheduled_at":"2026-12-02T12:01:00Z"},at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"studio_scheduled_at":"invalid"},at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"error_messages":{"Studio_Publish_Dispatch_At":"2026-12-02T10:30:00Z"}},at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"error_messages":{**typed["error_messages"],"Publish_Attempt_Count":1}},at,q.stamp(slot))
+        assert not corrective_candidate({**typed,"error_messages":{"Studio_Publish_Dispatch_At":"invalid"}},at,q.stamp(slot))
         assert not corrective_candidate({**future,"error_messages":{"Publish_Attempt_Count":1}},at,q.stamp(slot))
         assert not corrective_candidate({**future,"error_messages":{"Studio_Publish_Dispatch_Note":"held until "+slot}},at,q.stamp(slot))
         try:q.request("forbidden",{})

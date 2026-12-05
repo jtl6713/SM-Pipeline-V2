@@ -50,7 +50,8 @@ export function fbs4ExactBlock(entry,source,now){
   present(b.Publish_Locked_By)||present(b.Publish_Locked_At)||present(b.Publish_Started_At)||present(b.Studio_Render_Review_Hold_Active)||
   b.SM_2618_Creative_QA_Hold?.publishing_permitted===false||present(b.Replace_Transaction_ID)||present(b.Replace_Fingerprint)||
   present(r.platform_publish_response)||present(r.platform_publish_response_text)||
-  String(b.Publish_Attempt_Count)!=="1"||String(b.Studio_Publish_Dispatch_Count)!=="2"||
+  String(b.Publish_Attempt_Count)!=="1"||!["1","2"].includes(String(b.Studio_Publish_Dispatch_Count))||
+  (String(b.Studio_Publish_Dispatch_Count)==="1"&&(val(s,"Studio_Publish_Dispatch_Count")!=="1"||val(s,"Publish_Attempt_Count")!=="1"))||
   (r.publish_next_retry_at&&(!Number.isFinite(ms(r.publish_next_retry_at))||ms(r.publish_next_retry_at)>now)))
    return "fbs4_exact_identity_or_state_changed";
  return null;
@@ -75,6 +76,8 @@ export async function verifyExactFbs4Receipt(row,{settings={},expectedPageId,fet
    const owner=await get(page,{fields:"id"});if(String(owner.id)!==page)return no("fbs4_page_identity_mismatch");
    const video=await get(x.video,{fields:"id,status,permalink_url,created_time"});
    const link=exactLink(video.permalink_url,x.video),published=ms(video.created_time);
+   if(String(video.id)===x.video&&video.status?.publishing_phase?.status==="in_progress"&&["ready","processing"].includes(video.status?.video_status))
+     return no("fbs4_exact_video_processing");
    if(String(video.id)!==x.video||video.status?.publishing_phase?.status!=="complete"||
        video.status?.video_status!=="ready"||!link||!Number.isFinite(published)||published>now()||published<ms(x.slot)-24*3600000)
       return no("fbs4_publication_phase_permalink_or_time_unverified");

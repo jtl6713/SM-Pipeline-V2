@@ -10073,8 +10073,14 @@ export function phase6CreativeHandoffStatus(record, slides = []) {
   const pendingVoice = phase6PendingVoicePrepSlides(slides);
   const voiceFailures = (Array.isArray(slides) ? slides : []).filter((slide) => /fail|error/i.test(String(slide?.voiceover?.status || "")));
   const renderError = renderStatus === "Failed" ? String(f(record, "Remotion_Error_Message") || "Render failed") : null;
-  const finalError = String(f(record, "Final_File_Error_Message") || "").trim() || null;
   const currentRender = phase6CurrentRenderStartedAfterReview(record);
+  // A previous renderer failure is historical after a new review revision is queued.
+  // Only attribute a finalization error to this attempt after it actually starts.
+  const rawFinalError = String(f(record, "Final_File_Error_Message") || "").trim() || null;
+  const finalError = renderStatus !== "Ready for Render"
+    && renderStatus !== "Waiting in Render Queue"
+    && (renderStatus === "Failed" || currentRender || renderStatus === "Rendered")
+    ? rawFinalError : null;
   const currentFinal = phase6CurrentFinalFileAfterReview(record);
   const renderComplete = previewReady || (renderStatus === "Rendered" && currentRender);
   const finalComplete = previewReady || (renderComplete && storageStatus === "Uploaded" && Boolean(f(record, "Final_File_URL")) && currentFinal);

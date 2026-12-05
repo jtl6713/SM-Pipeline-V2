@@ -1,13 +1,15 @@
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
-import { refreshDashboardCache } from "./home-dashboard-cache.mjs";
+import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
+import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth } from "./publication-health-3096.mjs";
 import { listSupabaseContentProfiles as dashboardActiveProfiles } from "./supabase-pipeline-reads.mjs";
 import { mapStudioContentProfile as mapDashboardProfile } from "./worker-functions-01.mjs";
 import { runNycGalleryScheduleRepair } from "./nyc-gallery-mae-repair.mjs";
 import { studioScheduleHorizonDays as nycGalleryScheduleHorizonDays } from "./worker-functions-02.mjs";
 import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
+import { runExpiredHoldRebook } from "./schedule-miss-rebook.mjs";
 import { runOutageMaeRebookCron, MAE_PROFILE_WAVE_RELEASE } from "./overdue-mae-recovery.mjs";
 import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
@@ -1481,7 +1483,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1087-tiktok-ordinary-inbox-3466",
+          version: "0.10.1093-schedule-miss-idle-lane",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4048,7 +4050,13 @@ export default {
 
       if (url.pathname === "/api/profiles/overview") {
         if (request.method !== "GET") throw new HttpError(405, "Method not allowed");
-        return profilesOverview(request, env, authorization, ctx);
+        const response=await profilesOverview(request, env, authorization, ctx);
+        if(!response.ok)return response;
+        try{
+          const body=await response.clone().json();
+          const health=await readPublicationHealth(env.STUDIO_MEDIA,(body.records||[]).map(row=>row.id));
+          return health?respond(request,env,{...body,publication_health:health},response.status):response;
+        }catch{return response;}
       }
 
       if (url.pathname === "/api/dashboard") {
@@ -4804,6 +4812,9 @@ export default {
           return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};
         });
         await refreshDashboardCache(env, profiles);
+        const head=await readDashboardHead(env.STUDIO_MEDIA,profiles);
+        const health=await recordPastDueHealth(env.STUDIO_MEDIA,head);
+        console.info("HOME_PAST_DUE_HEALTH_3096",JSON.stringify(health));
       })().catch(error => console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160))));
     }
     // #3334: candidate-only listening has its own bounded scheduler owner.
@@ -4893,14 +4904,42 @@ export default {
         // Stage 3B: one independently fenced native-gallery active at a time.
         // The next output is admitted only after exact prior public receipt proof.
         if (collectorMinute % 5 === 0) {
+          const galleryObservedAt=Date.now();
+          if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
+            ctx.waitUntil(runExpiredHoldRebook(env)
+              .then(result=>console.info("schedule miss rebook",JSON.stringify(result)))
+              .catch(()=>console.warn("schedule miss rebook unavailable")));
+          }
           ctx.waitUntil(runStagedGalleryRecovery(env)
-            .then(result=>console.info("3159 staged gallery",JSON.stringify(result)))
-            .catch(()=>console.warn("3159 staged gallery unavailable")));
+            .then(async result=>{
+              console.info("3159 staged gallery",JSON.stringify(result));
+              await recordGalleryHealth(env.STUDIO_MEDIA,result,galleryObservedAt).catch(()=>console.warn("3096 gallery health write unavailable"));
+            })
+            .catch(async()=>{
+              console.warn("3159 staged gallery unavailable");
+              await recordGalleryHealth(env.STUDIO_MEDIA,{status:"unavailable"},galleryObservedAt).catch(()=>{});
+            }));
         }
-        // Stage 3A: preserve independent exact existing receipt reconciliation.
-        if (collectorMinute % 5 === 4) {
-          ctx.waitUntil(studioPublicationRecoveryCron(env, { stagedPublicReceipts: true })
-            .then(result=>console.info("3159 staged public receipt reconciliation",JSON.stringify(result)))
+        // #3096: poll exact recent saved provider IDs every minute; preserve
+        // the five-minute historical fallback and one immutable minute budget.
+        if (!recoverySupabaseCircuitOpen()) {
+          ctx.waitUntil(studioPublicationRecoveryCron(env, { stagedPublicReceipts: true, accelerated:true, recentOnly:collectorMinute % 5 !== 4 })
+            .then(async result=>{
+              console.info("3159 staged public receipt reconciliation",JSON.stringify(result));
+              if(result.status!=="verified_public_reconciled"||recoverySupabaseCircuitOpen())return;
+              // Only a verified canonical commit triggers a fresh projection.
+              // Existing Home generation protection/leases remain authoritative.
+              const refreshes=await Promise.allSettled([
+                refreshStudioProfilesOverviewSnapshot(env,null),
+                (async()=>{
+                  const rows=await dashboardActiveProfiles(env,{activeOnly:true,limit:100});
+                  if(!Array.isArray(rows)||!rows.length||rows.length>20)throw Error("profile_scope_unavailable");
+                  const profiles=rows.map(p=>{const m=mapDashboardProfile(p);return {id:m.id,name:m.city_label||m.name,theme:m.theme,timezone:m.timezone};});
+                  return refreshDashboardCache(env,profiles,{force:true});
+                })(),
+              ]);
+              console.info("3096 publication completion refresh",JSON.stringify({output:result.output,overview:refreshes[0].status,dashboard:refreshes[1].status}));
+            })
             .catch(()=>console.warn("3159 staged public receipt reconciliation unavailable")));
         }
         // Stage 2: restore only bounded non-publishing maintenance. Spread
@@ -5082,7 +5121,7 @@ export default {
     })) {
       ctx.waitUntil(runQualityFactoryHandoffCron({
         read: path=>adminHoldSupabaseRest(env,path),
-        limit:4,
+        limit:4,minute:collectorMinute,
         canaryRecordId: env.QUALITY_FACTORY_HANDOFF_REPAIR_CANARY_RECORD_ID || null,
         repair: report=>recoverNativeReviewWithRebuild(env,report),
         logger: receipt=>console.info("QA_FACTORY_HANDOFF_E2E_2846",
