@@ -665,10 +665,10 @@ test("exact Chicago Story 9698 may follow companion Reel beyond shared 30-day su
  const main={airtable_record_id:"rechzj3ciSq5yPR47",platform:"Instagram",platform_output_type:"Instagram Reel",content_item_airtable_id:r.content_item_airtable_id,content_profile_id:r.content_profile_id,published_at:null,platform_post_url:null,publish_status:"Ready to Schedule",review_status:"Approved",output_status:"Approved for Publishing",do_not_publish:false,auto_publish_enabled:true,publish_hold_reason:null,scheduled_post_date:due,studio_scheduled_at:due};
  assert.equal(historicalCompanionMainId(r),main.airtable_record_id);
  const floor=historicalCompanionFloor(r,main,at);assert.equal(floor.ok,true);assert.equal(floor.minimumMs,Date.parse(due)+600000);
- assert.equal(historicalCompanionPlanHorizon(r,30,floor.minimumMs,at),68);
+ assert.equal(historicalCompanionPlanHorizon(r,30,floor.minimumMs,at),90);
  const plan=planHistoricalMae(e,{...context,companionMain:main});assert.equal(plan.ok,true,plan.reason);
  assert.ok(Date.parse(plan.scheduled_for)>=Date.parse(due)+600000);
- assert.ok(Date.parse(plan.scheduled_for)<=at+68*86400000);
+ assert.ok(Date.parse(plan.scheduled_for)<=at+90*86400000);
  const far=new Date(at+91*86400000).toISOString();
  assert.equal(planHistoricalMae(e,{...context,companionMain:{...main,scheduled_post_date:far,studio_scheduled_at:far}}).ok,false);
 });

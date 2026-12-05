@@ -270,10 +270,11 @@ export function historicalCompanionPlanHorizon(row,horizonDays,minimumMs,nowMs){
  const base=maeNormalizeHorizonDays(horizonDays);
  if(!historicalCompanionMainId(row)||row?.airtable_record_id!=="reckXdYRLQwD7TIRh"||!Number.isFinite(minimumMs)||!Number.isFinite(nowMs))
   return base;
- // Leave a full residual MAE window after the companion floor, not a one-day tip.
- const need=Math.ceil((minimumMs-nowMs)/86400000)+30;
- if(!Number.isFinite(need)||need<=base)return base;
- return Math.min(MAE_SCHEDULE_HORIZON_MAX,Math.max(base,need));
+ // Live Instagram Story occupancy after Jan 11 still exhausted a +30 residual
+ // tip (Retryable Failure, selected_iso null). Use the full MAE max whenever the
+ // companion floor itself sits past the shared horizon.
+ if(minimumMs>nowMs+base*86400000)return MAE_SCHEDULE_HORIZON_MAX;
+ return base;
 }
 
 export function planHistoricalMae(entry,ctx){
