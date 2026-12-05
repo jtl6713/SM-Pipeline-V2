@@ -66,7 +66,7 @@ jobs:
           assert len(buckets)==1
           enabled=plain.get('STUDIO_SCHEDULE_RESERVATION_AUTHORITY_ENABLED')=='true'
           lanes=set(x.strip() for x in (plain.get('STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST') or '').split(','))
-          exact=[[10889,"recxRQboMpZuig6Cb","recgtK8Z7eNADNtVy","instagram"],[10952,"recZK3JWe3sfTwFel","recgtK8Z7eNADNtVy","facebook"],[11073,"recnTpFgMleeeljQd","recgtK8Z7eNADNtVy","instagram"],[11118,"rec1IzBNt8A8dH8ml","recgtK8Z7eNADNtVy","instagram"],[11119,"recWQ1GmwVBPeTMF2","recgtK8Z7eNADNtVy","facebook"]]
+          exact=[[10889,"recxRQboMpZuig6Cb","recgtK8Z7eNADNtVy","instagram"],[10890,"rec9AF6BoVoPvhjbS","recgtK8Z7eNADNtVy","facebook"],[11073,"recnTpFgMleeeljQd","recgtK8Z7eNADNtVy","instagram"],[11118,"rec1IzBNt8A8dH8ml","recgtK8Z7eNADNtVy","instagram"],[11119,"recWQ1GmwVBPeTMF2","recgtK8Z7eNADNtVy","facebook"]]
           assert len(exact)==5 and len({x[1] for x in exact})==5 and len({x[2] for x in exact})==1 and all(x[3] in ('instagram','facebook') for x in exact),'exact_5_nyc_scope_required'
           # Account token cannot read R2 REST objects (403). Resolve the exact
           # production R2 binding and use a short-lived, scoped HEAD-only helper.
