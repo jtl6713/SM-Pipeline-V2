@@ -80,14 +80,19 @@ Constants (`mae-schedule.mjs`): `MAE_SUGGEST_HORIZON_DAYS=30`, `MAE_SUGGEST_LEAD
 
 ---
 
-## Next engineering (same issue)
+### Shipped in fourth prevention PR (`0.10.1118`)
 
-1. If capacity receipts fire in production: align `futureOccupancy`/`nextSlot` horizon with `studioScheduleHorizonDays` (settings, ≤90) — still schedule-only, still no allowlists.
-2. **Crossing → classification** — when `runPreDueCrossingEvidence` sees unresolved crossings, attach a root-cause class + fingerprint before Home tips.
-3. Expand auto-repair beyond clock-only only with explicit safe predicates (never caption/media/TikTok by default).
-4. Keep TikTok handoff light heal green; do not let emailed drafts re-enter Past Due.
-5. Hold Past Due = 0 for **7 calendar days** with daily force-refresh evidence.
-6. Optional: filter `do_not_publish` / published rows out of `futureOccupancy` if ghost stamps inflate density (measure via receipt `occupied_count` first).
+1. **Crossing → classification** — `predue-crossing-classify.mjs` on the predue lease after `runPreDueCrossingEvidence`: hold / TikTok handoff / clock mismatch / provider attempts / default calendar tip. Desk `predue_crossing:<rec>:<class>:<due>`.
+2. **Zero streak evidence** — `past-due-zero-streak.mjs` records America/Chicago calendar days with Home Past Due = 0 into R2 `studio/state/4038-past-due-zero-streak/v1.json`. `acceptance_met` when **streak_days ≥ 7**.
+
+---
+
+## Remaining to close #4038
+
+1. **Observation only:** wait until `HOME_PAST_DUE_ZERO_STREAK_4038` shows `acceptance_met:true` (7 Chicago calendar days at 0). Then close the issue.
+2. If capacity receipts fire in production: align `futureOccupancy`/`nextSlot` horizon with `studioScheduleHorizonDays` (settings, ≤90).
+3. Keep TikTok handoff light heal green; do not let emailed drafts re-enter Past Due.
+4. Optional: filter `do_not_publish` / published ghosts from `futureOccupancy` if `occupied_count` proves density inflation.
 
 ---
 

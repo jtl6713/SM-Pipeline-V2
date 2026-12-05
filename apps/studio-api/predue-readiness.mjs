@@ -101,7 +101,9 @@ export async function runPreDueCrossingEvidence({read,bucket,now=Date.now,health
   const from=previous&&!gap?priorAt:at-CROSSING_MINUTES*60000;
   const fields=["airtable_record_id","output_number","content_profile_id","platform","review_status","output_status",
     "publish_status","auto_publish_enabled","do_not_publish","test_run_id","published_at","platform_post_url",
-    "scheduled_post_date","studio_scheduled_at","publish_hold_reason"];
+    "scheduled_post_date","studio_scheduled_at","publish_hold_reason","tiktok_draft_status",
+    "attempt_count:error_messages->>Publish_Attempt_Count",
+    "manual_status:error_messages->>Manual_Completion_Status"];
   const q=new URLSearchParams({select:fields.join(","),review_status:"eq.Approved",output_status:"eq.Approved for Publishing",
     auto_publish_enabled:"eq.true",do_not_publish:"eq.false",test_run_id:"is.null",published_at:"is.null",
     publish_status:"not.in.(Published,Failed)",scheduled_post_date:"gt."+new Date(from).toISOString(),
@@ -120,7 +122,10 @@ export async function runPreDueCrossingEvidence({read,bucket,now=Date.now,health
       return {status:"unavailable",reason:"scope_or_identity_changed"};
     ids.add(r.airtable_record_id);
     items.push({id:r.airtable_record_id,output:r.output_number,profile:r.content_profile_id,platform:r.platform,
-      due:r.scheduled_post_date,held:!!r.publish_hold_reason,clock_matches:ms(r.studio_scheduled_at)===due});
+      due:r.scheduled_post_date,held:!!r.publish_hold_reason,clock_matches:ms(r.studio_scheduled_at)===due,
+      tiktok_draft_status:r.tiktok_draft_status||null,
+      manual_status:r.manual_status||null,
+      attempt_count:Number(r.attempt_count||0)||0});
   }
   const window={from_exclusive:new Date(from).toISOString(),through_inclusive:new Date(at).toISOString(),
     observed_unresolved_crossings:items.length,coverage:gap?"gap_before_window":previous?"continuous_scan_windows":"initial_window"};
@@ -129,7 +134,8 @@ export async function runPreDueCrossingEvidence({read,bucket,now=Date.now,health
     home_count_parity:false,all_arrivals_proved:false,publication_authorized:false,output_writes:0,provider_writes:0};
   if(!healthy())return {status:"unavailable",reason:"circuit"};
   const saved=await bucket.put(PRE_DUE_CROSSING_KEY,JSON.stringify(receipt),{httpMetadata:{contentType:"application/json"}});
-  return saved?{...window,status:receipt.status,home_count_parity:false,all_arrivals_proved:false}:{status:"unavailable",reason:"receipt_not_persisted"};
+  // #4038: return items so crossings can be classified + desk-ticketed in-lease.
+  return saved?{...window,status:receipt.status,items,home_count_parity:false,all_arrivals_proved:false}:{status:"unavailable",reason:"receipt_not_persisted"};
 }
 
 /** Independent Worker observation of actual protected qualification, not

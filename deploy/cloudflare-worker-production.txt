@@ -2032,3 +2032,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #4038 exact repeat Story 6325 MAE companion floor; preserve prior provider and MAE receipts, no provider send.
 2026-12-05 UTC — #4038 release Worker 0.10.1116-predue-clock-repair: pre-due 2h clock sync/rebook + desk for non-clock risks (prevention before Home tip).
 2026-12-05 UTC — #4038 release Worker 0.10.1117-mae-capacity-signal: occupancy audit + measure-only MAE capacity exhaustion R2 receipt/desk (no aggressive rebook).
+2026-12-05 UTC — #4038 release Worker 0.10.1118-crossing-zero-streak: classify deadline crossings + desk; durable Past Due=0 Chicago streak toward N=7 acceptance.
