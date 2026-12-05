@@ -11,6 +11,7 @@ import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
+import { commitOrdinaryMissingReservation } from "./ordinary-missing-reservation.mjs";
 import { pipelineStageBackend } from "./worker-functions-01.mjs";
 import { studioPublishDispatchTarget,studioDispatchOutageFreshVideo,studioStampPublishDispatch,studioPublishDispatchNote,verifyStagedFacebookStoryOwner } from "./worker-functions-03.mjs";
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -44,6 +45,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   photoReady=(entry,gate)=>gate?.ordinaryPhoto?verifyOrdinaryTikTokPhotoPackage(entry,{rest}):verifyRestoredTikTokPhotoPackage(entry,{rest}),
   dispatch=(entry,marker)=>studioDispatchOutageFreshVideo(env,entry,marker),
   stamp=(entry,result)=>studioStampPublishDispatch(env,entry.record,studioPublishDispatchNote(result)),
+  atomic,
   sourceOk=()=>studioWriteSource(env)==="supabase"&&studioSupabaseConfigured(env)}={}){
   if((!ordinaryOnly&&env.STUDIO_3159_FRESH_VIDEO_DISABLED==="true")||!sourceOk()||!env.STUDIO_MEDIA)return {status:"unavailable",reason:"canonical_source_required"};
   const at=now();
@@ -75,7 +77,8 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   const list=await rest(ordinaryOnly?ordinaryQuery:"platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video,TikTok%20Slideshow)&scheduled_post_date=gt."+encodeURIComponent(from)+""+"&or=(and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+"and(platform_output_type.eq.TikTok%20Slideshow,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+(nativeEnabled?"and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),":"")+"and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))"+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
   if(!Array.isArray(list)||list.length>(ordinaryOnly?80:20))return {status:"unavailable",reason:"inventory_unverified"};
   // Exact recovery candidates are already canonical, re-read and fenced
-  // below. No date/approval writes and no broad future inventory scan.
+  // below. A missing reservation on an ordinary first-send is booked onto
+  // the next verified slot before any provider call. Historical rows are not.
   const catchupIds=ordinaryOnly?[]:historicalTikTokCatchupIds(at);
   // Keep the original fresh/historical scan first. A separately bounded
   // durable due scan only adds authenticated original approvals; it cannot
@@ -135,7 +138,12 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         if(ordinaryOnly&&await bucket.get(laneTick))return {status:"skipped",reason:"ordinary_lane_busy"};
         if(target(entry)!==gate.target||!gate.backends.every(backend))return {status:"skipped",reason:"native_python_route_unverified"};
         phase="reservation_read";
-        if(!freshVideoReservationMatches(entry,await reservation(entry)))return {status:"skipped",reason:"exact_committed_reservation_unverified"};
+        const laneState=await reservation(entry);
+        if(!freshVideoReservationMatches(entry,laneState)){
+          const booked=await commitOrdinaryMissingReservation(env,entry,laneState,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
+          if(!booked?.ok)return {status:"skipped",reason:"exact_committed_reservation_unverified"};
+          return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,provider_calls:0,writes:booked.writes||0};
+        }
         phase="fence_read";
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
         if(await bucket.get(key))return {status:"skipped",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
