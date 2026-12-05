@@ -1487,7 +1487,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1118-crossing-zero-streak",
+          version: "0.10.1119-predue-readiness-items",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -5050,7 +5050,15 @@ export default {
             }
           }catch{crossingClassify={status:"unavailable",reason:"crossing_classify_failed"};}
           return {...readiness,crossing,crossingClassify,qualification,rebook};
-        },{healthy:capacityHealthy}).then(result=>console.info("3159_PREDUE_READINESS",JSON.stringify(result)))
+        },{healthy:capacityHealthy}).then(result=>{
+          const {items: _items, ...loggable} = result || {};
+          console.info("3159_PREDUE_READINESS",JSON.stringify({
+            ...loggable,
+            item_count: Array.isArray(_items) ? _items.length : 0,
+            rebook: result?.rebook || null,
+            crossingClassify: result?.crossingClassify || null,
+          }));
+        })
           .catch(()=>console.warn("3159_PREDUE_READINESS unavailable")));
       }
       const qualityLanes = normalCapacityQualityPlan({

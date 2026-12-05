@@ -77,7 +77,9 @@ export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>f
   if(!healthy())return {status:"unavailable",reason:"circuit"};
   const saved=await bucket.put(PRE_DUE_KEY,JSON.stringify({...summary,items}),{httpMetadata:{contentType:"application/json"}});
   if(!saved)return {status:"unavailable",reason:"receipt_not_persisted"};
-  return summary;
+  // #4038: return items so the same lease can clock-repair / desk-ticket
+  // 2h risks before tip (runPreDueClockRebook). R2 receipt stays canonical.
+  return {...summary,items};
 }
 
 /** #3159 measure newly crossed scheduled deadlines still unresolved at scan.

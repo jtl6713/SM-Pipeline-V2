@@ -27,6 +27,10 @@ test("one bounded canonical read and durable evidence; no false complete on dupl
  const args={bucket,now:()=>at,healthy:()=>true,read:async q=>{reads++;assert.match(q,/platform_outputs\?/);assert.match(q,/limit=601/);assert.match(q,/output_caption/);return [row];}};
  const out=await runPreDueReadiness(args);
  assert.equal(out.status,"structural_scan_only");assert.equal(out.publication_authorized,false);assert.equal(receipt.items.length,1);assert.equal(reads,1);assert.equal(writes,1);
+ // Same-lease consumers (predue clock rebook / tickets) need items on the return,
+ // not only on the R2 receipt — otherwise proactive repair never arms.
+ assert.equal(Array.isArray(out.items),true);assert.equal(out.items.length,1);
+ assert.equal(out.items[0].id,row.airtable_record_id);
  for(const bad of [[row,row],Array(601).fill(row),null])assert.equal((await runPreDueReadiness({...args,read:async()=>bad})).status,"unavailable");
  assert.equal(writes,1);
  assert.equal((await runPreDueReadiness({...args,healthy:()=>false})).status,"unavailable");
