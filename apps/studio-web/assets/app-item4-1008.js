@@ -3892,6 +3892,45 @@
 
   function candidateMediaUiAllowed(idea) { return idea?.candidate_media_editable === true && !ideaHasProductionRequest(idea); }
   let candidateMediaBusy = false;
+  const selectedVoInFlight = new Set();
+  function automaticSelectedVoCandidate(idea) {
+    return ordinaryEditorGuardActive && candidateMediaUiAllowed(idea) &&
+      !ideaIsPromoted(idea) && !idea?.is_on_hold && idea?.production_mode !== "manual" &&
+      (!idea?.production_source || idea.production_source === "idea") &&
+      ["", "Not Needed"].includes(String(idea?.photo_wait_status || ""));
+  }
+  function automaticSelectedVoEligible(idea) {
+    const count = ideaLibraryIdsFromIdea(idea).length;
+    return automaticSelectedVoCandidate(idea) && count >= 2 && count <= 10;
+  }
+  async function createAutomaticSelectedVo(idea) {
+    const button = $("createIdeaTimelineButton");
+    if (!automaticSelectedVoEligible(idea) || selectedVoInFlight.has(idea.id)) return;
+    const ids = ideaLibraryIdsFromIdea(idea);
+    if (!window.confirm("Create a narrated video using all " + ids.length + " saved photos? Studio will prepare it automatically for Approval Factory. Nothing publishes.")) return;
+    selectedVoInFlight.add(idea.id);
+    if (button) { button.disabled = true; button.textContent = "Creating voiceover…"; }
+    setManageMessage("Writing narration for your " + ids.length + " assigned photos and preparing Automatic Production. Nothing publishes.");
+    try {
+      const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}/timed-script`, {
+        method: "POST",
+        body: JSON.stringify({create_voiceover_timeline: true, automatic_selected_media: true, library_asset_ids: ids}),
+        timeoutMs: 150000, retries: 0,
+      });
+      if (result?.automatic_selected_media !== true || result?.queued !== true ||
+          result?.record?.id !== idea.id || result.scene_count !== ids.length)
+        throw new Error("Automatic handoff not confirmed. Refresh Ideas and check the existing request before retrying.");
+      if (activeIdea?.id === idea.id) updateIdeaDrawer(result.record);
+      setManageMessage(result.message || "Voiceover saved. Studio will prepare the video for Approval Factory. Nothing publishes.", "success");
+      await Promise.all([loadIdeas(), loadDashboard()]).catch(() => {});
+    } catch (error) {
+      setManageMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
+    } finally {
+      selectedVoInFlight.delete(idea.id);
+      if (button) button.textContent = "Create VO timeline";
+      if (activeIdea?.id === idea.id) syncOrdinaryIdeaModeControls(activeIdea);
+    }
+  }
   function syncOrdinaryIdeaModeControls(idea) {
     const hint = $("ideaProductionModeHint");
     const blocked = ordinaryEditorGuardActive && !ordinaryIdeaEditorAllowed(idea, {
@@ -3908,8 +3947,23 @@
     if (hint && idea?.is_on_hold) hint.textContent += " Lifecycle hold is independent of Production mode; media curation does not release it.";
     if (hint && idea?.candidate_media_requires_new) hint.textContent += " This brief requires newly acquired media.";
     if (hint && candidateMediaUiAllowed(idea) && idea.candidate_media_watch?.enabled) { const watch=idea.candidate_media_watch; hint.hidden=false; hint.textContent += watch.status==="error" ? " Photo listening could not complete its last scan. Find images now or reopen Manage to retry." : ` Photo listening is on (${watch.match_ids?.length || 0} strong matches). Use Find images now to review suggestions.`; }
+    const selectedVo = automaticSelectedVoCandidate(idea);
+    if (selectedVo) {
+      const count = ideaLibraryIdsFromIdea(idea).length;
+      const control = $("createIdeaTimelineButton");
+      if (control) {
+        control.hidden = false;
+        control.disabled = !automaticSelectedVoEligible(idea) || selectedVoInFlight.has(idea.id);
+      }
+      if (hint) {
+        hint.hidden = false;
+        hint.textContent = count >= 2 && count <= 10
+          ? `${count} assigned photos are saved. Select Create VO timeline to prepare a narrated video automatically for Approval Factory. No Production editor or publishing approval is required here.`
+          : "Save 2–10 eligible assigned photos, then select Create VO timeline. Automatic Production stops at Approval Factory.";
+      }
+    }
     if (!blocked) return;
-    for (const id of ["configureProductionButton", "openIdeaProductionButton", "createIdeaTimelineButton",
+    for (const id of ["configureProductionButton", "openIdeaProductionButton", ...(!selectedVo ? ["createIdeaTimelineButton"] : []),
       ...(!candidateMediaUiAllowed(idea) ? ["useExistingLibraryButton", "ideaLibraryContinueButton"] : [])]) {
       const control = $(id);
       if (control) { control.hidden = true; control.disabled = true; }
@@ -4672,6 +4726,7 @@
   $("createIdeaTimelineButton")?.addEventListener("click", async () => {
     if (!activeIdea?.id) return;
     try {
+      if (automaticSelectedVoCandidate(activeIdea)) { await createAutomaticSelectedVo(activeIdea); return; }
       await openOrCreateIdeaTimeline(activeIdea, { button: $("createIdeaTimelineButton") });
     } catch (error) {
       setManageMessage(error.message || "Could not open Production.", "error-text");
