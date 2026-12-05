@@ -6,7 +6,7 @@
  */
 import { freshVideoEntryGate } from "./staged-fresh-video-policy.mjs";
 import { exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
-import { maeNormalizeTimeZone, maeScheduleNextSlot, MAE_SUGGEST_HORIZON_DAYS, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
+import { maeNormalizeTimeZone, maeScheduleNextSlot, maeIsBlackoutLocalTime, maeScheduleConflicts, MAE_SUGGEST_HORIZON_DAYS, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
 import { runAtomicScheduleTransaction } from "./schedule-reservation-transaction.mjs";
 import { HISTORICAL_RECEIPT } from "./historical-backlog-mae.mjs";
 import { NYC_AMBIGUOUS_DISPATCH_RECEIPT, nycAmbiguousDispatchEvidence } from "./nyc-ambiguous-dispatch-mae.mjs";
@@ -197,6 +197,53 @@ function nextSlot(entry, nowMs, occupied, timeZone) {
   return new Date(at).toISOString();
 }
 
+
+/** Exact second-miss companion booking; only the validated main is exempt
+ * from the normal platform gap. Use fresh occupancy around the main even
+ * when it is beyond the ordinary 30-day suggestions window (90-day cap).
+ */
+export async function planRepeatStoryCompanion(entry, receipt, rest, occupiedReservations, nowMs, zone) {
+  const rid="rechL1SjXCqTUQRzT", row=entry.row;
+  if (row.airtable_record_id!=="reczrPYhxyLKkip6k" || receipt.companion_record_id!==rid)
+    throw new Error("repeat_story_identity_unverified");
+  const mainRows=await rest("platform_outputs?airtable_record_id=eq."+rid+"&select=airtable_record_id,content_profile_id,content_item_airtable_id,platform,platform_output_type,scheduled_post_date,studio_scheduled_at,output_status,review_status,publish_status,publish_method,do_not_publish,auto_publish_enabled,published_at,platform_post_url,publish_hold_reason,publish_hold_set_at,error_messages&limit=2");
+  const main=Array.isArray(mainRows)&&mainRows.length===1?mainRows[0]:null;
+  const proof=main?.error_messages?.Studio_3096_Historical_MAE_Receipt;
+  const parentMs=Date.parse(String(main?.scheduled_post_date||"")), candidate=parentMs+600000;
+  if (!main||main.airtable_record_id!==rid||main.content_profile_id!==entry.profileUuid||
+      main.content_item_airtable_id!==row.content_item_airtable_id||main.platform!=="Instagram"||
+      main.platform_output_type!=="Instagram Reel"||main.review_status!=="Approved"||
+      main.output_status!=="Approved for Publishing"||main.publish_method!=="Automated"||
+      main.auto_publish_enabled!==true||main.do_not_publish!==false||main.publish_hold_reason||main.publish_hold_set_at||
+      main.published_at||main.platform_post_url||!["Ready to Schedule","Ready to Publish"].includes(main.publish_status)||
+      !Number.isFinite(parentMs)||parentMs!==Date.parse(main.studio_scheduled_at)||
+      proof?.state!=="committed"||proof.output_record_id!==rid||proof.profile_record_id!==entry.profileId||
+      parentMs!==Date.parse(proof.scheduled_for)||candidate<=nowMs+MAE_SUGGEST_LEAD_MS||
+      candidate>nowMs+90*86400000||maeIsBlackoutLocalTime(candidate,zone))
+    throw new Error("repeat_story_companion_unverified");
+  const min=new Date(candidate-90*60000).toISOString(),max=new Date(candidate+90*60000).toISOString();
+  const near=await rest("platform_outputs?content_profile_id=eq."+encodeURIComponent(entry.profileUuid)+
+    "&platform=eq.Instagram&scheduled_post_date=gte."+encodeURIComponent(min)+
+    "&scheduled_post_date=lte."+encodeURIComponent(max)+"&select=airtable_record_id,scheduled_post_date&limit=500");
+  if(!Array.isArray(near)||near.length>=500||!Array.isArray(occupiedReservations))
+    throw new Error("repeat_story_occupancy_unverified");
+  const busy=[];
+  for(const x of near) {
+    if(x.airtable_record_id===rid||x.airtable_record_id===row.airtable_record_id)continue;
+    const at=Date.parse(x.scheduled_post_date);
+    if(!Number.isFinite(at))throw new Error("repeat_story_occupancy_unverified");
+    busy.push(at);
+  }
+  for(const x of occupiedReservations){
+    if(x.platform_output_record_id===row.airtable_record_id)continue;
+    if(x.platform_output_record_id===rid&&Date.parse(x.scheduled_iso)===parentMs)continue;
+    const at=Date.parse(x.scheduled_iso);
+    if(Number.isFinite(at))busy.push(at);
+  }
+  if(maeScheduleConflicts(candidate,busy))throw new Error("repeat_story_companion_conflict");
+  return new Date(candidate).toISOString();
+}
+
 function laneReady(entry, lane, dueMs, { replaceMine = false } = {}) {
   const row = entry?.row;
   // A released lock object is idle evidence. Only a live owner blocks, matching
@@ -250,6 +297,10 @@ async function bookNextSlot(env, entry, lane, {
     }, {
       legacy() { throw new Error("schedule_miss_lane_required"); },
       async plan({ occupied_reservations = [] }) {
+        if (proof.repeat_companion === true) {
+          selected=await planRepeatStoryCompanion(entry,receipt,rest,occupied_reservations,nowMs,zone);
+          return {action:"move",previousIso:String(row.scheduled_post_date),selectedIso:selected};
+        }
         const occupied = await futureOccupancy(rest, entry, nowMs);
         for (const reservation of occupied_reservations) {
           const at = Date.parse(String(reservation?.scheduled_iso || ""));
@@ -552,6 +603,6 @@ export async function commitScheduleMiss(env, entry, lane, {
     nowMs, rest, atomic, timeZone, dueMs: miss.due,
     clearHold: scheduleMissClearsHold(miss.kind),
     approval: miss.approval,
-    operationId: operationPrefix + entry.row.airtable_record_id,
+    operationId: operationPrefix + entry.row.airtable_record_id + (miss.approval.repeat_companion ? ":companion:" + new Date(miss.due).toISOString() : ""),
   });
 }
