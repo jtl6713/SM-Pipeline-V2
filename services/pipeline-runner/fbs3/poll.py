@@ -58,14 +58,20 @@ def _phase_status(status: Any, key: str) -> str:
 def reel_is_ready(data: dict[str, Any]) -> bool:
     status = data.get("status") if isinstance(data.get("status"), dict) else {}
     video_status = _ci(status.get("video_status"))
-    if video_status in {"processing", "uploading"}:
+    if video_status in {"processing", "uploading", "error"}:
         return False
     # Upload completion and a video_status of "ready" prove processing only,
     # not public Reel publication. This matters for a saved video still labelled
     # "Uploading Reel": classifying ready as Published would fabricate a post.
     # Require exact provider publication-phase completion or public permalink.
-    if _phase_status(status, "publishing_phase") == "complete":
-        return True
+    phase = _phase_status(status, "publishing_phase")
+    if phase:
+        return phase == "complete"
+    # A permalink can be assigned as soon as upload completes (#11011).
+    # Keep legacy permalink-only responses compatible, but never contradict
+    # a structured provider status which does not prove publication.
+    if status:
+        return False
     return bool(str(data.get("permalink_url") or "").strip())
 
 
@@ -135,7 +141,8 @@ def process_request(
         _mark_still_processing(client, output, {"error": str(exc), "payload": exc.payload}, attempt)
         return {"processed": True, "still_processing": True, "error": str(exc), **preview}
 
-    if reel_is_ready(data):
+    # An HTTP failure or different video identity cannot finalize this output.
+    if 200 <= status_code < 300 and str(data.get("id") or "").strip() == video_id and reel_is_ready(data):
         # Cover attach is best-effort. Holding still_processing here left already-live
         # reels (and Publish_Status=Published zombies) burning the FBS4 cron budget so
         # Published Pending Finalize rows never got a poll slot.

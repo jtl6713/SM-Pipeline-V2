@@ -13825,12 +13825,12 @@ export async function studioPublishFacebookReelNative(env, record) {
     const hashtags = String(f(record, "Output_Hashtags") || "").trim().slice(0, 450);
     return caption && hashtags ? `${caption}\n\n${hashtags}` : (caption || hashtags);
   })();
-  const title = String(
-    f(record, "Output_Title")
-    || f(record, "Title_Text")
-    || f(record, "Output_Caption")
-    || "Facebook Reel"
-  ).trim().slice(0, 255) || "Facebook Reel";
+  // Match the Python FBS3 conservative UTF-8 title budget (#4056).
+  const titleSource = ["Output_Title", "Title_Text", "Output_Caption"]
+    .map(key => String(f(record, key) || "").trim()).find(Boolean) || "Facebook Reel";
+  const title = new TextDecoder("utf-8", { fatal: false })
+    .decode(new TextEncoder().encode(titleSource.replace(/\s+/gu, " ")).slice(0, 80))
+    .replace(/\uFFFD$/u, "").trim() || "Facebook Reel";
   const location = await studioResolvePublishLocation(env, record);
 
   let videoId = String(f(record, "FB_Slideshow_Meta_Video_ID") || f(record, "Platform_Post_ID") || "").trim();

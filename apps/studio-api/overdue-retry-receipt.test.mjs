@@ -51,3 +51,12 @@ test("do not erase existing eight skipped counts when logging another skip", () 
     note: "overdue-rescue: skipped: scheduled-hold", priorCount: 8,
   })).length, 0);
 });
+
+
+test("native Reel skip receipts preserve stage, error and cooldown (#4056)", () => {
+  for (const errorStage of ["FBS3_FINISH", "FBS3_UPLOAD", "FBS3_AMBIGUOUS", "FBS3_FINISH_VERIFY_ONLY", "FBS4", " fbs3_finish "]) {
+    for (const retryEligible of [true, false]) {
+      assert.deepEqual(overdueSkipReceiptFields({note:"overdue-rescue: skipped: graph_failed",errorStage,retryEligible,retryAt:"2026-11-20T07:01:00Z",nowMs}),{},errorStage);
+    }
+  }
+});

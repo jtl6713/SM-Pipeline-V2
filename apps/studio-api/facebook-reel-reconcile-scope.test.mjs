@@ -45,3 +45,18 @@ test("FBS3 and native fallback fail closed on authoritative platform/format mism
     assert.match(section, /wrong-facebook-reel-output/);
   }
 });
+
+
+test("native Reel title uses conservative UTF-8 budget without truncating description (#4056)", () => {
+  const file = readFileSync(new URL("./worker-functions-03.mjs", import.meta.url), "utf8");
+  const start = file.indexOf("  const titleSource =", file.indexOf("export async function studioPublishFacebookReelNative("));
+  const end = file.indexOf("  const location =", start);
+  assert.ok(start >= 0 && end > start);
+  const title = new Function("record", "f", file.slice(start, end) + "\nreturn title;");
+  const f = (record, key) => record[key];
+  const caption = "Washington Square Arch Symbols " + "history ".repeat(65);
+  assert.ok(title({Output_Caption:caption},f).startsWith("Washington Square Arch Symbols"));
+  assert.ok(new TextEncoder().encode(title({Output_Caption:caption},f)).length <= 80);
+  assert.equal(title({Output_Title:"🗽".repeat(100)},f), "🗽".repeat(20));
+  assert.equal(title({Output_Title:"  ",Title_Text:"Approved title"},f), "Approved title");
+});

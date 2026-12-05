@@ -1,5 +1,13 @@
 # Quality Agent Signature Catalog
 
+## QA-FB-REEL-FINISH-SESSION-4056 — Existing upload after title rejection
+
+- Incident #11011, NYC, Dec 5: Meta 100/1363143 at FBS3 finish, blank title and long caption fallback; rescue skip overwrote FBS3_FINISH. Exact saved-video GET proved upload complete, processing/publishing not_started despite permalink. Protected run 47575988645 confirmed one finish on original video, all phases complete, no duplicate, canonical Published and zero unresolved failures. Do not replay the exact incident workflow against other records.
+- Detect pre-due blank/oversize title and bound outgoing title to a conservative 80 UTF-8 bytes, not a documented Meta maximum; never truncate approved description to repair title. Preserve FBS3/FBS4 stage, diagnostic, retry authorization and cooldown on rescue skip. A permalink with a structured incomplete provider phase is not publication proof.
+- On saved session, verify exact destination, video identity and remote phase; reconcile already-published only with positive proof. A completed upload is not a new upload requirement. Only the governed, durable, bounded finish-only path may resume a verified not-started session after checking approval, hold, schedule, retry/cooldown, lock and owner. Unavailable or ambiguous evidence, rate limits or conflicting identity remain actionable exceptions; do not create a replacement or bypass an explicit hold.
+- Implementation tracking: #4056. Title/receipt/poll safeguards first; generic durable claim, saved-session finish-only admission, cron observability and protected deployment remain separate acceptance gates. Do not count a merged PR as live recovery proof.
+
+
 ## QA-HISTORICAL-COMMITTED-DUE-DISPATCH-3096 — Valid historical MAE booking missed despite retained prior count
 
 **Production verified December 3, 2026:** #3829 and protected #3830 (merge 81e3e5db660d933613f6e397751c264222b0da50, deployment 47211086792) restored the existing staged admission for independently qualified non-TikTok historical video. Canonical readback at 22:21:12Z verified nine Published rows #6298, #6544, #6896, #7674, #7735, #6530, #6296, #6932, #6931 with new publication timestamps and provider IDs, four public Reel URLs and five ephemeral Stories. This is not an independent provider GET audit. Three other #6695/#6886/#7720 were booked into future MAE slots, not published. See #3096 comment 7394103425.

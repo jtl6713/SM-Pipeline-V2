@@ -19,13 +19,12 @@ def reel_description(record: dict[str, Any]) -> str:
 
 
 def reel_title(record: dict[str, Any]) -> str:
-    title = (
-        field_str(record, "Output_Title")
-        or field_str(record, "Title_Text")
-        or field_str(record, "Output_Caption")
-        or DEFAULT_TITLE
-    )
-    return title.strip()[:255] or DEFAULT_TITLE
+    # Conservative local byte budget, not a claimed Meta API maximum. A long
+    # caption fallback caused Graph 100/1363143 on #11011. Keep the caption intact.
+    title = next((value.strip() for name in ("Output_Title", "Title_Text", "Output_Caption")
+                  if (value := field_str(record, name)).strip()), DEFAULT_TITLE)
+    title = " ".join(title.split())
+    return title.encode("utf-8")[:80].decode("utf-8", errors="ignore").strip() or DEFAULT_TITLE
 
 
 def public_mp4_url(record: dict[str, Any]) -> str:

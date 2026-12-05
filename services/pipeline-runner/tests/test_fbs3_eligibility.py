@@ -119,3 +119,21 @@ def test_fbs4_ready_does_not_block_on_cover_attach():
     assert "missing_native_cover" not in src
     assert "_mark_published" in src
     assert "_attach_thumbnail" in src
+
+
+def test_reel_title_bounds_utf8_without_changing_approved_description():
+    caption = "Washington Square Arch Symbols " + "history " * 65
+    record = _ready(Output_Title="  ", Title_Text="", Output_Caption=caption)
+    assert reel_title(record).startswith("Washington Square Arch Symbols")
+    assert len(reel_title(record).encode("utf-8")) <= 80
+    assert reel_description(record).startswith(caption.strip())
+    assert reel_title(_ready(Output_Title="🗽" * 100)) == "🗽" * 20
+    assert reel_title(_ready(Output_Title="  ", Title_Text="Approved title")) == "Approved title"
+
+
+def test_fbs4_existing_permalink_is_not_proof_if_provider_phase_is_incomplete():
+    for phase in ("not_started", "in_progress", "error"):
+        assert not reel_is_ready({"id": "123", "permalink_url": "https://www.facebook.com/reel/123/",
+                                  "status": {"video_status": "upload_complete", "publishing_phase": {"status": phase}}})
+    assert not reel_is_ready({"permalink_url": "/reel/123/", "status": {"video_status": "upload_complete"}})
+    assert reel_is_ready({"status": {"video_status": "ready", "publishing_phase": {"status": "complete"}}})
