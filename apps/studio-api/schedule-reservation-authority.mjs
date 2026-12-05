@@ -601,11 +601,14 @@ export class ScheduleReservationLane {
             (full?.output_type===op.output_type||full?.output_type===priorAlias)&&
             (p.output_type===priorAlias||p.output_type===op.output_type||priorReservationOutputTypeMatches(lane.platform,p.output_type,op.output_type))
           ));
+          // Older committed priors may only keep scheduled_iso; treat that as
+          // authoritative when authoritative_iso was never stamped.
+          const fullAuthoritative=full?.authoritative_iso||full?.scheduled_iso;
           if(full?.committed!==true||![SCHEDULE_RESERVATION_STATES.COMMITTED,SCHEDULE_RESERVATION_STATES.RELEASED,SCHEDULE_RESERVATION_STATES.RECONCILED].includes(full.state)||
             full.reservation_id!==p.reservation_id||full.fencing_generation!==p.fencing_generation||
             full.platform_output_record_id!==op.platform_output_record_id||full.content_profile_id!==lane.content_profile_id||full.platform!==lane.platform||
             !fullTypeOk||!fullItemOk||full.action==="vacate"||
-            normalizeIso(full.authoritative_iso)!==normalizeIso(p.scheduled_iso)||normalizeIso(full.scheduled_iso)!==normalizeIso(p.scheduled_iso)||
+            normalizeIso(fullAuthoritative)!==normalizeIso(p.scheduled_iso)||normalizeIso(full.scheduled_iso)!==normalizeIso(p.scheduled_iso)||
             full.committed_timestamp!==p.committed_timestamp)
             throw authorityError(409,"predue_prior_unverified","Full prior committed ledger could not be verified");
         }

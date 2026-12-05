@@ -2015,3 +2015,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 exact NYC #1768 and #7592 schedule miss recovery using existing atomic MAE reservation and fresh fence proof (protected run 47545030645); no provider calls or fabricated approval.
 2026-12-05 UTC — #3096 release Worker 0.10.1101-chicago-gallery-conflicts: import maeScheduleConflicts for reconciled 11130, keep sibling gallery on throw, renew proof window, soften JPEG Content-Length.
 2026-12-05 UTC — #3096 release Worker 0.10.1102-chicago-gallery-prior-type: accept canonical full prior type with legacy recent alias so Chicago 11129/11130 can acquire.
+2026-12-05 UTC — #3096 release Worker 0.10.1103-chicago-gallery-auth-iso: accept scheduled_iso-only full priors, resume already-committed finalize, stamp previousIso from scope slot, surface MAE error detail.

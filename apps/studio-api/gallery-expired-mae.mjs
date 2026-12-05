@@ -16,7 +16,7 @@ export const GALLERY_EXPIRED_PENDING="Studio_3096_Gallery_Expired_MAE_Pending_v1
 // approved JPEG associations matched SHA256 and predated Factory approval.
 // Renewed again when live Chicago 11129/11130 still deferred after Worker
 // 0.10.1100 — the 24h proof window must cover the next MAE ticks.
-export const GALLERY_EXPIRED_CHECKED_AT="2026-12-05T17:30:00.000Z";
+export const GALLERY_EXPIRED_CHECKED_AT="2026-12-05T17:40:00.000Z";
 const archiveKey="Studio_3096_Gallery_Expired_Archived_v1";
 const clipList=x=>x.slides.map((v,i)=>({order:i+1,url:v.url,googleDriveFileId:v.drive,mediaAssetRecordId:v.family,aspect_ratio:"4:5",source:"legacy_approved_slide_reconstruction"}));
 const scope=new Map(GALLERY_EXPIRED_SCOPE.map(x=>[x.rid,x]));
@@ -306,13 +306,21 @@ export async function recoverGalleryExpiredMae(env,id,{horizonDays,now=Date.now}
          original_scheduled_at:x.slot,original_approval_at:x.approval,qualification_run:x.run,qualification_commit:x.commit,prior_reservation:prior,
          planned_at:new Date(at).toISOString(),scheduled_for:pick.iso,time_zone:x.tz,historical_nonpublication_proved:false,
          reservation_id,owner_operation_id:op(x),fencing_generation};
-       return {action:"move",previousIso:original.scheduled_post_date,selectedIso:pick.iso};
+       // Always move from the immutable scope slot, not a Supabase wall-clock
+       // projection that may stringify with a space offset.
+       return {action:"move",previousIso:x.slot,selectedIso:pick.iso};
      },
      write:async(_plan,{signal})=>{if(await fence()||!await packageReady(entry))throw Error("gallery_expired_provider_or_package_changed");await cas(entry,"reserve",pending,signal);return true;},
      verify:async()=>{const v=await read(),s=galleryExpiredEntry(v,now());if(!s.ok||s.state!=="pending_commit"||!historicalSame(s.receipt,pending)||await fence())
        throw Error("gallery_expired_pending_readback_unverified");return v.row.scheduled_post_date;}
    });
-   if(!result?.atomic_schedule||result.already_committed||!pending||!result.commit||
+   if(result?.already_committed===true){
+     // A prior DO commit without Supabase finalize must resume finish only.
+     entry=await read();g=galleryExpiredEntry(entry,now());
+     if(g.ok&&g.state==="pending_commit")return finish();
+     throw Error("gallery_expired_already_committed_without_pending");
+   }
+   if(!result?.atomic_schedule||!pending||!result.commit||
       result.reservation_id!==pending.reservation_id||result.fencing_generation!==pending.fencing_generation)
      throw Error("gallery_expired_atomic_commit_unverified");
    return finish();
