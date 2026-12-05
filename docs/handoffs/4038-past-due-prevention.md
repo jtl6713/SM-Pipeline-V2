@@ -49,7 +49,7 @@ Classified from the recovery wave that cleared Home to zero. Expand with live ti
 4. **Home dirty** — `scheduleMissCommittedIds` → `notifyStudioProfileSummary` after rebook.
 5. **Desk incident** — Home Past Due sustained **> 5 minutes** (one light-cron cycle) → `desk_incident` fingerprint `home_past_due_sustained:all_profiles:count_N`.
 
-Worker footer targets: **`0.10.1115-past-due-prevention`**, then **`0.10.1116-predue-clock-repair`**.
+Worker footer targets: **`0.10.1115-past-due-prevention`**, then **`0.10.1116-predue-clock-repair`**, then **`0.10.1117-mae-capacity-signal`**.
 
 ### Shipped in second prevention PR (`0.10.1116`)
 
@@ -59,15 +59,35 @@ Worker footer targets: **`0.10.1115-past-due-prevention`**, then **`0.10.1116-pr
 2. Home V6 dirty after successful clock repair.
 3. Still forbids provider dispatch / fresh-video / outage MAE from the predue lease.
 
+### Publish-window / occupancy audit (2026-12-05)
+
+Constants (`mae-schedule.mjs`): `MAE_SUGGEST_HORIZON_DAYS=30`, `MAE_SUGGEST_LEAD_MS=10m`, `MAE_SCHEDULE_GAP_MS=90m`, blackout 22:30–03:30 local. Overflow fills ~10 posts/day/platform (~296 slots / 30 days) before `maeScheduleNextSlot` returns `capacity:true`.
+
+| Mechanism | Can it force a healthy Automated+Approved row Past Due? | Notes |
+|---|---|---|
+| Horizon / gap / blackout on an **already booked** non-blackout stamp | **No** | Publisher uses the existing due; blackout only blocks *new* slot picks. |
+| `futureOccupancy` + `nextSlot` in `ordinary-missing-reservation.mjs` | **Yes, only on move/recovery** | Hardcodes **30** days while Factory/Approve/`studioScheduleHorizonDays` may use settings up to **90**. A packed 30-day window makes schedule-miss / predue lead-rebook throw `ordinary_missing_reservation_no_slot` even if days 31–90 are open. |
+| Initial-publish fence vs schedule-only | **Mostly fixed** | `scheduleMissBypassesInitialPublishFence(kind)` + fail-closed op map (`0.10.1115`). Predue clock path never consulted the fence. |
+| Publisher `scheduled-hold` / skips | **Yes, if due arrives without a live send** | Pre-due `scheduled-hold` is correct. After due: missing caption/media, stage gates, retry cooldown, outage pause, or Graph park leave the stamp sitting — not occupancy. Rate-limit parks are exceptional (desk), not weekly occupancy. |
+| Lead-window rebook | **Narrow tip risk** | Outside 10m lead, clock repair **syncs** (keeps due). Inside lead, rebook needs an open 30-day slot; silent `reservation_commit_unverified` previously hid capacity exhaustion. |
+
+**Verdict:** Occupancy/horizon does **not** systematically strand healthy rows under normal ~few-posts/day/platform load. It **can** strand recovery/pre-due *moves* when the 30-day suggest window is full (asymmetry vs 90-day Factory horizon). Do **not** widen gap/blackout or auto-rebook more aggressively yet — measure first.
+
+### Shipped in third prevention PR (`0.10.1117`)
+
+1. **`mae-capacity-signal.mjs`** — on `mae_capacity_exhausted` from `bookNextSlot` / `nextSlot`: R2 receipt `studio/state/4038-mae-capacity/v1/<profile>_<platform>.json` + desk `mae_capacity_exhausted:<profile>:<platform>` (measure-only; no slot invent / no allowlist).
+2. Audit documented above; **no** horizon expand / gap weaken until receipts prove real density.
+
 ---
 
 ## Next engineering (same issue)
 
-1. **Publish-window / occupancy audit** — measure whether `MAE_SUGGEST_HORIZON_DAYS`, spacing, and cooldowns strand healthy rows; ship policy changes.
+1. If capacity receipts fire in production: align `futureOccupancy`/`nextSlot` horizon with `studioScheduleHorizonDays` (settings, ≤90) — still schedule-only, still no allowlists.
 2. **Crossing → classification** — when `runPreDueCrossingEvidence` sees unresolved crossings, attach a root-cause class + fingerprint before Home tips.
 3. Expand auto-repair beyond clock-only only with explicit safe predicates (never caption/media/TikTok by default).
 4. Keep TikTok handoff light heal green; do not let emailed drafts re-enter Past Due.
 5. Hold Past Due = 0 for **7 calendar days** with daily force-refresh evidence.
+6. Optional: filter `do_not_publish` / published rows out of `futureOccupancy` if ghost stamps inflate density (measure via receipt `occupied_count` first).
 
 ---
 

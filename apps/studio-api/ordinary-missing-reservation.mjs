@@ -13,6 +13,7 @@ import { NYC_AMBIGUOUS_DISPATCH_RECEIPT, nycAmbiguousDispatchEvidence } from "./
 import { MIAMI_PAST_DUE_RECEIPT, miamiPastDueMaeEvidence } from "./miami-past-due-mae.mjs";
 import { CHICAGO_PAST_DUE_RECEIPT, chicagoPastDueMaeEvidence } from "./chicago-past-due-mae.mjs";
 import { LA_MIAMI_PAST_DUE_IDS, LA_MIAMI_PAST_DUE_RECEIPT, laMiamiPastDueMaeEvidence } from "./la-miami-past-due-mae.mjs";
+import { recordMaeCapacityExhaustion } from "./mae-capacity-signal.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
@@ -192,8 +193,14 @@ function nextSlot(entry, nowMs, occupied, timeZone) {
     laneOccupiedMs: occupied, platformOccupiedMs: occupied, leadMs: MAE_SUGGEST_LEAD_MS,
   });
   const at = Date.parse(String(slot.iso || ""));
-  if (!slot.ok || !Number.isFinite(at) || at <= nowMs + MAE_SUGGEST_LEAD_MS)
-    throw new Error("ordinary_missing_reservation_no_slot");
+  if (!slot.ok || !Number.isFinite(at) || at <= nowMs + MAE_SUGGEST_LEAD_MS) {
+    const error = new Error("ordinary_missing_reservation_no_slot");
+    error.code = slot.capacity ? "mae_capacity_exhausted" : "ordinary_missing_reservation_no_slot";
+    error.capacity = slot.capacity === true;
+    error.horizonDays = MAE_SUGGEST_HORIZON_DAYS;
+    error.occupiedCount = Array.isArray(occupied) ? occupied.length : null;
+    throw error;
+  }
   return new Date(at).toISOString();
 }
 
@@ -545,7 +552,26 @@ async function bookNextSlot(env, entry, lane, {
         ? "ambiguous_dispatch_allowlist"
         : (clearHold ? "expired_hold" : "unreserved");
     return { ok: true, scheduled_for: selected, provider_calls: 0, writes: 1, kind };
-  } catch {
+  } catch (error) {
+    // #4038: measure horizon exhaustion; do not invent a slot or allowlist.
+    if (error?.code === "mae_capacity_exhausted") {
+      try {
+        await recordMaeCapacityExhaustion(env, {
+          profileId: entry.profileId,
+          platform: row.platform,
+          outputRecordId: row.airtable_record_id,
+          horizonDays: error.horizonDays || MAE_SUGGEST_HORIZON_DAYS,
+          occupiedCount: error.occupiedCount,
+          source: String(operationId || "").startsWith("predue-clock:")
+            ? "predue_clock_rebook"
+            : "schedule_miss",
+          nowMs,
+        });
+      } catch {
+        // Observability must not change the booking failure path.
+      }
+      return { ok: false, reason: "mae_capacity_exhausted", provider_calls: 0, writes: 0 };
+    }
     return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
   }
 }
