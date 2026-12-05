@@ -1,4 +1,5 @@
 name: Issue 3096 six released audio holds lane and fence proof
+# Repeat protected read-only independent ledger verification after actual MAE commits.
 on:
   pull_request:
     paths: ['.github/workflows/issue3096-six-stale-audio-fence-proof.yml']
