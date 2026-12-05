@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1133-start-request-field";
+  const BUILD_ID = "item4-0.6.1134-render-recovery";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -19674,7 +19674,8 @@ function timedScriptAssetLabel(asset, index) {
     if (phase6OutputHasVideoFinal(output) && !(handoff?.active && handoff?.overall_status === "active")) return false;
     const render = String(output?.render_status || "").trim();
     const status = String(output?.output_status || "").trim();
-    if (["Ready for Render", "Rendering"].includes(render)) return true;
+    if (["Ready for Render", "Rendering", "Waiting in Render Queue"].includes(render)) return true;
+    if (render === "Failed" || handoff?.overall_status === "error" || handoff?.handoff_state === "render_failed") return false;
     // In Production alone is not enough — package rebuild leaves that status
     // while Pipeline used to still show Ready for Review from stale Review Sent.
     if (status === "In Production" && !String(output?.final_file_url || "").trim() && !String(output?.studio_preview_url || "").trim()) {
@@ -19700,6 +19701,18 @@ function timedScriptAssetLabel(asset, index) {
       }
     }
     if (reset && reset.dataset.busy !== "true") reset.disabled = !creativeEditorDirty;
+    const rerender = $("creativeRequestChanges");
+    if (rerender && rerender.dataset.busy !== "true" && activeCreativeOutput) {
+      const failed = String(activeCreativeOutput.render_status || "").trim() === "Failed";
+      rerender.textContent = failed ? (creativeEditorDirty ? "Save & remix" : "Retry render")
+        : creativeWatchOnly()
+          ? (creativeFeatures?.visual_timeline_v1 ? "Apply visual/audio changes & rerender" : "Apply mix & rerender")
+          : "Save & rerender preview";
+      if (failed && badge && !creativeEditorDirty) {
+        badge.textContent = "Render failed";
+        badge.className = "creative-save-state";
+      }
+    }
     phase6UpdatePreviewFreshness();
   }
 
@@ -19814,8 +19827,9 @@ function timedScriptAssetLabel(asset, index) {
     if (!activeCreativeOutputId) return null;
     const result = await api(`/api/outputs/${encodeURIComponent(activeCreativeOutputId)}/creative/handoff/status`, { timeoutMs: 25000 });
     const handoff = result?.handoff || null;
-    renderCreativeChangeProgress(handoff);
     if (result?.output) activeCreativeOutput = { ...(activeCreativeOutput || {}), ...result.output };
+    renderCreativeChangeProgress(handoff);
+    phase6UpdateSaveState();
     if (updateMessage && handoff?.message) {
       if (handoff.overall_status === "error") phase6Message(handoff.message, "error-text");
       else phase6Message("");
@@ -21855,7 +21869,7 @@ function timedScriptAssetLabel(asset, index) {
     };
   }
 
-  async function saveActiveCreative({ quiet = false } = {}) {
+  async function saveActiveCreative({ quiet = false, keepBusy = false } = {}) {
     if (!activeCreativeOutputId) throw new Error("Open an output before saving creative settings.");
     const payload = collectCreativePayload();
     setCreativeBusy(true);
@@ -21883,7 +21897,7 @@ function timedScriptAssetLabel(asset, index) {
         });
         phase6Message("Draft saved. The rendered preview is unchanged until you choose Save & rerender preview.", "success");
         refreshCreativeChangeProgress().catch(() => {});
-      } else {
+      } else if (!keepBusy) {
         setCreativeBusy(false);
       }
       return result;
@@ -21924,6 +21938,8 @@ function timedScriptAssetLabel(asset, index) {
           body: "{}",
           timeoutMs: 30000,
         });
+        if (token !== creativeHandoffPollToken || activeCreativeOutputId !== outputId) return;
+        if (step.record?.id === outputId) activeCreativeOutput = { ...(activeCreativeOutput || {}), ...step.record };
         state = step.handoff_state || state;
         if (step.handoff) renderCreativeChangeProgress(step.handoff);
         else await refreshCreativeChangeProgress().catch(() => null);
@@ -23840,11 +23856,17 @@ function timedScriptAssetLabel(asset, index) {
 
   async function reviewActiveCreative(action, scheduleOverride = null) {
     if (!activeCreativeOutputId) return;
+    const mix = action === "changes_requested" || action === "apply_audio_mix";
+    const outputId = activeCreativeOutputId;
+    const rerender = $("creativeRequestChanges");
+    if (mix && rerender?.dataset.busy === "true") return;
     try {
-      if (!creativeWatchOnly() || action === "changes_requested" || action === "apply_audio_mix") await saveActiveCreative({ quiet: true });
       const publishing = action === "approve_for_publishing" || (action === "approve" && creativeWatchOnly());
-      phase6Message(publishing ? "Saving publish approval…" : (action === "approve" ? "Saving review approval…" : "Applying mix and starting render…"));
+      phase6Message(publishing ? "Saving publish approval…" : (action === "approve" ? "Saving review approval…" : "Saving creative changes and starting render…"));
       setCreativeBusy(true);
+      if (mix && rerender) rerender.textContent = "Starting render…";
+      if (!creativeWatchOnly() || mix) await saveActiveCreative({ quiet: true, keepBusy: true });
+      if (activeCreativeOutputId !== outputId) return;
       const reviewBody = { action, notes: $("creativeReviewNotes").value || "", ...(scheduleOverride || collectCreativeSchedulePayload()) };
       if (action === "apply_audio_mix" || action === "changes_requested") {
         const collected = collectCreativePayload();
@@ -23863,10 +23885,11 @@ function timedScriptAssetLabel(asset, index) {
       if (publishing && result.message) phase6Message(result.message, "success");
       else if (refreshed?.handoff?.overall_status === "error") phase6Message(refreshed.handoff.message || result.message || "Review state needs attention.", "error-text");
       else phase6Message("");
-      await loadOutputs();
-      if (action !== "approve" && action !== "approve_for_publishing" && phase6HandoffNeedsContinuation(result.handoff_state)) {
-        continueCreativeHandoff(result).catch((e) => phase6Message(e.message, "error-text"));
+      if (mix && phase6HandoffNeedsContinuation(result.handoff_state)) {
+        // A slow Pipeline refresh must not prevent an accepted render handoff.
+        continueCreativeHandoff(result).catch((e) => { phase6Message(e.message, "error-text"); setCreativeBusy(false); });
       }
+      await loadOutputs();
     } catch (e) {
       if (action !== "approve" && action !== "approve_for_publishing" && isTimeoutError(e) && activeCreativeOutputId) {
         phase6Message("The save/review request is still being processed. Studio is resuming the handoff automatically…", "success");
