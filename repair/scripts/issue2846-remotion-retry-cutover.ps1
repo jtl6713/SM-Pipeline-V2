@@ -1,4 +1,4 @@
-param([string]$Commit,[string]$DeployScript)
+param([string]$Commit,[string]$DeployScript,[string]$HandoffScript)
 $ErrorActionPreference='Stop'
 $base='D:\Content Creation\ChicagoShining Pipeline'
 $root=Join-Path $base 'Services\pipeline-runner\service'
@@ -48,16 +48,18 @@ try{
     Start-Sleep -Seconds 3
   }while($clock.Elapsed.TotalSeconds -lt 120)
   if($stable -lt 3){throw 'active_jobs_not_drained'}
-  if($null -eq $h.remotionJobs -or @($h.remotionJobs).Count -ne 0){throw 'consumer_job_map_nonempty'}
-  Write-Output 'REMOTION2846_DRAIN_PASS=runner_and_renderer_idle_consumer_map_empty'
+  if($null -eq $h.remotionJobs){throw 'consumer_job_map_unverified'}
+  & python $HandoffScript prepare --renderer $rendererRoot --runner $root
+  if($LASTEXITCODE -ne 0){throw 'durable_terminal_handoff_prepare_failed'}
+  Write-Output 'REMOTION2846_DRAIN_PASS=runner_and_renderer_idle_terminal_handoff_verified'
   # The new process starts with its local admission closed, before listen().
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$rendererOwner,'Process')
-  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap
+  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript
   if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw 'deploy_script_failed'}
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $p=Invoke-RestMethod -Uri 'https://render.chicagoshining.com/health' -TimeoutSec 15
   foreach($x in @($h,$p)){
-    if($x.ok -ne $true -or $x.version -ne '2026-12-04-2853-render-retry-v1' -or $x.cleanup.artifactLifecycleV1 -ne $true -or $x.cleanup.privateRenderTempV1 -ne $true -or $x.cleanup.privateRenderTempEnabled -ne $true -or $x.cleanup.cleanupAuthorizationConfigured -ne $true -or $x.admissionFence.version -ne 1 -or $x.admissionFence.admissionClosed -ne $true -or $x.admissionFence.activeAcceptedOperations -ne 0){throw 'new_runtime_unverified'}
+    if($x.ok -ne $true -or $x.version -ne '2026-12-04-2853-render-retry-v2' -or $x.cleanup.artifactLifecycleV1 -ne $true -or $x.cleanup.privateRenderTempV1 -ne $true -or $x.cleanup.privateRenderTempEnabled -ne $true -or $x.cleanup.cleanupAuthorizationConfigured -ne $true -or $x.admissionFence.version -ne 1 -or $x.admissionFence.admissionClosed -ne $true -or $x.admissionFence.activeAcceptedOperations -ne 0){throw 'new_runtime_unverified'}
   }
   $rendererEntered=$true
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json

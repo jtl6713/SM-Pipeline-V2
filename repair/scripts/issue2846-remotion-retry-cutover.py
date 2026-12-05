@@ -13,7 +13,7 @@ HOST="render.chicagoshining.com"
 BASE="https://"+HOST
 RULE={"hostname":HOST,"path":"(?i)^/render/?$","service":"http_status:503"}
 LEGACY="2026-12-02-3498-private-housekeeping-v1"
-NEW="2026-12-04-2853-render-retry-v1"
+NEW="2026-12-04-2853-render-retry-v2"
 def req(url,method="GET",token=None,body=None):
  # Match the proven Ops audit transport (curl, no redirects). Never log
  # token values, bodies, raw response or stderr.
@@ -72,7 +72,7 @@ def main():
  if not isinstance(rows,list):raise RuntimeError("consumer_inventory_unverified")
  counters={k:before.get(k) for k in ("remotionActiveRenders","remotionInFlightJobs","remotionPreparingJobs","remotionQueuedRenders")}
  print("REMOTION2846_READINESS="+json.dumps({"version":before["version"],"job_count":len(rows),"states":{s:sum(isinstance(x,dict) and x.get("status")==s for x in rows) for s in ("completed","failed","queued","preparing","rendering")},"counters":counters}),flush=True)
- if rows:raise RuntimeError("consumer_job_map_nonempty_preserve_listener")
+ if any(not isinstance(x,dict) or x.get("status") not in ("completed","failed") or x.get("holdsRemotionSlot") is not False for x in rows):raise RuntimeError("nonterminal_consumer_preserve_listener")
  if any(type(v) is not int or v!=0 for v in counters.values()):raise RuntimeError("renderer_busy_or_unverified")
  original=get_cfg()
  hits=[x for x in original["ingress"] if x.get("hostname")==HOST]
@@ -93,15 +93,16 @@ def main():
    time.sleep(3)
   if good<3:raise RuntimeError("public_fence_propagation_unverified")
   print("REMOTION2846_PUBLIC_FENCE_PASS",flush=True)
-  paths=["repair/scripts/issue2846-remotion-retry-cutover.ps1","deploy/local-services/Deploy-SMService.ps1"]
+  paths=["repair/scripts/issue2846-remotion-retry-cutover.ps1","deploy/local-services/Deploy-SMService.ps1","repair/scripts/issue2846-remotion-terminal-handoff.py"]
   pieces=["$ErrorActionPreference='Stop';"]
   for i,path in enumerate(paths):
    digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
    var="$p"+str(i)
-   pieces.append(f"{var}=Join-Path $env:TEMP ('2846-cutover-{i}-'+[guid]::NewGuid()+'.ps1');")
+   suffix='.py' if path.endswith('.py') else '.ps1'
+   pieces.append(f"{var}=Join-Path $env:TEMP ('2846-cutover-{i}-'+[guid]::NewGuid()+'{suffix}');")
    pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
    pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
-  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1}}finally{{Remove-Item -LiteralPath $p0,$p1 -Force -ErrorAction SilentlyContinue}}")
+  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2 -Force -ErrorAction SilentlyContinue}}")
   for _ in range(6):
    code,d=req(ops+"/api/shell","POST",token,{"command":"".join(pieces),"confirm":True})
    if code!=409:break
@@ -117,7 +118,7 @@ def main():
     if j.get("status") in ("ok","failed"):
      lines=[x for x in str(j.get("log","")).splitlines() if x.startswith("REMOTION2846_")]
      for x in lines:print(x,flush=True)
-     if j.get("status")!="ok" or not any(x.startswith("REMOTION2846_DEPLOY_PASS=") for x in lines) or "REMOTION2846_RUNNER_RELEASE_PASS" not in lines or "REMOTION2846_LOCAL_AUTH_GATE_PASS" not in lines:raise RuntimeError("local_cutover_not_verified")
+     if j.get("status")!="ok" or not any(x.startswith("REMOTION2846_DEPLOY_PASS=") for x in lines) or "REMOTION2846_RUNNER_RELEASE_PASS" not in lines or "REMOTION2846_LOCAL_AUTH_GATE_PASS" not in lines or not any(x.startswith("REMOTION2846_HANDOFF_READBACK=") for x in lines):raise RuntimeError("local_cutover_not_verified")
      h=health()
      c=h.get("cleanup",{})
      if h.get("version")!=NEW or c.get("privateRenderTempV1") is not True or c.get("privateRenderTempEnabled") is not True or c.get("cleanupAuthorizationConfigured") is not True or h.get("admissionFence",{}).get("admissionClosed") is not False:raise RuntimeError("public_new_version_unverified")
