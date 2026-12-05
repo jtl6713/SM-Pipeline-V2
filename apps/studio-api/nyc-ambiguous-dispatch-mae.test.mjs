@@ -183,6 +183,9 @@ test("schedule-miss cron prefers allowlisted NYC ambiguous rows before galleries
         }];
       }
       if (String(query).includes("held%20until") || String(query).includes("scheduled-hold")) return [];
+      if (String(query).includes("airtable_record_id=in.") && String(query).includes("recTaV6Xg4MkJCqwK")) {
+        return [];
+      }
       if (String(query).includes("airtable_record_id=in.") && String(query).includes("recNcPJ2XnzJq7Zo2")) {
         return [];
       }

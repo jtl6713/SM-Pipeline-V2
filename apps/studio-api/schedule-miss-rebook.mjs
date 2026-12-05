@@ -1,10 +1,10 @@
 /**
  * Expired "held until" / scheduled-hold notes are not provider attempts.
  * Blank-note native galleries that never got a live reservation are the same
- * class of schedule miss. Exact NYC / Miami Past Due allowlisted videos are
- * schedule-only MAE moves under owner chat direction. One due row per tick is
- * moved to the next open slot and any hold/dispatch stamp is cleared. A webhook
- * failure or any other dispatch note is left unchanged.
+ * class of schedule miss. Exact NYC / Miami / Chicago Past Due allowlisted
+ * videos are schedule-only MAE moves under owner chat direction. One due row
+ * per tick is moved to the next open slot and any hold/dispatch stamp is
+ * cleared. A webhook failure or any other dispatch note is left unchanged.
  */
 import { commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
@@ -13,6 +13,7 @@ import { supabaseRest, studioWriteSource, studioSupabaseConfigured } from "./sup
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
 import { miamiPastDueMaeQuery } from "./miami-past-due-mae.mjs";
+import { chicagoPastDueMaeQuery } from "./chicago-past-due-mae.mjs";
 
 const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "Instagram Carousel", "Facebook Photo Set"];
 const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
@@ -87,6 +88,32 @@ export async function runExpiredHoldRebook(env, {
       provider_calls: 0, writes: booked.writes || 0, kind: booked.kind || "expired_hold",
     };
   }
+  const chicago = await rest(chicagoPastDueMaeQuery(nowMs));
+  if (!Array.isArray(chicago) || chicago.length > 6) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  // Owner-directed Chicago Past Due batch: book every exact fingerprint this tick
+  // so Home clears in one %5 collector pass instead of six staggered slots.
+  const chicagoBatch = [];
+  for (const item of chicago) {
+    const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
+    if (booked?.ok) {
+      chicagoBatch.push({
+        output_record_id: item.airtable_record_id,
+        scheduled_for: booked.scheduled_for,
+        writes: booked.writes || 0,
+      });
+    }
+  }
+  if (chicagoBatch.length) {
+    return {
+      status: "reservation_committed",
+      output_record_id: chicagoBatch[0].output_record_id,
+      scheduled_for: chicagoBatch[0].scheduled_for,
+      batch: chicagoBatch,
+      provider_calls: 0,
+      writes: chicagoBatch.reduce((sum, row) => sum + (row.writes || 0), 0),
+      kind: "chicago_past_due_allowlist",
+    };
+  }
   const miami = await rest(miamiPastDueMaeQuery(nowMs));
   if (!Array.isArray(miami) || miami.length > 5) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
   // Owner-directed Miami Past Due batch: book every exact fingerprint this tick
@@ -133,8 +160,9 @@ export async function runExpiredHoldRebook(env, {
   }
   return {
     status: "no_expired_hold",
-    inspected: held.length + miami.length + ambiguous.length + galleries.length,
+    inspected: held.length + chicago.length + miami.length + ambiguous.length + galleries.length,
     held: held.length,
+    chicago: chicago.length,
     miami: miami.length,
     ambiguous: ambiguous.length,
     galleries: galleries.length,
