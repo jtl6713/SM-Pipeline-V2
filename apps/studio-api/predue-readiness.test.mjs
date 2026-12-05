@@ -36,6 +36,7 @@ test("worker wiring never dispatches or runs outage/fresh-video owners from pred
  const block=w.split("// #3159 preventive readiness inventory")[1].split("const qualityLanes")[0];
  assert.match(block,/runPreDueReadiness/);assert.match(block,/runNormalCapacityMaintenance/);
  assert.match(block,/runPreDueClockRebook/);
+ assert.match(block,/runPreDueCrossingClassify/);
  assert.doesNotMatch(block,/studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron|factoryBatchCronResume/);
 });
 

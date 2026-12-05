@@ -15,6 +15,8 @@ import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMainten
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
 import {runPreDueClockRebook,preDueCommittedIds} from "./predue-rebook.mjs";
+import {runPreDueCrossingClassify} from "./predue-crossing-classify.mjs";
+import {recordPastDueZeroStreak} from "./past-due-zero-streak.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
@@ -1485,7 +1487,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1117-mae-capacity-signal",
+          version: "0.10.1118-crossing-zero-streak",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4823,6 +4825,9 @@ export default {
           },
         });
         console.info("HOME_PAST_DUE_HEALTH_4038",JSON.stringify(health));
+        // #4038 acceptance: durable Chicago-calendar zero streak toward N=7.
+        const streak=await recordPastDueZeroStreak(env.STUDIO_MEDIA,head);
+        console.info("HOME_PAST_DUE_ZERO_STREAK_4038",JSON.stringify(streak));
       })().catch(error => console.warn("home dashboard cache warm deferred",String(error?.message||error).slice(0,160))));
     }
     // #3334: candidate-only listening has its own bounded scheduler owner.
@@ -5036,7 +5041,15 @@ export default {
           // Same lease; one extra narrow scalar read, no provider writes.
           let crossing;
           try{crossing=await runPreDueCrossingEvidence(args);}catch{crossing={status:"unavailable",reason:"crossing_read_failed"};}
-          return {...readiness,crossing,qualification,rebook};
+          // #4038: classify unresolved crossings into root-cause classes + desk.
+          let crossingClassify={status:"skipped"};
+          try{
+            crossingClassify=await runPreDueCrossingClassify(env,crossing);
+            if(crossingClassify.ticketed?.length){
+              console.info("4038_PREDUE_CROSSING_CLASSIFY",JSON.stringify(crossingClassify));
+            }
+          }catch{crossingClassify={status:"unavailable",reason:"crossing_classify_failed"};}
+          return {...readiness,crossing,crossingClassify,qualification,rebook};
         },{healthy:capacityHealthy}).then(result=>console.info("3159_PREDUE_READINESS",JSON.stringify(result)))
           .catch(()=>console.warn("3159_PREDUE_READINESS unavailable")));
       }
