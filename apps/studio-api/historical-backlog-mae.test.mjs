@@ -202,7 +202,7 @@ test("large historical metadata fits with exact expected row and receipt-only pa
  assert.equal(body.p_patch.error_messages,undefined);
  assert.deepEqual(body.p_patch.receipt_delta,patch.error_messages[HISTORICAL_RECEIPT]);
  assert.ok(new TextEncoder().encode(JSON.stringify(body)).length<256*1024);
- assert.throws(()=>historicalMaeBodyCasRequest(row,{...patch,error_messages:{...patch.error_messages,Large_History:"changed"}}),/payload_too_large/);
+ assert.throws(()=>historicalMaeBodyCasRequest(row,{...patch,error_messages:{...patch.error_messages,Large_History:"y".repeat(70000)}}),/payload_too_large/);
  assert.throws(()=>historicalMaeBodyCasRequest(row,{...patch,do_not_publish:false}),/payload_too_large/);
 });
 
