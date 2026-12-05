@@ -69,6 +69,47 @@ function entry(n, overrides = {}) {
         },
       },
     },
+    6325: {
+      profileId: "recF7UAn0LkMZZrWZ",
+      profileUuid: "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+      record: { id: "reczrPYhxyLKkip6k", fields: {
+        Studio_Publish_Dispatch_Count: 2,
+        Studio_Publish_Dispatch_At: "2026-12-05T19:43:25.723Z",
+        Studio_Publish_Dispatch_Note: "target=AP1-IGS-POLL | webhook=ok | ap0=ok",
+        Review_Decision_At: "2026-10-19T20:08:21.144Z",
+        Publish_Attempt_Count: 1,
+        IG_Story_Container_ID: "18130229137917943",
+        IG_Story_Status: "Publishing",
+      } },
+      row: {
+        id: "c6325a92-a1f2-4f0e-8aed-6853139564b3",
+        airtable_record_id: "reczrPYhxyLKkip6k",
+        output_number: 6325,
+        platform: "Instagram",
+        platform_output_type: "Instagram Story",
+        content_item_airtable_id: "rec3AMY7MAQS5a9ai",
+        render_status: "Rendered",
+        final_file_url: "https://drive.google.com/file/d/1G3BomwYsALwUXE5oVaaxKL09HGb_h4XM/view",
+        do_not_publish: false,
+        auto_publish_enabled: true,
+        publish_method: "Automated",
+        review_status: "Approved",
+        output_status: "Approved for Publishing",
+        publish_status: "Ready to Publish",
+        scheduled_post_date: "2026-12-05T19:40:00.000Z",
+        studio_scheduled_at: "2026-12-05T19:40:00.000Z",
+        updated_at: "2026-12-05T19:43:25.723Z",
+        error_messages: {
+          Studio_Publish_Dispatch_Count: 2,
+          Studio_Publish_Dispatch_At: "2026-12-05T19:43:25.723Z",
+          Studio_Publish_Dispatch_Note: "target=AP1-IGS-POLL | webhook=ok | ap0=ok",
+          Review_Decision_At: "2026-10-19T20:08:21.144Z",
+          Publish_Attempt_Count: 1,
+          IG_Story_Container_ID: "18130229137917943",
+          IG_Story_Status: "Publishing",
+        },
+      },
+    },
     5988: {
       profileId: "recpNlNn6U6eq0M9r",
       profileUuid: "65e9071a-d2fd-4898-88a4-111bf8a3bfb5",
@@ -103,27 +144,44 @@ function entry(n, overrides = {}) {
   };
 }
 
-test("exact force-refresh Past Due trio is allowlisted", () => {
+test("exact force-refresh Past Due quartet is allowlisted", () => {
   assert.deepEqual([...LA_MIAMI_PAST_DUE_IDS], [
     "recOYtHNRakWOu8ZT",
     "recCoWqBGxvTPvZfm",
+    "reczrPYhxyLKkip6k",
     "recLKGQq64tzMfpEb",
   ]);
-  assert.ok(laMiamiPastDueMaeQuery(NOW).includes("recOYtHNRakWOu8ZT"));
+  assert.ok(laMiamiPastDueMaeQuery(NOW).includes("reczrPYhxyLKkip6k"));
+  assert.ok(laMiamiPastDueMaeQuery(NOW).includes("limit=4"));
 });
 
-test("LA 6686 / YT 6777 / Miami 5988 pass schedule-only evidence", () => {
-  for (const n of [6686, 6777, 5988]) {
+test("LA 6686 / 6325 / YT 6777 / Miami 5988 pass schedule-only evidence", () => {
+  for (const n of [6686, 6777, 6325, 5988]) {
     const evidence = laMiamiPastDueMaeEvidence(entry(n), NOW);
     assert.equal(evidence?.kind, "la_miami_allowlisted");
     assert.equal(scheduleMissClass(entry(n), NOW).kind, "la_miami_past_due_allowlist");
   }
+  const scrub = laMiamiPastDueMaeEvidence(entry(6325), NOW);
+  assert.equal(scrub.clear_stale_remotes, true);
+  assert.equal(scrub.reset_publish_status, true);
 });
 
 test("remote scratch or drifted due fails closed", () => {
   assert.equal(laMiamiPastDueMaeEvidence(entry(6686, {
     row: { error_messages: { Platform_Media_ID: "x" } },
     record: { fields: { Platform_Media_ID: "x" } },
+  }), NOW), null);
+  assert.equal(laMiamiPastDueMaeEvidence(entry(6325, {
+    row: { error_messages: {
+      Studio_Publish_Dispatch_Count: 2,
+      Studio_Publish_Dispatch_At: "2026-12-05T19:43:25.723Z",
+      Studio_Publish_Dispatch_Note: "target=AP1-IGS-POLL | webhook=ok | ap0=ok",
+      Review_Decision_At: "2026-10-19T20:08:21.144Z",
+      Publish_Attempt_Count: 1,
+      IG_Story_Container_ID: "other",
+      IG_Story_Status: "Publishing",
+    } },
+    record: { fields: { IG_Story_Container_ID: "other", IG_Story_Status: "Publishing" } },
   }), NOW), null);
   assert.equal(laMiamiPastDueMaeEvidence(entry(6777, {
     row: { scheduled_post_date: "2026-12-06T19:30:00.000Z" },

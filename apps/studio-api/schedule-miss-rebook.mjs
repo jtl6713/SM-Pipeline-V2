@@ -146,7 +146,7 @@ export async function runExpiredHoldRebook(env, {
     };
   }
   const laMiami = await rest(laMiamiPastDueMaeQuery(nowMs));
-  if (!Array.isArray(laMiami) || laMiami.length > 3) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  if (!Array.isArray(laMiami) || laMiami.length > 4) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
   const laMiamiBatch = [];
   for (const item of laMiami) {
     const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });

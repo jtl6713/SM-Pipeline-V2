@@ -1,8 +1,8 @@
 /**
- * Exact All-Profiles Home Past Due rows after TikTok handoffs cleared
- * (production force-refresh 2026-12-05T19:38Z):
+ * Exact All-Profiles Home Past Due rows (owner chat 2026-12-05):
  *   LA Instagram Reel 6686 @ 16:30Z
  *   LA YouTube Short 6777 @ 19:30Z
+ *   LA Instagram Story 6325 @ 19:40Z (active AP1-IGS Publishing scratch — scrub then MAE)
  *   Miami Facebook Story 5988 @ 16:30Z
  *
  * Schedule-only MAE. No provider calls. No fabricated Factory receipts.
@@ -13,6 +13,7 @@ export const LA_MIAMI_PAST_DUE_RECEIPT = "Studio_LA_Miami_Past_Due_MAE_Receipt_v
 export const LA_MIAMI_PAST_DUE_IDS = Object.freeze([
   "recOYtHNRakWOu8ZT", // LA 6686
   "recCoWqBGxvTPvZfm", // LA 6777
+  "reczrPYhxyLKkip6k", // LA 6325
   "recLKGQq64tzMfpEb", // Miami 5988
 ]);
 
@@ -23,33 +24,44 @@ const EXACT = Object.freeze(new Map([
   [6686, Object.freeze({
     rid: "recOYtHNRakWOu8ZT", profile: LA, platform: "Instagram", type: "Instagram Reel",
     content: "recSqxmusuixEohFk", due: "2026-12-05T16:30:00.000Z",
-    dispatch: null, review: null, kick: 0,
+    dispatch: null, review: null, note: "", kick: 0, attempts: 0, ig_story: "", ig_status: "",
     final: "https://drive.google.com/file/d/11C4hbr2-OimmaBKUe_HQRsv1eLlMIH8d/view",
     statuses: Object.freeze(["Ready to Schedule"]),
-    studio_scheduled: true,
+    studio_scheduled: true, clear_remotes: false, reset_status: false,
   })],
   [6777, Object.freeze({
     rid: "recCoWqBGxvTPvZfm", profile: LA, platform: "YouTube", type: "YouTube Short",
     content: "recPkjvUJWKH6uQZr", due: "2026-12-05T19:30:00.000Z",
-    dispatch: "2026-10-19T23:18:13.699Z", review: "2026-10-19T23:18:02.409Z", kick: 1,
+    dispatch: "2026-10-19T23:18:13.699Z", review: "2026-10-19T23:18:02.409Z", note: "",
+    kick: 1, attempts: 0, ig_story: "", ig_status: "",
     final: "https://drive.google.com/file/d/13PxkiLrSM0UThGF-lMu-M_PiYSujTj4D/view",
     statuses: Object.freeze(["Ready to Schedule"]),
-    studio_scheduled: false,
+    studio_scheduled: false, clear_remotes: false, reset_status: false,
+  })],
+  [6325, Object.freeze({
+    rid: "reczrPYhxyLKkip6k", profile: LA, platform: "Instagram", type: "Instagram Story",
+    content: "rec3AMY7MAQS5a9ai", due: "2026-12-05T19:40:00.000Z",
+    dispatch: "2026-12-05T19:43:25.723Z", review: "2026-10-19T20:08:21.144Z",
+    note: "target=AP1-IGS-POLL | webhook=ok | ap0=ok",
+    kick: 2, attempts: 1, ig_story: "18130229137917943", ig_status: "Publishing",
+    final: "https://drive.google.com/file/d/1G3BomwYsALwUXE5oVaaxKL09HGb_h4XM/view",
+    statuses: Object.freeze(["Ready to Publish"]),
+    studio_scheduled: true, clear_remotes: true, reset_status: true,
   })],
   [5988, Object.freeze({
     rid: "recLKGQq64tzMfpEb", profile: MIAMI, platform: "Facebook", type: "Facebook Story",
     content: "recv3vjgrbPFIqdLL", due: "2026-12-05T16:30:00.000Z",
-    dispatch: null, review: null, kick: 0,
+    dispatch: null, review: null, note: "", kick: 0, attempts: 0, ig_story: "", ig_status: "",
     final: "https://drive.google.com/file/d/1g6XsCbBn3Rs0NPxWnJs2iJaBHa4kjyY5/view",
     statuses: Object.freeze(["Ready to Schedule"]),
-    studio_scheduled: true,
+    studio_scheduled: true, clear_remotes: false, reset_status: false,
   })],
 ]));
 
-const REMOTE = [
+const FOREIGN_REMOTE = [
   "Platform_Post_ID", "Platform_Media_ID", "YouTube_Video_ID", "YouTube_Upload_Job_ID",
   "IG_Carousel_Parent_Container_ID", "IG_Carousel_Published_Media_ID",
-  "IG_Story_Container_ID", "IG_Story_Post_ID", "Instagram_Reel_Container_ID",
+  "IG_Story_Post_ID", "Instagram_Reel_Container_ID",
   "TikTok_Draft_Publish_ID", "FB_Slideshow_Meta_Video_ID",
 ];
 
@@ -74,7 +86,7 @@ export function laMiamiPastDueMaeQuery(nowMs) {
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
     + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
     + "&scheduled_post_date=lte." + due
-    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=3";
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=4";
 }
 
 export function laMiamiPastDueMaeEvidence(entry, nowMs = Date.now()) {
@@ -92,14 +104,19 @@ export function laMiamiPastDueMaeEvidence(entry, nowMs = Date.now()) {
   if (!exact.statuses.includes(String(row.publish_status || ""))) return null;
   if (row.published_at || row.platform_post_url || row.test_run_id || row.publish_hold_reason) return null;
   if (bag[LA_MIAMI_PAST_DUE_RECEIPT]) return null;
-  if (REMOTE.some((name) => has(fields[name]) || has(bag[name]))) return null;
+  if (FOREIGN_REMOTE.some((name) => has(fields[name]) || has(bag[name]))) return null;
+  const igStory = String(fields.IG_Story_Container_ID ?? bag.IG_Story_Container_ID ?? "").trim();
+  if ((exact.ig_story || "") !== igStory) return null;
+  const igStatus = String(fields.IG_Story_Status ?? bag.IG_Story_Status ?? "").trim();
+  if ((exact.ig_status || "") !== igStatus) return null;
   if (response(row.platform_publish_response) || response(row.platform_publish_response_text)) return null;
   if (has(bag.Publish_Error_Stage) || has(bag.Publish_Error_Message)
       || has(fields.Publish_Error_Stage) || has(fields.Publish_Error_Message)) return null;
-  if (Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0) !== 0) return null;
+  if (Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0) !== exact.attempts) return null;
   const kick = Number(fields.Studio_Publish_Dispatch_Count ?? bag.Studio_Publish_Dispatch_Count ?? 0) || 0;
   if (kick !== exact.kick) return null;
-  if (has(fields.Studio_Publish_Dispatch_Note) || has(bag.Studio_Publish_Dispatch_Note)) return null;
+  const note = String(fields.Studio_Publish_Dispatch_Note ?? bag.Studio_Publish_Dispatch_Note ?? "").trim();
+  if ((exact.note || "") !== note) return null;
   if (!same(row.scheduled_post_date, exact.due)) return null;
   if (!Number.isFinite(nowMs) || ms(row.scheduled_post_date) > nowMs) return null;
   if (exact.review == null) {
@@ -122,8 +139,8 @@ export function laMiamiPastDueMaeEvidence(entry, nowMs = Date.now()) {
   return {
     kind: "la_miami_allowlisted",
     clear_stale_hold: false,
-    clear_stale_remotes: false,
-    reset_publish_status: false,
+    clear_stale_remotes: exact.clear_remotes === true,
+    reset_publish_status: exact.reset_status === true,
     factory_request_id: null,
     receipt: {
       version: "la-miami-past-due-mae-v1",
@@ -139,9 +156,14 @@ export function laMiamiPastDueMaeEvidence(entry, nowMs = Date.now()) {
       original_approval_at: exact.review,
       original_dispatch_at: exact.dispatch,
       original_dispatch_count: exact.kick,
+      original_dispatch_note: exact.note || "",
+      original_ig_story_container_id: exact.ig_story || "",
+      original_ig_story_status: exact.ig_status || "",
       final_file_url: exact.final,
       historical_nonpublication_proved: false,
-      provider_disposition: "no_saved_remote_or_native_response",
+      provider_disposition: exact.clear_remotes
+        ? "stale_provider_scratch_cleared_without_confirmed_publication"
+        : "no_saved_remote_or_native_response",
     },
   };
 }

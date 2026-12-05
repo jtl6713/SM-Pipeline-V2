@@ -233,7 +233,8 @@ async function bookNextSlot(env, entry, lane, {
   const clearDispatch = clearHold || proof.kind === "allowlisted" || proof.kind === "miami_allowlisted"
     || proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted";
   const clearStaleHold = proof.kind === "miami_allowlisted" && proof.clear_stale_hold === true;
-  const clearStaleRemotes = proof.kind === "chicago_allowlisted" && proof.clear_stale_remotes === true;
+  const clearStaleRemotes = (proof.kind === "chicago_allowlisted" || proof.kind === "la_miami_allowlisted")
+    && proof.clear_stale_remotes === true;
   const resetPublishStatus = (proof.kind === "miami_allowlisted" || proof.kind === "chicago_allowlisted"
     || proof.kind === "la_miami_allowlisted")
     && proof.reset_publish_status === true;
@@ -342,6 +343,15 @@ async function bookNextSlot(env, entry, lane, {
             FB_Photo_IDs_JSON: "",
             FB_Photo_Count: 0,
             FB_Last_Checked_At: "",
+            IG_Story_Container_ID: "",
+            IG_Story_Post_ID: "",
+            IG_Story_Status: "",
+            IG_Story_Attempt_Count: 0,
+            IG_Story_Last_Attempt_At: "",
+            IG_Story_Response_JSON: "",
+            IG_Story_Locked_At: "",
+            IG_Story_Locked_By: "",
+            IG_Story_Asset_URL: "",
           } : {}),
         };
         const body = {
@@ -427,7 +437,10 @@ async function bookNextSlot(env, entry, lane, {
               || Number(cleared.Publish_Attempt_Count || 0) !== 0
               || String(cleared.FB_Photo_IDs_JSON || "").trim()
               || Number(cleared.FB_Photo_Count || 0) !== 0
-              || String(cleared.FB_Last_Checked_At || "").trim())
+              || String(cleared.FB_Last_Checked_At || "").trim()
+              || String(cleared.IG_Story_Container_ID || "").trim()
+              || String(cleared.IG_Story_Post_ID || "").trim()
+              || String(cleared.IG_Story_Status || "").trim())
               throw new Error("schedule_miss_remote_uncleared");
           }
         } else if (proof.kind === "la_miami_allowlisted") {
@@ -436,6 +449,22 @@ async function bookNextSlot(env, entry, lane, {
           if (Date.parse(savedAllow?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
           if (savedAllow.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
           if (savedAllow.owner_directive !== receipt.owner_directive) throw new Error("schedule_miss_actor_changed");
+          if (resetPublishStatus && source.publish_status !== "Ready to Schedule")
+            throw new Error("schedule_miss_publish_status");
+          if (clearStaleRemotes) {
+            const cleared = source.error_messages || {};
+            if (String(cleared.Platform_Media_ID || "").trim()
+              || String(cleared.Publish_Error_Stage || "").trim()
+              || String(cleared.Publish_Error_Message || "").trim()
+              || Number(cleared.Publish_Attempt_Count || 0) !== 0
+              || String(cleared.FB_Photo_IDs_JSON || "").trim()
+              || Number(cleared.FB_Photo_Count || 0) !== 0
+              || String(cleared.FB_Last_Checked_At || "").trim()
+              || String(cleared.IG_Story_Container_ID || "").trim()
+              || String(cleared.IG_Story_Post_ID || "").trim()
+              || String(cleared.IG_Story_Status || "").trim())
+              throw new Error("schedule_miss_remote_uncleared");
+          }
         } else {
           const savedAllow = source.error_messages?.[NYC_AMBIGUOUS_DISPATCH_RECEIPT];
           if (savedAllow?.state !== "committed") throw new Error("schedule_miss_readback_receipt");
