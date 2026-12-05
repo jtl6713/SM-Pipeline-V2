@@ -64,3 +64,16 @@ test("Miami #10676 uses only the owner accepted four-image archive",()=>{
   x=>x.r.publish_asset_url="https://media.chicagoshining.com/alternative.mp4"
  ]){const y=fixture(id);mutate(y);y.p.technical.owner_reviewed_repair=structuredClone(y.r.error_messages[KEY]);assert.equal(valid(y.r,y.p),false);}
 });
+
+test("NYC final three use only approval 7439302205 archives",()=>{
+ const ids=["recZ4N4wlmbX4AIOa","recb8w8x9xnZSeSIp","reckGYeM93u3vGchi"];
+ assert.deepEqual(ids.map(id=>SCOPE.targets[id].output),[7841,7849,7869]);
+ for(const id of ids){
+  const x=fixture(id);
+  assert.equal(SCOPE.targets[id].seconds,30);assert.equal(SCOPE.targets[id].approval_comment,"7439302205");
+  assert.equal(valid(x.r,x.p),true,id);
+  x.r.error_messages[KEY].approval_comment="7336955093";
+  x.p.technical.owner_reviewed_repair=structuredClone(x.r.error_messages[KEY]);
+  assert.equal(valid(x.r,x.p),false,id);
+ }
+});
