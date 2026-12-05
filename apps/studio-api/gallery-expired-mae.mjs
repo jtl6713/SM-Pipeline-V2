@@ -12,9 +12,9 @@ import {HISTORICAL_MAE_RECOVERY_LEAD_MS,HISTORICAL_RECEIPT,historicalEvidence,hi
 
 export {GALLERY_EXPIRED_SCOPE};
 export const GALLERY_EXPIRED_PENDING="Studio_3096_Gallery_Expired_MAE_Pending_v1";
-// Protected original-media evidence renewed 2026-12-03 after the same 16
-// public JPEGs matched the frozen SHA256 values. The 24-hour fuse stays.
-export const GALLERY_EXPIRED_CHECKED_AT="2026-12-03T23:01:00.000Z";
+// Protected immutable R2 evidence renewed 2026-12-05; all 42 original
+// approved JPEG associations matched SHA256 and predated Factory approval.
+export const GALLERY_EXPIRED_CHECKED_AT="2026-12-05T03:50:22.009Z";
 const archiveKey="Studio_3096_Gallery_Expired_Archived_v1";
 const clipList=x=>x.slides.map((v,i)=>({order:i+1,url:v.url,googleDriveFileId:v.drive,mediaAssetRecordId:v.family,aspect_ratio:"4:5",source:"legacy_approved_slide_reconstruction"}));
 const scope=new Map(GALLERY_EXPIRED_SCOPE.map(x=>[x.rid,x]));
@@ -55,7 +55,7 @@ export function galleryExpiredEntry(entry,nowMs=Date.now()){
     s.profile_record_id!==x.profile||s.platform!==x.platform||s.output_type!==x.type||
     s.authorization_comment!=="7264651050"||s.qualification_run!==x.run||
     s.qualification_commit!==x.commit||
-    (s.prior_reservation===null?x.old_historical:(!s.prior_reservation||s.prior_reservation.scheduled_iso!==x.slot||!Number.isSafeInteger(s.prior_reservation.fencing_generation)||s.prior_reservation.fencing_generation>=s.fencing_generation))||s.historical_nonpublication_proved!==false||s.original_approval_at!==x.approval||!same(s.original_scheduled_at,x.slot)||
+    (s.prior_reservation===null?(x.old_historical||!!x.prior_type):(!s.prior_reservation||(x.prior_type&&s.prior_reservation.prior_output_type!==x.prior_type)||s.prior_reservation.scheduled_iso!==x.slot||!Number.isSafeInteger(s.prior_reservation.fencing_generation)||s.prior_reservation.fencing_generation>=s.fencing_generation))||s.historical_nonpublication_proved!==false||s.original_approval_at!==x.approval||!same(s.original_scheduled_at,x.slot)||
     s.owner_operation_id!==op(x)||s.reservation_id!==scheduleReservationId(x.rid,op(x))||
     !Number.isSafeInteger(s.fencing_generation)||s.fencing_generation<1||s.time_zone!==x.tz||
     !Number.isFinite(ms(s.planned_at))||ms(s.planned_at)<checkedAt||ms(s.planned_at)>nowMs||
@@ -68,11 +68,11 @@ export function galleryExpiredPrior(entry,lane){
  const x=scope.get(entry?.row?.airtable_record_id);
  if(!x||lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1"||lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||lane.lane?.content_profile_id!==x.profile||lane.lane?.platform!==x.platform.toLowerCase()||!Array.isArray(lane.recent_reservations))return null;
  const hits=lane.recent_reservations.filter(r=>r.platform_output_record_id===x.rid),p=hits[0];
- if(hits.length!==1||p.output_type!==x.type||p.content_item_id!==x.item||p.scheduled_iso!==x.slot||!Number.isSafeInteger(p.fencing_generation)||p.fencing_generation<1||!p.reservation_id?.startsWith(x.rid+"::")||!Number.isFinite(ms(p.committed_timestamp))||
+ if(hits.length!==1||p.output_type!==(x.prior_type??x.type)||p.content_item_id!==x.item||p.scheduled_iso!==x.slot||!Number.isSafeInteger(p.fencing_generation)||p.fencing_generation<1||!p.reservation_id?.startsWith(x.rid+"::")||!Number.isFinite(ms(p.committed_timestamp))||
  (lane.active_reservation?.platform_output_record_id===x.rid&&(lane.active_reservation.committed!==true||lane.active_reservation.reservation_id!==p.reservation_id)))return null;
  const old=entry.row.error_messages?.[HISTORICAL_RECEIPT];
  if(x.old_historical&&(!old||old.state!=="committed"||old.reservation_id!==p.reservation_id||old.fencing_generation!==p.fencing_generation||!same(old.scheduled_for,p.scheduled_iso)))return null;
- return {reservation_id:p.reservation_id,fencing_generation:p.fencing_generation,scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp};
+ return {reservation_id:p.reservation_id,fencing_generation:p.fencing_generation,scheduled_iso:p.scheduled_iso,committed_timestamp:p.committed_timestamp,...(x.prior_type?{prior_output_type:x.prior_type}:{})};
 }
 // The authority's _release deliberately keeps reservation_id on the cleared
 // lock. _status returns that historical reservation object, even though the
@@ -94,7 +94,7 @@ function galleryReleasedUnrelated(x,lane){
 export function galleryExpiredBooking(entry,lane){
  const prior=galleryExpiredPrior(entry,lane);if(prior)return {ok:true,prior};
  const x=scope.get(entry?.row?.airtable_record_id);
- if(!x||x.old_historical||lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1"||
+ if(!x||x.old_historical||x.prior_type||lane?.ok!==true||lane.schema!=="studio.schedule-reservation-lane.1"||
     lane.bypass||lane.quarantine||lane.lock?.owner_operation_id||(lane.active_reservation&&!galleryReleasedUnrelated(x,lane))||
     lane.lane?.content_profile_id!==x.profile||lane.lane?.platform!==x.platform.toLowerCase()||
     !Array.isArray(lane.recent_reservations)||lane.recent_reservations.some(r=>r.platform_output_record_id===x.rid))return {ok:false};
