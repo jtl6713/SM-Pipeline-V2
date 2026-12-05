@@ -108,7 +108,7 @@ BEGIN
  IF NOT FOUND THEN RETURN; END IF;
  RETURN QUERY UPDATE public.platform_outputs o SET error_messages=proof->'original_history',updated_at=now()
  WHERE o.id=locked_row.id RETURNING o.id;
-END;$function$
+END;$function$;
 
 REVOKE ALL ON FUNCTION public.studio_3096_archive_expired_immediate_qualification(jsonb,jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_3096_archive_expired_immediate_qualification(jsonb,jsonb) TO service_role;
