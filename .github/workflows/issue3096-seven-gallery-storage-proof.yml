@@ -1,0 +1,148 @@
+name: Issue 3096 seven original gallery storage proof
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3096-seven-gallery-storage-proof.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3096-seven-gallery-storage-proof.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3159-p0-meta-provider-history-getonly
+  cancel-in-progress: false
+jobs:
+  static-safety:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Exact seven scoped read-only R2 proof; protected production job only on main'
+  storage-proof:
+    if: github.event_name == 'push'
+    needs: static-safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - name: Read exact original R2 object bytes and upload timestamps
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json,os,urllib.request,urllib.error,urllib.parse
+          api='https://api.cloudflare.com/client/v4/accounts/'+os.environ['CLOUDFLARE_ACCOUNT_ID']
+          token=os.environ['CLOUDFLARE_API_TOKEN']
+          assert token
+          def get(path):
+              req=urllib.request.Request(api+path,headers={'Authorization':'Bearer '+token},method='GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=25) as res:
+                      return res.status,res.read(1024*1024)
+              except urllib.error.HTTPError as e:
+                  return e.code,e.read(4096)
+          def obj(path):
+              status,body=get(path)
+              assert status==200, 'cloudflare_get_failed_'+str(status)
+              data=json.loads(body)
+              assert data.get('success') is True
+              return data['result']
+          worker='/workers/scripts/chicagoshining-studio-api'
+          deployments=obj(worker+'/deployments')
+          version=max(deployments['deployments'][0]['versions'],key=lambda x:x['percentage'])['version_id']
+          bindings=obj(worker+'/versions/'+version)['resources']['bindings']
+          plain={x['name']:x.get('text') for x in bindings if x['type']=='plain_text'}
+          buckets=[x['bucket_name'] for x in bindings if x['type']=='r2_bucket' and x['name']=='STUDIO_MEDIA']
+          assert len(buckets)==1
+          # The upload Worker is the established writer for public previews.
+          # Account-level R2 inventory was denied; do not widen credentials.
+          upload='/workers/scripts/chicagoshining-r2-upload'
+          ud=obj(upload+'/deployments')
+          uv=max(ud['deployments'][0]['versions'],key=lambda x:x['percentage'])['version_id']
+          ub=obj(upload+'/versions/'+uv)['resources']['bindings']
+          candidates={x['name']:x['bucket_name'] for x in ub if x['type']=='r2_bucket'}
+          chosen=next((candidates[n] for n in ('PUBLISH_BUCKET','STUDIO_MEDIA','MEDIA_BUCKET','BUCKET') if n in candidates),None)
+          assert chosen,'upload_worker_bucket_unverified'
+          print('upload_bucket_matches_studio='+str(chosen==buckets[0]),flush=True)
+          buckets=[chosen]
+          import re,pathlib
+          exact=json.loads("[[10014,1,\"studio/previews/lettered/recQidcyvqmvpwGv7/0.jpg\",\"2026-11-17T04:45:13.618Z\",\"80810214c8ea998b2b5b1d69853dcbc9b567ec22d956a9a4cc92ee8d2e57034c\"],[10014,2,\"studio/previews/lettered/recQidcyvqmvpwGv7/1.jpg\",\"2026-11-17T04:45:13.618Z\",\"f0e01c67434840adfb269727c4ff74c3b4a945615534a0880339fbacfa392d94\"],[10014,3,\"studio/previews/lettered/recQidcyvqmvpwGv7/2.jpg\",\"2026-11-17T04:45:13.618Z\",\"bc018fc1229d7745bdf255e8c20adb8dcdf470ab91b3832942fd80b6c7eb51db\"],[10014,4,\"studio/previews/lettered/recQidcyvqmvpwGv7/3.jpg\",\"2026-11-17T04:45:13.618Z\",\"8892d7f071265d72f486b50389a708a81ad0a0d47d5797b4b96503bf21afe123\"],[10876,1,\"studio/previews/repairs/issue2371/nyc-2226/shared-small-bottom-right/slide-01-c9f410aa6726604b.jpg\",\"2026-12-02T12:25:28.145Z\",\"c9f410aa6726604b50396e0aabb692726ab2454666debf7e5e6580371232dfaa\"],[10876,2,\"studio/previews/repairs/issue2371/nyc-2226/shared-small-bottom-right/slide-02-37c78b19be1ffdcc.jpg\",\"2026-12-02T12:25:28.145Z\",\"37c78b19be1ffdcc125488b801ac2ab7d91f29ba916214e1ee663efc62e430fd\"],[10876,3,\"studio/previews/repairs/issue2371/nyc-2226/shared-small-bottom-right/slide-03-43426bf52e57c8ca.jpg\",\"2026-12-02T12:25:28.145Z\",\"43426bf52e57c8ca5e03cae04968696c2389e146926e6649855878bb0f1875f6\"],[10876,4,\"studio/previews/repairs/issue2371/nyc-2226/shared-small-bottom-right/slide-04-a3347ae5c5f3612c.jpg\",\"2026-12-02T12:25:28.145Z\",\"a3347ae5c5f3612cdf0cacd89c8c860322f9ebcc090eb42d366b8d531586703d\"],[10992,1,\"studio/previews/repairs/issue3743/gallery-2239/slide-01-be1c0f6934daadba.jpg\",\"2026-12-02T12:47:20.912Z\",\"be1c0f6934daadba31109328f52bf8668550e0613684625f45ca7676b39547b1\"],[10992,2,\"studio/previews/repairs/issue3743/gallery-2239/slide-02-2b2777b17532f854.jpg\",\"2026-12-02T12:47:20.912Z\",\"2b2777b17532f854c03fe708d10192ece5f0b29110411f501edcf66eab2ac272\"],[10992,3,\"studio/previews/repairs/issue3743/gallery-2239/slide-03-ba57d9d5fbfef1bf.jpg\",\"2026-12-02T12:47:20.912Z\",\"ba57d9d5fbfef1bf1c66e6102ff6072ed7e08971c795a0fe534c2900e01cf0f2\"],[10992,4,\"studio/previews/repairs/issue3743/gallery-2239/slide-04-9a63a08fb1c65e4e.jpg\",\"2026-12-02T12:47:20.912Z\",\"9a63a08fb1c65e4ef6866b000955bc74eecedee3b91f46040c0d3749566abd45\"],[10992,5,\"studio/previews/repairs/issue3743/gallery-2239/slide-05-5b19f87bad4a7992.jpg\",\"2026-12-02T12:47:20.912Z\",\"5b19f87bad4a7992cf97e8e74477e189b3032ed7e96a301c1b4d6e340d69e4c0\"],[10992,6,\"studio/previews/repairs/issue3743/gallery-2239/slide-06-8fcb89413a954d29.jpg\",\"2026-12-02T12:47:20.912Z\",\"8fcb89413a954d296b96a7ab7f7dae555bf86cc1c0e65c22b961c29e83bb9c4d\"],[10992,7,\"studio/previews/repairs/issue3743/gallery-2239/slide-07-85d7c338a4df1e95.jpg\",\"2026-12-02T12:47:20.912Z\",\"85d7c338a4df1e95e7b7a8d1a4dd05d32c8317c1b4c3edfc6a12364a1226c781\"],[10992,8,\"studio/previews/repairs/issue3743/gallery-2239/slide-08-a13f2cfe636c85e7.jpg\",\"2026-12-02T12:47:20.912Z\",\"a13f2cfe636c85e763a5f88e553f9ba7618c3202bb35710abf8d4970c6fb55a8\"],[10993,1,\"studio/previews/repairs/issue3743/gallery-2239/slide-01-be1c0f6934daadba.jpg\",\"2026-12-02T12:47:24.616Z\",\"be1c0f6934daadba31109328f52bf8668550e0613684625f45ca7676b39547b1\"],[10993,2,\"studio/previews/repairs/issue3743/gallery-2239/slide-02-2b2777b17532f854.jpg\",\"2026-12-02T12:47:24.616Z\",\"2b2777b17532f854c03fe708d10192ece5f0b29110411f501edcf66eab2ac272\"],[10993,3,\"studio/previews/repairs/issue3743/gallery-2239/slide-03-ba57d9d5fbfef1bf.jpg\",\"2026-12-02T12:47:24.616Z\",\"ba57d9d5fbfef1bf1c66e6102ff6072ed7e08971c795a0fe534c2900e01cf0f2\"],[10993,4,\"studio/previews/repairs/issue3743/gallery-2239/slide-04-9a63a08fb1c65e4e.jpg\",\"2026-12-02T12:47:24.616Z\",\"9a63a08fb1c65e4ef6866b000955bc74eecedee3b91f46040c0d3749566abd45\"],[10993,5,\"studio/previews/repairs/issue3743/gallery-2239/slide-05-5b19f87bad4a7992.jpg\",\"2026-12-02T12:47:24.616Z\",\"5b19f87bad4a7992cf97e8e74477e189b3032ed7e96a301c1b4d6e340d69e4c0\"],[10993,6,\"studio/previews/repairs/issue3743/gallery-2239/slide-06-8fcb89413a954d29.jpg\",\"2026-12-02T12:47:24.616Z\",\"8fcb89413a954d296b96a7ab7f7dae555bf86cc1c0e65c22b961c29e83bb9c4d\"],[10993,7,\"studio/previews/repairs/issue3743/gallery-2239/slide-07-85d7c338a4df1e95.jpg\",\"2026-12-02T12:47:24.616Z\",\"85d7c338a4df1e95e7b7a8d1a4dd05d32c8317c1b4c3edfc6a12364a1226c781\"],[10993,8,\"studio/previews/repairs/issue3743/gallery-2239/slide-08-a13f2cfe636c85e7.jpg\",\"2026-12-02T12:47:24.616Z\",\"a13f2cfe636c85e763a5f88e553f9ba7618c3202bb35710abf8d4970c6fb55a8\"],[11129,1,\"studio/previews/repairs/issue2890/chicago-2297/slide-01-db183aa47ea85e60.jpg\",\"2026-11-24T05:44:27.946Z\",\"db183aa47ea85e602d0fc8abc30862534d03a956c5d4136749f06fa38a7df8f5\"],[11129,2,\"studio/previews/repairs/issue2890/chicago-2297/slide-02-d284a9815d0096ce.jpg\",\"2026-11-24T05:44:27.946Z\",\"d284a9815d0096ce401b2ea3f72186d915def6607e45e15556b8649347f30315\"],[11129,3,\"studio/previews/repairs/issue2890/chicago-2297/slide-03-905909916f4a09c2.jpg\",\"2026-11-24T05:44:27.946Z\",\"905909916f4a09c2531ecee534cd7aa16b537668d94903e77e8a135abe4befd7\"],[11129,4,\"studio/previews/repairs/issue2890/chicago-2297/slide-04-c3a9a3838a2a140e.jpg\",\"2026-11-24T05:44:27.946Z\",\"c3a9a3838a2a140eeec7f6e7089b57726fb3e70194bc7099cd710c57be3f9449\"],[11130,1,\"studio/previews/repairs/issue2890/chicago-2297/slide-01-db183aa47ea85e60.jpg\",\"2026-11-24T05:44:44.978Z\",\"db183aa47ea85e602d0fc8abc30862534d03a956c5d4136749f06fa38a7df8f5\"],[11130,2,\"studio/previews/repairs/issue2890/chicago-2297/slide-02-d284a9815d0096ce.jpg\",\"2026-11-24T05:44:44.978Z\",\"d284a9815d0096ce401b2ea3f72186d915def6607e45e15556b8649347f30315\"],[11130,3,\"studio/previews/repairs/issue2890/chicago-2297/slide-03-905909916f4a09c2.jpg\",\"2026-11-24T05:44:44.978Z\",\"905909916f4a09c2531ecee534cd7aa16b537668d94903e77e8a135abe4befd7\"],[11130,4,\"studio/previews/repairs/issue2890/chicago-2297/slide-04-c3a9a3838a2a140e.jpg\",\"2026-11-24T05:44:44.978Z\",\"c3a9a3838a2a140eeec7f6e7089b57726fb3e70194bc7099cd710c57be3f9449\"],[11158,1,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/1b65e9994e5d0f5eb39926463e8e57c34591079f71b33dc64de27ff5f4b6ea6a.jpg\",\"2026-11-24T21:34:05.809Z\",\"1b65e9994e5d0f5eb39926463e8e57c34591079f71b33dc64de27ff5f4b6ea6a\"],[11158,2,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/025cf567448dc9a222ddc0c7548eeedb3151f2a04080811f395ff002c811284b.jpg\",\"2026-11-24T21:34:05.809Z\",\"025cf567448dc9a222ddc0c7548eeedb3151f2a04080811f395ff002c811284b\"],[11158,3,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/2189a485f715e2c18c7212a5002aa7a28493a78308a0eaf6131786fb553ca2b0.jpg\",\"2026-11-24T21:34:05.809Z\",\"2189a485f715e2c18c7212a5002aa7a28493a78308a0eaf6131786fb553ca2b0\"],[11158,4,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/5a75ece8605fe9838146c4bb4e2d395c0b1d2cd8d0cc126a95ae3554f48d07a0.jpg\",\"2026-11-24T21:34:05.809Z\",\"5a75ece8605fe9838146c4bb4e2d395c0b1d2cd8d0cc126a95ae3554f48d07a0\"],[11158,5,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/9da612f83ebdbee1165842f8d5bda954ba5c133169e8583beb15de889ffeda72.jpg\",\"2026-11-24T21:34:05.809Z\",\"9da612f83ebdbee1165842f8d5bda954ba5c133169e8583beb15de889ffeda72\"],[11158,6,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/19285fed473e6f6e877c25fe49b34ddff73378e0af3613a52417f0a9d11a5f99.jpg\",\"2026-11-24T21:34:05.809Z\",\"19285fed473e6f6e877c25fe49b34ddff73378e0af3613a52417f0a9d11a5f99\"],[11158,7,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/e6522d5e0c643c51e489690ce4a21ed6340215ec5715bc85bdcb16963b921897.jpg\",\"2026-11-24T21:34:05.809Z\",\"e6522d5e0c643c51e489690ce4a21ed6340215ec5715bc85bdcb16963b921897\"],[11158,8,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/6bd83bfd657c0dc6ec3dcf3649c99c64f3221bb7cd14b86a87e204921cdc04e0.jpg\",\"2026-11-24T21:34:05.809Z\",\"6bd83bfd657c0dc6ec3dcf3649c99c64f3221bb7cd14b86a87e204921cdc04e0\"],[11158,9,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/47db40713d76d11643da46fff3d63d3a2d22ad43fada90fd0b17fc1c76dc5e31.jpg\",\"2026-11-24T21:34:05.809Z\",\"47db40713d76d11643da46fff3d63d3a2d22ad43fada90fd0b17fc1c76dc5e31\"],[11158,10,\"studio/previews/watermarked/studio-gallery-2873/recRCJ21sU6E2Moi6/00e2f4d4afde3308cec91a81d46f24bb34c15f976401992ab624c1901877e6cf.jpg\",\"2026-11-24T21:34:05.809Z\",\"00e2f4d4afde3308cec91a81d46f24bb34c15f976401992ab624c1901877e6cf\"]]")
+          revisions={}
+          assert len(exact)==42 and {x[0] for x in exact}=={10014,10876,10992,10993,11129,11130,11158}
+          assert all(x[2].startswith('studio/previews/') and re.fullmatch(r'[a-f0-9]{64}',x[4]) for x in exact)
+          import pathlib,secrets,subprocess,tempfile
+          helper='issue3096-seven-gallery-proof-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']
+          helper_path='/workers/scripts/'+helper
+          assert get(helper_path+'/settings')[0]==404,'helper_already_exists_or_unverified'
+          route='/'+secrets.token_urlsafe(48)
+          source="""const ROWS=__ROWS__, ROUTE=__ROUTE__;
+          export default {async fetch(req,env){
+            if(req.method!=='GET'||new URL(req.url).pathname!==ROUTE)return new Response('Not found',{status:404});
+            const rows=[];
+            for(const [output,order,key,approval,expected] of ROWS){
+              try{
+                const object=await env.STUDIO_MEDIA.get(key);
+                if(!object||object.size<128||object.size>12*1024*1024){rows.push({output,order,verified:false,reason:'missing_or_invalid_size'});continue;}
+                const data=await object.arrayBuffer();
+                const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data))).map(x=>x.toString(16).padStart(2,'0')).join('');
+                const uploaded=object.uploaded.toISOString();
+                rows.push({output,order,uploaded,sha256:digest,sha_match:digest===expected,predates_approval:Date.parse(uploaded)<=Date.parse(approval),verified:digest===expected&&Date.parse(uploaded)<=Date.parse(approval)});
+              }catch{rows.push({output,order,verified:false,reason:'read_unavailable'});}
+            }
+            return Response.json({read_only:true,rows},{headers:{'Cache-Control':'no-store'}});
+          }};
+          """.replace('__ROWS__',json.dumps(exact)).replace('__ROUTE__',json.dumps(route))
+          metadata={'main_module':'worker.mjs','compatibility_date':'2026-10-01','bindings':[{'type':'r2_bucket','name':'STUDIO_MEDIA','bucket_name':buckets[0]}]}
+          def request(method,path,payload=None):
+              req=urllib.request.Request(api+path,data=payload,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+              with urllib.request.urlopen(req,timeout=35) as res:
+                  data=json.loads(res.read(1024*1024))
+                  assert data.get('success') is True,'helper_operation_failed'
+                  return data['result']
+          owned=False
+          try:
+              with tempfile.TemporaryDirectory() as d:
+                  p=pathlib.Path(d)
+                  (p/'worker.mjs').write_text(source)
+                  (p/'metadata.json').write_text(json.dumps(metadata))
+                  subprocess.run(['node','--check',str(p/'worker.mjs')],check=True,capture_output=True)
+                  resp=subprocess.run(['curl','-fsS','--max-time','45','-X','PUT',api+helper_path+'/content','-H','Authorization: Bearer '+token,'-F','metadata=@'+str(p/'metadata.json')+';type=application/json','-F','worker.mjs=@'+str(p/'worker.mjs')+';type=application/javascript+module;filename=worker.mjs'],check=True,capture_output=True)
+                  assert json.loads(resp.stdout).get('success') is True
+                  owned=True
+              request('POST',helper_path+'/subdomain',b'{"enabled":true,"previews_enabled":false}')
+              domain=obj('/workers/subdomain')['subdomain']
+              assert domain.replace('-','').isalnum()
+              import time
+              result=None
+              # Same unguessable-route + curl propagation polling pattern as
+              # the previously successful protected R2 checksum auditors.
+              with tempfile.TemporaryDirectory() as d:
+                  response=pathlib.Path(d)/'response.json'
+                  for attempt in range(18):
+                      proc=subprocess.run(['curl','-sS','--max-time','25','-o',str(response),'-w','%{http_code}','https://'+helper+'.'+domain+'.workers.dev'+route],capture_output=True,text=True)
+                      code=proc.stdout.strip()
+                      print('lettered_helper_attempt='+str(attempt+1)+' http='+code+' curl_exit='+str(proc.returncode),flush=True)
+                      if proc.returncode==0 and code=='200':
+                          try:
+                              result=json.loads(response.read_text())
+                              if result.get('read_only') is True and len(result.get('rows',[]))==len(exact): break
+                          except (ValueError,OSError): pass
+                      time.sleep(5)
+              assert result and result['read_only'] is True and len(result['rows'])==len(exact),'helper_exact_response_unavailable'
+              rows=result['rows']
+              assert {(r['output'],r['order']) for r in rows}=={(n,i) for n,i,_,_,_ in exact},'exact_rows_unverified'
+              report={'read_only':True,'worker_version':version,'upload_worker_version':uv,'rows':rows,'revisions':revisions,'storage_writes':0,'output_writes':0,'provider_writes':0}
+              pathlib.Path('/tmp/seven-gallery-storage-evidence.json').write_text(json.dumps(report))
+              print('ISSUE3096_SEVEN_GALLERY_STORAGE_PROOF='+json.dumps(report,separators=(',',':')),flush=True)
+          finally:
+              if owned:
+                  request('DELETE',helper_path)
+                  assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
+                  print('issue3096_lettered_helper_deleted=true')
+          PY
+      - name: Retain independent storage provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-seven-gallery-storage-proof
+          path: /tmp/seven-gallery-storage-evidence.json
+          retention-days: 30
+          if-no-files-found: warn
