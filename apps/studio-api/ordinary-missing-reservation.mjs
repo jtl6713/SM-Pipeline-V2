@@ -23,7 +23,7 @@ export function ordinaryMissingReservationEligible(entry, lane, nowMs = Date.now
     return { ok: false, reason: "identity_unverified" };
   if (!row.updated_at || !Number.isFinite(Date.parse(String(row.scheduled_post_date || ""))))
     return { ok: false, reason: "identity_unverified" };
-  if (!lane || lane.ok !== true || lane.bypass || lane.quarantine || lane.lock)
+  if (!lane || lane.ok !== true || lane.bypass || lane.quarantine || lane.lock?.owner_operation_id)
     return { ok: false, reason: "reservation_lane_unverified" };
   if (lane.lane?.content_profile_id !== entry.profileId || lane.lane?.platform !== String(row.platform || "").toLowerCase())
     return { ok: false, reason: "reservation_lane_unverified" };
@@ -169,7 +169,9 @@ function nextSlot(entry, nowMs, occupied, timeZone) {
 
 function laneReady(entry, lane, dueMs) {
   const row = entry?.row;
-  if (!lane || lane.ok !== true || lane.bypass || lane.quarantine || lane.lock)
+  // A released lock object is idle evidence. Only a live owner blocks, matching
+  // the other MAE reservation preflights.
+  if (!lane || lane.ok !== true || lane.bypass || lane.quarantine || lane.lock?.owner_operation_id)
     return false;
   if (lane.lane?.content_profile_id !== entry.profileId || lane.lane?.platform !== String(row.platform || "").toLowerCase())
     return false;

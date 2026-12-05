@@ -2289,10 +2289,6 @@ export function normalizedOutputState(record) {
   // Review-ready native stills / finished files beat leftover retry flags and stale error text.
   // Stale Review Sent must not win while Remotion is still In Production, or while
   // lettering / the 3D cover is still missing.
-  // A pre-filled Publish_Status of "Ready to Schedule" must NOT beat Ready for Review
-  // before Approve (Output 1795). Only approved / in-flight / published publish states
-  // suppress the review badge. "Ready to Schedule" still maps to Scheduled later when
-  // the row is already approved.
   // #2915: a pre-revision TikTok arming label alone is not a schedule.
   // Only ignore it for an explicitly disarmed, unscheduled formal-review row
   // with no provider identity or attempt evidence. Do not change any writer.
@@ -2317,6 +2313,10 @@ export function normalizedOutputState(record) {
     && Number(fields.Studio_Publish_Dispatch_Count || 0) === 0
     && Number(fields.TikTok_Draft_Attempt_Count || 0) === 0
     && text("TikTok_Draft_Status").toLowerCase() === "waiting for schedule";
+  // A pre-filled Publish_Status of "Ready to Schedule" must NOT beat Ready for Review
+  // before Approve (Output 1795). Only approved / in-flight / published publish states
+  // suppress the review badge. "Ready to Schedule" still maps to Scheduled later when
+  // the row is already approved.
   const approvedOrScheduledEarly =
     has("Review_Status", "approved")
     || has("Output_Status", "approved for publishing")
