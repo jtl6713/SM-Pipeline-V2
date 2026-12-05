@@ -1,15 +1,17 @@
 /**
  * Expired "held until" / scheduled-hold notes are not provider attempts.
  * Blank-note native galleries that never got a live reservation are the same
- * class of schedule miss. One due row per tick is moved to the next open slot
- * and any hold note is cleared. A webhook failure or any other dispatch note
- * is left unchanged.
+ * class of schedule miss. Exact NYC ambiguous-dispatch allowlisted videos are
+ * schedule-only MAE moves under owner chat direction. One due row per tick is
+ * moved to the next open slot and any hold/dispatch stamp is cleared. A webhook
+ * failure or any other dispatch note is left unchanged.
  */
 import { commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest, studioWriteSource, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
+import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
 
 const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "Instagram Carousel", "Facebook Photo Set"];
 const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
@@ -78,6 +80,15 @@ export async function runExpiredHoldRebook(env, {
       provider_calls: 0, writes: booked.writes || 0, kind: booked.kind || "expired_hold",
     };
   }
+  const ambiguous = await rest(nycAmbiguousDispatchQuery(nowMs));
+  if (!Array.isArray(ambiguous) || ambiguous.length > 4) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  for (const item of ambiguous) {
+    const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
+    if (booked?.ok) return {
+      status: "reservation_committed", output_record_id: item.airtable_record_id, scheduled_for: booked.scheduled_for,
+      provider_calls: 0, writes: booked.writes || 0, kind: booked.kind || "ambiguous_dispatch_allowlist",
+    };
+  }
   const galleries = await rest(unreservedGalleryQuery(nowMs));
   if (!Array.isArray(galleries) || galleries.length > 8) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
   for (const item of galleries) {
@@ -89,8 +100,9 @@ export async function runExpiredHoldRebook(env, {
   }
   return {
     status: "no_expired_hold",
-    inspected: held.length + galleries.length,
+    inspected: held.length + ambiguous.length + galleries.length,
     held: held.length,
+    ambiguous: ambiguous.length,
     galleries: galleries.length,
     provider_calls: 0,
   };
