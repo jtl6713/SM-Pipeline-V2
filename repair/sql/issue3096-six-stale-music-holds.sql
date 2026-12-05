@@ -25,7 +25,7 @@ BEGIN
       OR old.error_messages->>'Studio_Effective_Video_Duration_Seconds' IS DISTINCT FROM '30'
       OR (old.error_messages->>'Studio_Media_Contract_Receipt_JSON')::jsonb->>'sha256' IS DISTINCT FROM item->>'final_sha'
       OR (old.error_messages->>'Studio_Media_Contract_Receipt_JSON')::jsonb->'contract'->>'frames' IS DISTINCT FROM '900'
-      OR (old.error_messages->>'Studio_Media_Contract_Receipt_JSON')::jsonb->'contract'->>'seconds' IS DISTINCT FROM '30'
+      OR (old.error_messages->>'Studio_Media_Contract_Receipt_JSON')::jsonb->'contract'->'seconds' IS DISTINCT FROM '30'::jsonb
       OR old.platform_publish_response IS NOT NULL OR old.platform_publish_response_text IS NOT NULL
       OR EXISTS (SELECT 1 FROM jsonb_each(old.error_messages) e WHERE (e.key ~* '(Lock|Dispatch|Attempt|Post_ID|Media_ID|Container_ID|Response_JSON|Manual_Fallback|Hold_Active|Historical_Qualification|MAE_Receipt|Creative_QA_Hold|Stale_Music_Hold_Resolution)') AND e.value NOT IN ('null'::jsonb,'false'::jsonb,'""'::jsonb,'{}'::jsonb,'[]'::jsonb))
       OR old.publish_hold_source IS DISTINCT FROM 'pipeline' OR old.publish_hold_actor IS DISTINCT FROM 'system'
