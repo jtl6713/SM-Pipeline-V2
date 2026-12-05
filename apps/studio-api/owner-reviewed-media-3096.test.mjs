@@ -11,7 +11,7 @@ function fixture(id){
  const p={original_approval_at:a.original_approval_at,original_scheduled_at:a.original_scheduled_at,checked_at:"2026-11-30T04:35:00Z",technical:{original_approved_revision:false,sha256:s.sha256,owner_reviewed_repair:structuredClone(a)}};
  return {r,p};
 }
-test("exact twelve owner approvals admit their bound media with original historical lineage",()=>{
+test("exact fifteen owner approvals admit their bound media with original historical lineage",()=>{
  for(const id of Object.keys(SCOPE.targets)){const {r,p}=fixture(id);assert.equal(valid(r,p),true,id);}
 });
 test("wrong approval, media revision, source archive, output, count and original lineage reject",()=>{
@@ -24,7 +24,7 @@ test("wrong approval, media revision, source archive, output, count and original
   else mutations.push(x=>x.r.final_file_url="https://drive.google.com/file/d/different/view");
   for(const mutate of mutations){const x=fixture(id);mutate(x);assert.equal(valid(x.r,x.p),false,id);}
  }
- for(const id of ["recRcxOgEgGsGWZaL","recvGSzv5KLcJJrNe","rec0fA7mO3IO3PqqP","rechzj3ciSq5yPR47"]){
+ for(const id of ["recRcxOgEgGsGWZaL","recvGSzv5KLcJJrNe","rec0fA7mO3IO3PqqP","rechzj3ciSq5yPR47","rechGp2O1CBjGyetM","recKuxwvLaWscxH96","recgr10CGfPa5AsIM"]){
   const x=fixture(id);x.r.error_messages[KEY].archives[0].file_id="different";x.r.final_file_url="https://drive.google.com/file/d/different/view";x.p.technical.owner_reviewed_repair=structuredClone(x.r.error_messages[KEY]);assert.equal(valid(x.r,x.p),false,id);
   const y=fixture(id);y.r.error_messages[KEY].approval_comment=SCOPE.approval_comment;y.p.technical.owner_reviewed_repair=structuredClone(y.r.error_messages[KEY]);assert.equal(valid(y.r,y.p),false,id);
  }
@@ -39,4 +39,9 @@ test("#9697 exact reviewed media rejects another output's approval and archive",
  assert.equal(SCOPE.targets[id].seconds,15);assert.equal(valid(x.r,x.p),true);
  a.approval_comment="7336955093";x.p.technical.owner_reviewed_repair=structuredClone(a);
  assert.equal(valid(x.r,x.p),false);
+});
+
+test("Brickell approval is exact per output despite shared archive bytes",()=>{
+ const ids=["rechGp2O1CBjGyetM","recKuxwvLaWscxH96","recgr10CGfPa5AsIM"];
+ for(const id of ids){const x=fixture(id);assert.equal(SCOPE.targets[id].seconds,805/30);assert.equal(valid(x.r,x.p),true);for(const other of ids.filter(y=>y!==id)){const y=fixture(other);x.r.error_messages[KEY]=y.r.error_messages[KEY];x.p.technical.owner_reviewed_repair=structuredClone(y.r.error_messages[KEY]);assert.equal(valid(x.r,x.p),false);}}
 });
