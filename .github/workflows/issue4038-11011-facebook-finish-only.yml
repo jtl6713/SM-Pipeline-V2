@@ -113,15 +113,50 @@ jobs:
             fi
           done
           echo 'Ops authentication unavailable; no provider action';exit 1
+      - name: Sync approved local checkout without deploying or restarting services
+        shell: bash
+        run: |
+          set -euo pipefail
+          code=$(curl -sS --max-time 30 -o /tmp/fb11011-sync-start.json -w '%{http_code}' \
+            -X POST 'https://ops.chicagoshining.com/api/run' \
+            -H "Authorization: Bearer $FB11011_OPS_TOKEN" -H 'Content-Type: application/json' \
+            --data '{"action":"sync","confirm":true}' || true)
+          if [[ "$code" != 202 && "$code" != 200 ]]; then echo "Approved source sync not admitted ($code); no publication";exit 1;fi
+          job=$(jq -er '.job.id // .jobId' /tmp/fb11011-sync-start.json)
+          for n in $(seq 1 60); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $FB11011_OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/fb11011-sync-job.json
+            status=$(jq -r '.job.status // empty' /tmp/fb11011-sync-job.json)
+            if [[ "$status" == ok ]]; then
+              jq -e '.job.log | contains("PASS - checkout is current with origin/main. This did not deploy or restart live services.")' /tmp/fb11011-sync-job.json >/dev/null
+              echo 'Approved source sync confirmed; no service deployment'
+              exit 0
+            elif [[ "$status" == failed ]]; then echo 'Source sync failed; no publication';exit 2;fi
+            sleep 4
+          done
+          echo 'Source sync unconfirmed; no publication';exit 3
       - name: Finish the previously approved existing NYC Reel once
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import json,pathlib
-          pathlib.Path('/tmp/fb11011-request.json').write_text(json.dumps({
-            'command':pathlib.Path('repair/scripts/issue4038-11011-facebook-finish-only.ps1').read_text(),
-            'confirm':True}))
+          import hashlib,json,pathlib
+          script=pathlib.Path('repair/scripts/issue4038-11011-facebook-finish-only.ps1')
+          content=script.read_text(encoding='utf-8').replace('\r\n','\n')
+          digest=hashlib.sha256(content.encode('utf-8')).hexdigest()
+          # Use the normal audited shell entrypoint with a short explicit
+          # invocation of the reviewed, synchronized repository file.
+          # No encoded command, remote script download, or safety-limit change.
+          command=r"""$ErrorActionPreference='Stop'
+          $script=Join-Path (Get-Location) 'Source Control\SM-Pipeline-V2\repair\scripts\issue4038-11011-facebook-finish-only.ps1'
+          if(-not (Test-Path -LiteralPath $script -PathType Leaf)){throw 'reviewed_script_unavailable'}
+          $text=[IO.File]::ReadAllText($script).Replace([string][char]13+[string][char]10,[string][char]10)
+          $sha=[Security.Cryptography.SHA256]::Create()
+          try{$actual=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+          if($actual -cne 'EXPECTED_DIGEST'){throw 'reviewed_script_digest_mismatch'}
+          & $script
+          """.replace('EXPECTED_DIGEST',digest)
+          assert len(command)<8000
+          pathlib.Path('/tmp/fb11011-request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           admitted=false
           for attempt in $(seq 1 2); do
@@ -130,10 +165,10 @@ jobs:
               -H "Authorization: Bearer $FB11011_OPS_TOKEN" -H 'Content-Type: application/json' \
               --data-binary @/tmp/fb11011-request.json || true)
             if [[ "$http" == 200 || "$http" == 202 ]]; then admitted=true;break;fi
-            if [[ "$http" != 409 ]]; then echo "Ops denied protected status check ($http)";exit 2;fi
+            if [[ "$http" != 409 ]]; then echo "Ops denied exact reviewed script invocation ($http)";exit 2;fi
             sleep 8
           done
-          if [[ "$admitted" != true ]]; then echo 'Ops busy; no provider status call';exit 2;fi
+          if [[ "$admitted" != true ]]; then echo 'Ops busy; no provider action';exit 2;fi
           job=$(jq -er '.job.id // .jobId' /tmp/fb11011-start.json)
           for n in $(seq 1 130); do
             curl -fsS --max-time 30 -H "Authorization: Bearer $FB11011_OPS_TOKEN" \
