@@ -178,6 +178,21 @@ def brickell_released_retry(r):
         and not any(b.get(k) for k in ("Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At","Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
         and reviewed_media(r) is not None)
 
+TWO_REEL_RETRY_SCOPE={11190:("recHAiu7VkP4VRiUI","Instagram","aa4b857d-e588-46aa-97ba-77cdd3c25dff","recH2iWwVquEQUtia","recF7UAn0LkMZZrWZ","b4380e5d-5c5e-457b-a541-80d5cdc7868d","2026-11-25T02:16:14.021Z","2026-12-04T11:31:00Z","8edcf0394c449b43ef7698b2679e71323c20fe9634aafd386a5764043222ea8e",None),11194:("recgtoz6TcTHKgg00","Facebook","3d0d5221-9e53-4513-972c-67b70963a97d","rec9qS53G7HDoyCL5","recT2rbKX3MF7cVFU","870162cd-7e8c-44b8-9fce-3aecbb1cfe52","2026-11-25T02:07:30.130Z","2026-12-05T00:52:01.848Z","4c875a368d7035e6c119bb12a3893f32571c4e58355a9fb8269b8f93013706f1",114)}
+def two_reel_released_retry(r):
+    s=TWO_REEL_RETRY_SCOPE.get(r.get("output_number"))
+    if not s:return False
+    b=r.get("error_messages") or {};a=b.get("SM_Factory_Supabase_Approval_Receipt") or {};e=b.get("Studio_3096_Two_Reel_Repair_Proof_v1") or {}
+    return bool(r.get("airtable_record_id")==s[0] and r.get("platform")==s[1] and r.get("platform_output_type")==s[1]+" Reel"
+        and r.get("content_profile_id")==s[2] and r.get("content_item_airtable_id")==s[3]
+        and r.get("publish_retry_eligible") is False and r.get("publish_hold_reason") is None and r.get("publish_next_retry_at") is None and r.get("render_total_frames")==900
+        and a.get("authority")=="supabase" and a.get("actor_provenance")=="authenticated_factory_submission" and a.get("output_record_id")==s[0] and a.get("profile_record_id")==s[4] and a.get("request_id")==s[5] and a.get("approved_at")==s[6] and a.get("scheduled") is True and a.get("published") is False
+        and e.get("archive_run")=="47483016524" and e.get("candidate_run")=="47481557546" and e.get("fence_run")=="47483110000" and e.get("sha256")==s[8] and "prior_expired_reservation_generation" in e and e.get("prior_expired_reservation_generation")==s[9]
+        and all(e.get(k) is True for k in ("voice_verified","music_verified","scene_order_preserved","technical_hold_resolved","retry_remains_disabled"))
+        and stamp(r["scheduled_post_date"])==stamp(s[7]) and (r.get("studio_scheduled_at") is None if s[9] is not None else stamp(r["studio_scheduled_at"])==stamp(s[7]))
+        and not any(b.get(k) for k in ("Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At","Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
+        and reviewed_media(r) is not None)
+
 def released_story_retry(r):
     b=r.get("error_messages") or {};a=b.get("SM_Factory_Supabase_Approval_Receipt") or {};e=b.get("Studio_3096_Released_Music_Resolution_v1") or {};proof=e.get("proof") or {}
     return (r.get("output_number")==11196 and r.get("airtable_record_id")=="recoheiAMq2vG48V3"
@@ -223,7 +238,7 @@ def preflight(r,t,profile,now,*,upcoming_evidence_only=False):
     require(r["airtable_record_id"]==t["record_id"] and r["output_number"]==t["output"] and profile==t["profile_id"] and r["platform"]==t["platform"],"frozen_identity_changed")
     require(r.get("review_status")=="Approved" and r.get("output_status")=="Approved for Publishing" and
       r.get("publish_status") in {"Ready to Schedule","Ready to Publish"} and r.get("publish_method")=="Automated" and
-      r.get("do_not_publish") is False and r.get("auto_publish_enabled") is True and (r.get("publish_retry_eligible") is not False or released_story_retry(r) or brickell_released_retry(r)) and
+      r.get("do_not_publish") is False and r.get("auto_publish_enabled") is True and (r.get("publish_retry_eligible") is not False or released_story_retry(r) or brickell_released_retry(r) or two_reel_released_retry(r)) and
       not any(r.get(k) for k in ["test_run_id","published_at","platform_post_url","publish_hold_reason"]),"hold_disable_or_publication")
     require(not b.get(KEY) and not b.get("Studio_3096_Historical_MAE_Receipt"),"already_qualified_or_reserved")
     if upcoming_evidence_only:
@@ -423,7 +438,9 @@ def rolling_targets(now,tiktok_only=False):
         require(isinstance(story,list) and len(story)<=1,"released_story_identity_changed")
         brickell=request("platform_outputs?"+urlencode({**filters,"airtable_record_id":"in.("+",".join(v[0] for v in BRICKELL_RETRY_SCOPE.values())+")","or":"(publish_retry_eligible.eq.false)","limit":"4"}))
         require(isinstance(brickell,list) and len(brickell)<=3,"brickell_retry_identity_changed")
-        recent=story+brickell+recent[:40-len(story)-len(brickell)]
+        reels=request("platform_outputs?"+urlencode({**filters,"airtable_record_id":"in.("+",".join(v[0] for v in TWO_REEL_RETRY_SCOPE.values())+")","or":"(publish_retry_eligible.eq.false)","limit":"3"}))
+        require(isinstance(reels,list) and len(reels)<=2,"two_reel_retry_identity_changed")
+        recent=story+brickell+reels+recent[:40-len(story)-len(brickell)-len(reels)]
     candidates=[];seen=set()
     recent_ids=set()
     for r in recent+rows:
@@ -536,6 +553,7 @@ def main(args):
                 review=reviewed_media(r)
                 if released_story_retry(r):require(hashes==[r["error_messages"]["Studio_3096_Released_Music_Resolution_v1"]["proof"]["final_sha256"]],"released_story_original_bytes_changed")
                 if brickell_released_retry(r):require(hashes==[r["error_messages"]["Studio_3096_Brickell_Repair_Proof_v1"]["sha256"]],"brickell_reviewed_bytes_changed")
+                if two_reel_released_retry(r):require(hashes==[r["error_messages"]["Studio_3096_Two_Reel_Repair_Proof_v1"]["sha256"]],"two_reel_reviewed_bytes_changed")
                 if review:require(hashes==review["media_sha256"],"owner_reviewed_media_bytes_changed")
                 proof={"version":"3096-historical-qualification-v1","authorization_comment":"7264651050",
                   "output_record_id":r["airtable_record_id"],"profile_record_id":p["airtable_record_id"],
