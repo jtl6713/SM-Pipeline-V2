@@ -164,3 +164,4 @@ jobs:
                   assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
                   print('issue3096_final_chicago_helper_deleted=true')
           PY
+# redirect-1104 post-deploy live probe
