@@ -149,3 +149,5 @@ jobs:
                   assert get(helper_path+'/settings')[0]==404,'helper_cleanup_unverified'
                   print('issue3096_home_gallery_renewal_helper_deleted=true')
           PY
+
+# 2026-12-05 04:33Z: independent verification after exact #10857 qualification; no publication or schedule writes.
