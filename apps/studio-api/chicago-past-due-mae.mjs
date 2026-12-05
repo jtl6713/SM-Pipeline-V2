@@ -185,6 +185,9 @@ const EXACT = Object.freeze(new Map([
     final: null,
     kick: 2, attempts: 1,
     note: "overdue-rescue: target=FB1 | webhook=ok",
+    // Real Factory approval (unpublished / unscheduled). Keep it; do not fabricate.
+    factory: true,
+    factory_request: "b59cfd6e-18ec-489c-9ada-663f124f917c",
     clear_remotes: true,
     statuses: Object.freeze(["Ready to Publish"]),
   })],
@@ -265,14 +268,25 @@ export function chicagoPastDueMaeEvidence(entry, nowMs = Date.now()) {
     return null;
   }
   if (has(row.studio_scheduled_at) && !same(row.studio_scheduled_at, exact.due)) return null;
-  if (bag.SM_Factory_Supabase_Approval_Receipt || fields.SM_Factory_Supabase_Approval_Receipt) return null;
+
+  const factory = bag.SM_Factory_Supabase_Approval_Receipt || fields.SM_Factory_Supabase_Approval_Receipt;
+  if (exact.factory) {
+    if (!factory || typeof factory !== "object") return null;
+    if (factory.request_id !== exact.factory_request) return null;
+    if (factory.output_record_id !== exact.rid || factory.profile_record_id !== PROFILE) return null;
+    if (factory.authority !== "supabase" || factory.published !== false || factory.scheduled !== false) return null;
+    if (Number(factory.output_number) !== Number(row.output_number)) return null;
+    if (!same(factory.approved_at, exact.review)) return null;
+  } else if (factory) {
+    return null;
+  }
 
   return {
     kind: "chicago_allowlisted",
     clear_stale_hold: false,
     clear_stale_remotes: exact.clear_remotes === true,
     reset_publish_status: String(row.publish_status) === "Publishing",
-    factory_request_id: null,
+    factory_request_id: exact.factory ? exact.factory_request : null,
     receipt: {
       version: "chicago-past-due-mae-v1",
       state: "seed",
@@ -291,6 +305,7 @@ export function chicagoPastDueMaeEvidence(entry, nowMs = Date.now()) {
       original_platform_media_id: exact.media || "",
       original_fb_photo_ids_json: exact.fb_ids || "",
       final_file_url: exact.final,
+      factory_request_id: exact.factory ? exact.factory_request : null,
       historical_nonpublication_proved: false,
       provider_disposition: exact.clear_remotes
         ? "stale_provider_scratch_cleared_without_confirmed_publication"

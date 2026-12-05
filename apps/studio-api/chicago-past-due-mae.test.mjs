@@ -143,6 +143,13 @@ const FIXTURES = {
     render: "Native Photo Route", final: null,
     kick: 2, attempts: 1,
     note: "overdue-rescue: target=FB1 | webhook=ok",
+    factory: {
+      authority: "supabase", published: false, scheduled: false,
+      request_id: "b59cfd6e-18ec-489c-9ada-663f124f917c",
+      approved_at: "2026-11-18T20:21:20.739Z",
+      output_number: 10152, output_record_id: "recUtsS6GMxN8wDs3",
+      profile_record_id: PROFILE,
+    },
     status: "Ready to Publish",
   },
 };
@@ -159,6 +166,7 @@ function entryFor(n, overrides = {}) {
     ...(x.err_msg ? { Publish_Error_Message: x.err_msg } : {}),
     ...(x.media ? { Platform_Media_ID: x.media } : {}),
     ...(x.fb_ids ? { FB_Photo_IDs_JSON: x.fb_ids, FB_Photo_Count: 7, FB_Last_Checked_At: "2026-11-15T11:02:42Z" } : {}),
+    ...(x.factory ? { SM_Factory_Supabase_Approval_Receipt: x.factory } : {}),
   };
   const row = {
     id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
@@ -356,6 +364,20 @@ test("schedule-miss cron prefers Chicago Past Due before Miami/NYC/galleries", a
   assert.ok(chicagoPastDueMaeQuery(NOW).includes("recTzbN9jAcIgv7l8"));
   assert.ok(chicagoPastDueMaeQuery(NOW).includes("recKdrUjP2KjjR7YR"));
   assert.equal(CHICAGO_PAST_DUE_IDS.length, 15);
+});
+
+test("10152 keeps its exact Factory receipt while clearing Past Due", () => {
+  const entry = entryFor(10152);
+  const evidence = chicagoPastDueMaeEvidence(entry, NOW);
+  assert.equal(evidence?.kind, "chicago_allowlisted");
+  assert.equal(evidence.factory_request_id, "b59cfd6e-18ec-489c-9ada-663f124f917c");
+  assert.equal(evidence.clear_stale_remotes, true);
+  const drifted = entryFor(10152);
+  drifted.row.error_messages.SM_Factory_Supabase_Approval_Receipt = {
+    ...drifted.row.error_messages.SM_Factory_Supabase_Approval_Receipt,
+    request_id: "00000000-0000-0000-0000-000000000000",
+  };
+  assert.equal(chicagoPastDueMaeEvidence(drifted, NOW), null);
 });
 
 test("batch-4 clears stale IG container media and resets Publishing", async () => {

@@ -2023,3 +2023,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 release Worker 0.10.1107-chicago-pastdue-batch3: schedule-only MAE for Chicago Past Due carousel 1023 and rate-limited FB Story 3541 (no remotes).
 2026-12-05 UTC — #3096 release Worker 0.10.1108-chicago-1023-lane: allowlisted MAE may replace orphan priors; serialize schedule-miss before gallery on %5 tick so Chicago 1023 can clear.
 2026-12-05 UTC — #3096 release Worker 0.10.1109-chicago-pastdue-batch4: scrub stale IG containers / FB photo scratch and MAE-reschedule Chicago Past Due 9954/7759/7817/10152.
+2026-12-05 UTC — #3096 release Worker 0.10.1110-chicago-10152-factory: exact Factory receipt fingerprint for Chicago Past Due 10152; preserve real Factory approval while MAE-rescheduling.

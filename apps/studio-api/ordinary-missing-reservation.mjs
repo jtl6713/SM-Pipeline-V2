@@ -297,6 +297,16 @@ async function bookNextSlot(env, entry, lane, {
                       time_zone: zone,
                       planned_at: new Date(nowMs).toISOString(),
                     },
+                    ...(priorFactory && typeof priorFactory === "object"
+                      ? {
+                        SM_Factory_Supabase_Approval_Receipt: {
+                          ...priorFactory,
+                          scheduled_for: plan.selectedIso,
+                          scheduled_timezone: zone,
+                          scheduled: true,
+                        },
+                      }
+                      : {}),
                   }
                 : {
                   [NYC_AMBIGUOUS_DISPATCH_RECEIPT]: {
@@ -386,6 +396,11 @@ async function bookNextSlot(env, entry, lane, {
           if (Date.parse(savedAllow?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
           if (savedAllow.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
           if (savedAllow.owner_directive !== receipt.owner_directive) throw new Error("schedule_miss_actor_changed");
+          if (receipt.factory_request_id) {
+            const savedFactory = source.error_messages?.SM_Factory_Supabase_Approval_Receipt;
+            if (savedFactory?.request_id !== receipt.factory_request_id) throw new Error("schedule_miss_actor_changed");
+            if (Date.parse(savedFactory?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
+          }
           if (resetPublishStatus && source.publish_status !== "Ready to Schedule")
             throw new Error("schedule_miss_publish_status");
           if (clearStaleRemotes) {
