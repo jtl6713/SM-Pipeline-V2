@@ -150,3 +150,5 @@ jobs:
           PY
 
 # 2026-12-05 UTC: refresh existing bounded proof before applying merged #3878; no logic change.
+
+# 2026-12-05 UTC: refresh bounded #10889 original media and pre-apply proof; no logic change.
