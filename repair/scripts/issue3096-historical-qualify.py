@@ -75,7 +75,21 @@ def reviewed_media(r):
         else:require(len(a["archives"])==1 and r["final_file_url"]==a["archives"][0]["drive_url"] and a["archives"][0]["sha256"]==s["sha256"][0] and (not s.get("archive_file_id") or a["archives"][0]["file_id"]==s["archive_file_id"]),"reviewed_drive_archive_changed")
     return a
 
+# Owner explicitly accepted the existing exact #9698 Story as-is in
+# #3096 comment 7440324747; do not infer or waive duration for any other row.
+def chicago_story_as_is(r):
+    b=r.get("error_messages") or {}
+    return (r.get("output_number")==9698 and r.get("airtable_record_id")=="reckXdYRLQwD7TIRh"
+      and r.get("content_profile_id")=="3d0d5221-9e53-4513-972c-67b70963a97d"
+      and r.get("content_item_airtable_id")=="rectSe2AYPXEhzipZ"
+      and r.get("platform")=="Instagram" and r.get("platform_output_type")=="Instagram Story"
+      and r.get("final_file_url")=="https://drive.google.com/file/d/19LXJNcYbe1j3PRQ-EQcudCRGhfVyo9n_/view"
+      and r.get("publish_asset_url")=="https://media.chicagoshining.com/studio/previews/reckXdYRLQwD7TIRh/jobs/job-20261101214549-8bf58aff.mp4"
+      and b.get("Review_Decision_At")=="2026-11-03T00:23:31.508Z"
+      and r.get("review_status")=="Approved" and r.get("render_total_frames") is None
+      and "Companion 10-second Story teaser from the first photo" in b.get("Output_Notes",""))
 def planned_seconds(r,parent,fps):
+    if chicago_story_as_is(r):return 5.0
     review=reviewed_media(r)
     if review and REVIEW_SCOPE["targets"][r["airtable_record_id"]]["seconds"] is not None:return REVIEW_SCOPE["targets"][r["airtable_record_id"]]["seconds"]
     frames=r.get("render_total_frames") or (r.get("selected_assets") or {}).get("target_total_frames")
@@ -561,6 +575,8 @@ def main(args):
                   "source_commit":args.commit,"workflow_run":args.run,"checked_at":qualification_clock(),"original_scheduled_at":r["scheduled_post_date"],
                   "original_approval_at":approved,"media":{k:r[k] for k in MEDIA},"original_history":r["error_messages"],
                   "technical":{"original_approved_revision":review is None,"owner_reviewed_repair":review,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
+                if chicago_story_as_is(r):
+                    proof["technical"]["owner_accepted_original_duration"]={"comment":"7440324747","accepted_seconds":5,"original_plan_seconds":10,"media_unchanged":True}
                 if legacy_fb_sentinel(r,p["airtable_record_id"]):
                     proof["legacy_fb_sentinel"]=dict(LEGACY_FB_SENTINEL_EVIDENCE)
                 if args.rolling:
