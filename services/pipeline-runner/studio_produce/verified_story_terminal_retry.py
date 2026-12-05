@@ -13,7 +13,7 @@ import io
 import json
 import re
 from datetime import datetime, timezone
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, parse_qs
 
 import requests
 
@@ -135,6 +135,51 @@ def verify_single_owned_photo(raw, profile, exact, drive, *, read=source_bytes):
         image.verify()
     return hashlib.sha256(media).hexdigest()
 
+def verify_render_input_binding(raw,receipt,parent_id,exact,drive):
+    """Check the failed props still describe this exact current creative.
+    Music is the same selected owned audio, never a replacement.
+    """
+    from audio.voiceover_duration import probe_audio_duration_bytes
+    from audio.speech_activity import probe_max_volume_db
+    props=raw.get("remotion_props") or {}
+    bag=raw.get("error_messages") or {}
+    clips=raw.get("render_clip_list") or []
+    actual=props.get("clips") or []
+    require(len(clips)==len(actual)==1 and actual[0].get("src")==clips[0].get("src")
+            and actual[0].get("durationFrames")==raw.get("render_total_frames")
+            and props.get("durationInFrames")==raw.get("render_total_frames"),
+            "failed_props_source_revision_changed")
+    private="http://127.0.0.1:3350/internal/story-audio/"+parent_id+"/"+receipt["fingerprint"]+"/"+receipt["sha256"]+".mp3"
+    require(bag.get("Voiceover_URL")==receipt.get("url")
+        and (props.get("voiceover") or {}).get("url")==private,"failed_props_narration_changed")
+    music=props.get("music") or {}
+    if str(raw.get("studio_effective_background_music_mode") or bag.get("Studio_Effective_Background_Music_Mode") or "").lower()=="yes":
+        url=music.get("url")
+        require(isinstance(url,str) and url==bag.get("Music_URL") and float(music.get("volume") or 0)>0,"failed_props_music_changed")
+        parsed=urlsplit(url)
+        ids=parse_qs(parsed.query).get("id") or []
+        require(parsed.scheme=="https" and parsed.netloc=="drive.google.com" and parsed.path=="/uc"
+            and len(ids)==1 and re.fullmatch(r"[A-Za-z0-9_-]{10,100}",ids[0]),"music_drive_identity_unverified")
+        asset_id=bag.get("Selected_Music_Media_Asset_ID")
+        require(isinstance(asset_id,str) and REC.fullmatch(asset_id),"music_asset_identity_unverified")
+        asset=exact("media_assets",asset_id)
+        require(asset.get("google_drive_file_id")==ids[0] and asset.get("active") is True
+            and asset.get("do_not_use") is False and asset.get("asset_status")=="Available"
+            and asset.get("media_class")=="Audio" and asset.get("asset_role")=="Music"
+            and (asset.get("metadata") or {}).get("rights_status")=="Owned","music_asset_unverified")
+        info=drive.get_file(ids[0],fields="id,mimeType,size,trashed")
+        require(info.get("id")==ids[0] and not info.get("trashed") and str(info.get("mimeType","")).startswith("audio/")
+            and 0<int(info.get("size",0))<=16*1024*1024,"music_file_unverified")
+        audio,mime=drive.download_file(ids[0],timeout=30)
+        duration=probe_audio_duration_bytes(audio)
+        peak=probe_max_volume_db(audio)
+        require(len(audio)==int(info["size"]) and mime.startswith("audio/") and duration is not None
+            and duration>=float(music.get("startFromSeconds") or 0)+raw["render_total_frames"]/30
+            and peak is not None and peak>-45,"music_bytes_or_duration_unverified")
+        return hashlib.sha256(audio).hexdigest()
+    require(not music.get("url") or float(music.get("volume") or 0)==0,"unexpected_background_music")
+    return None
+
 def rearm(client,ctx,output,*,get_json=read_json):
     """Return exact CAS receipt or raise a fixed actionable blocker."""
     from supabase_pipeline import studio_write_source,supabase_configured,_rest
@@ -206,7 +251,9 @@ def rearm(client,ctx,output,*,get_json=read_json):
     key="studio/previews/story-voiceover/"+parent["id"]+"/"+digest+".mp3"
     audio=R2UploadClient(pipeline_settings(client)).read_story_audio(key,receipt["sha256"])
     checked_voice(audio,cap)
-    image_sha=verify_single_owned_photo(raw,profile,exact,GoogleDriveClient())
+    drive=GoogleDriveClient()
+    image_sha=verify_single_owned_photo(raw,profile,exact,drive)
+    music_sha=verify_render_input_binding(raw,receipt,parent["id"],exact,drive)
     # One budget per output, not one per new renderer job. Full-row CAS keeps
     # concurrently approved or edited packages fenced, including the JSON bag
     # even when legacy sparse writes did not advance updated_at.
@@ -218,11 +265,11 @@ def rearm(client,ctx,output,*,get_json=read_json):
         ("remotionActiveRenders","remotionInFlightJobs","remotionQueuedRenders")),"renderer_not_idle")
     require(valid(),"producer_lease_lost")
     revision=hashlib.sha256(json.dumps([raw["selected_assets"],raw["render_clip_list"],
-        raw["remotion_props"],receipt["fingerprint"],image_sha],sort_keys=True,separators=(",",":")).encode()).hexdigest()
+        raw["remotion_props"],receipt["fingerprint"],image_sha,music_sha],sort_keys=True,separators=(",",":")).encode()).hexdigest()
     audit={"signature":SIGNATURE,"output_record_id":ident,"request_record_id":ctx["request_id"],
         "producer_job_id":ctx["job"]["job_id"],"failed_job_id":job,"failure_kind":failure_kind,
         "previous_error":bag["Remotion_Error_Message"],"source_revision_sha256":revision,
-        "source_image_sha256":image_sha,"narration_sha256":receipt["sha256"],
+        "source_image_sha256":image_sha,"source_music_sha256":music_sha,"narration_sha256":receipt["sha256"],
         "fingerprint":digest,"claim_token":receipt["claim_token"],
         "checked_at":datetime.now(timezone.utc).isoformat(),"paid_synthesis_authorized":False}
     result=_rest(settings,"rpc/studio_qa_story_terminal_retry_v1","POST",{"p_expected":raw,"p_receipt":audit},prefer="return=representation")
