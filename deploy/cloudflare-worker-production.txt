@@ -1984,3 +1984,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — Deploy Worker 0.10.1091-schedule-miss-rebook. Expired scheduled holds and unreserved carousels or photo sets are booked onto the next verified slot. Failed webhooks and other provider dispatch notes are not resent.
 
 2026-12-05 UTC — #3096 exact legacy Story companion scheduling: canonical main identity and verified future clock read under existing atomic platform lane; reserve after main within verified horizon. Exact #5727/#5730/#10666 only. No provider replay, preserve original approvals and link dependency.
+2026-12-05 UTC — Deploy Worker 0.10.1092-nyc-gallery-schedule-miss. Book overdue NYC native galleries and expired holds (including committed historical MAE) onto the next verified slot. Failed webhooks stay untouched.

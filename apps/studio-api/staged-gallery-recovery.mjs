@@ -404,10 +404,16 @@ export async function runStagedGalleryRecovery(env,{now=Date.now,rest=(path,opts
           }
           return {status:"skipped",reason:decision.reason};
         }
-        if(decision.initial&&decision.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
         const r=entry.row;
         phase="reservation_read";
         const laneState=await reservation(entry);
+        // Outage-overdue galleries cannot enter AP0C/FB0 on the missed slot.
+        // Book the next verified MAE reservation instead of parking forever.
+        if(decision.initial&&decision.due<=cutoff){
+          const booked=await commitScheduleMiss(env,entry,laneState,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
+          if(booked?.ok)return {status:"reservation_committed",output:r.output_number,scheduled_for:booked.scheduled_for,provider_calls:0,writes:booked.writes||0};
+          return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
+        }
         if(!committedGalleryReservation(entry,laneState)){
           if(decision.initial){
             const booked=await commitScheduleMiss(env,entry,laneState,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
