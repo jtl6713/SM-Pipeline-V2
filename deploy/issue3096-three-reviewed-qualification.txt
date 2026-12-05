@@ -1,0 +1,1 @@
+2026-12-05 UTC — protected deployment 47523999668 succeeded; all three exact approved candidate bindings independently read back and live validator accepted. Run exact #10666/#10893/#10894 qualification only. No scheduling or provider writes; preserve #10676 companion dependency.
