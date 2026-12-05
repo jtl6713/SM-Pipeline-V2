@@ -1,4 +1,4 @@
-name: Issue 3096 four original gallery atomic MAE contract
+name: Issue 3096 six original gallery atomic MAE contract
 on:
   pull_request:
     paths:
@@ -9,6 +9,7 @@ on:
       - 'apps/studio-api/migrations/20261202_gallery_expired_mae_3096.sql'
       - 'apps/studio-api/migrations/20261202_gallery_expired_no_prior_3096.sql'
       - 'apps/studio-api/migrations/20261203_gallery_expired_evidence_renewal_3096.sql'
+      - 'apps/studio-api/migrations/20261205_gallery_expired_six_renewal_3096.sql'
       - 'apps/studio-api/schedule-reservation-authority.mjs'
       - 'apps/studio-api/schedule-reservation-authority.test.mjs'
       - 'apps/studio-api/tests/gallery-expired-mae-3096.sql'
@@ -34,7 +35,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Exact four scope and atomic receipt regression
+      - name: Exact six scope and atomic receipt regression
         run: node --test apps/studio-api/schedule-reservation-authority.test.mjs apps/studio-api/gallery-expired-mae.test.mjs apps/studio-api/factory-supabase-approval.test.mjs apps/studio-api/staged-gallery-recovery.test.mjs
       - name: Isolated SQL transition and negative tests
         env:
