@@ -94,7 +94,7 @@ jobs:
           job=json.loads(Path('/tmp/status.json').read_text())['job']
           lines=job.get('log','').splitlines()
           for line in lines:
-              if re.fullmatch(r'GANTRY_DIAG_(HEALTH|TERMINAL|SOURCE)=\{.*\}',line): print(line)
+              if re.fullmatch(r'GANTRY_DIAG_(HEALTH|TERMINAL|SOURCE|CAUSE)=\{.*\}',line): print(line)
           assert job['status']=='ok' and 'GANTRY_DIAG_READ_ONLY=true' in lines
           print('GANTRY_DIAG_READ_ONLY=true')
           PY

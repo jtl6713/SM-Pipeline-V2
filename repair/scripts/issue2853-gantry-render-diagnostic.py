@@ -22,6 +22,29 @@ def main():
         raw=json.dumps({k:p.get(k) for k in ("error","message","stderr","stderrTail","logs","errorDetails","detail","reason","stdout")}).lower()
         patterns={"connection_reset":r"econnreset|connection reset","asset_access_denied":r"403|forbidden|access denied|err_blocked_by_orb","missing_asset":r"404|not found","media_decode":r"could not extract frame|invalid data|decode|codec","browser_delay":r"delayrender|delay-render|timed out|timeout","audio":r"audio|mp3|music|ffmpeg","memory":r"out of memory|heap|enomem","disk":r"enospc|disk full|no space","exit_code_1":r"exit code 1","browser_crash":r"target closed|browser closed|page crashed|chrome.*crash","network":r"err_connection|err_network|download failed|request closed","props":r"invalid props|validation error|invalid input|typeerror|referenceerror|cannot read properties"}
         result["diagnostic_classes"]=[k for k,v in patterns.items() if re.search(v,raw)]
+        # Classify the final error line and delayRender label separately, not
+        # arbitrary warnings containing "timeout". Never emit arbitrary text.
+        lines=[line for chunk in p.get("logs",[]) if isinstance(chunk,str)
+            for line in re.sub(r"\x1b\[[0-9;]*[A-Za-z]","",chunk).splitlines()]
+        terminal_lines=[line for line in lines if re.search(r"delayRender|timed out|TimeoutError|Error:|Exception|Failed to|error loading|ERR_",line,re.I)]
+        for line in terminal_lines[-12:]:
+            low=line.lower()
+            match=re.search(r"after\s+(\d{1,7})\s*(ms|milliseconds|seconds)",low)
+            labels=[key for key,regex in {
+                "delay_render":r"delayrender|delay-render",
+                "not_cleared":r"not cleared|never cleared|not been cleared",
+                "audio_tag":r"<audio|offthreadvideo|htmlaudioelement|audio tag|audio element|audio duration|audio metadata",
+                "music":r"music|background",
+                "image":r"<img|image|jpeg|\.jpg",
+                "private_narration":r"story-audio|ce0c7f0f78062d033",
+                "ffmpeg":r"ffmpeg|ffprobe",
+                "browser_timeout":r"timeout|timed out",
+                "network":r"econnreset|err_network|request closed",
+                "asset_missing":r"404|not found|download failed",
+                "error":r"error|exception",
+            }.items() if re.search(regex,low)]
+            print("GANTRY_DIAG_CAUSE="+json.dumps({"labels":labels,"wait":match.group(1)+match.group(2) if match else None}),flush=True)
+
     print("GANTRY_DIAG_TERMINAL="+json.dumps(result),flush=True)
     for label,url,expected in [
         ("image","https://media.chicagoshining.com/studio/previews/item4/recWz4cmYNpDuxbsy/2853-gantry-verified-v1.jpg","cfd9e5437bf4520b12bd1b95dec8eb7cfb13147b47e8d17b385c93c50f2652f3"),
