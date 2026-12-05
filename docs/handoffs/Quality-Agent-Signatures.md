@@ -732,3 +732,12 @@ A confirmed TikTok inbox draft with a missing email receipt and a due TTD3 Retry
 ### QA-TT-MAE actionable scan starvation guard
 
 Keep an independent bounded scan of eligible due records with missing provider/delivery/email evidence, regardless of how many completed draft-plus-email handoffs await manual publication. Surface partial or unavailable scans, not a successful zero. The existing guarded scheduler owns native TTD2/TTD3 continuation; no new provider-init authority is granted by this monitor. Multi-tick simulated tests exercise known-ID poll, transient email failure, retry backoff, successful email receipt and no further sends for both formats. Real recovery acceptance remains separate from simulated tests.
+
+
+## QA-REMOTION-ATTEMPT-RETRY-v1 — same admitted job, bounded process retry (#2853)
+
+For a conclusively exited Remotion child, retry an unclassified nonzero exit or transient transport/browser failure using the same admitted job ID, unchanged localized media/props and existing narration receipt. Default three total process attempts, with 15s and 45s backoffs; release the render slot between attempts and preserve the admission claim. No new output, TTS claim, approval, schedule or provider action. During backoff the job is preparing, never falsely terminal. Only a proven success or exhausted/permanent failure sends a terminal callback. Cancelled/force-released jobs must not restart.
+
+QA owns exhausted attempts and specific deterministic failures (asset or storage size, memory, invalid media/props, inaccessible assets, unverifiable process termination). Read exact job/status and canonical revision, then repair the identified prerequisite or escalate to Becky; never retry the same deterministic input blindly. This process-level retry is not a durable cross-restart terminal-job recovery adapter. The separate QA-RENDER-TERMINAL-RETRY-v1 path and live #11399 remain governed by #2853; avoid competing attempts and preserve the verified Gantry source and narration. Upload failures after completed rendering use existing R5 harvest, not another render.
+
+Verify protected deployment, synthetic retry/negative fixtures and a controlled nonpublishing canary through actual preview before closure.
