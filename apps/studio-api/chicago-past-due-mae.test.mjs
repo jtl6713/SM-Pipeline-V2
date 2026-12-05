@@ -316,6 +316,57 @@ test("schedule-miss cron prefers Chicago Past Due before Miami/NYC/galleries", a
   assert.equal(CHICAGO_PAST_DUE_IDS.length, 11);
 });
 
+test("allowlisted Chicago carousel replaces a foreign prior reservation", async () => {
+  const entry = entryFor(1023);
+  const writes = [];
+  const dueMs = Date.parse(entry.row.scheduled_post_date);
+  const lane = {
+    ok: true,
+    lane: { content_profile_id: PROFILE, platform: "instagram" },
+    recent_reservations: [{
+      platform_output_record_id: entry.row.airtable_record_id,
+      scheduled_iso: "2026-12-20T09:31:00.000Z",
+    }],
+    lock: { owner_operation_id: null, state: "Released" },
+  };
+  assert.notEqual(Date.parse(lane.recent_reservations[0].scheduled_iso), dueMs);
+  const booked = await commitScheduleMiss({}, entry, lane, {
+    nowMs: NOW,
+    rest: async (query, options) => {
+      if (options?.method === "PATCH") {
+        writes.push(options.body);
+        return [{ ...entry.row, ...options.body, error_messages: options.body.error_messages }];
+      }
+      if (String(query).includes("scheduled_post_date=gt.")) return [];
+      if (String(query).includes("select=id,airtable_record_id")) {
+        const body = writes[writes.length - 1];
+        return [{
+          id: entry.row.id,
+          airtable_record_id: entry.row.airtable_record_id,
+          scheduled_post_date: body.scheduled_post_date,
+          studio_scheduled_at: body.studio_scheduled_at,
+          published_at: null,
+          platform_post_url: null,
+          publish_status: body.publish_status || entry.row.publish_status,
+          publish_hold_reason: null,
+          publish_hold_set_at: null,
+          error_messages: body.error_messages,
+        }];
+      }
+      return [];
+    },
+    atomic: async (_env, _op, callbacks) => {
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      const written = await callbacks.write(plan);
+      await callbacks.verify(written, plan);
+      return { ok: true };
+    },
+  });
+  assert.equal(booked.ok, true);
+  assert.equal(writes[0].error_messages[CHICAGO_PAST_DUE_RECEIPT].state, "committed");
+  assert.ok(Date.parse(writes[0].scheduled_post_date) > NOW);
+});
+
 test("batch-2 longform and carousel clear dispatch without provider remotes", async () => {
   for (const n of [2885, 5437]) {
     const entry = entryFor(n);

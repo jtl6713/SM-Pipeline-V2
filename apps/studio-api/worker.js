@@ -1483,7 +1483,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1107-chicago-pastdue-batch3",
+          version: "0.10.1108-chicago-1023-lane",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4905,20 +4905,27 @@ export default {
         // The next output is admitted only after exact prior public receipt proof.
         if (collectorMinute % 5 === 0) {
           const galleryObservedAt=Date.now();
-          if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
-            ctx.waitUntil(runExpiredHoldRebook(env)
-              .then(result=>console.info("schedule miss rebook",JSON.stringify(result)))
-              .catch(()=>console.warn("schedule miss rebook unavailable")));
-          }
-          ctx.waitUntil(runStagedGalleryRecovery(env)
-            .then(async result=>{
-              console.info("3159 staged gallery",JSON.stringify(result));
-              await recordGalleryHealth(env.STUDIO_MEDIA,result,galleryObservedAt).catch(()=>console.warn("3096 gallery health write unavailable"));
-            })
-            .catch(async()=>{
+          // Schedule-miss allowlists must finish before gallery recovery claims the
+          // same profile/platform lane lock (Chicago Instagram Past Due vs gallery).
+          ctx.waitUntil((async () => {
+            if (WINDOWS_OUTAGE_MAINTENANCE_ENABLED && !recoverySupabaseCircuitOpen()) {
+              try {
+                const result = await runExpiredHoldRebook(env);
+                console.info("schedule miss rebook", JSON.stringify(result));
+              } catch {
+                console.warn("schedule miss rebook unavailable");
+              }
+            }
+            try {
+              const result = await runStagedGalleryRecovery(env);
+              console.info("3159 staged gallery", JSON.stringify(result));
+              await recordGalleryHealth(env.STUDIO_MEDIA, result, galleryObservedAt)
+                .catch(() => console.warn("3096 gallery health write unavailable"));
+            } catch {
               console.warn("3159 staged gallery unavailable");
-              await recordGalleryHealth(env.STUDIO_MEDIA,{status:"unavailable"},galleryObservedAt).catch(()=>{});
-            }));
+              await recordGalleryHealth(env.STUDIO_MEDIA, { status: "unavailable" }, galleryObservedAt).catch(() => {});
+            }
+          })());
         }
         // #3096: poll exact recent saved provider IDs every minute; preserve
         // the five-minute historical fallback and one immutable minute budget.

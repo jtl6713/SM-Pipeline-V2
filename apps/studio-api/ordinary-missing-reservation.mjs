@@ -192,7 +192,7 @@ function nextSlot(entry, nowMs, occupied, timeZone) {
   return new Date(at).toISOString();
 }
 
-function laneReady(entry, lane, dueMs) {
+function laneReady(entry, lane, dueMs, { replaceMine = false } = {}) {
   const row = entry?.row;
   // A released lock object is idle evidence. Only a live owner blocks, matching
   // the other MAE reservation preflights.
@@ -202,16 +202,16 @@ function laneReady(entry, lane, dueMs) {
     return false;
   if (!Array.isArray(lane.recent_reservations)) return false;
   const mine = lane.recent_reservations.filter(item => item?.platform_output_record_id === row.airtable_record_id);
-  // An exact prior booking for this missed due slot may be replaced. Any other
-  // reservation for the same output still blocks.
+  // Exact allowlists may replace any prior reservation for this output so a
+  // half-committed future orphan cannot park Past Due forever. Ordinary misses
+  // still only replace an exact booking for the missed due slot.
+  if (replaceMine) return true;
   return mine.every(item => Date.parse(String(item?.scheduled_iso || "")) === dueMs);
 }
 
 async function bookNextSlot(env, entry, lane, {
   nowMs, rest, atomic, timeZone, dueMs, operationId, clearHold, approval,
 }) {
-  if (!laneReady(entry, lane, dueMs) || typeof rest !== "function" || typeof atomic !== "function")
-    return { ok: false, reason: "reservation_lane_unverified", provider_calls: 0, writes: 0 };
   const row = entry.row;
   const zone = maeNormalizeTimeZone(timeZone || entry.profileTimeZone);
   const proof = approval?.receipt && (approval.kind === "factory" || approval.kind === "historical"
@@ -219,6 +219,10 @@ async function bookNextSlot(env, entry, lane, {
     || approval.kind === "chicago_allowlisted")
     ? approval
     : null;
+  const replaceMine = proof?.kind === "allowlisted" || proof?.kind === "miami_allowlisted"
+    || proof?.kind === "chicago_allowlisted";
+  if (!laneReady(entry, lane, dueMs, { replaceMine }) || typeof rest !== "function" || typeof atomic !== "function")
+    return { ok: false, reason: "reservation_lane_unverified", provider_calls: 0, writes: 0 };
   if (!proof) return { ok: false, reason: "approval_unverified", provider_calls: 0, writes: 0 };
   const receipt = proof.receipt;
   const clearDispatch = clearHold || proof.kind === "allowlisted" || proof.kind === "miami_allowlisted"
