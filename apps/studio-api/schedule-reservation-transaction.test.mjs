@@ -83,6 +83,10 @@ test("atomic transaction releases only after authoritative verification and dura
 
   assert.equal(result.atomic_schedule, true);
   assert.equal(result.released, true);
+  assert.equal(result.timing_ms.status, "committed");
+  assert.ok(Number.isFinite(result.timing_ms.elapsed_ms) && result.timing_ms.elapsed_ms >= 0);
+  for (const stage of ["acquire","plan","reserve","heartbeat","begin_verify","write","verify","commit","release","after_commit"])
+    assert.ok(Number.isFinite(result.timing_ms.phase_ms[stage]), stage);
   assert.deepEqual(events, ["plan", "write", "verify", "afterCommit"]);
 });
 
@@ -269,4 +273,11 @@ test("ambiguous response after successful external write is reconciled without a
   assert.equal(status.quarantine, null);
   assert.equal(status.recent_reservations[0].scheduled_iso, selected);
   assert.equal(writes, 1);
+});
+
+
+test("expired gallery transaction never falls back to a non-atomic scheduler",async()=>{
+ let legacy=false;
+ await assert.rejects(runAtomicScheduleTransaction({}, {...args,expired_gallery_prior_reservation:{}}, {legacy:async()=>{legacy=true;}}),/requires the atomic authority/);
+ assert.equal(legacy,false);
 });

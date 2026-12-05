@@ -1,4 +1,4 @@
-import { factoryApprovalItemTiming, factoryApprovalTimingReport } from "./factory-approval-timings.mjs";
+import { factoryApprovalItemTiming, factoryApprovalTimingReport, normalizeFactoryApprovalTimeline } from "./factory-approval-timings.mjs";
 
 /**
  * Durable Factory approval batches: R2 CAS per request + a CAS profile mutex.
@@ -9,6 +9,9 @@ export const FACTORY_BATCH_LEASE_MS = 12 * 60 * 1000;
 const ID = /^rec[A-Za-z0-9]+$/;
 const RID = /^[A-Za-z0-9_-]{12,128}$/;
 const done = new Set(["approved", "already_satisfied", "skipped_removed", "superseded_duplicate", "failed"]);
+const activeJob = job => ["queued", "running"].includes(job?.status);
+const FACTORY_ACTIVE_INDEX_PREFIX = FACTORY_BATCH_PREFIX + "/active-profiles/";
+const INDEX_RESERVATION_GRACE_MS = 5 * 60 * 1000;
 
 function assertBucket(bucket) {
   if (!bucket?.put || !bucket?.get || !bucket?.list) throw Error("STUDIO_MEDIA R2 storage required");
@@ -60,7 +63,7 @@ export function factoryBatchNeedsAttention(job) {
 }
 /** Public, bounded progress projection shared by single and global R2 batches.
  * Unknown legacy checkpoints remain "Processing"; never invent an active phase. */
-export function factoryBatchItemProgress(item) {
+export function factoryBatchItemProgress(item, { nowMs = Date.now(), claim = null } = {}) {
   const status = String(item?.status || "pending");
   const phase = status === "failed" ? "failed"
     : ["approved","already_satisfied","skipped_removed","superseded_duplicate"].includes(status) ? "completed"
@@ -73,8 +76,22 @@ export function factoryBatchItemProgress(item) {
   const lastProgress = item?.last_progress_at || events.at(-1)?.at || null;
   const completedAt = item?.completed_at ||
     (phase === "completed" || phase === "failed" ? events.at(-1)?.at || null : null);
+  const retryAt = Number(item?.next_attempt_ms || 0);
+  const pendingReason = !item ? "missing_child_item" : status === "pending"
+    ? retryAt > nowMs ? "retry_backoff"
+      : claim?.state === "active" ? "profile_claim_active"
+      : claim?.state === "expired" ? "profile_claim_expired"
+      : claim?.state === "unclaimed" ? "eligible_unclaimed"
+      : "awaiting_dispatch_claim_unobserved"
+    : status === "processing" ? claim?.state === "expired" ? "processing_claim_expired"
+      : claim?.state === "unclaimed" ? "processing_without_profile_claim"
+      : claim?.state === "active" ? "processing_claim_active" : "processing_claim_unobserved"
+    : null;
   return {
-    phase,
+    phase, pending_reason: pendingReason,
+    retry_not_before_at: retryAt > 0 ? new Date(retryAt).toISOString() : null,
+    profile_claim_state: claim?.state || "unobserved",
+    profile_claim_expires_at: claim?.expires_at || null,
     attempt_started_at: attemptStarted,
     stage_started_at: item?.stage_started_at || attemptStarted,
     last_progress_at: lastProgress,
@@ -86,7 +103,7 @@ export function factoryBatchItemProgress(item) {
   };
 }
 
-export function factoryBatchSummary(job) {
+export function factoryBatchSummary(job, options = {}) {
   if (!job) return { ok: true, batch: true, status: "idle", job_id: null, items: [] };
   const counts = factoryBatchCounts(job);
   const timing_report = factoryApprovalTimingReport(job.items || []);
@@ -105,7 +122,7 @@ export function factoryBatchSummary(job) {
       failure_history: item.failure_history || [],
       removed_original_error: item.removed_original_error || null,
       previous_failure_error: item.previous_failure_error || null,
-      ...factoryBatchItemProgress(item),
+      ...factoryBatchItemProgress(item, options),
       timing: factoryApprovalItemTiming(item),
     })),
   };
@@ -164,14 +181,106 @@ async function cas(bucket, key, fn, max = 8) {
     if (!old) throw Error("Factory batch record disappeared");
     const next = fn(old.value);
     if (!next) return old.value;
+    if (key.startsWith(FACTORY_BATCH_PREFIX + "/jobs/") && !activeJob(old.value) && activeJob(next)) {
+      // Index reactivation before the authoritative ledger CAS. An orphan hint is harmless.
+      await factoryBatchIndexRemember(bucket, next);
+    }
     if (await putMatch(bucket, key, next, old.etag)) return next;
   }
   throw Error("Concurrent batch update; retry after reading current status");
 }
+
+/** Non-authoritative active-work hints. No new database writes, binding or approval authority. */
+function factoryActiveIndexKey(profileId) {
+  if (!ID.test(String(profileId || ""))) throw Error("Invalid active index profile");
+  return FACTORY_ACTIVE_INDEX_PREFIX + profileId + ".json";
+}
+async function mutateFactoryActiveIndex(bucket, profileId, update) {
+  const key = factoryActiveIndexKey(profileId);
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const prior = await get(bucket, key);
+    const old = prior?.value || { schema: "studio.factory-active-index.1", profile_id: profileId, entries: [] };
+    if (old.schema !== "studio.factory-active-index.1" || old.profile_id !== profileId || !Array.isArray(old.entries)) {
+      throw Error("Factory active index identity mismatch");
+    }
+    const entries = update(old.entries);
+    if (!entries) return old;
+    const next = { ...old, entries };
+    const saved = prior ? await putMatch(bucket, key, next, prior.etag) : await putAbsent(bucket, key, next);
+    if (saved) return next;
+  }
+  throw Error("Factory active index CAS contention");
+}
+export async function factoryBatchIndexRemember(bucket, job, { refresh = true, nowMs = Date.now() } = {}) {
+  if (!activeJob(job)) return false;
+  const profileId = job.profile_id, requestId = job.request_id;
+  factoryBatchKey(profileId, requestId);
+  try {
+    const token = crypto.randomUUID();
+    await mutateFactoryActiveIndex(bucket, profileId, entries => {
+      if (!refresh && entries.some(row => row.request_id === requestId)) return null;
+      return entries.filter(row => row.request_id !== requestId).concat({
+        request_id: requestId, token, registered_ms: nowMs,
+      });
+    });
+    return true;
+  } catch (error) {
+    // Preserve historical recovery if the secondary index is unavailable.
+    console.warn("Factory active index registration deferred", requestId, String(error?.message || error).slice(0, 140));
+    return false;
+  }
+}
+export async function factoryBatchActiveIndexProfiles(bucket) {
+  const page = await bucket.list({ prefix: FACTORY_ACTIVE_INDEX_PREFIX, limit: 100 });
+  const profileIds = (page.objects || []).map(row =>
+    String(row.key).slice(FACTORY_ACTIVE_INDEX_PREFIX.length).replace(/\.json$/, ""))
+    .filter(id => ID.test(id));
+  return { profileIds, complete: !page.truncated };
+}
+export async function factoryBatchActiveIndexCandidates(bucket, profileId, { nowMs = Date.now(), maxScan = 100 } = {}) {
+  const index = (await get(bucket, factoryActiveIndexKey(profileId)))?.value;
+  if (!index) return { found: false, complete: true, candidates: [] };
+  if (index.schema !== "studio.factory-active-index.1" || index.profile_id !== profileId || !Array.isArray(index.entries)) {
+    throw Error("Factory active index identity mismatch");
+  }
+  const limit = Math.max(1, Math.min(200, Math.trunc(maxScan) || 100));
+  const entries = [...index.entries].sort((a,b) => a.registered_ms - b.registered_ms ||
+    String(a.request_id).localeCompare(String(b.request_id))).slice(0, limit);
+  const candidates = [], stale = new Map();
+  for (let start = 0; start < entries.length; start += 12) {
+    const rows = await Promise.all(entries.slice(start, start + 12).map(async entry => {
+      if (!RID.test(String(entry.request_id || "")) || !entry.token) return null;
+      const job = await factoryBatchRead(bucket, profileId, entry.request_id);
+      if (!job || (!activeJob(job) && ["completed", "failed"].includes(job.status))) {
+        // A new activation reserves a new token BEFORE its ledger CAS. Grace
+        // protects that in-flight activation; token comparison fences pruning.
+        if (nowMs - Number(entry.registered_ms || 0) >= INDEX_RESERVATION_GRACE_MS) stale.set(entry.request_id, entry.token);
+        return null;
+      }
+      if (!activeJob(job) || job.profile_id !== profileId || job.request_id !== entry.request_id ||
+          !Array.isArray(job.items) || new Set(job.items.map(item => item.id)).size !== job.items.length) return null;
+      return { profileId, requestId: entry.request_id, job };
+    }));
+    candidates.push(...rows.filter(Boolean));
+  }
+  if (stale.size) {
+    try {
+      await mutateFactoryActiveIndex(bucket, profileId, rows => {
+        const remaining = rows.filter(row => stale.get(row.request_id) !== row.token);
+        return remaining.length === rows.length ? null : remaining;
+      });
+    } catch (error) {
+      console.warn("Factory active index cleanup deferred", profileId, String(error?.message || error).slice(0, 140));
+    }
+  }
+  return { found: true, complete: index.entries.length <= limit, candidates };
+}
+
 export async function factoryBatchEnqueue(bucket, options) {
   assertBucket(bucket);
   const job = factoryBatchBuild(options);
   const key = factoryBatchKey(job.profile_id, job.request_id);
+  await factoryBatchIndexRemember(bucket, job);
   const written = await putAbsent(bucket, key, job);
   if (written) return { job, already_submitted: false };
   const prior = await get(bucket, key);
@@ -354,6 +463,18 @@ export function factoryBatchCronSelectJobs(candidates = [], { maxProfiles = 5, n
     .slice(0, Math.max(0, Math.min(5, Math.trunc(maxProfiles) || 0)));
 }
 
+// Read-only snapshot; never expose the owner token or claim that an active lease
+// proves a live worker. A failed R2 read is unknown rather than idle.
+export async function factoryBatchReadProfileClaim(bucket, profileId, nowMs = Date.now()) {
+  try {
+    const old = await get(bucket, factoryBatchLockKey(profileId));
+    const value = old?.value;
+    if (!value?.owner) return { state: "unclaimed", expires_at: null };
+    const expiry = Number(value.expires_ms);
+    if (!Number.isFinite(expiry) || expiry <= 0) return { state: "unobserved", expires_at: null };
+    return { state: expiry > nowMs ? "active" : "expired", expires_at: new Date(expiry).toISOString() };
+  } catch { return { state: "unobserved", expires_at: null }; }
+}
 export async function factoryBatchLock(bucket, profileId, owner, nowMs, leaseMs = FACTORY_BATCH_LEASE_MS) {
   const key = factoryBatchLockKey(profileId);
   for (let i = 0; i < 8; i++) {
@@ -373,15 +494,17 @@ export function factoryBatchFailure(error) {
   const code = Number(error?.status || error?.statusCode || 0);
   const message = String(error?.message || error || "Approval failed").slice(0, 450);
   const waitRender = /rendering is incomplete|waiting in render queue|still rendering/i.test(message);
-  const transient = waitRender || [408, 429].includes(code) || code >= 500
+  const waitApprovalLock = error?.code === "OUTPUT_APPROVAL_LOCK_BUSY" && Number.isFinite(Number(error.retry_at_ms));
+  const transient = waitApprovalLock || waitRender || [408, 429].includes(code) || code >= 500
     || /timeout|rate limit|temporarily unavailable|network error/i.test(message);
-  return { message, transient, waitRender };
+  return { message, transient, waitRender, waitApprovalLock, retryAtMs: waitApprovalLock ? Number(error.retry_at_ms) : null };
 }
 export async function factoryBatchDrain(bucket, options) {
   assertBucket(bucket);
-  const { profileId, requestId, approve, maxItems = 6, maxElapsedMs = Infinity } = options;
+  const { profileId, requestId, approve, maxItems = 6, maxElapsedMs = Infinity, startDeadlineMs = Infinity } = options;
   const now = options.now || (() => Date.now());
   const startedAt = now();
+  if (startedAt >= startDeadlineMs) return { claimed: false, processed: 0, job: await factoryBatchRead(bucket, profileId, requestId) };
   const owner = (options.makeOwner || (() => crypto.randomUUID()))();
   const lock = await factoryBatchLock(bucket, profileId, owner, now());
   if (!lock) return { claimed: false, job: await factoryBatchRead(bucket, profileId, requestId) };
@@ -398,7 +521,7 @@ export async function factoryBatchDrain(bucket, options) {
       // HTTP waitUntil has a bounded lifetime. Finish as many approvals as
       // the budget allows rather than hard-stopping after only five.
       // Remaining work stays durable for cron recovery after the client leaves.
-      if (processed >= maxItems || (processed > 0 && now() - startedAt >= maxElapsedMs)) break;
+      if (now() >= startDeadlineMs || processed >= maxItems || (processed > 0 && now() - startedAt >= maxElapsedMs)) break;
       if (done.has(item.status) || item.next_attempt_ms > now()) continue;
       const stamp = new Date(now()).toISOString();
       job = await cas(bucket, key, value => ({
@@ -451,12 +574,14 @@ export async function factoryBatchDrain(bucket, options) {
         const failure = factoryBatchFailure(error);
         const attempts = job.items.find(x => x.id === item.id)?.attempts || 1;
         outcome = {
-          status: failure.transient && !job.items.find(x => x.id === item.id)?.auto_retry_count
-             && (failure.waitRender || attempts < 5) ? "pending" : "failed",
+          status: failure.waitApprovalLock || (failure.transient && !job.items.find(x => x.id === item.id)?.auto_retry_count
+             && (failure.waitRender || attempts < 5)) ? "pending" : "failed",
           error: failure.message,
-          next_attempt_ms: failure.transient
-            ? now() + (failure.waitRender ? 300000 : Math.min(600000, 30000 * Math.pow(2, attempts)))
-            : 0,
+          next_attempt_ms: failure.waitApprovalLock
+            ? Math.max(now() + 1000, failure.retryAtMs + 1000)
+            : failure.transient
+              ? now() + (failure.waitRender ? 300000 : Math.min(600000, 30000 * Math.pow(2, attempts)))
+              : 0,
         };
       }
       const completedAt = new Date(now()).toISOString();
@@ -469,9 +594,9 @@ export async function factoryBatchDrain(bucket, options) {
               outcome.status === "failed" ? "failed" : "completed",
             stage_started_at: completedAt, last_progress_at: completedAt,
             completed_at: outcome.status === "pending" ? null : completedAt,
-            timeline: [...(row.timeline || []), ...events, {
+            timeline: normalizeFactoryApprovalTimeline([...(row.timeline || []), ...events, {
               state: outcome.status, at: completedAt, attempt,
-            }].slice(-180),
+            }]),
           } : row),
         };
         const counts = factoryBatchCounts(updated);
@@ -598,10 +723,31 @@ export async function factoryBatchRetryOriginalIntentOnce(bucket, {
  * stored item ledger; derived counters cannot disagree unless the stored
  * snapshot contains contradictory legacy metadata.
  */
-export function factoryBatchQualitySignals(job, nowMs = Date.now()) {
+export function factoryBatchQualitySignals(job, nowMs = Date.now(), claim = null) {
   if (!job) return [];
   const signals = [];
   const counts = factoryBatchCounts(job);
+  // Observational per-output warnings. Existing guarded dispatch and exact
+  // receipt reconciliation own recovery; a timing miss never authorizes a write.
+  for (const item of job.items || []) {
+    const progress = factoryBatchItemProgress(item, { nowMs, claim });
+    const started = Date.parse(progress.attempt_started_at || "");
+    const last = Date.parse(progress.last_progress_at || job.created_at || "");
+    const detail = { output_ids: [item.output_id].filter(Boolean), record_id: item.id,
+      pending_reason: progress.pending_reason, last_progress_at: progress.last_progress_at,
+      retry_not_before_at: progress.retry_not_before_at, safe_auto_recover: false };
+    if (item.status === "processing" && Number.isFinite(started) && nowMs - started >= 5000) {
+      signals.push({ ...detail, code: "QA-FACTORY-OUTPUT-PROCESSING-TARGET", elapsed_ms: nowMs - started });
+    }
+    if (item.status === "processing" && ["expired","unclaimed"].includes(claim?.state)) {
+      signals.push({ ...detail, code: "QA-FACTORY-OUTPUT-ABANDONED-CLAIM" });
+    }
+    const eligibleSince = Math.max(last || 0, Number(item.next_attempt_ms || 0));
+    if (item.status === "pending" && ["expired","unclaimed"].includes(claim?.state)
+        && eligibleSince > 0 && nowMs - eligibleSince >= 60000) {
+      signals.push({ ...detail, code: "QA-FACTORY-OUTPUT-ELIGIBLE-UNCLAIMED", elapsed_ms: nowMs - eligibleSince });
+    }
+  }
   const ids = job.items.map(item => item.id);
   if (new Set(ids).size !== ids.length) {
     signals.push({ code: "QA-FACTORY-BATCH-DUPLICATE-ITEM", safe_auto_recover: false,

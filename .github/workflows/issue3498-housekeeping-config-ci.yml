@@ -1,0 +1,50 @@
+name: Issue 3498 persistent housekeeping configuration CI
+on:
+  pull_request:
+    paths:
+      - 'services/pipeline-runner/quality_agent/housekeeping_config.py'
+      - 'services/pipeline-runner/quality_agent/artifact_release.py'
+      - 'services/pipeline-runner/tests/test_artifact_release_3498.py'
+      - 'services/pipeline-runner/tests/test_remotion_release_observability_3498.py'
+      - 'services/pipeline-runner/config.py'
+      - 'services/pipeline-runner/render/remotion_client.py'
+      - 'services/pipeline-runner/tests/test_housekeeping_config_3498.py'
+      - 'services/remotion-renderer/housekeeping-config*.js'
+      - 'repair/scripts/issue3498-stage-housekeeping-config.ps1'
+      - '.github/workflows/issue3498-housekeeping-config-ci.yml'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3498-housekeeping-config-ci.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install pytest requests
+      - name: Runner tests (fixtures only)
+        working-directory: services/pipeline-runner
+        run: python -m pytest -q tests/test_housekeeping_config_3498.py tests/test_artifact_release_3498.py tests/test_remotion_release_observability_3498.py
+      - run: node --test services/remotion-renderer/housekeeping-config.test.js
+      - name: Exercise ACL and nonrotation in isolated temporary Windows fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $fixture=Join-Path $env:RUNNER_TEMP ('housekeeping3498-'+[guid]::NewGuid().ToString('N'))
+          $root=Join-Path $fixture 'Services/pipeline-runner/service'
+          New-Item -ItemType Directory -Path $root -Force|Out-Null
+          try{
+            & ./repair/scripts/issue3498-stage-housekeeping-config.ps1 -RuntimeRoot $root
+            $p=Join-Path $root '.env.remotion-housekeeping'
+            $before=(Get-FileHash -LiteralPath $p).Hash
+            & ./repair/scripts/issue3498-stage-housekeeping-config.ps1 -RuntimeRoot $root
+            if((Get-FileHash -LiteralPath $p).Hash -ne $before){throw 'unexpected credential rotation'}
+            Write-Output 'HOUSEKEEPING3498_FIXTURE_PASS'
+          }finally{Remove-Item -LiteralPath $fixture -Recurse -Force}

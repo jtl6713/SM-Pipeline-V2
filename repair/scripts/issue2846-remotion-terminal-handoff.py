@@ -1,0 +1,134 @@
+"""Exact terminal state handoff. No consumer mutations, artifact deletion or retry dispatch."""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+LOCAL="http://127.0.0.1:3333"
+PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
+PRIOR="2026-12-02-3498-private-housekeeping-v1"
+TARGET="2026-12-04-2853-render-retry-v2"
+MAX=32*1024*1024
+ID=re.compile(r"job-[A-Za-z0-9_-]{8,150}\Z")
+NAME=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,240}\.mp4\Z",re.I)
+COUNTERS=("remotionActiveRenders","remotionInFlightJobs","remotionPreparingJobs","remotionQueuedRenders")
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self,*args,**kw): return None
+OPENER=build_opener(NoRedirect)
+def need(ok,reason):
+    if not ok: raise RuntimeError(reason)
+def read(url,headers=None):
+    with OPENER.open(Request(url,headers=headers or {}),timeout=15) as res:
+        data=res.read(MAX+1)
+    need(len(data)<=MAX,"response_size")
+    return json.loads(data)
+def is_plain(path):
+    return not path.is_symlink() and path.resolve()==path.absolute()
+def health(version):
+    h=read(LOCAL+"/health")
+    fence=h.get("admissionFence",{})
+    need(h.get("ok") is True and h.get("version")==version and fence.get("admissionClosed") is True
+         and fence.get("admittedOperationsDrained") is True
+         and fence.get("activeAcceptedOperations")==0 and fence.get("remainingMs",0)>30000
+         and all(type(h.get(k)) is int and h[k]==0 for k in COUNTERS),"fenced_health_not_idle")
+    return h
+def validate_job(row,p):
+    need(isinstance(row,dict) and isinstance(p,dict) and ID.fullmatch(str(row.get("jobId","")))
+        and p.get("found") is True and p.get("jobId")==row["jobId"]
+        and row.get("status") in ("failed","completed") and p.get("status")==row["status"]
+        and row.get("holdsRemotionSlot") is False and not p.get("holdsRemotionSlot") and not p.get("childPid")
+        and "privateTemp" not in p and row.get("filename")==p.get("filename")
+        and row.get("updatedAt")==p.get("updatedAt") and row.get("createdAt")==p.get("createdAt")
+        and NAME.fullmatch(str(p.get("filename",""))) and ".." not in p["filename"],"nonterminal_or_unverified_job")
+    return p
+def file_proof(root,p):
+    if p["status"]!="completed": return None
+    out=root/"out"/p["filename"]
+    need(out.is_file() and is_plain(out) and out.stat().st_size>1000 and out.stat().st_size<=1024**3,"completed_media_unverified")
+    d=hashlib.sha256()
+    with out.open("rb") as handle:
+        while True:
+            chunk=handle.read(1024*1024)
+            if not chunk: break
+            d.update(chunk)
+    return {"sha256":d.hexdigest(),"bytes":out.stat().st_size}
+def canonical_refs(job,runner):
+    from dotenv import dotenv_values
+    config=dotenv_values(runner/".env")
+    need(str(config.get("SUPABASE_URL","")).rstrip("/")==PROJECT,"canonical_project_unverified")
+    key=config.get("SUPABASE_SERVICE_ROLE_KEY") or ""
+    need(len(key)>=32,"canonical_credential_missing")
+    q=urlencode({"remotion_job_id":"eq."+job["jobId"],"select":"id,render_status,output_status,final_file_url,studio_preview_url","limit":"101"})
+    rows=read(PROJECT+"/rest/v1/platform_outputs?"+q,{"apikey":key,"Authorization":"Bearer "+key})
+    need(isinstance(rows,list) and len(rows)<=100,"canonical_refs_unverified")
+    # Active consumers must complete before a restart. Old failed rows retain
+    # their terminal diagnostic in the restored status route. Completed rows
+    # must have durable media; orphan artifacts remain physically protected.
+    for row in rows:
+        need(isinstance(row,dict) and row.get("id"),"canonical_identity_unverified")
+        if job["status"]=="completed":
+            need(row.get("render_status")=="Rendered" and row.get("final_file_url") and row.get("studio_preview_url"),"completed_consumer_unsettled")
+        else:
+            need(row.get("render_status")=="Failed" and not row.get("final_file_url") and not row.get("studio_preview_url"),"failed_consumer_unsettled")
+    return sorted(str(x["id"]) for x in rows)
+def snapshot(root,runner,version):
+    h=health(version)
+    rows=h.get("remotionJobs")
+    need(isinstance(rows,list) and len(rows)<=100,"inventory_unverified")
+    jobs=[]; evidence=[]; ids=set()
+    for row in rows:
+        ident=str(row.get("jobId",""))
+        need(ID.fullmatch(ident) and ident not in ids,"duplicate_or_invalid_job")
+        ids.add(ident)
+        p=validate_job(row,read(LOCAL+"/status/"+ident))
+        jobs.append(p); evidence.append({"jobId":ident,"artifact":file_proof(root,p),"canonical_ids":canonical_refs(p,runner)})
+    jobs.sort(key=lambda x:x["jobId"]); evidence.sort(key=lambda x:x["jobId"])
+    # No movement between the complete status read and the admission check.
+    again=health(version)
+    need(again.get("remotionJobs")==rows,"inventory_changed")
+    return {"schema":1,"jobs":jobs,"evidence":evidence}
+def archive_path(root):
+    d=root/"render-props"
+    need(d.is_dir() and is_plain(d),"archive_directory_unverified")
+    return d/"terminal-status-handoff-v1.json"
+def load(path):
+    need(path.is_file() and is_plain(path) and 0<path.stat().st_size<=MAX,"archive_file_unverified")
+    return json.loads(path.read_bytes())
+def main():
+    ap=argparse.ArgumentParser()
+    ap.add_argument("action",choices=("prepare","verify","readback"))
+    ap.add_argument("--renderer",required=True,type=Path)
+    ap.add_argument("--runner",required=True,type=Path)
+    args=ap.parse_args()
+    root=args.renderer.resolve(); runner=args.runner.resolve()
+    need(root.name.lower()=="remotion_renderer" and root.parent.name.lower()=="services"
+         and runner.name.lower()=="service" and runner.parent.name.lower()=="pipeline-runner"
+         and runner.parent.parent==root.parent,"runtime_layout_unverified")
+    path=archive_path(root)
+    version=TARGET if args.action=="readback" else PRIOR
+    if args.action=="prepare":
+        data=snapshot(root,runner,version)
+        raw=json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
+        need(len(raw)<=MAX,"archive_size")
+        if path.exists():
+            need(load(path)==data,"existing_archive_conflict")
+        else:
+            with path.open("xb") as handle:
+                handle.write(raw); handle.flush(); os.fsync(handle.fileno())
+        need(load(path)==data,"archive_readback_mismatch")
+    else:
+        data=load(path)
+        need(snapshot(root,runner,version)==data,"archive_snapshot_mismatch")
+    print("REMOTION2846_HANDOFF_"+args.action.upper()+"="+json.dumps({"jobs":len(data["jobs"]),"completed":sum(x["status"]=="completed" for x in data["jobs"]),"failed":sum(x["status"]=="failed" for x in data["jobs"]),"canonical_refs":sum(len(x["canonical_ids"]) for x in data["evidence"]),"archive_sha256":hashlib.sha256(path.read_bytes()).hexdigest()}),flush=True)
+if __name__=="__main__":
+    try: main()
+    except Exception as exc:
+        # Do not emit raw response/props, credential, or absolute local paths.
+        msg=str(exc)
+        print("REMOTION2846_HANDOFF_ERROR="+(msg if isinstance(exc,RuntimeError) and re.fullmatch("[a-z_]{1,100}",msg) else type(exc).__name__),flush=True)
+        sys.exit(1)

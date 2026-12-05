@@ -85,8 +85,8 @@ test("production footer sums the four city rows instead of rendering zero", () =
   assert.doesNotMatch(footer.markup, /<button\b/, "Footer should stay non-clickable");
 });
 
-test("issues footer preserves manual and failed totals without clickable links", () => {
+test("issues footer preserves totals and provides the all-profile owner action link", () => {
   const footer = totalsForSection(html, "Issues requiring attention");
   assert.deepEqual(footer.values, ["0", "1", "6", "5", "12"]);
-  assert.doesNotMatch(footer.markup, /<button\b/, "Footer should stay non-clickable");
+  assert.equal((footer.markup.match(/<button\b/g) || []).length, 1, "Only owner-action total is clickable");
 });

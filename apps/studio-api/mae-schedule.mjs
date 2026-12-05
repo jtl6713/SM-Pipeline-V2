@@ -66,26 +66,34 @@ export function maeTimeZoneFromTheme(theme) {
   return MAE_DEFAULT_TIME_ZONE;
 }
 
+// Cache immutable formatter objects, never occupancy or schedule decisions.
+// Bounded because a caller may submit arbitrary time-zone strings.
+const maeZoneFormats = new Map();
+const MAE_ZONE_FORMAT_CACHE_MAX = 32;
+function maeZoneFormat(value) {
+  const requested = String(value || "").trim() || MAE_DEFAULT_TIME_ZONE;
+  const cached = maeZoneFormats.get(requested);
+  if (cached) return cached;
+  const make = zone => new Intl.DateTimeFormat("en-US", {
+    timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  });
+  let zone = requested, formatter;
+  try { formatter = make(zone); }
+  catch { zone = MAE_DEFAULT_TIME_ZONE; formatter = make(zone); }
+  const entry = { zone, formatter };
+  if (maeZoneFormats.size >= MAE_ZONE_FORMAT_CACHE_MAX)
+    maeZoneFormats.delete(maeZoneFormats.keys().next().value);
+  maeZoneFormats.set(requested, entry);
+  return entry;
+}
+
 export function maeNormalizeTimeZone(value) {
-  const zone = String(value || "").trim() || MAE_DEFAULT_TIME_ZONE;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone }).format(new Date());
-    return zone;
-  } catch {
-    return MAE_DEFAULT_TIME_ZONE;
-  }
+  return maeZoneFormat(value).zone;
 }
 
 export function maeZonedDateTimeParts(date = new Date(), timeZone = MAE_DEFAULT_TIME_ZONE) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: maeNormalizeTimeZone(timeZone),
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
+  const parts = maeZoneFormat(timeZone).formatter.formatToParts(date);
   const get = (type) => Number(parts.find((part) => part.type === type)?.value);
   return {
     year: get("year"),
@@ -99,15 +107,7 @@ export function maeZonedDateTimeParts(date = new Date(), timeZone = MAE_DEFAULT_
 export function maeZonedWallToUtcMs(year, month, day, hour, minute, timeZone = MAE_DEFAULT_TIME_ZONE) {
   const want = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
   let ms = want;
-  const fmt = new Intl.DateTimeFormat("en-US", {
-    timeZone: maeNormalizeTimeZone(timeZone),
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
+  const fmt = maeZoneFormat(timeZone).formatter;
   for (let i = 0; i < 8; i++) {
     const parts = fmt.formatToParts(new Date(ms));
     const get = (type) => Number(parts.find((part) => part.type === type)?.value);
@@ -310,8 +310,15 @@ function maeOpenMaeSlot(civil, nowMs, blockers, timeZone, gapMs = MAE_SCHEDULE_G
   return "";
 }
 
-function maeDayPostCount(civil, times, timeZone) {
-  return maeOccupiedOnDay(times, maeCivilWithKey(civil), timeZone).length;
+function maeLocalDayPostCounts(times, timeZone) {
+  const counts = new Map();
+  for (const ms of times || []) {
+    if (!Number.isFinite(ms)) continue;
+    const local = maeZonedDateTimeParts(new Date(ms), timeZone);
+    const key = maeCivilKey(local.year, local.month, local.day);
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  return counts;
 }
 
 /**
@@ -331,13 +338,15 @@ function maePickFromCivils(civils, nowMs, blockers, timeZone, avoidCivilKeys, la
 
   // Overflow: among days whose MAE trio is full, prefer the least-populated
   // eligible day (earliest on ties). Place one post in that day's widest gap.
+  // Count each occupied timestamp once for this plan, rather than once per day.
+  const counts = maeLocalDayPostCounts(countsFrom, timeZone);
   let best = null;
   for (const civil of civils) {
     if (avoid.has(civil.key)) continue;
     if (!maeDayStandardsCovered(civil, nowMs, blockers, timeZone, gapMs)) continue;
     const extra = maeExtraIsoOnDay(civil, nowMs, blockers, timeZone, gapMs);
     if (!extra) continue;
-    const count = maeDayPostCount(civil, countsFrom, timeZone);
+    const count = counts.get(civil.key) || 0;
     if (
       !best
       || count < best.count

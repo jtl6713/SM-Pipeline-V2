@@ -1,0 +1,74 @@
+name: Issue 3096 Six Chicago Gallery Crop Proof
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3096-six-chicago-gallery-crop-proof.yml','repair/manifests/issue3096-six-chicago-gallery-crop-proof.json']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3096-six-chicago-gallery-crop-proof.yml','repair/manifests/issue3096-six-chicago-gallery-crop-proof.json']
+permissions:
+  contents: read
+concurrency:
+  group: issue3096-six-chicago-gallery-crop-proof
+  cancel-in-progress: false
+jobs:
+  exact-crop-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check exact scope and compare final-linked and selected image bytes
+        run: |
+          python -m pip install --disable-pip-version-check --quiet Pillow==11.3.0
+          python - <<'PY'
+          import importlib.util, json, pathlib, re
+          from concurrent.futures import ThreadPoolExecutor
+          spec=importlib.util.spec_from_file_location('audit','repair/scripts/issue3096-13-approved-fb-gallery-cdn.py')
+          audit=importlib.util.module_from_spec(spec);spec.loader.exec_module(audit)
+          m=json.loads(pathlib.Path('repair/manifests/issue3096-six-chicago-gallery-crop-proof.json').read_text())
+          assert m['schema']=='issue3096_six_chicago_gallery_crop_proof_v1' and m['read_only'] is True and m['publication_authorized'] is False
+          expected={11129:4,11130:4,11131:5,11132:5,11136:10,11137:10}
+          assert {x['output_number']:x['count'] for x in m['entries']}==expected and len(m['entries'])==6
+          assert not audit.safe('https://other.example/studio/previews/x.jpg')
+          assert not audit.safe('https://media.chicagoshining.com/studio/previews/../x.jpg')
+          assert not audit.safe('https://media.chicagoshining.com/studio/previews/x.jpg?changed=1')
+          jobs={}
+          for e in m['entries']:
+              n=e['output_number']
+              assert re.fullmatch(r'rec[A-Za-z0-9]{14}',e['rid']) and re.fullmatch(r'[0-9a-f]{32}',e['row_hash'])
+              assert len(e['slides'])==expected[n] and [s['slide'] for s in e['slides']]==list(range(1,expected[n]+1))
+              for k in ('slide_id','family','drive','cdn_url','selected_url'):
+                  assert len({s[k] for s in e['slides']})==expected[n]
+              for s in e['slides']:
+                  assert re.fullmatch(r'[0-9a-f]{32}',s['slide_hash'])
+                  assert audit.safe(s['cdn_url']) and audit.safe(s['selected_url'])
+                  for url in (s['cdn_url'],s['selected_url']):
+                      jobs.setdefault(url,(n,dict(s,cdn_url=url)))
+          assert 19<=len(jobs)<=76
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              evidence=dict(zip(jobs,pool.map(audit.check,jobs.values())))
+          entries=[]
+          for e in m['entries']:
+              pairs=[]
+              for s in e['slides']:
+                  f=evidence[s['cdn_url']];v=evidence[s['selected_url']]
+                  same=bool(f.get('verified') and v.get('verified') and f.get('sha256')==v.get('sha256'))
+                  pairs.append({'slide':s['slide'],'slide_id':s['slide_id'],'final':f,'selected':v,'same_bytes':same})
+              final_ok=all(p['final']['verified'] for p in pairs)
+              selected_ok=all(p['selected']['verified'] for p in pairs)
+              distinct_final=len({p['final'].get('sha256') for p in pairs})==len(pairs)
+              distinct_selected=len({p['selected'].get('sha256') for p in pairs})==len(pairs)
+              entries.append({'output':e['output_number'],'row_hash':e['row_hash'],'count':len(pairs),'final_4x5':final_ok,'selected_4x5':selected_ok,'distinct_final':distinct_final,'distinct_selected':distinct_selected,'same_byte_count':sum(p['same_bytes'] for p in pairs),'pairs':pairs})
+          report={'read_only':True,'publication_authorized':False,'output_writes':0,'provider_writes':0,'entries':entries}
+          pathlib.Path('/tmp/issue3096-six-chicago-gallery-crop-proof.json').write_text(json.dumps(report,indent=2))
+          print('ISSUE3096_CROP_PROOF='+json.dumps(report,separators=(',',':')))
+          # This is an evidence collector, not release authorization. A
+          # difference or missing image remains an explicit blocker for review.
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: issue3096-six-chicago-gallery-crop-proof
+          path: /tmp/issue3096-six-chicago-gallery-crop-proof.json
+          if-no-files-found: error

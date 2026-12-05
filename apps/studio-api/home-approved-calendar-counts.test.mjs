@@ -68,7 +68,7 @@ test("failed dispatch moves to Quality Agent Failed; Pending Finalize remains an
 });
 
 test("Home uses platform-output timestamps, explicit future and past due columns, no parenthesized number", () => {
-  assert.match(worker,/homeApprovedCalendarCounts\(mappedOutputs\)/);
+  assert.match(worker,/homeApprovedCalendarCounts\(mappedOutputs, evaluationAtMs, \{ includeExceptionIds: Boolean\(options\.observation\) \}\)/);
   assert.match(worker,/approved_future_by_platform: calendar\.future_by_platform/);
   assert.match(worker,/approved_calendar_slots: calendar\.slots/);
   assert.match(ui,/studio\.allProfilesOverview\.v8/);
@@ -133,4 +133,16 @@ test("calendar Past Due excludes emailed TikTok manual handoff but not undeliver
  assert.equal(result.slots.Instagram.length,1);
  assert.equal(homeOutputContribution(emailed,at).manual_action_required,1);
  assert.equal(homeOutputContribution(emailed,at).approved_unpublished,1);
+});
+
+test("audit Home calendar receipts contain exactly counted IDs without changing ordinary results",()=>{
+ const late={...approved("Instagram",stampPast),id:"rec00000000000001"};
+ const missing={...approved("Facebook",""),id:"rec00000000000002"};
+ const future={...approved("YouTube",stampFuture),id:"rec00000000000003"};
+ const rows=[late,missing,future];
+ const ordinary=homeApprovedCalendarCounts(rows,at);
+ const audit=homeApprovedCalendarCounts(rows,at,{includeExceptionIds:true});
+ assert.equal(ordinary.exception_ids,undefined);
+ assert.deepEqual(audit.exception_ids,{approved_past_due:[late.id],approved_missing_date:[missing.id]});
+ const {exception_ids,...metrics}=audit;assert.deepEqual(metrics,ordinary);
 });

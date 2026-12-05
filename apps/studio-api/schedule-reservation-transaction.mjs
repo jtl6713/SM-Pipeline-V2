@@ -83,6 +83,7 @@ async function safeRelease(env, token) {
  */
 export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {}, options = {}) {
   if (!scheduleReservationLaneEnabled(env, args.content_profile_id || args.profile_id, args.platform)) {
+    if(Object.hasOwn(args,"expired_gallery_prior_reservation"))throw new Error("Expired gallery recovery requires the atomic authority");
     if (typeof callbacks.legacy !== "function") {
       throw new Error("Atomic schedule feature is disabled and no legacy callback was provided");
     }
@@ -116,9 +117,27 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     factory_batch_id: clean(args.factory_batch_id, 180) || null,
     output_type: clean(args.output_type || args.platform_output_type, 120) || null,
     content_item_id: clean(args.content_item_id, 128) || null,
+    ...(Object.hasOwn(args,"predue_prior_reservation")?{predue_prior_reservation:args.predue_prior_reservation}:{}),
+    ...(Object.hasOwn(args,"expired_gallery_prior_reservation")?{expired_gallery_prior_reservation:args.expired_gallery_prior_reservation}:{}),
   };
 
   let phase = "acquire";
+  const timingStarted = performance.now();
+  let phaseStarted = timingStarted;
+  const phaseMs = {};
+  const recordPhase = () => {
+    const at = performance.now();
+    phaseMs[phase] = (phaseMs[phase] || 0) + Math.max(0, at-phaseStarted);
+    phaseStarted = at;
+  };
+  const timing = status => {
+    recordPhase();
+    const result = { status, elapsed_ms: Math.round(Math.max(0,performance.now()-timingStarted)),
+      phase_ms: Object.fromEntries(Object.entries(phaseMs).map(([key,value])=>[key,Math.round(value)])) };
+    // Only emit timings and fixed route categories, never output/customer IDs.
+    try { console.log("MAE_ATOMIC_TIMING "+JSON.stringify(result)); } catch {}
+    return result;
+  };
   let token = null;
   let externalCommitPossible = false;
   let committed = false;
@@ -165,6 +184,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
         already_committed: true,
         reservation: acquired.reservation,
         fencing_generation: acquired.fencing_generation,
+        timing_ms: timing("already_committed"),
       };
     }
 
@@ -176,11 +196,14 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     heartbeatTimer = setInterval(() => { void heartbeatTick(); }, heartbeatIntervalMs);
     if (typeof heartbeatTimer?.unref === "function") heartbeatTimer.unref();
 
+    recordPhase();
     phase = "plan";
     const plan = await callbacks.plan({
       token,
       fencing_generation: token.fencing_generation,
       reservation_id: token.reservation_id,
+      predue_prior_verified: acquired.predue_prior_verified===true,
+      expired_gallery_prior_verified: acquired.expired_gallery_prior_verified===true,
       occupied_reservations: Array.isArray(acquired.occupied_reservations)
         ? acquired.occupied_reservations
         : [],
@@ -189,6 +212,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     const selectedIso = action === "vacate" ? "" : clean(plan?.selectedIso || plan?.selected_iso, 128);
     const previousIso = clean(plan?.previousIso || plan?.previous_iso || args.previous_iso, 128);
 
+    recordPhase();
     phase = "reserve";
     await stageScheduleReservation(env, {
       ...token,
@@ -199,13 +223,16 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
 
     // Refresh the lease immediately before declaring that an external write
     // may be in flight. This maximizes the legitimate write/verify window.
+    recordPhase();
     phase = "heartbeat";
     await heartbeatScheduleReservation(env, token);
 
+    recordPhase();
     phase = "begin_verify";
     await beginScheduleReservationVerification(env, token);
     externalCommitPossible = true;
 
+    recordPhase();
     phase = "write";
     const controller = new AbortController();
     activeWriteAbort = controller;
@@ -240,6 +267,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     // between PATCH completion and verification.
     await heartbeatScheduleReservation(env, token);
 
+    recordPhase();
     phase = "verify";
     const authoritativeIsoRaw = await callbacks.verify(writeResult, plan, {
       token,
@@ -254,6 +282,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
       128,
     );
 
+    recordPhase();
     phase = "commit";
     const commit = await commitScheduleReservation(env, {
       ...token,
@@ -263,9 +292,11 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
 
     // Lock release happens only after the Durable Object has accepted a
     // verified authoritative commit.
+    recordPhase();
     phase = "release";
     const release = await safeRelease(env, token);
 
+    recordPhase();
     phase = "after_commit";
     if (typeof callbacks.afterCommit === "function") {
       await callbacks.afterCommit(writeResult, plan, {
@@ -286,6 +317,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
       fencing_generation: token.fencing_generation,
       commit,
       released: Boolean(release?.released),
+      timing_ms: timing("committed"),
     };
   } catch (error) {
     stopHeartbeat();
@@ -305,6 +337,7 @@ export async function runAtomicScheduleTransaction(env, args = {}, callbacks = {
     ) {
       await safeRelease(env, token);
     }
+    timing(committed ? "post_commit_failure" : "failed");
     throw phaseError(error, phase, token);
   }
 }

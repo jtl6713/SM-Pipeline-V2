@@ -1,0 +1,166 @@
+{
+  "schema": "3096-provider-cohort-v1",
+  "targets": [
+    {
+      "output": 7757,
+      "record_id": "recfwAATtEgHO73Ua",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 7763,
+      "record_id": "recYk8Yc7tSBZn1QQ",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 7836,
+      "record_id": "recBj13ZbelqlY9fx",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "Facebook",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 5378,
+      "record_id": "rec4jRwGPN5nI4ZYc",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 5727,
+      "record_id": "recZgLcR5l5kRyfCQ",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 5724,
+      "record_id": "recNq5PSnwtUw4JPU",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 7851,
+      "record_id": "reckQsaFvpCaYssCC",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "YouTube",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 8803,
+      "record_id": "recUXyrC57QnKp5F6",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Facebook",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 1792,
+      "record_id": "recNcPJ2XnzJq7Zo2",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10014,
+      "record_id": "recQidcyvqmvpwGv7",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "Facebook",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 9271,
+      "record_id": "recHEBQQ3EJbKxWFm",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 9698,
+      "record_id": "reckXdYRLQwD7TIRh",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10456,
+      "record_id": "rec5ASIDhqY3GAh47",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 1810,
+      "record_id": "rec7tq3Oi80e8EDv0",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 8128,
+      "record_id": "recHQwaHW6hO38tct",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 6619,
+      "record_id": "recf1almgDV30Tc4q",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10152,
+      "record_id": "recUtsS6GMxN8wDs3",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "Facebook",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 4723,
+      "record_id": "recXsOmrXAc0WaBIp",
+      "profile_id": "recgtK8Z7eNADNtVy",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 9364,
+      "record_id": "rectxwzckhEpaL8x7",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 9370,
+      "record_id": "recU4yME6bLypn37A",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 5588,
+      "record_id": "recfY50nIzC5Kq4TZ",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 1023,
+      "record_id": "rec8okeb4bPKvt6FP",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 1076,
+      "record_id": "recsq0S1FeqDP0pZb",
+      "profile_id": "recT2rbKX3MF7cVFU",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    }
+  ]
+}

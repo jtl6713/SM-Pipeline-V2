@@ -1,0 +1,24 @@
+name: Issue 3498 real Remotion HTTP canary
+on:
+  pull_request:
+    paths:
+      - 'services/remotion-renderer/**'
+      - '.github/workflows/issue3498-remotion-http-canary.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: services/remotion-renderer
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: node --test remotion-admission-fence.test.js remotion-cleanup.test.js
+      - run: node remotion-http-canary-3498.js

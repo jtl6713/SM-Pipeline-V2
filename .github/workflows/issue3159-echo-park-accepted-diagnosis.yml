@@ -1,0 +1,145 @@
+name: Issue 3159 Echo Park accepted recovery diagnosis
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3159-echo-park-accepted-diagnosis.py'
+      - '.github/workflows/issue3159-echo-park-accepted-diagnosis.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue3159-echo-park-accepted-diagnosis.yml'
+      - 'repair/scripts/issue3159-echo-park-accepted-diagnosis.py'
+permissions:
+  contents: read
+  statuses: write
+  actions: read
+concurrency:
+  group: chicagoshining-studio-api-production-deploy
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m py_compile repair/scripts/issue3159-echo-park-accepted-diagnosis.py
+          python - <<'PY'
+          import ast,re,tempfile
+          from collections import Counter
+          from pathlib import Path
+          s=Path('repair/scripts/issue3159-echo-park-accepted-diagnosis.py').read_text()
+          tree=ast.parse(s)
+          for forbidden in ('requests.post','requests.patch','requests.put','requests.delete','update_record(','put_object(','/jobs/studio-produce/resume','synthesize_voiceover','normalize_voiceover','DELETE FROM','UPDATE producer_jobs'):
+              assert forbidden not in s
+          names={'summarize_log'}
+          assigns={'PAIR','STAGES'}
+          nodes=[n for n in tree.body if (isinstance(n,ast.FunctionDef) and n.name in names) or (isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in assigns for t in n.targets))]
+          ns={'re':re,'Counter':Counter}
+          exec(compile(ast.Module(body=nodes,type_ignores=[]),'echo_probe','exec'),ns)
+          with tempfile.TemporaryDirectory() as tmp:
+              p=Path(tmp)/'test.log'
+              assert ns['summarize_log'](p)=={'present':False,'stages':[]}
+              p.write_text('story_rearm_deferred output=recuqi61cNXruBSlf stage=normalized_duration_and_peak error_type=StoryVoiceoverError\n'
+                           'story_rearm_deferred output=recfaTw6FikZZzNg5 stage=cache_or_identity error_type=StoryVoiceoverError\n'
+                           'story_rearm_deferred output=recOther0000000000 stage=normalize error_type=StoryVoiceoverError\n'
+                           'unrelated secret text\n')
+              result=ns['summarize_log'](p)
+              assert result['present'] and len(result['stages'])==2
+              assert {x['output'] for x in result['stages']}=={11252,11253}
+              assert 'secret' not in str(result)
+          print('ECHO_ACCEPTED_DIAGNOSIS_STATIC_PASS')
+          PY
+  audit:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Protected read-only accepted job diagnosis
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        run: |
+          set -euo pipefail
+          for state in in_progress queued pending waiting requested; do
+            runs=$(curl -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs?branch=main&status=$state&per_page=100")
+            jq -e '.total_count<=100' <<<"$runs" >/dev/null
+            if jq -e --argjson own "$GITHUB_RUN_ID" 'any(.workflow_runs[]; .id!=$own and .event!="pull_request" and .name!="Push on main" and .name!="Log Commit" and .name!="Log CI parts")' <<<"$runs" >/dev/null; then
+              echo 'Competing protected operation; audit not started'
+              exit 1
+            fi
+          done
+          BASE=https://ops.chicagoshining.com
+          selected=''
+          for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null 2>&1; then selected="$candidate"; break; fi
+          done
+          test -n "$selected"
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          source=Path('repair/scripts/issue3159-echo-park-accepted-diagnosis.py')
+          sha=os.environ['GITHUB_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          expected=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue3159-echo-park-diagnosis-'+[guid]::NewGuid().ToString('N')+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'audit_python_failed'}}finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          job=''
+          for attempt in $(seq 1 36); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 202 ]]; then job=$(jq -er '.job.id' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "audit_ops_http=$code"; exit 1; }
+            sleep 5
+          done
+          test -n "$job"
+          echo "audit_job_id=$job"
+          for attempt in $(seq 1 240); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          python - <<'PY'
+          import json,re
+          from pathlib import Path
+          job=json.loads(Path('/tmp/status.json').read_text())['job']
+          lines=job.get('log','').splitlines()
+          for line in lines:
+              if re.fullmatch(r'ECHO3159_(STATE|LOG|HISTORY)=\{.*\}',line) or re.fullmatch(r'ECHO3159_ERROR=[A-Za-z_]+',line):
+                  print(line)
+          assert job['status']=='ok' and 'ECHO3159_READONLY=PASS' in lines,'echo_accepted_diagnosis_incomplete'
+          for name in ('STATE','LOG','HISTORY'):
+              assert sum(line.startswith('ECHO3159_'+name+'=') for line in lines)==1
+          state=json.loads(next(line.split('=',1)[1] for line in lines if line.startswith('ECHO3159_STATE=')))
+          assert state['request']=='recp4apT5iDDfphbh' and state['accepted_marker_present'] and state['circuit']=='closed'
+          assert {r['output'] for r in state['outputs']}=={11252,11253}
+          print('ECHO3159_READONLY=PASS')
+          PY
+      - name: Record protected evidence status
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          STATE=failure
+          if [[ "$RESULT" == success ]]; then STATE=success; fi
+          jq -nc --arg state "$STATE" --arg url "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{state:$state,context:"production/issue3159-echo-park-accepted-diagnosis",target_url:$url,description:"Echo Park accepted recovery diagnosis"}' >/tmp/media-status.json
+          curl -fsS -X POST -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/json' "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --data-binary @/tmp/media-status.json >/dev/null

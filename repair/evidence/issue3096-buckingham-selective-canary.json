@@ -1,0 +1,61 @@
+{
+  "schema": "3096-selective-gallery-canary-v1",
+  "authorization_comment": "7263301867",
+  "maximum_outputs": 5,
+  "admitted_outputs": [],
+  "candidate": {
+    "number": 10506,
+    "record_id": "recO7nabPyasvJ1bF",
+    "uuid": "6d12f01f-3e58-4fec-9482-f046ce1d05c8",
+    "profile_record_id": "recT2rbKX3MF7cVFU",
+    "profile_uuid": "3d0d5221-9e53-4513-972c-67b70963a97d",
+    "content_record_id": "recauiW6Q3pbGpBJ0",
+    "content_uuid": "87fb4c5d-967f-40a4-98b5-67e99313dce4",
+    "caption": "Catch the Buckingham Fountain spraybow in the heart of Grant Park, then come back after dark for the light-and-music show. Make it a mini adventure with a rose garden stroll and a lakefront walk to the Museum Campus for those classic skyline views. Save this for a sunny day and tag who’s coming with you!\n\n#Chicago #BuckinghamFountain #GrantPark #LakefrontTrail #MuseumCampus",
+    "approval_at": "2026-11-12T05:18:50.321Z",
+    "dispatch_at": "2026-11-12T05:18:53.619Z",
+    "dispatch_note": "held until 2026-11-22T17:30:00.000Z",
+    "original_due": "2026-11-28T09:31:00.000Z",
+    "prior_provider_scan": "provider_scan_incomplete_no_negative_proof",
+    "provider_candidate_count": 0,
+    "provider_audit_run": "46317054202",
+    "provider_job": "141516394934",
+    "fence_job": "141516394977",
+    "media_job": "141516394960",
+    "verified_at": "2026-11-29T22:21:33.748Z",
+    "slides": [
+      {
+        "id": "recvDv1UuWM0kSLHa",
+        "family": "recmwsYKWVMUZfymm",
+        "drive": "1ZtDOGKsQKM6IkBjO8Wl4Qqsp31hj09SC",
+        "sha256": "76fb30561410ce59dd315795af48c3be106baba3d56eae0724ec56aeeb8d6c5e",
+        "bytes": 294179,
+        "url": "https://media.chicagoshining.com/studio/previews/lettered/recO7nabPyasvJ1bF/0.jpg"
+      },
+      {
+        "id": "recYC8C0whU5wflFf",
+        "family": "recEhz7nFUBAQIpOE",
+        "drive": "1y4O3YbTxAYQKOZhOcsJ5XDWfUwagEszD",
+        "sha256": "203d697014e6310130f793a63b29946bd8034abcd8d79c74f1b9cc2df6cd1f3b",
+        "bytes": 272461,
+        "url": "https://media.chicagoshining.com/studio/previews/lettered/recO7nabPyasvJ1bF/1.jpg"
+      },
+      {
+        "id": "rec7EO3j6CdBhpSfY",
+        "family": "recKg1cthrcQir1AN",
+        "drive": "1OXD91-GK05j7YL41uwUa1WJxUB223Wkk",
+        "sha256": "ae378d06c3a53ae4d4a9607686185b345891958fc30c615e5d423a9f5b28c59b",
+        "bytes": 335696,
+        "url": "https://media.chicagoshining.com/studio/previews/lettered/recO7nabPyasvJ1bF/2.jpg"
+      },
+      {
+        "id": "rect5OUlUm4y3aoj0",
+        "family": "recwxNyj5eSLBuuB5",
+        "drive": "1OJdAUNfBk5s-rEo9TikJMTKJrB5XcqYP",
+        "sha256": "538767f3f399b52714f98f272d67524650742c353ec9daf8d88720e06352d3fa",
+        "bytes": 219004,
+        "url": "https://media.chicagoshining.com/studio/previews/lettered/recO7nabPyasvJ1bF/3.jpg"
+      }
+    ]
+  }
+}

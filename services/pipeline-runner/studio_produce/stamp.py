@@ -426,6 +426,7 @@ def directive_yes(value: Any) -> bool:
 
 def output_effective(output: dict[str, Any], request: dict[str, Any], parent: dict[str, Any] | None) -> dict[str, Any]:
     voiceover_mode = field_str(output, "Studio_Effective_Voiceover_Mode") or field_str(request, "Voiceover_Mode") or "Yes"
+    story = (field_str(output,"Studio_Output_Type") or field_str(output,"Output_Type")) in STORY_OUTPUT_TYPES
     # Duration fields can be stale after P2 remasures or joins timed-script
     # segments into the final continuous MP3. A shorter cached "effective" value
     # must never truncate the actual narration. Preserve any intentional longer
@@ -433,8 +434,8 @@ def output_effective(output: dict[str, Any], request: dict[str, Any], parent: di
     duration_candidates = []
     for raw in (
         field(output, "Studio_Effective_Voiceover_Duration_Seconds"),
-        field(parent or {}, "Voiceover_Duration_Seconds"),
-        field(request, "Voiceover_Duration_Seconds"),
+        None if story else field(parent or {}, "Voiceover_Duration_Seconds"),
+        None if story else field(request, "Voiceover_Duration_Seconds"),
     ):
         try:
             value = float(raw or 0)
@@ -443,7 +444,7 @@ def output_effective(output: dict[str, Any], request: dict[str, Any], parent: di
         if value > 0:
             duration_candidates.append(value)
     voiceover_duration = max(duration_candidates, default=0)
-    if directive_yes(voiceover_mode) and field_str(parent or {}, "Voiceover_URL"):
+    if not story and directive_yes(voiceover_mode) and field_str(parent or {}, "Voiceover_URL"):
         probed = measured_voiceover_seconds(output, parent, probe=True) or 0
         try:
             probed_n = float(probed or 0)
@@ -724,6 +725,10 @@ def assign_clip_frames(
             total = sum(frames)
             if voice_n > 0:
                 required = max(1, math.ceil(voice_n * FPS))
+                # Worker R4 admission requires 100 ms of narration headroom.
+                # Only add it to a final still, never lengthen a video source.
+                if directive_yes(effective.get("voiceover_mode")) and kinds[-1] != "video":
+                    required += math.ceil(0.1 * FPS)
                 if required > total:
                     frames[-1] += required - total
                     total = required
@@ -748,7 +753,9 @@ def assign_clip_frames(
             for position, index in enumerate(photo_indexes):
                 frames[index] = allocated[position]
             total = sum(frames)
-            required = max(1, math.ceil(voice_n * FPS))
+            # Preserve the allocation of spoken scenes and add only the
+            # minimum R4 admission headroom to the final still.
+            required = max(1, math.ceil(voice_n * FPS)) + math.ceil(0.1 * FPS)
             if required > total and photo_indexes:
                 frames[photo_indexes[-1]] += required - total
                 total = required
@@ -1585,9 +1592,11 @@ def stamp_fields(
         "Clip_1_Duration_Frames": int(clips[0].get("durationFrames") or per or 0) if clips else 0,
         "Clip_2_Duration_Frames": int(clips[1].get("durationFrames") or per or 0) if len(clips) > 1 else 0,
         "Clip_3_Duration_Frames": int(clips[2].get("durationFrames") or per or 0) if len(clips) > 2 else 0,
-        "Voiceover_URL": field_str(parent or {}, "Voiceover_URL") or None if (
-            directive_yes(package.get("effective", {}).get("voiceover_mode")) and not package.get("story")
-        ) else None,
+        "Voiceover_URL": (
+            (field_str(existing or {}, "Voiceover_URL") or None)
+            if package.get("story")
+            else (field_str(parent or {}, "Voiceover_URL") or None)
+        ) if directive_yes(package.get("effective", {}).get("voiceover_mode")) else None,
         "Music_URL": package.get("effective", {}).get("music_url") or None,
         "Preferred_Music_URL": package.get("effective", {}).get("music_url") or None,
         # Keep background music below narration. This is 60% of the prior 1.0 mix.
@@ -1679,8 +1688,24 @@ def stamp_fields(
         })
         return fields
     if native:
+        from studio_produce.native_gallery import meta_gallery, AUTHORITY
+        selection = parse_json(field({"fields":{"Selected_Assets_JSON":package.get("selected_assets_json")}}, "Selected_Assets_JSON"), {}) or {}
+        # The selected platform variant is authoritative for owned native stills.
+        # Persist its ratio on the output itself; Creative GET reads this typed
+        # field, not the manifest's ratio (#2873 TikTok 19-photo regression).
+        ratio = str(package.get("ratio") or "").strip()
+        if (selection.get("authority") == AUTHORITY
+                and ratio in {"9:16", "4:5", "1:1", "16:9"}
+                and selection.get("aspect_ratio") == ratio
+                and clips and len(clips) == package.get("clip_count")
+                and all(c.get("aspect_ratio") == ratio and c.get("media_kind") == "photo" for c in clips)
+                and not field_str(existing_record, "Aspect_Ratio")):
+            fields["Aspect_Ratio"] = ratio
+        needs_links = (selection.get("authority") == AUTHORITY and meta_gallery(
+            package.get("effective", {}).get("platform"), package.get("effective", {}).get("output_type"),
+            field_str(existing_record, "Platform_Output_Type")))
         fields.update({
-            "Output_Status": "Ready for Review",
+            "Output_Status": "In Production" if needs_links else "Ready for Review",
             "Render_Status": "Native Photo Route",
             "Asset_Selection_Status": None,
             "Studio_Preview_URL": clips[0]["url"] if clips else None,

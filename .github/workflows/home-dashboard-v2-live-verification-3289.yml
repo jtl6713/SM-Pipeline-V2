@@ -1,0 +1,119 @@
+name: Verify live graphical Home dashboard (read only)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/home-dashboard-v2-live-verification-3289.yml']
+permissions:
+  contents: read
+concurrency:
+  group: home-dashboard-v2-live-verification-3289
+  cancel-in-progress: false
+jobs:
+  readonly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Verify live graph, legacy table and drilldown parity (GET only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          WORKER="studio-home-v2-audit-$GITHUB_RUN_ID"
+          http=$(curl -sS --max-time 20 -o /tmp/exists.json -w '%{http_code}' -H "$AUTH" "$ROOT/workers/scripts/$WORKER/settings" || true)
+          test "$http" = 404 || { echo "worker already exists, refusing overwrite"; exit 3; }
+          OWNED=0
+          cleanup() {
+            if [[ "$OWNED" = 1 ]]; then
+              curl -sS --max-time 20 -X DELETE -H "$AUTH" "$ROOT/workers/scripts/$WORKER" -o /dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+          TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::$TOKEN"
+          cat >/tmp/audit.mjs <<'JS'
+          export default {
+            async fetch(request, env) {
+              const headers={"Cache-Control":"no-store"};
+              if (new URL(request.url).pathname !== "/inventory" || request.method !== "GET")
+                return new Response("not found",{status:404,headers});
+              if (request.headers.get("Authorization") !== "Bearer "+env.AUDIT_TOKEN)
+                return new Response("unauthorized",{status:401,headers});
+              const read=async(path,authorized=true)=>{
+                const h={"Origin":"https://studio.chicagoshining.com","Accept":"application/json"};
+                if(authorized)h["Cf-Access-Authenticated-User-Email"]="joseph.t.logan@gmail.com";
+                const res=await env.STUDIO_API.fetch(new Request("https://studio.chicagoshining.com"+path,{method:"GET",headers:h}));
+                const data=await res.json().catch(()=>({}));
+                return {http:res.status,data};
+              };
+              const v2="/api/profiles/overview/v2", checks={}, discrepancies=[];
+              const report=(extra={})=>Response.json({ok:Object.values(checks).every(Boolean)&&discrepancies.length===0,strictly_readonly:true,checks,discrepancies,...extra},{headers});
+              try {
+                const unauth=await read(v2,false);
+                checks.unauthorized_denied=[401,403].includes(unauth.http);
+                const legacy=await read("/api/profiles/overview");
+                const graph=await read(v2);
+                const rows=legacy.data.records, g=graph.data;
+                checks.legacy_four_profiles=legacy.http===200&&legacy.data.ok===true&&Array.isArray(rows)&&rows.length===4;
+                checks.graph_supabase=graph.http===200&&g.ok===true&&g.source==="supabase"&&Array.isArray(g.panels)&&Array.isArray(g.profiles)&&g.profiles.length===4&&typeof g.generation==="string";
+                if(!checks.graph_supabase||!checks.legacy_four_profiles)return report({legacy_http:legacy.http,graph_http:graph.http});
+                const points=new Map(), panels=new Map(g.panels.map(p=>[p.id,p]));
+                checks.six_core_panels=["ideas","production","factory","publishing","upcoming","attention"].every(id=>panels.has(id));
+                for(const p of g.panels){
+                  if(p.kind==="donut"&&(!Array.isArray(p.segments)||p.segments.reduce((n,s)=>n+s.count,0)!==p.total.count))discrepancies.push({panel:p.id,reason:"partition_mismatch"});
+                  for(const x of [p.total,...(p.segments||[]),...(p.points||[]),...(p.extras||[]),...(p.days||[]).flatMap(d=>[d.total,...d.segments])].filter(Boolean)){
+                    if(x.count===null){if(x.drilldown)discrepancies.push({panel:p.id,reason:"unknown_drillable"});continue;}
+                    if(!Number.isSafeInteger(x.count)||x.count<0||!x.drilldown||x.drilldown.snapshotGeneration!==g.generation||points.has(x.drilldown.metricId)){discrepancies.push({panel:p.id,reason:"invalid_metric"});continue;}
+                    points.set(x.drilldown.metricId,x);
+                  }
+                }
+                const pairs=[["ideas.total","ideas"],["production.total","production"],["factory.approval","approval"],["publishing.legacy","approved_unpublished"],["attention.past_due","approved_past_due"],["attention.no_date","approved_missing_date"],["attention.failed","failed"],["attention.manual","manual"]];
+                const parity=[];
+                for(const [metric,field] of pairs){
+                  const value=points.get(metric)?.count;
+                  if(!rows.every(r=>Number.isSafeInteger(r[field])&&r[field]>=0)){discrepancies.push({metric,reason:"legacy_count_unavailable"});continue;}
+                  const expected=rows.reduce((n,r)=>n+r[field],0);
+                  parity.push({metric,graph:value??null,table:expected});
+                  if(value!==expected)discrepancies.push({metric,reason:"table_count_mismatch",graph:value??null,table:expected});
+                }
+                const upcoming=panels.get("upcoming")?.days?.[0]?.total?.drilldown?.metricId;
+                const sample=["ideas.total","production.total","factory.approval","publishing.total","attention.total",upcoming];
+                const drawer=[];
+                for(const metric of sample){
+                  if(!metric||!points.has(metric)){discrepancies.push({reason:"missing_sample_metric"});continue;}
+                  const x=points.get(metric), q=new URLSearchParams({generation:g.generation,metric,limit:"2"});
+                  const r=await read(v2+"/records?"+q.toString());
+                  const records=r.data.records;
+                  const valid=r.http===200&&r.data.ok===true&&r.data.generation===g.generation&&r.data.total===x.count&&Array.isArray(records)&&records.length===Math.min(2,x.count)&&new Set(records.map(y=>y.id)).size===records.length&&records.every(y=>y.entity===x.drilldown.entity&&g.profiles.some(p=>p.id===y.profileId));
+                  drawer.push({metric,http:r.http,expected:x.count,returned:r.data.total??null,valid});
+                  if(!valid)discrepancies.push({metric,reason:"drawer_parity_failed",http:r.http});
+                }
+                const invalid=await read(v2+"?profile=rec00000000000000");
+                checks.outside_profile_denied=invalid.http===403;
+                return report({legacy_http:legacy.http,graph_http:graph.http,legacy_snapshot:legacy.data.snapshot_at||null,graph_observed_at:g.observedAt,legacy_stale:legacy.data.stale??null,parity,drawer,metric_count:points.size});
+              } catch(error){checks.probe_completed=false;return report({error:"read_only_probe_failed"});}
+            }
+          };
+          JS
+          cat >/tmp/meta.json <<EOF
+          {"main_module":"worker.mjs","compatibility_date":"2026-10-01","bindings":[{"type":"service","name":"STUDIO_API","service":"chicagoshining-studio-api"},{"type":"plain_text","name":"AUDIT_TOKEN","text":"$TOKEN"}]}
+          EOF
+          PUT=$(curl -sS --max-time 35 -o /tmp/upload.json -w '%{http_code}' -X PUT "$ROOT/workers/scripts/$WORKER/content" -H "$AUTH" -F 'metadata=@/tmp/meta.json;type=application/json' -F 'worker.mjs=@/tmp/audit.mjs;type=application/javascript+module;filename=worker.mjs')
+          [[ "$PUT" =~ ^2[0-9][0-9]$ ]] && jq -e '.success==true' /tmp/upload.json >/dev/null || { echo "Worker installation rejected http=$PUT"; exit 4; }
+          OWNED=1
+          curl -fsS --max-time 25 -X POST -H "$AUTH" -H 'Content-Type: application/json' "$ROOT/workers/scripts/$WORKER/subdomain" --data '{"enabled":true,"previews_enabled":false}' >/tmp/sub.json
+          jq -e '.success==true' /tmp/sub.json >/dev/null
+          SUBDOMAIN=$(curl -fsS --max-time 20 -H "$AUTH" "$ROOT/workers/subdomain" | jq -er '.result.subdomain')
+          http=000
+          for i in $(seq 1 12); do
+            http=$(curl -sS --max-time 70 -o /tmp/result.json -w '%{http_code}' "https://$WORKER.$SUBDOMAIN.workers.dev/inventory" -H "Authorization: Bearer $TOKEN" || true)
+            if [[ "$http" == 200 ]] && jq -e 'has("strictly_readonly")' /tmp/result.json >/dev/null; then break; fi
+            if [[ "$http" == 409 ]]; then break; fi
+            sleep 4
+          done
+          jq -c '{ok,strictly_readonly,checks,discrepancies,legacy_http,graph_http,legacy_snapshot,graph_observed_at,legacy_stale,parity,drawer,metric_count}' /tmp/result.json || true
+          [[ "$http" == 200 ]] && jq -e '.ok==true and .strictly_readonly==true' /tmp/result.json >/dev/null

@@ -1,0 +1,46 @@
+name: Issue 3159 independent qualification catch-up contract
+on:
+  pull_request:
+    paths:
+      - 'services/pipeline-runner/studio_produce/predue_watchdog.py'
+      - 'services/pipeline-runner/tests/test_predue_watchdog_3159.py'
+      - 'services/pipeline-runner/app.py'
+      - 'repair/scripts/issue3159-predue-evidence.py'
+      - 'deploy/local-services/Deploy-SMService.ps1'
+      - '.github/workflows/issue3159-local-qualification-catchup.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify same bounded qualification and reserved local execution identity
+        run: |
+          python -m py_compile repair/scripts/issue3159-predue-evidence.py services/pipeline-runner/studio_produce/predue_watchdog.py
+          python repair/scripts/issue3159-predue-evidence.py --core repair/scripts/issue3096-historical-qualify.py --self-test
+          PYTHONPATH=services/pipeline-runner python -m unittest discover -s services/pipeline-runner/tests -p test_predue_watchdog_3159.py
+      - name: Verify exact deployment package source and shared lease ordering
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          s=Path('repair/scripts/issue3159-predue-evidence.py').read_text()
+          assert s.count('with resource_slot("recovery_media_stage"')==1
+          assert s.index('with resource_slot("recovery_media_stage"')<s.index('decision=catchup_decision')<s.index("record_heartbeat(q,args,observed,'started')")<s.index('changed=q.request("rpc/studio_3159_predue_qualify"')
+          d=Path('deploy/local-services/Deploy-SMService.ps1').read_text()
+          assert d.index('$QualificationDir = Join-Path $SourceRoot')<d.index('$SourceFiles = @(Get-DeployableSourceFiles')
+          assert 'Get-FileHash -LiteralPath $OutputFile -Algorithm SHA256' in d
+          assert '$ResolvedCommit;qualification_enabled=' in d
+          assert 'source-manifest.json' in d
+          PY
+      - name: Parse protected deployment script
+        shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'deploy/local-services/Deploy-SMService.ps1'),[ref]$tokens,[ref]$errors)
+          if ($errors.Count) { throw 'deployment_script_parse_invalid' }

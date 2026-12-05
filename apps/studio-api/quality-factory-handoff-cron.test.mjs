@@ -127,3 +127,125 @@ test("newly Submitted, still-active promotion is not a false failure",async()=>{
   assert.equal(result.finding_count,1,"advisory content owner pending, not an auto repair");
   assert.equal(result.publish_actions,0);
 });
+
+test("scheduled repair is opt-in, exact-ID, signature matched and at most one per tick",async()=>{
+  const contentId="11111111-1111-4111-8111-111111111111";
+  const rec="recFHzU0h4f4mjgrj";
+  const pr={airtable_record_id:"recR4EQcshFZ4fNL0",promoted_content_item_id:contentId,
+    request_status:"Promoted",output_plan:{items:[{platform:"TikTok",output_type:"Multi-Photo"}]},
+    production_job:{step:"done"}};
+  const candidate={airtable_record_id:rec,content_item_id:contentId,content_profile_id:"profile",
+    output_number:12345,platform:"TikTok",studio_output_type:"Multi-Photo",render_status:"Native Photo Route",
+    output_status:"Ready for Review",review_status:"Review Sent",publish_status:"Not Ready",
+    auto_publish_enabled:false,do_not_publish:false,tiktok_draft_status:"Waiting for Schedule",
+    selected_clip_count:3,output_caption:"Verified media",
+    studio_preview_url:"https://media.chicagoshining.com/a.jpg",
+    thumbnail_url:"https://media.chicagoshining.com/a.jpg"};
+  const read=async path=>path.startsWith("production_requests?")?[pr]:[candidate];
+  let actions=0;
+  const repair=async report=>{
+    actions++;assert.equal(report.findings.length,1);assert.equal(report.findings[0].record_id,rec);
+    return {status:"repaired"};
+  };
+  await runQualityFactoryHandoffCron({read,repair});
+  await runQualityFactoryHandoffCron({read,repair,canaryRecordId:"recNotTheTargetABC"});
+  assert.equal(actions,0);
+  const receipt=await runQualityFactoryHandoffCron({read,repair,canaryRecordId:rec});
+  assert.equal(actions,1);
+  assert.equal(receipt.repair.status,"repaired");
+  assert.equal(receipt.repair.approval_actions,0);
+  assert.equal(receipt.repair.schedule_actions,0);
+  assert.equal(receipt.repair.publish_actions,0);
+  const uncertain=await runQualityFactoryHandoffCron({read,canaryRecordId:rec,repair:async()=>{throw Error("uncertain")}});
+  assert.equal(uncertain.repair.status,"unverified");
+  assert.equal(uncertain.repair.reason,"repair_requires_reconciliation");
+});
+
+test("older exact production canary is detected even outside recent plans",async()=>{
+  const rec="rec8I104V9gQmiOxf";
+  const candidate={airtable_record_id:rec,output_number:10857,
+    content_item_id:"11111111-1111-4111-8111-111111111111",
+    platform:"TikTok",studio_output_type:"Multi-Photo",render_status:"Native Photo Route",
+    output_status:"Ready for Review",review_status:"Review Sent",publish_status:"Not Ready",
+    auto_publish_enabled:false,do_not_publish:false,tiktok_draft_status:"Waiting for Schedule"};
+  const calls=[];
+  let dispatched=0;
+  const result=await runQualityFactoryHandoffCron({
+    canaryRecordId:rec,
+    read:async path=>{
+      calls.push(path);
+      if(path.startsWith("production_requests?"))return [];
+      assert.match(path,/^platform_outputs\?airtable_record_id=eq\.rec8I104V9gQmiOxf&/);
+      assert.match(path,/&limit=2$/);
+      return [candidate];
+    },
+    repair:async report=>{
+      dispatched++;
+      assert.equal(report.findings.length,1);
+      assert.equal(report.findings[0].output_id,10857);
+      assert.equal(report.findings[0].reason,"stale_tiktok_waiting_schedule_blocks_review");
+      // Current real record is missing protected variant proof; this fixture
+      // confirms detection and dispatch, not a successful production mutation.
+      return {status:"skipped",reason:"missing_protected_exact_variant_receipt"};
+    }
+  });
+  assert.equal(calls.length,2);
+  assert.equal(dispatched,1);
+  assert.equal(result.repair.status,"skipped");
+  assert.equal(result.repair.output_id,10857);
+  for(const rows of [null,[candidate,candidate],[{...candidate,scheduled_post_date:"2026-12-01"}],
+    [{...candidate,test_run_id:"synthetic"}],[{...candidate,airtable_record_id:"recOther00000000"}]]){
+    const blocked=await runQualityFactoryHandoffCron({
+      canaryRecordId:rec,
+      read:async path=>path.startsWith("production_requests?")?[]:rows,
+      repair:async()=>{throw Error("must never dispatch");}
+    });
+    assert.notEqual(blocked.repair.reason,"repair_requires_reconciliation");
+    assert.notEqual(blocked.repair.status,"repaired");
+  }
+});
+
+
+test("exact canary publishes classified admission refusal without raw diagnostic data",async()=>{
+ const rec="rec8I104V9gQmiOxf";
+ const row={airtable_record_id:rec,output_number:10857,content_item_id:"11111111-1111-4111-8111-111111111111",platform:"TikTok",studio_output_type:"Multi-Photo",render_status:"Native Photo Route",output_status:"Ready for Review",review_status:"Review Sent",publish_status:"Not Ready",auto_publish_enabled:false,do_not_publish:false,tiktok_draft_status:"Waiting for Schedule"};
+ for(const [reason,code,want,status] of [["capacity_or_circuit",429,"capacity_or_circuit",429],["broker_auth_denied",401,"broker_auth_denied",401],["untrusted diagnostic",1000,"unknown",null]]){
+   const result=await runQualityFactoryHandoffCron({canaryRecordId:rec,read:async path=>path.startsWith("production_requests?")?[]:[row],
+    repair:async()=>({status:"skipped",reason:"shared_admission_denied",admission_reason:reason,admission_http_status:code,private_data:"never expose"})});
+   assert.equal(result.repair.admission_reason,want);
+   assert.equal(result.repair.admission_http_status,status);
+   assert.equal(result.repair.approval_actions,0);
+   assert.equal(result.repair.schedule_actions,0);
+   assert.equal(result.repair.publish_actions,0);
+   assert.ok(!JSON.stringify(result).includes("never expose"));
+ }
+});
+
+
+test("2853 scheduled scans include older escalated production without widening the query budget",async()=>{
+  const contentId="11111111-1111-4111-8111-111111111111";
+  const pr={airtable_record_id:"recR4EQcshFZ4fNL0",promoted_content_item_id:contentId,
+    request_status:"Promoted",production_job:{step:"escalated"},output_plan:{items:[
+      {platform:"Facebook",output_type:"Story"},
+    ]}};
+  const row={airtable_record_id:"recGIBxhrpFsFmOId",output_number:11399,content_item_id:contentId,
+    content_profile_id:"22222222-2222-4222-8222-222222222222",platform:"Facebook",studio_output_type:"Story",
+    output_status:"In Production",render_status:"Failed",publish_status:"Not Ready",review_status:null,
+    scheduled_post_date:"2026-12-23T00:33:00Z",production_approved_at:"2026-11-26T05:38:49Z",
+    auto_publish_enabled:false,do_not_publish:false};
+  for(const [minute,order] of [[7,"asc"],[37,"asc"],[17,"desc"],[47,"desc"]]){
+    const urls=[],logs=[];
+    const receipt=await runQualityFactoryHandoffCron({minute,read:async path=>{
+      urls.push(path);
+      return path.startsWith("production_requests?")?[pr]:[row];
+    },logger:value=>logs.push(value)});
+    assert.equal(urls.length,2);
+    assert.match(urls[0],/production_job->>step=in\.\(blocked,failed,error,escalated\)/);
+    assert.ok(urls[0].includes("order=updated_at."+order+",id.asc"));
+    assert.equal(receipt.repair_required,1);
+    assert.equal(receipt.finding_count,2);
+    assert.equal(receipt.approval_actions,0);
+    assert.equal(receipt.publish_actions,0);
+    assert.deepEqual(logs,[receipt]);
+  }
+});

@@ -211,3 +211,83 @@ def test_ig_guarded_recovery_audit_failure_prevents_mutation():
             recover_under_fence=lambda *_a, **_k: (_ for _ in ()).throw(
                 AssertionError("should not mutate")),
         )
+
+
+def _stalled_crop_fixture(**overrides):
+    return {
+        "request_id": "recWBnwtDCy49LTxv", "request_status": "Draft",
+        "master_status": "Ready", "plan_status": "Ready",
+        "master_count": 19, "confirmed_master_count": 19,
+        "ready_crops": 10, "target_crops": 38, "pending_crops": 28,
+        "pending_attempted_count": 0,
+        "last_pending_change_utc": "2026-11-22T12:48:04Z",
+        "now_utc": "2026-11-24T17:41:11Z",
+        **overrides,
+    }
+
+
+def test_stalled_pending_crop_signature_matches_pilsen_without_granting_write_authority():
+    from quality_agent.signatures import detect_stalled_pending_crops
+    result = detect_stalled_pending_crops(**_stalled_crop_fixture())
+    assert result["id"] == "QA-PRODUCTION-STALLED-PENDING-CROPS-v1"
+    assert result["pending_unattempted_crops"] == 28
+    assert result["action"] == "verify_and_drain_exact_existing_crop_queue"
+    assert result["auto_repair_safe"] is False
+    assert "governor_and_database_admission" in result["requires"]
+
+
+def test_stalled_pending_crop_signature_excludes_incomplete_or_active_cases():
+    from quality_agent.signatures import detect_stalled_pending_crops
+    for change in (
+        {"confirmed_master_count": 18}, {"plan_status": "Needs Plan"},
+        {"ready_crops": 38, "pending_crops": 0}, {"pending_crops": 27},
+        {"pending_attempted_count": 29}, {"request_status": "Cancelled"},
+        {"test_run_id": "test-only"}, {"last_pending_change_utc": "2026-11-24T17:40:00Z"},
+        {"last_pending_change_utc": "2026-11-22T12:48:04"},
+        {"last_pending_change_utc": "invalid"},
+    ):
+        assert detect_stalled_pending_crops(**_stalled_crop_fixture(**change)) is None
+
+
+def test_creative_image_warning_is_advisory_and_deduplicated():
+    from quality_agent.signatures import creative_image_advisory
+    result = creative_image_advisory(evidence=["Possible Wicker Park image in Pilsen package",
+                                              "Possible Wicker Park image in Pilsen package", " "])
+    assert result["severity"] == "warning"
+    assert result["blocks_approval"] is False
+    assert result["title"] == "Potential incorrect images identified"
+    assert result["action"] == "return_to_production_for_refinement"
+    assert len(result["notes"]) == 1
+    assert creative_image_advisory(evidence=[]) is None
+
+def test_stalled_pending_crop_signature_includes_abandoned_attempts():
+    from quality_agent.signatures import detect_stalled_pending_crops
+    result=detect_stalled_pending_crops(**_stalled_crop_fixture(pending_attempted_count=7))
+    assert result["pending_attempted_crops"]==7
+    assert result["pending_unattempted_crops"]==21
+    assert result["auto_repair_safe"] is False
+
+
+def test_crop_stall_two_minute_boundary_for_partial_buckingham_batch():
+    from quality_agent.signatures import PENDING_CROP_STALL_SECONDS, detect_stalled_pending_crops
+    assert PENDING_CROP_STALL_SECONDS == 120
+    base = _stalled_crop_fixture(
+        request_id="recWni5UcEHcq7mdX", master_count=5, confirmed_master_count=5,
+        ready_crops=5, target_crops=6, pending_crops=1, pending_attempted_count=0,
+        last_pending_change_utc="2026-11-25T02:46:47Z",
+    )
+    assert detect_stalled_pending_crops(**{**base, "now_utc": "2026-11-25T02:48:46Z"}) is None
+    result = detect_stalled_pending_crops(**{**base, "now_utc": "2026-11-25T02:48:47Z"})
+    assert result["age_seconds"] == 120
+    assert result["pending_unattempted_crops"] == 1
+    assert result["auto_repair_safe"] is False
+    assert "no_live_or_ambiguous_transfer_claim" in result["requires"]
+    assert "governor_and_database_admission" in result["requires"]
+    assert detect_stalled_pending_crops(**{**base, "now_utc": "2026-11-25T02:49:00Z",
+        "last_pending_change_utc": "2026-11-25T02:48:50Z"}) is None
+    assert detect_stalled_pending_crops(**{**base, "now_utc": "2026-11-25T02:50:00Z",
+        "ready_crops": 6, "pending_crops": 0}) is None
+    result = detect_stalled_pending_crops(**{**base, "now_utc": "2026-11-25T02:48:47Z",
+        "pending_attempted_count": 1})
+    assert result["pending_attempted_crops"] == 1
+    assert result["auto_repair_safe"] is False

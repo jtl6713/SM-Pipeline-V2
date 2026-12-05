@@ -1,0 +1,87 @@
+name: Issue 3373 exact Drive intake recovery
+on:
+  pull_request:
+    paths: ['repair/scripts/issue3373-intake-recovery.py', '.github/workflows/issue3373-intake-recovery.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue3373-intake-recovery.py', '.github/workflows/issue3373-intake-recovery.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3373-exact-intake
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 -m py_compile repair/scripts/issue3373-intake-recovery.py
+  recover:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Authenticate existing Ops runner and submit one bounded intake recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://ops.chicagoshining.com"
+          selected=""
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+              selected="$candidate"; break
+            fi
+          done
+          test -n "$selected"
+          echo "::add-mask::$selected"
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          commit = os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[0-9a-f]{40}", commit)
+          path = "repair/scripts/issue3373-intake-recovery.py"
+          src = Path(path).read_bytes()
+          digest = hashlib.sha256(src).hexdigest()
+          url = f"https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{path}"
+          command=("$ErrorActionPreference='Stop';"
+            "$tmp=Join-Path $env:TEMP ('issue3373-intake-'+[guid]::NewGuid()+'.py');"
+            f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
+            f"if((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'diagnostic_hash_mismatch'}};"
+            "try{& python $tmp;if($LASTEXITCODE -ne 0){throw 'intake_not_verified'}}"
+            "finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}")
+          assert len(command)<8000
+          Path('/tmp/request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          # Never retry an ambiguous mutation submission.
+          code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+          echo "ops_submit_http=$code"
+          [[ "$code" == 200 || "$code" == 202 ]]
+          job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+          for tick in $(seq 1 100); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status // empty' /tmp/status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then
+              jq -r '.job.log // ""' /tmp/status.json | grep '^INTAKE3373_' | tee /tmp/3373-evidence.txt || true
+              test "$state" == ok
+              grep -q '^INTAKE3373_PASS=' /tmp/3373-evidence.txt
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'intake_recovery_not_confirmed'
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue3373-intake-evidence
+          path: /tmp/3373-evidence.txt
+          retention-days: 7
+          if-no-files-found: warn

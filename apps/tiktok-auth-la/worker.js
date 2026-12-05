@@ -23,7 +23,7 @@
  *   is retained without changing the TTD1 request contract.
  */
 
-const WORKER_VERSION = "v5.1-tiktok-caption-diagnostics";
+const WORKER_VERSION = "v5.2-la-draft-error-boundary";
 const PIPELINE_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 
 const REDIRECT_URI =
@@ -223,7 +223,7 @@ export default {
         url.pathname === "/tiktok/draft/photo/init"
       ) {
         await requirePipelineSecret(request, env);
-        return initializePhotoDraft(request, env);
+        return await initializePhotoDraft(request, env);
       }
 
       if (
@@ -231,7 +231,7 @@ export default {
         url.pathname === "/tiktok/draft/video/init"
       ) {
         await requirePipelineSecret(request, env);
-        return initializeVideoDraft(request, env);
+        return await initializeVideoDraft(request, env);
       }
 
       if (
@@ -239,7 +239,7 @@ export default {
         url.pathname === "/tiktok/draft/status"
       ) {
         await requirePipelineSecret(request, env);
-        return getDraftStatus(request, env);
+        return await getDraftStatus(request, env);
       }
 
       if (
@@ -277,9 +277,9 @@ export default {
       console.error(error);
 
       const status =
-        error instanceof HttpError
+        error instanceof HttpError && error.status >= 400 && error.status <= 599
           ? error.status
-          : 500;
+          : 502;
 
       return json(
         {
@@ -1309,6 +1309,10 @@ async function publicStatus(env) {
         tokens?.refresh_token,
       ),
 
+    // Inbox MEDIA_UPLOAD requires upload authorization, not direct publish or analytics.
+    inbox_draft_scopes_granted:
+      ["user.info.basic", "video.upload"].every((scope) => scopes.includes(scope)),
+
     required_scopes_granted:
       [
         "user.info.basic",
@@ -1878,7 +1882,7 @@ async function initializeDraftRequest(
       tiktokLogId(result);
 
     throw new HttpError(
-      response.status || 400,
+      response.ok ? 400 : response.status,
       [
         `TikTok ${label} failed [${errorCode || "unknown"}]`,
         errorMessage,
@@ -3028,7 +3032,7 @@ async function parseJsonResponse(
       : {};
   } catch {
     throw new HttpError(
-      response.status || 502,
+      response.ok ? 502 : response.status,
       `TikTok returned a non-JSON response: ${text.slice(0, 500)}`,
     );
   }

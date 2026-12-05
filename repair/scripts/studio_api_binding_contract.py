@@ -84,6 +84,9 @@ OPTIONAL_BINDINGS = {
     # Scoped atomic scheduling allowlist; deployment verifies the exact value
     # against the explicitly confirmed single-lane activation input.
     "STUDIO_SCHEDULE_RESERVATION_LANE_ALLOWLIST": "plain_text",
+    # Historical MAE remains governed by the reviewed release manifest; this
+    # allows only the exact binding type, not activation or arbitrary flags.
+    "STUDIO_3096_HISTORICAL_MAE_ENABLED": "plain_text",
     # Exact, disabled-by-default Chicago review pilot bindings deployed as
     # Cloudflare secret_text; no arbitrary new binding names or types allowed.
     "RENDERING_REVIEW_ATTEMPT_COMMIT_ENABLED": "secret_text",
@@ -371,3 +374,43 @@ def assert_global_factory_binding_tuple(plain, label, allow_absent=False):
             if found == expected:
                 return stage
     raise SystemExit(f"{label}: unrecognized global Factory binding tuple")
+
+
+def historical_mae_manifest_values(manifest):
+    """Exact reviewed release flag, independent of binding type acceptance."""
+    if (not isinstance(manifest, dict)
+            or manifest.get("schema") != "3096-historical-mae-release-v1"
+            or manifest.get("authorization_comment") != "7264651050"
+            or type(manifest.get("enabled")) is not bool):
+        raise SystemExit("Historical MAE release manifest invalid")
+    return {"STUDIO_3096_HISTORICAL_MAE_ENABLED": "true" if manifest["enabled"] else "false"}
+
+
+def validate_mae_profile_wave_release(manifest, source):
+    """Exact source-controlled #3159 trial, without consuming a Worker binding."""
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema", "authorization_comment", "enabled"}
+            or manifest.get("schema") != "3159-mae-profile-wave-trial-v1"
+            or manifest.get("authorization_comment") != "7319929759"
+            or type(manifest.get("enabled")) is not bool):
+        raise SystemExit("MAE profile wave trial manifest invalid")
+    enabled = manifest["enabled"]
+    state = "on" if enabled else "off"
+    expected = ('export const MAE_PROFILE_WAVE_RELEASE = Object.freeze({enabled:'
+                + str(enabled).lower() + ',marker:"3159-mae-profile-wave-trial-' + state + '-v1"});')
+    if source.splitlines().count(expected) != 1:
+        raise SystemExit("MAE profile wave source and manifest disagree")
+    return enabled
+
+
+def validate_idea_mode_release(manifest, source):
+    """Match the reviewed source release without allocating a Worker binding."""
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema", "enabled"}
+            or manifest.get("schema") != "3334-existing-idea-mode-v1"
+            or type(manifest.get("enabled")) is not bool):
+        raise SystemExit("Existing Idea mode release manifest invalid")
+    expected = "export const EXISTING_IDEA_MODE_RELEASE = " + ("true" if manifest["enabled"] else "false") + ";"
+    if source.splitlines().count(expected) != 1:
+        raise SystemExit("Existing Idea mode source and manifest disagree")
+    return manifest["enabled"]

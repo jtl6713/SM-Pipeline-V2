@@ -1,0 +1,319 @@
+{
+  "version": "3466-future-archived-hold-v1",
+  "source": "frozen archival connector, no runtime Airtable access",
+  "base": "appe33zkZn35yirTL",
+  "table": "tblrlPeboBthkplH0",
+  "offset": 360,
+  "cohort_count": 40,
+  "targets": [
+    {
+      "output": 8599,
+      "record_id": "recY13WbU04Xald5Y",
+      "profile": "recF7UAn0LkMZZrWZ",
+      "content": "recdhlugFJx5b2cHM",
+      "type": "TikTok Video",
+      "scheduled": "2027-01-04T13:30:00.000Z",
+      "approval": "2026-10-22T20:02:27.619Z",
+      "dispatch": "2026-10-22T20:02:32.202Z",
+      "note": "held until 2027-01-04T13:30:00.000Z",
+      "expected_row_hash": "57d00d961ba4bfe30cc772dfe1f34d68",
+      "title": "Disney Hall Hidden Lines",
+      "caption": "Hunting for the hidden lines of Walt Disney Concert Hall in DTLA—light, steel, and curves revealing new angles with every step. A quick hit for architecture lovers and curious wanderers alike.\nSave this for your next LA stroll and share your favorite vantage point!\n\n#LosAngeles #DTLA #WaltDisneyConcertHall #Architecture #Travel",
+      "final": "https://drive.google.com/file/d/1FZJxmGPccmoj81l-2MmbLVxX0S-osI-Y/view",
+      "preview": "https://media.chicagoshining.com/studio/previews/recEx6L5sYNdJ5Bnr/jobs/job-20261022070318-89148528.mp4",
+      "asset_revision": null,
+      "selected_url": "https://media.chicagoshining.com/studio/previews/item4/recHHVJapuVXbxLx5/ITEM4-VARIANT-fill-crop-v2-recHHVJapuVXbxLx5-a34b6a166cf24659ad-9x16-1urlup-WQXidMxrbNFbkFI5WV5YP_J9R4.jpg",
+      "clip_url": "https://media.chicagoshining.com/studio/previews/item4/recHHVJapuVXbxLx5/ITEM4-VARIANT-fill-crop-v2-recHHVJapuVXbxLx5-a34b6a166cf24659ad-9x16-1urlup-WQXidMxrbNFbkFI5WV5YP_J9R4.jpg"
+    },
+    {
+      "output": 8717,
+      "record_id": "recGb7l7TcZA2FFpG",
+      "profile": "recF7UAn0LkMZZrWZ",
+      "content": "recaKetlAtEafsQsb",
+      "type": "TikTok Video",
+      "scheduled": "2027-01-04T19:30:00.000Z",
+      "approval": "2026-10-22T21:20:11.123Z",
+      "dispatch": "2026-10-22T21:20:14.437Z",
+      "note": "held until 2027-01-04T19:30:00.000Z",
+      "expected_row_hash": "3a63eae5852d22f42802e4da218a9835",
+      "title": "Grand Central Bite Tour",
+      "caption": "Craving a tasting adventure through DTLA’s iconic food hall? The Grand Central Bite Tour is your passport to bold flavors, historic vibes, and vendor-hopping fun—all under one roof. From breakfast bites to late-night snacks, it’s the perfect place to sample it all in one stop.\nSave this for your next LA food crawl and tell us your must-try stall!\n\n#LosAngeles #GrandCentralMarket #LAEats #FoodTour #DTLA",
+      "final": "https://drive.google.com/file/d/1k5g9uiCSmyofZIPj8P24fXr8ySUpU2Tb/view",
+      "preview": "https://media.chicagoshining.com/studio/previews/recPoBv60GHhkSE3e/jobs/job-20261022084253-94d5e53f.mp4",
+      "asset_revision": null,
+      "selected_url": "https://media.chicagoshining.com/studio/previews/item4/recDIrXAJANxGbSOs/ITEM4-VARIANT-fill-crop-v2-recDIrXAJANxGbSOs-a7d266fa8524497786-9x16-1syqj8pQZfiVcwdlLlhgsBwIIsYTpRr9v.jpg",
+      "clip_url": "https://media.chicagoshining.com/studio/previews/item4/recDIrXAJANxGbSOs/ITEM4-VARIANT-fill-crop-v2-recDIrXAJANxGbSOs-a7d266fa8524497786-9x16-1syqj8pQZfiVcwdlLlhgsBwIIsYTpRr9v.jpg"
+    },
+    {
+      "output": 8818,
+      "record_id": "recRFAbpg0uSqqXMZ",
+      "profile": "recF7UAn0LkMZZrWZ",
+      "content": "recCOAnqvrv8Ig9Tc",
+      "type": "TikTok Video",
+      "scheduled": "2027-01-05T00:30:00.000Z",
+      "approval": "2026-10-22T21:20:39.975Z",
+      "dispatch": "2026-10-22T21:20:42.190Z",
+      "note": "held until 2027-01-05T00:30:00.000Z",
+      "expected_row_hash": "7851e4d090e33adcbbd810c8f64e946f",
+      "title": "Runyon Mistakes To Skip",
+      "caption": "Thinking about Runyon Canyon? Skip the rookie mistakes: start early, bring extra water, wear real trail shoes, and respect the marked loops. Keep it fun and safe so you can enjoy those views over LA. Save this for your next hike!\n\n#LosAngeles #RunyonCanyon #LAHiking #TravelTips #Hiking",
+      "final": "https://drive.google.com/file/d/1T1b6kK7mbUuZ4bBCA6URR9xG066DkZzC/view",
+      "preview": "https://media.chicagoshining.com/studio/previews/recmiV9wUK9dhZird/jobs/job-20261022192035-2f569a5b.mp4",
+      "asset_revision": null,
+      "selected_url": "https://media.chicagoshining.com/studio/previews/item4/recZncxFS45MRRtW9/ITEM4-VARIANT-fill-crop-v2-recZncxFS45MRRtW9-91c1d631129f4509b9-9x16-18PSMKiGEQiO4KxXm2ruuY1b6WiblW6PD.jpg",
+      "clip_url": "https://media.chicagoshining.com/studio/previews/item4/recZncxFS45MRRtW9/ITEM4-VARIANT-fill-crop-v2-recZncxFS45MRRtW9-91c1d631129f4509b9-9x16-18PSMKiGEQiO4KxXm2ruuY1b6WiblW6PD.jpg"
+    },
+    {
+      "output": 8857,
+      "record_id": "recHW6YrvpNc2cBgM",
+      "profile": "recF7UAn0LkMZZrWZ",
+      "content": "recM5DXunbzQ3dqbj",
+      "type": "TikTok Video",
+      "scheduled": "2027-01-05T13:30:00.000Z",
+      "approval": "2026-10-23T06:31:24.105Z",
+      "dispatch": "2026-10-23T06:31:25.227Z",
+      "note": "held until 2027-01-05T13:30:00.000Z",
+      "expected_row_hash": "f955d648e5b6d045b15e9b11817cef26",
+      "title": "Griffith Sunset Time-Lapse",
+      "caption": "Golden hour over Los Angeles hits different from Griffith. As the city lights flicker on and the sky fades from orange to indigo, the Observatory turns into pure movie magic. If you’re timing a visit, arrive early, enjoy the views, and let the skyline do the rest.\nSave this for your next sunset plan in LA.\n\n#GriffithObservatory #GriffithPark #LosFeliz #Sunset #BlueHour #Timelapse #CityLights #LA #LosAngeles #LAViews #ExploreLA #DiscoverLA #California",
+      "final": "https://drive.google.com/file/d/1XAoHtJLfdaolZu1oW5qvWCjPiLMbgfVU/view",
+      "preview": "https://media.chicagoshining.com/studio/previews/reclmIFcQGPNfp2JM/jobs/job-20261023061300-64248d20.mp4",
+      "asset_revision": null,
+      "selected_url": "https://media.chicagoshining.com/studio/previews/item4/recv3tGCeaLXIvQdT/ITEM4-VARIANT-fill-crop-v2-recv3tGCeaLXIvQdT-03a6f24102954c1cb3-9x16-1M7p7FDU2DU8dnd5DojhesLJmD-QgTSBE.jpg",
+      "clip_url": "https://media.chicagoshining.com/studio/previews/item4/recv3tGCeaLXIvQdT/ITEM4-VARIANT-fill-crop-v2-recv3tGCeaLXIvQdT-03a6f24102954c1cb3-9x16-1M7p7FDU2DU8dnd5DojhesLJmD-QgTSBE.jpg"
+    },
+    {
+      "output": 8853,
+      "record_id": "recQ91OIc3TZLsxs4",
+      "profile": "recF7UAn0LkMZZrWZ",
+      "content": "rechdGIkBKZsEVg0U",
+      "type": "TikTok Video",
+      "scheduled": "2027-01-05T19:30:00.000Z",
+      "approval": "2026-10-23T06:31:36.932Z",
+      "dispatch": "2026-10-23T06:31:38.195Z",
+      "note": "held until 2027-01-05T19:30:00.000Z",
+      "expected_row_hash": "444cde29f3448c7aebda0ac3b897d5fb",
+      "title": "Echo Park Swan Boats Spin",
+      "caption": "Take a swan boat for a breezy loop on Echo Park Lake—skyline views, lotus beds, and sunset glow included. It’s an easy LA escape right in the city. Would you pedal at golden hour or after dark under the lights? Save this for your next mellow spin.\n\n#LosAngeles #EchoPark #SwanBoats #LAthingsToDo #TravelCalifornia",
+      "final": "https://drive.google.com/file/d/1VTaSzCDm2ZzF8HKx4y6AYyF6UJb_625h/view",
+      "preview": "https://media.chicagoshining.com/studio/previews/recIklUa8FJHwcBNg/jobs/job-20261023061123-40c5bc4a.mp4",
+      "asset_revision": null,
+      "selected_url": "https://media.chicagoshining.com/studio/previews/item4/recS2hW57dWPfhVAq/ITEM4-VARIANT-fill-crop-v2-recS2hW57dWPfhVAq-74b255b1a5ca45fe8e-9x16-1QsynAz0kzt79Qgm3ZIYDsI1ewcYyJwxy.jpg",
+      "clip_url": "https://media.chicagoshining.com/studio/previews/item4/recS2hW57dWPfhVAq/ITEM4-VARIANT-fill-crop-v2-recS2hW57dWPfhVAq-74b255b1a5ca45fe8e-9x16-1QsynAz0kzt79Qgm3ZIYDsI1ewcYyJwxy.jpg"
+    }
+  ],
+  "excluded": [
+    {
+      "output": 5991,
+      "failed": [
+        "canonical_state_changed"
+      ]
+    },
+    {
+      "output": 7051,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 5522,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6197,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6413,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6670,
+      "failed": [
+        "canonical_state_changed"
+      ]
+    },
+    {
+      "output": 6657,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 7028,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 5831,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6227,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6185,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6401,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6730,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6173,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6736,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6395,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6209,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6167,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6161,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6203,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6609,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6573,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6579,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6377,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6347,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6095,
+      "failed": [
+        "clock",
+        "media"
+      ]
+    },
+    {
+      "output": 6341,
+      "failed": [
+        "canonical_state_changed"
+      ]
+    },
+    {
+      "output": 6113,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6329,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6119,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6179,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6287,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6155,
+      "failed": [
+        "clock"
+      ]
+    },
+    {
+      "output": 6083,
+      "failed": [
+        "clock",
+        "media"
+      ]
+    },
+    {
+      "output": 6335,
+      "failed": [
+        "clock"
+      ]
+    }
+  ]
+}

@@ -205,3 +205,33 @@ export async function patchProfilesOverviewRefreshState(env, operationIdValue, p
   const latest = await readProfilesOverviewRefreshStateRecord(env);
   return { updated: false, state: publicProfilesOverviewRefreshState(latest.state, options.now) };
 }
+
+/**
+ * #3096: monotonically publish a Home generation with an R2 conditional write.
+ * The timestamp denotes the output observation, not the end of a slow build.
+ * A lost CAS is not retried against a different generation: return the winner.
+ */
+export async function publishProfilesOverviewGeneration(env, key, candidate) {
+  const bucket = env?.STUDIO_MEDIA;
+  if (!bucket?.get || !bucket?.put) throw new Error("STUDIO_MEDIA binding is not configured");
+  if (!candidate?.complete || !Number.isSafeInteger(candidate.at) || candidate.at <= 0 || !candidate.generation)
+    throw new Error("Invalid Home observation generation");
+  const current = await bucket.get(key);
+  const previous = current ? await current.json() : null;
+  const superseded = (snapshot) => snapshot?.complete === true &&
+    (Number(snapshot.at) > candidate.at ||
+      (Number(snapshot.at) === candidate.at && snapshot.generation !== candidate.generation));
+  if (superseded(previous)) return { status: "superseded", snapshot: previous };
+  if (current && !current.etag) throw new Error("Home generation ETag unavailable");
+  const headers = new Headers();
+  if (current) headers.set("If-Match", current.httpEtag || '"' + current.etag + '"');
+  else headers.set("If-None-Match", "*");
+  const saved = await bucket.put(key, JSON.stringify(candidate), {
+    onlyIf: headers, httpMetadata: { contentType: "application/json" },
+  });
+  if (saved) return { status: "published", snapshot: candidate };
+  const winner = await bucket.get(key);
+  const snapshot = winner ? await winner.json() : null;
+  if (!snapshot?.complete) throw new Error("Concurrent Home generation unavailable");
+  return { status: "superseded", snapshot };
+}
