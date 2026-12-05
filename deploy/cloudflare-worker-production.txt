@@ -2005,3 +2005,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 release #4002 (a5146158121d9b0c15a35fe398a10c22233034d5, 24/24 CI green). Exact existing Chicago Story #9698 owner accepts measured five-second media as-is; no new render, preserve main #9697 dependency and all qualification/MAE/provider guards.
 
 2026-12-05 UTC — #3096 protected release #4004 (3e96f21880261786e36441334525d359361b8a52, 23/23 CI passed): prioritize final Chicago gallery pair in existing atomic MAE recovery tick; preserve all guards and single writer. Verify exact three live receipts and Home exit.
+
+2026-12-05 UTC — #3096 release Worker 0.10.1096-final-chicago-three: clear final Chicago Past Due trio (11129/11130/9698). Extend exact Story companion planning to follow Reel 9697 within 90-day MAE max; claim gallery checked markers only after commit; attempt Story in the same Chicago priority tick.
