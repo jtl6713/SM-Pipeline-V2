@@ -53,6 +53,12 @@ async function tryBook(env, id, {
     return await lock(id, async () => {
       const entry = await read(id);
       if (!entry?.row) return { ok: false, reason: "identity_unverified" };
+      if (["recO9rgm7IHHqVVZx","rec99SXAXwxbqT7Mz"].includes(id)) {
+        // Recheck the protected production fence immediately before booking.
+        if (typeof env.STUDIO_MEDIA?.head !== "function" ||
+            await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+id+".json"))
+          return {ok:false,reason:"initial_publish_fence_unverified"};
+      }
       const lane = await reservation(entry);
       return commitScheduleMiss(env, entry, lane, { nowMs, rest, atomic, timeZone: entry.profileTimeZone });
     });
@@ -108,7 +114,7 @@ export async function runExpiredHoldRebook(env, {
     };
   }
   const ambiguous = await rest(nycAmbiguousDispatchQuery(nowMs));
-  if (!Array.isArray(ambiguous) || ambiguous.length > 4) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
+  if (!Array.isArray(ambiguous) || ambiguous.length > 6) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
   for (const item of ambiguous) {
     const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
     if (booked?.ok) return {

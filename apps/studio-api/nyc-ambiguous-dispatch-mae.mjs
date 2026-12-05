@@ -13,10 +13,28 @@ export const NYC_AMBIGUOUS_DISPATCH_IDS = Object.freeze([
   "recb8w8x9xnZSeSIp",
   "reckQsaFvpCaYssCC",
   "reckGYeM93u3vGchi",
+  "recO9rgm7IHHqVVZx",
+  "rec99SXAXwxbqT7Mz",
 ]);
 
 const PROFILE = "recgtK8Z7eNADNtVy";
 const EXACT = Object.freeze(new Map([
+  [1768, Object.freeze({
+    rid: "recO9rgm7IHHqVVZx", platform: "Instagram", type: "Instagram Reel",
+    content: "recQToNQy4CcfFq5l", due: "2026-12-05T16:30:00.000Z",
+    dispatch: null, review: "2026-10-06T12:44:00.000Z",
+    final: "https://drive.google.com/file/d/1_wt4iX8qD3l_nGXyXuSMBkWDPcgwUtrB/view",
+    preview: "https://media.chicagoshining.com/studio/previews/recO9rgm7IHHqVVZx/current.mp4",
+    scheduleMiss: "zero_dispatch",
+  })],
+  [7592, Object.freeze({
+    rid: "rec99SXAXwxbqT7Mz", platform: "YouTube", type: "YouTube Short",
+    content: "recCCGDX5BGH8KoGB", due: "2026-12-05T16:30:00.000Z",
+    dispatch: "2026-10-20T20:59:14.662Z", review: "2026-10-20T20:59:02.688Z",
+    final: "https://drive.google.com/file/d/1EYQwEf7EKzmmAjlCbdPlP05K1lmD3j6T/view",
+    preview: "https://media.chicagoshining.com/studio/previews/rec9Aimwz4BrUcC0c/jobs/job-20261020035457-12398606.mp4",
+    scheduleMiss: "yt0_handoff_not_due",
+  })],
   [7841, Object.freeze({
     rid: "recZ4N4wlmbX4AIOa", platform: "Instagram", type: "Instagram Reel",
     content: "recERUh2cykIOpXrY", due: "2026-12-04T16:30:00.000Z",
@@ -71,7 +89,7 @@ export function nycAmbiguousDispatchQuery(nowMs) {
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"
     + "&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null"
     + "&scheduled_post_date=lte." + due
-    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=4";
+    + "&select=airtable_record_id&order=scheduled_post_date.asc&limit=6";
 }
 
 /** Live fingerprint gate for the four owner-directed NYC Past Due videos. */
@@ -93,16 +111,39 @@ export function nycAmbiguousDispatchEvidence(entry, nowMs = Date.now()) {
   if (REMOTE.some((name) => has(fields[name]) || has(bag[name]))) return null;
   if (response(row.platform_publish_response) || response(row.platform_publish_response_text)) return null;
   if (has(bag.Publish_Error_Stage) || has(bag.Publish_Error_Message) || has(fields.Publish_Error_Stage) || has(fields.Publish_Error_Message)) return null;
-  if (Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0) !== 0) return null;
-  if (Number(fields.Studio_Publish_Dispatch_Count ?? bag.Studio_Publish_Dispatch_Count ?? 0) !== 1) return null;
-  if (has(fields.Studio_Publish_Dispatch_Note) || has(bag.Studio_Publish_Dispatch_Note)) return null;
+  const attempts = Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0);
+  const kick = Number(fields.Studio_Publish_Dispatch_Count ?? bag.Studio_Publish_Dispatch_Count ?? 0);
+  const note = String(fields.Studio_Publish_Dispatch_Note || bag.Studio_Publish_Dispatch_Note || "").trim();
+  if (exact.scheduleMiss) {
+    if (row.publish_hold_set_at || row.publish_hold_released_at || row.studio_preview_url !== exact.preview) return null;
+    for (const name of ["Publish_Locked_At","Publish_Locked_By","YouTube_Upload_Started_At","YouTube_Upload_Completed_At","YouTube_Published_At","YouTube_Error_Message","YouTube_Processing_Failure_Reason","YouTube_Rejection_Reason","YouTube_Processing_Status","YouTube_Upload_Progress_Percent","YouTube_Processing_Progress_Percent","Platform_Publish_Status_URL","Manual_Published_URL"])
+      if (has(fields[name]) || has(bag[name])) return null;
+    if (exact.scheduleMiss === "zero_dispatch") {
+      if (attempts !== 0 || kick !== 0 || note || has(fields.Studio_Publish_Dispatch_At) || has(bag.Studio_Publish_Dispatch_At) || has(row.publish_asset_url)) return null;
+    } else {
+      // Exact Oct 20 preparation / not-due skip, not a native YouTube upload.
+      // Preserve the original counters and disposition in the receipt; never
+      // erase a saved provider job or response, or authorize a provider retry.
+      if (![0,2].includes(attempts) || kick !== 1 || !["","skipped: youtube_handoff_not_due"].includes(note)) return null;
+      if (row.publish_asset_url !== exact.preview || row.youtube_stage !== "YT1"
+          || (fields.YouTube_Upload_Status || bag.YouTube_Upload_Status) !== "Ready"
+          || (fields.YouTube_Package_Status || bag.YouTube_Package_Status) !== "Ready"
+          || !same(fields.Publish_Started_At || bag.Publish_Started_At,"2026-10-20T20:59:08.000Z")
+          || !same(fields.Last_Publish_Attempt_At || bag.Last_Publish_Attempt_At,"2026-10-20T20:59:08.000Z")) return null;
+      if (response(fields.YouTube_Response_JSON) || response(bag.YouTube_Response_JSON)) {
+        let raw=fields.YouTube_Response_JSON || bag.YouTube_Response_JSON;
+        try { if (typeof raw==="string") raw=JSON.parse(raw); } catch { return null; }
+        if (!raw || raw.prepared_by!=="YT0" || raw.source_url!==exact.final || !same(raw.prepared_at,"2026-10-20T20:59:08.000Z") || Object.keys(raw).some(k=>!["prepared_by","source_url","prepared_at"].includes(k))) return null;
+      }
+    }
+  } else if (attempts !== 0 || kick !== 1 || note) return null;
   if (!same(row.scheduled_post_date, exact.due)) return null;
   if (!Number.isFinite(nowMs) || ms(row.scheduled_post_date) > nowMs) return null;
-  if (!same(bag.Studio_Publish_Dispatch_At || fields.Studio_Publish_Dispatch_At, exact.dispatch)) return null;
+  if (exact.dispatch !== null && !same(bag.Studio_Publish_Dispatch_At || fields.Studio_Publish_Dispatch_At, exact.dispatch)) return null;
   if (!same(bag.Review_Decision_At || fields.Review_Decision_At, exact.review)) return null;
   const dispatch = ms(exact.dispatch);
   const review = ms(exact.review);
-  if (!(dispatch >= review && dispatch - review <= 30000)) return null;
+  if (exact.dispatch !== null && !(dispatch >= review && dispatch - review <= 30000)) return null;
   if (has(row.studio_scheduled_at) && !same(row.studio_scheduled_at, exact.due)) return null;
   if (row.platform === "YouTube" && has(row.youtube_scheduled_publish_at)
       && !same(row.youtube_scheduled_publish_at, exact.due)) return null;
@@ -123,7 +164,12 @@ export function nycAmbiguousDispatchEvidence(entry, nowMs = Date.now()) {
       original_dispatch_at: exact.dispatch,
       final_file_url: exact.final,
       historical_nonpublication_proved: false,
-      provider_disposition: "no_saved_remote_or_native_response",
+      provider_disposition: exact.scheduleMiss || "no_saved_remote_or_native_response",
+      ...(exact.scheduleMiss ? { original_dispatch_count: kick, original_native_attempt_count: attempts,
+        original_dispatch_note: note, lane_fence_audit_run: "47545030645",
+        provider_retry_authorized: false,
+        ...(exact.scheduleMiss === "yt0_handoff_not_due" ? { archive_preparation_attempt_count: 2,
+          archive_dispatch_note: "skipped: youtube_handoff_not_due" } : {}) } : {}),
     },
   };
 }

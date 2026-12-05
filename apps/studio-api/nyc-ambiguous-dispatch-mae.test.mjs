@@ -219,3 +219,51 @@ test("schedule-miss cron prefers allowlisted NYC ambiguous rows before galleries
   assert.ok(queries.some((q) => q.includes("airtable_record_id=in.")));
   assert.equal(nycAmbiguousDispatchQuery(NOW).includes("recZ4N4wlmbX4AIOa"), true);
 });
+
+const NEW_NOW=Date.parse("2026-12-05T17:00:00.000Z");
+function newMiss(n) {
+  const yt=n===7592;
+  const rid=yt?"rec99SXAXwxbqT7Mz":"recO9rgm7IHHqVVZx";
+  const final=yt?"https://drive.google.com/file/d/1EYQwEf7EKzmmAjlCbdPlP05K1lmD3j6T/view":"https://drive.google.com/file/d/1_wt4iX8qD3l_nGXyXuSMBkWDPcgwUtrB/view";
+  const preview=yt?"https://media.chicagoshining.com/studio/previews/rec9Aimwz4BrUcC0c/jobs/job-20261020035457-12398606.mp4":"https://media.chicagoshining.com/studio/previews/recO9rgm7IHHqVVZx/current.mp4";
+  const due="2026-12-05T16:30:00.000Z";
+  const bag=yt?{Review_Decision_At:"2026-10-20T20:59:02.688Z",Studio_Publish_Dispatch_At:"2026-10-20T20:59:14.662Z",Studio_Publish_Dispatch_Count:1,YouTube_Upload_Status:"Ready",YouTube_Package_Status:"Ready",Publish_Started_At:"2026-10-20T20:59:08.000Z",Last_Publish_Attempt_At:"2026-10-20T20:59:08.000Z"}:{Review_Decision_At:"2026-10-06T12:44:00.000Z"};
+  const e=entryFor(7841,{row:{airtable_record_id:rid,output_number:n,platform:yt?"YouTube":"Instagram",platform_output_type:yt?"YouTube Short":"Instagram Reel",content_item_airtable_id:yt?"recCCGDX5BGH8KoGB":"recQToNQy4CcfFq5l",final_file_url:final,studio_preview_url:preview,publish_asset_url:yt?preview:null,scheduled_post_date:due,studio_scheduled_at:yt?null:due,youtube_scheduled_publish_at:yt?due:null,youtube_stage:yt?"YT1":null,error_messages:bag}});
+  e.record={id:rid,fields:{...bag}};
+  return e;
+}
+
+test("exact two newly missed NYC outputs qualify only for schedule-only MAE",()=>{
+  for(const n of [1768,7592]){
+    const entry=newMiss(n);
+    const evidence=nycAmbiguousDispatchEvidence(entry,NEW_NOW);
+    assert.equal(evidence?.kind,"allowlisted");
+    assert.equal(evidence.receipt.provider_retry_authorized,false);
+    assert.equal(evidence.receipt.historical_nonpublication_proved,false);
+    assert.equal(scheduleMissClass(entry,NEW_NOW).ok,true);
+    assert.equal(nycAmbiguousDispatchEvidence(entry,NEW_NOW-3600000),null);
+    entry.row.error_messages.Platform_Post_ID="native-remote";
+    assert.equal(nycAmbiguousDispatchEvidence(entry,NEW_NOW),null);
+  }
+  const e=newMiss(7592);
+  e.record.fields.Studio_Publish_Dispatch_Note="skipped: youtube_handoff_not_due";
+  e.record.fields.Publish_Attempt_Count=2;
+  assert.equal(nycAmbiguousDispatchEvidence(e,NEW_NOW)?.receipt.original_native_attempt_count,2);
+  e.record.fields.YouTube_Response_JSON=JSON.stringify({video_id:"remote"});
+  assert.equal(nycAmbiguousDispatchEvidence(e,NEW_NOW),null);
+});
+
+test("new NYC pair cannot reserve if initial fence exists or cannot be read",async()=>{
+  const current=newMiss(1768);
+  for(const media of [{head:async()=>({})},{}]){
+    let writes=0;
+    const result=await runExpiredHoldRebook({STUDIO_MEDIA:media},{
+      now:()=>NEW_NOW,sourceOk:()=>true,
+      rest:async(q,o)=>{if(o?.method==="PATCH")writes++;return String(q).includes("recO9rgm7IHHqVVZx")?[{airtable_record_id:current.row.airtable_record_id}]:[];},
+      read:async()=>current,lock:async(_id,fn)=>fn(),
+      reservation:async()=>{throw Error("must not reach reservation");},
+    });
+    assert.equal(writes,0);
+    assert.notEqual(result.status,"reservation_committed");
+  }
+});
