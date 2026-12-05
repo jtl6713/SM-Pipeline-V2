@@ -275,6 +275,14 @@ def _run(
             "outputs": outputs,
             "slides": load_slides(client, parent),
             "job": job,
+            # Repair adapters may mutate only while this existing producer's
+            # local and global lease fences remain valid. No second producer.
+            "producer_lease_valid": lambda: bool(lease_token
+                and governor.job_valid(request_id, lease_token)
+                and not governor.circuit_open()
+                and not governor.maintenance_requested()
+                and not (heartbeat_stopped and heartbeat_stopped.is_set())
+                and not (global_lease_stopped and global_lease_stopped.is_set())),
         }
         probe_epoch = governor.half_open_probe_epoch(request_id, lease_token) if lease_token else None
         try:

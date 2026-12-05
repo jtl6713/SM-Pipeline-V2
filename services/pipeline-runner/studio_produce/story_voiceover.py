@@ -582,6 +582,22 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
     receipt=parse_json_field(field(output,RECEIPT)) or {}
     if not isinstance(receipt,dict):
         raise StoryVoiceoverError("Story narration receipt malformed; reconcile before synthesis")
+    # A terminal-render repair is explicitly same-creative and cached-only.
+    # Losing its narration receipt cannot authorize a new paid generation.
+    from studio_produce.verified_story_terminal_retry import MARKER, SIGNATURE
+    retry=field(output,MARKER)
+    if retry is not None:
+        audit=parse_json_field(retry)
+        if (not isinstance(audit,dict) or audit.get("signature")!=SIGNATURE
+                or audit.get("output_record_id")!=output.get("id")
+                or audit.get("paid_synthesis_authorized") is not False
+                or receipt.get("state")!="verified"
+                or receipt.get("fingerprint")!=audit.get("fingerprint")
+                or receipt.get("sha256")!=audit.get("narration_sha256")
+                or receipt.get("claim_token")!=audit.get("claim_token")):
+            raise StoryVoiceoverError("Terminal render retry narration proof changed; no new synthesis")
+        allow_generate=False
+
     exact_cache = output.get("id") in EXACT_3159_CACHED_STORIES
     if exact_cache and not exact_3159_cache_receipt(output, parent["id"], receipt):
         raise StoryVoiceoverError("Exact cached Story receipt or hold changed; no new synthesis")
