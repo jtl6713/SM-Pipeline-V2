@@ -14,7 +14,7 @@ import { readScheduleReservationLane } from "./schedule-reservation-authority.mj
 import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
 import { miamiPastDueMaeQuery } from "./miami-past-due-mae.mjs";
 import { chicagoPastDueMaeQuery } from "./chicago-past-due-mae.mjs";
-import { laMiamiPastDueMaeQuery, laMiamiPastDueMaeEvidence } from "./la-miami-past-due-mae.mjs";
+import { LA_MIAMI_PAST_DUE_IDS, laMiamiPastDueMaeQuery, laMiamiPastDueMaeEvidence } from "./la-miami-past-due-mae.mjs";
 
 const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "Instagram Carousel", "Facebook Photo Set"];
 const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
@@ -55,15 +55,14 @@ async function tryBook(env, id, {
     return await lock(id, async () => {
       const entry = await read(id);
       if (!entry?.row) return { ok: false, reason: "identity_unverified" };
-      if (["recO9rgm7IHHqVVZx","rec99SXAXwxbqT7Mz","recLKGQq64tzMfpEb","recOYtHNRakWOu8ZT","recNodOWl46u3DttX","rec2ZkAwEZgbu1OrK"].includes(id)) {
+      if (LA_MIAMI_PAST_DUE_IDS.includes(id)) {
         // Exact LA/Miami Past Due allowlist is schedule-only and may pass the
-        // initial-publish fence without a provider send. All other fenced IDs
-        // still require the fence object to be absent.
-        if (!laMiamiPastDueMaeEvidence(entry, nowMs)) {
-          if (typeof env.STUDIO_MEDIA?.head !== "function" ||
-              await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+id+".json"))
-            return {ok:false,reason:"initial_publish_fence_unverified"};
-        }
+        // initial-publish fence without a provider send.
+      } else if (["recO9rgm7IHHqVVZx","rec99SXAXwxbqT7Mz","recNodOWl46u3DttX","rec2ZkAwEZgbu1OrK"].includes(id)) {
+        // Remaining fenced IDs still require the fence object to be absent.
+        if (typeof env.STUDIO_MEDIA?.head !== "function" ||
+            await env.STUDIO_MEDIA.head("studio/state/initial-publish-fence/v1/"+id+".json"))
+          return {ok:false,reason:"initial_publish_fence_unverified"};
       }
       const lane = await reservation(entry);
       return commitScheduleMiss(env, entry, lane, { nowMs, rest, atomic, timeZone: entry.profileTimeZone });
