@@ -162,6 +162,22 @@ def gallery(r,g,profile):
             im.load();require(im.width==1080 and im.height==1350,"gallery_geometry_invalid")
         hashes.append(sha(data));families.add(family);urls.add(url)
     return hashes
+BRICKELL_RETRY_SCOPE={11246:("rechGp2O1CBjGyetM","Instagram","Instagram Reel","2026-11-29T17:01:31.740Z","2026-11-29T19:21:00Z"),11247:("recKuxwvLaWscxH96","Facebook","Facebook Reel","2026-11-29T17:01:34.699Z","2026-11-30T03:18:00Z"),11249:("recgr10CGfPa5AsIM","YouTube","YouTube Short","2026-11-29T17:01:28.881Z","2026-11-30T03:01:00Z")}
+def brickell_released_retry(r):
+    s=BRICKELL_RETRY_SCOPE.get(r.get("output_number"))
+    if not s:return False
+    b=r.get("error_messages") or {}; a=b.get("SM_Factory_Supabase_Approval_Receipt") or {};e=b.get("Studio_3096_Brickell_Repair_Proof_v1") or {}
+    return bool(r.get("airtable_record_id")==s[0] and r.get("platform")==s[1] and r.get("platform_output_type")==s[2]
+        and r.get("content_profile_id")=="65e9071a-d2fd-4898-88a4-111bf8a3bfb5" and r.get("content_item_airtable_id")=="recAdiURMeoS8VJnJ"
+        and r.get("publish_retry_eligible") is False and r.get("publish_hold_reason") is None and r.get("publish_next_retry_at") is None
+        and r.get("render_total_frames")==805 and a.get("authority")=="supabase" and a.get("actor_provenance")=="authenticated_factory_submission"
+        and a.get("output_record_id")==s[0] and a.get("profile_record_id")=="recpNlNn6U6eq0M9r" and a.get("request_id")=="45cd739a-9cdb-4e1a-bd04-6a96c2e1168e" and a.get("approved_at")==s[3] and a.get("scheduled") is True and a.get("published") is False
+        and e.get("archive_run")=="47480305826" and e.get("candidate_run")=="47479590218" and e.get("fence_run")=="47480588147" and e.get("sha256")=="bc45193fa056f27605a2ba32ce2985256310c451730234e1b1839389177d1e78"
+        and all(e.get(k) is True for k in ("voice_verified","music_verified","visual_packet_identical","technical_hold_resolved","retry_remains_disabled"))
+        and stamp(r["scheduled_post_date"])==stamp(s[4]) and stamp(r["studio_scheduled_at"])==stamp(s[4])
+        and not any(b.get(k) for k in ("Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At","Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
+        and reviewed_media(r) is not None)
+
 def released_story_retry(r):
     b=r.get("error_messages") or {};a=b.get("SM_Factory_Supabase_Approval_Receipt") or {};e=b.get("Studio_3096_Released_Music_Resolution_v1") or {};proof=e.get("proof") or {}
     return (r.get("output_number")==11196 and r.get("airtable_record_id")=="recoheiAMq2vG48V3"
@@ -207,7 +223,7 @@ def preflight(r,t,profile,now,*,upcoming_evidence_only=False):
     require(r["airtable_record_id"]==t["record_id"] and r["output_number"]==t["output"] and profile==t["profile_id"] and r["platform"]==t["platform"],"frozen_identity_changed")
     require(r.get("review_status")=="Approved" and r.get("output_status")=="Approved for Publishing" and
       r.get("publish_status") in {"Ready to Schedule","Ready to Publish"} and r.get("publish_method")=="Automated" and
-      r.get("do_not_publish") is False and r.get("auto_publish_enabled") is True and (r.get("publish_retry_eligible") is not False or released_story_retry(r)) and
+      r.get("do_not_publish") is False and r.get("auto_publish_enabled") is True and (r.get("publish_retry_eligible") is not False or released_story_retry(r) or brickell_released_retry(r)) and
       not any(r.get(k) for k in ["test_run_id","published_at","platform_post_url","publish_hold_reason"]),"hold_disable_or_publication")
     require(not b.get(KEY) and not b.get("Studio_3096_Historical_MAE_Receipt"),"already_qualified_or_reserved")
     if upcoming_evidence_only:
@@ -405,7 +421,9 @@ def rolling_targets(now,tiktok_only=False):
     if not tiktok_only:
         story=request("platform_outputs?"+urlencode({**filters,"airtable_record_id":"eq.recoheiAMq2vG48V3","or":"(publish_retry_eligible.eq.false)","limit":"2"}))
         require(isinstance(story,list) and len(story)<=1,"released_story_identity_changed")
-        recent=story+recent[:39] if story else recent
+        brickell=request("platform_outputs?"+urlencode({**filters,"airtable_record_id":"in.("+",".join(v[0] for v in BRICKELL_RETRY_SCOPE.values())+")","or":"(publish_retry_eligible.eq.false)","limit":"4"}))
+        require(isinstance(brickell,list) and len(brickell)<=3,"brickell_retry_identity_changed")
+        recent=story+brickell+recent[:40-len(story)-len(brickell)]
     candidates=[];seen=set()
     recent_ids=set()
     for r in recent+rows:
@@ -517,6 +535,7 @@ def main(args):
                 hashes=gallery(r,g,p["airtable_record_id"]) if r["render_status"]=="Native Photo Route" else video(r,parent,g,approved)
                 review=reviewed_media(r)
                 if released_story_retry(r):require(hashes==[r["error_messages"]["Studio_3096_Released_Music_Resolution_v1"]["proof"]["final_sha256"]],"released_story_original_bytes_changed")
+                if brickell_released_retry(r):require(hashes==[r["error_messages"]["Studio_3096_Brickell_Repair_Proof_v1"]["sha256"]],"brickell_reviewed_bytes_changed")
                 if review:require(hashes==review["media_sha256"],"owner_reviewed_media_bytes_changed")
                 proof={"version":"3096-historical-qualification-v1","authorization_comment":"7264651050",
                   "output_record_id":r["airtable_record_id"],"profile_record_id":p["airtable_record_id"],
