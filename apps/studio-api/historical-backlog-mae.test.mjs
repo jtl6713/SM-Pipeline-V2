@@ -3,7 +3,7 @@ import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-v
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation,historicalCompanionFloor,historicalCompanionMainId} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation,historicalCompanionFloor,historicalCompanionMainId,exactReviewedFutureMiami} from "./historical-backlog-mae.mjs";
 import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeBodyCasRequest,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives,shouldDrainExpiredProofs} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
@@ -690,4 +690,21 @@ test("unready companion cannot starve independent qualified output or consume it
  assert.deepEqual(attempts,[id]);assert.equal(result.committed_count,1);
  assert.ok(![...objects.keys()].some(k=>k.includes("/checked/"+story.airtable_record_id+"/")));
  assert.ok(result.candidate_diagnostics.some(d=>d.output===10666&&d.reason==="historical_companion_main_future_slot_unverified"));
+});
+
+test("exact reviewed Miami future qualification admits only the accepted revision and original held date",()=>{
+ const rid="recdWF4TeFQjPui5U",pr="recpNlNn6U6eq0M9r",sha="6948508ce434b20368b395ba1fec6e6472d27e892e17d16b9791f53c65c9e387",file="1fVRCV-aS2SjsrrkikQK-GUR_N6TwVc_X",now=Date.parse("2026-12-05T13:45:00Z");
+ const row=fixture(),url="https://media.chicagoshining.com/studio/previews/repairs/issue3096/10676-morning-reel/"+sha+".mp4";
+ Object.assign(row,{airtable_record_id:rid,output_number:10676,content_item_airtable_id:"recKaL0AZjd9ykK1r",platform:"Instagram",platform_output_type:"Instagram Reel",studio_output_type:"Reel",final_file_url:"https://drive.google.com/file/d/"+file+"/view",publish_asset_url:url,studio_preview_url:url,scheduled_post_date:"2027-01-07T10:30:00Z",studio_scheduled_at:null,youtube_scheduled_publish_at:null});
+ const a={version:"3096-owner-reviewed-media-v1",approval_comment:"7438902101",review_provenance:"owner_chat_acceptance_not_authenticated_factory_submission",output_record_id:rid,candidate_bound:true,media_sha256:[sha],original_approval_at:"2026-11-17T18:38:06.249Z",original_scheduled_at:row.scheduled_post_date,owner_accepted_at:"2026-12-05T13:38:17Z",source_verified_at:"2026-12-05T13:41:32.456169Z",archives:[{sha256:sha,file_id:file}],original_final_file_url:"https://drive.google.com/file/d/original/view",source_archive_run:"47526305801",candidate_run:"47525622028"};
+ row.error_messages={Review_Decision_At:a.original_approval_at,Studio_Publish_Dispatch_Note:"held until 2027-01-07T10:30:00.000Z",Studio_Publish_Dispatch_Count:1,Studio_Publish_Dispatch_At:"2026-11-17T18:38:09.489Z",Studio_3096_Owner_Reviewed_Media_v1:a};
+ const p={version:"3159-predue-qualification-v1",authorization_scope:"3159-prevention-owner-directive",scope_source:"predue_canonical_future",output_record_id:rid,profile_record_id:pr,checked_at:"2026-12-05T13:41:32.456169Z",original_scheduled_at:row.scheduled_post_date,original_studio_scheduled_at:null,original_approval_at:a.original_approval_at,source_commit:"11c3958d68487090dd0d0b6a1eb703325d2995d9",workflow_run:"47526305801",historical_nonpublication_proved:false,provider_disposition:"no_known_success_or_active_operation",technical:{original_approved_revision:false,full_decode:true,geometry_duration_audio:true,source_ownership:true,sha256:[sha],owner_reviewed_repair:structuredClone(a)},media:historicalSnapshot(row),original_history:structuredClone(row.error_messages)};
+ row.error_messages[HISTORICAL_PROOF]=p;
+ const e=entry(row);e.profileId=pr;e.profileTimeZone="America/New_York";e.record.id=rid;e.record.fields.Content_Profile=[pr];
+ assert.equal(exactReviewedFutureMiami(p),true);
+ assert.equal(historicalEvidence(e,now).ok,true);
+ const plan=planHistoricalMae(e,{nowMs:now,timeZone:"America/New_York",horizonDays:90,laneOccupiedMs:[],platformOccupiedMs:[],occupancyComplete:true});
+ assert.equal(plan.ok,true,plan.reason);assert.equal(Date.parse(plan.scheduled_for),Date.parse(row.scheduled_post_date));
+ for(const mutate of [p=>p.output_record_id="recAAAAAAAAAAAAAA",p=>p.original_scheduled_at="2027-01-08T10:30:00Z",p=>p.original_history.Studio_Publish_Dispatch_Count=2,p=>p.original_history.Studio_Publish_Dispatch_Note="webhook=ok",p=>p.technical.sha256=["a".repeat(64)],p=>p.original_history.Studio_3096_Owner_Reviewed_Media_v1.approval_comment="wrong",p=>p.media.publish_asset_url="https://media.chicagoshining.com/alternative.mp4"]){const wrong=structuredClone(p);mutate(wrong);assert.equal(exactReviewedFutureMiami(wrong),false);}
+ const wrong=structuredClone(e);wrong.row.error_messages.Platform_Post_ID="positive-remote-id";assert.equal(historicalEvidence(wrong,now).ok,false);
 });
