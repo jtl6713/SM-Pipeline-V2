@@ -57,5 +57,6 @@ test("Vibe Cut media intake can reuse an existing title without weakening editor
     .split("/*__STUDIO_WORKER_END:createIdea__*/")[0];
   assert.match(createIdea, /if \(studioRequiresUniqueIdeaTitleForCreate\(payload\?\.input_kind\)\) \{/);
   assert.match(createIdea, /if \(studioRequiresUniqueIdeaTitleForCreate[\s\S]*?studioFindRecentDuplicateTitle[\s\S]*?if \(duplicateTitle\)[\s\S]*?\}/);
-  assert.match(createIdea, /const created = await airtableFetch\(env, env\.AIRTABLE_IDEA_TABLE_ID, "", \{/);
+  assert.match(createIdea, /const created = vibeIdentity\s*\? await commitIdempotentVibeIdea\(env,fields,vibeIdentity\)\s*:\s*await airtableFetch\(env, env\.AIRTABLE_IDEA_TABLE_ID, "", \{/);
+  assert.match(createIdea, /payload\.input_kind!=="vibe-cut"/);
 });

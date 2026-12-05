@@ -15,8 +15,6 @@ def eligibility_reason(slide: dict[str, Any] | None) -> str | None:
         return "deleted"
     if not field_str(slide, "Slide_Voiceover_Text"):
         return "missing_text"
-    if not field_str(slide, "Slide_Voice_ID"):
-        return "missing_voice_id"
     if not field_str(slide, "Studio_Voice_Prep_Request_ID"):
         return "missing_request_token"
     if field_str(slide, "Slide_Voiceover_URL"):

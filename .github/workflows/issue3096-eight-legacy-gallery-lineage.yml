@@ -1,0 +1,33 @@
+name: Issue 3096 eight legacy gallery lineage
+on:
+  pull_request:
+    paths:
+      - 'repair/sql/issue3096-eight-legacy-gallery-lineage.sql'
+      - 'repair/tests/issue3096-eight-legacy-gallery-lineage-fixture.py'
+      - '.github/workflows/issue3096-eight-legacy-gallery-lineage.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: provenance_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d provenance_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: fixture-only
+      PGDATABASE: provenance_fixture
+    steps:
+      - uses: actions/checkout@v4
+      - name: Isolated original provenance and rollback contract
+        run: python3 repair/tests/issue3096-eight-legacy-gallery-lineage-fixture.py

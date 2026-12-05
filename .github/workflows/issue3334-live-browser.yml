@@ -1,0 +1,59 @@
+name: Issue 3334 live Ideas browser acceptance
+on:
+  pull_request:
+    paths:
+      - 'repair/scripts/issue3334-live-browser.py'
+      - '.github/workflows/issue3334-live-browser.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'repair/scripts/issue3334-live-browser.py'
+      - '.github/workflows/issue3334-live-browser.yml'
+permissions:
+  contents: read
+concurrency:
+  group: issue3334-live-browser
+  cancel-in-progress: false
+jobs:
+  hermetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          python -m py_compile repair/scripts/issue3334-live-browser.py
+          node --test apps/studio-web/idea-candidate-media-actions.test.mjs
+          node --test apps/studio-api/idea-candidate-media.test.mjs
+  browser:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: hermetic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install pinned Chromium driver
+        run: |
+          python -m pip install playwright==1.56.0
+          python -m playwright install --with-deps chromium
+      - name: Exercise live Ideas drawer with read-only network fence
+        env:
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+          QA_EVIDENCE: /tmp/3334-browser-evidence.json
+        run: python repair/scripts/issue3334-live-browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: issue3334-live-browser
+          path: /tmp/3334-browser-evidence.json
+          retention-days: 7
+          if-no-files-found: warn

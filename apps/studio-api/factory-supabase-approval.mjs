@@ -10,6 +10,7 @@ import {
   supabaseRest, airtableShapedOutputFromSupabase,
 } from "./supabase-pipeline-reads.mjs";
 import { evaluateReviewPackage, formalFactoryApprovalReady, verifyReviewImages } from "./review-package-readiness.mjs";
+import { ordinaryTikTokPhotoSnapshot } from "./ordinary-tiktok-photo-guard.mjs";
 import {
   assertSupabaseNativeGalleryPublicationPackage,
   preflightNycOwnerGalleryApproval,
@@ -34,10 +35,11 @@ const FACTORY_APPROVAL_SELECT = [
   "output_title", "output_status", "review_status", "publish_status", "publish_method", "render_status",
   "do_not_publish", "publish_hold_released_at", "publish_hold_set_at", "publish_hold_reason", "publish_hold_source", "publish_hold_release_actor", "publish_retry_eligible", "test_run_id", "output_caption", "thumbnail_url",
   "studio_preview_url", "final_file_url", "publish_asset_url", "publish_next_retry_at", "selected_clip_count", "selected_assets", "render_clip_list",
+  "image_count", "assets_ready_count", "image_output_selected", "ig_carousel_status", "fb_publish_status", "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_image_publish_mode", "fb_resolved_publish_mode", "tiktok_draft_status", "tiktok_9x16_ready_count", "tiktok_draft_type", "asset_aspect_family",
   "render_total_frames", "asset_set_revision", "studio_effective_voiceover_mode", "studio_effective_background_music_mode",
   "error_messages", "updated_at", "auto_publish_enabled", "scheduled_post_date",
-  "studio_scheduled_at", "youtube_scheduled_publish_at", "published_at", "platform_post_url",
-  "platform_publish_response",
+  "studio_scheduled_at", "youtube_scheduled_publish_at", "youtube_stage", "published_at", "platform_post_url",
+  "platform_publish_response", "platform_publish_response_text",
 ].join(",");
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const priorApprovalState = row => ["Approved for Publishing", "Published"].includes(String(row?.output_status || ""))
@@ -148,6 +150,62 @@ export async function factorySupabaseApprovalRows(env, ids) {
       profileTimeZone: profileZones.get(direct || linked),
       originalAudioIssue: originalAudioIntentIssue(row,content,
         audioLinkMap.get(audioSources.get(id)?.production_request_output_record_id),audioSources.get(id)) });
+  }
+  return result;
+}
+
+// #3096: already-approved reservations need the current exact output and
+// ownership, not a second creative/audio approval. Read all three in one
+// canonical PostgreSQL snapshot, retaining the complete exact CAS projection.
+// Explicit FK hints are intentional; an ambiguous or missing relationship
+// fails closed. No occupancy/result caching and no fallback after mutation.
+export async function factorySupabaseReservationRows(env, ids, { rest = (query) => supabaseRest(env,query) } = {}) {
+  if (env.STUDIO_3096_MAE_JOINED_READ_DISABLED === "true")
+    return factorySupabaseApprovalRows(env, ids);
+  const unique = validIds(ids);
+  const profileFields = "id,airtable_record_id,market_name,platform_setup";
+  const select = FACTORY_APPROVAL_SELECT
+    + ",reservation_content:content_items!platform_outputs_content_item_id_fkey(id,airtable_record_id,content_profile_id,reservation_profile:content_profiles!content_items_content_profile_id_fkey("+profileFields+"))"
+    + ",reservation_direct_profile:content_profiles!platform_outputs_content_profile_id_fkey("+profileFields+")";
+  const rows = await rest("platform_outputs?airtable_record_id="+listFilter(unique)+"&select="+select+"&limit=21");
+  if (!Array.isArray(rows) || rows.length !== unique.length)
+    throw Error("MAE canonical output selection missing or ambiguous");
+  const result = new Map();
+  const object = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  const zoneOf = profile => maeNormalizeTimeZone(
+    profile.platform_setup?.Timezone || profile.platform_setup?.timezone || maeTimeZoneFromTheme(profile.market_name));
+  for (const joined of rows) {
+    if (!object(joined)) throw Error("MAE canonical output projection invalid");
+    const {reservation_content:content,reservation_direct_profile:directProfile,...row} = joined;
+    const id = row.airtable_record_id;
+    if (!unique.includes(id) || result.has(id)) throw Error("MAE canonical output identity ambiguous");
+    if (row.content_item_id
+        ? !object(content) || content.id !== row.content_item_id
+        : content != null)
+      throw Error("MAE canonical Content Item identity missing or mismatched");
+    const direct = row.content_profile_id, linked = content?.content_profile_id;
+    if (direct && linked && direct !== linked)
+      throw Error("MAE canonical output and Content Item profile mismatch");
+    const linkedProfile = content?.reservation_profile;
+    if (direct ? !object(directProfile) || directProfile.id !== direct : directProfile != null)
+      throw Error("MAE canonical direct profile identity missing or mismatched");
+    if (linked ? !object(linkedProfile) || linkedProfile.id !== linked : linkedProfile != null)
+      throw Error("MAE canonical linked profile identity missing or mismatched");
+    if (direct && linked && (directProfile.airtable_record_id !== linkedProfile.airtable_record_id || zoneOf(directProfile) !== zoneOf(linkedProfile)))
+      throw Error("MAE canonical profile projection disagrees");
+    const profileUuid = direct || linked, profile = directProfile || linkedProfile;
+    if (!UUID.test(String(profileUuid || "")) || !RECORD_ID.test(String(profile?.airtable_record_id || "")))
+      throw Error("MAE canonical profile ownership unverified");
+    if (row.content_item_airtable_id && content?.airtable_record_id && row.content_item_airtable_id !== content.airtable_record_id)
+      throw Error("MAE canonical Content Item external identity mismatch");
+    const profileId = profile.airtable_record_id;
+    const record = airtableShapedOutputFromSupabase({
+      ...row, content_profile_airtable_id:profileId,
+      content_item_airtable_id:row.content_item_airtable_id || content?.airtable_record_id || null,
+    });
+    if (row.selected_assets != null)
+      record.fields.Selected_Assets_JSON = typeof row.selected_assets === "string" ? row.selected_assets : JSON.stringify(row.selected_assets);
+    result.set(id,{row,record,profileId,profileUuid,profileTimeZone:zoneOf(profile)});
   }
   return result;
 }
@@ -348,6 +406,39 @@ async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () =
   return { iso: new Date(at).toISOString(), timeZone: zone };
 }
 
+// #3096: the final approved slide inventory is the authority for first-publish
+// readiness. Keep this narrow to the two native 4:5 gallery routes verified
+// by the existing package guard; never reset a progressed provider stage.
+export function nativeGalleryInitialReadiness(row, proof) {
+  const stage = row.platform === "Instagram" && row.platform_output_type === "Instagram Carousel"
+    ? ["ig_carousel_status", "Ready for Asset Prep", "Not Selected"]
+    : row.platform === "Facebook" && row.platform_output_type === "Facebook Photo Set"
+      ? ["fb_publish_status", "Ready for Assets", "Not Selected"] : null;
+  if (!stage || row.render_status !== "Native Photo Route") return {};
+  const count = proof?.slide_count;
+  if (proof?.eligible !== true || proof?.applicable !== true ||
+      !Number.isInteger(count) || count < 2 || count > 10)
+    throw Error("Native gallery initial readiness requires a verified final slide package");
+  const [key, initial, notSelected] = stage;
+  const current = String(row[key] || "");
+  const bag = row.error_messages || {};
+  const hasEvidence = ["Studio_Publish_Dispatch_At","Studio_Publish_Dispatch_Note",
+    "Publish_Started_At","Last_Publish_Attempt_At","Publish_Locked_By","Publish_Locked_At",
+    "Platform_Post_ID","Platform_Media_ID","IG_Carousel_Parent_Container_ID",
+    "IG_Carousel_Published_Media_ID"].some(k=>String(bag[k]??"").trim())
+    || ["Studio_Publish_Dispatch_Count","Publish_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count"]
+      .some(k=>Number(bag[k]||0)!==0)
+    || row.published_at || row.platform_post_url || row.platform_publish_response;
+  if (hasEvidence || !["", initial, notSelected].includes(current))
+    throw Error("Native gallery has prior provider evidence or a progressed stage; reconcile before approval");
+  for (const k of ["image_count", "assets_ready_count"]) {
+    if (row[k] != null && row[k] !== 0 && row[k] !== count)
+      throw Error("Native gallery readiness count disagrees with verified final slides");
+  }
+  return {image_count:count, assets_ready_count:count, [key]:initial,
+    ...(key==="fb_publish_status" ? {image_output_selected:true} : {})};
+}
+
 export async function factorySupabaseApproveOutput(env, id, profileId, {
   requestId = "", policy = null, pilotRollout = null,
   approvedByUserRecordId = null, submittedAt = null, originalIntentRecovery = false,
@@ -394,9 +485,10 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   if (originalIntentRecovery && !originalIntentCoversGallery({requestId,approvedByUserRecordId,submittedAt},entry.row,pendingHumanReview)) {
     throw Error("Original Factory intent recovery: media or release revision changed; fresh review required");
   }
+  let galleryProof = null;
   if (!pendingHumanReview?.pending) {
     await onTiming("gallery_package_started");
-    await assertSupabaseNativeGalleryPublicationPackage(env, entry.row);
+    galleryProof = await assertSupabaseNativeGalleryPublicationPackage(env, entry.row);
     await onTiming("gallery_package_finished");
   }
   await onTiming("review_media_started");
@@ -405,6 +497,13 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
   if (verified?.readiness !== "READY") {
     throw Error("Cannot approve: public review media could not be verified");
   }
+  // Bind newly approved ordinary TikTok photos to the exact ordered reviewed manifest.
+  // Recovery approval intent never manufactures this forward-only proof.
+  let tiktokPhotoPackage=null;
+  if(entry.row.platform==="TikTok"&&entry.row.platform_output_type==="TikTok Slideshow"&&!originalIntentRecovery){
+    if(!RECORD_ID.test(String(approvedByUserRecordId||""))||!(tiktokPhotoPackage=ordinaryTikTokPhotoSnapshot(entry)))
+      throw Error("Cannot approve: TikTok photo draft requires authenticated exact ordered 9:16 review media");
+  }
   // Slot must be proven BEFORE the single status+schedule CAS; otherwise the
   // Factory historically committed Approved with no future plan and no auto.
   const scheduled = await factorySupabaseNextApprovedSlot(env, entry, onTiming);
@@ -412,7 +511,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     // Finalization itself re-runs the UNCHANGED persisted-slide publication
     // gate. No extra photo inventory read for unrelated Factory approvals.
     await onTiming("gallery_finalize_started");
-    await finalizeNycOwnerGalleryOnFactoryClick(env, entry.row, {
+    galleryProof = await finalizeNycOwnerGalleryOnFactoryClick(env, entry.row, {
       requestId, approvedByUserRecordId, submittedAt, originalIntentRecovery,
     });
     await onTiming("gallery_finalize_finished");
@@ -435,8 +534,12 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     scheduled_for: scheduled.iso, scheduled_timezone: scheduled.timeZone,
     published: false,
     ...(acceptedCreativeReview ? {creative_review:acceptedCreativeReview} : {}),
+    ...(tiktokPhotoPackage ? {tiktok_photo_package:tiktokPhotoPackage} : {}),
+    ...(row.platform==="TikTok"&&!originalIntentRecovery&&RECORD_ID.test(String(approvedByUserRecordId||""))?{tiktok_forward_schedule:"ordinary-tiktok-v1"}:{}),
   };
+  const galleryReadiness = nativeGalleryInitialReadiness(row, galleryProof);
   const fields = {
+    ...galleryReadiness,
     output_status: "Approved for Publishing",
     review_status: "Approved",
     publish_status: "Ready to Schedule",
@@ -465,7 +568,8 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     + "&" + valueFilter("publish_status", row.publish_status)
     + (row.content_profile_id ? "&content_profile_id=eq." + encodeURIComponent(row.content_profile_id) : "")
     + "&do_not_publish=eq.false"
-    + "&" + valueFilter("test_run_id", row.test_run_id);
+    + "&" + valueFilter("test_run_id", row.test_run_id)
+    + Object.keys(galleryReadiness).map(key => "&" + valueFilter(key, row[key])).join("");
   await onStage("approving");
   await onTiming("supabase_commit_started");
   const updated = await supabaseRest(env, selector, {
@@ -492,6 +596,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     || check.row.auto_publish_enabled !== true
     || Date.parse(String(check.row.scheduled_post_date || "")) !== Date.parse(scheduled.iso)
     || Date.parse(String(check.row.studio_scheduled_at || "")) !== Date.parse(scheduled.iso)
+    || Object.entries(galleryReadiness).some(([key,value])=>check.row[key]!==value)
     || check.row.published_at
     || check.row.error_messages?.SM_Factory_Supabase_Approval_Receipt?.request_id !== requestId
     || check.row.error_messages?.SM_Factory_Supabase_Approval_Receipt?.scheduled !== true) {

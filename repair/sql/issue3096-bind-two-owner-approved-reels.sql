@@ -1,0 +1,54 @@
+-- Owner-approved exact bytes; retain retry=false and all original schedules and approvals.
+-- Execute only after exact validator migration and protected worker deployment.
+DO $bind$
+DECLARE
+ scope constant jsonb := $scope$[{"output":11190,"id":"recHAiu7VkP4VRiUI","expected":"cc0e2e9d508c9713cfe155c4b7b2074e","approval":"2026-11-25T02:16:14.021Z","request":"b4380e5d-5c5e-457b-a541-80d5cdc7868d","verified":"2026-12-05T05:17:39.392548Z","platform":"Instagram","type":"Instagram Reel","profile":"aa4b857d-e588-46aa-97ba-77cdd3c25dff","profile_record":"recF7UAn0LkMZZrWZ","content":"1ebb040b-fbf2-4320-820d-b66ca12826d0","sha":"8edcf0394c449b43ef7698b2679e71323c20fe9634aafd386a5764043222ea8e","url":"https://media.chicagoshining.com/studio/previews/repairs/issue3096/11190-duration/8edcf0394c449b43ef7698b2679e71323c20fe9634aafd386a5764043222ea8e.mp4","archive":"1haFjF3uB2zTV9QgIer4DebS3RbQa6wII","source":"1_pMg5ovXfXgiva1a5FLuavBEFm5HF2Iu","original_sha":"3a8d89caaad9186d176d2902b8f176f5ede10e52392724f0d54c5cb9c1610852","old_url":"https://media.chicagoshining.com/studio/previews/recHAiu7VkP4VRiUI/jobs/job-20261125012722-4d5a57d7.mp4","old_frames":1656,"status":"Ready to Schedule","slot":"2026-12-04T11:31:00Z","secondary":"2026-12-04T11:31:00Z","prior_generation":null},{"output":11194,"id":"recgtoz6TcTHKgg00","expected":"94926234e30b7d22f2578329a46b15eb","approval":"2026-11-25T02:07:30.130Z","request":"870162cd-7e8c-44b8-9fce-3aecbb1cfe52","verified":"2026-12-05T05:17:53.184126Z","platform":"Facebook","type":"Facebook Reel","profile":"3d0d5221-9e53-4513-972c-67b70963a97d","profile_record":"recT2rbKX3MF7cVFU","content":"f90567ef-afa0-46d3-9aba-65b99d4170ca","sha":"4c875a368d7035e6c119bb12a3893f32571c4e58355a9fb8269b8f93013706f1","url":"https://media.chicagoshining.com/studio/previews/repairs/issue3096/11195/candidate-4c875a368d7035e6c119bb12a3893f32571c4e58355a9fb8269b8f93013706f1.mp4","archive":"1tH1KPPe9l7dhExVVG_EX6lAB2RZGADu9","source":"1JBTPOn0IcMZI6ycUREjRN6DFZlTY2U-u","original_sha":"acd446ff705f8718cdbfd74f25039487bef0559285beb702263703f71ecf4cea","old_url":"https://media.chicagoshining.com/studio/previews/recVBua7DyEmUQs8X/jobs/job-20261125013809-3f816b06.mp4","old_frames":1164,"status":"Ready to Publish","slot":"2026-12-05T00:52:01.848Z","secondary":null,"prior_generation":114}]$scope$::jsonb;
+ item jsonb; o public.platform_outputs; candidate public.platform_outputs; observed public.platform_outputs;
+ receipt jsonb; proof jsonb; archive_url text; changed integer;
+BEGIN
+ FOR item IN SELECT value FROM jsonb_array_elements(scope) LOOP
+ SELECT * INTO STRICT o FROM public.platform_outputs WHERE output_number=(item->>'output')::int AND airtable_record_id=item->>'id' FOR UPDATE;
+ IF md5(to_jsonb(o)::text) IS DISTINCT FROM item->>'expected'
+ OR o.review_status IS DISTINCT FROM 'Approved' OR o.output_status IS DISTINCT FROM 'Approved for Publishing'
+ OR o.publish_status IS DISTINCT FROM item->>'status' OR o.auto_publish_enabled IS DISTINCT FROM true
+ OR o.do_not_publish IS DISTINCT FROM false OR o.publish_retry_eligible IS DISTINCT FROM false
+ OR o.published_at IS NOT NULL OR o.platform_post_url IS NOT NULL OR o.test_run_id IS NOT NULL
+ OR o.publish_hold_reason IS DISTINCT FROM 'Music duration not verified; repair before rendering.'
+ OR o.platform IS DISTINCT FROM item->>'platform' OR o.platform_output_type IS DISTINCT FROM item->>'type'
+ OR o.content_profile_id IS DISTINCT FROM (item->>'profile')::uuid OR o.content_item_id IS DISTINCT FROM (item->>'content')::uuid
+ OR o.publish_hold_released_at<=o.publish_hold_set_at OR (item->>'approval')::timestamptz<=o.publish_hold_released_at
+ OR NOT EXISTS(SELECT 1 FROM public.platform_output_hold_events e WHERE e.output_uuid=o.id AND e.operation='released' AND e.actor='recaKAksAFrEv21RO' AND e.occurred_at>o.publish_hold_set_at AND e.occurred_at<=(item->>'approval')::timestamptz)
+ OR EXISTS(SELECT 1 FROM public.platform_output_hold_events e WHERE e.output_uuid=o.id AND e.operation='held' AND e.occurred_at>o.publish_hold_released_at)
+ OR o.platform_publish_response IS NOT NULL OR o.platform_publish_response_text IS NOT NULL OR o.publish_next_retry_at IS NOT NULL
+ OR o.error_messages ?| ARRAY['Publish_Locked_By','Publish_Locked_At','Platform_Post_ID','Platform_Media_ID','Studio_Publish_Dispatch_Count','Publish_Attempt_Count','Publish_Started_At','Last_Publish_Attempt_At','Studio_Render_Review_Hold_Active','SM_2618_Creative_QA_Hold']
+ OR o.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'actor_provenance' IS DISTINCT FROM 'authenticated_factory_submission'
+ OR o.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'approved_at' IS DISTINCT FROM item->>'approval'
+ OR o.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'request_id' IS DISTINCT FROM item->>'request'
+ OR o.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'output_record_id' IS DISTINCT FROM o.airtable_record_id
+ OR o.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'profile_record_id' IS DISTINCT FROM item->>'profile_record'
+ OR o.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'published' IS DISTINCT FROM 'false'
+ OR o.error_messages->'SM_Factory_Supabase_Approval_Receipt'->>'scheduled' IS DISTINCT FROM 'true'
+ OR o.studio_preview_url IS DISTINCT FROM item->>'old_url' OR o.publish_asset_url IS NOT NULL
+ OR o.render_total_frames IS DISTINCT FROM (item->>'old_frames')::int OR o.aspect_ratio IS DISTINCT FROM '9:16'
+ OR o.scheduled_post_date IS DISTINCT FROM (item->>'slot')::timestamptz OR o.studio_scheduled_at IS DISTINCT FROM (item->>'secondary')::timestamptz OR o.scheduled_post_date>=now()
+ OR o.error_messages->>'Review_Decision_At' IS DISTINCT FROM item->>'approval'
+ OR o.final_file_url IS DISTINCT FROM 'https://drive.google.com/file/d/'||(item->>'source')||'/view'
+ OR (o.error_messages->>'Studio_Media_Contract_Receipt_JSON')::jsonb->>'sha256' IS DISTINCT FROM item->>'original_sha'
+ OR o.error_messages ?| ARRAY['Studio_3096_Historical_Qualification','Studio_3096_Historical_MAE_Receipt','Studio_3096_Owner_Reviewed_Media_v1']
+ THEN RAISE EXCEPTION 'original approved revision changed: %',o.output_number; END IF;
+ archive_url:='https://drive.google.com/file/d/'||(item->>'archive')||'/view';
+ receipt:=jsonb_build_object('version','3096-owner-reviewed-media-v1','approval_comment','7432459593','review_provenance','owner_chat_acceptance_not_authenticated_factory_submission','owner_accepted_at','2026-12-05T05:14:19Z','acceptance_time_basis','recorded no later than archive PR creation','output_record_id',o.airtable_record_id,'output_number',o.output_number,'original_approval_at',item->>'approval','original_scheduled_at',o.scheduled_post_date,'original_final_file_url',o.final_file_url,'source_verified_at',item->>'verified','source_archive_run','47483016524','candidate_run','47481557546','candidate_bound',true,'media_sha256',jsonb_build_array(item->>'sha'),'archives',jsonb_build_array(jsonb_build_object('file_id',item->>'archive','sha256',item->>'sha','drive_url',archive_url,'source_drive_id',item->>'source')),'target_seconds',30,'target_image_count',NULL);
+ candidate:=o;
+ candidate.final_file_url:=archive_url;candidate.publish_asset_url:=item->>'url';candidate.studio_preview_url:=item->>'url';
+ candidate.render_total_frames:=900;candidate.asset_set_revision:='owner-review-3096-7432459593';
+ candidate.error_messages:=o.error_messages||jsonb_build_object('Studio_3096_Owner_Reviewed_Media_v1',receipt,'Studio_3096_Pre_Owner_Review_Archive_v1',jsonb_build_object('original_final_file_url',o.final_file_url,'original_publish_asset_url',o.publish_asset_url,'original_studio_preview_url',o.studio_preview_url,'original_render_total_frames',o.render_total_frames,'original_asset_set_revision',o.asset_set_revision,'original_sha256',item->>'original_sha','original_history',o.error_messages,'original_hold_reason',o.publish_hold_reason,'original_retry_eligible',o.publish_retry_eligible),'Output_URL',archive_url,'Final_File_ID',item->>'archive','Publish_Asset_URL',item->>'url','Publish_Asset_File_Name','platform-output-'||o.output_number||'-'||(item->>'archive')||'.mp4','Render_Total_Frames',900,'Studio_Preview_R2_Key',replace(item->>'url','https://media.chicagoshining.com/',''),'Studio_3096_Two_Reel_Repair_Proof_v1',jsonb_build_object('archive_run','47483016524','candidate_run','47481557546','fence_run','47483110000','sha256',item->>'sha','voice_verified',true,'music_verified',true,'scene_order_preserved',true,'original_contract_preserved_as_job_history',true,'technical_hold_resolved',true,'retry_remains_disabled',true,'prior_expired_reservation_generation',item->'prior_generation'));
+ proof:=jsonb_build_object('original_approval_at',receipt->'original_approval_at','original_scheduled_at',receipt->'original_scheduled_at','checked_at',clock_timestamp(),'technical',jsonb_build_object('sha256',receipt->'media_sha256','owner_reviewed_repair',receipt));
+ IF public.studio_3096_owner_reviewed_media_valid(to_jsonb(candidate),proof) IS DISTINCT FROM true THEN RAISE EXCEPTION 'exact candidate validation failed: %',o.output_number; END IF;
+ UPDATE public.platform_outputs SET publish_hold_reason=NULL,final_file_url=candidate.final_file_url,publish_asset_url=candidate.publish_asset_url,studio_preview_url=candidate.studio_preview_url,render_total_frames=900,asset_set_revision=candidate.asset_set_revision,error_messages=candidate.error_messages,updated_at=clock_timestamp() WHERE id=o.id AND md5(to_jsonb(platform_outputs)::text)=item->>'expected';
+ GET DIAGNOSTICS changed=ROW_COUNT;IF changed<>1 THEN RAISE EXCEPTION 'binding count changed';END IF;
+ SELECT * INTO STRICT observed FROM public.platform_outputs WHERE id=o.id;
+ IF (to_jsonb(observed)-ARRAY['publish_hold_reason','final_file_url','publish_asset_url','studio_preview_url','render_total_frames','asset_set_revision','error_messages','updated_at']) IS DISTINCT FROM (to_jsonb(o)-ARRAY['publish_hold_reason','final_file_url','publish_asset_url','studio_preview_url','render_total_frames','asset_set_revision','error_messages','updated_at'])
+ OR observed.error_messages IS DISTINCT FROM candidate.error_messages OR observed.publish_hold_reason IS NOT NULL OR observed.final_file_url IS DISTINCT FROM archive_url OR observed.publish_asset_url IS DISTINCT FROM item->>'url' OR observed.studio_preview_url IS DISTINCT FROM item->>'url' OR observed.render_total_frames IS DISTINCT FROM 900 THEN RAISE EXCEPTION 'binding changed lifecycle or candidate';END IF;
+ END LOOP;
+END $bind$;
+SELECT output_number,render_total_frames,final_file_url,publish_retry_eligible,scheduled_post_date,studio_scheduled_at,error_messages->'Studio_3096_Owner_Reviewed_Media_v1'->>'approval_comment' approval_comment FROM public.platform_outputs WHERE output_number IN (11190,11194) ORDER BY output_number;

@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  factorySupabaseApprovalRows, factorySupabaseGroupPreflight,
-  factorySupabaseApprovalDisposition, factorySupabaseApproveOutput, encodedMediaReviewIssue,
+  factorySupabaseApprovalRows, factorySupabaseReservationRows, factorySupabaseGroupPreflight,
+  factorySupabaseApprovalDisposition, factorySupabaseApproveOutput, encodedMediaReviewIssue, nativeGalleryInitialReadiness,
 } from "./factory-supabase-approval.mjs";
 import { factoryGlobalPolicy } from "./factory-batch-global-policy.mjs";
 
@@ -527,4 +527,92 @@ test("#2959 reconciled audio preference mismatch is advisory but broken source l
   link.platform_output_id="wrong-id";
   await assert.rejects(factorySupabaseGroupPreflight(env,[IDS[0]],policy,opts),/could not be reconciled/);
   assert.ok(mock.calls.every(c=>c.method==="GET"));
+});
+
+
+test("#3096 exact verified native gallery readiness is committed with human approval and MAE", async t => {
+  const ig = {...output(IDS[0],8946),platform_output_type:"Instagram Carousel",
+    image_count:null,assets_ready_count:null,ig_carousel_status:null};
+  const fb = {...output(IDS[1],8948),platform_output_type:"Facebook Photo Set",
+    image_count:2,assets_ready_count:null,fb_publish_status:null};
+  const mock=mockSupabase(t,[ig,fb]);
+  for (const row of [ig,fb]) {
+    await factorySupabaseApproveOutput(env,row.airtable_record_id,PROFILE_ID,{
+      requestId:"gallery_readiness_3096",policy,verifyImages:async readiness=>readiness,
+    });
+  }
+  const patches=mock.calls.filter(c=>c.method==="PATCH");
+  assert.equal(patches.length,2);
+  for(const [i,stage,value] of [[0,"ig_carousel_status","Ready for Asset Prep"],[1,"fb_publish_status","Ready for Assets"]]){
+    const fields=JSON.parse(patches[i].body);
+    assert.equal(fields.image_count,2);
+    assert.equal(fields.assets_ready_count,2);
+    assert.equal(fields[stage],value);
+    assert.equal(fields.publish_status,"Ready to Schedule");
+    assert.equal(fields.published_at,undefined);
+    assert.equal(fields.error_messages.Studio_Publish_Dispatch_Count,undefined);
+    assert.equal(fields.error_messages.Publish_Attempt_Count,undefined);
+    assert.equal(new URLSearchParams(patches[i].query).get(stage),"is.null");
+    assert.equal(mock.rows[i][stage],value);
+    if(i===1){
+      assert.equal(fields.image_output_selected,true);
+      assert.equal(new URLSearchParams(patches[i].query).get("image_output_selected"),"is.null");
+      assert.equal(mock.rows[i].image_output_selected,true);
+    } else assert.equal(fields.image_output_selected,undefined);
+  }
+});
+
+test("#3096 initial gallery readiness refuses stale attempts, stages, counts or unverified slides",()=>{
+  const row={...output(IDS[0],8946),platform_output_type:"Instagram Carousel"};
+  const proof={applicable:true,eligible:true,slide_count:2};
+  assert.deepEqual(nativeGalleryInitialReadiness(row,proof),{
+    image_count:2,assets_ready_count:2,ig_carousel_status:"Ready for Asset Prep"});
+  for(const override of [
+    {ig_carousel_status:"Children Created"},
+    {assets_ready_count:3},
+    {error_messages:{Publish_Attempt_Count:1}},
+    {error_messages:{IG_Carousel_Parent_Container_ID:"123"}},
+    {error_messages:{Studio_Publish_Dispatch_At:"2026-11-18T10:00:00Z"}},
+  ]) assert.throws(()=>nativeGalleryInitialReadiness({...row,...override},proof),/Native gallery/);
+  assert.throws(()=>nativeGalleryInitialReadiness(row,{...proof,eligible:false}),/verified final slide/);
+  assert.deepEqual(nativeGalleryInitialReadiness({...row,platform:"YouTube"},proof),{});
+});
+
+
+test("#3096 approved reservation read preserves exact Factory projection in one joined canonical GET", async t => {
+  const row = output(IDS[0],8946,"Approved for Publishing");
+  row.error_messages={Studio_Publish_Dispatch_Count:1,Studio_Archived_Hold_Evidence_3096:{version:"test-proof"}};
+  const mock=mockSupabase(t,[row],{timeZone:"America/Los_Angeles"});
+  const legacy=(await factorySupabaseApprovalRows(env,[IDS[0]])).get(IDS[0]);
+  const profile={id:PROFILE_UUID,airtable_record_id:PROFILE_ID,market_name:"Los Angeles",platform_setup:{Timezone:"America/Los_Angeles"}};
+  const joined={...row,reservation_direct_profile:profile,reservation_content:{id:CONTENT_UUID,airtable_record_id:CONTENT_ID,content_profile_id:PROFILE_UUID,reservation_profile:profile}};
+  const queries=[];
+  const actual=(await factorySupabaseReservationRows(env,[IDS[0]],{rest:async q=>{queries.push(q);return [structuredClone(joined)];}})).get(IDS[0]);
+  assert.equal(queries.length,1);
+  assert.match(queries[0],/content_items!platform_outputs_content_item_id_fkey/);
+  assert.match(queries[0],/[,=]fb_image_publish_mode,/);
+  assert.ok(mock.calls.some(x=>x.path.endsWith("/platform_outputs")&&new URLSearchParams(x.query).get("select")?.split(",").includes("fb_image_publish_mode")),"legacy publisher read must include explicitly approved FB mode");
+  assert.match(queries[0],/content_profiles!platform_outputs_content_profile_id_fkey/);
+  assert.match(queries[0],/content_profiles!content_items_content_profile_id_fkey/);
+  for (const key of ["row","record","profileId","profileUuid","profileTimeZone"])assert.deepEqual(actual[key],legacy[key],key);
+  assert.ok(mock.calls.every(x=>x.method==="GET"));
+  assert.equal(mock.calls.length,3,"legacy ownership path has three independent GETs");
+  for(const corrupt of [
+    x=>delete x.reservation_content,
+    x=>x.reservation_content.id="bad",
+    x=>x.reservation_content.content_profile_id="wrong",
+    x=>x.reservation_content.airtable_record_id="wrong",
+    x=>x.reservation_direct_profile=null,
+    x=>x.reservation_direct_profile.id="wrong",
+    x=>x.reservation_content.reservation_profile=null,
+    x=>x.reservation_content.reservation_profile={...x.reservation_direct_profile,airtable_record_id:"rec00000000000000"},
+    x=>x.reservation_content.reservation_profile={...x.reservation_direct_profile,platform_setup:{Timezone:"America/New_York"}},
+    x=>x.airtable_record_id=IDS[1],
+  ]){
+    const copy=structuredClone(joined);corrupt(copy);
+    await assert.rejects(factorySupabaseReservationRows(env,[IDS[0]],{rest:async()=>[copy]}),/MAE canonical/);
+  }
+  await assert.rejects(factorySupabaseReservationRows(env,[IDS[0]],{rest:async()=>[joined,joined]}),/MAE canonical/);
+  const restored=await factorySupabaseReservationRows({...env,STUDIO_3096_MAE_JOINED_READ_DISABLED:"true"},[IDS[0]],{rest:async()=>{throw Error("rollback must use legacy reader");}});
+  assert.deepEqual(restored.get(IDS[0]).record,legacy.record);
 });

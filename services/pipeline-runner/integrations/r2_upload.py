@@ -19,11 +19,22 @@ PUT_ATTEMPTS = 3
 
 
 class R2UploadClient:
-    def __init__(self, settings: PipelineSettings | None = None) -> None:
+    def __init__(
+        self, settings: PipelineSettings | None = None, *,
+        upload_url: str | None = None, upload_secret: str | None = None,
+    ) -> None:
         self._runtime = load_settings()
         self._settings = settings
+        self._explicit_url = upload_url
+        self._explicit_secret = upload_secret
+        if (upload_url is None) != (upload_secret is None):
+            raise ValueError("Explicit upload endpoint and secret must be supplied together")
+        if upload_url is not None and (not upload_url.strip() or not upload_secret.strip()):
+            raise ValueError("Explicit upload endpoint and secret must not be empty")
 
     def _upload_url(self) -> str:
+        if self._explicit_url is not None:
+            return self._explicit_url.rstrip("/")
         env_url = str(self._runtime.get("r2_upload_worker_url") or "").rstrip("/")
         if env_url:
             return env_url
@@ -32,6 +43,8 @@ class R2UploadClient:
         raise RuntimeError("R2_UPLOAD_WORKER_URL is not configured")
 
     def _secret(self) -> str:
+        if self._explicit_secret is not None:
+            return self._explicit_secret
         env_secret = str(self._runtime.get("r2_upload_worker_secret") or "").strip()
         if env_secret:
             return env_secret
@@ -78,10 +91,19 @@ class R2UploadClient:
         url = self._story_endpoint("/lifecycle/object", key)
         with requests.get(url, params={"key": key}, headers=self._headers(),
                           timeout=(5, 20), allow_redirects=False) as response:
-            if response.status_code != 200:
+            # Upload Worker intentionally maps its exact Not found receipt to
+            # HTTP 404. A generic 404, wrong key, denied auth or malformed body
+            # is NOT evidence of absence and must never permit paid generation.
+            if response.status_code not in (200, 404):
                 raise RuntimeError("Story audio storage head unavailable")
-            payload = response.json()
-            if payload.get("ok") is True and (payload.get("object") or {}).get("key") == key:
+            try:
+                payload = response.json()
+            except (ValueError, TypeError) as exc:
+                raise RuntimeError("Story audio storage head ambiguous") from exc
+            if not isinstance(payload, dict):
+                raise RuntimeError("Story audio storage head ambiguous")
+            obj = payload.get("object")
+            if response.status_code == 200 and payload.get("ok") is True and isinstance(obj, dict) and obj.get("key") == key:
                 return True
             if payload.get("ok") is False and payload.get("error") == "Not found" and payload.get("key") == key:
                 return False

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -531,6 +532,7 @@ def _complete_variant_upload(
     rendered: bytes,
     *,
     airtable_lock: threading.Lock | None = None,
+    source_sha256: str | None = None,
 ) -> dict[str, Any]:
     record_id = row["id"]
     fields = row.get("fields", {})
@@ -539,12 +541,20 @@ def _complete_variant_upload(
     filename = str(fields.get("Target_File_Name") or "variant.jpg")
     ratio = str(fields.get("Aspect_Ratio") or "").strip()
     _profile_id, profile_name = _production_profile(client, fields)
+    watermark_sha256 = None
     if profile_requires_watermark(profile_name):
-        rendered = watermark_photo_bytes(
-            rendered,
-            brand_watermark_bytes(client),
-            output_format="jpeg",
-        )
+        watermark_bytes = brand_watermark_bytes(client)
+        watermark_sha256 = hashlib.sha256(watermark_bytes).hexdigest()
+        rendered = watermark_photo_bytes(rendered, watermark_bytes, output_format="jpeg")
+    # Capture real byte identities before upload; this does not call providers.
+    asset_fields = dict(fields, _artifact_receipt={
+        "source_sha256": source_sha256,
+        "output_sha256": hashlib.sha256(rendered).hexdigest(),
+        "output_bytes": len(rendered),
+        "gravity": _gravity_token(fields),
+        "watermark_profile": profile_name,
+        "watermark_sha256": watermark_sha256,
+    })
     reserved_media_id = None
     claim_at=row.get("_smv1_claim_at")
     if governor.enabled():
@@ -559,7 +569,7 @@ def _complete_variant_upload(
         if governor.enabled():
             restart_recovery.read_claim(client,record_id,transfer_id,claim_at)
         media_asset_id = ensure_media_asset(
-            client, fields, drive_id, drive_url, transfer_id, kind="Platform Variant", reserved_id=reserved_media_id
+            client, asset_fields, drive_id, drive_url, transfer_id, kind="Platform Variant", reserved_id=reserved_media_id
         )
         patch = {
             "Transfer_Status": "Ready",
@@ -623,7 +633,7 @@ def _reuse_matching_frame(source: bytes, ratio: str, gravity: str) -> bytes | No
 def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
     """Reuse a completed variant from an earlier batch only with strict provenance.
 
-    Airtable's transfer queue is persistent; do not add a second mutable cache.
+    The canonical transfer queue is persistent; do not add a second mutable cache.
     Require the same immutable Drive source, source identity, recipe, settings,
     and resolved brand profile to prevent stale or cross-brand watermarks.
     """
@@ -641,12 +651,22 @@ def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
             f'{{Aspect_Ratio}}="{airtable_quote(ratio)}")'
         )
         candidates = client.list_records(MEDIA_TRANSFER_QUEUE_TABLE, formula=formula, max_records=100)
+        if not isinstance(candidates, list):
+            raise RuntimeError("persistent variant lookup returned an invalid response")
         profile = _production_profile(client, fields)[0]
         if not profile:
             return None
         for candidate in candidates:
             other = candidate.get("fields") or {}
             if candidate.get("id") == row.get("id") or not _row_has_authority(other):
+                continue
+            if str(other.get("Transfer_Status") or "") != "Ready" or str(other.get("Asset_Kind") or "") != "Platform Variant":
+                continue
+            if str(other.get("Source_Drive_File_ID") or "").strip() != source or str(other.get("Aspect_Ratio") or "").strip() != ratio:
+                continue
+            if str(other.get("Test_Run_ID") or "").strip() != str(fields.get("Test_Run_ID") or "").strip():
+                continue
+            if str(other.get("Target_Drive_Folder_ID") or "").strip() != str(fields.get("Target_Drive_Folder_ID") or "").strip():
                 continue
             if str(other.get("Source_Asset_ID") or "").strip() != identity:
                 continue
@@ -662,9 +682,13 @@ def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
             if _production_profile(client, other)[0] != profile:
                 continue
             return candidate
-    except Exception:
-        # Cache misses must not interrupt the existing rendering path.
-        return None
+    except Exception as exc:
+        # A failed canonical lookup is not a verified cache miss. Creating a
+        # new physical variant here can leak an unnecessary Drive object.
+        # The governed queue owns retry and admission backoff.
+        if governor.enabled():
+            raise governor.AdmissionDeferred("persistent variant lookup unverified") from exc
+        raise
     return None
 
 
@@ -742,6 +766,7 @@ def _process_variant_pending(
     if not governor.enabled():
         _claim_row(client, record_id, fields)
     source_bytes, _ = drive.download_file(source_drive_id)
+    source_sha256 = hashlib.sha256(source_bytes).hexdigest()
     source_ext = str(fields.get("Source_Extension") or "")
     source_bytes = rasterize_still_bytes(
         source_bytes,
@@ -757,7 +782,7 @@ def _process_variant_pending(
             source_bytes, ratio, gravity,
             drive=drive, drive_id=source_drive_id, ext=source_ext,
         )
-    result = _complete_variant_upload(client, drive, row, rendered)
+    result = _complete_variant_upload(client, drive, row, rendered, source_sha256=source_sha256)
     if reused:
         result["route"] = "variant_original_frame_reuse"
     return result
@@ -826,10 +851,10 @@ def process_variant_group(
         journal = restart_recovery.receipt(row["id"]) if governor.enabled() else None
         cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row)
         if cached:
-            try:
-                results.append(_apply_cached_variant(client, row, cached))
-            except Exception:
-                still_pending.append(row)
+            # A Ready write can commit even if the response is lost. Never
+            # fall through to rendering/upload after a cache binding attempt.
+            # The existing claim/recovery path must read canonical state first.
+            results.append(_apply_cached_variant(client, row, cached))
         else:
             still_pending.append(row)
     pending_rows = still_pending
@@ -837,6 +862,7 @@ def process_variant_group(
         return results
 
     source_bytes, _ = drive.download_file(source_drive_id)
+    source_sha256 = hashlib.sha256(source_bytes).hexdigest()
     source_ext = str((pending_rows[0].get("fields") or {}).get("Source_Extension") or "")
     source_bytes = rasterize_still_bytes(
         source_bytes,
@@ -880,7 +906,8 @@ def process_variant_group(
                         )
                         render_cache[key] = rendered
             result = _complete_variant_upload(
-                client, local_drive, row, rendered, airtable_lock=airtable_lock
+                client, local_drive, row, rendered, airtable_lock=airtable_lock,
+                source_sha256=source_sha256,
             )
             if reused:
                 result["route"] = "variant_original_frame_reuse"
@@ -1019,8 +1046,32 @@ def _process_preview_pending(
             suffix = f".{ext}" if ext else ".bin"
 
     key = r2.preview_key(production_request_id, transfer_id, suffix)
-    r2.put_object(key, preview_bytes, content_type)
     preview_url = r2.preview_url(key)
+    if not preview_bytes:
+        raise RuntimeError("Empty Item4 preview cannot be marked Ready")
+    uploaded = r2.put_object(key, preview_bytes, content_type)
+    if (not isinstance(uploaded, dict) or uploaded.get("ok") is not True
+            or uploaded.get("key") != key or uploaded.get("public_url") != preview_url
+            or ("size" in uploaded and uploaded["size"] != len(preview_bytes))):
+        raise RuntimeError("Item4 preview upload receipt unverified")
+    # The producer knows the submitted bytes, not the full shared consumer set.
+    # This is provenance only; it never permits deletion or retirement.
+    lifecycle = {
+        "schema_version": 1,
+        "producer": "item4.preview",
+        "artifact_class": "shared_derivative",
+        "retention_state": "protected_pending_dependency_verification",
+        "provider": "r2",
+        "provider_key": key,
+        "production_request_record_id": production_request_id,
+        "transfer_id": transfer_id,
+        "source_drive_file_id": drive_id,
+        "output_sha256": hashlib.sha256(preview_bytes).hexdigest(),
+        "output_bytes": len(preview_bytes),
+        "content_type": content_type,
+        "upload_receipt_verified": True,
+        "provider_bytes_verified": False,
+    }
     client.update_record(
         MEDIA_TRANSFER_QUEUE_TABLE,
         record_id,
@@ -1028,6 +1079,7 @@ def _process_preview_pending(
             "Preview_Status": "Ready",
             "Preview_R2_Key": key,
             "Preview_URL": preview_url,
+            "Preview_Artifact_Lifecycle": lifecycle,
             "Preview_Error": None,
             "Preview_Ready_At": _now_iso(),
         },

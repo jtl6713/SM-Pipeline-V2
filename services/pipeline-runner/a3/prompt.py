@@ -265,6 +265,14 @@ Return only valid JSON with exactly this object shape:
 
 
 def image_prompt(record: dict[str, Any], *, image_metadata: Any) -> str:
+    from a3.metadata_merge import verified_owner_overlay_receipt
+    override_guidance = (
+        "An exact owner-approved overlay receipt applies to this prepared photograph. "
+        "Describe visible branding or watermark in evidence, but do not exclude this raw photo "
+        "solely for the reviewed overlay. Keep all independent technical, rights, duplicate, "
+        "subject and other safety restrictions. This is not a claim that the image has no watermark."
+        if verified_owner_overlay_receipt(record) else ""
+    )
     return f"""Classify one ChicagoShining image, photo, logo, watermark, thumbnail,
 graphic, or reference image using metadata and the supplied image.
 
@@ -276,6 +284,23 @@ Filename and embedded metadata are authoritative for tagging:
   in Search_Keywords and AI_Tags instead of replacing them with invented synonyms.
 - You may add visual tags the metadata missed, but do not drop filename or embedded tags.
 - When an Assigned Content Profile is present, treat that market as the owning library.
+
+{override_guidance}
+
+Still-photo library selection policy (takes precedence over the general footage advisory policy):
+- A3 describes the asset; do not use Wrong Subject merely because a photo is not a fit
+  for a particular idea, priority location, style, or content theme. R2 decides idea relevance.
+  Use Wrong Subject only if the actual image unambiguously contradicts its authoritative
+  location/subject metadata or assigned library, and explain that evidence.
+- Burned-in Text/Captions means text digitally superimposed on the source image.
+  Physical shop signs, plaques, chalkboards, building lettering, flags and other
+  in-scene text are NOT burned-in captions or third-party overlays.
+- Do not mark a Raw Photo Eligible while emitting any exclusion other than Low Quality.
+  Use Needs Review for unresolved hard-exclusion evidence; use Ineligible for confirmed
+  objective blockers. Retain any genuinely applicable exclusion. Do not remove real
+  watermark, rights, Do Not Use, duplicate, or visual QA restrictions.
+- A low-quality but technically reusable raw photo may be Eligible with Low Quality
+  alone; use descriptive evidence to explain the limitation.
 
 Required classification:
 - Media_Class=Image for ordinary photographic images.

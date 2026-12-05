@@ -51,7 +51,7 @@ export function homeMappedApprovalRecord(row) {
 export function homeAwaitingApprovalVisible(row) {
   if (!row) return false;
   // Prefer the Factory-computed gate when present (ops queue cards).
-  if (row.review_package_ready === false) return false;
+  if (row.review_package_ready === false || row.factory_review_block_reason) return false;
   if (row.review_package_ready === true && row.kind === "output") {
     // Still honor terminal / AZ exclusions below via formal visibility.
   }
@@ -259,6 +259,41 @@ export function homeOutputInProduction(row) {
     || /^(in production|preparing assets|ready for render|rendering|rendered|ready for review)$/.test(state);
 }
 
+/**
+ * Owner-action queue: only a demonstrably delivered external handoff or an
+ * explicit manual-completion request, never a generic error/retry/UI label.
+ * An inbox draft is not a published post.
+ */
+export function homeOwnerManualActionReason(row) {
+  if (!row || row.do_not_publish || row.test_run_id) return "";
+  const lower = (v) => String(v || "").trim().toLowerCase();
+  const output = lower(row.output_status);
+  const publish = lower(row.publish_status);
+  const state = lower(row.studio_state);
+  const manual = lower(row.manual_completion_status);
+  if (row.published_at || row.platform_post_url || row.manual_published_url
+      || /^(published|posted|skipped|cancelled|rejected)$/.test(output)
+      || /^(published|published privately|posted)$/.test(publish)
+      || /^(published|skipped|retry pending|failed|needs asset repair|needs verification)$/.test(state)
+      || /^(published|posted|completed)$/.test(manual)
+      || homeIsUnpublishedFailure(row)) return "";
+  if (lower(row.platform) === "tiktok") {
+    return isTikTokEmailedManualHandoff(row)
+      ? "TikTok draft emailed — publish in TikTok and enter the public URL."
+      : "";
+  }
+  // Other platforms require a positive manual-completion request AND an
+  // explicit handoff, rather than inferred error, disabled auto-publish, or
+  // stale music/manual-fallback flags. System failures remain in recovery.
+  if (HOME_PLATFORMS.includes(row.platform)
+      && manual === "required" && publish === "manual publish required"
+      && !row.publish_error_stage && !row.publish_error_message
+      && !row.youtube_video_id) {
+    return "Manual publication requested — enter the public post URL after publishing.";
+  }
+  return "";
+}
+
 export function homeOutputContribution(row, now = Date.now()) {
   const result = emptyHomeContribution();
   if (!row) return result;
@@ -277,11 +312,11 @@ export function homeOutputContribution(row, now = Date.now()) {
   const dueAt = homeOverdueDueAt(row);
   result.overdue_unpublished = Number(dueAt > 0 && dueAt <= now);
   const state = String(row.studio_state || "").trim();
-  result.manual_action_required = Number(state === "Manual Action Required");
+  result.manual_action_required = Number(Boolean(homeOwnerManualActionReason(row)));
   // Failed and the Historical Pipeline drill-down share one predicate.
   const failed = homeIsUnpublishedFailure(row);
   result.failed_outputs = Number(failed);
-  result.attention_outputs = Number(failed || ["Retry Pending", "Manual Action Required"].includes(state));
+  result.attention_outputs = Number(failed || state === "Retry Pending" || state === "Manual Action Required" || result.manual_action_required);
   result.published_outputs = Number(state === "Published");
   result.active_outputs = Number(!failed && !["Published", "Skipped"].includes(state));
   if (isQueuedForPlatformDispatch(row)) result.scheduled[row.platform] = 1;

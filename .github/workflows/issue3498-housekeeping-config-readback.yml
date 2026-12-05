@@ -1,0 +1,76 @@
+name: Issue 3498 private housekeeping configuration readback
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3498-housekeeping-config-readback.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3498-housekeeping-config-readback.yml']
+permissions:
+  contents: read
+concurrency:
+  group: production-pipeline-runner
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Prepare read-only redacted readiness check
+        run: |
+          cat >/tmp/check.ps1 <<'PS'
+          $ErrorActionPreference='Stop'
+          $root='D:\Content Creation\ChicagoShining Pipeline'
+          $runner=Join-Path $root 'Services\pipeline-runner\service'
+          $renderer=Join-Path $root 'Services\Remotion_Renderer'
+          function EnvValue($file,$name){
+            if(-not (Test-Path -LiteralPath $file)){return ''}
+            $rows=@(Get-Content -LiteralPath $file | Where-Object {$_ -match ('^\s*'+[regex]::Escape($name)+'\s*=')})
+            if($rows.Count -ne 1){return ''}
+            return ([string]($rows[0] -split '=',2)[1]).Trim().Trim('"').Trim([char]39)
+          }
+          $cleanup=EnvValue (Join-Path $runner '.env') 'REMOTION_CLEANUP_TOKEN'
+          $admit=@{}
+          $match=@{}
+          $enable=@{}
+          foreach($scope in @('Process','User','Machine')){
+            $a=[Environment]::GetEnvironmentVariable('REMOTION_ADMISSION_TOKEN',$scope)
+            $c=[Environment]::GetEnvironmentVariable('REMOTION_CLEANUP_TOKEN',$scope)
+            $admit[$scope]=($a -and $a.Length -ge 32 -and $a.Length -le 512)
+            $match[$scope]=($cleanup.Length -ge 32 -and $c -ceq $cleanup)
+            $enable[$scope]=([Environment]::GetEnvironmentVariable('REMOTION_PRIVATE_RENDER_TEMP',$scope) -eq '1')
+          }
+          $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
+          $manifest=Join-Path $renderer '.smv2-deployment.json'
+          $commit=$null
+          if(Test-Path -LiteralPath $manifest){
+            $m=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+            if($m.deployed_commit -match '^[a-f0-9]{40}$'){$commit=$m.deployed_commit}
+          }
+          $result=@{read_only=$true;renderer_version=$h.version;renderer_healthy=($h.ok -eq $true);admission_v1=($h.admissionFence.version -eq 1);private_temp_v1=($h.cleanup.privateRenderTempV1 -eq $true);renderer_cleanup_auth=($h.cleanup.cleanupAuthorizationConfigured -eq $true);runner_cleanup_dotenv=($cleanup.Length -ge 32);admission_candidate_by_scope=$admit;matching_cleanup_candidate_by_scope=$match;enable_flag_by_scope=$enable;manifest_commit=$commit;deployment_authorized=$false}
+          Write-Output ('HOUSEKEEPING3498_CONFIG='+($result|ConvertTo-Json -Compress -Depth 4))
+          PS
+          pwsh -NoProfile -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile("/tmp/check.ps1",[ref]$t,[ref]$e);if($e.Count){throw "invalid probe"}'
+      - name: Read readiness flags without exposing credentials
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          test -n "$OPS_TOKEN"
+          jq -Rs '{command:.,confirm:true}' /tmp/check.ps1 >/tmp/request.json
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            [[ "$code" == 409 ]] || break
+            sleep 5
+          done
+          [[ "$code" == 202 || "$code" == 200 ]]
+          job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+          for attempt in $(seq 1 40); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then break; fi
+            sleep 3
+          done
+          test "$state" = ok
+          jq -r '.job.log' /tmp/status.json | grep '^HOUSEKEEPING3498_CONFIG='

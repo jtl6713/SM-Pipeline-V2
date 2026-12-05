@@ -1,0 +1,168 @@
+name: Issue 3159 P0 independent failover and readiness proof
+on:
+  pull_request:
+    paths: ['repair/scripts/issue3159-local-catchup-fixture.py','repair/scripts/issue3159-p0-risk-readback.mjs','.github/workflows/issue3159-p0-proof.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3159-p0-proof.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Exercise exact source package using isolated heartbeat and governor fixtures
+        run: |
+          python - <<'PY'
+          import json,hashlib,shutil
+          from pathlib import Path
+          root=Path('/tmp/3159-proof/Services/pipeline-runner/service')
+          pkg=root/'qualification_runtime';pkg.mkdir(parents=True)
+          (root/'studio_produce').mkdir()
+          shutil.copyfile('services/pipeline-runner/studio_produce/predue_watchdog.py',root/'studio_produce/predue_watchdog.py')
+          files=['issue3159-predue-evidence.py','issue3096-historical-qualify.py']
+          hashes={}
+          for name in files:
+              shutil.copyfile(Path('repair/scripts')/name,pkg/name)
+              hashes[name]=hashlib.sha256((pkg/name).read_bytes()).hexdigest()
+          commit='a'*40
+          (pkg/'source-manifest.json').write_text(json.dumps({'schema_version':1,'source_commit':commit,'qualification_enabled':True,'local_catchup_enabled':True,'sha256':hashes}))
+          (root/'.smv2-deployment.json').write_text(json.dumps({'service':'pipeline-runner','deployed_commit':commit,'managed_files':['qualification_runtime/'+x for x in files+['source-manifest.json']]}))
+          PY
+          python repair/scripts/issue3159-local-catchup-fixture.py --root /tmp/3159-proof/Services/pipeline-runner/service
+      - name: Verify sanitized receipt readback and negative authorization
+        run: |
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readRisk,default as worker} from './repair/scripts/issue3159-p0-risk-readback.mjs';
+          const r={status:'structural_scan_only',publication_authorized:false,output_writes:0,provider_writes:0,scanned:1,risk_count:1,checked_at:'2026-12-02T05:24:00Z',reasons:{approved_caption_missing:1},items:[{id:'recAAAAAAAAAAAAAA',output:5724,reasons:['approved_caption_missing']}]};
+          const bucket={get:async key=>{assert.equal(key,'studio/state/predue-readiness-v1/latest.json');return {size:100,text:async()=>JSON.stringify(r)}}};
+          const x=await readRisk(bucket);assert.equal(x.caption_risk_count,1);assert.deepEqual(x.caption_risk_outputs,[5724]);
+          r.items[0].output_caption='private';await assert.rejects(readRisk(bucket));delete r.items[0].output_caption;
+          r.risk_count=0;await assert.rejects(readRisk(bucket));r.risk_count=1;
+          assert.equal((await worker.fetch(new Request('https://audit/report'),{AUDIT_TOKEN:'x',STUDIO_MEDIA:bucket})).status,401);
+          assert.equal((await worker.fetch(new Request('https://audit/report',{method:'POST'}),{AUDIT_TOKEN:'x'})).status,404);
+          JS
+  deployed-fixture:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: production-pipeline-runner
+      cancel-in-progress: false
+    env:
+      OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Execute isolated fixture against installed exact package, without changing live configuration
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          path='repair/scripts/issue3159-local-catchup-fixture.py'
+          sha=os.environ['GITHUB_SHA'];run=os.environ['GITHUB_RUN_ID']
+          assert re.fullmatch(r'[a-f0-9]{40}',sha) and run.isdecimal()
+          digest=hashlib.sha256(Path(path).read_bytes()).hexdigest()
+          watchdog=hashlib.sha256(Path('services/pipeline-runner/studio_produce/predue_watchdog.py').read_bytes()).hexdigest()
+          cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+          cmd+="$root='D:\\Content Creation\\ChicagoShining Pipeline\\Services\\pipeline-runner\\service';"
+          cmd+="$m=Get-Content -LiteralPath (Join-Path $root '.smv2-deployment.json') -Raw|ConvertFrom-Json;"
+          cmd+="if($m.deployed_commit -cne '05b9e4b4bed917b888c6aa0471ccb239ef9691b7'){throw 'runner_release_changed'};"
+          # Protected deploy source has been installed with Windows CRLF on some releases.
+          # Normalize only line endings for this extra watchdog source comparison;
+          # load_package still validates packaged audit/core byte hashes exactly.
+          cmd+="$raw=[IO.File]::ReadAllText((Join-Path $root 'studio_produce\\predue_watchdog.py')).Replace([string][char]13+[char]10,[string][char]10);"
+          cmd+="$hash=([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($raw)))).Replace('-','').ToLowerInvariant();"
+          cmd+=f"if($hash -cne '{watchdog}'){{throw 'watchdog_source_mismatch'}};"
+          cmd+=f"$fixture=Join-Path $env:TEMP 'predue-fixture-{run}.py';Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -OutFile $fixture -UseBasicParsing -TimeoutSec 55;"
+          cmd+=f"if((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash.ToLowerInvariant() -cne '{digest}'){{throw 'fixture_hash_mismatch'}};"
+          cmd+="try{& python -u $fixture --root $root;if($LASTEXITCODE -ne 0){throw 'fixture_failed'}}finally{Remove-Item -LiteralPath $fixture -Force -ErrorAction SilentlyContinue}"
+          Path('/tmp/request.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+          BASE=https://ops.chicagoshining.com
+          test -n "$OPS_TOKEN"
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            [[ "$code" == 409 ]] || break
+            sleep 5
+          done
+          [[ "$code" == 202 || "$code" == 200 ]]
+          job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+          for attempt in $(seq 1 40); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then break; fi
+            sleep 3
+          done
+          test "$state" = ok
+          jq -r '.job.log' /tmp/status.json | grep '^WATCHDOG3159_FIXTURE='
+  risk-receipt:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    concurrency:
+      group: chicagoshining-studio-api-production-deploy
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Read actual scheduled private risk receipt via temporary GET-only binding
+        run: |
+          set -euo pipefail
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          PROD="$API/workers/scripts/chicagoshining-studio-api"
+          AUDITOR="studio-3159-risk-$GITHUB_RUN_ID"
+          curl -fsS --max-time 25 -H "$AUTH" "$PROD/deployments" >/tmp/prod.json
+          VERSION=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/prod.json)
+          curl -fsS --max-time 25 -H "$AUTH" "$PROD/versions/$VERSION" >/tmp/version.json
+          BUCKET=$(jq -er '[.result.resources.bindings[]|select(.name=="STUDIO_MEDIA" and .type=="r2_bucket")]|if length==1 then .[0].bucket_name // .[0].bucket else error("binding") end' /tmp/version.json)
+          CODE=$(curl -sS --max-time 20 -o /tmp/audit-before.json -w '%{http_code}' -H "$AUTH" "$API/workers/scripts/$AUDITOR/settings")
+          [[ "$CODE" == 404 ]]
+          TOKEN=$(openssl rand -hex 32)
+          echo "::add-mask::$TOKEN"
+          OWNED=0
+          cleanup(){
+            if [[ "$OWNED" == 1 ]]; then
+              curl -fsS --max-time 25 -X DELETE -H "$AUTH" "$API/workers/scripts/$AUDITOR" >/dev/null || return 1
+              CODE=$(curl -sS --max-time 20 -o /tmp/audit-after.json -w '%{http_code}' -H "$AUTH" "$API/workers/scripts/$AUDITOR/settings")
+              [[ "$CODE" == 404 ]] || return 1
+              OWNED=0
+            fi
+            rm -f /tmp/metadata.json /tmp/version.json
+          }
+          trap 'cleanup || { echo "::error::Temporary audit Worker cleanup failed"; exit 1; }' EXIT
+          jq -n --arg token "$TOKEN" --arg bucket "$BUCKET" '{main_module:"worker.mjs",compatibility_date:"2026-10-01",bindings:[{type:"r2_bucket",name:"STUDIO_MEDIA",bucket_name:$bucket},{type:"secret_text",name:"AUDIT_TOKEN",text:$token}]}' >/tmp/metadata.json
+          curl -fsS --max-time 30 -X PUT -H "$AUTH" "$API/workers/scripts/$AUDITOR/content" -F 'metadata=@/tmp/metadata.json;type=application/json' -F 'worker.mjs=@repair/scripts/issue3159-p0-risk-readback.mjs;type=application/javascript+module;filename=worker.mjs' >/tmp/deployed.json
+          jq -e '.success==true' /tmp/deployed.json >/dev/null
+          OWNED=1
+          curl -fsS --max-time 25 -X POST -H "$AUTH" -H 'Content-Type: application/json' "$API/workers/scripts/$AUDITOR/subdomain" --data '{"enabled":true,"previews_enabled":false}' >/tmp/sub.json
+          jq -e '.success==true' /tmp/sub.json >/dev/null
+          SUBDOMAIN=$(curl -fsS --max-time 20 -H "$AUTH" "$API/workers/subdomain" | jq -er '.result.subdomain')
+          OK=0
+          for attempt in $(seq 1 22); do
+            HTTP=$(curl -sS --max-time 20 -o /tmp/risk.json -w '%{http_code}' -H "Authorization: Bearer $TOKEN" "https://$AUDITOR.$SUBDOMAIN.workers.dev/report" || true)
+            if [[ "$HTTP" == 200 ]] && jq -e '.read_only==true and .output_writes==0 and .provider_writes==0 and .publication_authorized==false and .checked_at>"2026-12-02T05:09:35Z" and (.caption_risk_count>0)' /tmp/risk.json >/dev/null; then
+              OK=1;break
+            fi
+            [[ "$attempt" == 22 ]] || sleep 45
+          done
+          if [[ "$HTTP" == 200 ]]; then jq -c . /tmp/risk.json; fi
+          cleanup
+          curl -fsS --max-time 25 -H "$AUTH" "$PROD/deployments" >/tmp/prod-after.json
+          [[ "$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/prod-after.json)" == "$VERSION" ]]
+          test "$OK" = 1
+          echo 'WATCHDOG3159_LIVE_CAPTION_RISK=PASS'

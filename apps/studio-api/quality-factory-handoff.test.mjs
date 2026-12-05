@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   FACTORY_HANDOFF_SCHEMA, FACTORY_HANDOFF_SIGNATURE, FACTORY_HANDOFF_RUNBOOK,
   assessProductionFactoryHandoff, auditFactoryCardProjection, scanRecentProductionFactoryHandoffs,
+  newStoryNarrationIssue, newStoryNarrationCandidate,
 } from "./quality-factory-handoff.mjs";
 
 const request=()=>({
@@ -422,4 +423,109 @@ test("Bryant Park legacy draft signature diagnoses existing slides, missing capt
   assert.equal(calls.length,4);
   assert.ok(exact.results.every(x=>x.matched&&x.existing_draft_slides===4));
   assert.equal(exact.approval_actions+exact.schedule_actions+exact.publish_actions,0);
+});
+
+test("#3159 blocked Story legacy dates and prior production approval are preserved as reconciliation evidence",()=>{
+  const p=request();p.output_plan.items[3]={platform:"Instagram",output_type:"Story"};
+  const all=source();
+  const original={...all[3],platform:"Instagram",studio_output_type:"Story",
+    platform_output_type:"Instagram Story",output_status:"In Production",render_status:"Blocked",
+    review_status:null,final_file_url:null,do_not_publish:false,auto_publish_enabled:null,
+    publish_status:"Ready to Publish",scheduled_post_date:"2026-12-21T06:16:00Z",studio_scheduled_at:null};
+  for(const fields of [{},{production_approved_at:"2026-11-25T23:12:21Z"},
+    {publish_status:null,scheduled_post_date:null,production_approved_at:"2026-11-26T05:38:49Z"},
+    {output_status:"Approved for Publishing",review_status:"Approved",publish_status:"Scheduled"}]){
+    all[3]={...original,...fields};
+    const before=structuredClone(all);
+    const result=assessProductionFactoryHandoff({request:p,outputs:all});
+    const match=result.findings.find(x=>x.output_id===10858);
+    assert.equal(result.status,"repair_required");
+    assert.equal(match.reason,"blocked_story_lifecycle_conflict_requires_reconciliation");
+    assert.equal(match.preserve_existing_approval,true);
+    assert.equal(match.preserve_existing_schedule,true);
+    assert.equal(match.automatic_action_authorized,false);
+    assert.equal(match.approval_evidence_present,Boolean(fields.production_approved_at||fields.review_status));
+    assert.equal(match.canonical_schedule_present,false);
+    assert.equal(result.schedule_actions+result.publish_actions,0);
+    assert.deepEqual(all,before);
+  }
+  all[3]={...original,scheduled_post_date:null,publish_status:"Not Ready",do_not_publish:true};
+  assert.equal(assessProductionFactoryHandoff({request:p,outputs:all}).findings.find(x=>x.output_id===10858).reason,"generation_or_render_failed");
+  all[3]={...original,published_at:"2026-11-25T00:00:00Z",platform_post_url:"https://example.com/receipt"};
+  assert.equal(assessProductionFactoryHandoff({request:p,outputs:all}).findings.some(x=>x.output_id===10858),false);
+});
+test("#3159 rendered sibling with approved review and retained schedule is not reapproved or rerendered",()=>{
+  const all=source();
+  Object.assign(all[3],{review_status:"Approved",output_status:"Ready for Review",
+    publish_status:"Ready to Schedule",auto_publish_enabled:true,
+    scheduled_post_date:"2026-12-01T03:18:00Z",studio_scheduled_at:"2026-12-01T03:18:00Z"});
+  const before=structuredClone(all);
+  const result=assessProductionFactoryHandoff({request:request(),outputs:all});
+  const f=result.findings.find(x=>x.output_id===10858);
+  assert.equal(f.reason,"approved_rendered_sibling_lifecycle_drift");
+  assert.equal(f.preserve_existing_artifact,true);
+  assert.equal(f.preserve_existing_approval,true);
+  assert.equal(f.preserve_existing_schedule,true);
+  assert.equal(f.automatic_action_authorized,false);
+  assert.equal(result.schedule_actions+result.publish_actions,0);
+  assert.deepEqual(all,before);
+  all[3].output_status="Approved for Publishing";
+  assert.equal(assessProductionFactoryHandoff({request:request(),outputs:all}).findings.some(x=>x.output_id===10858),false);
+});
+
+
+function newStoryFixture(voice="Briony") {
+  const parent={id:"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",airtable_record_id:"recAAAAAAAAAAAAAA",
+    content_profile_id:"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"};
+  const profile={id:parent.content_profile_id,platform_setup:{Default_Narration_Voice_ID:voice}};
+  const provider={provider:"elevenlabs",requested_voice_id:voice,request_id:"request-1",audio_sha256:"a".repeat(64)};
+  const receipt={state:"verified",provenance_version:1,profile_id:profile.id,voice_id:voice,
+    claim_token:"cccccccc-cccc-4ccc-8ccc-cccccccccccc",sha256:"b".repeat(64),
+    fingerprint:"c".repeat(64),script_sha256:"d".repeat(64),timeline_frames:300,
+    url:"https://media.chicagoshining.com/studio/previews/story-voiceover/"+parent.airtable_record_id+"/"+"c".repeat(64)+".mp3",text:"New production narration.",provider_receipt:provider};
+  const row={...video(),content_item_id:parent.id,content_profile_id:profile.id,studio_output_type:"Story",
+    platform_output_type:"Facebook Story",platform:"Facebook",created_at:"2026-11-30T01:00:00Z",
+    output_filename:"studio-story.mp4",studio_effective_voiceover_mode:"Yes",
+    error_messages:{Studio_Story_Voiceover_Receipt_JSON:JSON.stringify(receipt),Voiceover_URL:receipt.url}};
+  const claim={claim_token:receipt.claim_token,state:"verified",content_record_id:parent.airtable_record_id,
+    profile_id:profile.id,voice_id:voice,fingerprint:receipt.fingerprint,script_sha256:receipt.script_sha256,
+    timeline_frames:receipt.timeline_frames,normalized_sha256:receipt.sha256,provider_receipt:provider};
+  return {row,parent,profile,claim,receipt};
+}
+for(const [city,voice] of [["Chicago","Kate"],["LA","Briony"],["Miami","Briony"],["NYC","Briony"]]){
+  test("new Story exact current narrator and durable receipt: "+city,()=>{
+    const {row,parent,profile,claim}=newStoryFixture(voice);
+    assert.equal(newStoryNarrationCandidate(row),true);
+    assert.equal(newStoryNarrationIssue(row,parent,profile,claim),null);
+    assert.equal(newStoryNarrationIssue(row,parent,{...profile,platform_setup:{Default_Narration_Voice_ID:"wrong"}},claim),
+      "new_story_narration_voice_mismatch");
+    assert.equal(newStoryNarrationIssue(row,parent,profile,{...claim,state:"prepared"}),"new_story_narration_claim_unverified");
+    assert.equal(newStoryNarrationIssue(row,parent,profile,{...claim,normalized_sha256:"f".repeat(64)}),"new_story_narration_claim_unverified");
+    assert.equal(newStoryNarrationIssue({...row,error_messages:{}},parent,profile,claim),"new_story_narration_receipt_unverified");
+    assert.equal(newStoryNarrationIssue(row,{...parent,content_profile_id:"other"},profile,claim),"new_story_narration_authority_unverified");
+    for(const patch of [{created_at:"2026-11-29T00:00:00Z"},{review_status:"Approved"},{published_at:"today"},
+      {studio_effective_voiceover_mode:"No"},{output_filename:"owner-upload.mp4"},{production_approved_at:"today"}]){
+      assert.equal(newStoryNarrationIssue({...row,...patch},null,null,null),null);
+    }
+  });
+}
+test("scheduled Quality Agent sampler surfaces wrong new Story narrator without approval or provider writes",async()=>{
+  const {row,parent,profile,claim}=newStoryFixture("Kate");
+  const req={...request(),promoted_content_item_id:parent.id,content_profile_id:profile.id,
+    output_plan:{items:[{platform:"Facebook",output_type:"Story"}]}};
+  const calls=[];
+  const report=await scanRecentProductionFactoryHandoffs({read:async path=>{
+    calls.push(path);
+    if(path.startsWith("production_requests?"))return [req];
+    if(path.startsWith("platform_outputs?"))return [row];
+    if(path.startsWith("content_items?"))return [parent];
+    if(path.startsWith("content_profiles?"))return [{...profile,platform_setup:{Default_Narration_Voice_ID:"Briony"}}];
+    if(path.startsWith("studio_story_narration_claims?"))return [claim];
+    throw Error(path);
+  }});
+  assert.equal(calls.length,6);
+  assert.equal(report.incomplete_count,1);
+  assert.equal(report.findings[0].reason,"new_story_narration_voice_mismatch");
+  assert.equal(report.findings[0].automatic_action_authorized,false);
+  assert.equal(report.reports[0].publishing_authorized,false);
 });

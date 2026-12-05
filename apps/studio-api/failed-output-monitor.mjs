@@ -39,10 +39,19 @@ function firstLinkedId(value) {
   return String(value || "");
 }
 
+// TTD0 route/asset failures are upstream repair dependencies, not transient
+// publishing errors. Keep the generic healer out even for a legacy low count.
+export function tiktokAssetRepairRequired(record) {
+  return text(record, "Platform").toLowerCase() === "tiktok"
+    && (text(record, "TikTok_Draft_Status").toLowerCase() === "needs asset repair"
+      || /^TTD0_(ROUTE|ASSETS)$/i.test(text(record, "Publish_Error_Stage")));
+}
+
 /** Enforce publication idempotency, cooldowns and bounded automatic retries. */
 export function failedOutputRetryGate(record, { nowMs = Date.now(), maxAttempts = 3 } = {}) {
   if (text(record, "Published_At") || text(record, "Platform_Post_ID") || text(record, "Platform_Post_URL")) return "publication_evidence";
   if (truthy(record, "Do_Not_Publish")) return "publication_held";
+  if (tiktokAssetRepairRequired(record)) return "tiktok_asset_repair_required";
   const retryMs = Date.parse(text(record, "Publish_Next_Retry_At"));
   if (Number.isFinite(retryMs) && retryMs > nowMs) return "cooldown";
   if (Number(text(record, "Publish_Attempt_Count")) >= maxAttempts ||
@@ -163,6 +172,12 @@ export function describeFailedOutput(record, nowMs = Date.now()) {
     recovery = "held";
     reason = "Publication is explicitly disabled for this output.";
     action = "Review the publication hold; do not retry automatically.";
+  } else if (tiktokAssetRepairRequired(record)) {
+    signature = text(record, "Publish_Error_Stage") === "TTD0_ROUTE"
+      ? "QA-TT-MISSING-ROUTE-v1" : "QA-TT-ASSET-REPAIR-REQUIRED";
+    recovery = "needs_attention";
+    reason = error || "TikTok approved asset route or ordered photo package requires repair.";
+    action = "Becky and Quality Agent: verify the exact approved media and route, reconcile provider identity and dispatch fences, and use only the verified repair rearm. Preserve the original schedule and attempts; no generic retry.";
   } else if (Number.isFinite(retryMs) && retryMs > nowMs) {
     recovery = "cooldown";
     action = "Wait until the recorded next-retry time; do not bypass the cooldown.";

@@ -1,0 +1,13 @@
+{
+  "schema": "3096-provider-cohort-v1",
+  "census_at": "2026-12-01T04:13:14Z",
+  "targets": [
+    {
+      "output": 10711,
+      "record_id": "rec2ckV8CFnyqu0l6",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    }
+  ]
+}

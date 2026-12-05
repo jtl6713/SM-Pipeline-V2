@@ -1,3 +1,8 @@
+2026-12-04 UTC — UI 0.6.1134-render-recovery: failed creative render retry, immediate click acknowledgment and current-revision progress. Preserve all approval and publish gates.
+2026-12-03 UTC — UI 0.6.1133-start-request-field: Start a request opens its prefilled field above the sticky footer so it can be typed in. Hard-refresh and confirm the footer says UI build 0.6.1133-start-request-field.
+2026-12-03 UTC — UI 0.6.1130-publication-health-3096: surface actual gallery receipt blocker and durable Home Past Due alarm. #3811 30/30 exact-head CI, protected Worker release 47059499683 succeeded with active source and authenticated Home refresh. Preserve existing Home counts and all publishing protections. Verify custom-domain build and asset identity.
+2026-12-03 UTC — #3780 retry UI 0.6.1129 with corrected release contract test; retain same-commit Worker gate.
+2026-12-03 UTC — #3780 verified Geneva owner override release; UI 0.6.1129; require same-commit Worker verified before Pages upload.
 Deploy manual media authority fix 2026-10-04. UI 0.6.475 / API 0.10.438. Preserve operator deletes, selection and order. 38 targeted tests passed.
 Deploy profile schedule regeneration fix PR #501 / fd0788a. Trigger Studio Pages production deployment.
 Deploy UI 0.6.476 profile schedule pass/cache-bust fix. Strict profile-wide regeneration.
@@ -975,4 +980,42 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 
 2026-11-25 UTC — #3048 protected Pages UI 0.6.1099-asset-delete-3048 release of merged PR #3049 (16f4ab8aa7c1d7070e132d719b2bfe02973a7422; 26/26 PR workflows passed). Deploy Worker before Pages; preserve source files and existing output dependencies, all approval/publishing holds and admission safeguards. Verify live version, exact Calle Ocho 2 browse exclusion and in-card deletion feedback. No physical deletion, output status or publishing mutation during release.
 
-2026-11-25 UTC — #3065 UI 0.6.1100-story-save-copy-3065: remove obsolete Airtable wording from Script a Short saved, verified, retry and media registration messages. Supabase remains sole authority. No API, database or publishing changes. Verify custom domain version and new copy through protected Pages deployment.
+2026-11-25 — #2853 protected Pages UI 0.6.1100-production-blockers-2853 release of merged #3073 (9602f7e9; 25/25 source CI). Merge only after Worker 0.10.1040 release #3075 has passed protected live deployment. Output-specific blocked/queued/reconciliation, system vs user owner, next steps and remaining/total counts. No data, publication, hold or producer-cap mutation. Verify custom-domain version and app BUILD_ID.
+
+2026-11-28 UTC — #3159/#3094 protected Pages release of already merged inline Idea Delete #3165 (db282c93947685f747705a3f4183b50934ea9e15), reviewed current main UI 0.6.1109-inline-idea-delete-3094. Existing authenticated newer-than-live and exact custom-domain BUILD_ID/deployment readbacks mandatory. No existing-Idea mode transition, #3162 activation, Runner/Worker release, hold change, production admission, scheduling or publishing. Keep all acquisition holds. #3093 owned separately.
+
+2026-11-28 — #3159/#2959 Factory pending approval recovery UI 0.6.1110-factory-resume-pending-3159; existing authenticated exact group replay only, no new approval group, no publisher or scheduler changes. Protected custom-domain version and BUILD_ID readback required.
+
+2026-11-28 — #3255 protected Pages 0.6.1111-owner-manual-action-3255 release. Deploy only after matching Worker owner-action classification is live. Verify exact per-city and aggregate IDs and authenticated URL entry control without submitting a URL; no approval, hold, schedule or publisher changes. Existing release guards mandatory.
+
+2026-11-29 — Studio Pages 0.6.1112-autonomous-handoff-health: distinguish intentional autonomous capacity/quota skips from actual production handoff failure; preserve real and unknown errors; no automation settings, producer or publishing changes. Protected custom-domain version and BUILD_ID readback required.
+
+2026-11-29 UTC — #3289 Studio Pages 0.6.1113-home-dashboard-v2: merged #3290 graphical Home dashboard initial six panels, original Table View retained, exact record drilldowns, MAE observational check. Release only after matching Worker protected production workflow 46272325661 passes. Existing version and custom-domain BUILD_ID gates mandatory. No changes to operational authority, settings, holds, approval, scheduling, or publishing.
+
+2026-11-29 UTC — #3289 UI 0.6.1114-home-compare-grid: original Home grid visible beneath charts by default; Compare Views / Chart View / Table View, existing table unchanged. UI only; protected Pages deploy and version verification mandatory. No Worker, scheduling, approval or publishing changes.
+
+2026-11-29 UTC — #3289 UI 0.6.1115-home-chart-legends: explicit matching swatches for donut, horizontal bar, and upcoming MAE chart legends; distinct shades for repeated status tones. Preserve chart clicks and original comparison grid; no Worker or operational changes.
+
+2026-11-29 UTC — #3289 UI 0.6.1116: release merged #3318 fast cached Home dashboard after protected Worker deployment 46279735597 attempt 2 success. Preserve Table View and exact drilldowns; no production lifecycle or publication changes. Require protected Pages version and custom-domain verification. Dashboard cache readback and timing acceptance tracked separately in #3289.
+
+2026-11-29 UTC — #3334 UI 0.6.1117-candidate-media-3334, merged #3339 (30/30 CI). Protected Worker deployment 46293141612 completed successfully, with live source/binding/authentication verification. Release candidate-only media selection, new photo upload, image search and listening controls. Preserve #3094 routing, acquisition holds and all publishing authority; require protected custom-domain BUILD_ID verification.
+
+2026-11-30 UTC — #3334 Studio Pages UI 0.6.1118-inline-photo-listening-3334 from merged #3395 (7e9a35b317bcb8845f9514075c48b3ebfc69b715), 27/27 PR workflows green. Release ONLY after protected Worker deployment 46336858833 completes successfully and runtime identity verifies. Inline candidate-only Listen for photos switch, matching count, last scan and explicit image search. Preserve acquisition holds, existing listening opt-outs, all production mode, approval, schedule and publishing authority. Existing authenticated newer-than-live and exact custom-domain BUILD_ID gates mandatory. No schema or production-mode activation.
+
+2026-11-30 UTC — #3094 finish-line Pages release of merged #3409, UI 0.6.1120. Merge after Worker deployment 46343344535 succeeds. Use existing protected Pages deployment, exact version and BUILD_ID checks. Preserve live feature settings and all acquisition holds, approval, scheduling and publishing authority; no activation or production record changes by this marker.
+
+2026-11-30 UTC — #3334 owner-requested separate Idea cards and right-aligned production-mode radio buttons. UI 0.6.1121-idea-cards-3334; #3423 merged dce1da41390d094da602a8ebef1ff06dac17ccf7 after 18/18 CI checks passed. Existing controls and production authorization unchanged. Verify exact live custom-domain UI build and cache identity.
+
+2026-11-30 UTC — #3437 Asset Manager scoped classification controls, UI 0.6.1122-classification-scope-3437. Preserve version and exact deployment gates; paired Worker scope validation; no publish or production changes.
+
+2026-11-30 UTC — #3437 durable A3 attempt ownership and provider receipts, actual classification progress, and bounded clean Drive intake profile routing. Preserve protected release, screening/branding/profile scope and workload governor; no publication changes. Worker autonomous sweep waits for Runner capability; ambiguous provider/Drive outcome remains review-only. UI 0.6.1123, Worker 0.10.1081. Verify deployed source and canonical readback before closing.
+
+2026-11-30 UTC — Studio UI 0.6.1124-ideas-action-grid: owner-approved compact Current Ideas layout; Status column Hold/Auto segmented mode radios, separate lifecycle badge, color-coded 2x2 actions. Preserve exact existing eligibility, photo watch, deletion confirmation, promotion and publication safeguards. Protected Pages deployment and live BUILD_ID verification required.
+
+2026-11-30 UTC — Studio UI 0.6.1125-ideas-mode-slider: clear sliding mode selection, no duplicate On Hold badge, truthful legacy unset and visible Auto eligibility reason. Existing server mode eligibility, acquisition/lifecycle holds, exact PATCH, media and publishing safeguards unchanged. Protected Pages deployment and live BUILD_ID verification required.
+
+2026-12-02 UTC — Studio UI 0.6.1126-factory-health-profile: #3743 selected-profile Factory Quality Agent refresh; scoped read-only census and independent unavailable status. Protected deployment and live API verification required.
+
+2026-12-02 UTC — Studio UI 0.6.1127-pipeline-calendar-view: default Content List; opt-in independent profile calendar, canonical schedule reads, mobile selector and pagination regressions. Verify Worker strict calendar route before Pages custom-domain BUILD_ID. No scheduling or publication actions during deployment.
+
+2026-12-02 UTC — #3780 Studio UI 0.6.1128-idea-library-restrictions, merged #3782. Protected Worker source including the restricted search response deployed and active-source checked in 46962474655 (#3788). Show explicit restricted matches separately, retain no auto-selection or hold changes. Verify live custom-domain BUILD_ID; authenticated Geneva picker acceptance and existing-asset owner override remain open. No publish or promotion actions.

@@ -1,0 +1,54 @@
+name: Issue 3466 original approved slideshow 7830 media proof
+on:
+  pull_request:
+    paths: ['.github/workflows/issue3466-7830-approved-image.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue3466-7830-approved-image.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3466-7830-readonly-media
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Decode exact original approved public JPEG, no redirects or writes
+        run: |
+          python -m pip install --disable-pip-version-check --quiet Pillow==11.3.0
+          python - <<'PY'
+          import hashlib,json
+          from io import BytesIO
+          from urllib.request import Request,build_opener,HTTPRedirectHandler
+          from urllib.parse import urlsplit
+          from PIL import Image
+          Image.MAX_IMAGE_PIXELS=25_000_000
+          # Exact canonical parent Selected_Clip_1_URL and Clip_1_URL agree with the
+          # linked Final Approved slide's Final Image URL and 9:16 public URL.
+          output='reccg7ADKljho95Gt'
+          slide='recdaorvWli4UVrmf'
+          asset='recrKnJUw018Bl0ba'
+          url='https://media.chicagoshining.com/studio/previews/lettered/'+output+'/0.jpg'
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          p=urlsplit(url)
+          assert p.scheme=='https' and p.netloc=='media.chicagoshining.com' and not p.query and not p.fragment
+          with build_opener(NoRedirect()).open(Request(url,method='GET',headers={'Accept':'image/jpeg','User-Agent':'SM-Pipeline-3096-CDN-Audit/1.0'}),timeout=20) as res:
+              assert res.status==200 and res.url==url and res.headers.get_content_type()=='image/jpeg'
+              data=res.read(5*1024*1024+1)
+          assert 0<len(data)<=5*1024*1024
+          with Image.open(BytesIO(data)) as im:
+              im.load()
+              w,h=im.size
+              fmt=im.format
+          report={'output':7830,'record_id':output,'slide_id':slide,'asset_id':asset,'width':w,'height':h,'format':fmt,'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest(),'exact_9x16_jpeg':w>0 and h>0 and w*16==h*9 and fmt=='JPEG','output_writes':0,'provider_writes':0}
+          print('ISSUE3466_7830_MEDIA='+json.dumps(report,separators=(',',':')),flush=True)
+          # A failed aspect check is a genuine blocker. Do not regenerate or
+          # mutate the approved image in this read-only evidence workflow.
+          assert report['exact_9x16_jpeg'], 'original_approved_jpeg_aspect_unverified'
+          PY

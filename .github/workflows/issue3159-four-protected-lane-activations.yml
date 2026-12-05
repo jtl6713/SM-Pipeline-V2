@@ -1,0 +1,107 @@
+name: Issue 3159 four controlled lane activations
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue3159-four-protected-lane-activations.yml'
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: issue3159-four-protected-lane-activations
+  cancel-in-progress: false
+jobs:
+  dispatch:
+    # One owner-authorized, reviewed request only. Never re-dispatch on rerun.
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.run_attempt == 1 && contains(github.event.head_commit.message, '3159 AUTHORIZED FOUR EXACT LANES')
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EXPECTED_SHA: ${{ github.sha }}
+    steps:
+      - name: Dispatch and verify four exact existing protected deployments serially
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, re, time, urllib.request
+          repo = 'jtl6713/SM-Pipeline-V2'
+          root = 'https://api.github.com/repos/' + repo
+          expected_sha = os.environ['EXPECTED_SHA']
+          assert re.fullmatch(r'[0-9a-f]{40}', expected_sha)
+          headers = {
+              'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+              'Accept': 'application/vnd.github+json',
+              'X-GitHub-Api-Version': '2022-11-28',
+              'Content-Type': 'application/json',
+              'User-Agent': 'issue3159-exact-activation',
+          }
+          lanes = (
+              ('New York TikTok', 'recgtK8Z7eNADNtVy::tiktok'),
+              ('New York YouTube', 'recgtK8Z7eNADNtVy::youtube'),
+              ('Miami Instagram', 'recpNlNn6U6eq0M9r::instagram'),
+              ('Miami Facebook', 'recpNlNn6U6eq0M9r::facebook'),
+          )
+          def api(path, payload=None):
+              req = urllib.request.Request(root + path, headers=headers,
+                  data=None if payload is None else json.dumps(payload).encode(),
+                  method='GET' if payload is None else 'POST')
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = response.read()
+                  if payload is not None and response.status != 200:
+                      raise RuntimeError('Dispatch acceptance cannot be correlated; stop, do not replay')
+                  return json.loads(data)
+          def verify_main():
+              if api('/git/ref/heads/main')['object']['sha'] != expected_sha:
+                  raise RuntimeError('Main moved; stop before further activations')
+          results = []
+          for name, lane in lanes:
+              verify_main()
+              # Same confirmation, source, concurrency, deployment, binding verification
+              # and rollback as a normal explicit operator workflow dispatch.
+              # No retry of an ambiguous POST.
+              print('ACTIVATION_REQUEST ' + name + ' ' + lane, flush=True)
+              accepted = api('/actions/workflows/deploy-cloudflare-worker-production.yml/dispatches', {
+                  'ref': 'main',
+                  'return_run_details': True,
+                  'inputs': {
+                      'activate_schedule_lane': lane,
+                      'activate_schedule_confirmation': 'ACTIVATE-SCHEDULE-LANE',
+                  },
+              })
+              run_id = accepted.get('workflow_run_id')
+              if type(run_id) is not int or run_id <= 0:
+                  raise RuntimeError('Missing exact run identity; do not dispatch again')
+              print('ACTIVATION_DISPATCHED ' + name + ' run=' + str(run_id), flush=True)
+              deadline = time.monotonic() + 18 * 60
+              while time.monotonic() < deadline:
+                  run = api('/actions/runs/' + str(run_id))
+                  if run.get('head_sha') != expected_sha or run.get('event') != 'workflow_dispatch' or run.get('path','').split('@')[0] != '.github/workflows/deploy-cloudflare-worker-production.yml':
+                      raise RuntimeError('Unexpected protected workflow identity; stop')
+                  if run.get('status') == 'completed':
+                      if run.get('conclusion') != 'success':
+                          raise RuntimeError('Protected deployment failed; stop remaining activations')
+                      break
+                  time.sleep(10)
+              else:
+                  raise RuntimeError('Protected deployment not confirmed; stop remaining activations')
+              jobs = api('/actions/runs/' + str(run_id) + '/jobs?per_page=100')['jobs']
+              deploy = [j for j in jobs if j.get('name') == 'deploy' and j.get('conclusion') == 'success']
+              if len(deploy) != 1:
+                  raise RuntimeError('Protected deploy job not verified')
+              steps = {s['name']: s.get('conclusion') for s in deploy[0]['steps']}
+              required = (
+                  'Generate binding-preserving Wrangler config and dry run',
+                  'Deploy source with preserved vars secrets and explicit R2 binding',
+                  'Verify active source and live Supabase binding contract',
+                  'Verify authenticated Studio session through service binding',
+              )
+              if any(steps.get(s) != 'success' for s in required) or steps.get('Roll back to captured production version on any failure') != 'skipped':
+                  raise RuntimeError('Protected binding/rollback evidence incomplete')
+              results.append({'lane':lane,'run_id':run_id,'verified':True})
+              print('ACTIVATION_VERIFIED ' + name + ' run=' + str(run_id), flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+                  summary.write('- Verified ' + name + ': https://github.com/' + repo + '/actions/runs/' + str(run_id) + '\n')
+          print('ACTIVATION_RESULT ' + json.dumps(results), flush=True)
+          PY

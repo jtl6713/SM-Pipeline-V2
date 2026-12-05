@@ -125,3 +125,13 @@ test("historic route and browser use Home's classifier, not newest-250 filtering
   assert.match(ui, /const focusedMode = pipelineViewFilter/);
   assert.match(api, /filterFormula,\s+sortField: "Output_ID"/);
 });
+
+
+test("Home and canonical census project the same typed publishing evidence",()=>{
+ const source=fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)),"supabase-pipeline-reads.mjs"),"utf8");
+ const overview=source.slice(source.indexOf("const OVERVIEW_OUTPUT_SELECT = ["),source.indexOf("const OVERVIEW_IDEA_SELECT"));
+ for(const field of ["publish_asset_url","publish_next_retry_at","publish_retry_eligible","youtube_stage","tiktok_draft_type","image_count","fb_publish_status","ig_carousel_status","ig_carousel_next_retry_at","ig_carousel_child_count","ig_carousel_children_ready_count","fb_resolved_publish_mode"]){
+   assert.ok(overview.includes('"'+field+'"'),"Missing Home classification evidence: "+field);
+ }
+ assert.match(source,/select=\$\{OVERVIEW_OUTPUT_SELECT\}&order=output_number\.desc\.nullslast,airtable_record_id\.asc/);
+});

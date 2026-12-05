@@ -77,6 +77,7 @@ _OUTPUT_FIELDS = {
     "Do_Not_Publish": "do_not_publish",
     "Output_Filename": "output_filename",
     "Render_Total_Frames": "render_total_frames",
+    "Publish_Hold_Reason": "publish_hold_reason",
 }
 _CONTENT_FIELDS = dict(CONTENT_PATCH_COLUMNS)
 _REQUEST_FIELDS = {
@@ -649,10 +650,19 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Asset_Description"] = meta.get("asset_description")
         if meta.get("studio_transfer_id") and "Studio_Transfer_ID" not in shaped["fields"]:
             shaped["fields"]["Studio_Transfer_ID"] = meta.get("studio_transfer_id")
+        for key, metadata_key in (("Artifact_Lifecycle", "artifact_lifecycle_v1"), ("A3_Frame_Provenance", "a3_frame_provenance_v1")):
+            if isinstance(meta.get(metadata_key), dict):
+                shaped["fields"][key] = meta[metadata_key]
         if meta.get("google_drive_url") and "Google Drive URL" not in shaped["fields"]:
             shaped["fields"]["Google Drive URL"] = meta.get("google_drive_url")
         if meta.get("classification_status") is not None and "Classification_Status" not in shaped["fields"]:
             shaped["fields"]["Classification_Status"] = meta.get("classification_status")
+        if isinstance(meta.get("classification_reconciliation_audit"), dict):
+            shaped["fields"]["Classification_Reconciliation_Audit"] = meta["classification_reconciliation_audit"]
+        if meta.get("classification_recovery_attempt") is not None:
+            shaped["fields"]["Classification_Recovery_Attempt"] = meta["classification_recovery_attempt"]
+        if meta.get("classification_execution_state") is not None:
+            shaped["fields"]["Classification_Execution_State"] = meta["classification_execution_state"]
         if meta.get("drive_access_status") is not None and "Drive_Access_Status" not in shaped["fields"]:
             shaped["fields"]["Drive_Access_Status"] = meta.get("drive_access_status")
         if meta.get("raw_source_eligibility") is not None and "Raw_Source_Eligibility" not in shaped["fields"]:
@@ -661,6 +671,8 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Exclusion_Reasons"] = meta.get("exclusion_reasons")
         if meta.get("potential_match_notes") is not None and "Potential_Match_Notes" not in shaped["fields"]:
             shaped["fields"]["Potential_Match_Notes"] = meta.get("potential_match_notes")
+        if isinstance(meta.get("existing_overlay_override"), dict):
+            shaped["fields"]["Existing_Overlay_Override"] = meta["existing_overlay_override"]
         if meta.get("search_keywords") is not None and "Search_Keywords" not in shaped["fields"]:
             shaped["fields"]["Search_Keywords"] = meta.get("search_keywords")
         if meta.get("ai_tags") is not None and "AI_Tags" not in shaped["fields"]:
@@ -683,10 +695,17 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Manual_Classification_JSON"] = meta.get("manual_classification_json")
         if meta.get("manual_classification_audit") is not None and "Manual_Classification_Audit" not in shaped["fields"]:
             shaped["fields"]["Manual_Classification_Audit"] = meta.get("manual_classification_audit")
+        if meta.get("intake_source_drive_id"):
+            shaped["fields"]["Intake_Source_Drive_ID"] = meta["intake_source_drive_id"]
+        if meta.get("intake_batch_id") is not None:
+            shaped["fields"]["Intake_Batch_ID"] = meta["intake_batch_id"]
         if meta.get("intake_date") is not None and "Intake_Date" not in shaped["fields"]:
             shaped["fields"]["Intake_Date"] = meta.get("intake_date")
-    elif table_id == SOURCE_CANDIDATES_TABLE and row.get("status") is not None:
-        shaped["fields"]["Candidate_Status"] = row.get("status")
+    elif table_id == SOURCE_CANDIDATES_TABLE:
+        from production_mode_guard import project_typed_idea_mode
+        project_typed_idea_mode(row, shaped["fields"])
+        if row.get("status") is not None:
+            shaped["fields"]["Candidate_Status"] = row.get("status")
     elif table_id == CONTENT_PROFILES_TABLE:
         if row.get("profile_name") is not None:
             shaped["fields"]["Profile_Name"] = row.get("profile_name")
