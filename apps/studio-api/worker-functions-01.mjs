@@ -1,3 +1,20 @@
+import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent } from "./existing-photo-overlay-override.mjs";
+import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
+import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
+import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
+import { runnerWorkerLease } from "./worker-shared-admission.mjs";
+import { readyProductionRead } from "./ready-production-queue.mjs";
+import { supabaseRest } from "./supabase-pipeline-reads.mjs";
+import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
+import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
+import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
+import { windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
+import { newIdeaProductionCapture } from "./production-mode-capture.mjs";
+import { dedicatedVibeIntakeEnabled, verifiedVibeRequest, vibeRequestOperationAllowed } from "./vibe-dedicated-intake.mjs";
+import { vibeIdeaIntakeIdentity } from "./vibe-idea-idempotency.mjs";
+import { automaticPhotoWaitCreateFields } from "./automatic-photo-wait-create.mjs";
+import { automaticEzIdeaFields, automaticEzIdeaKind, automaticEzMediaContext, automaticEzUploadAllowed, automaticEzAcceptanceMarked, automaticEzAcceptedContext, automaticEzIntakeEnabled, automaticEzDestinationItemsMatch } from "./automatic-ez-intake.mjs";
+import { parseNewIdeaModeChoice, manualIdeaCreateEnabled } from "./production-editor-boundary.mjs";
 import { AIRTABLE_LONG_TEXT_MAX, parseStoryFirstNotes, normalizeStoryFirst, upsertStoryFirstNotes, storyFirstShotChecklist, validateStoryFirstSelectedMedia, storyFirstAssignedAssetIds, storyFirstMediaComplete } from "./idea-first-storyboard.mjs";
 import { formalFactoryApprovalReady, evaluateReviewPackage } from "./review-package-readiness.mjs";
 import { scanOutstandingFailedOutputs, failedOutputRetryGate } from "./failed-output-monitor.mjs";
@@ -12,6 +29,7 @@ import { studioIdeaTitleKey, studioFindRecentDuplicateTitle, studioRequiresUniqu
 import { item4EffectivePlanStatus, item4DestinationParity } from "./item4-plan-integrity.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
 import { isQueuedForPlatformDispatch } from "./overview-dispatch-counts.mjs";
+import { homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
 import {
   studioReadSource,
@@ -21,6 +39,7 @@ import {
   studioAuthReadSource,
   studioSupabaseConfigured,
   supabaseCircuitOpen,
+  commitIdempotentVibeIdea,
   listSupabasePipelineOutputs,
   listSupabaseScheduleGrid,
   listSupabaseContentItems,
@@ -81,7 +100,6 @@ import {
   classifyPublishDispatch,
   classifyPublishFailed,
   classifyPublishLiveFailedStatus,
-  classifyTtd0RouteBlankDraft,
   classifyFacebookPublishRateLimit,
   isFacebookPublishRateLimitError,
   classifyIgCarouselTooManyChildren,
@@ -279,7 +297,7 @@ import {
   summarizeObservations,
   youtubePublishedAfterIso,
 } from "./autonomous-produce.mjs";
-import { ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual } from "./idea-photo-wait.mjs";
+import { ideaLibraryNeighborhoodContext, ideaLibraryNeighborhoodAnchor, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual } from "./idea-photo-wait.mjs";
 import {
   STUDIO_PUBLISH_RECONCILE_SCHEDULE_FORMULA,
   STUDIO_TIKTOK_INBOX_DUE_FORMULA,
@@ -603,6 +621,7 @@ import {
   libraryProfileScopeFormula,
   resolveLibraryScopeProfileId,
   assetLibraryFilterFormula,
+  promoteStudioAssetToDrive,
   deferItem4MakeHardening,
   item4EnsureR2StudioExactSourceGuard,
   item4EnsureP3StudioSourceAuthority,
@@ -2590,6 +2609,11 @@ export function mapIdea(record) {
   return {
     id: record.id,
     candidate_id: f(record, "Candidate_ID"),
+    production_mode: f(record, "Studio_Production_Mode") || null,
+    production_source: f(record, "Studio_Production_Source") || null,
+    production_mode_revision: record.revision || null,
+    production_mode_manual_eligible: Boolean(record.revision) && ordinaryModeChoiceEligible(record.fields,"manual"),
+    production_mode_auto_eligible: Boolean(record.revision) && ordinaryModeChoiceEligible(record.fields,"automatic"),
     title: f(record, "Candidate_Title"),
     summary: f(record, "Idea_Summary"),
     status: f(record, "Candidate_Status"),
@@ -2611,6 +2635,10 @@ export function mapIdea(record) {
     asset_readiness: String(f(record, "Asset_Readiness") || ""),
     required_asset_checklist: Array.isArray(f(record, "Required_Asset_Checklist")) ? f(record, "Required_Asset_Checklist") : [],
     suggested_library_asset_ids: Array.isArray(f(record, "Suggested_Library_Asset_IDs")) ? f(record, "Suggested_Library_Asset_IDs") : [],
+    candidate_media_editable: candidateMediaEligible(record.fields),
+    candidate_photo_watch_eligible: candidateMediaEligible(record.fields) && candidatePhotoWatchEligible(record.fields),
+    candidate_media_requires_new: candidateRequiresNewMedia(record.fields),
+    candidate_media_watch: candidateWatchState(record.fields),
     photo_match: parseIdeaPhotoMatchJson(f(record, "Studio_Photo_Match_JSON")),
     matched_media_asset_links: f(record, "Studio_Matched_Media_Assets") || [],
     library_asset_ids: [...new Set([
@@ -2925,7 +2953,10 @@ export function mapOutput(record, job = null, queueMeta = null, contentRecord = 
     ? staleInstagramPublishingDisplay(record) : null;
   if (stalePublishDisplay) studioState = stalePublishDisplay.label;
   const studioJob = job && typeof job === "object" ? job : null;
-  return {
+  const explicitReviewEvidence=f(record,"SM_Factory_Native_Gallery_Inventory_2890")||f(record,"SM_NYC_Creative_Copy_Repair_20261122");
+  const reviewReason=explicitReviewEvidence?evaluateReviewPackage(record).reason:null;
+  const mapped = {
+    factory_review_block_reason:["native_slide_inventory_unverified","creative_source_replacement_pending"].includes(reviewReason)?reviewReason:null,
     id: record.id,
     created_at: record.createdTime || f(record, "Created_At") || null,
     output_id: f(record, "Output_ID"),
@@ -3040,6 +3071,8 @@ export function mapOutput(record, job = null, queueMeta = null, contentRecord = 
     creative_manifest_present: Boolean(f(record, "Creative_Render_Manifest_JSON")),
     creative_available: outputCreativeAvailable(record),
   };
+  if (typeof homeOwnerManualActionReason === "function") mapped.home_manual_action_reason = homeOwnerManualActionReason(mapped);
+  return mapped;
 }
 /*__STUDIO_WORKER_END:mapOutput__*/
 
@@ -3605,6 +3638,23 @@ export async function resolveAuthorizedContentProfiles(env, authorization) {
   });
 }
 /*__STUDIO_WORKER_END:resolveAuthorizedContentProfiles__*/
+
+// Review & Resolve requires the actual authenticated session plus profile ACL.
+// Resolve the authoritative profile list before both GET and POST, with no
+// fallback to archived Airtable data and no trust in client-supplied scope.
+export async function resolveFactoryReviewResolveAuthorization(env, authorization) {
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase") {
+    throw new HttpError(503, "Review & Resolve requires canonical Supabase profile authorization");
+  }
+  const profiles = await listSupabaseContentProfiles(env, { limit: 100 });
+  if (!Array.isArray(profiles) || !profiles.length) {
+    throw new HttpError(503, "Supabase Content Profiles unavailable; review remains held");
+  }
+  env.__contentProfilesCache = profiles;
+  const authorized = await resolveAuthorizedContentProfiles(env, authorization);
+  return { ...authorization, authorized_profile_ids: authorized.map(profile => profile.id) };
+}
+/*__STUDIO_WORKER_END:resolveFactoryReviewResolveAuthorization__*/
 
 export async function resolveWorkingContentProfile(env, authorization, profileId) {
   const matches = await resolveAuthorizedContentProfiles(env, authorization);
@@ -4238,10 +4288,47 @@ export async function createIdea(request, env, authorization, ctx = null) {
     throw new HttpError(400, "Vibe Cut source aspect must be vertical or horizontal");
   }
   const profile = await resolveWorkingContentProfile(env, authorization, requestedProfileId(null, payload));
+  let vibeIdentity=null;
+  if(Object.prototype.hasOwnProperty.call(payload,"vibe_intake_token")){
+    if(!dedicatedVibeIntakeEnabled(env)||payload.input_kind!=="vibe-cut"||
+      authorization?.permissions?.production_configure!==true||authorization?.permissions?.ideas_promote!==true||
+      authorization?.permissions?.ideas_create!==true||
+      Object.prototype.hasOwnProperty.call(payload,"automatic_ez_intake")||
+      Object.prototype.hasOwnProperty.call(payload,"automatic_photo_wait"))
+      throw new HttpError(403,"Dedicated Vibe Idea intake is unavailable");
+    try{
+      vibeIdentity=await vibeIdeaIntakeIdentity({token:payload.vibe_intake_token,
+        organizationId:authorization.organization?.record_id,actorId:authorization.user?.record_id,
+        profileId:profile.id,input,aspect:sourceAspect,width:Number(payload.source_video_width),
+        height:Number(payload.source_video_height),seconds:Number(payload.vibe_target_seconds)});
+    }catch(error){throw new HttpError(400,error.message||"Invalid Vibe intake identity");}
+  }
   let storyFirst = null;
   if (String(payload?.input_kind || "").trim() === "story-first") {
     try { storyFirst = normalizeStoryFirst(payload?.storyboard, profile.id); }
     catch (error) { throw new HttpError(400, error?.message || "Invalid storyboard"); }
+  }
+  let requestedProductionMode;
+  const modeSource=storyFirst?"script_a_short":vibeCut?"vibe_cut":String(payload?.input_kind||"").trim()==="finished-video"?"finished_video":"idea";
+  try {
+    requestedProductionMode=parseNewIdeaModeChoice(env,{source:modeSource,
+      requestedMode:payload?.production_mode,canConfigure:authorization?.permissions?.production_configure===true});
+  } catch(error) {throw new HttpError(409,error?.message||"Invalid Production mode");}
+  let atomicPhotoWaitFields = null;
+  if (Object.prototype.hasOwnProperty.call(payload, "automatic_photo_wait")) {
+    try {
+      atomicPhotoWaitFields = automaticPhotoWaitCreateFields(env, authorization, payload.automatic_photo_wait, {
+        source: modeSource, mode: requestedProductionMode, inputKind: payload.input_kind,
+      });
+    } catch (error) { throw new HttpError(409, error?.message || "Invalid automatic photo-wait settings"); }
+  }
+  let atomicEzIntakeFields = null;
+  if (Object.prototype.hasOwnProperty.call(payload, "automatic_ez_intake")) {
+    try {
+      atomicEzIntakeFields = automaticEzIdeaFields(env, authorization, payload, {
+        source: modeSource, mode: requestedProductionMode, profileId: profile.id,
+      });
+    } catch (error) { throw new HttpError(409, error?.message || "Invalid automatic EZ intake"); }
   }
   if (storyFirst?.scenes.some(scene => scene.assigned_asset_id)) {
     throw new HttpError(409, "New Script a Short ideas cannot contain unverified media selections. Save first, then select media.");
@@ -4289,11 +4376,27 @@ export async function createIdea(request, env, authorization, ctx = null) {
       Production_Config_Notes: notes,
     });
   }
+  // Capture the exact dedicated Finished Video source without changing its
+  // approval or scheduling modes. Vibe Cut retains its separate contract.
+  const finishedVideo = modeSource === "finished_video";
+  if (storyFirst) Object.assign(fields, newIdeaProductionCapture(env, "script_a_short"));
+  else if (finishedVideo) {
+    Object.assign(fields, newIdeaProductionCapture(env, "finished_video"));
+    if (env?.STUDIO_DEDICATED_PRODUCTION_ROUTES === "true" &&
+        env?.STUDIO_PRODUCTION_MODE_CAPTURE === "true") fields.Studio_Photo_Wait_Status = "Not Needed";
+  } else if (vibeCut) {
+    Object.assign(fields, newIdeaProductionCapture(env, "vibe_cut"));
+  } else {
+    Object.assign(fields, newIdeaProductionCapture(env, "idea", {requestedMode:requestedProductionMode,humanChoice:true}));
+  }
   if (vibeCut) Object.assign(fields, vibeCutIdeaFields({
     sourceAspect, width: payload?.source_video_width, height: payload?.source_video_height,
     targetSeconds: payload?.vibe_target_seconds ?? payload?.video_duration ?? 15,
   }));
+  if (atomicPhotoWaitFields) Object.assign(fields, atomicPhotoWaitFields);
+  if (atomicEzIntakeFields) Object.assign(fields, atomicEzIntakeFields);
   if (input.summary) fields.Idea_Summary = input.summary;
+  else if (atomicPhotoWaitFields) fields.Idea_Summary = input.title;
   const inferredLocation = suggestPrimaryLocationFromIdea({
     fields: {
       Candidate_Title: input.title,
@@ -4304,13 +4407,20 @@ export async function createIdea(request, env, authorization, ctx = null) {
   if (input.primary_location) fields.Primary_Location = input.primary_location;
   else if (inferredLocation.name) fields.Primary_Location = inferredLocation.name;
 
-  const created = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, "", {
-    method: "POST",
-    body: JSON.stringify({ fields, typecast: false }),
-  });
+  // The canonical writer consumes this trusted opt-out marker; dedicated inputs
+  // never inherit photo discovery even when typed mode capture is disabled.
+  if (modeSource !== "idea" || atomicEzIntakeFields || atomicPhotoWaitFields) fields.Studio_Candidate_Photo_Watch = {enabled:false};
+
+  const created = vibeIdentity
+    ? await commitIdempotentVibeIdea(env,fields,vibeIdentity)
+    : await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, "", {
+        method: "POST", body: JSON.stringify({ fields, typecast: false }),
+      });
   // Never convert a successful Idea create into a 500 merely because image
   // matching fails. Cron's Waiting scan owns bounded retries.
-  if (!vibeCut && ctx?.waitUntil && !storyFirst) {
+  const modeVerified=requestedProductionMode!=="manual"||
+    (f(created,"Studio_Production_Mode")==="manual"&&f(created,"Studio_Production_Source")==="idea");
+  if (!atomicPhotoWaitFields && !vibeCut && ctx?.waitUntil && !atomicEzIntakeFields && !storyFirst && !(finishedVideo && env?.STUDIO_DEDICATED_PRODUCTION_ROUTES === "true" && env?.STUDIO_PRODUCTION_MODE_CAPTURE === "true") && modeVerified) {
     ctx.waitUntil(matchNewlyCreatedIdeaPhotos(env, created, authorization).catch((error) => {
       console.warn("New Idea immediate photo match failed", created.id, String(error?.message || error).slice(0, 180));
     }));
@@ -4320,6 +4430,12 @@ export async function createIdea(request, env, authorization, ctx = null) {
     ok: true,
     created: true,
     record: mapIdea(created),
+    production_mode_verified: modeVerified,
+    ...(vibeIdentity ? { dedicated_vibe_idea_verified: true } : {}),
+    ...(atomicEzIntakeFields ? { automatic_ez_intake_saved: f(created,"Studio_Production_Mode")==="automatic" && f(created,"Studio_Production_Source")==="idea" && f(created,"Candidate_Status")==="Generated" && f(created,"Studio_Photo_Wait_Status")==="Not Needed" && automaticEzIdeaKind(created)===payload.input_kind } : {}),
+    ...(atomicPhotoWaitFields ? { automatic_photo_wait_saved: f(created,"Studio_Production_Mode")==="automatic" && f(created,"Studio_Production_Source")==="idea" && f(created,"Candidate_Status")==="Approved" && f(created,"Studio_Photo_Wait_Status")==="Waiting" } : {}),
+    manual_production_available: manualIdeaCreateEnabled(env),
+    ...(modeVerified?{}:{warning:"Idea saved; Manual Production mode receipt could not be verified. Refresh this exact Idea before retrying."}),
     context: {
       organization: authorization.organization,
       brand: authorization.brand,
@@ -4404,7 +4520,66 @@ export async function updateIdea(request, env, url, authorization) {
   const recordId = ideaRecordIdFromPath(url);
   const record = await loadAuthorizedIdea(env, recordId, authorization);
   assertIdeaUnpromoted(record, "Editing");
+  if (Object.prototype.hasOwnProperty.call(payload || {}, "production_mode")) {
+    if (!ideaModeTransitionEnabled(env, authorization) || studioWriteSource(env)!=="supabase" || !env.STUDIO_MEDIA)
+      throw new HttpError(409,"Existing Idea mode transition is not enabled");
+    let input;
+    try { input=modeTransitionInput(payload); } catch(error) { throw new HttpError(400,error.message); }
+    if (record.fields?.Content_Profile?.length!==1 || record.fields.Content_Profile[0]!==input.profileId)
+      throw new HttpError(403,"Idea profile changed; refresh Ideas");
+    let receipt;
+    try {
+      receipt=await transitionIdeaMode({input,ideaId:recordId,actor:authorization.user?.record_id,token:crypto.randomUUID(),
+        load:id=>loadAuthorizedIdea(env,id,authorization),
+        claim:(id,token)=>runnerWorkerLease(env,"claim",id,token),
+        renew:(id,token)=>runnerWorkerLease(env,"renew",id,token),
+        release:(id,token)=>runnerWorkerLease(env,"release",id,token),
+        readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
+        commit:({ideaId,actor,profileId,mode,revision})=>supabaseRest(env,"rpc/studio_transition_idea_mode_3094",{
+          method:"POST",headers:{Prefer:"return=representation"},body:{p_idea:ideaId,p_profile:profileId,p_actor:actor,p_mode:mode,p_revision:revision},
+        }),
+      });
+    } catch(error) {
+      console.warn("Idea production mode transition not verified",recordId);
+      throw new HttpError(409,"Mode change blocked or unconfirmed. Refresh Ideas before retrying.");
+    }
+    const saved=await loadAuthorizedIdea(env,recordId,authorization);
+    if(saved?.id!==recordId||f(saved,"Studio_Production_Mode")!==input.mode||
+       f(saved,"Studio_Production_Source")!=="idea"||saved.fields?.Content_Profile?.length!==1||
+       saved.fields.Content_Profile[0]!==input.profileId)
+      throw new HttpError(409,"Mode receipt exists but readback changed; refresh Ideas");
+    return respond(request,env,{ok:true,production_mode_only:true,receipt,record:mapIdea(saved)});
+  }
+  if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_watch")) {
+    const profileId = String(payload.content_profile_id || "");
+    const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
+    if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
+    const saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch});
+    return respond(request, env, {ok: true, candidate_media_only: true, record: mapIdea(saved)});
+  }
+  if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_selection")) {
+    const profileId = String(payload.content_profile_id || "");
+    const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
+    if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
+    const saved = await commitCandidateMedia(env, {
+      ideaId: recordId, profileId, selected: payload.candidate_media_selection, expectedIds: payload.expected_media_ids,
+      validateAsset: async (id, fields) => {
+        const asset = await candidateMediaCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID, id);
+        if (!asset || asset.id !== id || firstLinkedRecordId(f(asset, "Content_Profile")) !== profileId)
+          throw new HttpError(403, "Selected asset is not in this Idea’s exact Content Profile");
+        if (!["owned", "licensed", "public domain", "cleared"].includes(String(f(asset, "Rights_Status") || "").trim().toLowerCase()))
+          throw new HttpError(409, "Selected asset has uncleared rights");
+        const reason = ideaLibraryRejectReason(asset, {allowVideo: true, allowLowQuality: true});
+        if (reason) throw new HttpError(409, reason);
+        if (!candidateAssetIsNew(fields, asset)) throw new HttpError(409, "This acquisition brief requires newly acquired media. Upload new photos or select a verified newer intake.");
+      },
+    });
+    return respond(request, env, {ok: true, updated: true, candidate_media_only: true, record: mapIdea(saved)});
+  }
   assertIdeaNotApproved(record, "Editing");
+  if (/\[automatic-ez-(?:intake|accepted)\.1\]/i.test(String(f(record,"Production_Config_Notes")||"")) ||
+      /\[automatic-ez-(?:intake|accepted)\.1\]/i.test(JSON.stringify(payload)))
+    throw new HttpError(409,"Automatic EZ intake configuration is managed by its dedicated wizard");
 
   const input = cleanIdeaUpdatePayload(payload);
   const wantsStoryFirstUpdate = Object.prototype.hasOwnProperty.call(payload || {}, "storyboard");
@@ -6412,7 +6587,7 @@ export function item4FindLargeUploadDraft(assets, assetId) {
 }
 /*__STUDIO_WORKER_END:item4FindLargeUploadDraft__*/
 
-export async function createItem4LargeVideoUploadSession(request, env, url, authorization) {
+export async function createItem4LargeVideoUploadSession(request, env, url, authorization, { dedicatedVibe = false } = {}) {
   if (!env.STUDIO_MEDIA) throw new HttpError(503, "Studio media storage is not configured");
   if (typeof env.STUDIO_MEDIA.createMultipartUpload !== "function") {
     throw new HttpError(503, "Large video staging is not available on this Worker yet");
@@ -6421,6 +6596,12 @@ export async function createItem4LargeVideoUploadSession(request, env, url, auth
   let record = await loadAuthorizedProductionRequest(env, recordId, authorization);
   assertEditableProductionRequest(record);
   const body = await readJsonBody(request);
+  if(dedicatedVibe) {
+    const ideaIds=f(record,"Idea_Candidate");
+    const idea=Array.isArray(ideaIds)&&ideaIds.length===1?await loadAuthorizedIdea(env,ideaIds[0],authorization):null;
+    if(!verifiedVibeRequest(record,idea,f(idea,"Content_Profile")?.[0])||!vibeRequestOperationAllowed({operation:"start"},record,body))
+      throw new HttpError(409,"Dedicated Vibe Cut source or upload state changed; reconcile before retrying");
+  }
   const filename = item4SafeFileName(body?.filename || body?.name || "finished-video.mp4");
   const sizeBytes = Number(body?.size_bytes || body?.size || 0);
   const mimeType = String(body?.mime_type || body?.content_type || "video/mp4").trim() || "video/mp4";
@@ -6524,20 +6705,47 @@ export async function uploadItem4LargeVideoPart(request, env, url, authorization
 }
 /*__STUDIO_WORKER_END:uploadItem4LargeVideoPart__*/
 
-export async function completeItem4LargeVideoUploadSession(request, env, url, authorization, ctx) {
+export async function completeItem4LargeVideoUploadSession(request, env, url, authorization, ctx, { dedicatedVibe = false } = {}) {
   if (!env.STUDIO_MEDIA) throw new HttpError(503, "Studio media storage is not configured");
   const recordId = item4RequestIdFromPath(url);
   const assetId = item4LargeUploadSessionIdFromPath(url);
   let record = await loadAuthorizedProductionRequest(env, recordId, authorization);
   assertEditableProductionRequest(record);
   const body = await readJsonBody(request);
+  if(dedicatedVibe) {
+    const ideaIds=f(record,"Idea_Candidate");
+    const idea=Array.isArray(ideaIds)&&ideaIds.length===1?await loadAuthorizedIdea(env,ideaIds[0],authorization):null;
+    if(!verifiedVibeRequest(record,idea,f(idea,"Content_Profile")?.[0])||!vibeRequestOperationAllowed({operation:"complete",asset:assetId},record,body))
+      throw new HttpError(409,"Dedicated Vibe Cut source or upload state changed; reconcile before retrying");
+  }
   const parts = Array.isArray(body?.parts) ? body.parts : [];
   if (!parts.length) throw new HttpError(400, "parts are required");
   const assets = item4AssetManifest(record);
+  // A Vibe source is not a Finished Video passthrough. Persist the SAME
+  // original's master transfer before acknowledging completion, including
+  // replay after a lost response. This keeps preservation independent of
+  // browser polling; a failed queue write leaves the stored source intact.
+  const preserveDedicatedVibeSource = async (savedAssets) => {
+    if (!dedicatedVibe) return;
+    const pending=savedAssets.filter(asset=>!asset.google_drive_file_id||!asset.media_asset_record_id);
+    if(!pending.length)return;
+    const expected=await item4UpsertMasterQueue(env,recordId,pending);
+    if(expected.length!==pending.length||expected.some(row=>!row.queue_record_id))
+      throw new HttpError(503,"Vibe Cut original is stored but preservation queue is unverified; retry completion, not upload");
+    if(ctx?.waitUntil)ctx.waitUntil((async()=>{
+      try {
+        await item4DrainVariantWorker(env,recordId,Math.min(8,Math.max(2,expected.length+2)),{maxMs:ITEM4_DRAIN_POST_BUDGET_MS});
+        await item4ReconcileMasterAuthority(env,recordId);
+      } catch(error){console.warn("Dedicated Vibe original preservation deferred",recordId,error);}
+    })());
+  };
   const draft = item4FindLargeUploadDraft(assets, assetId);
   if (!draft) {
     const saved = assets.find(row => String(row?.id || "") === assetId && row?.upload_status === "complete");
     if (!saved) throw new HttpError(404, "Upload session not found");
+    await preserveDedicatedVibeSource(assets);
+    if(dedicatedVibe&&item4AssetCompressionPending(saved)&&ctx?.waitUntil)
+      ctx.waitUntil(item4PulseStudioCompressJob(env,recordId).catch(error=>console.warn("Vibe compression resume deferred",recordId,error)));
     // The completion response may have been lost after the canonical write.
     // Return existing state without duplicating queue work or replacing media.
     return respond(request, env, {
@@ -6618,21 +6826,22 @@ export async function completeItem4LargeVideoUploadSession(request, env, url, au
   record = await item4UpdateRequestState(env, recordId, {
     Studio_Master_Assets_JSON: JSON.stringify(nextAssets),
     Studio_Master_Asset_Count: nextAssets.length,
-    Studio_Master_Asset_Status: needsCompress ? "Uploading" : "Ready",
+    Studio_Master_Asset_Status: dedicatedVibe || needsCompress ? "Uploading" : "Ready",
     Studio_Output_Plan_Status: "Needs Plan",
     Studio_Output_Plan_JSON: null,
     Studio_Variant_Manifest_JSON: null,
     Studio_Variant_Status: "None",
     Studio_Variant_Updated_At: null,
     Studio_Variant_Error: null,
-    Studio_Item4_State: needsCompress ? "Draft" : "Assets Ready",
+    Studio_Item4_State: dedicatedVibe || needsCompress ? "Draft" : "Assets Ready",
   });
+  await preserveDedicatedVibeSource(nextAssets);
   if (needsCompress && ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(item4PulseStudioCompressJob(env, recordId).catch((error) => {
       console.warn("Item 4 studio-compress pulse deferred after large upload", error);
     }));
   }
-  if (studioIsAzFinishedVideo(record) && ctx && typeof ctx.waitUntil === "function") {
+  if (!dedicatedVibe && studioIsAzFinishedVideo(record) && ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(advanceAzFinishedVideo(env, recordId, authorization, ctx).catch((error) => {
       console.warn("AZ finished-video advance deferred after large upload", recordId, error);
     }));
@@ -6640,15 +6849,17 @@ export async function completeItem4LargeVideoUploadSession(request, env, url, au
   return respond(request, env, {
     ok: true,
     uploaded: 1,
-    authority_status: needsCompress ? "Uploading" : "Ready",
-    authority_progress: { ready: needsCompress ? 0 : nextAssets.length, target: nextAssets.length },
+    authority_status: dedicatedVibe || needsCompress ? "Uploading" : "Ready",
+    authority_progress: { ready: dedicatedVibe || needsCompress ? 0 : nextAssets.length, target: nextAssets.length },
     assets: nextAssets,
     execution_ids: [],
     record: mapProductionRequest(record),
     compression_pending: needsCompress,
-    message: needsCompress
-      ? "Video is staged. Studio is compressing it automatically — you can close this tab."
-      : "Finished video is stored. Studio will thumbnail, schedule, and queue the platforms.",
+    message: dedicatedVibe
+      ? "Vibe Cut source is stored. Studio must verify the original and prepare outputs for human Factory review; nothing is approved for publishing."
+      : needsCompress
+        ? "Video is staged. Studio is compressing it automatically — you can close this tab."
+        : "Finished video is stored. Studio will thumbnail, schedule, and queue the platforms.",
   }, 201);
 }
 /*__STUDIO_WORKER_END:completeItem4LargeVideoUploadSession__*/
@@ -6685,7 +6896,7 @@ export async function abortItem4LargeVideoUploadSession(request, env, url, autho
 }
 /*__STUDIO_WORKER_END:abortItem4LargeVideoUploadSession__*/
 
-export async function uploadItem4MasterAssets(request, env, url, authorization, ctx) {
+export async function uploadItem4MasterAssets(request, env, url, authorization, ctx, {automaticEzIntake=false}={}) {
   if (!env.STUDIO_MEDIA) throw new HttpError(503, "Studio media storage is not configured");
   const recordId = item4RequestIdFromPath(url);
   let record = await loadAuthorizedProductionRequest(env, recordId, authorization);
@@ -6702,9 +6913,18 @@ export async function uploadItem4MasterAssets(request, env, url, authorization, 
   const existing = item4AssetManifest(record);
   const meta = item4ParseJson(form.get("metadata"), []);
   const metadata = Array.isArray(meta) ? meta : [];
-  const requestedKind = String(form.get("origin_kind") || "").trim().toLowerCase();
+  let requestedKind = String(form.get("origin_kind") || "").trim().toLowerCase();
   const videoFiles = files.filter((file) => item4IsSupportedVideoFile(file));
   const photoFiles = files.filter((file) => item4IsSupportedImageFile(file) && !item4IsSupportedVideoFile(file));
+  if(automaticEzIntake) {
+    const ideaId=firstLinkedRecordId(f(record,"Idea_Candidate"));
+    const idea=ideaId?await loadAuthorizedIdea(env,ideaId,authorization):null;
+    const context=automaticEzMediaContext(record,idea);
+    if(!context||files.length!==videoFiles.length+photoFiles.length||
+       !automaticEzUploadAllowed(context.kind,requestedKind,{photos:photoFiles.length,videos:videoFiles.length,existing:existing.length}))
+      throw new HttpError(409,"Uploaded media does not match the saved automatic EZ intake");
+    requestedKind=context.kind;
+  }
   const existingVideos = existing.filter(item4LooksLikeVideoAsset).length + videoFiles.length;
   const existingPhotos = existing.filter((asset) => !item4LooksLikeVideoAsset(asset)).length + photoFiles.length;
   const notesText = [
@@ -7237,12 +7457,16 @@ export function ideaLibraryMatchKeys(idea, query = "") {
   const fromLocation = ideaLibraryStrongTokens(ideaLibraryTokens(locationForMatching));
   const fromNamed = ideaLibraryNamedPlaceKeys(`${primaryLocation} ${title} ${summary}`);
   const fromQuery = ideaLibraryStrongTokens(ideaLibraryTokens(query));
-  const placeKeys = [...new Set([...fromLocation, ...fromNamed, ...fromQuery])];
+  const { neighborhoodKey, neighborhoodSubjectKeys, neighborhoodTokens } =
+    ideaLibraryNeighborhoodContext(primaryLocation, f(idea, "Neighborhood_or_Area"), title, summary);
+  const placeKeys = [...new Set([neighborhoodKey, ...fromLocation, ...fromNamed, ...fromQuery].filter(Boolean))];
   const subjectKeys = ideaLibraryStrongTokens(ideaLibraryTokens(`${title} ${summary}`))
-    .filter((token) => !placeKeys.includes(token));
+    .filter((token) => !placeKeys.includes(token) && !neighborhoodTokens.includes(token));
   return {
     placeKeys,
     subjectKeys,
+    neighborhoodKey,
+    neighborhoodSubjectKeys,
     scanKeys: [...new Set([...placeKeys, ...subjectKeys])],
   };
 }
@@ -7323,6 +7547,7 @@ export function ideaLibraryHaystack(record) {
     f(record, "Subtopic"),
     f(record, "Location"),
     f(record, "Asset_Description"),
+    f(record, "Visible_Subjects"),
     f(record, "Manual_Classification_JSON"),
     Array.isArray(tags) ? tags.join(" ") : tags,
     Array.isArray(keywords) ? keywords.join(" ") : keywords,
@@ -7370,6 +7595,7 @@ export function ideaLibraryIsEligibleVideo(record) {
 /*__STUDIO_WORKER_END:ideaLibraryIsEligibleVideo__*/
 
 export function ideaLibraryIsEligibleImage(record, { allowLowQuality = false } = {}) {
+  if (!ownerOverrideReceiptCurrent(record)) return false;
   const mediaClass = String(f(record, "Media_Class") || "").trim().toLowerCase();
   const mime = String(f(record, "MIME_Type") || "").trim().toLowerCase();
   const classification = String(f(record, "Classification_Status") || "").trim().toLowerCase();
@@ -7399,7 +7625,7 @@ export function ideaLibraryIsEligibleImage(record, { allowLowQuality = false } =
 }
 /*__STUDIO_WORKER_END:ideaLibraryIsEligibleImage__*/
 
-export function ideaLibraryRankAsset(record, { placeKeys, subjectKeys, strongIdeaTokens, ideaTokens, queryTokens, today }) {
+export function ideaLibraryRankAsset(record, { placeKeys, subjectKeys, neighborhoodKey = "", neighborhoodSubjectKeys = [], strongIdeaTokens, ideaTokens, queryTokens, today }) {
   const location = String(f(record, "Location") || "").toLowerCase();
   const name = String(f(record, "Asset Name") || "").toLowerCase();
   const batchId = String(f(record, "Intake_Batch_ID") || "").trim();
@@ -7407,12 +7633,15 @@ export function ideaLibraryRankAsset(record, { placeKeys, subjectKeys, strongIde
   if (queryTokens.length && !queryTokens.some((token) => ideaLibrarySearchHit(haystack, token))) {
     return null;
   }
-  const locationPlaceHits = ideaLibraryFieldHits(location, placeKeys);
-  const namePlaceHits = ideaLibraryFieldHits(name, placeKeys);
+  const directPlaceKeys = placeKeys.filter(token => token !== neighborhoodKey);
+  const locationPlaceHits = ideaLibraryFieldHits(location, directPlaceKeys);
+  const namePlaceHits = ideaLibraryFieldHits(name, directPlaceKeys);
   const locationSubjectHits = ideaLibraryFieldHits(location, subjectKeys);
   const nameSubjectHits = ideaLibraryFieldHits(name, subjectKeys);
   const haySubjectHits = ideaLibraryFieldHits(haystack, subjectKeys);
-  const placeAnchor = locationPlaceHits.length > 0 || namePlaceHits.length > 0;
+  const areaAnchor = ideaLibraryNeighborhoodAnchor({ neighborhoodKey, neighborhoodSubjectKeys, location, name, haystack });
+  const placeAnchor = locationPlaceHits.length > 0 || namePlaceHits.length > 0 || areaAnchor;
+  if (neighborhoodKey && !placeAnchor && !queryTokens.length) return null;
   const subjectAnchor = locationSubjectHits.length > 0 || nameSubjectHits.length > 0;
   const subjectTopic = haySubjectHits.length >= 2;
   const strongOverlap = strongIdeaTokens.filter((token) =>
@@ -7421,6 +7650,7 @@ export function ideaLibraryRankAsset(record, { placeKeys, subjectKeys, strongIde
   const weakOverlap = ideaTokens.filter((token) => ideaLibraryHasToken(haystack, token)).length;
   const intakeToday = ideaLibraryIntakeDate(record) === today;
   const reasons = [];
+  if (areaAnchor) reasons.push(`neighborhood_subject:${neighborhoodKey}`);
   if (locationPlaceHits.length) reasons.push(`location:${locationPlaceHits[0]}`);
   if (namePlaceHits.length) reasons.push(`asset_name:${namePlaceHits[0]}`);
   if (locationSubjectHits.length) reasons.push(`location_subject:${locationSubjectHits[0]}`);
@@ -7439,7 +7669,7 @@ export function ideaLibraryRankAsset(record, { placeKeys, subjectKeys, strongIde
     reasons.push("search_hit");
   }
 
-  const score = (locationPlaceHits.length ? 40 : 0)
+  const score = (areaAnchor ? 35 : 0) + (locationPlaceHits.length ? 40 : 0)
     + (namePlaceHits.length ? 30 : 0)
     + (subjectAnchor ? 30 : 0)
     + (subjectTopic ? 25 : 0)
@@ -7495,25 +7725,32 @@ function preferSupabaseIdeaLibraryMedia(env) {
 async function listIdeaLibraryMediaRecords(env, {
   limit,
   query = "",
+  searchTokens = null,
   kind = "",
   profileId = "",
   filterFormula = null,
+  canonicalOnly = false,
+  includeActiveHeld = false,
 } = {}) {
   if (preferSupabaseIdeaLibraryMedia(env)) {
     try {
       const packed = await listSupabaseAssetLibraryRecords(env, {
         limit,
         query: phraseOrQueryForSupabaseLibrary(query),
+        searchTokens,
         kind,
         profileId,
+        includeActiveHeld: canonicalOnly && includeActiveHeld,
         sortField: "Added_At",
         sortDirection: "desc",
       });
       if (Array.isArray(packed?.records)) return packed.records;
     } catch (error) {
+      if (canonicalOnly) throw error;
       console.warn("supabase idea library media list failed; falling back to Airtable", error);
     }
   }
+  if (canonicalOnly) throw new HttpError(503, "Canonical Supabase media search is unavailable");
   return listRecords(env, env.AIRTABLE_MEDIA_TABLE_ID, {
     limit,
     sortField: "Intake_Date",
@@ -7586,7 +7823,11 @@ export async function getMediaLibraryStills(request, env, url, authorization) {
 export async function getIdeaLibrarySuggestions(request, env, url, authorization) {
   if (!env.AIRTABLE_MEDIA_TABLE_ID) throw new HttpError(503, "Media Assets table is not configured");
   const ideaId = ideaRecordIdFromPath(url);
-  const idea = await loadAuthorizedIdea(env, ideaId, authorization);
+  const authorizedIdea = await loadAuthorizedIdea(env, ideaId, authorization);
+  const candidateOnly = url.searchParams.get("candidate_only") === "1";
+  const idea = candidateOnly ? await candidateMediaCanonicalRead(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId) : authorizedIdea;
+  if (!idea || idea.id !== ideaId || firstLinkedRecordId(f(idea, "Content_Profile")) !== firstLinkedRecordId(f(authorizedIdea, "Content_Profile")))
+    throw new HttpError(503, "Idea identity could not be verified in canonical storage");
   const query = String(url.searchParams.get("q") || "").trim();
   const phrase = libraryQuotedPhrase(query);
   const includeVideo = ["1", "true", "video", "all", "clips"].includes(
@@ -7599,7 +7840,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
   ].filter(Boolean).join(" "));
   const queryTokens = phrase ? [] : ideaLibraryTokens(query);
   const strongIdeaTokens = ideaLibraryStrongTokens(ideaTokens);
-  const { placeKeys, subjectKeys, scanKeys } = ideaLibraryMatchKeys(idea, phrase ? "" : query);
+  const { placeKeys, subjectKeys, scanKeys, neighborhoodKey, neighborhoodSubjectKeys } = ideaLibraryMatchKeys(idea, phrase ? "" : query);
   const today = chicagoNowParts().date;
   const operatorSearch = Boolean(phrase || queryTokens.length);
   // Typed search is operator choice only: every library hit for the query, no idea
@@ -7612,15 +7853,18 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
   const scanLimit = operatorSearch
     ? IDEA_LIBRARY_SCAN_LIMIT
     : (filterKeys.length ? IDEA_LIBRARY_PLACE_FILTER_LIMIT : IDEA_LIBRARY_SCAN_LIMIT);
-  const profileId = await resolveLibraryScopeProfileId(env, authorization, url, { idea }).catch(() => "");
-  const scopeFormula = await libraryProfileScopeFormula(env, authorization, url, { idea });
+  const profileId = candidateOnly ? firstLinkedRecordId(f(idea, "Content_Profile")) : await resolveLibraryScopeProfileId(env, authorization, url, { idea }).catch(() => "");
+  if (candidateOnly && (!profileId || !preferSupabaseIdeaLibraryMedia(env))) throw new HttpError(503, "Candidate image search requires a verified Supabase Content Profile");
+  const scopeFormula = candidateOnly ? null : await libraryProfileScopeFormula(env, authorization, url, { idea });
   const records = await listIdeaLibraryMediaRecords(env, {
     limit: scanLimit,
-    // Place-key Airtable OR packs stay on the Airtable fallback; Supabase
-    // loads a profile-scoped recent page and ranks in memory.
+    // Use the same structured candidate keys as the background matcher.
     query: operatorSearch ? query : "",
+    searchTokens: operatorSearch ? null : filterKeys,
     kind: includeVideo ? "" : "photo",
     profileId: profileId || "",
+    canonicalOnly: candidateOnly,
+    includeActiveHeld: candidateOnly && operatorSearch,
     filterFormula: combineAirtableFormulas(
       phrase
         ? ideaLibraryNamePhraseFormula(phrase, { includeVideo })
@@ -7631,10 +7875,30 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     ),
   });
   const ranked = [];
+  const restricted = [];
   for (const record of records) {
+    if (candidateOnly && firstLinkedRecordId(f(record, "Content_Profile")) !== profileId) continue;
     const eligible = ideaLibraryIsEligibleImage(record, { allowLowQuality: true })
       || (includeVideo && ideaLibraryIsEligibleVideo(record));
-    if (!eligible) continue;
+    if (!eligible) {
+      // Exact authorized candidate scope, explicit operator search only. Never return
+      // these records as selectable matches or expose their media URLs/identifiers.
+      if (candidateOnly && operatorSearch &&
+          (phrase ? libraryNameHasPhrase(f(record, "Asset Name"), phrase)
+            : queryTokens.some(token => ideaLibrarySearchHit(ideaLibraryHaystack(record), token)))) {
+        restricted.push({ name: String(f(record, "Asset Name") || "Unnamed asset"),
+          reasons: describeRestrictedIdeaAsset(record.fields),
+          ...(ownerMayOverride(authorization) && overrideReviewFields(record.fields, profileId)
+            ? { override_asset_id: record.id, override_revision: f(record, "Asset_Revision") } : {}),
+          ...(ownerMayOverride(authorization) && ["preparing","runner_preparing","prepared"].includes(f(record, "Existing_Overlay_Override")?.state)
+            ? { override_pending: true } : {}),
+          ...(ownerMayOverride(authorization) && f(record, "Existing_Overlay_Override")?.state==="prepared"
+              && f(record, "Existing_Overlay_Override")?.actor===authorization.user.record_id
+            ? { override_resume_asset_id:record.id } : {}),
+        });
+      }
+      continue;
+    }
     if (phrase) {
       const name = f(record, "Asset Name");
       if (!libraryNameHasPhrase(name, phrase)) continue;
@@ -7664,6 +7928,8 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     const row = ideaLibraryRankAsset(record, {
       placeKeys,
       subjectKeys,
+      neighborhoodKey,
+      neighborhoodSubjectKeys,
       strongIdeaTokens,
       ideaTokens,
       queryTokens,
@@ -7686,7 +7952,7 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
     if (a.preselected !== b.preselected) return a.preselected ? -1 : 1;
     return String(f(a.record, "Asset Name") || "").localeCompare(String(f(b.record, "Asset Name") || ""));
   });
-  const capped = ranked.slice(0, operatorSearch || phrase ? 200 : 40).map((row) => mapIdeaLibraryAsset(row.record, row));
+  const capped = ranked.slice(0, operatorSearch || phrase ? 200 : 40).map((row) => ({...mapIdeaLibraryAsset(row.record, row), ...(candidateOnly ? {candidate_media_new: candidateAssetIsNew(idea.fields, row.record)} : {})}));
   return respond(request, env, {
     ok: true,
     idea_id: ideaId,
@@ -7703,6 +7969,12 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
       scan_limit: scanLimit,
       place_filter_active: !operatorSearch && filterKeys.length > 0,
     },
+    ...(candidateOnly && operatorSearch ? {
+      restricted_count: restricted.length,
+      restricted: restricted.sort((a, b) => libraryNameSort(a.name, b.name)).slice(0, 200),
+      selectable_count: ranked.length,
+      search_scan_may_be_truncated: records.length >= scanLimit,
+    } : {}),
     // Typed search never auto-suggests — every hit is an unchecked match for the operator.
     suggested: operatorSearch ? [] : capped.filter((row) => row.preselected),
     matches: operatorSearch ? capped : capped.filter((row) => !row.preselected),
@@ -7710,7 +7982,72 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
 }
 /*__STUDIO_WORKER_END:getIdeaLibrarySuggestions__*/
 
+export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId) {
+  if (!ownerMayOverride(authorization)) throw new HttpError(403,"Owner permission required");
+  if (!studioSupabaseConfigured(env) || studioWriteSource(env)!=="supabase" || studioPhase6WriteSource(env)!=="supabase")
+    throw new HttpError(503,"Existing photo override requires canonical Supabase storage");
+  const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
+  const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+  const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+  if (!idea || idea.id!==ideaId || !profileId ||
+      firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
+    throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  const profile=await resolveWorkingContentProfile(env,authorization,profileId);
+  if(!profile || profile.id!==profileId)throw new HttpError(403,"Asset profile unavailable");
+  const loadOriginal=async row=>{
+    const runner=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+    const secret=String(env.PIPELINE_RUNNER_SHARED_SECRET||"");
+    if(!runner||!secret)throw new HttpError(503,"Protected original review is unavailable");
+    const res=await fetch(runner+"/jobs/studio-existing-photo-review/"+encodeURIComponent(row.google_drive_file_id),{
+      headers:{"X-Pipeline-Secret":secret},redirect:"error",signal:AbortSignal.timeout(25000),
+    });
+    if(!res.ok)throw new HttpError(503,"Private original could not be verified (Runner HTTP "+res.status+")");
+    const mime=String(res.headers.get("Content-Type")||"").split(";")[0].trim().toLowerCase();
+    if(!/^image\/(jpeg|png|webp|gif|avif|bmp|x-ms-bmp)$/.test(mime))throw new HttpError(409,"Original is not a supported photo");
+    const bytes=await res.arrayBuffer();
+    if(!bytes.byteLength||bytes.byteLength>25*1024*1024||bytes.byteLength!==Number(row.file_size_bytes))
+      throw new HttpError(409,"Original size changed or exceeds limit");
+    return {bytes,mime};
+  };
+  const protectedPrepare=async payload=>{
+    const runner=String(env.PIPELINE_RUNNER_URL||"").trim().replace(/\/+$/,"");
+    const secret=String(env.PIPELINE_RUNNER_SHARED_SECRET||"");
+    if(!runner||!secret)throw new HttpError(503,"Protected original preparation is unavailable");
+    const response=await fetch(runner+"/jobs/studio-existing-photo-overlay",{
+      method:"POST",headers:{"Content-Type":"application/json","X-Pipeline-Secret":secret},
+      body:JSON.stringify(payload),redirect:"error",signal:AbortSignal.timeout(payload.action==="prepare"?95000:30000),
+    });
+    const result=await response.json().catch(()=>null);
+    if(!response.ok||result?.ok!==true)throw new HttpError(response.status===409?409:503,
+      result?.error||"Protected preparation could not be confirmed");
+    return result;
+  };
+  try {
+    if(request.method==="GET"){
+      const {row}=await readOverrideAsset(env,{assetId,profileId},supabaseRest);
+      if(!overlayOnlyHold(row,profileId))throw new HttpError(409,"This asset does not have an overrideable overlay-only hold");
+      const original=await loadOriginal(row);
+      return new Response(original.bytes,{headers:{...corsHeaders(request,env),"Content-Type":original.mime,
+        "Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff"}});
+    }
+    if(request.method!=="POST")throw new HttpError(405,"Method not allowed");
+    let input;try{input=await request.json()}catch{throw new HttpError(400,"Valid confirmation required")}
+    const result=await executeOwnerPhotoOverride(env,{assetId,profileId,
+      profileName:String(f(profile,"Profile_Name")||""),authorization,input},{
+      rest:supabaseRest,
+      review:row=>protectedPrepare({action:"review",asset_id:row.airtable_record_id,profile_id:profileId}),
+      prepare:args=>protectedPrepare({action:"prepare",...args}),
+    });
+    return respond(request,env,result);
+  } catch(error) {
+    if(error instanceof HttpError)throw error;
+    throw new HttpError(Number(error?.status)||503,Number(error?.status)?error.message:"Existing photo override could not be confirmed");
+  }
+}
+/*__STUDIO_WORKER_END:reviewOrOverrideExistingIdeaPhoto__*/
+
 export function ideaLibraryRejectReason(record, { allowVideo = false, allowLowQuality = false, approvedStoryboard = false } = {}) {
+  if (!ownerOverrideReceiptCurrent(record)) return "Owner overlay override no longer matches the prepared source";
   const mediaClass = String(f(record, "Media_Class") || "").trim().toLowerCase();
   const mime = String(f(record, "MIME_Type") || "").trim().toLowerCase();
   const name = String(f(record, "Asset Name") || record.id);
@@ -9097,8 +9434,8 @@ export function item4CompanionStoryFields(outputType, { finishedVideo = false } 
   if (!item4IsCompanionOutputType(outputType)) return {};
   if (finishedVideo) return finishedCompanionStoryFields();
   return {
-    Voiceover_Mode_Override: "No",
-    Background_Music_Mode_Override: "Yes",
+    Voiceover_Mode_Override: "Inherit",
+    Background_Music_Mode_Override: "Inherit",
     Video_Duration_Seconds_Override: ITEM4_STORY_TEASER_SECONDS,
     Video_Clip_Count_Mode_Override: "Exact",
     Video_Clip_Count_Exact_Override: 1,
@@ -9616,6 +9953,13 @@ export async function buildItem4OutputPlan(request, env, url, authorization) {
   const recordId=item4RequestIdFromPath(url);
   let record=await loadAuthorizedProductionRequest(env,recordId,authorization);
   assertEditableProductionRequest(record);
+  let acceptedEz=null;
+  if(automaticEzAcceptanceMarked(record)) {
+    const owner=firstLinkedRecordId(f(record,"Idea_Candidate"));
+    const idea=await loadAuthorizedIdea(env,owner,authorization);
+    acceptedEz=automaticEzIntakeEnabled(env)&&f(idea,"Candidate_Status")==="Approved"&&automaticEzAcceptedContext(record,idea);
+    if(!acceptedEz)throw new HttpError(409,"Verified automatic EZ destination receipt required before planning");
+  }
   const assets=item4AssetManifest(record).sort((a,b)=>Number(a.order||0)-Number(b.order||0));
   // Accept a verified still-photo Vibe Cut as a montage while rejecting incomplete or mixed sources.
   if (studioIsVibeCut(record)) {
@@ -9700,7 +10044,9 @@ export async function buildItem4OutputPlan(request, env, url, authorization) {
     await item4EnsureFacebookSlideshowVoiceoverPayload(env, authorization);
   }
 
-  await item4SyncPlanOutputs(env,record,plannedItems,{ schedules: payload.schedules });
+  if(acceptedEz&&!automaticEzDestinationItemsMatch(plannedItems,acceptedEz.destination))
+    throw new HttpError(409,"Generated automatic EZ destinations differ from accepted package; no output rows changed");
+  await item4SyncPlanOutputs(env,record,plannedItems,{ schedules: acceptedEz?undefined:payload.schedules });
   const keepAiMode = String(f(record, "Carousel_Image_Mode") || "").trim() === "Make AI Generated";
   const keepExact = keepAiMode && Number(f(record, "Carousel_Slide_Count_Exact") || 0) >= photoCount;
   const maxCount=Math.min(15,Math.max(1,photoCount));
@@ -9713,7 +10059,7 @@ export async function buildItem4OutputPlan(request, env, url, authorization) {
     masterContentType = photoCount <= 1 ? "Feed Post" : "Photo Set";
   }
   record=await item4UpdateRequestState(env,recordId,{
-    Master_Content_Type:masterContentType, Target_Platforms:plannedItems.map(item=>item.platform),
+    Master_Content_Type:acceptedEz?acceptedEz.destination.contentType:masterContentType, Target_Platforms:acceptedEz?acceptedEz.destination.platforms:plannedItems.map(item=>item.platform),
     Carousel_Image_Mode: keepAiMode ? "Make AI Generated" : "Manual Upload",
     Carousel_Slide_Count_Mode:"Exact",
     Carousel_Slide_Count_Exact: keepExact ? Number(f(record, "Carousel_Slide_Count_Exact") || photoCount) : photoCount,
@@ -9989,6 +10335,13 @@ export async function item4RequeueFailedVariantsForHeal(env, rows) {
 /*__STUDIO_WORKER_END:item4RequeueFailedVariantsForHeal__*/
 
 export async function item4RequeueStaleProcessing(env, rows) {
+  // #2965: Supabase SMV1 claims are governed by the runner's durable lease.
+  // The Worker has no exact lease token and cannot safely revoke Processing,
+  // even if a browser polls long after the old 90-second timeout.
+  // The runner performs lease-aware stale recovery before its next drain.
+  if (studioWriteSource(env) === "supabase" || studioPhase6WriteSource(env) === "supabase") {
+    return Array.isArray(rows) ? rows : [];
+  }
   const now = Date.now();
   const next = [];
   for (const row of Array.isArray(rows) ? rows : []) {
@@ -10168,6 +10521,7 @@ export async function item4PipelineSetting(env, name) {
 
 export async function item4UpsertVariantQueue(env, recordId, assets, ratios, outputRows, plan, options = {}) {
   const forceRetry = Boolean(options.forceRetry);
+  const runnerOwnsClaims = studioWriteSource(env) === "supabase" || studioPhase6WriteSource(env) === "supabase";
   const ownerRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, recordId);
   const testRunId = String(f(ownerRecord, "Test_Run_ID") || "").trim();
   const driveFolderId = await item4PipelineSetting(env, "STUDIO_VARIANT_DRIVE_FOLDER_ID");
@@ -10208,7 +10562,7 @@ export async function item4UpsertVariantQueue(env, recordId, assets, ratios, out
       const hasAuthority = current ? item4QueueRowHasAuthority(current) : false;
       const preserveStatus = hasAuthority
         || ["Ready", "Drive Uploaded"].includes(currentStatus)
-        || (currentStatus === "Processing" && !forceRetry);
+        || (currentStatus === "Processing" && (runnerOwnsClaims || !forceRetry));
 
       const fields = {
         Transfer_ID: transferId,
@@ -10257,7 +10611,8 @@ export async function item4UpsertVariantQueue(env, recordId, assets, ratios, out
         queue_record_id: current?.id || null,
       };
       if (current) {
-        updates.push({ id: current.id, fields });
+        // Never change a known active runner claim, including explicit Retry.
+        if (!(runnerOwnsClaims && currentStatus === "Processing")) updates.push({ id: current.id, fields });
       } else {
         creates.push(fields);
         createMeta.push(meta);
@@ -10281,6 +10636,7 @@ export async function item4UpsertVariantQueue(env, recordId, assets, ratios, out
     const status = item4QueueStatus(row);
     if (!transferId || keep.has(transferId)) continue;
     if (!["Pending", "Processing"].includes(status)) continue;
+    if (runnerOwnsClaims && status === "Processing") continue;
     dropUpdates.push({
       id: row.id,
       fields: {
@@ -11855,6 +12211,8 @@ export async function enqueueStudioProductionJob(env, requestId, options = {}) {
   if (!requestId) return null;
   const record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   const existing = parseStudioProductionJob(record);
+  if (windowsOutageRetiredRequest(requestId) || f(record, "Request_Status") === "Cancelled") return { skipped: "owner_retired_request", request_id: requestId, job: existing };
+  if (windowsOutageProductionPaused()) return { skipped: "windows_outage_paused", request_id: requestId, job: existing };
   if (!options.force && (jobIsOpsPaused(existing) || isProducePaused(await readOpsQueueControls(env), requestId))) {
     return { skipped: "ops_paused", request_id: requestId, job: existing };
   }
@@ -12172,11 +12530,22 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
   // a job-JSON list ordered by recency was all Cancelled, so Promoted
   // requests stuck at themes were never resumed.
   let rows = null;
-  if (studioPhase6WriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
+  if (studioPhase6WriteSource(env) === "supabase") {
+    if (!studioSupabaseConfigured(env)) {
+      return [{ key: "STUDIO_PRODUCE", skipped: "authoritative_configuration_unavailable" }];
+    }
     rows = await listSupabaseRequestsWithProductionJob(env, {
       limit: 100,
       statuses: ["Promoted", "Submitted"],
+      unfinishedOnly: true,
+      // Incident recovery fence: older requests were not reliably reconciled
+      // against publication history. Never age new work out of this lane.
+      createdSince: "2026-11-22T12:48:45Z",
     }).catch(() => null);
+    if (!Array.isArray(rows)) {
+      console.warn("Studio produce watchdog: authoritative candidate read unavailable");
+      return [{ key: "STUDIO_PRODUCE", skipped: "authoritative_candidates_unavailable" }];
+    }
   }
   if (!Array.isArray(rows)) {
     rows = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
@@ -12213,9 +12582,21 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
   const now = Date.now();
   const staleAfter = Number(options.staleAfterMs || 180000);
   const queueControls = await readOpsQueueControls(env);
-  for (const requestId of ids.slice(0, 16)) {
+  const candidateLimit = Math.max(1, Math.min(16, Number(options.maxCandidates) || 16));
+  // Rotate bounded windows for the scheduled lane so paused/deferred old
+  // candidates cannot permanently monopolize all work. On-demand stays oldest first.
+  const windows = Math.max(1, Math.ceil(ids.length / candidateLimit));
+  const scheduledAt = Number(options.scheduledTime);
+  const offset = Number.isFinite(scheduledAt) && scheduledAt > 0
+    ? (Math.floor(scheduledAt / 300000) % windows) * candidateLimit : 0;
+  for (const requestId of ids.slice(offset, offset + candidateLimit)) {
     try {
       const record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
+      const currentStatus = String(f(record, "Request_Status") || "").trim();
+      if (!["Promoted", "Submitted"].includes(currentStatus) || String(f(record, "Test_Run_ID") || "").trim()) {
+        pulses.push({ key: "STUDIO_PRODUCE", request: requestId, skipped: "request_no_longer_eligible" });
+        continue;
+      }
       const job = parseStudioProductionJob(record);
       const step = String(job?.step || "").trim();
       if (step === "done" || step === "escalated") continue;
@@ -12345,11 +12726,19 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
       // Must go through enqueueStudioProductionJob so Vibe Cut single-clip /
       // passthrough remounts run before the runner resume pulse. Direct
       // item4PulseStudioProduceJob skipped that gate (Walk with me Chicago).
-      const payload = await enqueueStudioProductionJob(env, requestId, { resume: true });
+      // An ordinary stale nonterminal job only needs idempotent enqueue.
+      // Explicit resume resets the Runner governor's queued backoff/paused
+      // streak; do not use it as a heartbeat for every stale request.
+      // Existing bounded blocked-job recovery still needs terminal resume.
+      const payload = await enqueueStudioProductionJob(env, requestId, { resume: isBlocked });
+      const accepted = payload?.payload?.accepted === true || payload?.accepted === true;
       pulses.push({
         key: "STUDIO_PRODUCE",
         request: requestId,
-        resumed: true,
+        resumed: accepted,
+        ...(accepted ? {} : { skipped: payload?.skipped || payload?.payload?.reason || "runner_acceptance_unverified" }),
+        deferred: payload?.payload?.deferred_due_to_database_circuit === true,
+        already_running: payload?.payload?.already_running === true,
         self_heal: isBlocked,
         resume_count: nextHeal.resume_count,
         step: payload?.payload?.job?.step || payload?.job?.step || resumedJob.step || step || "themes",
@@ -12393,6 +12782,8 @@ export function studioOutputVoiceoverRequired(row, parent = null) {
 /*__STUDIO_WORKER_END:studioOutputVoiceoverRequired__*/
 
 export async function studioHealReadyNoJobVoiceover(env, row, cache = { parents: new Map(), requests: new Map() }) {
+  // The Windows R4 Story-specific path owns this narration; never copy the parent track.
+  if ([f(row, "Studio_Output_Type"), f(row, "Output_Type"), f(row, "Format")].some(v => /^story$/i.test(String(v || "").trim()))) return null;
   if (String(f(row, "Voiceover_URL") || "").trim()) return null;
   const parentId = studioFirstLinkedId(f(row, "Content_Item"));
   if (!parentId) return null;
@@ -12648,6 +13039,8 @@ export async function studioResetPrivateDriveWatermarkRender(env, row) {
 /*__STUDIO_WORKER_END:studioResetPrivateDriveWatermarkRender__*/
 
 export function studioExtendClipsToCoverVoiceover(row) {
+  // A Story must receive duration-fitting narration, never a longer master.
+  if ([f(row, "Studio_Output_Type"), f(row, "Output_Type"), f(row, "Format")].some(v => /^story$/i.test(String(v || "").trim()))) return null;
   // Output 2156: spoken VO slightly longer than stamped render duration after
   // round(VO×fps). Extend the last clip to ceil(VO×fps) and requeue R4.
   const err = String(f(row, "Remotion_Error_Message") || "").trim();
@@ -13312,12 +13705,13 @@ export async function studioHealSharedRenderStrand(env, options = {}) {
     limit: Math.max(limit * 4, 40),
     sortField: "Output_ID",
     sortDirection: "desc",
-    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Published_At}=BLANK(),{Do_Not_Publish}=0,OR({Output_Status}="In Production",{Output_Status}="Rendering"),{Final_File_URL}="",OR({Studio_Output_Type}="Reel",{Studio_Output_Type}="Short",{Studio_Output_Type}="Video Draft",{Studio_Output_Type}="Story"))',
+    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Published_At}=BLANK(),{Do_Not_Publish}=0,OR({Output_Status}="In Production",{Output_Status}="Rendering"),{Final_File_URL}="",OR({Studio_Output_Type}="Reel",{Studio_Output_Type}="Short",{Studio_Output_Type}="Video Draft"))',
   }).catch(() => []);
   const healed = [];
   const sourceCache = new Map();
+  let proofAttempts = 0;
   for (const record of rows || []) {
-    if (healed.length >= limit) break;
+    if (healed.length >= limit || proofAttempts >= limit) break;
     if (!isSharedRenderStrandCandidate(record, f)) continue;
     const contentLinks = f(record, "Content_Item") || [];
     const contentId = Array.isArray(contentLinks)
@@ -13331,33 +13725,24 @@ export async function studioHealSharedRenderStrand(env, options = {}) {
         sortField: "Output_ID",
         sortDirection: "asc",
         contentAirtableId: contentId,
-        filterFormula: `AND({Test_Run_ID}=BLANK(),FIND("${airtableFormulaEscape(contentId)}", ARRAYJOIN({Content_Item})),{Final_File_URL}!="",OR({Render_Status}="Rendered",{Output_Status}="Ready for Review",{Output_Status}="Approved for Publishing"),OR({Studio_Output_Type}="Reel",{Studio_Output_Type}="Short",{Studio_Output_Type}="Video Draft",{Studio_Output_Type}="Story"))`,
+        filterFormula: `AND({Test_Run_ID}=BLANK(),FIND("${airtableFormulaEscape(contentId)}", ARRAYJOIN({Content_Item})),{Final_File_URL}!="",OR({Render_Status}="Rendered",{Output_Status}="Ready for Review",{Output_Status}="Approved for Publishing"),OR({Studio_Output_Type}="Reel",{Studio_Output_Type}="Short",{Studio_Output_Type}="Video Draft"))`,
       }).catch(() => []);
       sourceCache.set(contentId, sources || []);
     }
-    const destIsStory = /^story$/i.test(String(f(record, "Studio_Output_Type") || f(record, "Format") || "").trim());
-    const source = (sources || []).find((row) => {
-      if (row.id === record.id) return false;
-      const type = String(f(row, "Studio_Output_Type") || f(row, "Output_Type") || "").trim();
-      if (destIsStory) {
-        if (!["Story", "Reel", "Short", "Video Draft"].includes(type)) return false;
-      } else if (!["Reel", "Short", "Video Draft"].includes(type)) {
-        return false;
-      }
-      return Boolean(String(f(row, "Final_File_URL") || "").trim());
-    });
+    const source = (sources || []).find((row) => row.id !== record.id
+      && ["Reel", "Short", "Video Draft"].includes(String(f(row, "Studio_Output_Type") || f(row, "Output_Type") || "").trim())
+      && Boolean(String(f(row, "Final_File_URL") || "").trim()));
     if (!source) continue;
-    // Prefer a finished Story source for Story destinations when both exist.
-    const preferred = destIsStory
-      ? (sources || []).find((row) => (
-        row.id !== record.id
-        && /^story$/i.test(String(f(row, "Studio_Output_Type") || "").trim())
-        && Boolean(String(f(row, "Final_File_URL") || "").trim())
-      )) || source
-      : source;
-    const fields = sharedRenderPropagateFields(preferred, f, record);
-    if (!fields) continue;
+    proofAttempts += 1;
     try {
+      // Lean scan rows do not establish media equivalence. Require fresh exact
+      // canonical source and destination snapshots, bounded by the same cap.
+      const [freshSource, freshTarget] = await Promise.all([
+        airtableFetch(env, outputTable, source.id),
+        airtableFetch(env, outputTable, record.id),
+      ]);
+      const fields = sharedRenderPropagateFields(freshSource, f, freshTarget);
+      if (!fields) continue;
       await airtableFetch(env, outputTable, record.id, {
         method: "PATCH",
         body: JSON.stringify({ fields, typecast: true }),
@@ -13437,60 +13822,33 @@ export async function studioHealLiveFailedPublishStatus(env, options = {}) {
 /*__STUDIO_WORKER_END:studioHealLiveFailedPublishStatus__*/
 
 export async function studioHealTtd0RouteBlankDraft(env, options = {}) {
-  const limit = Math.max(1, Math.min(8, Number(options.limit || 4)));
-  const outputTable = env.AIRTABLE_OUTPUT_TABLE_ID;
-  const rows = await studioListDeskHealOutputs(env, "ttd0_blank_draft", {
-    limit: Math.max(limit * 3, 18),
-    sortField: "Output_ID",
-    sortDirection: "desc",
-    filterFormula: 'AND({Test_Run_ID}=BLANK(),{Platform}="TikTok",{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Publish_Status}="Failed",OR({Publish_Error_Stage}="TTD0_ROUTE",FIND("TTD0 found neither",{Publish_Error_Message}&"")>0))',
-  }).catch(() => []);
-  const healed = [];
-  for (const record of rows || []) {
-    if (healed.length >= limit) break;
-    if (!studioDeskHealAutoPublishEnabled(record)) continue;
-    const row = mapDeskInventoryOutput(record);
-    const finding = classifyTtd0RouteBlankDraft(row);
-    if (!finding) continue;
-    const cdn = String(f(record, "Publish_Asset_URL") || f(record, "Final_File_URL") || "").trim();
+  // Replace the legacy counter-reset/rearm shortcut with bounded, exact
+  // receipt-backed repair. Supabase is the sole authority; no archive fallback.
+  if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env) || !env.STUDIO_MEDIA) return [];
+  const limit = Math.max(1, Math.min(4, Number(options.limit || 4)));
+  // Keep expired rows out of the future-only repair worklist.
+  const at=Date.now(),lower=encodeURIComponent(new Date(at+15*60000).toISOString()),upper=encodeURIComponent(new Date(at+48*3600000).toISOString());
+  const common="platform=eq.TikTok&platform_output_type=eq.TikTok%20Slideshow&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&do_not_publish=eq.false&auto_publish_enabled=eq.true&test_run_id=is.null&published_at=is.null&platform_post_url=is.null&scheduled_post_date=gt."+lower+"&error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package=not.is.null&error_messages->Studio_3466_Autonomous_Photo_Route_Repair_v1=is.null";
+  const rows = await supabaseRest(env, "platform_outputs?"+common+"&error_messages->>Publish_Error_Stage=in.(TTD0_ROUTE,TTD0_ASSETS)&order=scheduled_post_date.asc&select=airtable_record_id&limit="+limit);
+  if (!Array.isArray(rows)) throw Error("approved_photo_route_inventory_unavailable");
+  const results = [];
+  for (const row of rows) {
     try {
-      await airtableFetch(env, outputTable, record.id, {
-        method: "PATCH",
-        body: JSON.stringify({
-          fields: {
-            TikTok_Draft_Type: "Video",
-            ...(cdn.startsWith("https://media.chicagoshining.com/")
-              ? { Publish_Asset_URL: cdn, Publish_Asset_Host: "Cloudflare R2" }
-              : {}),
-            TikTok_Draft_Status: "Ready for Assets",
-            Publish_Status: "Ready to Publish",
-            Publish_Error_Message: "",
-            Publish_Error_Stage: "",
-            Publish_Retry_Eligible: true,
-            Publish_Next_Retry_At: null,
-            Publish_Locked_By: "",
-            Publish_Locked_At: null,
-            Studio_Publish_Dispatch_Count: 0,
-          },
-          typecast: true,
-        }),
-      });
-      healed.push({
-        key: "TTD0_ROUTE_BLANK_DRAFT",
-        id: record.id,
-        output_id: row.output_id || null,
-        fingerprint: finding.fingerprint,
-      });
-    } catch (error) {
-      healed.push({
-        key: "TTD0_ROUTE_BLANK_DRAFT",
-        id: record.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      results.push(await repairApprovedPhotoRoute(env, row.airtable_record_id));
+    } catch {
+      results.push({status:"unverified",reason:"repair_requires_reconciliation",publish_actions:0,schedule_actions:0});
     }
   }
-  if (healed.length) console.log("Studio TTD0 blank-draft heal", JSON.stringify({ count: healed.length, healed }));
-  return healed;
+  if(env.STUDIO_3159_PREDUE_PHOTO_REPAIR_DISABLED!=="true"){
+    const upcoming=await supabaseRest(env,"platform_outputs?"+common+"&and=(scheduled_post_date.lte."+upper+")&publish_status=in.(Ready%20to%20Schedule,Ready%20to%20Publish)&error_messages->>Publish_Error_Stage=is.null&or=(image_count.is.null,asset_aspect_family.is.null,tiktok_draft_type.is.null,image_output_selected.is.null,error_messages->>Image_Publish_Mode.is.null,error_messages->>Image_Output_Type.is.null)&order=scheduled_post_date.asc,airtable_record_id.asc&select=airtable_record_id&limit=2");
+    if(!Array.isArray(upcoming)||upcoming.length>2)throw Error("predue_photo_inventory_unavailable");
+    for(const row of upcoming){
+      try{results.push(await repairApprovedPhotoRoute(env,row.airtable_record_id,{preventive:true}));}
+      catch{results.push({status:"unverified",reason:"predue_repair_requires_reconciliation",publish_actions:0,schedule_actions:0});break;}
+    }
+  }
+  if (results.length) console.log("Studio approved TikTok route repair", JSON.stringify(results));
+  return results;
 }
 /*__STUDIO_WORKER_END:studioHealTtd0RouteBlankDraft__*/
 

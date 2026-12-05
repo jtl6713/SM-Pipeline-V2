@@ -36,6 +36,7 @@ jobs:
           node --check apps/studio-web/assets/profile-admin-creative.js
           node apps/studio-web/ui-release-contract.mjs
           node --test apps/studio-web/ui-release-contract.test.mjs apps/studio-web/pages-production-deploy-contract.test.mjs
+          node --test apps/studio-api/idea-library-restriction-display.test.mjs
 
 
       - name: Verify Pipeline headings on phone, tablet and desktop
@@ -86,6 +87,7 @@ jobs:
             apps/studio-web/factory-content-toggle.test.mjs \
             apps/studio-web/factory-profile-filter-fast.test.mjs \
             apps/studio-web/factory-desk.test.mjs \
+            apps/studio-web/factory-remove-manual-crop-2876.test.mjs \
             apps/studio-web/unified-platform-outputs.test.mjs \
             apps/studio-web/all-profiles-load.test.mjs \
             apps/studio-web/all-profiles-cache-age.test.mjs \
@@ -242,6 +244,31 @@ jobs:
           fi
           echo "PROD_BRANCH=$PROD_BRANCH" >> "$GITHUB_ENV"
           echo "Existing production branch: $PROD_BRANCH"
+
+      # #3255 changes the owner-action read contract on both sides. The Pages
+      # release must not become live before the exact Worker release is verified.
+      - name: Require verified owner-action Worker before dependent Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override' apps/studio-web/index.html; then exit 0; fi
+          for attempt in $(seq 1 60); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
+              --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
+            if [[ "$state" == "success" ]]; then
+              echo "owner_action_worker_verified=$GITHUB_SHA"
+              exit 0
+            fi
+            if [[ "$state" == "failure" || "$state" == "error" ]]; then
+              echo "Dependent Worker deployment failed; refusing Pages upload." >&2
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "Exact Worker deployment not verified; refusing Pages upload." >&2
+          exit 1
 
       - name: Deploy staged files to existing Pages production branch
         shell: bash
@@ -579,7 +606,15 @@ jobs:
               -o /tmp/custom-factory-canary.js -w '%{http_code}' \
               "$CUSTOM_URL$FACTORY_DESK_URL" || true)
             test "$PILOT_JS_HTTP" = "200"
-            require_match 'function canSelectBatchOutput(card)' /tmp/custom-factory-canary.js "Factory canary client guard"
+            # The selector keeps its real claim check when an optional second
+            # argument exempts only this click's temporary local intent marker.
+            # Match the function name and first argument, not an obsolete exact
+            # parameter signature: the latter falsely flags a correct release.
+            if ! grep -Eq 'function canSelectBatchOutput\(card(,|\))' /tmp/custom-factory-canary.js; then
+              echo "Factory canary selector guard was not found in deployed code" >&2
+              exit 1
+            fi
+            require_match 'factoryActiveSubmissionIds({ ignoreClickIntent })' /tmp/custom-factory-canary.js "Factory real-claim enforcement"
             require_match 'Limited production pilot: approve one Chicago Instagram Reel at a time.' /tmp/custom-factory-canary.js "Factory canary operator guidance"
             require_match 'selectable > limit' /tmp/custom-factory-canary.js "Factory single-output limit"
             echo "factory_chicago_canary_live_asset_verify=PASS"

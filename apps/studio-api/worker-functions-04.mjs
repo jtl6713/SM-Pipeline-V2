@@ -1,7 +1,20 @@
+import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
+import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
+import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
+import {ordinaryTikTokSchedule} from "./staged-fresh-video-policy.mjs";
+import { newIdeaProductionCapture, isExplicitManualIdea } from "./production-mode-capture.mjs";
+import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./story-first-automatic-handoff.mjs";
+import { automaticEzIdeaKind, automaticEzAcceptanceMarked, automaticEzAcceptedContext, automaticEzIntakeEnabled, hasAutomaticEzIntakeMarker, automaticEzDestinationPlanMatches } from "./automatic-ez-intake.mjs";
+import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./manual-production-list.mjs";
 import { carouselCronCandidateAdmission } from "./carousel-cron-legacy-admission.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { globalWorkloadEnabled, globalWorkloadAdmission, globalWorkloadRpc, startGlobalWorkloadHeartbeat } from "./global-workload-coordinator.mjs";
 import { protectedMediaReworkSummary } from "./factory-protected-media-rework.mjs";
+import {
+  FACTORY_HANDOFF_SIGNATURE,
+  scanRecentProductionFactoryHandoffs,
+  auditFactoryCardProjection,
+} from "./quality-factory-handoff.mjs";
 import { metaReviewRecoverySummary } from "./meta-review-recovery-attention.mjs";
 import { matchNewlyCreatedIdeaPhotos } from "./worker-functions-03.mjs";
 import { readIgPublishLease, markIgLeaseRecovered, igPublishLeaseEnabled } from "./qa-ig-publish-lease.mjs";
@@ -26,11 +39,14 @@ import { META_SPAM_HELD_CANDIDATES, runMetaSpamHeldSchedule } from "./meta-spam-
 import { buildExceptionRecoveryCenter } from "./exception-recovery-center.mjs";
 import { classifyApprovedPastDueOutput } from "./approved-past-due-recovery-triage.mjs";
 import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { recoverAuditedOverdueMae } from "./overdue-mae-recovery.mjs";
+import { STORY_2915_ID, story2915DispatchFence, verifyStory2915Bytes } from "./story-expired-generation-2915.mjs";
 import { EXCEPTION_MESSAGES_TABLE, RECOVERY_RECORD_ID, prepareRecoveryConversationMessage, normalizeRecoveryConversation } from "./exception-recovery-conversation.mjs";
 import { assessRecoveryPreflight } from "./exception-recovery-preflight.mjs";
 import { withExceptionConversationLock } from "./exception-recovery-lock.mjs";
 import { verifyExistingProviderReceipt } from "./exception-recovery-receipt.mjs";
 import { reconcileExceptionCensus } from "./exception-recovery-counts.mjs";
+import { buildFrozenCensusPartition, buildFrozenQaPartition } from "./exception-observation-partitions.mjs";
 import { QA_HOME_FAILED_CANDIDATE_FORMULA, qaHomePastDueCandidateFormula, classifyQualityAgentHomeBuckets } from "./quality-agent-home-parity.mjs";
 import { compareHomeSnapshotToExceptionCensus } from "./exception-recovery-home-parity.mjs";
 import { readExceptionRecoveryCensusCache, persistExceptionRecoveryCensusCache } from "./exception-recovery-census-cache.mjs";
@@ -38,6 +54,7 @@ import { FB3_ACTION, RECEIPT_REPAIR_ACTION, executeFb3AdminRecovery, executeAppr
 import { actionApprovalAudit, actionOutcomeAudit } from "./exception-recovery-action-audit.mjs";
 import { exceptionRecoveryMutationsEnabled } from "./exception-recovery-rollout.mjs";
 import { verifyAuthenticatedYouTubeReceipt, verifyAuthenticatedInstagramReceipt } from "./exception-recovery-authenticated-receipt.mjs";
+import {isExactFbs4,readExactFbs4} from "./fbs4-exact-receipt-3096.mjs";
 import { contentIdForRecoveryOutput, verifyRecoveryProfileChain, withVerifiedRecoveryProfile, verifiedRecoveryChannelId } from "./exception-recovery-profile-chain.mjs";
 import { runPublicationRecovery, publicationRecoveryStatus, readRecoveryState, recoveryStateKey } from "./exception-recovery-background.mjs";
 import { recoveryAuditFields, normalizeRecoveryHistory } from "./exception-recovery-history.mjs";
@@ -53,6 +70,7 @@ import {
   patchProfilesOverviewRefreshState,
   publicProfilesOverviewRefreshState,
   readProfilesOverviewRefreshStateRecord,
+  publishProfilesOverviewGeneration,
 } from "./profiles-overview-refresh.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { reconcileCreativeMasterAtFactoryApproval } from "./creative-master-factory-guard.mjs";
@@ -80,11 +98,13 @@ import {
   factoryBatchEnqueue, factoryBatchRead, factoryBatchList, factoryBatchListGlobal,
   factoryBatchDrain, factoryBatchRetry, factoryBatchSummary, factoryBatchCounts,
   factoryBatchQualitySignals, factoryBatchNeedsAttention, factoryBatchReconcile, factoryBatchCronScan,
+  factoryBatchReadProfileClaim,
   factoryBatchCronSelectJobs, factoryBatchCronReceiptCandidates, factoryBatchFailureRouted, factoryBatchFailure,
   factoryBatchMarkRemoved, factoryBatchMarkAlreadySatisfied,
-  factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce,
+  factoryBatchMarkExceptionRouted, factoryBatchRetryTransientOnce, factoryBatchRetryOriginalIntentOnce,
   factoryBatchReconcileSupabaseApprovalReceipts,
   factoryBatchLock, factoryBatchUnlock,
+  factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
 } from "./factory-approval-queue.mjs";
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
@@ -104,16 +124,22 @@ import {
   factorySupabaseGroupPreflight, factorySupabaseApproveOutput,
 } from "./factory-supabase-approval.mjs";
 import { factoryHeldReviewDecision } from "./factory-held-review.mjs";
+import { releaseFactoryHoldInSupabase } from "./factory-hold-release.mjs";
+import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryReview} from "./factory-review-resolve.mjs";
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
-import { assertSupabaseNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
+import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
+import { originalFactoryIntent, originalIntentCoversGallery, isOriginalIntentFailure } from "./factory-original-intent.mjs";
 import { factoryObservedApprovalProgress } from "./factory-approval-observed-progress.mjs";
+import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discovery.mjs";
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
 import {
   factoryOutputClaimInspect, factoryOutputClaimReserve, factoryOutputClaimReclaimIfSafe,
+  factoryOutputClaimAssertNotTransferred,
 } from "./factory-approval-output-claims.mjs";
 import {
   factoryApprovalGroupPlan, factoryApprovalGroupEnqueue, factoryApprovalGroupRead,
   factoryApprovalGroupResume, factoryApprovalGroupStatus, factoryApprovalGroupRetryFailures,
+  factoryApprovalGroupCanReuseForNewSubmission,
   factoryApprovalGroupList, factoryApprovalGroupCronScan,
 } from "./factory-approval-groups.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
@@ -128,6 +154,10 @@ import {
   readSupabaseMaeOutput,
   readSupabaseCreativeMasterContent,
   listSupabaseOutputCensusPage,
+  captureSupabaseExceptionObservation,
+  readSupabaseExceptionObservation,
+  bindSupabaseExceptionObservationHome,
+  listSupabaseExceptionObservationPage,
   listSupabaseDeskHealOutputs,
   listSupabaseDeskInventoryRequests,
   listSupabaseQualityRecoveryPage,
@@ -703,6 +733,7 @@ import {
   studioApproveAllCandidateFormula,
   listContentProfileRecords,
   resolveAuthorizedContentProfiles,
+  resolveFactoryReviewResolveAuthorization,
   resolveWorkingContentProfile,
   outputRowsForProductionRequest,
   item4SyncPlanOutputs,
@@ -1179,15 +1210,17 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
  * upload, create a remote draft or mark a public publication as complete.
  * Light cron keeps this independent from the expensive half-hour QA sweep.
  */
-async function studioListTiktokReconcileOutputs(env, kind, airtableList) {
+async function studioListTiktokReconcileOutputs(env, kind, airtableList, ordinaryOnly=false) {
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     return listSupabaseDeskHealOutputs(env, {
       kind,
       limit: airtableList.limit,
       sortDirection: airtableList.sortDirection,
       requireAutoPublish: kind === "ttd2_processing" ? true : undefined,
+      ordinaryOnly,
     });
   }
+  if(ordinaryOnly)return [];
   return listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, airtableList);
 }
 
@@ -1215,7 +1248,7 @@ export async function studioReconcileTiktokProcessing(env, options = {}) {
   const rows = await studioListTiktokReconcileOutputs(env, "ttd2_processing", {
     limit, filterFormula: formula,
     sortField: "TikTok_Draft_Last_Checked_At", sortDirection: "asc",
-  });
+  },options.ordinaryOnly===true);
   const results = [];
   for (const candidate of rows) {
     try {
@@ -1228,7 +1261,7 @@ export async function studioReconcileTiktokProcessing(env, options = {}) {
       const lastCheckedMs = Date.parse(String(f(row, "TikTok_Draft_Last_Checked_At") || ""));
       // Lean list rows can omit bag publish_id while the reread has it. Only
       // skip when both sides disagree on a non-empty id (not empty→present).
-      if (!currentId || (previousId && previousId !== currentId)
+      if ((options.ordinaryOnly===true&&!ordinaryTikTokSchedule(row))||!currentId || (previousId && previousId !== currentId)
           || f(row, "Do_Not_Publish") === true
           || Boolean(f(row, "Published_At"))
           || !Boolean(f(row, "Auto_Publish_Enabled"))
@@ -1244,7 +1277,7 @@ export async function studioReconcileTiktokProcessing(env, options = {}) {
         status: poll?.ok === false ? "poll_failed" : (poll?.still_processing ? "processing" : (poll?.needs_email ? "draft_delivered" : (poll?.skipped || "polled"))),
         existing_draft_only: true, no_new_upload: true,
       };
-      if (poll?.ok !== false && poll?.needs_email === true) {
+      if (options.deferEmail !== true && poll?.ok !== false && poll?.needs_email === true) {
         const confirmed = await studioReadTiktokReconcileOutput(env, candidate.id);
         if (String(f(confirmed, "TikTok_Draft_Publish_ID") || "") === currentId
             && !f(confirmed, "TikTok_Draft_Email_Sent_At")
@@ -1266,6 +1299,34 @@ export async function studioReconcileTiktokProcessing(env, options = {}) {
 
 export async function studioReconcileTiktokDrafts(env, options = {}) {
   if (pipelineStageBackend(env, "TTD0").mode !== "python") return [];
+  // A confirmed inbox delivery can notify the owner without authorizing a
+  // fresh upload. The broad stage scan must never compete with the guarded
+  // initial publisher, even if a future caller forgets the email-only option.
+  if (windowsOutageGuardedScheduler() || options.guardedEmailOnly === true) {
+    if (options.guardedEmailOnly !== true || !env.STUDIO_MEDIA ||
+        studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) return [];
+    const candidates = await listSupabaseDeskHealOutputs(env, {
+      kind: "ttd3_email", limit: Math.max(1, Math.min(4, Number(options.limit || 2))), sortDirection: "asc",ordinaryOnly:options.ordinaryOnly===true,
+    });
+    const outcomes = [];
+    for (const candidate of candidates) {
+      try {
+        const result = await withOutputApprovalLock(env.STUDIO_MEDIA, candidate.id, async () => {
+          const entry = (await factorySupabaseApprovalRows(env, [candidate.id])).get(candidate.id);
+          if ((options.ordinaryOnly===true&&!ordinaryTikTokSchedule(entry?.record))||!guardedTiktokEmailEligible(entry)) return { status: "skipped_changed_or_held" };
+          const sent = await studioPulseTtd3(env, entry.record);
+          const after = (await factorySupabaseApprovalRows(env, [candidate.id])).get(candidate.id);
+          const sameDraft = after?.record?.fields?.TikTok_Draft_Publish_ID === entry.record.fields.TikTok_Draft_Publish_ID;
+          return { status: sent?.ok !== false && sameDraft && after?.record?.fields?.TikTok_Draft_Email_Sent_At
+            ? "email_receipt_verified" : "email_unconfirmed", no_new_upload: true };
+        });
+        outcomes.push({ id: candidate.id, ...result });
+      } catch {
+        outcomes.push({ id: candidate.id, status: "email_unavailable", no_new_upload: true });
+      }
+    }
+    return outcomes;
+  }
   const limit = Number(options.limit || 3);
   const results = [];
   const scans = [
@@ -2395,6 +2456,9 @@ export async function studioHealStoryCompanionDrift(env, options = {}) {
 /*__STUDIO_WORKER_END:studioHealStoryCompanionDrift__*/
 
 export async function studioReconcileApprovedPublishes(env, options = {}) {
+  // The guarded minute scheduler is the sole fresh automatic publisher,
+  // including after operational recovery. Never activate two dispatch owners.
+  if (windowsOutageGuardedScheduler()) return [];
   const supabaseMode = studioWriteSource(env) === "supabase";
   // Supabase ownership must fail closed; no legacy Airtable read fallback.
   if (supabaseMode && !studioSupabaseConfigured(env)) {
@@ -2409,6 +2473,7 @@ export async function studioReconcileApprovedPublishes(env, options = {}) {
   const limit = Math.max(1, Math.min(12, Number(options.limit || 8)));
   const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
   let rows = [];
+  let auditedMaeCandidate = null;
   try {
     if (supabaseMode) {
       // Bounded oldest-due-first scan. Older incomplete candidates must never
@@ -2425,8 +2490,15 @@ export async function studioReconcileApprovedPublishes(env, options = {}) {
         inspected += candidates.length;
         for (const candidate of candidates) {
           const admission = assessFreshSupabasePublish(candidate, { nowMs });
-          if (admission.eligible) rows.push(candidate);
-          else blocked[admission.reason] = (blocked[admission.reason] || 0) + 1;
+          if (admission.eligible) {
+            const outageBlock = windowsOutagePublishBlock(Date.parse(String(f(candidate, "Scheduled_Post_Date") || "")), nowMs);
+            if (outageBlock) blocked[outageBlock] = (blocked[outageBlock] || 0) + 1;
+            else rows.push(candidate);
+          }
+          else {
+            blocked[admission.reason] = (blocked[admission.reason] || 0) + 1;
+            if (!auditedMaeCandidate && admission.reason === "overdue_recovery_requires_mae_reschedule") auditedMaeCandidate = candidate.id;
+          }
           if (rows.length >= limit) break;
         }
         if (candidates.length < pageSize) break;
@@ -2460,7 +2532,10 @@ export async function studioReconcileApprovedPublishes(env, options = {}) {
           const current = await readSupabaseShapedOutput(env, row.id);
           const preflight = assessFreshSupabasePublish(current, { nowMs: Date.now() });
           if (!preflight.eligible) return { id: row.id, skipped: preflight.reason };
-          const key = "studio/state/initial-publish-fence/v1/" + row.id + ".json";
+          const outageBlock = windowsOutagePublishBlock(Date.parse(String(f(current, "Scheduled_Post_Date") || "")));
+          if (outageBlock) return { id: row.id, skipped: outageBlock };
+          const key = row.id===STORY_2915_ID ? story2915DispatchFence(current) : "studio/state/initial-publish-fence/v1/" + row.id + ".json";
+          if(row.id===STORY_2915_ID)await verifyStory2915Bytes();
           if (await env.STUDIO_MEDIA.get(key)) {
             return { id: row.id, skipped: "prior_fenced_dispatch_requires_provider_reconciliation" };
           }
@@ -2504,6 +2579,18 @@ export async function studioReconcileApprovedPublishes(env, options = {}) {
       console.warn("publish reconcile dispatch failed", row.id, error);
       await studioStampPublishDispatch(env, row, "reconcile failed: " + message);
       results.push({ id: row.id, error: message });
+    }
+  }
+  // At most one audited historical recovery per pass, AFTER normal publishing.
+  // No newly rescheduled output enters this pass's provider dispatch list.
+  if (supabaseMode && auditedMaeCandidate) {
+    try {
+      results.push(await recoverAuditedOverdueMae(env, auditedMaeCandidate, {
+        horizonDays: await studioScheduleHorizonDays(env),
+      }));
+    } catch (error) {
+      console.warn("Audited overdue MAE recovery failed closed", auditedMaeCandidate, error?.message);
+      results.push({id:auditedMaeCandidate, skipped:"overdue_mae_recovery_unverified"});
     }
   }
   return results;
@@ -2880,15 +2967,18 @@ export async function studioReconcileFacebookReels(env, options = {}) {
   const graphHeld = studioFacebookGraphPublishHeld(env);
   const limit = Number(options.limit || 3);
   const results = [];
+  // #3096: the compatibility selector can over-return. Never dispatch or stamp
+  // an unrelated platform/format even if upstream filters regress.
+  const isReel = row => f(row, "Platform") === "Facebook"
+    && f(row, "Platform_Output_Type") === "Facebook Reel";
   let ready = [];
   let processing = [];
-  // Graph-held still allows FBS4 finalize for rows Make/public already posted.
-  // Returning [] here left 310/315/319/324 live on Facebook but stuck Publishing.
+  // Graph-held still allows FBS4 finalize of already-public rows (#310/315/319/324).
   if (!graphHeld) {
     try {
       ready = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
         limit,
-        filterFormula: 'AND({Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Publish_Error_Stage}!="FBS3_RATE_LIMIT",{Publish_Error_Stage}!="FB_GRAPH_RATE_LIMIT",OR({Publish_Next_Retry_At}=BLANK(),IS_BEFORE({Publish_Next_Retry_At},NOW())),OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW())),OR(AND({FB_Slideshow_Status}="Video Ready",{FB_Slideshow_Public_URL}!=""),AND({FB_Slideshow_Status}="Retry Pending",OR(FIND("FBS3",UPPER({Publish_Error_Stage}&""))>0,FIND("RATE_LIMIT",UPPER({Publish_Error_Stage}&""))>0))))',
+        filterFormula: 'AND({Platform}="Facebook",{Platform_Output_Type}="Facebook Reel",{Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Publish_Error_Stage}!="FBS3_RATE_LIMIT",{Publish_Error_Stage}!="FB_GRAPH_RATE_LIMIT",OR({Publish_Next_Retry_At}=BLANK(),IS_BEFORE({Publish_Next_Retry_At},NOW())),OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW())),OR(AND({FB_Slideshow_Status}="Video Ready",{FB_Slideshow_Public_URL}!=""),AND({FB_Slideshow_Status}="Retry Pending",OR(FIND("FBS3",UPPER({Publish_Error_Stage}&""))>0,FIND("RATE_LIMIT",UPPER({Publish_Error_Stage}&""))>0))))',
         sortField: "Scheduled_Post_Date",
         sortDirection: "asc",
       });
@@ -2902,11 +2992,11 @@ export async function studioReconcileFacebookReels(env, options = {}) {
   const pollScans = [
     {
       label: "pending-finalize",
-      formula: 'AND({Test_Run_ID}=BLANK(),{FB_Slideshow_Status}="Published Pending Finalize",OR({FB_Slideshow_Meta_Video_ID}!="",{Platform_Post_ID}!=""),{Publish_Status}!="Published")',
+      formula: 'AND({Platform}="Facebook",{Platform_Output_Type}="Facebook Reel",{Test_Run_ID}=BLANK(),{FB_Slideshow_Status}="Published Pending Finalize",OR({FB_Slideshow_Meta_Video_ID}!="",{Platform_Post_ID}!=""),{Publish_Status}!="Published")',
     },
     {
       label: "reel-processing",
-      formula: 'AND({Test_Run_ID}=BLANK(),{FB_Slideshow_Status}="Reel Processing",OR({FB_Slideshow_Meta_Video_ID}!="",{Platform_Post_ID}!=""),{Publish_Status}!="Published")',
+      formula: 'AND({Platform}="Facebook",{Platform_Output_Type}="Facebook Reel",{Test_Run_ID}=BLANK(),{FB_Slideshow_Status}="Reel Processing",OR({FB_Slideshow_Meta_Video_ID}!="",{Platform_Post_ID}!=""),{Publish_Status}!="Published")',
     },
   ];
   const seen = new Set();
@@ -2925,13 +3015,14 @@ export async function studioReconcileFacebookReels(env, options = {}) {
       continue;
     }
     for (const row of rows) {
-      if (seen.has(row.id)) continue;
+      if (!isReel(row) || seen.has(row.id)) continue;
       seen.add(row.id);
       processing.push(row);
       if (processing.length >= limit) break;
     }
   }
   for (const row of ready) {
+    if (!isReel(row)) continue;
     // Meta Graph 368 is not permission to start a second Reel.
     // Quality Agent requires 48-hour hold AND renewed operator review.
     // FBS4 may still verify any already-uploaded remote video independently.
@@ -2943,7 +3034,8 @@ export async function studioReconcileFacebookReels(env, options = {}) {
     if (!studioPublishCanDispatchNow(row)) continue;
     try {
       const pulsed = await studioPulseFbs3(env, row);
-      await studioStampPublishDispatch(
+      // A preflight skip is not an outbound publication attempt.
+      if (!pulsed?.skipped) await studioStampPublishDispatch(
         env,
         row,
         `facebook-native-reel: ${pulsed?.skipped ? `skipped=${pulsed.skipped}` : pulsed?.ok === false ? `failed=${pulsed?.message || pulsed?.status || "unknown"}` : `accepted FBS3 video_id=${pulsed?.video_id || ""}`}`
@@ -3283,7 +3375,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   checkpoint("approval_lease_wait_started");
   return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
   checkpoint("approval_lease_acquired");
-  // Canonical re-read under the shared per-output lease. Legacy Pipeline, single
+  // Re-read under the shared output lease. Pipeline, single
   // Approve, and Factory batch cannot concurrently commit two approvals for
   // the same record. Never trust a caller's earlier Ready for Review snapshot.
   const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
@@ -3397,9 +3489,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     requestedRaw = pickLaneIso(occupiedMs || []);
   }
 
-  // Concurrency guard: two near-simultaneous approvals must not claim the same slot.
-  // Approve All already holds a shared in-memory occupancy map for the whole job —
-  // reloading the calendar from Airtable for every row is what made 50 Approves time out.
+  // Share occupancy across batch approvals to prevent slot collisions and timeouts.
   if (
     !options.skipOccupancyRefresh
     && !publishNowImmediate
@@ -3462,7 +3552,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   });
   checkpoint("schedule_write_finished");
   if (!options.skipOccupancyRefresh) studioInvalidateOccupiedScheduleCache();
-  // Phase 3: Factory/Approve updates Airtable; Pipeline list/grid read Supabase.
+  // Keep Factory and Pipeline readback coherent.
   // Without write-through, Approved rows stay "Ready for Review" in Pipeline.
   checkpoint("supabase_sync_started");
   const writeThrough = studioSupabaseWriteThroughOutput(env, updated, "approve");
@@ -3573,8 +3663,7 @@ export async function studioReadScheduleRegenJobStoreFromR2(env) {
 /*__STUDIO_WORKER_END:studioReadScheduleRegenJobStoreFromR2__*/
 
 export async function studioLoadScheduleRegenJobStore(env) {
-  // R2 is primary. A seeded Airtable row with empty jobs{} used to win the read and
-  // make every POST look like it "started" while GET/poll immediately saw idle.
+  // Prefer R2; empty legacy jobs must not mask active work.
   const r2Store = await studioReadScheduleRegenJobStoreFromR2(env);
   let airtableStore = null;
   try {
@@ -4072,7 +4161,7 @@ export async function studioProcessScheduleRegenJobSlice(env, jobId, options = {
         await studioPutScheduleRegenJob(env, job);
       }
 
-      // Empty lane (0 eligible) used to fail planComplete and spin Processing forever
+      // Empty lanes must complete
       // (Chicago Facebook Carousel 0/0). Mark Completed and advance.
       if (scheduleRegenComboIsEmptyLane(combo) || !eligibleIds.length) {
         combo.status = SCHEDULE_REGEN_STATUS.COMPLETED;
@@ -4438,9 +4527,7 @@ export async function getScheduleRegenJobStatus(request, env, authorization, ctx
     const combos = job.combinations || [];
     const jobUpdatedMs = Date.parse(job.updated_at || job.created_at || "") || 0;
     const jobAgeMs = Math.max(0, Date.now() - jobUpdatedMs);
-    // Only a *fresh* Processing lease should block resume. Pending + partial plan used to
-    // look "healthy" and froze Instagram Reel at 45/95 while Regenerating… stayed lit.
-    // Mid-plan / mid-apply with a dead waitUntil also looked healthy (IG Story plan-complete 0/68).
+    // Only a fresh Processing lease blocks resume; dead partial plans do not.
     const softLeaseMs = Math.max(10_000, Number(SCHEDULE_REGEN_LIVE_LEASE_MS) || 20_000);
     const leasedProcessing = jobAgeMs < softLeaseMs && combos.some((row) => {
       if (String(row?.status || "") !== SCHEDULE_REGEN_STATUS.PROCESSING) return false;
@@ -4458,8 +4545,8 @@ export async function getScheduleRegenJobStatus(request, env, authorization, ctx
     });
     const orphanProcessing = combos.some((row) => scheduleRegenComboIsOrphanProcessing(row));
     const stale = scheduleRegenJobIsStale(job);
-    // Never await a full combination on the status GET. Kick drain when idle/orphan/
-    // stale / Pending work remains — but not while a healthy Processing lease is live.
+    // Never await a full combination on the status GET; kick idle/stale work.
+    // A stale lease froze Instagram Reel at 45/95; preserve healthy leasedProcessing.
     if (!leasedProcessing || stale || orphanProcessing) {
       if (stale && leasedProcessing) {
         job = reclaimStaleScheduleRegenJob(job);
@@ -5393,7 +5480,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
     body: JSON.stringify({ fields, typecast: true }),
   });
   // Keep review/save requests bounded. Once the render package is prepared, the browser
-  // continuation loop advances R4/R5 in short resumable pulses rather than holding this request open.
+  // R4/R5 advance in short resumable pulses.
   const renderAutomation = null;
   const finalRecord = updated;
   return respond(request, env, {
@@ -5441,8 +5528,8 @@ export function studioOverviewScheduledCounts(mappedOutputs) {
 }
 /*__STUDIO_WORKER_END:studioOverviewScheduledCounts__*/
 
-export function studioOverviewOperationalMetrics(mappedOutputs, ideas) {
-  const outputCounts = combineHomeContributions((mappedOutputs || []).map(homeOutputContribution));
+export function studioOverviewOperationalMetrics(mappedOutputs, ideas, now = Date.now()) {
+  const outputCounts = combineHomeContributions((mappedOutputs || []).map(row => homeOutputContribution(row, now)));
   const ideaCounts = combineHomeContributions((ideas || []).map(homeIdeaContribution));
   return {
     manual_action_required: outputCounts.manual_action_required,
@@ -5588,6 +5675,8 @@ async function listStudioOverviewUnpromotedIdeas(env, profiles, options = {}) {
 }
 
 export async function buildStudioProfilesOverviewRows(env, profiles, options = {}) {
+  const evaluationAtMs = options.observation ? Date.parse(options.observation.observed_at) : (options.atMs ?? Date.now());
+  if (!Number.isFinite(evaluationAtMs)) throw new Error("Invalid Home output evaluation timestamp");
   let outputRows = null;
   let supabaseIdeaRows = [];
   let supabaseIdeasUsable = false;
@@ -5599,28 +5688,17 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
   const profileList = Array.isArray(profiles) ? profiles : [];
   const profileIds = profileList.map((profile) => profile?.id).filter(Boolean);
   const ideaCounts = overviewIdeaCountMap();
-  // During every Supabase-backed Home refresh, recount Ideas against current
-  // promotion links. Cached per-profile counters can outlive a promotion and
-  // advertise phantom Miami/LA ideas even when the Ideas page is empty.
   const missingIdeaCounts = forceIdeas || studioHomeReadSource(env) === "supabase"
     || profileIds.some((id) => !ideaCounts.has(String(id)));
-
-  // Home opens Supabase only when its own flag is set. preferSupabase marks a
-  // manual refresh, but it must not open a database connection on its own.
-  // forceAirtable is the parity hardener: rebuild the same columns from Airtable
-  // so a Supabase projection cannot silently drift from the write source of truth.
   if (options.forceAirtable !== true && studioHomeReadSource(env) === "supabase") {
     try {
       const pack = await listSupabaseOverviewPack(env, {
         profileAirtableIds: profileIds,
         outputLimit: STUDIO_PROFILES_OVERVIEW_OUTPUT_LIMIT,
         ideaLimit: STUDIO_PROFILES_OVERVIEW_IDEA_LIMIT,
-        // Open-idea filter (status != Promoted + blank promotion id) lives in
-        // listSupabaseOverviewPack so Home can keep STUDIO_HOME_READ_SOURCE=supabase.
         includeIdeas: missingIdeaCounts,
+        ...(options.observation ? {observation: options.observation} : {}),
       });
-      // Require a non-empty output pack. Empty ideas used to short-circuit to 0
-      // Ideas totals while still painting supabase scheduled counts.
       if (!pack.profilesMissing && (pack.outputs || []).length) {
         outputRows = pack.outputs || [];
         supabaseIdeaRows = Array.isArray(pack.ideas) ? pack.ideas : [];
@@ -5632,20 +5710,11 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       console.warn("supabase profiles overview read failed", error);
     }
   }
-
-  // Supabase is authoritative for Home. A transient Supabase failure must
-  // never silently read Airtable or publish an Airtable-derived snapshot.
   if (studioHomeReadSource(env) === "supabase" && !usedSupabaseOutputs) {
     throw new Error("Supabase Home output inventory unavailable; Airtable fallback disabled");
   }
-
-  // Legacy Airtable fallback is available only when Home explicitly uses Airtable.
   let airtableIdeaRows = null;
   if (!usedSupabaseOutputs) {
-    // Scan each profile independently and in parallel. Airtable request starts are
-    // still globally paced by airtableRequestSlot(), but network waits overlap.
-    // This avoids one 15–25 page serial cursor across all cities, which made an
-    // explicit Home refresh exceed the Worker lifetime even though each city is small.
     const perProfile = await Promise.all(profileList.map(async (profile) => {
       const profileFormula = contentProfileFilterFormula(profile);
       const profileOutputFormula = profileFormula
@@ -5685,8 +5754,6 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     airtableIdeaRows = [...ideaById.values()];
     readSource = "airtable";
   } else if (forceIdeas && !supabaseIdeasUsable && studioHomeReadSource(env) !== "supabase") {
-    // Legacy Airtable-mode idea scan. Never enter this branch in Supabase mode.
-    // Supabase failures must instead fail closed.
     airtableIdeaRows = await listStudioOverviewUnpromotedIdeas(env, profileList, {
       airtableEgressSource: options.airtableEgressSource === "autonomous_refill_scan"
         ? "autonomous_refill_scan"
@@ -5697,9 +5764,6 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
   if (usedSupabaseOutputs && missingIdeaCounts && !supabaseIdeasUsable) {
     throw new Error("Supabase Home Ideas inventory incomplete; Airtable fallback disabled");
   }
-
-  // Supabase owns publication evidence and all Home display inventory. Do not
-  // overlay Airtable publication status on a Supabase-authoritative refresh.
   const mappedAll = (outputRows || []).map((row) => mapOutput(row, null));
   const mappedById = new Map(mappedAll.filter((row) => row?.id).map((row) => [row.id, row]));
 
@@ -5715,10 +5779,8 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
     const profileOutputs = (outputRows || []).filter((row) => studioOverviewRowMatchesProfile(row, profile));
     // Skip produce-job hydration — overview only needs studio_state + schedule fields.
     const mappedOutputs = profileOutputs.map((row) => mappedById.get(row.id) || mapOutput(row, null));
-    const metrics = studioOverviewOperationalMetrics(mappedOutputs, []);
-    const calendar = homeApprovedCalendarCounts(mappedOutputs);
-    // Approved future outputs and rendered awaiting final human approval are
-    // disjoint platform-output records. Past due and missing date are exceptions.
+    const metrics = studioOverviewOperationalMetrics(mappedOutputs, [], evaluationAtMs);
+    const calendar = homeApprovedCalendarCounts(mappedOutputs, evaluationAtMs, { includeExceptionIds: Boolean(options.observation) });
     let ideasCount = 0;
     let ideasSource = "snapshot";
     if (airtableIdeaRows) {
@@ -5760,6 +5822,10 @@ export async function buildStudioProfilesOverviewRows(env, profiles, options = {
       approved_past_due: calendar.past_due,
       approved_missing_date: calendar.missing_date,
       approved_calendar_slots: calendar.slots,
+      ...(options.observation ? { exception_ids: {
+        ...calendar.exception_ids,
+        failed: mappedOutputs.filter(row => homeOutputContribution(row, evaluationAtMs).failed_outputs === 1).map(row => row.id),
+      } } : {}),
       ideas: ideasCount,
       ideas_source: ideasSource,
       metrics,
@@ -5790,6 +5856,7 @@ export function respondProfilesOverviewSoft(request, env, { records = [], cached
     snapshot: Boolean(snapshot),
     snapshot_at: Number(meta.at || 0) || null,
     snapshot_generation: meta.generation || null,
+    observation_id: meta.observation_id || null,
     ideas_at: Number(meta.ideasAt || 0) || null,
     read_source: meta.readSource || null,
     records: Array.isArray(records) ? records : [],
@@ -5843,6 +5910,7 @@ function profilesOverviewSnapshotView() {
     complete: cache.complete === true,
     schemaVersion: cache.schemaVersion || 0,
     generation: String(cache.generation || ""),
+    observation_id: cache.observation_id || null,
     ideasAt: Number(cache.ideasAt || 0),
     ideasSource: String(cache.ideasSource || cache.rows?.[0]?.ideas_source || ""),
     readSource: String(cache.readSource || cache.rows?.[0]?.read_source || ""),
@@ -5864,6 +5932,7 @@ export function rememberProfilesOverviewSnapshot(snapshot) {
   studioProfilesOverviewCache.complete = snapshot.complete === true;
   studioProfilesOverviewCache.schemaVersion = Number(snapshot.schemaVersion || 0);
   studioProfilesOverviewCache.generation = String(snapshot.generation || "");
+  studioProfilesOverviewCache.observation_id = snapshot.observation_id || null;
   if (snapshot.ideasAt != null) studioProfilesOverviewCache.ideasAt = Number(snapshot.ideasAt) || 0;
   const readSource = String(snapshot.readSource || rows[0]?.read_source || studioProfilesOverviewCache.readSource || "");
   if (readSource) studioProfilesOverviewCache.readSource = readSource;
@@ -5947,19 +6016,16 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
     complete: true,
     schemaVersion: 6,
     generation,
+    ...(extra.observation_id ? {observation_id: extra.observation_id} : {}),
     ideasAt,
     readSource,
     ideasSource: String(extra.ideasSource || studioProfilesOverviewCache.ideasSource || merged?.[0]?.ideas_source || ""),
   };
 
   if (extra.durableRequired === true) {
-    if (!env?.STUDIO_MEDIA?.put) throw new Error("STUDIO_MEDIA binding is not configured");
-    await env.STUDIO_MEDIA.put(
-      STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY,
-      JSON.stringify(rawSnapshot),
-      { httpMetadata: { contentType: "application/json" } },
-    );
-    return rememberProfilesOverviewSnapshot(rawSnapshot);
+    const result = await publishProfilesOverviewGeneration(env, STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY, rawSnapshot);
+    if (result.status !== "published") throw new Error("Forced Home observation was superseded before publication");
+    return rememberProfilesOverviewSnapshot(result.snapshot);
   }
 
   // Fence ordinary/background writes while a manual rebuild owns the durable
@@ -5977,18 +6043,19 @@ export async function writeStudioProfilesOverviewSnapshot(env, rows, authKey, ex
     return profilesOverviewSnapshotView();
   }
 
-  const snapshot = rememberProfilesOverviewSnapshot(rawSnapshot);
-  if (!snapshot || !env?.STUDIO_MEDIA?.put) return snapshot;
+  // Cross-isolate monotonic write: do not stamp a slow build as newer merely
+  // because it finished later, or expose rows that lost the durable CAS.
+  if (!env?.STUDIO_MEDIA?.get || !env?.STUDIO_MEDIA?.put) return rememberProfilesOverviewSnapshot(rawSnapshot);
   try {
-    await env.STUDIO_MEDIA.put(
-      STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY,
-      JSON.stringify(rawSnapshot),
-      { httpMetadata: { contentType: "application/json" } },
-    );
+    const result = await publishProfilesOverviewGeneration(env, STUDIO_PROFILES_OVERVIEW_SNAPSHOT_KEY, rawSnapshot);
+    return rememberProfilesOverviewSnapshot(result.snapshot);
   } catch (error) {
     console.warn("profiles overview snapshot write failed", error);
+    const durable = await readStudioProfilesOverviewSnapshotFromR2(env).catch(() => null);
+    if (durable?.complete) return rememberProfilesOverviewSnapshot(durable);
+    if (studioProfilesOverviewCache.complete) return profilesOverviewSnapshotView();
+    throw error;
   }
-  return snapshot;
 }
 /*__STUDIO_WORKER_END:writeStudioProfilesOverviewSnapshot__*/
 
@@ -6016,12 +6083,14 @@ export async function refreshStudioProfilesOverviewSnapshot(env, authorization, 
       ? await resolveAuthorizedContentProfiles(env, authorization)
       : (await listContentProfileRecords(env)).filter((record) => Boolean(f(record, "Active")));
     if (!profiles?.length) return cache.rows || [];
-    const rows = await buildStudioProfilesOverviewRows(env, profiles, { forceIdeas });
-    await writeStudioProfilesOverviewSnapshot(env, rows, studioProfilesOverviewAuthKey(profiles), {
+    const observedAt = Date.now();
+    const rows = await buildStudioProfilesOverviewRows(env, profiles, { forceIdeas, atMs: observedAt });
+    const saved = await writeStudioProfilesOverviewSnapshot(env, rows, studioProfilesOverviewAuthKey(profiles), {
+      at: observedAt,
       readSource: rows[0]?.read_source || "",
       ideasAt: studioProfilesOverviewCache.ideasAt || 0,
     });
-    return rows;
+    return saved?.rows || [];
   })().finally(() => {
     if (cache.inflight === run) cache.inflight = null;
   });
@@ -6089,6 +6158,8 @@ export async function refreshStudioProfilesOverviewIdeas(env, authorization) {
     if (Array.isArray(cache.rows) && cache.rows.length) {
       await writeStudioProfilesOverviewSnapshot(env, cache.rows, cache.authKey || studioProfilesOverviewAuthKey(profiles), {
         at: cache.at || Date.now(),
+        generation: cache.generation,
+        observation_id: cache.observation_id || null,
         ideasAt: cache.ideasAt,
         readSource: cache.readSource || cache.rows[0]?.read_source || "",
       });
@@ -6257,11 +6328,14 @@ export async function profilesOverview(request, env, authorization, ctx) {
       "overview-resolve",
     );
     cache.authKey = studioProfilesOverviewAuthKey(profiles);
-    const build = buildStudioProfilesOverviewRows(env, profiles)
-      .then((rows) => writeStudioProfilesOverviewSnapshot(env, rows, cache.authKey, {
+    const observedAt = Date.now();
+    const authKey = cache.authKey;
+    const build = buildStudioProfilesOverviewRows(env, profiles, { atMs: observedAt })
+      .then((rows) => writeStudioProfilesOverviewSnapshot(env, rows, authKey, {
+        at: observedAt,
         readSource: rows[0]?.read_source || "",
         ideasAt: studioProfilesOverviewCache.ideasAt || 0,
-      }).then(() => rows));
+      }).then((saved) => saved?.rows || []));
     cache.inflight = build;
     build.finally(() => {
       if (cache.inflight === build) cache.inflight = null;
@@ -6345,7 +6419,7 @@ function profilesOverviewRefreshFailureComponents(error) {
   return { outputs: "failed", ideas: "failed" };
 }
 
-export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState) {
+export async function runStudioProfilesOverviewForceRefresh(env, authorization, refreshState, {auditObservation=false}={}) {
   const operationId = String(refreshState?.operation_id || "");
   const startedMs = Date.now();
   await patchProfilesOverviewRefreshState(env, operationId, {
@@ -6357,8 +6431,6 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
   try {
     const cache = studioProfilesOverviewCache;
     if (cache.inflight) {
-      // A slow background rebuild must never cause the operator's explicit refresh
-      // to fail. Give it a brief chance to finish, then start a fenced manual build.
       try {
         await raceStudioOverviewBudget(cache.inflight, 250, "overview-existing-build");
       } catch (error) {
@@ -6371,20 +6443,30 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       "overview-force-resolve",
     );
     if (!profiles?.length) throw new Error("Profiles overview refresh resolved no authorized profiles");
-
-    const build = buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true });
+    let observation=null;
+    const manualObservedAt = Date.now();
+    const build = (async()=>{
+      if(auditObservation){
+        if(env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true" || profiles.length!==4)
+          throw new Error("Frozen Home audit requires the four-profile Supabase snapshot source");
+        observation=await captureSupabaseExceptionObservation(env,operationId);
+      }
+      return observation
+        ? buildStudioProfilesOverviewRows(env, profiles, {forceIdeas:true,commitIdeas:false,preferSupabase:true,observation})
+        : buildStudioProfilesOverviewRows(env, profiles, { forceIdeas: true, commitIdeas: false, preferSupabase: true, atMs: manualObservedAt });
+    })();
     const trackedBuild = build.finally(() => {
       if (cache.inflight === trackedBuild) cache.inflight = null;
     });
     cache.inflight = trackedBuild;
-    // Keep the detached waitUntil operation safely inside Cloudflare's post-response
-    // lifetime. If this budget is exceeded, state is marked failed instead of hanging.
     const rows = await raceStudioOverviewBudget(trackedBuild, 26_000, "overview-force-build");
     validateStudioProfilesOverviewRows(rows, profiles);
-
-    // Publish and verify one Supabase-authoritative snapshot. No Airtable
-    // parity rebuild is permitted to overwrite it after completion.
-    const snapshotAt = Math.max(Date.now(), Number(refreshState?.baseline_snapshot_at || 0) + 1);
+    const snapshotAt = observation ? Date.parse(observation.observed_at)
+      : manualObservedAt;
+    if(snapshotAt<=Number(refreshState?.baseline_snapshot_at||0))
+      throw new Error("Frozen observation is not newer than previous Home generation");
+    const owner = await readProfilesOverviewRefreshStateRecord(env);
+    if (owner?.state?.operation_id !== operationId || owner.state.status !== "refreshing") throw new Error("Forced Home refresh ownership superseded");
     const generation = `manual-${operationId}`;
     const snapshot = await writeStudioProfilesOverviewSnapshot(
       env,
@@ -6393,9 +6475,10 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       {
         at: snapshotAt,
         generation,
+        ...(observation?{observation_id:observation.id}:{}),
         durableRequired: true,
         preserveRowIdeas: true,
-        ideasAt: snapshotAt,
+        ideasAt: observation ? Date.now() : snapshotAt,
         ideasSource: rows[0]?.ideas_source || studioProfilesOverviewCache.ideasSource || "airtable",
         readSource: rows[0]?.read_source || "",
       },
@@ -6405,6 +6488,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       throw new Error("Forced overview refresh did not publish a newer verified snapshot");
     }
 
+    if(observation) await bindSupabaseExceptionObservationHome(env,observation,verified);
     const durationMs = Date.now() - startedMs;
     await patchProfilesOverviewRefreshState(env, operationId, {
       status: "completed",
@@ -6416,7 +6500,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       duration_ms: durationMs,
       error: "",
       component_status: { outputs: "completed", ideas: "completed" },
-      home_parity: null,
+      home_parity: observation?{observation_id:observation.id,observed_at:observation.observed_at,row_count:observation.row_count}:null,
     });
     console.info("profiles overview force refresh completed", {
       operation_id: operationId,
@@ -6425,7 +6509,7 @@ export async function runStudioProfilesOverviewForceRefresh(env, authorization, 
       snapshot_generation: generation,
       profiles: rows.length,
       read_source: rows[0]?.read_source || "",
-      home_parity_status: "disabled_supabase_authoritative",
+      home_parity_status: observation ? "frozen_supabase_observation_bound" : "not_requested",
     });
 
     return verified;
@@ -6482,7 +6566,8 @@ export async function startProfilesOverviewForceRefresh(request, env, authorizat
     }, claim.reason === "in_progress" ? 202 : 200);
   }
 
-  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state);
+  const auditObservation = new URL(request.url).searchParams.get("audit_observation")==="1";
+  const run = runStudioProfilesOverviewForceRefresh(env, authorization, claim.state,{auditObservation});
   if (ctx?.waitUntil) ctx.waitUntil(run.catch(() => null));
   else await run;
   return respond(request, env, {
@@ -7188,7 +7273,7 @@ export function repairItem7StageCheckpoint(scenarioId, fields = {}) {
   if (scenarioId === 5565333) {
     return {
       complete: String(fields.Render_Status || "") === "Rendered" && Boolean(String(fields.Final_File_URL || "").trim()) && Boolean(String(fields.Final_File_ID || "").trim()),
-      // R5 deliberately pre-marks Failed while Drive upload is in progress, so timeout/cycle exhaustion is the terminal failure signal.
+      // R5 pre-marks Failed during upload; timeout/exhaustion is terminal.
       failed: false,
       summary: { render_status: fields.Render_Status || null, final_file_url: fields.Final_File_URL || null, final_file_id: fields.Final_File_ID || null, studio_preview_url: fields.Studio_Preview_URL || null, studio_preview_r2_key: fields.Studio_Preview_R2_Key || null },
     };
@@ -7261,8 +7346,8 @@ export async function repairPulseItem7ExactStage(env, lease, input, action) {
   let originalFormula = String(root?.mapper?.formula || "");
   let strandedSelectorRecovered = false;
 
-  // A prior invocation can hit a platform subrequest ceiling after installing the exact selector but before rollback.
-  // Recover only the exact selector for this same output + Test_Run_ID, while the scenario is already verified OFF.
+  // Prior invocation may hit the subrequest ceiling before selector rollback.
+  // Recover only matching output/Test_Run_ID selector with scenario verified OFF.
   if (!originalFormula.includes('{Test_Run_ID}=BLANK()')) {
     const exactRunToken = `{Test_Run_ID}=${JSON.stringify(lease.test_run_id)}`;
     const exactWrapper = `AND(RECORD_ID()=${JSON.stringify(recordId)},`;
@@ -9997,13 +10082,13 @@ export function deskOutputsForRequest(outputs, requestId) {
 }
 /*__STUDIO_WORKER_END:deskOutputsForRequest__*/
 
-async function loadStudioFailedOutputSnapshot(env, { fresh = false } = {}) {
+async function loadStudioFailedOutputSnapshot(env, { fresh = false, observation = null } = {}) {
   // Force a fresh census only after an explicit user recovery or refresh.
   // Ordinary polling still uses a 60-second coalesced Airtable read.
-  return studioReadCoalesce(fresh ? "quality-agent-census-fresh:" + Date.now()
-    : "quality-agent-failed-output-census", fresh ? 0 : 60000, async () => {
-    const scanAtMs = Date.now();
-    const pageOutputs = (options) => (
+  return studioReadCoalesce(observation ? "quality-agent-frozen:"+observation.id : fresh ? "quality-agent-census-fresh:" + Date.now()
+    : "quality-agent-failed-output-census", fresh || observation ? 0 : 60000, async () => {
+    const scanAtMs = observation ? Date.parse(observation.observed_at) : Date.now();
+    const pageOutputs = (options) => observation ? listSupabaseExceptionObservationPage(env,observation,{...options,scope:options.filterFormula===QA_HOME_FAILED_CANDIDATE_FORMULA?"failed":"due"}) : (
       studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
         ? listSupabaseOutputCensusPage(env, options)
         : listRecordsPage(env, env.AIRTABLE_OUTPUT_TABLE_ID, options)
@@ -10022,7 +10107,7 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false } = {}) {
       listContentProfileRecords(env).catch(() => []),
       // Independent, persistent events survive overwritten dispatch notes.
       // Full pagination; never report an unavailable ledger as zero recovered.
-      scanOutstandingFailedOutputs(pageLedger,
+      observation ? Promise.resolve({status:"unavailable",records:[],error:"Live recovery ledger excluded from frozen output observation"}) : scanOutstandingFailedOutputs(pageLedger,
       { filterFormula: 'AND({Outcome}="reconciled_published",{Reconciled_At}!="")' })
         .then((records) => ({ status: "ok", records }))
         .catch((error) => ({ status: "unavailable", records: [], error: String(error?.message || error) })),
@@ -10045,7 +10130,8 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false } = {}) {
       return { ...item, profile_name: profileNames.get(item.profile_id) || item.profile_id };
     });
     return {
-      status: "ok", scanned_at: new Date().toISOString(),
+      status: "ok", scanned_at: observation ? observation.observed_at : new Date().toISOString(),
+      ...(observation?{observation_id:observation.id}:{}),
       count: rows.length, rows, items,
       canonical_failed: { status: "ok", count: canonical.failed.length,
         items: canonical.failed.map((record) => {
@@ -10056,7 +10142,7 @@ async function loadStudioFailedOutputSnapshot(env, { fresh = false } = {}) {
         ledgerScanStatus: recoveredScan.status,
       }),
       approved_past_due: overdueScan.status === "ok" ? {
-        status: "ok", scanned_at: new Date().toISOString(),
+        status: "ok", scanned_at: observation ? observation.observed_at : new Date().toISOString(),
         count: canonical.approved_past_due.length,
         items: canonical.approved_past_due.map((record) => {
           const item = classifyApprovedPastDue(record, scanAtMs);
@@ -10671,6 +10757,39 @@ export async function gatherStudioDeskInventory(env) {
     }
   }
 
+  // A bounded two-query Supabase projection links the exact saved I3/I4
+  // output plan to actual children. Never infer a pass from a 0-row/failed
+  // scan, and never run fanout/hold release/provider writes from Quality Agent.
+  if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
+    try {
+      const handoff = await studioReadCoalesce("quality-factory-handoff-2846", 60_000,
+        () => scanRecentProductionFactoryHandoffs({
+          read: path => supabaseRest(env,path), limit:4,
+        }));
+      if (handoff?.status === "ok") {
+        // A compact scan cannot inspect every native slide or browser.
+        // Never stamp Quality Agent "pass" when deeper evidence is required.
+        if (handoff.verification_required_count === 0)
+          scanned("production_factory_handoff");
+        for (const finding of handoff.findings || []) {
+          const ident = String(finding.record_id || finding.request_id || "unknown");
+          push({
+            ...finding,
+            class: finding.stage === "factory" ? "code_bug" : "data_repair",
+            record_id: ident,
+            fingerprint: "production_factory_handoff:" + ident + ":" +
+              String(finding.reason || "unknown"),
+            actor: "desk_agent",
+            diagnosis: finding.action,
+          });
+        }
+      }
+    } catch (error) {
+      console.warn("Quality Agent production Factory handoff scan unavailable",
+        String(error?.message || error).slice(0,160));
+    }
+  }
+
   const identityByRecord = new Map();
   const rememberIdentity = (id, ident) => {
     if (!id || !ident) return;
@@ -10774,8 +10893,22 @@ export async function getStudioExceptionRecoveryCenter(request, env) {
     const url = new URL(request.url);
     // Production Stage 3 ID parity must bypass the normal 60-second QA cache.
     // Ordinary Center polling remains coalesced and read-only.
+    const observationId=url.searchParams.get("observation_id");
+    const observation=observationId?await readSupabaseExceptionObservation(env,observationId):null;
+    if(observation&&!observation.home_snapshot)throw new HttpError(409,"Frozen Home generation not bound");
+    const partitionParam=url.searchParams.get("partition_start");
+    if(partitionParam!==null&&!observation)throw new HttpError(400,"Frozen observation required for QA partition");
+    if(observation){
+      if(url.searchParams.get("fresh")!=="1"||partitionParam===null||!/^\d+$/.test(partitionParam))throw new HttpError(400,"Explicit fresh QA partition required");
+      const data=await buildFrozenQaPartition({
+        observation,partitionStart:Number(partitionParam),mapOutput,
+        pageOutputs:options=>listSupabaseExceptionObservationPage(env,observation,options),
+      });
+      return respond(request,env,data);
+    }
     const snapshot = await loadStudioFailedOutputSnapshot(env, {
       fresh: url.searchParams.get("fresh") === "1",
+      observation,
     });
     const view = buildExceptionRecoveryCenter(snapshot, {
       profile_id: url.searchParams.get("profile_id"),
@@ -10787,6 +10920,7 @@ export async function getStudioExceptionRecoveryCenter(request, env) {
       ...item,recovery_worker:index<100?await readRecoveryState(env.STUDIO_MEDIA,recoveryStateKey(item.record_id)).catch(()=>null):null,
     })));
     return respond(request, env, {...view,items,automation,
+      ...(observation?{observation_id:observation.id,source_of_truth:"supabase"}:{}),
       automation_items_truncated:(view.items||[]).length>100}, view.status === "unavailable" ? 503 : 200);
   } catch (error) {
     console.warn("Exception Recovery Center read-only census unavailable", String(error?.message || error));
@@ -10937,9 +11071,6 @@ async function exceptionRecoveryReadAuthenticatedProvider(env,row) {
   let source;
   try {source=await exceptionRecoveryReadVerifiedOutput(env,row.id);}
   catch {return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"authoritative_profile_unavailable"};}
-  // The interactive authenticated GET receives the raw Airtable lookup;
-  // the background reconciler already receives the normalized record.
-  // Neither may skip the fresh output-to-content identity comparison.
   if(contentIdForRecoveryOutput(row)!==contentIdForRecoveryOutput(source.row))
     return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"output_content_changed_before_provider_get"};
   const comparableRow=withVerifiedRecoveryProfile(row,{ok:true,profile_id:source.profile_id});
@@ -10958,6 +11089,7 @@ async function exceptionRecoveryReadAuthenticatedProvider(env,row) {
     return verifyAuthenticatedInstagramReceipt(source.row,{
       settings:scoped,expectedAccountId:scoped.INSTAGRAM_BUSINESS_ACCOUNT_ID});
   }
+  if(isExactFbs4(source.row))return readExactFbs4(env,source,studioActivePipelineSettings);
   if(String(f(source.row,"Platform")||"")!=="YouTube")
     return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"provider_not_enabled"};
   let settings;
@@ -10966,12 +11098,6 @@ async function exceptionRecoveryReadAuthenticatedProvider(env,row) {
       ["YOUTUBE_UPLOAD_SERVICE_URL","YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET","YOUTUBE_CHANNEL_ID"],source.profile,
       {requireSupabase:true});
   }catch {return {verified_public:false,verified_delivery:false,ownership_verified:false,evidence:"profile_settings_unavailable"};}
-  // The deployment may keep the uploader authentication key in the existing
-  // global Pipeline Setting rather than a Worker binding. This key is only
-  // transport authentication: destination URL and channel remain scoped.
-  // The uploader's shared transport key is global, not a city destination.
-  // Resolve it directly from the canonical Supabase Pipeline Settings row if
-  // the scoped bulk resolver omitted it. Do not query legacy Airtable.
   let transportKey=String(settings.YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET ||
     env.YOUTUBE_UPLOAD_SERVICE_SHARED_SECRET || "").trim();
   if(!transportKey) {
@@ -11018,7 +11144,19 @@ async function appendPublicationRecoveryAudit(env,event) {
     readback.records[0].fields?.Intent_JSON!==fields.Intent_JSON)
     throw new Error("audit_append_readback_failed");
 }
-export async function studioPublicationRecoveryCron(env) {
+export async function studioPublicationRecoveryCron(env, options = {}) {
+  if (options.stagedPublicReceipts === true) {
+    if (!windowsOutageGuardedScheduler() || studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
+      return {status:"unavailable",reason:"staged_canonical_fence_required"};
+    return runStagedPublicReceiptRecovery({
+      bucket:env.STUDIO_MEDIA,rest:(path,opts)=>supabaseRest(env,path,opts),
+      read:async id=>(await factorySupabaseApprovalRows(env,[id])).get(id),
+      readSource:id=>exceptionRecoveryReadVerifiedOutput(env,id),
+      verifyRemote:row=>exceptionRecoveryReadAuthenticatedProvider(env,row),
+      lock:(id,fn)=>withOutputApprovalLock(env.STUDIO_MEDIA,id,fn),
+      accelerated:options.accelerated===true,recentOnly:options.recentOnly===true,
+    });
+  }
   // Do not run a legacy Airtable discovery/PATCH reconciler after the
   // canonical write source has moved to Supabase. Explicitly fail closed.
   if (studioWriteSource(env) === "supabase")
@@ -11164,8 +11302,6 @@ export const EXCEPTION_CENSUS_FIELDS = Object.freeze([
 export async function getStudioExceptionRecoveryCounts(request, env) {
   const url=new URL(request.url);
   const fresh=url.searchParams.get("fresh")==="1";
-  // Normal page navigation never triggers the 8k-record, cursor-paginated
-  // Supabase census. Only the administrator's explicit Reconcile action does.
   if(!fresh){
     const cached=await readExceptionRecoveryCensusCache(env.STUDIO_MEDIA);
     if(!cached) return respond(request,env,{
@@ -11174,26 +11310,29 @@ export async function getStudioExceptionRecoveryCounts(request, env) {
     },503);
     return respond(request,env,cached);
   }
+  const observationId=url.searchParams.get("observation_id");
+  const observation=observationId?await readSupabaseExceptionObservation(env,observationId):null;
+  if(observation&&!observation.home_snapshot)throw new HttpError(409,"Frozen Home generation not bound");
+  const partitionParam=url.searchParams.get("partition_start");
+  if(partitionParam!==null&&!observation)throw new HttpError(400,"Frozen observation required for partition");
+  if(observation){
+    if(partitionParam===null||!/^\d+$/.test(partitionParam))throw new HttpError(400,"Explicit frozen partition start required");
+    const partitionStart=Number(partitionParam);
+    const data=await buildFrozenCensusPartition({
+      observation,partitionStart,mapOutput,
+      pageOutputs:options=>listSupabaseExceptionObservationPage(env,observation,options),
+    });
+    return respond(request,env,data);
+  }
   const data=await studioReadCoalesce("exception-recovery-fresh-census",0,async()=>{
-    // Pin the Home R2 snapshot generation on both sides of the source census.
-    // If Home uses summary reads, R2 is not the visible source and this
-    // comparison stays unavailable instead of claiming the wrong cache.
     const homeBefore=env?.STUDIO_HOME_PROFILE_SUMMARY_READS==="true"?null:
       await readStudioProfilesOverviewSnapshotFromR2(env).catch(()=>null);
-    // Supabase is the production source of truth. Never fall back to Airtable
-    // during the quiet migration window or on a missing Supabase credential.
     if(studioWriteSource(env)!=="supabase" || !studioSupabaseConfigured(env))
       throw new HttpError(503,"Authoritative Supabase census unavailable; Airtable fallback prohibited");
     const all=await scanOutstandingFailedOutputs(
       (options)=>listSupabaseOutputCensusPage(env,options),{
         filterFormula:"{Test_Run_ID}=BLANK()",pageSize:100,requireUnique:true,
       });
-    // A source-canonical census must not launch a second expensive QA scan.
-    // The 8k+ full-output scan already pages the entire authoritative table;
-    // A forced Quality Agent refresh also runs multiple
-    // independent Airtable sweeps and has timed out the production request.
-    // Do not silently reuse stale QA evidence as if it were same-generation:
-    // the source/Quality Agent exact-ID comparison is explicitly unavailable.
     const scanAtMs=Date.now();
     const counts=reconcileExceptionCensus(all,mapOutput,{
       atMs:scanAtMs,qaFailed:null,qaPastDue:null,
@@ -12048,7 +12187,12 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       f(record, "Content_Profile") || (content ? f(content, "Content_Profile") : null),
     );
     const contentNumber = content ? f(content, "Content_ID") : null;
-    const readiness = evaluateReviewPackage(record);
+    const packageReadiness = evaluateReviewPackage(record);
+    const inventory = f(record, "SM_Factory_Native_Gallery_Inventory_2890");
+    const readiness = inventory && inventory.verified !== true
+      ? { ...packageReadiness, readiness: "BLOCKED", reason: "native_slide_inventory_unverified",
+          missing_requirements: [...packageReadiness.missing_requirements, inventory.reason] }
+      : packageReadiness;
     const mediaRework = protectedMediaReworkSummary(record);
     const metaRepair = metaReviewRecoverySummary(record);
     // #2618: creative correctness is independent of technical CDN readiness.
@@ -12063,7 +12207,8 @@ export async function getStudioOperationsQueue(request, env, authorization) {
     // #2294: an exact pending draft-slide inventory can be offered for
     // inspection while its formal media/package review remains incomplete.
     // Never convert this inspection-only marker into approval readiness.
-    const candidateGalleryReview = f(record, "SM_Factory_Native_Gallery_Candidate_Review_2294") === true
+    const resolveCandidate = reviewResolveCandidate(record.id,f(record,"Output_ID"),f(record,"Do_Not_Publish"),f(record,"SM_Chicago_Gallery_Repair_2890"));
+    const candidateGalleryReview = (f(record, "SM_Factory_Native_Gallery_Candidate_Review_2294") === true || resolveCandidate)
       && f(record, "Do_Not_Publish") === true
       && f(record, "Auto_Publish_Enabled") !== true
       && f(record, "Output_Status") === "Ready for Review"
@@ -12140,6 +12285,8 @@ export async function getStudioOperationsQueue(request, env, authorization) {
         ? "Creative correction required · Publishing held"
         : candidateGalleryReview
         ? "Unverified gallery candidates · Visual review only · Publishing held"
+        : inventory && inventory.verified !== true
+        ? "Native gallery needs repair · Individual slides not verified"
         : schedulingTechnicalReady
         ? "Scheduling approval ready · Media verified"
         : studioState,
@@ -12215,6 +12362,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       scheduled_at: mapped.scheduled_at || mapped.scheduled_post_date || null,
       creative_available: outputCreativeAvailable(record),
       candidate_gallery_review: candidateGalleryReview,
+      review_resolve_available: resolveCandidate && candidateGalleryReview,
       // One shared review-package validator governs Factory counts/eligibility.
       // This is metadata validation; the approval route probes actual CDN bytes.
       // Never let recovered source images turn a Changes Requested item into
@@ -12225,7 +12373,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
       review_package_missing: creativeQa
         ? [creativeQaReason || "Source artwork requires verified creative correction"]
         : candidateGalleryReview
-        ? ["Source artwork awaits human review, branding/rights verification and final creative approval"]
+        ? [resolveCandidate ? "Human review required — use Review & Resolve" : "Studio must verify source artwork, branding and rights before final review"]
         : readiness.missing_requirements,
       review_package_reason: creativeQa
         ? "creative_qa_hold_2618"
@@ -12241,7 +12389,7 @@ export async function getStudioOperationsQueue(request, env, authorization) {
     return outputRow;
   });
 
-  // Prefer output rows; keep request-only rows (Draft/Ready before fanout) so Ideas→produce is visible.
+  // Prefer outputs; retain pre-fanout Draft/Ready requests.
   const contentIdsWithOutputs = new Set(outputRows.map((row) => row.content_item_id).filter(Boolean));
   const requestOnly = requestRows.filter((row) => {
     if (!row.content_item_id) return true;
@@ -12300,6 +12448,8 @@ export async function getFactoryDesk(request, env, authorization) {
     queue = {};
   }
   const part = partitionFactoryLanes(queue.rows || [], deskControls, { ideaCandidates });
+  const handoffFindings = auditFactoryCardProjection(
+    queue.rows || [], part.lanes.needs_eyes || []);
   const warningBits = [];
   if (queue.warning) warningBits.push(queue.warning);
   return respond(request, env, {
@@ -12309,6 +12459,11 @@ export async function getFactoryDesk(request, env, authorization) {
     needs_assets_candidates: part.needs_assets_candidates,
     summary: part.summary,
     controls: part.controls,
+    quality_agent_handoff: {
+      signature: FACTORY_HANDOFF_SIGNATURE, scanned: true,
+      status: queue.warning ? "partial" : "ok",
+      findings: handoffFindings.slice(0,25),
+    },
     can_edit: Boolean(
       authorization?.permissions?.tenant_admin
       || authorization?.permissions?.publishing_control
@@ -12326,6 +12481,8 @@ export async function factoryDeskRefreshPayload(request, env, authorization, con
   try { queue = await queueResponse.clone().json(); } catch { queue = {}; }
   const ideaCandidates = await loadFactoryIdeaCandidates(env);
   const part = partitionFactoryLanes(queue.rows || [], controls, { ideaCandidates });
+  const handoffFindings = auditFactoryCardProjection(
+    queue.rows || [], part.lanes.needs_eyes || []);
   return respond(request, env, {
     ok: true,
     page: "factory-desk",
@@ -12333,6 +12490,11 @@ export async function factoryDeskRefreshPayload(request, env, authorization, con
     needs_assets_candidates: part.needs_assets_candidates,
     summary: part.summary,
     controls: part.controls,
+    quality_agent_handoff: {
+      signature: FACTORY_HANDOFF_SIGNATURE, scanned: true,
+      status: queue.warning ? "partial" : "ok",
+      findings: handoffFindings.slice(0,25),
+    },
     can_edit: true,
     action,
     ...extra,
@@ -12715,6 +12877,16 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
           || String(f(row, "Render_Status") || "") !== "Rendered"
           || !String(f(row, "Final_File_URL") || "").trim())) {
       producer = { automatic: false, reason: "Precise timing and media revisions require completed video renders on every output." };
+    }
+  }
+  // #3094: guard manual editor routing before mutation.
+  if (productionModeRoutingEnabled(env) && !producer?.automatic) {
+    assertManualListSchemaReady(env);
+    const owners = arrayOrEmpty(f(requestRecord, "Idea_Candidate"));
+    if (owners.length !== 1) throw new HttpError(409,"Factory revision needs an exact Idea owner; no outputs changed");
+    const ownerIdea = await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,owners[0]);
+    if (ownerIdea?.id !== owners[0] || !isExplicitManualIdea(ownerIdea)) {
+      throw new HttpError(409,"Automatic content requires a supported Factory Producer revision. Refine the revision instruction in Factory; no outputs changed.");
     }
   }
   const priorFeedback = factoryLatestReviewFeedback(f(requestRecord, "Production_Notes"));
@@ -13314,62 +13486,16 @@ export async function factoryDeleteDeskItem(env, id, kind, actor, note) {
  * This is NOT an approval, schedule request or publishing dispatch. The same
  * per-output lease as Factory Approve protects the canonical status recheck.
  */
-async function factoryReleaseOutputForApproval(env, id, actor) {
+async function factoryReleaseOutputForApproval(env, id, authorization) {
+  if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env))
+    throw new HttpError(503, "Formal review release requires canonical Supabase; no hold changed");
+  const scoped = await resolveFactoryReviewResolveAuthorization(env, authorization);
   return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
-    const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
-    const readiness = evaluateReviewPackage(current);
-    const eligibility = factoryApprovalHoldReleaseEligibility(current, readiness);
-    if (!eligibility.eligible) throw new HttpError(409, eligibility.reason);
-    // #2294: "Release for Approval" is itself a publication-hold mutation.
-    // Never clear DNP on a multi-image output based only on Selected_Assets /
-    // render clips. Resolve its exact Supabase-native package and require
-    // final-approved linked slides BEFORE any legacy-shim/Supabase patch.
-    let canonical;
     try {
-      canonical = (await factorySupabaseApprovalRows(env, [id])).get(id)?.row;
-      if (!canonical || canonical.airtable_record_id !== id ||
-          canonical.do_not_publish !== true ||
-          canonical.output_status !== "Ready for Review" ||
-          canonical.scheduled_post_date || canonical.studio_scheduled_at ||
-          canonical.published_at || canonical.platform_post_url) {
-        throw Error("Supabase release identity or publication hold drift");
-      }
-      await assertSupabaseNativeGalleryPublicationPackage(env, canonical);
+      return await releaseFactoryHoldInSupabase(env, id, scoped);
     } catch (error) {
-      throw new HttpError(409, "Cannot release for approval: "
-        + String(error?.message || error) + ". No hold released.");
+      throw new HttpError(error?.status || 409, String(error?.message || error));
     }
-    const verified = await verifyReviewImages(readiness);
-    if (verified.readiness !== "READY") {
-      throw new HttpError(409, "Cannot release for formal review: "
-        + ((verified.missing_requirements || []).join(", ") || verified.reason));
-    }
-    const stamp = new Date().toISOString();
-    const existingNotes = String(f(current, "Review_Notes") || "").trim();
-    const audit = `Factory formal-review release by ${actor || "operator"} at ${stamp}. No approval, scheduling or publication granted.`;
-    await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id, {
-      method: "PATCH",
-      body: JSON.stringify({ fields: {
-        Do_Not_Publish: false,
-        Auto_Publish_Enabled: false,
-        Review_Notes: [existingNotes, audit].filter(Boolean).join("\n\n"),
-      }, typecast: false }),
-    });
-    const check = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
-    if (f(check, "Do_Not_Publish") === true ||
-        f(check, "Auto_Publish_Enabled") === true ||
-        String(f(check, "Output_Status") || "") !== "Ready for Review" ||
-        !["", "Review Sent", "Pending Review"].includes(String(f(check, "Review_Status") || ""))) {
-      throw new HttpError(409, "Formal review release could not be verified in Airtable; refresh and inspect status");
-    }
-    // Airtable is authoritative. Mirror only the verified record, fail soft on
-    // downstream Supabase errors and never retry this operator decision there.
-    await studioSupabaseWriteThroughOutput(env, check, "factory-formal-review-release")
-      .catch(error => console.warn("Factory release mirror deferred", id, String(error?.message || error).slice(0, 180)));
-    return {
-      id, released: true, auto_publish_enabled: false,
-      message: "Publishing hold released for formal review. Preview again, then separately Approve or Request Changes. Nothing was scheduled or published.",
-    };
   });
 }
 
@@ -13378,6 +13504,19 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
   try { payload = await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
   const action = String(payload?.action || "").trim().toLowerCase();
   const actor = authorization?.user?.email || authorization?.email || null;
+  // Exact gallery review must not depend on unrelated Desk control reads.
+  if (action === "review_resolve") {
+    const id = String(payload?.id || "").trim();
+    if (!/^rec[A-Za-z0-9]{14}$/.test(id) || payload?.kind !== "output") throw new HttpError(400,"Exact platform output required");
+    requirePermission(authorization,"outputs_review");
+    requireAnyPermission(authorization,["publishing_control","tenant_admin"]);
+    let resultExtra;
+    try {
+      const scopedAuthorization = await resolveFactoryReviewResolveAuthorization(env, authorization);
+      resultExtra=await resolveFactoryGalleryReview(env,id,scopedAuthorization,payload);
+    } catch(error) { throw new HttpError(error?.status||409,String(error?.message||error)); }
+    return respond(request,env,{ok:true,page:"factory-desk",action,result:resultExtra,message:resultExtra.message,refresh_required:true});
+  }
   const controls = await readFactoryDeskControls(env);
   let next = controls;
   let resultExtra = {};
@@ -13396,6 +13535,40 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
     if (action === "approve") {
       if (kind !== "output") throw new HttpError(400, "Approve is only for Ready for Review outputs");
       requirePermission(authorization, "outputs_review");
+      // #2371: The historic one-click Factory Desk writer uses the retired
+      // Airtable approval path. These exact two corrected NYC native outputs
+      // must instead enter the SAME guarded Supabase R2 group/claim workflow
+      // as Submit Approvals, with the new authenticated submitter and timestamp.
+      // Do not call a legacy output writer or sidestep independent slide QA.
+      // #2907: never route a resolved pilot gallery through the retired writer.
+      const resolvedGalleryPilot = reviewResolvePilotOutput(id);
+      if (resolvedGalleryPilot && (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env))) {
+        throw new HttpError(503,"Gallery approval requires canonical Supabase; no legacy approval performed");
+      }
+      if ((id === "recO494MDnQ1Tk51b" || id === "recWIWOrdflmqyxKW" || id===STORY_2915_ID || resolvedGalleryPilot)
+          && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
+        if (!/^rec[A-Za-z0-9]{14}$/.test(String(authorization?.user?.record_id || ""))) {
+          throw new HttpError(403, "Current authenticated Factory user is required for final gallery approval");
+        }
+        const resultResponse = await factoryBatchGroupSubmitRoute(
+          request, env, authorization, {
+            action: "start_group",
+            request_id: (resolvedGalleryPilot ? "factory-single-gallery-" : "factory-single-nyc-") + crypto.randomUUID(),
+            record_ids: [id],
+            notes: note || (resolvedGalleryPilot ? "Owner formal Factory approval of reviewed gallery" : "Owner Factory Approve for four exact verified NYC gallery slides"),
+          }, ctx,
+        );
+        const receipt = await resultResponse.json();
+        if (receipt?.accepted !== true) {
+          throw new HttpError(409, "Factory governed approval was not accepted; no direct approval performed");
+        }
+        return respond(request, env, {
+          ok: true, page: "factory-desk", action: "approve",
+          result: { id, approval_submitted: true, ...receipt },
+          message: resolvedGalleryPilot ? "Governed gallery approval submitted. Check Factory Activity for the verified result." : "Governed approval submitted for corrected NYC gallery. Check Factory Activity for the actual verified result.",
+          refresh_required: true,
+        });
+      }
       resultExtra = await factoryApproveOutput(env, id, actor, note, ctx);
     } else if (action === "approve_held_review" || action === "reject_held_review") {
       if (kind !== "output") throw new HttpError(400, "Held review is only for platform outputs");
@@ -13410,7 +13583,7 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
       if (kind !== "output") throw new HttpError(400, "Formal review release is only for platform outputs");
       requirePermission(authorization, "outputs_review");
       requireAnyPermission(authorization, ["publishing_control", "tenant_admin"]);
-      resultExtra = await factoryReleaseOutputForApproval(env, id, actor);
+      resultExtra = await factoryReleaseOutputForApproval(env, id, authorization);
     } else if (action === "send_back") {
       if (kind !== "output") throw new HttpError(400, "Send back is only for outputs");
       requirePermission(authorization, "outputs_review");
@@ -13614,6 +13787,8 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
 
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
   if (!idea?.id) throw new HttpError(404, "Idea was not found");
+  if (isExplicitManualIdea(idea)) throw new HttpError(409, "Manual Production requires intermediate review and approval");
+  if(hasAutomaticEzIntakeMarker(idea))throw new HttpError(409,"Use the dedicated automatic EZ acceptance route");
   if (String(f(idea, "Candidate_Status") || "").trim() === "On Hold") {
     throw new HttpError(409, "Restore this idea before preparing it for review");
   }
@@ -13671,7 +13846,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     video_duration: payload.video_duration || f(idea, "Production_Video_Duration") || 30,
     production_notes: stampPrepareToReviewNotes(payload.production_notes || f(idea, "Production_Notes") || ""),
   };
-  let requestRecord = await createDraftForIdea(env, idea, authorization, input);
+  let requestRecord = await createDraftForIdea(env,idea,authorization,input,{directModeLease:true});
   await attachItem4LibraryAssetIds(env, requestRecord.id, libraryIds, authorization);
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
 
@@ -13686,7 +13861,7 @@ export async function prepareIdeaToReview(request, env, url, authorization, ctx 
     });
   }
 
-  // Plan with the operator's platforms before finishAutonomous (which defaults to standard Reel set).
+  // Plan operator platforms before finishAutonomous defaults to Reels.
   if (!autonomousHasUsableItem4Plan(requestRecord)) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestRecord.id}/plan`, {
       platforms,
@@ -13858,8 +14033,8 @@ function readyProductionExistingDraftEligible(idea, requestRecord) {
   return String(f(idea, "Candidate_Status") || "").trim() === "Approved";
 }
 
-function readyProductionIdeaEligible(idea, requestRecord = null) {
-  if (!idea?.id) return false;
+function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
+  if (!idea?.id || isExplicitManualIdea(idea)) return false;
   if (exploreIdeaNeedsApproval({
     sourcingMode: f(idea, "Asset_Sourcing_Mode"),
     candidateStatus: f(idea, "Candidate_Status"),
@@ -13869,6 +14044,10 @@ function readyProductionIdeaEligible(idea, requestRecord = null) {
   if (String(f(idea, "Test_Run_ID") || "").trim()) return false;
   if (linkedRecordIds(f(idea, "Content Items")).length) return false;
   if (String(f(idea, "Promoted_Content_Record_ID") || "").trim()) return false;
+  if(hasAutomaticEzIntakeMarker(idea))return automaticEzIntakeEnabled(env)&&Boolean(automaticEzIdeaKind(idea))&&status==="approved"&&automaticEzAcceptanceMarked(requestRecord)&&readyProductionExistingDraftEligible(idea,requestRecord);
+  if (storyFirstAutomaticHandoffEnabled(env)&&f(idea,"Studio_Production_Source")==="script_a_short") {
+    return status==="approved"&&hasStoryHandoffApproval(requestRecord)&&readyProductionExistingDraftEligible(idea,requestRecord);
+  }
   if (String(f(idea, "Studio_Photo_Wait_Status") || "").trim() === "Ready") return true;
   return readyProductionExistingDraftEligible(idea, requestRecord);
 }
@@ -13877,8 +14056,9 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
   const cap = Math.max(1, Math.min(200, Number(limit) || 100));
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     const rows = await listSupabaseIdeaLane(env, { lane: "ready_production", limit: cap }).catch(() => null);
-    if (Array.isArray(rows)) return rows.filter(readyProductionIdeaEligible);
+    if (Array.isArray(rows)) return rows.filter(idea=>readyProductionIdeaEligible(idea,null,env));
   }
+  if (productionModeRoutingEnabled(env)) throw new HttpError(503, "Canonical automatic Idea discovery unavailable");
   const ideas = await listRecords(env, env.AIRTABLE_IDEA_TABLE_ID, {
     limit: cap,
     sortField: "Create_Date",
@@ -13905,7 +14085,7 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
       "Create_Date",
     ],
   });
-  return ideas.filter(readyProductionIdeaEligible);
+  return ideas.filter(idea=>readyProductionIdeaEligible(idea,null,env));
 }
 
 /** Backfill already asset-ready autonomous drafts without creating new PRs.
@@ -13948,6 +14128,12 @@ async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
 
 async function readyProductionRequestForIdea(env, idea) {
   let ids = linkedRecordIds(f(idea, "Production Requests"));
+  if(automaticEzIdeaKind(idea)) {
+    const canonical=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
+    if(!Array.isArray(canonical)||canonical.length>1||ids.some(id=>id!==canonical[0]?.id))
+      throw new HttpError(409,"Automatic EZ request ownership requires reconciliation");
+    ids=canonical.map(row=>row.id);
+  }
   // Phase 6 SoR: Idea reciprocal bag is often empty. Fall back to
   // production_requests.idea_candidate_id before treating this as "no request".
   if (!ids.length && idea?.id) {
@@ -14092,6 +14278,7 @@ async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
 }
 
 async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false } = {}) {
+  if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
   let requestRecord = await readyProductionRequestForIdea(env, idea);
   if (requestRecord && String(f(requestRecord, "Request_Status") || "").trim() === "Promoted") {
@@ -14122,7 +14309,15 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     });
   }
 
-  if (!readyProductionIdeaEligible(idea, requestRecord)) {
+  // A stale R2 claim cannot bypass a saved Manual Production choice. Already
+  // promoted work was handled by the monitoring branch above.
+  if (isExplicitManualIdea(idea)) {
+    return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
+      status: "blocked", stage: "manual_production",
+      completed_reason: "manual_production", production_request_id: requestRecord?.id || null,
+    });
+  }
+  if (!readyProductionIdeaEligible(idea, requestRecord,env)) {
     const promoted = String(f(idea, "Promoted_Content_Record_ID") || "").trim()
       || linkedRecordIds(f(idea, "Content Items"))[0]
       || null;
@@ -14155,7 +14350,10 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   }
 
   const plan = readyProductionIdeaPlan(idea, requestRecord);
-  const manualAssetSelection = verifiedVibeDraft || Boolean(requestRecord
+  const acceptedEz=automaticEzIdeaKind(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
+  if(automaticEzIdeaKind(idea)&&!acceptedEz)throw new HttpError(409,"Accepted automatic EZ media receipt changed");
+  if(acceptedEz){plan.platforms=acceptedEz.destination.platforms;plan.contentType=acceptedEz.destination.contentType;}
+  const manualAssetSelection = verifiedVibeDraft || Boolean(acceptedEz) || Boolean(requestRecord
     && String(f(idea, "Candidate_Status") || "").trim() === "Approved"
     && productionPhotoWaitAutoOff(f(requestRecord, "Production_Notes")));
   const selectedMasterIds = requestRecord
@@ -14208,16 +14406,18 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   if (!autonomousHasUsableItem4Plan(requestRecord)) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestRecord.id}/plan`, {
       platforms: plan.platforms,
-      overrides: autonomousPlanOverrides(plan.contentType),
-      extras: autonomousPlanExtras(),
+      overrides: acceptedEz?acceptedEz.destination.overrides:autonomousPlanOverrides(plan.contentType),
+      extras: acceptedEz?acceptedEz.destination.extras:autonomousPlanExtras(),
       skip_fbs1_guard: true,
     });
     await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
     requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
   }
+  if(acceptedEz&&!automaticEzDestinationPlanMatches(requestRecord,acceptedEz.destination))
+    throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
   // Align only untouched auto-generated companion rows to the saved photo
   // plan. Existing media, operator choices and QA holds remain authoritative.
-  await reconcileAutonomousPlanOutputSpillover(env, requestRecord);
+  if(!acceptedEz)await reconcileAutonomousPlanOutputSpillover(env, requestRecord);
   const finished = await finishAutonomousProductionRequest(
     env,
     authorization,
@@ -14373,7 +14573,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     if (prior && !(prior.status === "blocked" && prior.completed_reason === "no_longer_eligible")) continue;
     try {
       const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
-      if (!readyProductionIdeaEligible(idea, draft)) continue;
+      if (!readyProductionIdeaEligible(idea, draft,env)) continue;
       // Existing reciprocal request is the only authority; never create a
       // second request to backfill this missing R2 job.
       const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
@@ -15017,7 +15217,7 @@ export async function harvestAutonomousYoutube(env, options = {}) {
     const response = await fetch(searchUrl);
     const body = await response.json().catch(() => ({}));
     if (!response.ok || body?.error) {
-      // Cache empty attempt briefly via stamp so a quota burn does not retry every autonomous pick.
+      // Stamp empty attempts to avoid quota burn.
       await studioUpsertSetting(
         env,
         STUDIO_YOUTUBE_AUTONOMOUS_HARVEST_SETTING,
@@ -15202,6 +15402,7 @@ export async function createAutonomousIdea(env, profile, pick, ctx = null) {
   const fields = {
     Candidate_Title: pick.candidate_title,
     Candidate_Status: "Generated",
+    ...newIdeaProductionCapture(env, "idea"),
     Batch_Date: chicagoNowParts().date,
     Content_Profile: [profile.id],
     Idea_Summary: pick.idea_summary,
@@ -15283,11 +15484,33 @@ export async function waitAutonomousVariantsReady(env, recordId, ctx, maxMs = 80
 
 export async function finishAutonomousProductionRequest(env, authorization, ctx, idea, requestRecord, pick, options = {}) {
   const requestId = requestRecord.id;
+  const verifyAutomaticMode = async current => {
+    if (String(f(current, "Request_Status") || "").trim() === "Promoted") return;
+    if (productionModeRoutingEnabled(env)) {
+      assertManualListSchemaReady(env);
+      const owner = firstLinkedRecordId(f(current, "Idea_Candidate"));
+      if (!owner || owner !== idea?.id) throw new HttpError(409, "Automatic Production owner unverified");
+      const canonical = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, owner);
+      if (!canonical?.id || canonical.id !== owner || isExplicitManualIdea(canonical))
+        throw new HttpError(409, "Automatic Production not authorized for this Idea");
+      if(hasAutomaticEzIntakeMarker(canonical)&&(!automaticEzIntakeEnabled(env)||f(canonical,"Candidate_Status")!=="Approved"||!automaticEzAcceptedContext(current,canonical)))
+        throw new HttpError(409,"Verified automatic EZ intake acceptance is required");
+      if(storyFirstAutomaticHandoffEnabled(env)&&f(canonical,"Studio_Production_Source")==="script_a_short"&&
+          (f(canonical,"Candidate_Status")!=="Approved"||!hasStoryHandoffApproval(current)))
+        throw new HttpError(409,"Saved storyboard authoring approval is required");
+    } else if (isExplicitManualIdea(idea)) {
+      throw new HttpError(409, "Manual Production requires intermediate approval");
+    }
+  };
+  await verifyAutomaticMode(requestRecord);
+  const acceptedEz=hasAutomaticEzIntakeMarker(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
+  if(hasAutomaticEzIntakeMarker(idea)&&!acceptedEz)throw new HttpError(409,"Verified automatic EZ destination receipt required");
   let current = await ensureAutonomousSelectedMusic(env, requestRecord);
   const incoming = autonomousIncomingMediaIds(
     item4ParseJson(f(current, "Studio_Master_Assets_JSON"), []),
     pick.media_asset_ids
   );
+  if(hasAutomaticEzIntakeMarker(idea)&&incoming.length)throw new HttpError(409,"Automatic EZ cannot substitute accepted media");
   // Vibe Cut must never acquire additional library stills or a second source.
   if (incoming.length && !vibeAutoReviewVerifiedSource({
     notes: f(current, "Production_Notes"),
@@ -15300,14 +15523,16 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
   }
   if (!autonomousHasUsableItem4Plan(current)) {
     const planCall = studioInternalJsonRequest(`/api/production-requests/${requestId}/plan`, {
-      platforms: [...AUTONOMOUS_STANDARD_PLATFORMS],
-      overrides: autonomousPlanOverrides(pick.content_type),
-      extras: autonomousPlanExtras(),
+      platforms: acceptedEz?acceptedEz.destination.platforms:[...AUTONOMOUS_STANDARD_PLATFORMS],
+      overrides: acceptedEz?acceptedEz.destination.overrides:autonomousPlanOverrides(pick.content_type),
+      extras: acceptedEz?acceptedEz.destination.extras:autonomousPlanExtras(),
       skip_fbs1_guard: true,
     });
     await buildItem4OutputPlan(planCall.request, env, planCall.url, authorization);
     current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   }
+  if(acceptedEz&&!automaticEzDestinationPlanMatches(current,acceptedEz.destination))
+    throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
   if (pick.content_type) {
     current = await alignAutonomousDraftContentType(env, current, pick.content_type);
   }
@@ -15379,6 +15604,9 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       return { waiting: true, waiting_reason: "variants_still_preparing",
         production_request_id: requestId, idea_id: idea.id };
     }
+    await verifyAutomaticMode(current);
+    if(acceptedEz&&!automaticEzDestinationPlanMatches(current,acceptedEz.destination))
+      throw new HttpError(409,"Automatic EZ destination plan changed before promotion");
     const preflight = await item4SourceToProductionBridgePreflight(env, current, idea);
     if (!preflight.ready) {
       const blockers = (preflight.issues || []).filter((issue) => !/preview image is still catching up/i.test(String(issue || "")));
@@ -15525,7 +15753,7 @@ export async function ensureAutonomousSelectedMusic(env, requestRecord, profileR
 /*__STUDIO_WORKER_END:ensureAutonomousSelectedMusic__*/
 
 export async function stampPhotoReadyIdeaForAutonomousProduce(env, idea, requestRecord) {
-  if (!idea?.id || !requestRecord?.id) return requestRecord;
+  if (!idea?.id || !requestRecord?.id || isExplicitManualIdea(idea)) return requestRecord;
   const alreadyAutonomous = isAutonomousOrigin(f(requestRecord, "Production_Notes"));
   const profileId = firstLinkedRecordId(f(idea, "Content_Profile"))
     || firstLinkedRecordId(f(requestRecord, "Content_Profile"));
@@ -15563,6 +15791,7 @@ export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } 
     ideas = await listSupabaseIdeaLane(env, { lane: "photo_ready", limit: 40 }).catch(() => null);
   }
   if (!Array.isArray(ideas)) {
+    if (productionModeRoutingEnabled(env)) throw new HttpError(503, "Canonical automatic Idea adoption unavailable");
     ideas = await listRecords(env, env.AIRTABLE_IDEA_TABLE_ID, {
       limit: 40,
       sortField: "Create_Date",
@@ -15591,7 +15820,7 @@ export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } 
     draftByIdea.set(ideaId, record);
   }
 
-  const plain = ideas.map((idea) => {
+  const plain = ideas.filter(idea => !isExplicitManualIdea(idea)).map((idea) => {
     const draft = draftByIdea.get(idea.id) || null;
     return {
       id: idea.id,
@@ -15618,9 +15847,9 @@ export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } 
     // Legacy projected lists omit newer sourcing fields. Refresh the exact
     // candidate when mode is missing rather than adding an unsupported field
     // to the lean projection (which can make the entire queue HTTP 422).
-    if (!idea.sourcing_mode) {
+    if (!idea.sourcing_mode || productionModeRoutingEnabled(env)) {
       const liveIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id).catch(() => null);
-      if (!liveIdea || exploreIdeaNeedsApproval({
+      if (!liveIdea || isExplicitManualIdea(liveIdea) || exploreIdeaNeedsApproval({
         sourcingMode: f(liveIdea, "Asset_Sourcing_Mode"),
         candidateStatus: f(liveIdea, "Candidate_Status"),
       })) continue;
@@ -15693,12 +15922,13 @@ export async function annotateAutonomousResumeDrafts(env, drafts) {
     // variants would clear a deferred stamp and this draft would lock FIFO again.
     if (productionNotesRevisionOpen(notes)) continue;
     let profileId = "";
-    if (isAutonomousOrigin(notes)) {
+    if (isAutonomousOrigin(notes) || productionModeRoutingEnabled(env)) {
       const ideaId = firstLinkedRecordId(f(requestRecord, "Idea_Candidate"));
       const idea = ideaId
         ? await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId).catch(() => null)
         : null;
-      profileId = firstLinkedRecordId(idea ? f(idea, "Content_Profile") : "");
+      if (isExplicitManualIdea(idea) || (productionModeRoutingEnabled(env) && !idea?.id)) continue;
+      if (isAutonomousOrigin(notes)) profileId = firstLinkedRecordId(idea ? f(idea, "Content_Profile") : "");
     }
     let variantStatus = String(f(requestRecord, "Studio_Variant_Status") || "").trim();
     let variantUpdatedAt = f(requestRecord, "Studio_Variant_Updated_At") || requestRecord.createdTime || "";
@@ -15795,7 +16025,7 @@ export async function resumeAutonomousDrafts(env, authorization, ctx, drafts, ch
   if (!batch.length) {
     return { status: "no_enabled_profile", chicago_date: chicago.date, slot, resumed: [] };
   }
-  // Prefer drafts that already have masters. Skip/park empty ones without burning the drain budget.
+  // Prefer drafts with masters; park empty ones.
   const withAssets = [];
   for (const requestRecord of batch) {
     if (withAssets.length >= drainLimit) break;
@@ -15825,6 +16055,10 @@ export async function resumeAutonomousDrafts(env, authorization, ctx, drafts, ch
         continue;
       }
       const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
+      if (isExplicitManualIdea(idea)) {
+        results.push({production_request_id:requestRecord.id,status:"skipped",skip_reason:"manual_production"});
+        continue;
+      }
       const contentType = autonomousCanonicalContentType(
         String(f(idea, "Production_Content_Type") || "Vertical Short Video").trim()
       );
@@ -17503,7 +17737,7 @@ export async function scheduleStudioPublishOutput(request, env, url, authorizati
       : (transaction?.value?.__atomic_verified_record || transaction?.value);
   } else {
     // Legacy path remains byte-for-byte equivalent in behavior while the flag is OFF.
-    // Calendar Save keeps its exact slot and bypasses occupancy; MAE auto-stamp reads occupancy.
+    // Calendar Save preserves slot; MAE auto-stamp checks occupancy.
     const occupied = (manualScheduleOverride || publishNowImmediate)
       ? {}
       : await studioOccupiedSchedulesOrEmpty(env, {
@@ -18821,10 +19055,27 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
         console.warn("Factory failed-output Quality Agent scan degraded",
           String(error?.code || error?.status || error?.name || "unknown"));
       }
-      // Each data source retains its own verification status; do not claim
-      // batch all-clear when the R2 history is unavailable.
+      // Independent, bounded production-to-Factory handoff scan; no third
+      // Factory/R2 history walker, producer resume or provider operation.
+      let productionToFactory = {status:"unavailable",signature:FACTORY_HANDOFF_SIGNATURE,
+        error:"Canonical production-to-Factory scan unavailable; findings unknown"};
+      if (studioWriteSource(env)==="supabase" && studioSupabaseConfigured(env)) {
+        try {
+          productionToFactory=await studioReadCoalesce(
+            "quality-factory-handoff-2846",60_000,
+            () => scanRecentProductionFactoryHandoffs({
+              read:path=>supabaseRest(env,path),limit:4,
+            }),
+          );
+        } catch(error) {
+          console.warn("Factory handoff Quality Agent bounded scan unavailable",
+            String(error?.message || error).slice(0,160));
+        }
+      }
+      // Each source retains independent verification; unknown never means 0.
       return respond(request, env, {
         ...report, output_failures: outputFailures, approved_past_due: approvedPastDue,
+        production_to_factory: productionToFactory,
       });
     }
     // Only the explicit view=completed request may load terminal batch history.
@@ -18842,6 +19093,40 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
     const factoryProfile = String(url.searchParams.get("factory_profile") || "").trim();
     if (factoryProfile && !/^rec[A-Za-z0-9]+$/.test(factoryProfile)) {
       throw new HttpError(400, "Invalid Factory profile filter");
+    }
+    // #1013: explicit cursor-mode active discovery never walks 5,000 historical
+    // R2 ledgers in one browser request. Every returned row is still verified
+    // against its canonical record. Incomplete sweeps remain visibly partial.
+    if (view === "active" && url.searchParams.get("bounded_discovery") === "1") {
+      const bounded = await factoryBoundedActiveDiscovery(env.STUDIO_MEDIA, {
+        profileId: factoryProfile,
+        childCursor: url.searchParams.get("child_cursor") || "",
+        groupCursor: url.searchParams.get("group_cursor") || "",
+        childDone: url.searchParams.get("child_done") === "1",
+        groupDone: url.searchParams.get("group_done") === "1",
+      });
+      const batches = bounded.batches;
+      const qualitySignals = batches.flatMap(row => row.quality_signals || []);
+      const count = key => batches.reduce((n, row) => n + Number(row?.[key] || 0), 0);
+      return respond(request, env, {
+        ...(batches[0] || factoryBatchSummary(null)),
+        scope: "all", view: "active", offset: 0, page_limit: 40,
+        filter_profile_id: factoryProfile || null,
+        batches, totals: {
+          batches: batches.length, active: batches.length,
+          approved: count("approved_count"), pending: count("pending_count"),
+          failed: count("failed_count"),
+          failed_batches: batches.filter(row => Number(row.failed_count || 0) > 0).length,
+          findings: qualitySignals.length,
+        },
+        quality_signals: qualitySignals,
+        has_more: !bounded.discovery.complete,
+        history_complete: bounded.discovery.complete,
+        history_scanned: bounded.discovery.child_scanned + bounded.discovery.group_scanned,
+        discovery: bounded.discovery,
+        approvals_enabled: factoryBatchRolloutPolicy(env).enabled || factoryGlobalPolicy(env).enabled,
+        rollout: factoryBatchRolloutPolicy(env), global_rollout: factoryGlobalPolicy(env),
+      });
     }
     // Request a bounded candidate window from each storage family before merging
     // by timestamp. Do not load either family's terminal rows for the default view.
@@ -18908,12 +19193,9 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
   }
   const profile = await resolveWorkingContentProfile(env, authorization, requestedProfileId(url, null));
   if (!profile?.id) throw new HttpError(400, "Choose a content profile");
-  const requestId = String(url.searchParams.get("request_id") || "").trim();
-  const job = requestId
-    ? await factoryBatchRead(env.STUDIO_MEDIA, profile.id, requestId)
-    : (await factoryBatchList(env.STUDIO_MEDIA, profile.id, { limit: 40 }))[0] || null;
   return respond(request, env, {
-    ...factoryBatchSummary(job), quality_signals: factoryBatchQualitySignals(job),
+    ...await factoryProfileBatchStatus({url,profileId:profile.id,readExact:requestId=>factoryBatchRead(env.STUDIO_MEDIA, profile.id, requestId),
+      readLatest:()=>factoryBatchList(env.STUDIO_MEDIA,profile.id,{limit:40}),needsAttention:factoryBatchNeedsAttention,readClaim:()=>factoryBatchReadProfileClaim(env.STUDIO_MEDIA,profile.id),summary:factoryBatchSummary,signals:factoryBatchQualitySignals,loadCensus:o=>loadStudioFailedOutputSnapshot(env,o)}),
     approvals_enabled: factoryBatchRolloutPolicy(env, profile.id).enabled,
     rollout: factoryBatchRolloutPolicy(env, profile.id),
   });
@@ -18936,13 +19218,21 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
   // This guard also runs on cron recovery, not only on fresh HTTP requests.
   const continueSlice = Math.max(0, Math.min(12, Number(options?.continueSlice || 0) || 0));
   const rollout = factoryBatchRolloutPolicy(env, profileId);
+  const supabaseDrain = studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env);
+  const scheduled = options.scheduled === true;
+  // One absolute budget for the whole invocation, including all continuations.
+  // HTTP waitUntil is short; cron owns independent, longer lived execution.
+  const deadlineMs = Number(options.deadlineMs) || Date.now() + (scheduled ? 120000 : 16000);
+  const startDeadlineMs = deadlineMs - (scheduled ? 10000 : 6000);
   const job=await factoryBatchRead(env.STUDIO_MEDIA,profileId,requestId);
   if (!job) return null;
   const globalPolicy=factoryGlobalPolicy(env);
   const parentId=job.group_request_id||null;
+  let originalParent = null;
   if (parentId) {
     if (!globalPolicy.enabled) return null;
     const parent=await factoryApprovalGroupRead(env.STUDIO_MEDIA,parentId);
+    originalParent = parent;
     const child=parent?.children?.find(row=>row.profile_id===profileId&&row.request_id===requestId);
     if (!child||parent.records.length>globalPolicy.max_total||
         child.records.length>globalPolicy.max_per_profile||
@@ -18960,28 +19250,99 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
     let profile = null;
     let timeZone = null;
     let horizonDays = null;
+    // Both authorities must hand off only after factoryBatchDrain releases
+    // its profile lease. A future retry is not eligible continuation work.
+    const continueAfterDrain = async (result) => {
+      const processed = Number(result?.processed || 0);
+      if (result?.claimed && processed > 0 && continueSlice < 8 &&
+          (supabaseDrain ? Date.now() < startDeadlineMs && (scheduled || ctx?.waitUntil || options.inline) : ctx?.waitUntil)) {
+        const continuation = (async () => {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          // Preserve existing oldest-eligible sibling fairness. Always include
+          // the exact just-drained child, even if bounded history misses it.
+          let siblings = [], fallback = true;
+          try {
+            const active = await factoryBatchActiveIndexCandidates(env.STUDIO_MEDIA, profileId);
+            siblings = active.candidates.map(row => row.job);
+            fallback = !active.found || !active.complete;
+          } catch (error) {
+            console.warn("Factory active sibling index unavailable", requestId, error);
+          }
+          if (fallback) {
+            try {
+              siblings.push(...await factoryBatchList(env.STUDIO_MEDIA, profileId, { limit: 40 }));
+            } catch (error) {
+              console.warn("Factory batch sibling discovery unavailable", requestId, error);
+            }
+          }
+          const exact = await factoryBatchRead(env.STUDIO_MEDIA, profileId, requestId);
+          const candidates = new Map(siblings.map(job => [job.request_id, job]));
+          if (exact) candidates.set(requestId, exact);
+          const next = factoryBatchCronSelectJobs(
+            [...candidates.values()].map(job => ({ profileId, requestId: job.request_id, job })),
+            { maxProfiles: 1 },
+          )[0];
+          if (!next) return null;
+          return factoryBatchProcess(env, profileId, next.requestId, ctx, {
+            continueSlice: continueSlice + 1, scheduled, deadlineMs, inline: supabaseDrain,
+          });
+        })().catch((error) => console.warn("Factory batch continue", requestId, error));
+        if (supabaseDrain) await continuation;
+        else ctx.waitUntil(continuation);
+      }
+      return result;
+    };
     try {
       // Once Outputs are Supabase SoR, Factory must never use the legacy
       // Airtable canonical reread, scheduling occupancy, or approval writer.
       if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
-        return factoryBatchDrain(env.STUDIO_MEDIA, {
-          profileId, requestId, maxItems: 25, maxElapsedMs: 20000,
-          approve: (id, currentJob, checkpoint = () => {}) =>
-            withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
+        const result = await factoryBatchDrain(env.STUDIO_MEDIA, {
+          profileId, requestId, maxItems: 25, maxElapsedMs: scheduled ? 20000 : 8000,
+          startDeadlineMs,
+          approve: async (id, currentJob, checkpoint = () => {}) => {
+            await checkpoint("approval_lease_wait_started");
+            return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
+              await checkpoint("approval_lease_acquired");
               // Awaited checkpoints let Factory poll actual in-flight stages
               // without ever triggering an additional approval or publish.
               await checkpoint("supabase_approval_started");
+              await checkpoint("output_claim_check_started");
+              await factoryOutputClaimAssertNotTransferred(env.STUDIO_MEDIA, {
+                profileId, requestId: parentId || requestId, id,
+              });
+              await checkpoint("output_claim_check_finished");
+              const intent = originalFactoryIntent(currentJob, originalParent);
+              const recoveryItem = currentJob.items.find(row => row.id === id);
+              if (recoveryItem?.original_intent_recovery) {
+                const fresh = (await factorySupabaseApprovalRows(env,[id])).get(id);
+                if (!fresh || fresh.profileId !== profileId ||
+                    Number(fresh.row.output_number) !== Number(recoveryItem.output_id)) {
+                  throw Error("Original Factory intent recovery: canonical identity changed");
+                }
+                const disposition = factorySupabaseApprovalDisposition(fresh);
+                if (!disposition.already_satisfied) {
+                  const proof = await preflightNycOwnerGalleryApproval(env,fresh.row);
+                  if (!originalIntentCoversGallery(intent,fresh.row,proof))
+                    throw Error("Original Factory intent recovery: media or release revision changed; fresh review required");
+                }
+              }
               const result = await factorySupabaseApproveOutput(env, id, profileId, {
                 requestId: parentId || requestId,
-                approvedByUserRecordId: job.submitted_by || null,
+                approvedByUserRecordId: intent?.approvedByUserRecordId || null,
+                submittedAt: intent?.submittedAt || null,
+                originalIntentRecovery: recoveryItem?.original_intent_recovery === true,
+                creativeReview: originalParent?.records?.find(row=>row.id===id)?.creative_review || null,
                 policy: parentId ? globalPolicy : null,
                 pilotRollout: parentId ? null : rollout,
                 onStage: checkpoint,
+                onTiming: checkpoint,
               });
               await checkpoint("supabase_approval_finished");
               return result;
-            }),
+            });
+          },
         });
+        return continueAfterDrain(result);
       }
       const result = await factoryBatchDrain(env.STUDIO_MEDIA, {
         profileId, requestId, maxItems: 25, maxElapsedMs: 20000,
@@ -19065,33 +19426,12 @@ export async function factoryBatchProcess(env, profileId, requestId, ctx = null,
           return result;
         },
       });
-      // Global Miami/LA submits schedule every child waitUntil at once; only one
-      // claims the profile lock for ~20s. Without chaining, the other children
-      // exit empty-handed and the 1-minute cron can skip while Airtable cools —
-      // Activity then sits at "3 approved / 57 pending" for many minutes.
-       const processed = Number(result?.processed || 0);
-      if (result?.claimed && processed > 0 && continueSlice < 8 && ctx?.waitUntil) {
-        ctx.waitUntil((async () => {
-          // Local delay avoids a circular sleepMs import from worker.js.
-          await new Promise((resolve) => setTimeout(resolve, 300));
-          // Fairly hand off to the oldest eligible child of this profile, not
-          // necessarily the child that just used the profile lock. This avoids
-          // leaving sibling submissions stranded until cron recovery.
-          const siblings = await factoryBatchList(env.STUDIO_MEDIA, profileId, { limit: 40 });
-          const next = factoryBatchCronSelectJobs(
-            siblings.map((job) => ({ profileId, requestId: job.request_id, job })),
-            { maxProfiles: 1 },
-          )[0];
-          if (!next) return null;
-          return factoryBatchProcess(env, profileId, next.requestId, ctx, { continueSlice: continueSlice + 1 });
-        })().catch((error) => console.warn("Factory batch continue", requestId, error)));
-      }
-      return result;
+      return continueAfterDrain(result);
     } finally {
       studioInvalidateOccupiedScheduleCache();
     }
   };
-  if (ctx?.waitUntil) {
+  if (ctx?.waitUntil && !options.inline) {
     ctx.waitUntil(run().catch(error => console.warn("Factory batch drain", requestId, error)));
     return null;
   }
@@ -19332,6 +19672,7 @@ function factoryGroupRecordsFromClientHints(ids, payload, policy) {
 
 /** Global parent approval route, dormant until independently authorized. */
 async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ctx) {
+  const submissionRouteEnteredAt = new Date().toISOString();
   const policy=factoryGlobalPolicy(env);
   if (!policy.enabled) throw new HttpError(403,"Global multi-profile approvals are not enabled");
   await factoryRequireSupabaseProfiles(env);
@@ -19398,7 +19739,9 @@ async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ct
   let records;
   if (supabaseAuthority) {
     try {
-      records = await factorySupabaseGroupPreflight(env, ids, policy);
+      records = await factorySupabaseGroupPreflight(env, ids, policy, {
+        approvedByUserRecordId: String(authorization?.user?.record_id || "").trim(),
+      });
     } catch (error) {
       const message = String(error?.message || error);
       throw new HttpError(/No new batch was accepted/.test(message) ? 409 : 503, message);
@@ -19409,6 +19752,25 @@ async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ct
     );
   }
 
+  // A saved pre-acceptance rejection may be revalidated read-only and then
+  // retried with the same original IDs. If the client supplies the exact
+  // canonical versions returned by that validation, fail before claims on
+  // any intervening change. A normal new click need not supply versions.
+  if (supabaseAuthority && !validateOnly) {
+    const expectedVersions = new Map((Array.isArray(payload?.items) ? payload.items : [])
+      .filter(item => item?.expected_review_updated_at != null)
+      .map(item => [String(item.id), String(item.expected_review_updated_at)]));
+    if (expectedVersions.size) {
+      if (expectedVersions.size !== records.length || records.some(row=>!expectedVersions.has(row.id)))
+        throw new HttpError(400,"Incomplete Factory review version fence; no batch accepted");
+      for (const row of records) {
+        if (row.requires_current_approval && (!row.review_updated_at
+            || row.review_updated_at !== expectedVersions.get(row.id)))
+          throw new HttpError(409,"Output #" + row.output_id
+            + ": media review changed since validation; fresh review required. No new batch was accepted.");
+      }
+    }
+  }
   const verifiedProfiles = new Set();
   for (const row of records) {
     if (verifiedProfiles.has(row.profile_id)) continue;
@@ -19436,10 +19798,12 @@ async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ct
   // and profile checks, then stop BEFORE any R2 access, claim or approval.
   if (validateOnly) return respond(request, env, {
     accepted: false, read_only: true, preflight_valid: true,
-    request_id: requestId, records: records.map(({id, output_id, profile_id}) =>
-      ({id, output_id, profile_id})),
+    request_id: requestId, records: records.map(({id, output_id, profile_id, review_updated_at, requires_current_approval, creative_review}) =>
+      ({id, output_id, profile_id, ...(supabaseAuthority ? {review_updated_at,requires_current_approval,
+        creative_warnings:creative_review?.warnings || []} : {})})),
   });
 
+  const submissionPreflightFinishedAt = new Date().toISOString();
   // First inspect *every* profile before mutating any claim registry. This
   // avoids reservations for ordinary partial-overlap errors. The subsequent
   // per-profile CAS reserves still close concurrent multi-device races.
@@ -19462,8 +19826,9 @@ async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ct
   }
   let conflicting = inspections.flatMap(row => row.conflicts);
   if (conflicting.length) {
-    // Exact duplicate selection on another device: return the original
-    // receipt. Partial overlap is a true 409, never silently resubmitted.
+    // Only attach a different request ID to genuinely live exact-set work.
+    // Terminal history is not current consent; continue to the guarded CAS
+    // reclaim path for fresh review instead of returning an obsolete receipt.
     const owners = [...new Set(conflicting.map(row => row.request_id))];
     if (conflicting.length === records.length && owners.length === 1) {
       const existingGroup = await factoryApprovalGroupRead(env.STUDIO_MEDIA, owners[0]);
@@ -19471,7 +19836,7 @@ async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ct
       if (existingGroup?.records?.length === expected.size &&
           existingGroup.records.every(row => expected.has(row.id))) {
         const canonical = await factoryApprovalGroupStatus(env.STUDIO_MEDIA, owners[0]);
-        if (canonical) return respond(request, env, {
+        if (factoryApprovalGroupCanReuseForNewSubmission(canonical, records, { canonical: supabaseAuthority })) return respond(request, env, {
           ...canonical, accepted: true, already_submitted: true,
           duplicate_prevented: true, original_request_id: owners[0],
         });
@@ -19534,17 +19899,21 @@ async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ct
     throw new HttpError(503, error?.message || "Factory claim pending; retry with the same request ID");
   }
 
+  const submissionClaimsReservedAt = new Date().toISOString();
   let submitted;
   try {
     submitted = await factoryApprovalGroupEnqueue(env.STUDIO_MEDIA, {
       requestId, records, maxTotal: policy.max_total, maxPerProfile: policy.max_per_profile,
       submittedBy: String(authorization?.user?.record_id || "").trim(),
       note: String(payload.notes || ""),
+      submissionTiming: {route_entered_at:submissionRouteEnteredAt,
+        preflight_finished_at:submissionPreflightFinishedAt,claims_reserved_at:submissionClaimsReservedAt},
     });
   } catch (error) {
     throw new HttpError(409, error.message || "Group submission failed");
   }
 
+  const submissionLedgerVerifiedAt = new Date().toISOString();
   // Parent+child ledgers are durable. factoryBatchProcess only schedules
   // waitUntil when ctx is present — still never let scheduling 500 the client.
   try {
@@ -19554,7 +19923,22 @@ async function factoryBatchGroupSubmitRoute(request,env,authorization,payload,ct
   } catch (error) {
     console.warn("Factory group process schedule failed after durable accept", requestId, error);
   }
-  return respond(request, env, { ...submitted, accepted: true, accept_mode: "authoritative_preflight" });
+  const responseReadyAt = new Date().toISOString();
+  // This is server-route-to-response construction, NOT click-to-browser or
+  // original client acknowledgement. The durable parent contains all stages
+  // through child enqueue; the exact post-CAS/response timings are logged.
+  const serverSubmissionTiming = submitted.already_submitted ? null : {
+    ...submitted.submission_timing,
+    parent_and_children_verified_at:submissionLedgerVerifiedAt,
+    server_response_ready_at:responseReadyAt,
+    route_to_durable_verified_ms:Math.max(0,Date.parse(submissionLedgerVerifiedAt)-Date.parse(submissionRouteEnteredAt)),
+    route_to_response_ready_ms:Math.max(0,Date.parse(responseReadyAt)-Date.parse(submissionRouteEnteredAt)),
+  };
+  if (serverSubmissionTiming) console.info("FACTORY_2959_SUBMISSION_TIMING",JSON.stringify({
+    request_id:requestId,...serverSubmissionTiming,
+  }));
+  return respond(request, env, { ...submitted, accepted: true, accept_mode: "authoritative_preflight",
+    ...(serverSubmissionTiming?{submission_timing:serverSubmissionTiming}:{}) });
 }
 
 /**
@@ -19652,8 +20036,10 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
   // A persistently unresolvable first row must not starve subsequent rows.
   // Rotate deterministically by minute; still touch only one exact row per call.
   const item = failed[Math.floor(Date.now() / 60000) % failed.length];
+  const missingNumber = item.output_id == null;
+  const supabaseAuthority = studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env);
   if (!/^rec[A-Za-z0-9]{14}$/.test(String(item.id || "")) ||
-      !Number.isSafeInteger(Number(item.output_id)) || Number(item.output_id) <= 0) {
+      ((!Number.isSafeInteger(Number(item.output_id)) || Number(item.output_id) <= 0) && !(missingNumber && supabaseAuthority))) {
     return "invalid_identity";
   }
   if (studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
@@ -19663,18 +20049,49 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
     let entry;
     try { entry = (await factorySupabaseApprovalRows(env, [item.id])).get(item.id); }
     catch { return "supabase_failure_evidence_unavailable"; }
-    if (!entry || entry.profileId !== profileId
-        || Number(entry.row.output_number) !== Number(item.output_id)) {
+    if (!entry || entry.profileId !== profileId || entry.row.airtable_record_id !== item.id
+        || !Number.isSafeInteger(Number(entry.row.output_number)) || Number(entry.row.output_number) <= 0
+        || (!missingNumber && Number(entry.row.output_number) !== Number(item.output_id))) {
       return "supabase_failure_identity_unverified";
     }
+    const outputId = Number(entry.row.output_number);
+    // A legacy missing display number can be reconstructed only for an exact
+    // canonical success, not used to authorize a new approval or provider call.
+    const verifiedLegacySuccess = value => value?.row?.review_status === "Approved" &&
+      (value.row.output_status === "Published" && (value.row.published_at || value.row.platform_post_url) ||
+       ["Approved for Publishing","Scheduled"].includes(value.row.output_status) &&
+       value.row.do_not_publish === false && Number.isFinite(Date.parse(value.row.scheduled_post_date || "")));
+    if (missingNumber && !verifiedLegacySuccess(entry)) return "supabase_legacy_failure_identity_unverified";
     const status = factorySupabaseApprovalDisposition(entry);
-    if (!status.already_satisfied) return "supabase_failure_requires_manual_review";
+    if (!status.already_satisfied) {
+      if (!status.eligible || !isOriginalIntentFailure(item.error))
+        return "supabase_failure_requires_manual_review";
+      const retried = await factoryBatchRetryOriginalIntentOnce(env.STUDIO_MEDIA,{
+        profileId,requestId,recordId:item.id,outputId:item.output_id,
+        verifyOriginalIntent:async (job, exact) => {
+          const parent=job.group_request_id
+            ? await factoryApprovalGroupRead(env.STUDIO_MEDIA,job.group_request_id) : null;
+          const intent=originalFactoryIntent(job,parent);
+          if (!intent) return false;
+          const fresh=(await factorySupabaseApprovalRows(env,[exact.id])).get(exact.id);
+          if (!fresh || fresh.profileId!==profileId ||
+              Number(fresh.row.output_number)!==Number(exact.output_id) ||
+              !factorySupabaseApprovalDisposition(fresh).eligible) return false;
+          const proof=await preflightNycOwnerGalleryApproval(env,fresh.row);
+          return originalIntentCoversGallery(intent,fresh.row,proof);
+        },
+      });
+      return retried?.items?.find(row=>row.id===item.id)?.status==="pending"
+        ? "verified_original_intent_retry_queued" : "supabase_failure_requires_fresh_review";
+    }
     await factoryBatchMarkAlreadySatisfied(env.STUDIO_MEDIA, {
-      profileId, requestId, recordId: item.id, outputId: item.output_id,
+      profileId, requestId, recordId: item.id, outputId, allowMissingOutputId: missingNumber,
       verifySatisfied: async () => {
         const fresh = (await factorySupabaseApprovalRows(env, [item.id])).get(item.id);
         return fresh?.profileId === profileId
-          && Number(fresh.row.output_number) === Number(item.output_id)
+          && fresh.row.airtable_record_id === item.id
+          && Number(fresh.row.output_number) === outputId
+          && (!missingNumber || verifiedLegacySuccess(fresh))
           && factorySupabaseApprovalDisposition(fresh).already_satisfied === true;
       },
     });
@@ -19821,6 +20238,49 @@ async function factoryBatchRecoverTerminalFailure(env, profileId, requestId, sna
 export async function factoryBatchCronResume(env, ctx = null) {
   if (String(env?.FACTORY_BATCH_APPROVALS_ENABLED || "").toLowerCase() !== "true" && !factoryGlobalPolicy(env).enabled) return 0;
   if (!env?.STUDIO_MEDIA?.list) return 0;
+  // Dispatch exact indexed active work before walking historical ledgers.
+  // Preserve the existing cap of at most five profiles per cron event.
+  const indexedCandidates = [];
+  const dispatchedProfiles = new Set();
+  try {
+    const { profileIds, complete } = await factoryBatchActiveIndexProfiles(env.STUDIO_MEDIA);
+    if (!complete) console.warn("Factory active profile index truncated; historical recovery remains enabled");
+    for (const profileId of profileIds) {
+      try {
+        const active = await factoryBatchActiveIndexCandidates(env.STUDIO_MEDIA, profileId);
+        if (!active.complete) console.warn("Factory active request index truncated", profileId);
+        indexedCandidates.push(...active.candidates);
+        if (active.candidates.length) {
+          const claim = await factoryBatchReadProfileClaim(env.STUDIO_MEDIA, profileId);
+          for (const candidate of active.candidates) {
+            const signatures = factoryBatchQualitySignals(candidate.job, Date.now(), claim);
+            if (signatures.length) console.warn("Factory indexed Quality Agent", candidate.requestId, JSON.stringify(signatures));
+          }
+        }
+      } catch (error) {
+        console.warn("Factory active profile discovery deferred", profileId, String(error?.message || error).slice(0, 140));
+      }
+    }
+    if (studioSupabaseConfigured(env)) {
+      for (const candidate of factoryBatchCronReceiptCandidates(indexedCandidates)) {
+        try {
+          const repaired = await factoryBatchReconcileSupabaseApprovalReceipts(env.STUDIO_MEDIA, {
+            profileId: candidate.profileId, requestId: candidate.requestId,
+            loadRecords: ids => factorySupabaseApprovalRows(env, ids),
+          });
+          if (repaired) candidate.job = repaired;
+        } catch (error) {
+          console.warn("Factory active Supabase receipt reconciliation deferred", candidate.requestId, String(error?.message || error).slice(0,140));
+        }
+      }
+    }
+    for (const candidate of factoryBatchCronSelectJobs(indexedCandidates, { maxProfiles: 5 })) {
+      await factoryBatchProcess(env, candidate.profileId, candidate.requestId, ctx, { scheduled: true });
+      dispatchedProfiles.add(candidate.profileId);
+    }
+  } catch (error) {
+    console.warn("Factory active index recovery unavailable", String(error?.message || error).slice(0, 140));
+  }
   // Parent group ledgers are a second, authoritative index for newly accepted
   // global approvals. Discover a bounded set of pending children here instead
   // of relying exclusively on the rotating, history-heavy child-key scan.
@@ -19906,7 +20366,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
   // studioWriteSource setting (which can still be Airtable during migration).
   // No R2 item changes without the original-request Supabase receipt checks.
   if (studioSupabaseConfigured(env)) {
-    const receiptCandidates = factoryBatchCronReceiptCandidates(distinct);
+    const receiptCandidates = factoryBatchCronReceiptCandidates(distinct.filter(row => !dispatchedProfiles.has(row.profileId)));
     for (const candidate of receiptCandidates) {
       try {
         const repaired = await factoryBatchReconcileSupabaseApprovalReceipts(env.STUDIO_MEDIA, {
@@ -19920,9 +20380,11 @@ export async function factoryBatchCronResume(env, ctx = null) {
       }
     }
   }
-  const selected = factoryBatchCronSelectJobs(distinct, { maxProfiles: 5 });
+  const selected = factoryBatchCronSelectJobs(distinct.filter(row => !dispatchedProfiles.has(row.profileId)), { maxProfiles: Math.max(0, 5 - dispatchedProfiles.size) });
   for (const candidate of selected) {
-    await factoryBatchProcess(env, candidate.profileId, candidate.requestId, ctx);
+    const exact = distinct.find(row => row.profileId === candidate.profileId && row.requestId === candidate.requestId);
+    if (exact?.job) await factoryBatchIndexRemember(env.STUDIO_MEDIA, exact.job, { refresh: false });
+    await factoryBatchProcess(env, candidate.profileId, candidate.requestId, ctx, { scheduled: true });
   }
   // Do not let completed-with-failures accumulate forever on the active desk.
   // Bounded at four exact failed rows per minute; each decision requires fresh
@@ -19954,7 +20416,7 @@ export async function factoryBatchCronResume(env, ctx = null) {
       oldest_wait_seconds: Math.round(Math.max(0, Date.now() - selected[0].orderMs) / 1000),
     });
   }
-  return selected.length;
+  return selected.length + dispatchedProfiles.size;
 }
 /*__STUDIO_WORKER_END:factoryBatchCronResume__*/
 

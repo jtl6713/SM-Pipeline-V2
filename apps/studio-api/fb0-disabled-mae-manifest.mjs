@@ -1,0 +1,60 @@
+export const FB0_DISABLED_SCOPE=Object.freeze([
+  {
+    "n": 10638,
+    "rid": "recWvmgW3HdfyKEK5",
+    "id": "2dbdb431-3d78-45c7-b087-087a2621cbe8",
+    "uuid": "65e9071a-d2fd-4898-88a4-111bf8a3bfb5",
+    "profile": "recpNlNn6U6eq0M9r",
+    "item": "recTfiVrDOQwv7eab",
+    "platform": "Facebook",
+    "type": "Facebook Photo Set",
+    "slot": "2026-11-22T10:30:00.000Z",
+    "secondary": null,
+    "approval": "2026-11-21T03:22:50.427Z",
+    "hashes": [
+      "7a481a809602f954221118b798262a256007a6e6c63d5e622f9b69213bc7e367",
+      "f983351e0eb4b7ef50688f6c669e6a0adc1311a308462695ecefbdafccd2c14b",
+      "006de62b010daa4dc66661ac0d1964e1c7d1d11bf0a70230fca6dad61ce6e03b",
+      "9140f10909c3d55108a564470826e8e0363de6db3d731f957bfb8704000d9736"
+    ],
+    "stable": "90acddd4cb60aec41655d6294e7b81ff",
+    "bag": "97959f1131f9762aee59001ab31bad70",
+    "count": 4,
+    "note": "overdue-rescue: target=FB0 | webhook=ok",
+    "attempts": "3",
+    "dispatch_count": "2",
+    "slide_hash": "44385c0d2c6f16aeb9199b0fc69f2068",
+    "tz": "America/New_York"
+  },
+  {
+    "n": 10671,
+    "rid": "recNvok6XMN6zOSHa",
+    "id": "c194b23d-3f32-455a-be31-4bae0217edac",
+    "uuid": "65e9071a-d2fd-4898-88a4-111bf8a3bfb5",
+    "profile": "recpNlNn6U6eq0M9r",
+    "item": "recZFUBM3WStLa4Aw",
+    "platform": "Facebook",
+    "type": "Facebook Photo Set",
+    "slot": "2026-11-21T21:30:00.000Z",
+    "secondary": null,
+    "approval": "2026-11-21T03:22:45.919Z",
+    "hashes": [
+      "c5f3cc8c8170291b29be81080ccf428f3e7847979c633e318c360a4ff4922f2e",
+      "848e20ee6568622791419b924ea3ac4715a29a8b5d16306773e469c66e91e5ad",
+      "62be3919a99c133b3776fe6114bb6ccadf24e27c1b57b63f8891880469d81604",
+      "e979a5d40aed9f977017dbcbe3d87730fe73fbed519d4db40d68703a24335806",
+      "ac55df4141be0976b3a9d03257ee8391987583c773826db4298865061173a85e",
+      "ace505b4ed87b29142330589ac677850311063612d65656c06a1b0ec16917865",
+      "c2b75a7da57f779d4b57fc2fcd0c1dfdad0ff62875efe828e6f2cc0aa288dc64",
+      "712d8b7ae180f48b4d7974d836855221ca6d17c65e6ec5ce6391998b008a0b8d"
+    ],
+    "stable": "7f32fdaea42ffd9e1699a6c257ead28a",
+    "bag": "b37c26fdba0c19ccfb99051a1428b533",
+    "count": 8,
+    "note": "overdue-rescue: target=FB0 | webhook=ok",
+    "attempts": "3",
+    "dispatch_count": "2",
+    "slide_hash": "54344c103ccdca38bf7c0bba07de832e",
+    "tz": "America/New_York"
+  }
+]);

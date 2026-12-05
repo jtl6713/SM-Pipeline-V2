@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  factorySupabaseApprovalRows, factorySupabaseGroupPreflight,
-  factorySupabaseApprovalDisposition, factorySupabaseApproveOutput,
+  factorySupabaseApprovalRows, factorySupabaseReservationRows, factorySupabaseGroupPreflight,
+  factorySupabaseApprovalDisposition, factorySupabaseApproveOutput, encodedMediaReviewIssue, nativeGalleryInitialReadiness,
 } from "./factory-supabase-approval.mjs";
 import { factoryGlobalPolicy } from "./factory-batch-global-policy.mjs";
 
@@ -57,7 +57,7 @@ function output(id, number, state = "Ready for Review") {
     updated_at: ISO,
   };
 }
-function mockSupabase(t, seed, { timeZone = "America/Chicago", missingSlides = false } = {}) {
+function mockSupabase(t, seed, { timeZone = "America/Chicago", missingSlides = false, audioIntent = null, audioLinks = [] } = {}) {
   const rows = seed.map(row => structuredClone(row)), calls = [];
   const savedFetch = globalThis.fetch;
   t.after(() => { globalThis.fetch = savedFetch; });
@@ -120,7 +120,11 @@ function mockSupabase(t, seed, { timeZone = "America/Chicago", missingSlides = f
       })) : []);
     }
     if (u.pathname.endsWith("/content_items")) {
-      return Response.json([{ id: CONTENT_UUID, airtable_record_id: CONTENT_ID, content_profile_id: PROFILE_UUID }]);
+      return Response.json([{ id: CONTENT_UUID, airtable_record_id: CONTENT_ID, content_profile_id: PROFILE_UUID, ...audioIntent }]);
+    }
+    if (u.pathname.endsWith("/production_request_outputs")) {
+      const ids = String(u.searchParams.get("airtable_record_id")).match(/^in\.\((.*)\)$/)?.[1].split(",") || [];
+      return Response.json(audioLinks.filter(x=>ids.includes(x.airtable_record_id)));
     }
     if (u.pathname.endsWith("/content_profiles")) {
       return Response.json([{ id: PROFILE_UUID, airtable_record_id: PROFILE_ID,
@@ -143,7 +147,11 @@ test("Supabase preflight accepts visible RFR outputs even if Airtable is unavail
 });
 
 test("mixed already-approved and Ready-for-Review selection accepts and does not reapprove", async t => {
-  const mock = mockSupabase(t, [output(IDS[0], 8946, "Approved for Publishing"), output(IDS[1], 8948)]);
+  const alreadyScheduled = output(IDS[0], 8946, "Approved for Publishing");
+  alreadyScheduled.auto_publish_enabled = true;
+  alreadyScheduled.scheduled_post_date = new Date(Date.now()+86400000).toISOString();
+  alreadyScheduled.studio_scheduled_at = alreadyScheduled.scheduled_post_date;
+  const mock = mockSupabase(t, [alreadyScheduled, output(IDS[1], 8948)]);
   const batch = await factorySupabaseGroupPreflight(env, IDS, policy);
   assert.deepEqual(batch.map(item => item.output_id), [8946, 8948]);
   const already = await factorySupabaseApproveOutput(env, IDS[0], PROFILE_ID, {
@@ -307,7 +315,9 @@ test("issue #2294: Factory preflight and final approval both reject missing 8-im
   const mock = mockSupabase(t, [output(IDS[0], 8946)], { missingSlides: true });
   await assert.rejects(
     factorySupabaseGroupPreflight(env, [IDS[0]], policy),
-    /native_gallery_slide_count_mismatch/,
+    error => /Output #8946: Native gallery publication blocked: native_gallery_slide_count_mismatch/.test(error.message)
+      && /No new batch was accepted/.test(error.message)
+      && /Repair native gallery media before approval/.test(error.message),
   );
   await assert.rejects(
     factorySupabaseApproveOutput(env, IDS[0], PROFILE_ID, {
@@ -352,4 +362,257 @@ test("#2618: future Factory receipt includes authenticated submission actor; leg
   const legacy = mock.rows[1].error_messages.SM_Factory_Supabase_Approval_Receipt;
   assert.equal(legacy.approval_actor_record_id,null);
   assert.equal(legacy.actor_provenance,"legacy_batch_actor_not_captured");
+});
+
+
+test("#2915 approved labels without current schedule proof cannot report success or trigger a new approval",async t=>{
+  const row=output(IDS[0],8946,"Approved for Publishing");
+  const mock=mockSupabase(t,[row]);
+  const verify=async()=>factorySupabaseApprovalDisposition((await factorySupabaseApprovalRows(env,[IDS[0]])).get(IDS[0]),policy);
+  assert.equal((await verify()).eligible,false);
+  mock.rows[0].auto_publish_enabled=true;
+  mock.rows[0].scheduled_post_date=new Date(Date.now()+86400000).toISOString();
+  mock.rows[0].publish_hold_released_at="2026-11-23T04:47:51Z";
+  mock.rows[0].error_messages={SM_Factory_Supabase_Approval_Receipt:{approved_at:"2026-11-21T15:17:15Z"}};
+  assert.equal((await verify()).eligible,false,"pre-release receipt cannot satisfy current approval");
+  mock.rows[0].error_messages.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-24T12:00:00Z";
+  assert.equal((await verify()).already_satisfied,true);
+  mock.rows[0].publish_status="Failed";
+  assert.equal((await verify()).eligible,false);
+  await assert.rejects(factorySupabaseApproveOutput(env,IDS[0],PROFILE_ID,{requestId:"factory_2915_failed"}),/reconcile before retrying/);
+  mock.rows[0].output_status="Published";mock.rows[0].publish_status="Published";
+  assert.equal((await verify()).eligible,false);
+  mock.rows[0].published_at="2026-11-24T12:00:00Z";mock.rows[0].platform_post_url="https://example.invalid/post/1";
+  assert.equal((await verify()).already_satisfied,true);
+  assert.equal(mock.calls.filter(c=>c.method==="PATCH").length,0);
+});
+
+
+test("#2959 Supabase timings separate media, occupancy, MAE computation, commit and readback", async t => {
+  const mock = mockSupabase(t, [output(IDS[0], 8946)]);
+  const phases = [], timings = [];
+  await factorySupabaseApproveOutput(env, IDS[0], PROFILE_ID, {
+    requestId: "factory_timing_2959",
+    verifyImages: async readiness => readiness,
+    onStage: async phase => phases.push(phase),
+    onTiming: async state => timings.push({ state, writes: mock.calls.filter(c => c.method === "PATCH").length }),
+  });
+  assert.deepEqual(phases, ["validating", "approving", "verifying"]);
+  const expected = ["canonical_read", "disposition", "gallery_preflight", "review_media", "mae_occupancy", "mae_slot_calculation", "supabase_commit", "supabase_readback"];
+  for (const stage of expected) {
+    const start = timings.findIndex(x => x.state === stage + "_started");
+    const finish = timings.findIndex(x => x.state === stage + "_finished");
+    assert.ok(start >= 0 && finish > start, stage);
+  }
+  assert.equal(timings.find(x => x.state === "supabase_commit_started").writes, 0);
+  assert.equal(timings.find(x => x.state === "supabase_commit_finished").writes, 1);
+  assert.equal(timings.find(x => x.state === "supabase_readback_finished").writes, 1);
+});
+
+
+test("#2970 rejects wrong Story frame totals and stale audio/preview proof", () => {
+  const row = {studio_output_type:"Story", selected_assets:{target_total_frames:300},render_total_frames:1257};
+  assert.match(encodedMediaReviewIssue(row),/Story render duration/);
+  row.render_total_frames=300;
+  row.studio_preview_url="https://media.chicagoshining.com/studio/previews/job.mp4";
+  row.final_file_url="https://drive.google.com/file/d/drive123/view";
+  row.studio_effective_voiceover_mode="Yes";
+  row.studio_effective_background_music_mode="Yes";
+  const proof={version:1,sha256:"a".repeat(64),preview_url:row.studio_preview_url,drive_file_id:"drive123",
+    encoded:{duration_seconds:10},contract:{frames:300,required_audio:{voiceover:true,music:true}}};
+  row.error_messages={Studio_Media_Contract_Receipt_JSON:JSON.stringify(proof)};
+  assert.equal(encodedMediaReviewIssue(row),null);
+  proof.contract.required_audio.voiceover=false;
+  row.error_messages.Studio_Media_Contract_Receipt_JSON=JSON.stringify(proof);
+  assert.match(encodedMediaReviewIssue(row),/audio intent/);
+  proof.contract.required_audio.voiceover=true;
+  proof.preview_url="https://media.chicagoshining.com/studio/previews/old.mp4";
+  row.error_messages.Studio_Media_Contract_Receipt_JSON=JSON.stringify(proof);
+  assert.match(encodedMediaReviewIssue(row),/no longer matches/);
+});
+
+
+test("#2972 original audio intent rejects self-consistent silent render and honors exact explicit opt-out", async t => {
+  const row=output(IDS[0],8946);
+  const request="recNfBTrDYdmyhka2",linkId="rec5oq8VsdYzju0T8";
+  Object.assign(row,{studio_output_type:"Reel",render_status:"Rendered",
+    studio_effective_voiceover_mode:"No",studio_effective_background_music_mode:"No",
+    selected_assets:{authority:"studio_owner_uploaded_exact_source",production_request_record_id:request},
+    error_messages:{Studio_Output_Directives_JSON:JSON.stringify({
+      production_request_record_id:request,production_request_output_record_id:linkId,
+      platform:row.platform,output_type:"Reel",pipeline_family:"Video",
+      voiceover_mode:"No",background_music_mode:"No"})}});
+  const link={airtable_record_id:linkId,production_request_airtable_id:request,content_item_id:row.content_item_id,
+    platform_output_id:row.id,platform:row.platform,output_type:"Reel",effective_resolution:{}};
+  const mock=mockSupabase(t,[row],{audioIntent:{voiceover_intent:"Yes",music_intent:"Yes"},audioLinks:[link]});
+  let entry=(await factorySupabaseApprovalRows(env,[IDS[0]])).get(IDS[0]);
+  assert.match(entry.originalAudioIssue,/voiceover differs from original Yes/);
+  await assert.rejects(factorySupabaseGroupPreflight(env,[IDS[0]],policy),/original Yes/);
+  assert.ok(mock.calls.every(c=>c.method==="GET"));
+  link.effective_resolution={Voiceover_Mode_Override:"No",Background_Music_Mode_Override:"No"};
+  entry=(await factorySupabaseApprovalRows(env,[IDS[0]])).get(IDS[0]);
+  assert.equal(entry.originalAudioIssue,null);
+  link.effective_resolution={Voiceover_Mode_Override:"AI decides",Background_Music_Mode_Override:"Yes"};
+  entry=(await factorySupabaseApprovalRows(env,[IDS[0]])).get(IDS[0]);
+  assert.match(entry.originalAudioIssue,/background music differs from original Yes/);
+  link.platform_output_id="wrong-id";
+  entry=(await factorySupabaseApprovalRows(env,[IDS[0]])).get(IDS[0]);
+  assert.match(entry.originalAudioIssue,/could not be reconciled/);
+});
+
+test("#2959 authenticated group may approve a longer Story while exact media snapshot is unchanged",async t=>{
+  const row=output(IDS[0],8946);
+  Object.assign(row,{studio_output_type:"Story",render_status:"Rendered",render_total_frames:900,
+    selected_assets:{target_total_frames:300,fps:30},studio_preview_url:CDN+"studio/previews/story-current.mp4",
+    final_file_url:"https://drive.google.com/file/d/storyCurrent/view"});
+  const mock=mockSupabase(t,[row]);
+  const actor="recActor123456789";
+  await assert.rejects(factorySupabaseGroupPreflight(env,[IDS[0]],policy),/Story render duration/);
+  const records=await factorySupabaseGroupPreflight(env,[IDS[0]],policy,{approvedByUserRecordId:actor});
+  const creativeReview=records[0].creative_review;
+  assert.match(creativeReview.revision_sha256,/^[a-f0-9]{64}$/);
+  assert.match(creativeReview.warnings[0],/planned 300 frames, rendered 900/);
+  assert.ok(mock.calls.every(c=>c.method==="GET"));
+  const opts={requestId:"factory_creative_review_2959",policy,approvedByUserRecordId:actor,
+    creativeReview,verifyImages:async readiness=>readiness};
+  await assert.rejects(factorySupabaseApproveOutput(env,IDS[0],PROFILE_ID,{...opts,approvedByUserRecordId:null}),/authenticated/);
+  mock.rows[0].studio_preview_url=CDN+"studio/previews/changed.mp4";
+  await assert.rejects(factorySupabaseApproveOutput(env,IDS[0],PROFILE_ID,opts),/changed after submission/);
+  mock.rows[0].studio_preview_url=row.studio_preview_url;
+  mock.rows[0].do_not_publish=true;
+  await assert.rejects(factorySupabaseApproveOutput(env,IDS[0],PROFILE_ID,opts),/publishing hold/);
+  mock.rows[0].do_not_publish=false;
+  assert.equal(mock.calls.filter(c=>c.method==="PATCH").length,0);
+  const approved=await factorySupabaseApproveOutput(env,IDS[0],PROFILE_ID,opts);
+  assert.match(approved.message,/Ready to Schedule/);
+  assert.deepEqual(mock.rows[0].error_messages.SM_Factory_Supabase_Approval_Receipt.creative_review,creativeReview);
+  assert.equal(mock.rows[0].render_total_frames,900);
+  assert.equal(mock.rows[0].selected_assets.target_total_frames,300);
+  assert.equal(mock.calls.filter(c=>c.method==="PATCH").length,1);
+});
+test("#2959 creative override never excuses stale encoded proof or missing technical review asset",async t=>{
+  const row=output(IDS[0],8946);
+  Object.assign(row,{studio_output_type:"Story",render_status:"Rendered",render_total_frames:900,
+    selected_assets:{target_total_frames:300,fps:30},studio_preview_url:CDN+"studio/previews/story-current.mp4",
+    final_file_url:"https://drive.google.com/file/d/storyCurrent/view",
+    error_messages:{Studio_Media_Contract_Receipt_JSON:JSON.stringify({
+      version:1,sha256:"a".repeat(64),preview_url:CDN+"studio/previews/stale.mp4",
+      drive_file_id:"storyCurrent",encoded:{duration_seconds:30},contract:{frames:900}
+    })}});
+  const mock=mockSupabase(t,[row]);
+  const opts={approvedByUserRecordId:"recActor123456789"};
+  await assert.rejects(factorySupabaseGroupPreflight(env,[IDS[0]],policy,opts),/no longer matches/);
+  mock.rows[0].error_messages={};
+  mock.rows[0].final_file_url=null;
+  await assert.rejects(factorySupabaseGroupPreflight(env,[IDS[0]],policy,opts),/Final_File_URL/);
+  assert.ok(mock.calls.every(c=>c.method==="GET"));
+});
+test("#2959 reconciled audio preference mismatch is advisory but broken source linkage remains a gate",async t=>{
+  const row=output(IDS[0],8946);
+  const request="recNfBTrDYdmyhka2",linkId="rec5oq8VsdYzju0T8";
+  Object.assign(row,{studio_output_type:"Reel",render_status:"Rendered",render_total_frames:900,
+    final_file_url:"https://drive.google.com/file/d/reelCurrent/view",
+    studio_effective_voiceover_mode:"No",studio_effective_background_music_mode:"No",
+    selected_assets:{authority:"studio_owner_uploaded_exact_source",production_request_record_id:request},
+    error_messages:{Studio_Output_Directives_JSON:JSON.stringify({
+      production_request_record_id:request,production_request_output_record_id:linkId,
+      platform:row.platform,output_type:"Reel",pipeline_family:"Video",
+      voiceover_mode:"No",background_music_mode:"No"})}});
+  const link={airtable_record_id:linkId,production_request_airtable_id:request,content_item_id:row.content_item_id,
+    platform_output_id:row.id,platform:row.platform,output_type:"Reel",effective_resolution:{}};
+  const mock=mockSupabase(t,[row],{audioIntent:{voiceover_intent:"Yes",music_intent:"Yes"},audioLinks:[link]});
+  const opts={approvedByUserRecordId:"recActor123456789"};
+  const records=await factorySupabaseGroupPreflight(env,[IDS[0]],policy,opts);
+  assert.match(records[0].creative_review.warnings[0],/voiceover differs/);
+  link.platform_output_id="wrong-id";
+  await assert.rejects(factorySupabaseGroupPreflight(env,[IDS[0]],policy,opts),/could not be reconciled/);
+  assert.ok(mock.calls.every(c=>c.method==="GET"));
+});
+
+
+test("#3096 exact verified native gallery readiness is committed with human approval and MAE", async t => {
+  const ig = {...output(IDS[0],8946),platform_output_type:"Instagram Carousel",
+    image_count:null,assets_ready_count:null,ig_carousel_status:null};
+  const fb = {...output(IDS[1],8948),platform_output_type:"Facebook Photo Set",
+    image_count:2,assets_ready_count:null,fb_publish_status:null};
+  const mock=mockSupabase(t,[ig,fb]);
+  for (const row of [ig,fb]) {
+    await factorySupabaseApproveOutput(env,row.airtable_record_id,PROFILE_ID,{
+      requestId:"gallery_readiness_3096",policy,verifyImages:async readiness=>readiness,
+    });
+  }
+  const patches=mock.calls.filter(c=>c.method==="PATCH");
+  assert.equal(patches.length,2);
+  for(const [i,stage,value] of [[0,"ig_carousel_status","Ready for Asset Prep"],[1,"fb_publish_status","Ready for Assets"]]){
+    const fields=JSON.parse(patches[i].body);
+    assert.equal(fields.image_count,2);
+    assert.equal(fields.assets_ready_count,2);
+    assert.equal(fields[stage],value);
+    assert.equal(fields.publish_status,"Ready to Schedule");
+    assert.equal(fields.published_at,undefined);
+    assert.equal(fields.error_messages.Studio_Publish_Dispatch_Count,undefined);
+    assert.equal(fields.error_messages.Publish_Attempt_Count,undefined);
+    assert.equal(new URLSearchParams(patches[i].query).get(stage),"is.null");
+    assert.equal(mock.rows[i][stage],value);
+    if(i===1){
+      assert.equal(fields.image_output_selected,true);
+      assert.equal(new URLSearchParams(patches[i].query).get("image_output_selected"),"is.null");
+      assert.equal(mock.rows[i].image_output_selected,true);
+    } else assert.equal(fields.image_output_selected,undefined);
+  }
+});
+
+test("#3096 initial gallery readiness refuses stale attempts, stages, counts or unverified slides",()=>{
+  const row={...output(IDS[0],8946),platform_output_type:"Instagram Carousel"};
+  const proof={applicable:true,eligible:true,slide_count:2};
+  assert.deepEqual(nativeGalleryInitialReadiness(row,proof),{
+    image_count:2,assets_ready_count:2,ig_carousel_status:"Ready for Asset Prep"});
+  for(const override of [
+    {ig_carousel_status:"Children Created"},
+    {assets_ready_count:3},
+    {error_messages:{Publish_Attempt_Count:1}},
+    {error_messages:{IG_Carousel_Parent_Container_ID:"123"}},
+    {error_messages:{Studio_Publish_Dispatch_At:"2026-11-18T10:00:00Z"}},
+  ]) assert.throws(()=>nativeGalleryInitialReadiness({...row,...override},proof),/Native gallery/);
+  assert.throws(()=>nativeGalleryInitialReadiness(row,{...proof,eligible:false}),/verified final slide/);
+  assert.deepEqual(nativeGalleryInitialReadiness({...row,platform:"YouTube"},proof),{});
+});
+
+
+test("#3096 approved reservation read preserves exact Factory projection in one joined canonical GET", async t => {
+  const row = output(IDS[0],8946,"Approved for Publishing");
+  row.error_messages={Studio_Publish_Dispatch_Count:1,Studio_Archived_Hold_Evidence_3096:{version:"test-proof"}};
+  const mock=mockSupabase(t,[row],{timeZone:"America/Los_Angeles"});
+  const legacy=(await factorySupabaseApprovalRows(env,[IDS[0]])).get(IDS[0]);
+  const profile={id:PROFILE_UUID,airtable_record_id:PROFILE_ID,market_name:"Los Angeles",platform_setup:{Timezone:"America/Los_Angeles"}};
+  const joined={...row,reservation_direct_profile:profile,reservation_content:{id:CONTENT_UUID,airtable_record_id:CONTENT_ID,content_profile_id:PROFILE_UUID,reservation_profile:profile}};
+  const queries=[];
+  const actual=(await factorySupabaseReservationRows(env,[IDS[0]],{rest:async q=>{queries.push(q);return [structuredClone(joined)];}})).get(IDS[0]);
+  assert.equal(queries.length,1);
+  assert.match(queries[0],/content_items!platform_outputs_content_item_id_fkey/);
+  assert.match(queries[0],/[,=]fb_image_publish_mode,/);
+  assert.ok(mock.calls.some(x=>x.path.endsWith("/platform_outputs")&&new URLSearchParams(x.query).get("select")?.split(",").includes("fb_image_publish_mode")),"legacy publisher read must include explicitly approved FB mode");
+  assert.match(queries[0],/content_profiles!platform_outputs_content_profile_id_fkey/);
+  assert.match(queries[0],/content_profiles!content_items_content_profile_id_fkey/);
+  for (const key of ["row","record","profileId","profileUuid","profileTimeZone"])assert.deepEqual(actual[key],legacy[key],key);
+  assert.ok(mock.calls.every(x=>x.method==="GET"));
+  assert.equal(mock.calls.length,3,"legacy ownership path has three independent GETs");
+  for(const corrupt of [
+    x=>delete x.reservation_content,
+    x=>x.reservation_content.id="bad",
+    x=>x.reservation_content.content_profile_id="wrong",
+    x=>x.reservation_content.airtable_record_id="wrong",
+    x=>x.reservation_direct_profile=null,
+    x=>x.reservation_direct_profile.id="wrong",
+    x=>x.reservation_content.reservation_profile=null,
+    x=>x.reservation_content.reservation_profile={...x.reservation_direct_profile,airtable_record_id:"rec00000000000000"},
+    x=>x.reservation_content.reservation_profile={...x.reservation_direct_profile,platform_setup:{Timezone:"America/New_York"}},
+    x=>x.airtable_record_id=IDS[1],
+  ]){
+    const copy=structuredClone(joined);corrupt(copy);
+    await assert.rejects(factorySupabaseReservationRows(env,[IDS[0]],{rest:async()=>[copy]}),/MAE canonical/);
+  }
+  await assert.rejects(factorySupabaseReservationRows(env,[IDS[0]],{rest:async()=>[joined,joined]}),/MAE canonical/);
+  const restored=await factorySupabaseReservationRows({...env,STUDIO_3096_MAE_JOINED_READ_DISABLED:"true"},[IDS[0]],{rest:async()=>{throw Error("rollback must use legacy reader");}});
+  assert.deepEqual(restored.get(IDS[0]).record,legacy.record);
 });

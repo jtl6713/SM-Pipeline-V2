@@ -1,0 +1,277 @@
+{
+  "schema": "issue3096_six_native_approved_cdn_v1",
+  "read_only": true,
+  "publication_authorized": false,
+  "entries": [
+    {
+      "output_number": 10395,
+      "record_id": "recBr7LBeegx0jBz3",
+      "platform": "Instagram",
+      "title": "Chinatown Quick Bites",
+      "parent_hash": "e696374acda20cb27b05940f29c2a56f",
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "rec3ewyM14gT6GLDb",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recBr7LBeegx0jBz3/0.jpg",
+          "drive_file_id": "17_eNTQLef7xgMtby5Ld2NaWy6BebJBRJ",
+          "asset_family_key": "recMoW3QXWuoIJ3ZJ",
+          "row_hash": "bc203dc6988d469726ddfb7595d67072",
+          "asset_name": "Bowery-5__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "recwq5beGEcj6T3ra",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recBr7LBeegx0jBz3/1.jpg",
+          "drive_file_id": "1bxkzJ7m2HdvGjYiwBk-x5oUdel8Lhroe",
+          "asset_family_key": "recWCXEhzlC2V5q4e",
+          "row_hash": "8d67e0706e1cf63303dce8bd37f3a21d",
+          "asset_name": "Chinatown-New-York-City-15__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "recJIPQvIPSSYznFA",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recBr7LBeegx0jBz3/2.jpg",
+          "drive_file_id": "1OAus5cGQEVqphCPBkmkFDYHrGCe2E-EM",
+          "asset_family_key": "rec2nGESr8dZlyYco",
+          "row_hash": "e32befb747b5eae4096fece462a868d3",
+          "asset_name": "Chinatown-New-York-City-14__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "recHKntO2C4heVDr8",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recBr7LBeegx0jBz3/3.jpg",
+          "drive_file_id": "1nDikg9uggGg-gMA1cD9wjnngJo7nMJzU",
+          "asset_family_key": "recoFPpz4zNWIjBbi",
+          "row_hash": "9111706fecf10111d4918a5c2c60d49b",
+          "asset_name": "Chinatown-New-York-City-13__4x5__fill-crop-v2.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 10396,
+      "record_id": "recbcJJ2oqJsBiDgG",
+      "platform": "Facebook",
+      "title": "Chinatown Quick Bites",
+      "parent_hash": "1df673a05579db7db5ef33500871152f",
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "recSXFIvnH01qkG0E",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recbcJJ2oqJsBiDgG/0.jpg",
+          "drive_file_id": "17_eNTQLef7xgMtby5Ld2NaWy6BebJBRJ",
+          "asset_family_key": "recMoW3QXWuoIJ3ZJ",
+          "row_hash": "bea494183f74422b339e91a06366b569",
+          "asset_name": "Bowery-5__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "recS6Wb505wBklix5",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recbcJJ2oqJsBiDgG/1.jpg",
+          "drive_file_id": "1bxkzJ7m2HdvGjYiwBk-x5oUdel8Lhroe",
+          "asset_family_key": "recWCXEhzlC2V5q4e",
+          "row_hash": "e0e7dafb611d3f930234f8a28ca6daf7",
+          "asset_name": "Chinatown-New-York-City-15__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "recuHhyQiLvujWtSg",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recbcJJ2oqJsBiDgG/2.jpg",
+          "drive_file_id": "1OAus5cGQEVqphCPBkmkFDYHrGCe2E-EM",
+          "asset_family_key": "rec2nGESr8dZlyYco",
+          "row_hash": "1edff1ee06b9f782a1d173ec5621f150",
+          "asset_name": "Chinatown-New-York-City-14__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "rec3rC8CalDMXWrPR",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recbcJJ2oqJsBiDgG/3.jpg",
+          "drive_file_id": "1nDikg9uggGg-gMA1cD9wjnngJo7nMJzU",
+          "asset_family_key": "recoFPpz4zNWIjBbi",
+          "row_hash": "c8a81df894b4a829fa9080409d606a7b",
+          "asset_name": "Chinatown-New-York-City-13__4x5__fill-crop-v2.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 10416,
+      "record_id": "recwhWDbOaVitRWop",
+      "platform": "Instagram",
+      "title": "Subway Etiquette: Myth vs Fact",
+      "parent_hash": "4d0e8baa64b30676d9ac62360652717e",
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "recr0c7hx7VthWEDU",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recwhWDbOaVitRWop/0.jpg",
+          "drive_file_id": "1dPu7sW5L499-jDIR6rFnjvBhNP20nwlU",
+          "asset_family_key": "rec4TJPzwmwFXUXaA",
+          "row_hash": "dfeb99a4d6c15c8bb27627c2cf5dcc2c",
+          "asset_name": "NYC-Subway-11__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "rec0RW71vUeGDpoO3",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recwhWDbOaVitRWop/1.jpg",
+          "drive_file_id": "16VUjdFEf1Md3APrpZ1P0fpQnFQeEANbO",
+          "asset_family_key": "recz7T98DEK0TANOj",
+          "row_hash": "12e16e4259b3f42b66391f3c23c718c2",
+          "asset_name": "NYC-Subway-10__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "recVUEnzpFLUNUI2i",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recwhWDbOaVitRWop/2.jpg",
+          "drive_file_id": "1EJQUYpiFXq7mf-zEZaIJBLUIR6gq5t04",
+          "asset_family_key": "recZ8abWTYqGdGjFI",
+          "row_hash": "bce18a98253ffdc270e1872b42eb4117",
+          "asset_name": "NYC-Subway-9__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "recbRP9o2YrFJAquj",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recwhWDbOaVitRWop/3.jpg",
+          "drive_file_id": "1CsJanvi5qdUN6_CD87qEOg9Xh8JHt8PU",
+          "asset_family_key": "recAUgZJRw4FGAMek",
+          "row_hash": "8d2ca278852a2468527473832f4b4a83",
+          "asset_name": "NYC-Subway-8__4x5__fill-crop-v2.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 10420,
+      "record_id": "recNimqvFhPcQA6Ys",
+      "platform": "Facebook",
+      "title": "Subway Etiquette: Myth vs Fact",
+      "parent_hash": "620ffefa5e474bd3df7157930a1a282e",
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "recSeWUB4j6h23UgR",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recNimqvFhPcQA6Ys/0.jpg",
+          "drive_file_id": "1dPu7sW5L499-jDIR6rFnjvBhNP20nwlU",
+          "asset_family_key": "rec4TJPzwmwFXUXaA",
+          "row_hash": "66fb3941770e56549e47541768d67411",
+          "asset_name": "NYC-Subway-11__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "recvLbsJKnNA92vAp",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recNimqvFhPcQA6Ys/1.jpg",
+          "drive_file_id": "16VUjdFEf1Md3APrpZ1P0fpQnFQeEANbO",
+          "asset_family_key": "recz7T98DEK0TANOj",
+          "row_hash": "95b14a7acecffb190b234ff8ab3e36f8",
+          "asset_name": "NYC-Subway-10__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "recsiQto8GPAdK7te",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recNimqvFhPcQA6Ys/2.jpg",
+          "drive_file_id": "1EJQUYpiFXq7mf-zEZaIJBLUIR6gq5t04",
+          "asset_family_key": "recZ8abWTYqGdGjFI",
+          "row_hash": "c85483840804cebc667ebd574e159fdc",
+          "asset_name": "NYC-Subway-9__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "recN2IXKOwJHpgAWb",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recNimqvFhPcQA6Ys/3.jpg",
+          "drive_file_id": "1CsJanvi5qdUN6_CD87qEOg9Xh8JHt8PU",
+          "asset_family_key": "recAUgZJRw4FGAMek",
+          "row_hash": "0651b8c364c123b2ee7b6178824381e2",
+          "asset_name": "NYC-Subway-8__4x5__fill-crop-v2.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 10424,
+      "record_id": "rec5rWGZ6TuLtLu44",
+      "platform": "Instagram",
+      "title": "Chelsea Gallery Hop Flow",
+      "parent_hash": "c7130f6268113bff0659f751a00892e6",
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "recsGeXZOvUFQ1jDF",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/rec5rWGZ6TuLtLu44/0.jpg",
+          "drive_file_id": "1y4Wji8u-lA9xF2JQf1TrUJmlcrpXTgnb",
+          "asset_family_key": "recnJMMmw6Pz3vnJT",
+          "row_hash": "a23b7e5881ea8b90ccdb68ac7258a6b3",
+          "asset_name": "Chelsea---New-York-4__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "recHcO1PGxOzmfWty",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/rec5rWGZ6TuLtLu44/1.jpg",
+          "drive_file_id": "1Ht10KTUWClMpTLm0EA1UHDQjch3rYuxu",
+          "asset_family_key": "recWIngLltrUscYuF",
+          "row_hash": "b64f389ce3bdfeff16d5f5790654bbdb",
+          "asset_name": "Chelsea---New-York-3__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "rec7O0GQl9aP8x4Qr",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/rec5rWGZ6TuLtLu44/2.jpg",
+          "drive_file_id": "1UcMo1ZVPf_E6GaMUpLdLoTte03APOaX3",
+          "asset_family_key": "recP1kUkM312iMBJS",
+          "row_hash": "e7e34d16bdafaea29b3116c2913a0ff7",
+          "asset_name": "Chelsea---New-York-2__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "recCRzByxxpa6vwTf",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/rec5rWGZ6TuLtLu44/3.jpg",
+          "drive_file_id": "1pFRHm6317mq8df2Sogk6pHA2Cvj65Zc7",
+          "asset_family_key": "recGLLcl3hRSZiCL5",
+          "row_hash": "70f11628d889bbdaef4cf32361cae0c8",
+          "asset_name": "Chelsea---New-York-1__4x5__fill-crop-v2.jpg"
+        }
+      ]
+    },
+    {
+      "output_number": 10427,
+      "record_id": "recqpfjbIQQrRZ4ZO",
+      "platform": "Facebook",
+      "title": "Chelsea Gallery Hop Flow",
+      "parent_hash": "f6d39db5f269b9c6e2fb823eb4099c1a",
+      "slides": [
+        {
+          "slide": 1,
+          "slide_id": "rec0NYmjChS6w2l6B",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recqpfjbIQQrRZ4ZO/0.jpg",
+          "drive_file_id": "1y4Wji8u-lA9xF2JQf1TrUJmlcrpXTgnb",
+          "asset_family_key": "recnJMMmw6Pz3vnJT",
+          "row_hash": "2d9bf1f791f5de7853ea4012727431f5",
+          "asset_name": "Chelsea---New-York-4__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 2,
+          "slide_id": "recfqd231dSwJ2Xj3",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recqpfjbIQQrRZ4ZO/1.jpg",
+          "drive_file_id": "1Ht10KTUWClMpTLm0EA1UHDQjch3rYuxu",
+          "asset_family_key": "recWIngLltrUscYuF",
+          "row_hash": "98c604363a5f92f023b46aaaf8ea4151",
+          "asset_name": "Chelsea---New-York-3__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 3,
+          "slide_id": "recMjQ26jxiEebCpU",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recqpfjbIQQrRZ4ZO/2.jpg",
+          "drive_file_id": "1UcMo1ZVPf_E6GaMUpLdLoTte03APOaX3",
+          "asset_family_key": "recP1kUkM312iMBJS",
+          "row_hash": "ef78280e4b8d076e2cccf4e7b229a0cb",
+          "asset_name": "Chelsea---New-York-2__4x5__fill-crop-v2.jpg"
+        },
+        {
+          "slide": 4,
+          "slide_id": "recFM2fNg4zHH7q5D",
+          "cdn_url": "https://media.chicagoshining.com/studio/previews/lettered/recqpfjbIQQrRZ4ZO/3.jpg",
+          "drive_file_id": "1pFRHm6317mq8df2Sogk6pHA2Cvj65Zc7",
+          "asset_family_key": "recGLLcl3hRSZiCL5",
+          "row_hash": "05243d1ec1ec04c14c9bd630b2d65bb0",
+          "asset_name": "Chelsea---New-York-1__4x5__fill-crop-v2.jpg"
+        }
+      ]
+    }
+  ]
+}

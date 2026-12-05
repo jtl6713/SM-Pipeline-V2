@@ -29,7 +29,7 @@ def test_p0202_search_formula_matches_make():
     assert '{Slide_Voiceover_Status}="Ready"' in SEARCH_FORMULA
     assert "{Deleted From Carousel}=0" in SEARCH_FORMULA
     assert '{Slide_Voiceover_Text}!=""' in SEARCH_FORMULA
-    assert '{Slide_Voice_ID}!=""' in SEARCH_FORMULA
+    assert '{Slide_Voice_ID}!=""' not in SEARCH_FORMULA
     assert '{Studio_Voice_Prep_Request_ID}!=""' in SEARCH_FORMULA
 
 
@@ -41,7 +41,7 @@ def test_p0202_gate_failures():
     assert eligibility_reason(_ready(Slide_Voiceover_Status="Generated")) == "status_not_ready"
     assert eligibility_reason(_ready(**{"Deleted From Carousel": True})) == "deleted"
     assert eligibility_reason(_ready(Slide_Voiceover_Text="")) == "missing_text"
-    assert eligibility_reason(_ready(Slide_Voice_ID="")) == "missing_voice_id"
+    assert eligibility_reason(_ready(Slide_Voice_ID="")) is None
     assert eligibility_reason(_ready(Studio_Voice_Prep_Request_ID="")) == "missing_request_token"
     assert eligibility_reason(_ready(Slide_Voiceover_URL="https://drive.google.com/uc?id=abc")) == "already_has_url"
 

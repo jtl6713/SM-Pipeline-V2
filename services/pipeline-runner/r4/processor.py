@@ -185,6 +185,7 @@ def render_snapshot_identity(output: dict[str, Any]) -> tuple[str, ...]:
         "Output_Filename",
         "Music_URL",
         "Voiceover_URL",
+        "Studio_Story_Voiceover_Receipt_JSON",
         "Voiceover_Render_Volume",
         "Music_Volume",
         "Music_Ducked_Volume",
@@ -310,6 +311,19 @@ def process_one(
             "make_scenario_name": MAKE_SCENARIO_NAME,
         }
 
+    from studio_produce.story_voiceover import needs_story_voiceover, ensure_story_voiceover, StoryVoiceoverError
+    from studio_produce.workload_governor import AdmissionDeferred
+    if needs_story_voiceover(output) and not dry_run:
+        try:
+            output = ensure_story_voiceover(client, output, content_item)
+        except AdmissionDeferred:
+            return {"processed": False, "reason": "waiting_for_story_voiceover", "output_record_id": output["id"]}
+        except StoryVoiceoverError as exc:
+            client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], {
+                "Render_Status": "Blocked",
+                "Remotion_Error_Message": "Studio Story narration integrity guard: "+str(exc),
+            }, typecast=True)
+            return {"processed": False, "reason": "story_voiceover_blocked", "output_record_id": output["id"], "error": str(exc)}
     voiceover_required = voiceover_is_required(output, content_item)
     voiceover_disabled = voiceover_is_disabled(output, content_item)
     vo = "" if voiceover_disabled else voiceover_url(output, content_item)
@@ -405,6 +419,19 @@ def process_one(
     if dry_run:
         preview["render_request"] = payload
         return {"processed": False, "dry_run": True, **preview}
+
+    # The saved receipt points at private R2 authority. Remotion is on the
+    # Windows host and already downloads private media via Runner loopback.
+    # Never send a public media URL, secret header, or inline audio bytes.
+    from studio_produce.story_voiceover import private_story_render_url
+    try:
+        private_voiceover_url = private_story_render_url(output, content_item)
+    except StoryVoiceoverError as exc:
+        return {"processed": False, "reason": "story_voiceover_blocked",
+                "output_record_id": output["id"], "error": str(exc)}
+    if private_voiceover_url:
+        payload["voiceover"]["url"] = private_voiceover_url
+        payload["voiceoverUrl"] = private_voiceover_url
 
     remotion = RemotionClient(render_base)
     # Single Remotion slot: if Chrome is already busy, park this row in the

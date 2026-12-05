@@ -89,7 +89,18 @@ test("Story v3 UI remains dormant while Reel v2 restricts selection", () => {
 function extractNamedFunction(source, name) {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `Missing ${name}`);
-  const brace = source.indexOf("{", start);
+  // Function parameters can destructure an options object. Locate the body
+  // after the balanced argument list, not the first "{" in the signature.
+  let paramsDepth = 0;
+  let brace = -1;
+  for (let i = source.indexOf("(", start); i < source.length; i++) {
+    if (source[i] === "(") paramsDepth++;
+    else if (source[i] === ")") {
+      paramsDepth--;
+      if (paramsDepth === 0) { brace = source.indexOf("{", i + 1); break; }
+    }
+  }
+  assert.ok(brace >= 0, `Missing body for ${name}`);
   let depth = 0;
   for (let i = brace; i < source.length; i++) {
     if (source[i] === "{") depth++;
@@ -229,7 +240,7 @@ test("Factory removes submitted outputs from the checkable Needs Eyes lane immed
 });
 
 test("Factory submitted-output projection covers click, durable queue, reload and Active Approvals", () => {
-  const names = ["factoryActivityRows", "factorySubmittedApprovalIds", "factoryHasHumanReviewAction", "factoryVisibleNeedsEyes"];
+  const names = ["factoryActivityRows", "factorySubmittedApprovalIds", "factoryActiveSubmissionIds", "factoryHasHumanReviewAction", "factoryVisibleNeedsEyes"];
   const sources = names.map(name => extractNamedFunction(js, name)).join("\n");
   const A = "recAAAA1111AAAA11", B = "recBBBB2222BBBB22";
   const C = "recCCCC3333CCCC33", D = "recDDDD4444DDDD44";
@@ -446,7 +457,8 @@ test("Foreground submission has one POST and background retry preserves request 
   assert.match(retry,/JSON.stringify\(plan.payload\)/);
   assert.doesNotMatch(retry,/newFactoryRequestId/);
   assert.match(retry,/\[400, 401, 403, 409, 422\]/);
-  assert.match(js,/const batch = await submitPlan\(\)/);
+  const submit=extractNamedFunction(js,"submitFactoryGlobalApprovalBatches");
+  assert.equal((submit.match(/batch = await submitPlan\(\)/g)||[]).length,1,"one foreground POST per plan");
 });
 
 
@@ -549,6 +561,7 @@ function automaticRecoveryHarness(saved, response) {
     const FACTORY_PENDING_REQUEST_KEY='pending', FACTORY_RECOVERY_PREFIX='recovery.',
       FACTORY_WAITING_SELECTION_KEY='waiting', FACTORY_PENDING_MISSING_GRACE_MS=90000;
     let factoryPendingReconcileAt=0, factoryPendingReconcileRunning=false;
+    let recoverySeq=0; const newFactoryRequestId=()=> 'factory_recovered_'+(++recoverySeq)+'_20261125';
     const $=()=>({options:[]});
     const setBatchSubmissionError=message=>messages.push(message),setStatus=message=>messages.push(message),
       updateFactoryBatchToolbar=()=>{},
@@ -647,18 +660,23 @@ test('lost acceptance response is reconciled without another POST or new request
   await h.reconcilePersistedFactoryPending(true);
   assert.equal(posts,1);assert.equal(h.factoryRecoveryEntries().length,0);
 });
-test('validation errors stay visible and do not become silent automatic POST loops',async()=>{
+test('validation errors stay visible; exact absence retires rejected intent after grace without POST loops',async()=>{
   const saved=savedGlobalEnvelope();let posts=0;
   const h=automaticRecoveryHarness(saved,async(url,options)=>{
     if(options.method==='POST'){posts++;throw Object.assign(Error('Output is held'),{status:409});}
     return {ok:true,exact_request_id:saved.batches[0].request_id,batches:[]};
   });
   await h.reconcilePersistedFactoryPending(true);
-  await h.reconcilePersistedFactoryPending(true);
   const row=h.factoryRecoveryEntries()[0];
   assert.equal(posts,1);assert.equal(row.saved.retry_blocked,true);
   assert.equal(row.saved.last_error,'Output is held');
   assert.ok(h.messages.some(message=>message?.includes('Output is held')), 'actual blocker must be displayed, not swallowed');
+  await h.reconcilePersistedFactoryPending(true);
+  assert.equal(posts,1);
+  assert.equal(h.factoryRecoveryEntries().length,0);
+  assert.equal(h.state.selectedOutputs.has('recExistingA'),false);
+  assert.deepEqual(h.submitted,[]);
+  assert.ok(h.messages.some(message=>String(message||'').includes('no accepted request')));
 });
 test('past_review recovery is dropped so a new Ready-for-Review selection can submit',async()=>{
   const saved=savedGlobalEnvelope();let posts=0;
@@ -738,4 +756,143 @@ test('submitted approvals stay outside Needs Eyes even with a stale Ready-for-Re
   const gone={...card,output_status:'Approved for Publishing'};
   state.desk.lanes.needs_eyes=[gone];
   assert.deepEqual(ready(true).map(row=>row.id),[]);
+});
+
+test("19 across three profiles: rejection of first 16 does not suppress remaining three",async()=>{
+  const storage=new Map(), posts=[], errors=[];
+  const localStorage={get length(){return storage.size;},key:i=>[...storage.keys()][i],getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const cards=[...Array.from({length:13},(_,i)=>({id:"recLA"+i,profile_id:"recLA",output_id:i+1})),
+    ...Array.from({length:4},(_,i)=>({id:"recCHI"+i,profile_id:"recCHI"})),
+    ...Array.from({length:2},(_,i)=>({id:"recNY"+i,profile_id:"recNY"}))];
+  const state={batchGlobal:{max_total:20,max_per_profile:10},selectedOutputs:new Set(cards.map(c=>c.id)),desk:null,submittingBatch:false};
+  const source=["planFactoryApprovalBatches","pendingFactoryApproval","factoryRecoveryEntries","archiveFactoryPending",
+    "factoryRejectedOutputId","submitFactoryGlobalApprovalBatches"].map(n=>
+      (n==="submitFactoryGlobalApprovalBatches"?"async ":"")+extractNamedFunction(js,n)).join("\n");
+  const build=new Function("localStorage","state","fetchJson","errors",`
+    const FACTORY_PENDING_REQUEST_KEY="pending",FACTORY_RECOVERY_PREFIX="recovery.",FACTORY_LAST_BATCH_KEY="last";
+    let sequence=0;
+    const newFactoryRequestId=()=>"request_2959_"+(++sequence);
+    const setBatchSubmissionError=m=>{if(m)errors.push(m);};
+    const setStatus=()=>{},updateFactoryBatchToolbar=()=>{},rememberFactoryAccepted=()=>{},
+      saveFactorySelection=()=>{},rememberFactoryGroupRequest=()=>{},renderFactoryBatchActivity=()=>{},
+      factoryBatchMergeAcceptedActivity=()=>({}),closeFactoryPreview=()=>{},
+      factoryMarkSubmissionUnconfirmed=()=>{},refreshFactoryAcceptedReceipt=async()=>{},
+      refreshFactoryBatchActivity=async()=>{},reconcilePersistedFactoryPending=async()=>{};
+    ${source}
+    return submitFactoryGlobalApprovalBatches;
+  `);
+  const run=build(localStorage,state,async(url,opts)=>{
+    const body=JSON.parse(opts.body);posts.push(body);
+    assert.ok(storage.has("recovery."+body.request_id),"persist exact plan before POST");
+    if(posts.length===1)throw Object.assign(Error("Output #1: creative discrepancy. No new batch was accepted."),{status:409});
+    return {accepted:true,job_id:"fg_"+body.request_id,items:body.record_ids.map(id=>({id}))};
+  },errors);
+  await run(cards);
+  assert.deepEqual(posts.map(p=>p.record_ids.length),[16,3]);
+  assert.equal(new Set(posts.flatMap(p=>p.record_ids)).size,19);
+  const pending=[...storage.entries()].filter(([k])=>k.startsWith("recovery.")).map(([,v])=>JSON.parse(v));
+  assert.equal(pending.length,1);
+  assert.equal(pending[0].batches[0].request_id,posts[0].request_id);
+  assert.equal(pending[0].retry_blocked,true);
+  assert.equal(pending[0].ids.length,16);
+  assert.ok(errors.some(e=>e.includes("Confirmed 3 of 19")&&e.includes("creative discrepancy")));
+});
+test("legacy shared rejection is scoped only to an exactly identified plan",()=>{
+  const first=savedGlobalEnvelope();
+  first.batches[0].payload.items[0].output_id=11187;
+  const second={request_id:"request_2959_second",ids:["recNewChicago"],payload:{
+    action:"start_group",request_id:"request_2959_second",record_ids:["recNewChicago"],
+    items:[{id:"recNewChicago",output_id:10854}]}};
+  const saved={...first,ids:[...first.ids,...second.ids],batches:[...first.batches,second],
+    last_error:"Output #11187: Story duration differs. No new batch was accepted.",retry_blocked:true};
+  const h=automaticRecoveryHarness(saved,async()=>{throw Error("not required");});
+  h.archiveFactoryPending();
+  const entries=h.factoryRecoveryEntries().map(e=>e.saved);
+  assert.equal(entries.length,2);
+  assert.equal(entries.find(e=>e.ids.includes("recExistingA")).retry_blocked,true);
+  assert.equal(entries.find(e=>e.ids.includes("recNewChicago")).retry_blocked,undefined);
+});
+
+test("already archived legacy multi-plan envelope migrates without replacing backend identities",()=>{
+  const first=savedGlobalEnvelope();
+  first.batches[0].payload.items[0].output_id=11187;
+  const next={request_id:"request_2959_archived_other",ids:["recNewChicago"],payload:{
+    action:"start_group",request_id:"request_2959_archived_other",record_ids:["recNewChicago"],
+    items:[{id:"recNewChicago",output_id:10854}]}};
+  const legacy={...first,ids:[...first.ids,...next.ids],batches:[...first.batches,next],
+    retry_blocked:true,last_error:"Output #11187: Story duration differs. No new batch was accepted."};
+  const h=automaticRecoveryHarness(null,async()=>{throw Error("not required");});
+  h.store.set("recovery."+first.batches[0].request_id,JSON.stringify(legacy));
+  h.archiveFactoryPending();
+  assert.equal(h.factoryRecoveryEntries().length,2);
+  h.archiveFactoryPending();
+  const rows=h.factoryRecoveryEntries().map(e=>e.saved);
+  assert.equal(rows.length,2);
+  assert.equal(rows.find(e=>e.ids.includes("recExistingA")).retry_blocked,true);
+  assert.equal(rows.find(e=>e.ids.includes("recNewChicago")).retry_blocked,undefined);
+});
+
+test('creative-only veto recovers unchanged original intent using exact canonical version',async()=>{
+  const saved=savedGlobalEnvelope(), plan=saved.batches[0], posts=[];
+  saved.retry_blocked=true;
+  saved.last_error='Output #11187: Story render duration differs from its planned package. No new batch was accepted.';
+  plan.payload.items[0].output_id=11187;
+  const version=new Date(saved.saved_ms-1000).toISOString();
+  const h=automaticRecoveryHarness(saved,async(url,options)=>{
+    if(options.method!=='POST')return {ok:true,exact_request_id:plan.request_id,batches:[]};
+    const body=JSON.parse(options.body);posts.push(body);
+    if(body.action==='validate_group')return {accepted:false,read_only:true,preflight_valid:true,
+      request_id:plan.request_id,records:[{id:saved.ids[0],profile_id:'recChicago',output_id:11187,
+        review_updated_at:version,requires_current_approval:true}]};
+    return {accepted:true,items:body.record_ids.map(id=>({id}))};
+  });
+  await h.reconcilePersistedFactoryPending(true);
+  assert.deepEqual(posts.map(p=>p.action),['validate_group','start_group']);
+  assert.equal(posts[1].request_id,plan.request_id);
+  assert.deepEqual(posts[1].record_ids,saved.ids);
+  assert.equal(posts[1].items[0].expected_review_updated_at,version);
+  assert.equal(h.factoryRecoveryEntries().length,0);
+});
+test('creative-only recovery never replays a changed review or an unversioned response',async()=>{
+  for(const changed of [true,false]){
+    const saved=savedGlobalEnvelope(),plan=saved.batches[0],posts=[];
+    saved.retry_blocked=true;
+    saved.last_error='Output #11187: Story render duration differs from its planned package. No new batch was accepted.';
+    plan.payload.items[0].output_id=11187;
+    const h=automaticRecoveryHarness(saved,async(url,options)=>{
+      if(options.method!=='POST')return {ok:true,exact_request_id:plan.request_id,batches:[]};
+      const body=JSON.parse(options.body);posts.push(body);
+      assert.equal(body.action,'validate_group');
+      return {accepted:false,read_only:true,preflight_valid:true,request_id:plan.request_id,
+        records:[{id:saved.ids[0],profile_id:'recChicago',output_id:11187,
+          review_updated_at:changed?new Date(saved.saved_ms+1000).toISOString():null,requires_current_approval:true}]};
+    });
+    await h.reconcilePersistedFactoryPending(true);
+    assert.equal(posts.length,1);
+    assert.equal(h.factoryRecoveryEntries().length,changed?0:1);
+  }
+});
+test('one definitive rejected member cannot discard unaffected original approvals',async()=>{
+  const saved=savedGlobalEnvelope(),plan=saved.batches[0],posts=[];
+  saved.ids.push('recNewChicago');plan.payload.record_ids=saved.ids;plan.ids=saved.ids;
+  plan.payload.items[0].output_id=11187;
+  plan.payload.items.push({id:'recNewChicago',output_id:10854,profile_id:'recChicago'});
+  saved.retry_blocked=true;
+  saved.last_error='Output #11187: missing technical media. No new batch was accepted.';
+  const h=automaticRecoveryHarness(saved,async(url,options)=>{
+    if(options.method!=='POST')return {ok:true,exact_request_id:new URL(url,'https://example.test').searchParams.get('request_id'),batches:[]};
+    const body=JSON.parse(options.body);posts.push(body);
+    if(body.action==='validate_group')return {accepted:false,read_only:true,preflight_valid:true,
+      request_id:body.request_id,records:[{id:'recNewChicago',output_id:10854,profile_id:'recChicago',
+        review_updated_at:new Date(saved.saved_ms-1000).toISOString(),requires_current_approval:true}]};
+    return {accepted:true,items:body.record_ids.map(id=>({id}))};
+  });
+  h.state.selectedOutputs.clear();
+  await h.reconcilePersistedFactoryPending(true);
+  await h.reconcilePersistedFactoryPending(true);
+  assert.deepEqual(posts.map(p=>p.action),['validate_group','start_group']);
+  assert.ok(posts.every(p=>p.request_id!==plan.request_id));
+  assert.deepEqual(posts[1].record_ids,['recNewChicago']);
+  assert.ok(posts[1].items[0].expected_review_updated_at);
+  assert.equal(h.factoryRecoveryEntries().length,0);
 });

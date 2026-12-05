@@ -1,0 +1,29 @@
+2026-12-05 02:40Z — #3096 renew exact Home outputs #5724/#5727/#5729/#5730 after protected 47468828256/job145512200742 no fence/ledger/active/quarantine and immutable old proof archive via existing CAS. All four independently read back, dates/approvals untouched. Existing bounded rolling full media qualification and atomic MAE only; no new guard or publication authority.
+2026-12-05 UTC — #3096 qualify #10889 after original four-slide and selection manifest restoration #3882/#3884 (0faa8b70094ecfe8d6e7d62238db877c6dc21216). Existing bounded rolling qualification and fenced atomic MAE only; no publication guard changes.
+2026-12-05 UTC — #3096 qualify #11119 after original four-slide restoration #3878 (822090fa94f0eb2cb9bb577fb03c5dc0e2ce441b) and fresh proof #3880. Existing bounded rolling qualification and fenced atomic MAE only; no publication guard changes.
+2026-12-05 UTC — #3096 qualify #11073 after exact original approved four-slide restoration #3876 (a616eb332f849b9e93e5405e3a2463aff91e0663). Existing bounded rolling media qualification and fenced atomic MAE only; no publication guard changes.
+2026-12-04/05 UTC — #3096 qualify #10952 after exact original approved four-slide restoration #3873 (a1ff69215acfa8c9d201dc55a62020fb00ff5dc5). Existing bounded rolling media qualification and fenced atomic MAE only; no publication guard changes.
+2026-12-04 UTC — #3096 qualify restored #11118 following exact four original approved slide associations applied and verified from #3871 (e151bacc59d5749d459adbf8f1118caa9098853c). Existing bounded rolling media qualification, normal atomic MAE only, no guard changes or provider dispatch authorization.
+2026-12-03 #3096: run next bounded rolling overdue qualification following nine verified canonical publications and three committed future bookings; preserve existing media/approval/operation guards and recent-overdue rotation. No new authorization or workflow expansion.
+2026-11-30 #3466: run bounded TikTok rolling overdue media qualification (evidence only).
+2026-11-30 #3466: qualify next TikTok backlog batch, exact pre-init skip evidence only.
+2026-11-30 #3096: run bounded all-platform rolling overdue qualification under existing exact media and provider guards.
+2026-11-30 #3096: second all-platform bounded recovery batch following 46 verified MAE commits; newly overdue inventory only.
+2026-11-30 #3096: third protected all-platform recovery batch; prior 50 evaluated, 19 qualified, next rotated inventory includes untested overdue outputs.
+2026-11-30 #3096: drain remaining rotated candidate inventory after 22 verified second/third batch reservations; unchanged protected guards.
+
+2026-12-01 UTC: #3096 qualify four original Meta galleries with 20 verified restored links (#3515 30de24e259592616f381d529a1eea8c0ef40f280); full independent media/history qualification, normal atomic MAE only, no blind provider send or fence bypass.
+
+2026-12-01 UTC — #3096 reserve up to ten of existing fifty evidence checks for newly missed approved slots; four newly overdue legacy videos #6087/#6517/#6533/#6660 have reached the 20 minute grace cutoff. Remaining budget continues archive rotation. No change to proof, retry, fence, publication or MAE admission rules.
+
+2026-12-01 UTC 03:23 — #3096 new evening overdue arrivals #9697/#9698/#1780/#6091/#6537. Existing full guarded qualification; no publish or retry overrides. Current user Home baseline 60.
+
+2026-12-01 UTC — #3096 qualify #11196 exact released original Story with retry disabled. SQL exact scope applied and verified; independently decode/check original bytes and existing receipt/hold history. No schedule/provider writes by qualification.
+
+2026-12-01 UTC 03:45 — #3096 qualify newly missed #11287 after existing 20-minute grace; same original media and authorization checks; no provider actions.
+
+2026-12-01 12:52Z #3096 fresh Home61, 22 morning-dated overdue arrivals; run reviewed rolling qualification with expanded recent priority and unchanged 50-output total limit. No direct schedule/provider writes.
+
+2026-12-01 15:45Z — #3096 rerun protected rolling qualification for six newly missed morning slots #6274/#6278/#6453/#6511/#6553/#6557 and other eligible candidates. Last Home 48, six October-approved rows no current attempt or saved publication receipt, still overdue at 15:44Z. Existing 50-output inspection budget, owner policy, original media/ownership/quality/local provider reconciliation, exact CAS and live durable MAE fences unchanged. No direct schedule edits or provider calls.
+
+2026-12-02 UTC — #3096 qualify #5769/#7843/#7868 after confirmed production binding at 06:56:32Z, prior 06:48Z duration failures predate corrections. Preserve all existing qualification/first-send fencing and atomic MAE rules. Owner approval7336955093; deploy46827088755 success.

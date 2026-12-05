@@ -386,6 +386,7 @@ export function factoryCardFromRow(row, { lane = null, inPile = false } = {}) {
     creative_qa_hold: row.creative_qa_hold === true,
     creative_qa_reason: row.creative_qa_hold === true ? (row.creative_qa_reason || null) : null,
     candidate_gallery_review: row.candidate_gallery_review === true,
+    review_resolve_available: row.review_resolve_available === true,
     meta_repair_required: row.meta_repair_required === true,
     meta_repair_reason: row.meta_repair_required === true ? (row.meta_repair_reason || "Studio recovery") : null,
     meta_repair_next_step: row.meta_repair_required === true ? (row.meta_repair_next_step || "Studio must inspect the exact record before proceeding.") : null,
@@ -414,6 +415,12 @@ export function factoryCardFromRow(row, { lane = null, inPile = false } = {}) {
     can_publish: (row.creative_qa_hold === true || row.protected_media_rework === true || row.meta_repair_required === true) ? false : undefined,
     output_status: row.output_status || null,
     review_status: row.review_status || null,
+    // #2371: Preserve canonical publication status in the authenticated
+    // Factory card. Browser historical-approval reconciliation requires the
+    // EXACT "Not Ready" status when a corrected image output re-enters review.
+    // Omitting it hid #10855/#10856 while their #10858 video sibling appeared.
+    // Do not infer the value from a prior receipt or review status.
+    publish_status: row.publish_status || null,
     review_package_ready: (row.creative_qa_hold === true || row.protected_media_rework === true || row.meta_repair_required === true) ? false : row.review_package_ready !== false,
     review_package_readiness: row.review_package_readiness || null,
     review_package_missing: row.review_package_missing || [],
@@ -472,6 +479,13 @@ export function partitionFactoryLanes(rows, controls = null, { ideaCandidates = 
 
   for (const pinned of desk.needs_assets) {
     const source = byId.get(pinned.id) || pinned;
+    // A former R2 asset-repair pin must not take precedence over a CURRENT,
+    // canonical, package-ready RFR output. Otherwise it is marked "claimed"
+    // here and disappears entirely from Needs Eyes, even while its video
+    // siblings appear in the same content group (#2371, #10855/#10856).
+    // Keep unresolved pins in the working pile; do not change their record,
+    // review, publishing hold, or approval flags.
+    if (source.kind === "output" && isReadyForReview(source)) continue;
     const card = factoryCardFromRow({
       ...source,
       kind: source.kind || pinned.kind,

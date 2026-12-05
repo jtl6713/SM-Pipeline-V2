@@ -133,7 +133,10 @@ test("review audio defaults use sixty percent of the previous mix", () => {
 });
 
 test("Manage Idea attaches both library photos and clips", () => {
-  assert.match(html, /id="configureProductionButton">Add new media</);
+  assert.match(html, /id="configureProductionButton">Open Production</);
+  assert.match(html, /id="ideaDirectUploadLabel">Add new media \/ Upload photos</);
+  assert.match(app, /candidate_media_selection:\[\.\.\.ideaLibrarySelected\]/);
+  assert.match(app, /candidate_media_only!==true/);
   assert.match(html, /Search library photos and clips/);
   assert.match(app, /params\.set\("include", "video"\)/);
   assert.match(app, /allow_video: true/);

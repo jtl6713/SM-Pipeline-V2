@@ -7,8 +7,8 @@ import {
   factoryBatchCronSelectJobs, factoryBatchListGlobal, factoryBatchNeedsAttention,
   factoryBatchBuild, factoryBatchQualitySignals, factoryBatchMarkRemoved,
   factoryBatchMarkExceptionRouted, factoryBatchFailureRouted, factoryBatchRetryEligible,
-  factoryBatchRetryTransientOnce, factoryBatchMarkAlreadySatisfied,
-  factoryBatchItemProgress,
+  factoryBatchRetryTransientOnce, factoryBatchMarkAlreadySatisfied, factoryBatchRetryOriginalIntentOnce,
+  factoryBatchItemProgress, factoryBatchActiveIndexProfiles, factoryBatchActiveIndexCandidates, factoryBatchIndexRemember,
   factoryBatchReconcileSupabaseApprovalReceipts, factoryBatchCronReceiptCandidates,
 } from "./factory-approval-queue.mjs";
 
@@ -51,7 +51,8 @@ test("20 requests survive browser close, process via two independent workers, an
   assert.equal(first.already_submitted, false);
   const retrySubmit = await factoryBatchEnqueue(bucket, opts);
   assert.equal(retrySubmit.already_submitted, true);
-  assert.equal(bucket.objects.size, 1);
+  assert.equal([...bucket.objects.keys()].filter(key => key.includes("/jobs/")).length, 1);
+  assert.equal((await factoryBatchActiveIndexCandidates(bucket, profileId)).candidates.length, 1);
   let committed = 0;
   const approve = async () => { committed++; };
   const workerA = await factoryBatchDrain(bucket, { profileId, requestId, approve, maxItems: 8, makeOwner: () => "worker-a" });
@@ -904,4 +905,216 @@ test("#2618: exact submitter persists on Factory batch and cannot be rewritten o
   assert.equal(retry.job.submitted_by, "recAuthUser123456");
   const legacy = factoryBatchBuild({...opts, requestId:"new_legacy_batch_id"});
   assert.equal(legacy.submitted_by, null);
+});
+
+test("#2915 original intent retry is exact, bounded and preserves terminal error evidence",async()=>{
+ const bucket=new FakeR2();
+ await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,2),submittedBy:"recAuthUser123456"});
+ const message="Native gallery final approval requires a new authenticated Factory submitter and request AFTER the owner hold release";
+ await factoryBatchDrain(bucket,{profileId,requestId,approve:async(id)=>{if(id===records[0].id)throw Error(message);}});
+ const retry={profileId,requestId,recordId:records[0].id,outputId:records[0].output_id};
+ const denied=await factoryBatchRetryOriginalIntentOnce(bucket,{...retry,verifyOriginalIntent:async()=>false});
+ assert.equal(denied.items[0].status,"failed");
+ const allowed=await factoryBatchRetryOriginalIntentOnce(bucket,{...retry,verifyOriginalIntent:async()=>true});
+ assert.equal(allowed.items[0].status,"pending");
+ assert.equal(allowed.items[0].auto_retry_count,1);
+ assert.equal(allowed.items[0].failure_history.at(-1).error,message);
+ assert.equal(allowed.items[1].status,"approved");
+ assert.equal(allowed.submitted_by,"recAuthUser123456");
+ await factoryBatchDrain(bucket,{profileId,requestId,approve:async()=>{throw Error(message);}});
+ const again=await factoryBatchRetryOriginalIntentOnce(bucket,{...retry,verifyOriginalIntent:async()=>true});
+ assert.equal(again.items[0].status,"failed");
+ assert.equal(again.items[0].auto_retry_count,1);
+});
+
+test("#2915 Union Station legacy failed item missing output number recovers only after authoritative confirmation",async()=>{
+ const bucket=new FakeR2(), recordId="rechlV1l1L3vKhiFA", outputId=10735;
+ await factoryBatchEnqueue(bucket,{...opts,records:[{id:recordId,platform:"YouTube",format:"Short"}]});
+ await factoryBatchDrain(bucket,{profileId,requestId,approve:async()=>{throw Error("Output approval already in progress; check its current status before retrying");}});
+ const base={profileId,requestId,recordId,outputId,allowMissingOutputId:true};
+ await assert.rejects(factoryBatchMarkAlreadySatisfied(bucket,{...base,verifySatisfied:async()=>false}),/not verified/);
+ assert.equal((await factoryBatchRead(bucket,profileId,requestId)).items[0].output_id,null);
+ const result=await factoryBatchMarkAlreadySatisfied(bucket,{...base,verifySatisfied:async(id,n)=>id===recordId&&n===outputId});
+ assert.equal(result.items[0].output_id,10735);
+ assert.equal(result.items[0].status,"already_satisfied");
+ assert.equal(result.items[0].previous_output_id,null);
+ assert.equal(result.items[0].output_id_recovered_from_authority,true);
+ assert.match(result.items[0].previous_failure_error,/already in progress/);
+});
+test("#2915 missing-number recovery cannot overwrite a different numeric identity",async()=>{
+ const bucket=new FakeR2(), recordId="rechlV1l1L3vKhiFA";
+ await factoryBatchEnqueue(bucket,{...opts,records:[{id:recordId,output_id:10736}]});
+ await factoryBatchDrain(bucket,{profileId,requestId,approve:async()=>{throw Error("blocked");}});
+ await assert.rejects(factoryBatchMarkAlreadySatisfied(bucket,{profileId,requestId,recordId,
+ outputId:10735,allowMissingOutputId:true,verifySatisfied:async()=>true}),/number mismatch/);
+});
+
+
+test("#2959 three budget slices 4/4/1 preserve exactly-once output attempts and immediate eligibility", async () => {
+  const bucket = new FakeR2();
+  let clock = Date.parse("2026-11-24T21:32:00Z");
+  await factoryBatchEnqueue(bucket, { ...opts, records: records.slice(0, 9), now: new Date(clock).toISOString() });
+  const attempts = [];
+  const slices = [];
+  for (let slice = 0; slice < 3; slice++) {
+    const result = await factoryBatchDrain(bucket, {
+      profileId, requestId, now: () => clock, maxItems: 25, maxElapsedMs: 20000,
+      makeOwner: () => "worker-" + slice,
+      approve: async id => { attempts.push(id); clock += 5500; },
+    });
+    assert.equal(result.claimed, true);
+    slices.push(result.processed);
+    const next = factoryBatchCronSelectJobs([{ profileId, requestId, job: result.job }], { nowMs: clock });
+    assert.equal(next.length, slice === 2 ? 0 : 1);
+    // A subsequent immediate claim must succeed; no cron advance needed.
+  }
+  assert.deepEqual(slices, [4, 4, 1]);
+  assert.equal(new Set(attempts).size, 9);
+  assert.equal(attempts.length, 9);
+  const job = await factoryBatchRead(bucket, profileId, requestId);
+  assert.equal(job.status, "completed");
+  assert.ok(job.items.every(i => i.total_attempts === 1 && i.status === "approved"));
+});
+
+
+test("#2959 active index discovers exact retry and pending tail without historical listing", async () => {
+  const bucket = new FakeR2();
+  const old = "factory_index_old_history", live = "factory_index_active_tail";
+  await factoryBatchEnqueue(bucket, { ...opts, requestId: old, records: records.slice(0,1) });
+  await factoryBatchDrain(bucket, { profileId, requestId: old, approve: async () => { throw Error("blocked"); } });
+  await factoryBatchEnqueue(bucket, { ...opts, requestId: live, records: records.slice(1,3) });
+  await factoryBatchDrain(bucket, { profileId, requestId: live, approve: async () => {}, maxItems: 1 });
+  assert.deepEqual((await factoryBatchActiveIndexProfiles(bucket)).profileIds, [profileId]);
+  bucket.list = async () => { throw Error("history unavailable"); };
+  const active = await factoryBatchActiveIndexCandidates(bucket, profileId, { nowMs: Date.now()+360000 });
+  assert.deepEqual(active.candidates.map(x => x.requestId), [live]);
+  assert.equal(active.complete, true);
+  assert.equal(active.candidates[0].job.items.filter(i => i.status === "pending").length, 1);
+  await factoryBatchRetry(bucket, profileId, old);
+  const reopened = await factoryBatchActiveIndexCandidates(bucket, profileId);
+  assert.deepEqual(new Set(reopened.candidates.map(x=>x.requestId)), new Set([old,live]));
+});
+
+test("#2959 orphan index cannot authorize work and future retry stays ineligible", async () => {
+  const bucket = new FakeR2();
+  const orphan = factoryBatchBuild({ ...opts, requestId: "factory_index_orphan_01", records: records.slice(0,1) });
+  await factoryBatchIndexRemember(bucket, orphan, { nowMs: 1 });
+  const retryId = "factory_index_future_01";
+  await factoryBatchEnqueue(bucket, { ...opts, requestId: retryId, records: records.slice(1,2) });
+  await factoryBatchDrain(bucket, {
+    profileId, requestId: retryId, now: () => 100000,
+    approve: async () => { throw Object.assign(Error("timeout"), { status: 503 }); },
+  });
+  const found = await factoryBatchActiveIndexCandidates(bucket, profileId, { nowMs: 100001 });
+  assert.deepEqual(found.candidates.map(x => x.requestId), [retryId]);
+  assert.equal(factoryBatchCronSelectJobs(found.candidates, { nowMs: 100001 }).length, 0);
+  assert.equal(factoryBatchCronSelectJobs(found.candidates, { nowMs: 160001 }).length, 1);
+});
+
+
+test("#2959 output engineering targets are strict, independent, and retry waits are measured separately", () => {
+  const job = factoryBatchBuild({ profileId, requestId:"factory_2959_targets", records: records.slice(0,1), now:"2026-11-24T12:00:00Z" });
+  const item = job.items[0];
+  const e = (state, ms, attempt) => ({state, at:new Date(Date.parse("2026-11-24T12:00:00Z")+ms).toISOString(), attempt});
+  item.timeline = [e("queued",0,0),e("processing",500,1),e("pending",1500,1),e("processing",61500,2),e("review_media_started",61500,2),e("review_media_finished",62500,2),e("mae_occupancy_started",62500,2),e("mae_occupancy_finished",63200,2),e("mae_slot_calculation_started",63200,2),e("mae_slot_calculation_finished",63300,2),e("approved",65500,2)];
+  item.status="approved";
+  const summary=factoryBatchSummary(job);
+  const timing=summary.items[0].timing;
+  assert.equal(timing.durations_ms.retry_wait,60000);
+  assert.equal(timing.durations_ms.worker_processing,5000);
+  assert.equal(timing.engineering_targets.worker_processing.pass,false);
+  assert.equal(timing.engineering_targets.review_media_validation.pass,false);
+  assert.equal(timing.engineering_targets.mae_occupancy_and_slot.pass,true);
+  assert.equal(timing.engineering_targets.supabase_commit_readback.pass,null);
+  assert.equal(summary.timing_report.metrics.worker_processing.engineering_target_miss_count,1);
+});
+
+test("#2959 pending reasons distinguish backoff, active claim, expired claim and unobserved capacity", () => {
+  const now=Date.parse("2026-11-24T12:02:00Z");
+  const job=factoryBatchBuild({profileId,requestId:"factory_2959_pending",records:records.slice(0,2),now:"2026-11-24T12:00:00Z"});
+  const [first,second]=job.items;
+  second.next_attempt_ms=now+10000;
+  assert.equal(factoryBatchItemProgress(first,{nowMs:now}).pending_reason,"awaiting_dispatch_claim_unobserved");
+  assert.equal(factoryBatchItemProgress(first,{nowMs:now,claim:{state:"active"}}).pending_reason,"profile_claim_active");
+  assert.equal(factoryBatchItemProgress(second,{nowMs:now,claim:{state:"expired"}}).pending_reason,"retry_backoff");
+  const signals=factoryBatchQualitySignals(job,now,{state:"expired"}).filter(s=>s.code==="QA-FACTORY-OUTPUT-ELIGIBLE-UNCLAIMED");
+  assert.equal(signals.length,1);
+  assert.equal(signals[0].record_id,first.id);
+  assert.equal(signals[0].safe_auto_recover,false);
+  assert.ok(!factoryBatchQualitySignals(job,now,{state:"active"}).some(s=>s.code==="QA-FACTORY-OUTPUT-ELIGIBLE-UNCLAIMED"));
+});
+
+test("#2959 live phase checkpoints are not duplicated at terminal CAS; legacy reports preserve execution order", async () => {
+  const bucket=new FakeR2(), requestId="factory_2959_phase_order";
+  const base=Date.parse("2026-11-25T00:36:12.033Z");
+  let clock=base;
+  await factoryBatchEnqueue(bucket,{profileId,requestId,records:records.slice(0,1),now:new Date(base).toISOString()});
+  const result=await factoryBatchDrain(bucket,{profileId,requestId,now:()=>clock,
+    approve:async (_id,_job,checkpoint)=>{
+      for(const [state,elapsed] of [["approval_lease_wait_started",10],["validating",20],["canonical_read_started",30],["canonical_read_finished",40],["approving",50],["supabase_commit_started",2311],["supabase_commit_finished",2402],["verifying",2402],["supabase_readback_started",2839],["supabase_readback_finished",2994]]) {
+        clock=base+elapsed;
+        await checkpoint(state);
+      }
+      clock=base+3300;
+      return {};
+    }});
+  assert.equal(result.job.status,"completed");
+  const item=result.job.items[0];
+  for(const state of ["validating","approving","verifying"])
+    assert.equal(item.timeline.filter(e=>e.state===state).length,1);
+  const timing=factoryBatchSummary(result.job).items[0].timing;
+  assert.equal(timing.durations_ms.approving_to_commit_start,2261);
+  assert.equal(timing.durations_ms.supabase_approval_commit,91);
+  assert.equal(timing.durations_ms.verifying_to_readback_start,437);
+  assert.ok(timing.events.slice(1).every(e=>e.since_previous_ms!==null));
+  // Reproduce the duplicate, nonchronological live Getty ledger on read.
+  const live=item.timeline.filter(e=>["validating","approving","verifying"].includes(e.state));
+  item.timeline=[...item.timeline.slice(0,2),...live,...item.timeline.slice(2)];
+  const legacy=factoryBatchSummary(result.job).items[0].timing;
+  assert.deepEqual(legacy,timing);
+});
+
+test("2959: absolute drain deadline prevents even the first late approval and survives a resumed slice",async()=>{
+  const bucket=new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,3)});
+  let clock=1000,calls=0;
+  const approve=async()=>{calls++;clock+=5000;};
+  const expired=await factoryBatchDrain(bucket,{profileId,requestId,now:()=>clock,startDeadlineMs:1000,approve});
+  assert.equal(expired.claimed,false);
+  assert.equal(calls,0);
+  const first=await factoryBatchDrain(bucket,{profileId,requestId,now:()=>clock,startDeadlineMs:7000,approve});
+  assert.equal(first.processed,2);
+  assert.equal(factoryBatchCounts(first.job).pending_count,1);
+  const resumed=await factoryBatchDrain(bucket,{profileId,requestId,now:()=>clock,startDeadlineMs:7000,approve});
+  assert.equal(resumed.claimed,false);
+  assert.equal(calls,2);
+  const independent=await factoryBatchDrain(bucket,{profileId,requestId,now:()=>clock,startDeadlineMs:30000,approve});
+  assert.equal(independent.job.status,"completed");
+  assert.equal(calls,3);
+});
+test("2959: unexpired canonical output mutex waits until exact expiry, not terminal failure or duplicate commit",async()=>{
+  const bucket=new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,2)});
+  let clock=1000;
+  const busy=records[0].id, expiry=900000, commits=[];
+  const first=await factoryBatchDrain(bucket,{profileId,requestId,now:()=>clock,approve:async id=>{
+    if(id===busy)throw Object.assign(Error("Output approval already in progress"),{status:409,code:"OUTPUT_APPROVAL_LOCK_BUSY",retry_at_ms:expiry});
+    commits.push(id);
+  }});
+  assert.equal(first.job.items.find(i=>i.id===busy).status,"pending");
+  assert.equal(first.job.items.find(i=>i.id===busy).next_attempt_ms,expiry+1000);
+  assert.equal(commits.length,1);
+  const early=await factoryBatchDrain(bucket,{profileId,requestId,now:()=>clock,approve:async id=>commits.push(id)});
+  assert.equal(early.processed,0);
+  clock=expiry+1001;
+  const last=await factoryBatchDrain(bucket,{profileId,requestId,now:()=>clock,approve:async id=>commits.push(id)});
+  assert.equal(last.job.status,"completed");
+  assert.equal(new Set(commits).size,2);
+  assert.equal(commits.length,2);
+});
+test("2959: other 409 errors stay terminal, not lock contention",async()=>{
+  const bucket=new FakeR2();
+  await factoryBatchEnqueue(bucket,{...opts,records:records.slice(0,1)});
+  const result=await factoryBatchDrain(bucket,{profileId,requestId,approve:async()=>{throw Object.assign(Error("Fresh review required"),{status:409});}});
+  assert.equal(result.job.items[0].status,"failed");
 });

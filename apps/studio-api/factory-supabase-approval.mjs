@@ -10,7 +10,15 @@ import {
   supabaseRest, airtableShapedOutputFromSupabase,
 } from "./supabase-pipeline-reads.mjs";
 import { evaluateReviewPackage, formalFactoryApprovalReady, verifyReviewImages } from "./review-package-readiness.mjs";
-import { assertSupabaseNativeGalleryPublicationPackage } from "./native-gallery-package-guard.mjs";
+import { ordinaryTikTokPhotoSnapshot } from "./ordinary-tiktok-photo-guard.mjs";
+import {
+  assertSupabaseNativeGalleryPublicationPackage,
+  preflightNycOwnerGalleryApproval,
+  finalizeNycOwnerGalleryOnFactoryClick,
+} from "./native-gallery-package-guard.mjs";
+import { STORY_2915_ID, story2915GenerationValid, story2915NewApprovalValid, story2915HeldRecoveryReceiptValid } from "./story-expired-generation-2915.mjs";
+import { originalIntentCoversGallery } from "./factory-original-intent.mjs";
+import { generatedAudioSource, originalAudioIntentIssue } from "./factory-audio-intent.mjs";
 import { factoryGlobalAcceptsOutput } from "./factory-batch-global-policy.mjs";
 import {
   maeScheduleNextSlot, maeNormalizeTimeZone, maeTimeZoneFromTheme, MAE_SUGGEST_HORIZON_DAYS,
@@ -23,18 +31,41 @@ const RECORD_ID = /^rec[A-Za-z0-9]{14}$/;
 const FACTORY_APPROVAL_SELECT = [
   "id", "airtable_record_id", "output_number",
   "content_item_id", "content_item_airtable_id", "content_profile_id",
-  "platform", "format", "studio_output_type", "platform_output_type",
+  "platform", "format", "studio_output_type", "platform_output_type", "aspect_ratio",
   "output_title", "output_status", "review_status", "publish_status", "publish_method", "render_status",
-  "do_not_publish", "test_run_id", "output_caption", "thumbnail_url",
-  "studio_preview_url", "final_file_url", "selected_clip_count", "selected_assets", "render_clip_list",
+  "do_not_publish", "publish_hold_released_at", "publish_hold_set_at", "publish_hold_reason", "publish_hold_source", "publish_hold_release_actor", "publish_retry_eligible", "test_run_id", "output_caption", "thumbnail_url",
+  "studio_preview_url", "final_file_url", "publish_asset_url", "publish_next_retry_at", "selected_clip_count", "selected_assets", "render_clip_list",
+  "image_count", "assets_ready_count", "image_output_selected", "ig_carousel_status", "fb_publish_status", "ig_carousel_child_count", "ig_carousel_children_ready_count", "fb_image_publish_mode", "fb_resolved_publish_mode", "tiktok_draft_status", "tiktok_9x16_ready_count", "tiktok_draft_type", "asset_aspect_family",
+  "render_total_frames", "asset_set_revision", "studio_effective_voiceover_mode", "studio_effective_background_music_mode",
   "error_messages", "updated_at", "auto_publish_enabled", "scheduled_post_date",
-  "studio_scheduled_at", "youtube_scheduled_publish_at", "published_at", "platform_post_url",
-  "platform_publish_response",
+  "studio_scheduled_at", "youtube_scheduled_publish_at", "youtube_stage", "published_at", "platform_post_url",
+  "platform_publish_response", "platform_publish_response_text",
 ].join(",");
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
-const satisfied = row => ["Approved for Publishing", "Published"].includes(String(row?.output_status || ""))
+const priorApprovalState = row => ["Approved for Publishing", "Published"].includes(String(row?.output_status || ""))
   || String(row?.review_status || "") === "Approved"
   || String(row?.publish_status || "") === "Published";
+// An old approval label alone is not evidence of current completion. Fail
+// closed for contradictory/held/unscheduled states, without reapproving or
+// changing the existing schedule/provider receipt.
+const satisfied = row => {
+  if (row?.output_status === "Published" && row.publish_status === "Published")
+    return Number.isFinite(Date.parse(String(row.published_at || ""))) && Boolean(row.platform_post_url);
+  if (row?.output_status !== "Approved for Publishing" || row.review_status !== "Approved"
+      || !["Ready to Schedule", "Ready to Publish", "Publishing"].includes(row.publish_status)
+      || row.do_not_publish !== false || row.auto_publish_enabled !== true
+      || !Number.isFinite(Date.parse(String(row.scheduled_post_date || "")))) return false;
+  const release = Date.parse(String(row.publish_hold_released_at || ""));
+  const receipt = row.error_messages?.SM_Factory_Supabase_Approval_Receipt;
+  // This receipt records a real prior held review plus a separate owner-directed
+  // reconciliation. The DB hold-release trigger stamps physical release after
+  // the logical reconciliation timestamp; do not mistake that for stale review.
+  if (row.airtable_record_id === STORY_2915_ID && story2915HeldRecoveryReceiptValid(row))
+    return Number.isFinite(release) && Math.abs(release-Date.parse(receipt.approved_at))<5000 &&
+      Date.parse(receipt.scheduled_for)===Date.parse(row.scheduled_post_date);
+  return !Number.isFinite(release) || (Number.isFinite(Date.parse(String(receipt?.approved_at || "")))
+    && Date.parse(receipt.approved_at) >= release);
+};
 const validIds = ids => {
   const unique = [...new Set((ids || []).map(id => String(id || "").trim()))];
   if (!unique.length || unique.length > 20 || unique.some(id => !RECORD_ID.test(id))) {
@@ -62,10 +93,20 @@ export async function factorySupabaseApprovalRows(env, ids) {
   const contentIds = [...new Set(rows.map(row => row.content_item_id).filter(Boolean))];
   const contents = contentIds.length
     ? await supabaseRest(env,
-      "content_items?id=" + listFilter(contentIds) + "&select=id,content_profile_id,airtable_record_id&limit=21")
+      "content_items?id=" + listFilter(contentIds) + "&select=id,content_profile_id,airtable_record_id,voiceover_intent:extras->>Include_Voiceover,music_intent:extras->>Include_Background_Music&limit=21")
     : [];
   if (!Array.isArray(contents)) throw Error("Factory Supabase content ownership unavailable");
   const contentMap = new Map(contents.map(row => [row.id, row]));
+  // One bounded exact link read per batch; native galleries and prior approvals do not use it.
+  const audioSources = new Map(rows.map(row => [row.airtable_record_id, generatedAudioSource(row)]));
+  const audioLinkIds = [...new Set([...audioSources.values()].filter(Boolean).map(d=>d.production_request_output_record_id))];
+  const audioLinks = audioLinkIds.length ? await supabaseRest(env,
+    "production_request_outputs?airtable_record_id=" + listFilter(audioLinkIds)
+    + "&select=airtable_record_id,production_request_airtable_id,content_item_id,platform_output_id,platform,output_type,effective_resolution&limit=21") : [];
+  if (!Array.isArray(audioLinks) || audioLinks.length > audioLinkIds.length
+      || new Set(audioLinks.map(l=>l.airtable_record_id)).size!==audioLinks.length)
+    throw Error("Factory original audio instructions unavailable or ambiguous");
+  const audioLinkMap = new Map(audioLinks.map(l=>[l.airtable_record_id,l]));
   const profileUuids = [...new Set(rows.flatMap(row => [
     row.content_profile_id, contentMap.get(row.content_item_id)?.content_profile_id,
   ]).filter(Boolean))];
@@ -106,12 +147,132 @@ export async function factorySupabaseApprovalRows(env, ids) {
         ? row.selected_assets : JSON.stringify(row.selected_assets);
     }
     result.set(id, { row, record, profileId, profileUuid: direct || linked,
-      profileTimeZone: profileZones.get(direct || linked) });
+      profileTimeZone: profileZones.get(direct || linked),
+      originalAudioIssue: originalAudioIntentIssue(row,content,
+        audioLinkMap.get(audioSources.get(id)?.production_request_output_record_id),audioSources.get(id)) });
   }
   return result;
 }
 
-export function factorySupabaseApprovalDisposition(entry, policy = null, pilotRollout = null) {
+// #3096: already-approved reservations need the current exact output and
+// ownership, not a second creative/audio approval. Read all three in one
+// canonical PostgreSQL snapshot, retaining the complete exact CAS projection.
+// Explicit FK hints are intentional; an ambiguous or missing relationship
+// fails closed. No occupancy/result caching and no fallback after mutation.
+export async function factorySupabaseReservationRows(env, ids, { rest = (query) => supabaseRest(env,query) } = {}) {
+  if (env.STUDIO_3096_MAE_JOINED_READ_DISABLED === "true")
+    return factorySupabaseApprovalRows(env, ids);
+  const unique = validIds(ids);
+  const profileFields = "id,airtable_record_id,market_name,platform_setup";
+  const select = FACTORY_APPROVAL_SELECT
+    + ",reservation_content:content_items!platform_outputs_content_item_id_fkey(id,airtable_record_id,content_profile_id,reservation_profile:content_profiles!content_items_content_profile_id_fkey("+profileFields+"))"
+    + ",reservation_direct_profile:content_profiles!platform_outputs_content_profile_id_fkey("+profileFields+")";
+  const rows = await rest("platform_outputs?airtable_record_id="+listFilter(unique)+"&select="+select+"&limit=21");
+  if (!Array.isArray(rows) || rows.length !== unique.length)
+    throw Error("MAE canonical output selection missing or ambiguous");
+  const result = new Map();
+  const object = value => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+  const zoneOf = profile => maeNormalizeTimeZone(
+    profile.platform_setup?.Timezone || profile.platform_setup?.timezone || maeTimeZoneFromTheme(profile.market_name));
+  for (const joined of rows) {
+    if (!object(joined)) throw Error("MAE canonical output projection invalid");
+    const {reservation_content:content,reservation_direct_profile:directProfile,...row} = joined;
+    const id = row.airtable_record_id;
+    if (!unique.includes(id) || result.has(id)) throw Error("MAE canonical output identity ambiguous");
+    if (row.content_item_id
+        ? !object(content) || content.id !== row.content_item_id
+        : content != null)
+      throw Error("MAE canonical Content Item identity missing or mismatched");
+    const direct = row.content_profile_id, linked = content?.content_profile_id;
+    if (direct && linked && direct !== linked)
+      throw Error("MAE canonical output and Content Item profile mismatch");
+    const linkedProfile = content?.reservation_profile;
+    if (direct ? !object(directProfile) || directProfile.id !== direct : directProfile != null)
+      throw Error("MAE canonical direct profile identity missing or mismatched");
+    if (linked ? !object(linkedProfile) || linkedProfile.id !== linked : linkedProfile != null)
+      throw Error("MAE canonical linked profile identity missing or mismatched");
+    if (direct && linked && (directProfile.airtable_record_id !== linkedProfile.airtable_record_id || zoneOf(directProfile) !== zoneOf(linkedProfile)))
+      throw Error("MAE canonical profile projection disagrees");
+    const profileUuid = direct || linked, profile = directProfile || linkedProfile;
+    if (!UUID.test(String(profileUuid || "")) || !RECORD_ID.test(String(profile?.airtable_record_id || "")))
+      throw Error("MAE canonical profile ownership unverified");
+    if (row.content_item_airtable_id && content?.airtable_record_id && row.content_item_airtable_id !== content.airtable_record_id)
+      throw Error("MAE canonical Content Item external identity mismatch");
+    const profileId = profile.airtable_record_id;
+    const record = airtableShapedOutputFromSupabase({
+      ...row, content_profile_airtable_id:profileId,
+      content_item_airtable_id:row.content_item_airtable_id || content?.airtable_record_id || null,
+    });
+    if (row.selected_assets != null)
+      record.fields.Selected_Assets_JSON = typeof row.selected_assets === "string" ? row.selected_assets : JSON.stringify(row.selected_assets);
+    result.set(id,{row,record,profileId,profileUuid,profileTimeZone:zoneOf(profile)});
+  }
+  return result;
+}
+
+export function encodedMediaReviewIssue(row, { allowPlannedDurationDifference = false } = {}) {
+  const type = String(row?.studio_output_type || row?.format || "").toLowerCase();
+  const expected = Number(row?.selected_assets?.target_total_frames);
+  const frames = Number(row?.render_total_frames);
+  if (!allowPlannedDurationDifference && type === "story" && expected > 0 && frames > 0 && frames !== expected)
+    return "Story render duration differs from its planned package; rebuild before approval";
+  const raw = row?.error_messages?.Studio_Media_Contract_Receipt_JSON;
+  // Historic rows without a receipt retain their old eligibility rules; the
+  // new R5 path verifies bytes before creating a Ready for Review receipt.
+  if (!raw) return null;
+  let proof;
+  try { proof=typeof raw==="string"?JSON.parse(raw):raw; } catch { return "Encoded media proof invalid"; }
+  if (proof?.version!==1 || !/^[a-f0-9]{64}$/.test(String(proof?.sha256||""))
+      || proof.preview_url!==row.studio_preview_url || !proof.drive_file_id
+      || !String(row.final_file_url||"").includes("/"+proof.drive_file_id+"/")
+      || !proof.encoded || !proof.contract)
+    return "Encoded media proof no longer matches the current preview; re-render before approval";
+  if (frames>0 && Number(proof.contract.frames)!==frames)
+    return "Encoded media proof frame count no longer matches the current render";
+  for (const [mode,key] of [[row.studio_effective_voiceover_mode,"voiceover"],[row.studio_effective_background_music_mode,"music"]]) {
+    if (["Yes","No"].includes(mode) && proof.contract.required_audio?.[key] !== (mode==="Yes"))
+      return "Encoded media proof audio intent no longer matches the current output";
+  }
+  return null;
+}
+
+// The planned creative choices are advisory when a new authenticated human
+// explicitly approves the canonical media snapshot. Never downgrade missing
+// source identity, corrupt/stale encoded evidence, holds or technical gates.
+function factoryCreativeReviewWarnings(entry) {
+  const row = entry?.row;
+  const warnings = [];
+  const planned = Number(row?.selected_assets?.target_total_frames);
+  const actual = Number(row?.render_total_frames);
+  if (String(row?.studio_output_type || row?.format || "").toLowerCase() === "story"
+      && planned > 0 && actual > 0 && planned !== actual)
+    warnings.push("Story planned " + planned + " frames, rendered " + actual + " frames");
+  const audio = String(entry?.originalAudioIssue || "");
+  if (/^Generated video (?:voiceover|background music) differs from original (?:Yes|No) instruction;/.test(audio))
+    warnings.push(audio);
+  return warnings;
+}
+async function factoryCreativeReviewSnapshot(entry) {
+  const row = entry.row;
+  const warnings = factoryCreativeReviewWarnings(entry);
+  if (!warnings.length) return null;
+  // Capture the actual canonical review package, not the expected duration
+  // or a client-provided flag. Legacy assets may have no encoded hash; in
+  // that case this binds the recorded asset references, not the bytes.
+  const identity = JSON.stringify([
+    row.id, row.airtable_record_id, entry.profileId, row.platform,
+    row.studio_output_type || row.format, row.asset_set_revision || null,
+    row.studio_preview_url, row.final_file_url, row.publish_asset_url,
+    row.thumbnail_url, row.output_caption, row.render_total_frames,
+    row.selected_assets, row.render_clip_list,
+    row.studio_effective_voiceover_mode, row.studio_effective_background_music_mode,
+    row.error_messages?.Studio_Media_Contract_Receipt_JSON || null,
+    warnings,
+  ]);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity)));
+  return { revision_sha256: [...digest].map(b => b.toString(16).padStart(2, "0")).join(""), warnings };
+}
+export function factorySupabaseApprovalDisposition(entry, policy = null, pilotRollout = null, { allowCreativeWarnings = false } = {}) {
   const row = entry?.row;
   const record = entry?.record;
   if (!row || !record || !entry.profileId) return { eligible: false, reason: "Supabase output identity missing" };
@@ -126,34 +287,65 @@ export function factorySupabaseApprovalDisposition(entry, policy = null, pilotRo
   if (row.error_messages?.SM_2618_Creative_QA_Hold?.publishing_permitted === false)
     return { eligible: false, reason: "unresolved creative QA media correction; no approval permitted" };
   if (satisfied(row)) return { eligible: true, already_satisfied: true };
+  if (priorApprovalState(row)) return { eligible: false, reason: "Existing approval lacks verified current scheduling or publication evidence; reconcile before retrying" };
   if (row.do_not_publish === true) return { eligible: false, reason: "publishing hold is active" };
+  if(row.airtable_record_id===STORY_2915_ID&&!story2915GenerationValid(row))return {eligible:false,reason:"Corrected Story replacement generation not verified"};
   if (row.test_run_id) return { eligible: false, reason: "test output is not eligible for approval" };
+  const warnings = factoryCreativeReviewWarnings(entry);
+  if (entry.originalAudioIssue && !(allowCreativeWarnings && warnings.includes(entry.originalAudioIssue)))
+    return { eligible: false, reason: entry.originalAudioIssue };
+  const mediaIssue = encodedMediaReviewIssue(row, {allowPlannedDurationDifference:allowCreativeWarnings});
+  if (mediaIssue) return { eligible: false, reason: mediaIssue };
   const readiness = evaluateReviewPackage(record);
   if (!formalFactoryApprovalReady(record, readiness)) {
     return { eligible: false, reason: (readiness.missing_requirements || []).join(", ")
       || readiness.reason || "output is no longer ready for approval" };
   }
-  return { eligible: true, already_satisfied: false, readiness };
+  return { eligible: true, already_satisfied: false, readiness, ...(allowCreativeWarnings && warnings.length ? {creative_warnings:warnings} : {}) };
 }
 
-export async function factorySupabaseGroupPreflight(env, ids, policy) {
+export async function factorySupabaseGroupPreflight(env, ids, policy, { approvedByUserRecordId = null } = {}) {
+  const allowCreativeWarnings = RECORD_ID.test(String(approvedByUserRecordId || ""));
   const unique = validIds(ids);
   const rows = await factorySupabaseApprovalRows(env, unique);
   return Promise.all(unique.map(async id => {
     const entry = rows.get(id);
-    const state = factorySupabaseApprovalDisposition(entry, policy);
+    const state = factorySupabaseApprovalDisposition(entry, policy, null, { allowCreativeWarnings });
     const number = entry?.row?.output_number || id;
     if (!state.eligible) {
       throw Error("Output #" + number + ": " + state.reason + ". No new batch was accepted.");
     }
     if (!state.already_satisfied) {
-      await assertSupabaseNativeGalleryPublicationPackage(env, entry.row);
+      try {
+        // Read-only technical gallery preflight for a new authenticated approval.
+        // The actual human decision is recorded only inside the claimed job.
+        const review = await preflightNycOwnerGalleryApproval(env, entry.row);
+        if (!review?.pending) {
+          await assertSupabaseNativeGalleryPublicationPackage(env, entry.row);
+        }
+      } catch (error) {
+        // This exact media-package gate runs BEFORE any R2 approval claim.
+        // Its deterministic rejection is not a transient 503: otherwise an
+        // unaccepted saved batch re-POSTs the same unrepaired output forever.
+        // Preserve the output number and definitive no-acceptance evidence so
+        // the browser can quarantine only this one rejected selection member.
+        const reason = String(error?.message || error);
+        if (/^Native gallery publication blocked: native_gallery_[a-z0-9_]+(?: \(output #\d+\))?$/i.test(reason)) {
+          throw Error("Output #" + number + ": " + reason
+            + ". No new batch was accepted. Repair native gallery media before approval.");
+        }
+        throw error; // Network, authentication and unknown errors remain uncertain.
+      }
     }
     return {
       id, profile_id: entry.profileId,
       output_id: entry.row.output_number, platform: entry.row.platform,
       format: entry.row.studio_output_type || entry.row.format,
       title: entry.row.output_title || "", content_id: entry.row.content_item_airtable_id || null,
+      // Internal current-review evidence, never trusted from browser payloads.
+      requires_current_approval: !state.already_satisfied,
+      review_updated_at: entry.row.updated_at || null,
+      ...(state.creative_warnings?.length ? {creative_review: await factoryCreativeReviewSnapshot(entry)} : {}),
     };
   }));
 }
@@ -165,7 +357,7 @@ export async function factorySupabaseGroupPreflight(env, ids, policy) {
  * The Factory batch drain's per-profile R2 claim serializes Factory siblings.
  * All occupancy is read from Supabase; failed/incomplete reads block approval.
  */
-async function factorySupabaseNextApprovedSlot(env, entry) {
+async function factorySupabaseNextApprovedSlot(env, entry, onTiming = async () => {}) {
   const row = entry.row;
   if (!entry.profileUuid || !UUID.test(entry.profileUuid)) {
     throw Error("Cannot approve: source profile identity unavailable for scheduling");
@@ -179,6 +371,7 @@ async function factorySupabaseNextApprovedSlot(env, entry) {
   const now = new Date();
   const zone = maeNormalizeTimeZone(entry.profileTimeZone);
   const until = new Date(now.getTime() + (MAE_SUGGEST_HORIZON_DAYS + 2) * 86400000);
+  await onTiming("mae_occupancy_started");
   const occupancy = [];
   const pageSize = 500;
   let complete = false;
@@ -199,10 +392,13 @@ async function factorySupabaseNextApprovedSlot(env, entry) {
     if (existing.length < pageSize) { complete = true; break; }
   }
   if (!complete) throw Error("Cannot approve: future scheduling occupancy cannot be verified completely");
+  await onTiming("mae_occupancy_finished");
+  await onTiming("mae_slot_calculation_started");
   const slot = maeScheduleNextSlot({
     timeZone: zone, now, occupiedMs: occupancy, platformOccupiedMs: occupancy,
     horizonDays: MAE_SUGGEST_HORIZON_DAYS,
   });
+  await onTiming("mae_slot_calculation_finished");
   const at = Date.parse(String(slot.iso || ""));
   if (!slot.ok || !Number.isFinite(at) || at <= now.getTime()) {
     throw Error("Cannot approve: no verified future MAE publishing slot is available");
@@ -210,34 +406,116 @@ async function factorySupabaseNextApprovedSlot(env, entry) {
   return { iso: new Date(at).toISOString(), timeZone: zone };
 }
 
+// #3096: the final approved slide inventory is the authority for first-publish
+// readiness. Keep this narrow to the two native 4:5 gallery routes verified
+// by the existing package guard; never reset a progressed provider stage.
+export function nativeGalleryInitialReadiness(row, proof) {
+  const stage = row.platform === "Instagram" && row.platform_output_type === "Instagram Carousel"
+    ? ["ig_carousel_status", "Ready for Asset Prep", "Not Selected"]
+    : row.platform === "Facebook" && row.platform_output_type === "Facebook Photo Set"
+      ? ["fb_publish_status", "Ready for Assets", "Not Selected"] : null;
+  if (!stage || row.render_status !== "Native Photo Route") return {};
+  const count = proof?.slide_count;
+  if (proof?.eligible !== true || proof?.applicable !== true ||
+      !Number.isInteger(count) || count < 2 || count > 10)
+    throw Error("Native gallery initial readiness requires a verified final slide package");
+  const [key, initial, notSelected] = stage;
+  const current = String(row[key] || "");
+  const bag = row.error_messages || {};
+  const hasEvidence = ["Studio_Publish_Dispatch_At","Studio_Publish_Dispatch_Note",
+    "Publish_Started_At","Last_Publish_Attempt_At","Publish_Locked_By","Publish_Locked_At",
+    "Platform_Post_ID","Platform_Media_ID","IG_Carousel_Parent_Container_ID",
+    "IG_Carousel_Published_Media_ID"].some(k=>String(bag[k]??"").trim())
+    || ["Studio_Publish_Dispatch_Count","Publish_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count"]
+      .some(k=>Number(bag[k]||0)!==0)
+    || row.published_at || row.platform_post_url || row.platform_publish_response;
+  if (hasEvidence || !["", initial, notSelected].includes(current))
+    throw Error("Native gallery has prior provider evidence or a progressed stage; reconcile before approval");
+  for (const k of ["image_count", "assets_ready_count"]) {
+    if (row[k] != null && row[k] !== 0 && row[k] !== count)
+      throw Error("Native gallery readiness count disagrees with verified final slides");
+  }
+  return {image_count:count, assets_ready_count:count, [key]:initial,
+    ...(key==="fb_publish_status" ? {image_output_selected:true} : {})};
+}
+
 export async function factorySupabaseApproveOutput(env, id, profileId, {
   requestId = "", policy = null, pilotRollout = null,
-  approvedByUserRecordId = null,
-  verifyImages = verifyReviewImages, onStage = async () => {},
+  approvedByUserRecordId = null, submittedAt = null, originalIntentRecovery = false,
+  creativeReview = null,
+  verifyImages = verifyReviewImages, onStage = async () => {}, onTiming = async () => {},
 } = {}) {
   // These exact awaited checkpoints are observational only; the canonical
   // read, hold check, CAS write and readback remain the approval authority.
   await onStage("validating");
+  await onTiming("canonical_read_started");
   const entries = await factorySupabaseApprovalRows(env, [id]);
+  await onTiming("canonical_read_finished");
   const entry = entries.get(id);
   if (!entry || entry.profileId !== profileId) {
     throw Error("Factory output ownership changed; no approval committed");
   }
-  const state = factorySupabaseApprovalDisposition(entry, policy, pilotRollout);
+  await onTiming("disposition_started");
+  let state = factorySupabaseApprovalDisposition(entry, policy, pilotRollout);
+  let acceptedCreativeReview = null;
+  if (!state.already_satisfied && creativeReview) {
+    // Only an authenticated new group may carry this server-generated
+    // snapshot. A changed asset/creative decision requires fresh review.
+    if (originalIntentRecovery || !RECORD_ID.test(String(approvedByUserRecordId || "")))
+      throw Error("Creative review snapshot lacks authenticated current approval");
+    const current = await factoryCreativeReviewSnapshot(entry);
+    if (!current || current.revision_sha256 !== creativeReview.revision_sha256
+        || JSON.stringify(current.warnings) !== JSON.stringify(creativeReview.warnings))
+      throw Error("Creative review package changed after submission; fresh review required");
+    state = factorySupabaseApprovalDisposition(entry, policy, pilotRollout, {allowCreativeWarnings:true});
+    if (state.eligible) acceptedCreativeReview = current;
+  }
+  await onTiming("disposition_finished");
   if (!state.eligible) throw Error("Cannot approve: " + state.reason);
   if (state.already_satisfied) {
     return { id, already_approved: true, message: "Already approved or published in Supabase" };
   }
-  // Selected clips and HTTP-probed covers alone never authorize a multi-image
-  // publish. The *exact linked* Supabase slide package must be finalized first.
-  await assertSupabaseNativeGalleryPublicationPackage(env, entry.row);
+  if(id===STORY_2915_ID&&(!story2915NewApprovalValid(entry.row,approvedByUserRecordId,submittedAt)||originalIntentRecovery))throw Error("Corrected Story requires a fresh authenticated approval after release");
+  // Selected clips and covers never authorize publishing. For the exact
+  // owner-released NYC pair only, distinguish verified gallery structure from
+  // the final decision made by this NEW authenticated human Approve click.
+  await onTiming("gallery_preflight_started");
+  const pendingHumanReview = await preflightNycOwnerGalleryApproval(env, entry.row);
+  await onTiming("gallery_preflight_finished");
+  if (originalIntentRecovery && !originalIntentCoversGallery({requestId,approvedByUserRecordId,submittedAt},entry.row,pendingHumanReview)) {
+    throw Error("Original Factory intent recovery: media or release revision changed; fresh review required");
+  }
+  let galleryProof = null;
+  if (!pendingHumanReview?.pending) {
+    await onTiming("gallery_package_started");
+    galleryProof = await assertSupabaseNativeGalleryPublicationPackage(env, entry.row);
+    await onTiming("gallery_package_finished");
+  }
+  await onTiming("review_media_started");
   const verified = await verifyImages(state.readiness);
+  await onTiming("review_media_finished");
   if (verified?.readiness !== "READY") {
     throw Error("Cannot approve: public review media could not be verified");
   }
+  // Bind newly approved ordinary TikTok photos to the exact ordered reviewed manifest.
+  // Recovery approval intent never manufactures this forward-only proof.
+  let tiktokPhotoPackage=null;
+  if(entry.row.platform==="TikTok"&&entry.row.platform_output_type==="TikTok Slideshow"&&!originalIntentRecovery){
+    if(!RECORD_ID.test(String(approvedByUserRecordId||""))||!(tiktokPhotoPackage=ordinaryTikTokPhotoSnapshot(entry)))
+      throw Error("Cannot approve: TikTok photo draft requires authenticated exact ordered 9:16 review media");
+  }
   // Slot must be proven BEFORE the single status+schedule CAS; otherwise the
   // Factory historically committed Approved with no future plan and no auto.
-  const scheduled = await factorySupabaseNextApprovedSlot(env, entry);
+  const scheduled = await factorySupabaseNextApprovedSlot(env, entry, onTiming);
+  if (pendingHumanReview?.pending) {
+    // Finalization itself re-runs the UNCHANGED persisted-slide publication
+    // gate. No extra photo inventory read for unrelated Factory approvals.
+    await onTiming("gallery_finalize_started");
+    galleryProof = await finalizeNycOwnerGalleryOnFactoryClick(env, entry.row, {
+      requestId, approvedByUserRecordId, submittedAt, originalIntentRecovery,
+    });
+    await onTiming("gallery_finalize_finished");
+  }
   const stamp = new Date().toISOString();
   const row = entry.row;
   if (!row.updated_at || !UUID.test(row.id)) {
@@ -255,8 +533,13 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
       ? "authenticated_factory_submission" : "legacy_batch_actor_not_captured",
     scheduled_for: scheduled.iso, scheduled_timezone: scheduled.timeZone,
     published: false,
+    ...(acceptedCreativeReview ? {creative_review:acceptedCreativeReview} : {}),
+    ...(tiktokPhotoPackage ? {tiktok_photo_package:tiktokPhotoPackage} : {}),
+    ...(row.platform==="TikTok"&&!originalIntentRecovery&&RECORD_ID.test(String(approvedByUserRecordId||""))?{tiktok_forward_schedule:"ordinary-tiktok-v1"}:{}),
   };
+  const galleryReadiness = nativeGalleryInitialReadiness(row, galleryProof);
   const fields = {
+    ...galleryReadiness,
     output_status: "Approved for Publishing",
     review_status: "Approved",
     publish_status: "Ready to Schedule",
@@ -285,20 +568,26 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     + "&" + valueFilter("publish_status", row.publish_status)
     + (row.content_profile_id ? "&content_profile_id=eq." + encodeURIComponent(row.content_profile_id) : "")
     + "&do_not_publish=eq.false"
-    + "&" + valueFilter("test_run_id", row.test_run_id);
+    + "&" + valueFilter("test_run_id", row.test_run_id)
+    + Object.keys(galleryReadiness).map(key => "&" + valueFilter(key, row[key])).join("");
   await onStage("approving");
+  await onTiming("supabase_commit_started");
   const updated = await supabaseRest(env, selector, {
     method: "PATCH", body: fields, headers: { Prefer: "return=representation" },
   });
+  await onTiming("supabase_commit_finished");
   await onStage("verifying");
+  await onTiming("supabase_readback_started");
   if (!Array.isArray(updated) || updated.length !== 1) {
     const fresh = (await factorySupabaseApprovalRows(env, [id])).get(id);
+    await onTiming("supabase_readback_finished");
     if (fresh?.profileId === profileId && satisfied(fresh.row)) {
       return { id, already_approved: true, message: "Concurrent Supabase approval already satisfied" };
     }
     throw Error("Output changed during Supabase approval; no approval was committed by this attempt");
   }
   const check = (await factorySupabaseApprovalRows(env, [id])).get(id);
+  await onTiming("supabase_readback_finished");
   if (check?.profileId !== profileId
     || check.row.output_status !== "Approved for Publishing"
     || check.row.review_status !== "Approved"
@@ -307,6 +596,7 @@ export async function factorySupabaseApproveOutput(env, id, profileId, {
     || check.row.auto_publish_enabled !== true
     || Date.parse(String(check.row.scheduled_post_date || "")) !== Date.parse(scheduled.iso)
     || Date.parse(String(check.row.studio_scheduled_at || "")) !== Date.parse(scheduled.iso)
+    || Object.entries(galleryReadiness).some(([key,value])=>check.row[key]!==value)
     || check.row.published_at
     || check.row.error_messages?.SM_Factory_Supabase_Approval_Receipt?.request_id !== requestId
     || check.row.error_messages?.SM_Factory_Supabase_Approval_Receipt?.scheduled !== true) {
