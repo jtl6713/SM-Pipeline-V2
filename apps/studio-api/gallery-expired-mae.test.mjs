@@ -153,3 +153,19 @@ test("Chicago exact interrupted move admits only fenced no-commit probe with ori
  assert.equal(galleryExpiredPrior(e,recovered).reservation_id,lane.recent_reservations[0].reservation_id);
  recovered.active_reservation.authoritative_iso=a.selected_iso;assert.equal(galleryExpiredPrior(e,recovered),null);
 });
+
+import {runOutageMaeRebookCron} from "./overdue-mae-recovery.mjs";
+test("final Chicago gallery pair runs before ordinary work under one tick, each exact lane once",async()=>{
+ const scope=GALLERY_EXPIRED_SCOPE.filter(x=>[11129,11130].includes(x.n));
+ for(const scenario of ["success","ambiguous","fenced","single"]){
+ const fs=new Map(scope.map(x=>[x.rid,fixture(x)])),objects=new Map(),attempts=[];
+ const env={STUDIO_3096_HISTORICAL_MAE_ENABLED:"true",STUDIO_MEDIA:{get:async k=>scenario==="fenced"&&k==="studio/state/initial-publish-fence/v1/"+scope[0].rid+".json"?{}:objects.has(k)?{text:async()=>objects.get(k)}:null,put:async(k,v)=>{if(objects.has(k))return null;objects.set(k,v);return {};}}};
+ if(scenario==="single")env.STUDIO_3159_MAE_SINGLE_TRANSACTION="true";
+ const deps={horizonDays:60,now,sourceOk:()=>true,healthy:()=>true,rest:async()=>[],read:async ids=>new Map(ids.map(id=>[id,fs.get(id)?.get()])),laneEnabled:()=>true,readLane:async ({platform})=>fs.get(scope.find(x=>x.platform===platform).rid).deps.readLane(),recoverChicagoGallery:async(id)=>{attempts.push(id);if(scenario==="ambiguous")throw Error("uncertain");return {output:fs.get(id).get().row.output_number,rescheduled:true};},recover:async()=>{throw Error("ordinary must not preempt exact owner scope");}};
+ const out=await runOutageMaeRebookCron(env,deps);
+ assert.equal(out.committed_count,scenario==="ambiguous"?0:scenario==="success"?2:1);
+ assert.equal(attempts.length,scenario==="success"?2:1);
+ assert.equal([...objects.keys()].filter(k=>k.includes("/tick/")).length,1);
+ await runOutageMaeRebookCron(env,deps);assert.equal(attempts.length,scenario==="success"?2:1,"never replay same tick");
+ }
+});
