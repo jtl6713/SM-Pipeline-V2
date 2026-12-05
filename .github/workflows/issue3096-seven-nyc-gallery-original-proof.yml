@@ -276,3 +276,5 @@ jobs:
           path: /tmp/two-nyc-storage-evidence.json
           retention-days: 30
           if-no-files-found: warn
+
+# Refresh protected evidence for #10889 restoration / #11119 MAE verification, 2026-12-05 UTC.
