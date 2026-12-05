@@ -1,6 +1,6 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
-import { selectedVoCandidate, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches } from "./selected-voiceover-intake.mjs";
+import { selectedVoCandidate, selectedVoAccepted, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches } from "./selected-voiceover-intake.mjs";
 import { candidateAssetIsNew } from "./idea-candidate-media.mjs";
 import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
@@ -14557,7 +14557,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
     if (!profileUuid) throw new HttpError(409, "Idea profile is unavailable.");
     const scope = "idea_candidates?airtable_record_id=eq." + encodeURIComponent(recordId)
       + "&content_profile_id=eq." + encodeURIComponent(profileUuid);
-    const select = "&select=airtable_record_id,content_profile_id,content_profile_airtable_id,candidate_title,idea_summary,status,payload,created_at,updated_at,production_mode,production_source";
+    const select = "&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at,production_mode,production_source";
     const readCurrent = async () => {
       const rows = await selectedVoRest(env, scope + select + "&limit=2");
       if (!Array.isArray(rows) || rows.length !== 1 || rows[0].airtable_record_id !== recordId ||
@@ -14580,11 +14580,12 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
     try {
       const initial = await readCurrent();
       idea = initial.current;
-      const alreadyAccepted = f(idea, "Candidate_Status") === "Approved" &&
-        !f(idea, "Studio_Hold_At") && !isExplicitManualIdea(idea);
+      const alreadyAccepted = selectedVoAccepted(idea.fields);
       if (!selectedVoCandidate(idea.fields) && !alreadyAccepted)
         throw new HttpError(409, "Release the lifecycle hold and use an unpromoted ordinary Idea with saved photos.");
-      const ids = exactSelectedVoIds(idea.fields, body.library_asset_ids);
+      let ids;
+      try { ids = exactSelectedVoIds(idea.fields, body.library_asset_ids); }
+      catch (error) { throw new HttpError(409, error.message); }
       const open = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
       const reciprocal = arrayOrEmpty(f(idea, "Production Requests"));
       if (!Array.isArray(open) || open.length > 1 || reciprocal.some(id => !open.some(row => row.id === id)))
@@ -14707,7 +14708,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       // handoff. Never stamp that origin on an unaccepted acquisition brief.
       await assertLease();
       const accepted = (await readCurrent()).current;
-      if (f(accepted, "Candidate_Status") !== "Approved" || isExplicitManualIdea(accepted) || f(accepted, "Studio_Hold_At"))
+      if (!selectedVoAccepted(accepted.fields))
         throw new HttpError(409, "Idea acceptance or hold changed. No new work was queued.");
       exactSelectedVoIds(accepted.fields, ids);
       const priorNotes = String(f(draft, "Production_Notes") || "");
