@@ -10,7 +10,7 @@ DECLARE
  ]$scope$::jsonb;
  item jsonb; o public.platform_outputs; candidate public.platform_outputs; v public.platform_outputs;
  receipt jsonb; proof jsonb; archive_url text; nyc jsonb; expected jsonb; qualified uuid;
- source_commit constant text := 'REPLACE_SOURCE_COMMIT';
+ source_commit constant text := '491994053265f8dd427617f52e14e74576b08ec7';
 BEGIN
  FOR item IN SELECT value FROM jsonb_array_elements(scope) LOOP
   SELECT * INTO STRICT o FROM public.platform_outputs WHERE output_number=(item->>'output')::int AND airtable_record_id=item->>'id' FOR UPDATE;
