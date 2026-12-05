@@ -1997,3 +1997,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 release #3993 (9e19bd8b7db5be9e09f5982ff17fbfd1d9da0b7d), CI green; NYC finals 7841/7849/7869 owner-reviewed validator + NYC MAE predue exact migrations installed; guarded bind+qualify preserved committed Studio_NYC_Ambiguous_Dispatch_MAE_Receipt_v1 slots. No provider publishes.
 
 2026-12-05 UTC — #3096 Miami Past Due MAE allowlist (1792/1810/5588/11303/11311): schedule-only rebook + Metromover released-authority hold clear + Little Havana Publishing reset. No provider publishes.
+
+2026-12-05 UTC — #3096 protected release #3996 (7c5c406e2f81fdfa635fe71440d7c2746b0041d0, 22/22 exact-head CI passed). Exact Chicago #11129/#11130 interrupted gallery reservation reconciliation via existing stable observation authority; preserve original bookings, approvals and all publication fences. No direct schedule or provider writes. Verify active deployment and actual reconciled and committed MAE receipts.
