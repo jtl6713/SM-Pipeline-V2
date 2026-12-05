@@ -11,7 +11,7 @@ import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
-import { commitOrdinaryMissingReservation } from "./ordinary-missing-reservation.mjs";
+import { commitOrdinaryMissingReservation, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
 import { pipelineStageBackend } from "./worker-functions-01.mjs";
 import { studioPublishDispatchTarget,studioDispatchOutageFreshVideo,studioStampPublishDispatch,studioPublishDispatchNote,verifyStagedFacebookStoryOwner } from "./worker-functions-03.mjs";
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -124,7 +124,14 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         const prior=Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
           String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim();
         const historical=gate.ok&&gate.historicalRecovery===true&&["Facebook","Instagram","YouTube"].includes(entry?.row?.platform);
-        if(prior&&!historical)return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
+        if(prior&&!historical){
+          try {
+            const holdLane=await reservation(entry);
+            const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
+            if(booked?.ok)return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,provider_calls:0,writes:booked.writes||0};
+          } catch { /* lane read stays a recorded prior attempt */ }
+          return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
+        }
         if(!gate.ok)return {status:"skipped",reason:gate.reason};
         if(historical&&now()-gate.due>=300000&&env.STUDIO_3096_HISTORICAL_CATCHUP_DISABLED==="true")
           return {status:"skipped",reason:"historical_catchup_disabled"};
