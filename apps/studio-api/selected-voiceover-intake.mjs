@@ -1,0 +1,46 @@
+import { candidateMediaEligible, candidateMediaIds } from "./idea-candidate-media.mjs";
+
+const recordId = /^rec[A-Za-z0-9]{14}$/;
+const fail = message => Object.assign(new Error(message), { status: 409 });
+const list = value => Array.isArray(value) ? value : [];
+export const SELECTED_VO_MARKER = "[selected-vo-intake.1]";
+export const SELECTED_VO_MIN = 2;
+export const SELECTED_VO_MAX = 10;
+
+export function selectedVoCandidate(fields = {}) {
+  return candidateMediaEligible(fields)
+    && fields.Candidate_Status !== "On Hold" && !fields.Studio_Hold_At
+    && !fields.Test_Run_ID
+    && fields.Studio_Production_Mode !== "manual"
+    && (!fields.Studio_Production_Source || fields.Studio_Production_Source === "idea")
+    && ["", "Not Needed"].includes(String(fields.Studio_Photo_Wait_Status || ""))
+    && !/origin\s*=\s*(?:az-finished-video|finished-video|scripted-short|story-first|vibe-cut)|\[story-first|\[automatic-ez-/i.test(
+      [fields.Idea_Summary, fields.Production_Config_Notes, fields.Production_Notes].join("\n"));
+}
+export function exactSelectedVoIds(fields, requested) {
+  const saved = candidateMediaIds(fields);
+  if (!Array.isArray(requested) || requested.length < SELECTED_VO_MIN || requested.length > SELECTED_VO_MAX ||
+      requested.some(id => typeof id !== "string" || !recordId.test(id)) ||
+      new Set(requested).size !== requested.length || saved.length !== requested.length ||
+      !saved.every(id => requested.includes(id)))
+    throw fail("Save 2–10 assigned photos in Manage, then reopen the Idea. Studio will use exactly that selection.");
+  return saved;
+}
+export function selectedVoMarker(ids) {
+  return SELECTED_VO_MARKER + " " + ids.join(",");
+}
+export function selectedVoMarkerMatches(notes, ids) {
+  return String(notes || "").split(/\r?\n/).some(line => line.trim() === selectedVoMarker(ids));
+}
+export function selectedVoSceneIdsMatch(timeline, ids) {
+  const actual = list(timeline?.segments).map(segment => String(segment?.asset_id || ""));
+  return actual.length === ids.length && new Set(actual).size === actual.length &&
+    actual.every(id => ids.includes(id));
+}
+export function selectedVoManifestMatches(assets, ids) {
+  const actual = list(assets);
+  return actual.length === ids.length && actual.every((asset, i) =>
+    asset?.media_asset_record_id === ids[i] &&
+    Boolean(String(asset?.google_drive_file_id || "").trim()) &&
+    asset?.media_kind !== "video");
+}
