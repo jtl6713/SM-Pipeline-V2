@@ -21,7 +21,7 @@ Classified from the recovery wave that cleared Home to zero. Expand with live ti
 
 | Class | What happened | Prevention lever | Status |
 |---|---|---|---|
-| 1. Calendar tip without live send | Approved + Automated sat on a due stamp and never published | Pre-due T−N repair/rebook; occupancy/horizon audit | Next PR |
+| 1. Calendar tip without live send | Approved + Automated sat on a due stamp and never published | Pre-due T−N clock sync/rebook; occupancy/horizon audit | Clock repair shipped `0.10.1116`; occupancy still open |
 | 2. Initial-publish fence vs schedule-only MAE | Fence blocked calendar moves | Fence bypass by **schedule-miss kind** (not ID list) | Shipped Worker `0.10.1115` |
 | 3. Wrong MAE operation identity | `la_miami` → `gallery-unreserved:` | Shared `scheduleMissOperationPrefix` + contract test | Shipped `0.10.1115` |
 | 4. TikTok emailed drafts as Past Due | Missing typed draft + V6 dirty | Light-cron handoff heal (Worker `0.10.1111`) | Shipped earlier |
@@ -49,16 +49,25 @@ Classified from the recovery wave that cleared Home to zero. Expand with live ti
 4. **Home dirty** — `scheduleMissCommittedIds` → `notifyStudioProfileSummary` after rebook.
 5. **Desk incident** — Home Past Due sustained **> 5 minutes** (one light-cron cycle) → `desk_incident` fingerprint `home_past_due_sustained:all_profiles:count_N`.
 
-Worker footer target: **`0.10.1115-past-due-prevention`**.
+Worker footer targets: **`0.10.1115-past-due-prevention`**, then **`0.10.1116-predue-clock-repair`**.
+
+### Shipped in second prevention PR (`0.10.1116`)
+
+1. **`predue-rebook.mjs`** — on the existing predue lease (`%5===4`), after structural scan:
+   - **Clock-only 2h** (`missing_studio_clock` / `schedule_clock_mismatch`): **sync** `studio_scheduled_at` to the due stamp when still outside MAE lead (preserves timely publish); **rebook** next MAE slot only inside the 10‑minute lead window.
+   - Other 2h risks (caption/media/TikTok/hold/attempts): **desk_incident** `predue_risk:<rec>:<reasons>` only.
+2. Home V6 dirty after successful clock repair.
+3. Still forbids provider dispatch / fresh-video / outage MAE from the predue lease.
 
 ---
 
 ## Next engineering (same issue)
 
-1. **Pre-due T−2h / T−24h repair** — turn `predue-readiness` risk inventory into bounded schedule-only rebook for Automated+Approved rows that will tip (class 1).
-2. **Publish-window / occupancy audit** — measure whether `MAE_SUGGEST_HORIZON_DAYS`, spacing, and cooldowns strand healthy rows; ship policy changes.
-3. **Crossing → classification** — when `runPreDueCrossingEvidence` sees unresolved crossings, attach a root-cause class + fingerprint before Home tips.
+1. **Publish-window / occupancy audit** — measure whether `MAE_SUGGEST_HORIZON_DAYS`, spacing, and cooldowns strand healthy rows; ship policy changes.
+2. **Crossing → classification** — when `runPreDueCrossingEvidence` sees unresolved crossings, attach a root-cause class + fingerprint before Home tips.
+3. Expand auto-repair beyond clock-only only with explicit safe predicates (never caption/media/TikTok by default).
 4. Keep TikTok handoff light heal green; do not let emailed drafts re-enter Past Due.
+5. Hold Past Due = 0 for **7 calendar days** with daily force-refresh evidence.
 
 ---
 

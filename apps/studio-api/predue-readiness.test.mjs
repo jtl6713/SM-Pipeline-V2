@@ -31,10 +31,11 @@ test("one bounded canonical read and durable evidence; no false complete on dupl
  assert.equal(writes,1);
  assert.equal((await runPreDueReadiness({...args,healthy:()=>false})).status,"unavailable");
 });
-test("worker wiring never dispatches or mutates output schedules",()=>{
+test("worker wiring never dispatches or runs outage/fresh-video owners from predue lease",()=>{
  const w=readFileSync(new URL("worker.js",import.meta.url),"utf8");
  const block=w.split("// #3159 preventive readiness inventory")[1].split("const qualityLanes")[0];
  assert.match(block,/runPreDueReadiness/);assert.match(block,/runNormalCapacityMaintenance/);
+ assert.match(block,/runPreDueClockRebook/);
  assert.doesNotMatch(block,/studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron|factoryBatchCronResume/);
 });
 

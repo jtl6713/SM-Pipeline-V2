@@ -563,6 +563,37 @@ export async function commitOrdinaryMissingReservation(env, entry, lane, {
   });
 }
 
+/** #4038: pre-due clock repair inside MAE lead — schedule-only next slot. */
+export async function commitPreDueClockRepair(env, entry, lane, {
+  nowMs = Date.now(), rest, atomic = runAtomicScheduleTransaction, timeZone,
+} = {}) {
+  const row = entry?.row;
+  if (!row || row.publish_method !== "Automated" || row.review_status !== "Approved"
+      || row.output_status !== "Approved for Publishing" || row.do_not_publish !== false
+      || row.auto_publish_enabled !== true || row.published_at || row.platform_post_url
+      || row.publish_hold_reason) {
+    return { ok: false, reason: "predue_clock_ineligible", provider_calls: 0, writes: 0 };
+  }
+  const due = Date.parse(String(row.scheduled_post_date || ""));
+  if (!Number.isFinite(due) || due <= nowMs || due > nowMs + MAE_SUGGEST_LEAD_MS) {
+    return { ok: false, reason: "predue_clock_not_in_lead", provider_calls: 0, writes: 0 };
+  }
+  const approval = missApproval(entry);
+  if (!approval || approval.kind !== "factory") {
+    return { ok: false, reason: "approval_unverified", provider_calls: 0, writes: 0 };
+  }
+  const booked = await bookNextSlot(env, entry, lane, {
+    nowMs, rest, atomic, timeZone, dueMs: due, clearHold: false, approval,
+    operationId: "predue-clock:" + row.airtable_record_id,
+  });
+  if (!booked?.ok) return booked;
+  return {
+    ...booked,
+    kind: "predue_clock_rebook",
+    action: "rebook",
+  };
+}
+
 /** Shared map for schedule-miss op IDs — never fall through to gallery-unreserved. */
 export const SCHEDULE_MISS_OPERATION_PREFIX = Object.freeze({
   expired_hold: "expired-hold:",
