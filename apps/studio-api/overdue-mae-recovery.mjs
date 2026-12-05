@@ -9,7 +9,7 @@ import {AUDIO_SEVEN_SCOPE,audioSevenEntry,audioSevenLaneAvailable,recoverAudioSe
 import {FB0_10748_SCOPE,fb010748Entry,fb010748LaneAvailable,recoverFb010748Mae} from "./fb0-10748-mae.mjs";
 import {NATIVE_PREP_SCOPE,nativePrepEntry,nativePrepLaneAvailable,recoverNativePrepMae} from "./native-prep-mae.mjs";
 import { TERMINAL_YT0_SCOPE,terminalYt0Entry,terminalYt0LaneAvailable,recoverTerminalYt0Mae } from "./terminal-yt0-mae.mjs";
-import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,historicalLegacyFbSentinel,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION,historicalCompanionMainId } from "./historical-backlog-mae.mjs";
+import { HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,historicalEvidence as generalizedHistoricalEvidence,planHistoricalMae,historicalLedgerMatches,historicalSame,historicalReleasedStoryRetry,historicalLegacyFbSentinel,isPreDueQualification,preduePriorReservation,historicalSafety,PREDUE_RECEIPT_VERSION,PREDUE_AUTHORIZATION,historicalCompanionMainId,historicalCompanionFloor } from "./historical-backlog-mae.mjs";
 // #3096: exact audited historical hold recovery, not a new approval or publisher.
 import { recoverReviewedRepairMae,reviewedRepairEntry } from "./reviewed-repair-mae.mjs";
 import { REVIEWED_REPAIR_ID,REVIEWED_REPAIR_PROFILE,reviewedRepairLedgerReceipt } from "./reviewed-repair-mae-policy.mjs";
@@ -792,6 +792,18 @@ export async function runOutageMaeRebookCron(env,{horizonDays,profileWaveEnabled
       }
       const selector=selectorFor(entry);
       if(!selector.ok){recordDiagnostic(entry,selector.reason);continue;}
+      // A missing companion commitment is an eligibility deferral, not a reason
+      // to spend the shared immutable recovery tick or hourly checked marker.
+      // The locked reservation planner still independently rechecks this floor.
+      const companionId=generalizedFor(entry)?historicalCompanionMainId(entry.row):null;
+      if(companionId){
+        try{
+          const matching=await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(companionId)+"&select=airtable_record_id,platform,platform_output_type,content_item_airtable_id,content_profile_id,published_at,platform_post_url,publish_status,review_status,output_status,do_not_publish,auto_publish_enabled,publish_hold_reason,scheduled_post_date,studio_scheduled_at&limit=2");
+          const floor=historicalCompanionFloor(entry.row,Array.isArray(matching)&&matching.length===1?matching[0]:null,at);
+          if(!floor.ok){recordDiagnostic(entry,floor.reason);continue;}
+          if(floor.minimumMs>at+horizonDays*86400000){recordDiagnostic(entry,"historical_companion_outside_horizon");continue;}
+        }catch{recordDiagnostic(entry,"historical_companion_main_read_unavailable");continue;}
+      }
       if(!laneEnabled(entry.profileId,entry.row.platform)){
         recordDiagnostic(entry,"atomic_lane_not_enabled");continue;
       }
