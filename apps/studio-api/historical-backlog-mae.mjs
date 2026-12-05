@@ -270,7 +270,8 @@ export function historicalCompanionPlanHorizon(row,horizonDays,minimumMs,nowMs){
  const base=maeNormalizeHorizonDays(horizonDays);
  if(!historicalCompanionMainId(row)||row?.airtable_record_id!=="reckXdYRLQwD7TIRh"||!Number.isFinite(minimumMs)||!Number.isFinite(nowMs))
   return base;
- const need=Math.ceil((minimumMs-nowMs)/86400000)+1;
+ // Leave a full residual MAE window after the companion floor, not a one-day tip.
+ const need=Math.ceil((minimumMs-nowMs)/86400000)+30;
  if(!Number.isFinite(need)||need<=base)return base;
  return Math.min(MAE_SCHEDULE_HORIZON_MAX,Math.max(base,need));
 }
