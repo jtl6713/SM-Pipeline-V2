@@ -79,3 +79,5 @@ jobs:
           name: exception-recovery-production-audit
           path: /tmp/exception-recovery-production-audit.json
           retention-days: 14
+
+# 2026-12-05 04:33Z: independent verification after exact #10857 qualification; no publication or schedule writes.
