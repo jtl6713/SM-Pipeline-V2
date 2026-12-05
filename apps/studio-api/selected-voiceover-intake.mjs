@@ -7,15 +7,30 @@ export const SELECTED_VO_MARKER = "[selected-vo-intake.1]";
 export const SELECTED_VO_MIN = 2;
 export const SELECTED_VO_MAX = 10;
 
-export function selectedVoCandidate(fields = {}) {
-  return candidateMediaEligible(fields)
-    && fields.Candidate_Status !== "On Hold" && !fields.Studio_Hold_At
+function selectedVoOrdinaryScope(fields = {}) {
+  return !fields.Studio_Hold_At
     && !fields.Test_Run_ID
     && fields.Studio_Production_Mode !== "manual"
     && (!fields.Studio_Production_Source || fields.Studio_Production_Source === "idea")
     && ["", "Not Needed"].includes(String(fields.Studio_Photo_Wait_Status || ""))
     && !/origin\s*=\s*(?:az-finished-video|finished-video|scripted-short|story-first|vibe-cut)|\[story-first|\[automatic-ez-/i.test(
       [fields.Idea_Summary, fields.Production_Config_Notes, fields.Production_Notes].join("\n"));
+}
+export function selectedVoCandidate(fields = {}) {
+  return candidateMediaEligible(fields) && fields.Candidate_Status !== "On Hold" && selectedVoOrdinaryScope(fields);
+}
+export function selectedVoAccepted(fields = {}) {
+  return fields.Candidate_Status === "Approved" && selectedVoOrdinaryScope(fields) &&
+    !fields.Promoted_Content_Record_ID && !list(fields["Content Items"]).length;
+}
+export function hasSelectedVoMarker(notes) {
+  return String(notes || "").split(/\r?\n/).some(line => line.trim().startsWith(SELECTED_VO_MARKER + " "));
+}
+export function selectedVoAcceptedMarker(fields, notes) {
+  if (!selectedVoAccepted(fields)) return false;
+  const ids = candidateMediaIds(fields);
+  try { exactSelectedVoIds(fields, ids); } catch { return false; }
+  return selectedVoMarkerMatches(notes, ids);
 }
 export function exactSelectedVoIds(fields, requested) {
   const saved = candidateMediaIds(fields);
