@@ -50,7 +50,8 @@ export function fbs4ExactBlock(entry,source,now){
   present(b.Publish_Locked_By)||present(b.Publish_Locked_At)||present(b.Publish_Started_At)||present(b.Studio_Render_Review_Hold_Active)||
   b.SM_2618_Creative_QA_Hold?.publishing_permitted===false||present(b.Replace_Transaction_ID)||present(b.Replace_Fingerprint)||
   present(r.platform_publish_response)||present(r.platform_publish_response_text)||
-  String(b.Publish_Attempt_Count)!=="1"||String(b.Studio_Publish_Dispatch_Count)!=="2"||
+  String(b.Publish_Attempt_Count)!=="1"||!["1","2"].includes(String(b.Studio_Publish_Dispatch_Count))||
+  (String(b.Studio_Publish_Dispatch_Count)==="1"&&(val(s,"Studio_Publish_Dispatch_Count")!=="1"||val(s,"Publish_Attempt_Count")!=="1"))||
   (r.publish_next_retry_at&&(!Number.isFinite(ms(r.publish_next_retry_at))||ms(r.publish_next_retry_at)>now)))
    return "fbs4_exact_identity_or_state_changed";
  return null;
