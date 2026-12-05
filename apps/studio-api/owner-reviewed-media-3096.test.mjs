@@ -11,7 +11,7 @@ function fixture(id){
  const p={original_approval_at:a.original_approval_at,original_scheduled_at:a.original_scheduled_at,checked_at:"2026-11-30T04:35:00Z",technical:{original_approved_revision:false,sha256:s.sha256,owner_reviewed_repair:structuredClone(a)}};
  return {r,p};
 }
-test("exact fifteen owner approvals admit their bound media with original historical lineage",()=>{
+test("exact seventeen owner approvals admit their bound media with original historical lineage",()=>{
  for(const id of Object.keys(SCOPE.targets)){const {r,p}=fixture(id);assert.equal(valid(r,p),true,id);}
 });
 test("wrong approval, media revision, source archive, output, count and original lineage reject",()=>{
@@ -44,4 +44,9 @@ test("#9697 exact reviewed media rejects another output's approval and archive",
 test("Brickell approval is exact per output despite shared archive bytes",()=>{
  const ids=["rechGp2O1CBjGyetM","recKuxwvLaWscxH96","recgr10CGfPa5AsIM"];
  for(const id of ids){const x=fixture(id);assert.equal(SCOPE.targets[id].seconds,805/30);assert.equal(valid(x.r,x.p),true);for(const other of ids.filter(y=>y!==id)){const y=fixture(other);x.r.error_messages[KEY]=y.r.error_messages[KEY];x.p.technical.owner_reviewed_repair=structuredClone(y.r.error_messages[KEY]);assert.equal(valid(x.r,x.p),false);}}
+});
+
+test("both December Reel approvals bind only their own archive and preserve original authority",()=>{
+ const ids=["recHAiu7VkP4VRiUI","recgtoz6TcTHKgg00"];
+ for(const id of ids){const x=fixture(id),y=fixture(ids.find(v=>v!==id));assert.equal(SCOPE.targets[id].seconds,30);assert.equal(valid(x.r,x.p),true);x.r.error_messages[KEY]=y.r.error_messages[KEY];x.p.technical.owner_reviewed_repair=structuredClone(y.r.error_messages[KEY]);assert.equal(valid(x.r,x.p),false);}
 });
