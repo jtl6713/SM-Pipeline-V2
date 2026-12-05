@@ -173,8 +173,10 @@ export async function verifyExpiredGalleryBytes(x,fetcher=fetch,{bucket}={}){
        const obj=await bucket.get(key);
        if(obj){
          const bytes=await obj.arrayBuffer();
+         // Exact R2 hit short-circuits HTTP. A stale/wrong object must not fail
+         // closed — public media URLs remain the byte proof for these galleries
+         // (live Chicago 11129/11130 shared repair JPEGs).
          if(bytes.byteLength>=100&&bytes.byteLength<=12*1024*1024&&await digest(bytes)===v.sha256)continue;
-         return false;
        }
      }catch{/* fall through to public HTTP verification */}
    }

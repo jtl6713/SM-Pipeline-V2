@@ -2011,3 +2011,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 release Worker 0.10.1097-chicago-three-capacity: give Story 9698 a full residual MAE window after Reel 9697; accept released reconciled gallery actives with cleared owner so 11130 can book.
 2026-12-05 UTC — #3096 release Worker 0.10.1098-chicago-three-capacity2: use full 90-day MAE max for Story 9698 after Reel 9697; accept recovery_probe authoritative_iso on reconciled gallery 11130; book Story before galleries so Instagram Retryable Failure cannot starve 11129.
 2026-12-05 UTC — #3096 release Worker 0.10.1099-chicago-three-companion-slot: Story 9698 books companion+10min without Reel platform gap; gallery 11130 reuses reconciled selected_iso and admits omitted content_item_id.
+2026-12-05 UTC — #3096 release Worker 0.10.1100-chicago-gallery-r2-bytes: stale R2 preview objects fall through to public JPEG proof so Chicago galleries 11129/11130 can book.
