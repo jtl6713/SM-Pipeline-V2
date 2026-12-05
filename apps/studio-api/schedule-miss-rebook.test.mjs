@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { scheduleMissClass, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
-import { expiredHoldQuery, runExpiredHoldRebook } from "./schedule-miss-rebook.mjs";
+import { scheduleMissClass, commitScheduleMiss, committedHistoricalMaeReceipt } from "./ordinary-missing-reservation.mjs";
+import { HISTORICAL_RECEIPT } from "./historical-backlog-mae.mjs";
+import { expiredHoldQuery, unreservedGalleryQuery, runExpiredHoldRebook } from "./schedule-miss-rebook.mjs";
 
 const due = "2026-12-04T16:30:00.000Z";
 const late = Date.parse(due) + 86400000;
@@ -163,4 +164,81 @@ test("the hold scan books one expired carousel and does not send", async () => {
   assert.equal(result.status, "reservation_committed");
   assert.equal(result.provider_calls, 0);
   assert.equal(dispatches, 0);
+});
+
+test("blank-note overdue galleries are discovered after expired holds", () => {
+  const query = unreservedGalleryQuery(late);
+  assert.match(query, /Native%20Photo%20Route/);
+  assert.match(query, /Instagram%20Carousel/);
+  assert.match(query, /Facebook%20Photo%20Set/);
+  assert.match(query, /Studio_Publish_Dispatch_Note\.is\.null/);
+  assert.doesNotMatch(query, /held%20until/);
+});
+
+test("a committed historical MAE receipt can clear an expired hold", async () => {
+  const current = entry("Facebook Photo Set", "held until 2026-12-01T16:30:00.000Z");
+  delete current.record.fields.SM_Factory_Supabase_Approval_Receipt;
+  delete current.row.error_messages.SM_Factory_Supabase_Approval_Receipt;
+  const hist = {
+    state: "committed", version: "3096-historical-mae-v1", platform: "Facebook",
+    output_type: "Facebook Photo Set", output_record_id: id, profile_record_id: profile,
+    scheduled_for: due, reservation_id: id + "::gallery-10014",
+  };
+  current.row.error_messages[HISTORICAL_RECEIPT] = hist;
+  current.record.fields[HISTORICAL_RECEIPT] = hist;
+  assert.equal(committedHistoricalMaeReceipt(current).reservation_id, hist.reservation_id);
+  assert.equal(scheduleMissClass(current, late).kind, "expired_hold");
+  const writes = [];
+  const booked = await commitScheduleMiss({}, current, {
+    ...lane("facebook"),
+    recent_reservations: [{ platform_output_record_id: id, scheduled_iso: due }],
+  }, {
+    nowMs: late,
+    rest: async (query, options) => {
+      if (options?.method === "PATCH") { writes.push(options.body); return [{ ...current.row, ...options.body }]; }
+      if (String(query).includes("id=eq.")) return [{ ...current.row, ...(writes.at(-1) || {}) }];
+      return [];
+    },
+    atomic: async (_env, args, callbacks) => {
+      assert.equal(args.operation_id, "expired-hold:" + id);
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      const written = await callbacks.write(plan, {});
+      await callbacks.verify(written, plan);
+      return { atomic_schedule: true };
+    },
+  });
+  assert.equal(booked.ok, true);
+  assert.equal(writes[0].error_messages.Studio_Publish_Dispatch_Note, "");
+  assert.equal(writes[0].error_messages.Studio_Publish_Dispatch_Count, 0);
+  assert.equal(writes[0].error_messages[HISTORICAL_RECEIPT].state, "committed");
+  assert.ok(Date.parse(writes[0].error_messages[HISTORICAL_RECEIPT].scheduled_for) > late);
+  assert.equal(writes[0].error_messages.SM_Factory_Supabase_Approval_Receipt, undefined);
+});
+
+test("the gallery scan books one unreserved photo set when holds are empty", async () => {
+  const current = entry("Facebook Photo Set", "");
+  let saved = null;
+  const result = await runExpiredHoldRebook({ STUDIO_MEDIA: {} }, {
+    now: () => late, sourceOk: () => true,
+    rest: async (path, options) => {
+      if (options?.method === "PATCH") { saved = { ...current.row, ...options.body }; return [saved]; }
+      if (String(path).includes("id=eq.")) return [saved || current.row];
+      if (String(path).includes("held%20until")) return [];
+      if (String(path).includes("Native%20Photo%20Route")) return [{ airtable_record_id: id }];
+      return [];
+    },
+    read: async () => current,
+    lock: async (_id, fn) => fn(),
+    reservation: async () => lane("facebook"),
+    atomic: async (_env, args, callbacks) => {
+      assert.equal(args.operation_id, "gallery-unreserved:" + id);
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      const written = await callbacks.write(plan, {});
+      await callbacks.verify(written, plan);
+      return { atomic_schedule: true };
+    },
+  });
+  assert.equal(result.status, "reservation_committed");
+  assert.equal(result.kind, "unreserved");
+  assert.equal(result.provider_calls, 0);
 });
