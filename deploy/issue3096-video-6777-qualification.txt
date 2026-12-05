@@ -1,0 +1,1 @@
+Exact original-media qualification only for #6777, current Home inventory. No direct schedule or provider writes.
