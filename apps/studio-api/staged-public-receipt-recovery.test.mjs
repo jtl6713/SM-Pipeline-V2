@@ -67,6 +67,18 @@ test("#3096 exact saved FBS4 reads owner, publication phase, permalink, time and
   for(const v of [{publish_hold_reason:"hold"},{do_not_publish:true},{publish_status:"Ready to Schedule"}])assert.equal(exactFbs4Patch({ ...entry,row:{...entry.row,...v}},source,receipt,fbNow).ok,false);
  }
 });
+test("#3096 single genuine dispatch permits only owned completed receipt and preserves counters",async()=>{
+ const x=FBS4_SCOPE[0],{entry,source}=fbFixture(x);
+ const receipt={platform:"Facebook",profile_id:x.profile,remote_id:x.video,account_id:"123456789",permalink:"https://www.facebook.com/reel/"+x.video+"/",published_at:x.slot,checked_at:new Date(fbNow).toISOString(),verified_public:true,verified_delivery:true,ownership_verified:true,evidence:"owned_page_exact_reel_complete_phase_provider_permalink_time"};
+ entry.row.error_messages.Studio_Publish_Dispatch_Count=1;
+ const p=exactFbs4Patch(entry,source,receipt,fbNow);
+ assert.equal(p.ok,true);assert.equal(p.body.error_messages.Studio_Publish_Dispatch_Count,1);assert.equal(p.body.error_messages.Publish_Attempt_Count,1);
+ for(const v of [0,3,null,undefined]){entry.row.error_messages.Studio_Publish_Dispatch_Count=v;assert.equal(exactFbs4Patch(entry,source,receipt,fbNow).ok,false);}
+ entry.row.error_messages.Studio_Publish_Dispatch_Count=1;
+ assert.equal(exactFbs4Patch(entry,source,{...receipt,ownership_verified:false},fbNow).ok,false);
+ entry.row.error_messages.Publish_Attempt_Count=2;
+ assert.equal(exactFbs4Patch(entry,source,receipt,fbNow).ok,false);
+});
 test("#3096 processing or wrong page membership cannot mark a Reel published",async()=>{
  const x=FBS4_SCOPE[0],{source}=fbFixture(x);
  for(const state of ["processing","wrong_member"]){
