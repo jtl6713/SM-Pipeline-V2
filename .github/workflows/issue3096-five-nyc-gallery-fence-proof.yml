@@ -150,3 +150,5 @@ jobs:
           PY
 
 # 2026-12-05 UTC: refresh existing bounded proof before applying merged #3878; no logic change.
+
+# Refresh protected evidence for #10889 restoration / #11119 MAE verification, 2026-12-05 UTC.
