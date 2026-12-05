@@ -1994,3 +1994,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-05 UTC — #3096 release #3989 (37f01c7cb45302b6be601c80c8e0d8e7e5ff3174), 25/25 CI passed; exact #10676 owner-approved media validator and future qualification migration installed and verified. Preserve original dates and all atomic MAE fences; guarded binding after active Worker verification.
 2026-12-05 UTC — Deploy Worker 0.10.1094-nyc-ambiguous-dispatch-mae. Exact NYC Past Due videos with kick=1 blank dispatch notes (7841/7849/7851/7869) MAE-reschedule under owner chat allowlist; clear ambiguous dispatch stamp; no provider calls.
 
+2026-12-05 UTC — #3096 release #3993 (9e19bd8b7db5be9e09f5982ff17fbfd1d9da0b7d), CI green; NYC finals 7841/7849/7869 owner-reviewed validator + NYC MAE predue exact migrations installed; guarded bind+qualify preserved committed Studio_NYC_Ambiguous_Dispatch_MAE_Receipt_v1 slots. No provider publishes.
