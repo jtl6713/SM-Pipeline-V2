@@ -55,8 +55,21 @@ function historicalBrickellReleasedRetry(row){
  !["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At"].some(k=>has(b[k]))&&Number(b.Publish_Attempt_Count||0)===0&&Number(b.Studio_Publish_Dispatch_Count||0)===0;
 }
 
+// Scheduling-only authority for the two exact owner-reviewed Reel revisions.
+// Retry remains false until existing atomic future reservation finalization.
+const twoReelRetryScope=new Map([[11190,["recHAiu7VkP4VRiUI","Instagram","aa4b857d-e588-46aa-97ba-77cdd3c25dff","recH2iWwVquEQUtia","recF7UAn0LkMZZrWZ","b4380e5d-5c5e-457b-a541-80d5cdc7868d","2026-11-25T02:16:14.021Z","2026-12-04T11:31:00Z","8edcf0394c449b43ef7698b2679e71323c20fe9634aafd386a5764043222ea8e",null]],[11194,["recgtoz6TcTHKgg00","Facebook","3d0d5221-9e53-4513-972c-67b70963a97d","rec9qS53G7HDoyCL5","recT2rbKX3MF7cVFU","870162cd-7e8c-44b8-9fce-3aecbb1cfe52","2026-11-25T02:07:30.130Z","2026-12-05T00:52:01.848Z","4c875a368d7035e6c119bb12a3893f32571c4e58355a9fb8269b8f93013706f1",114]]]);
+function historicalTwoReelReleasedRetry(row){
+ const s=twoReelRetryScope.get(row?.output_number),b=row?.error_messages,a=b?.SM_Factory_Supabase_Approval_Receipt,p=b?.[HISTORICAL_PROOF],e=b?.Studio_3096_Two_Reel_Repair_Proof_v1;
+ return !!s&&row.airtable_record_id===s[0]&&row.platform===s[1]&&row.platform_output_type===s[1]+" Reel"&&row.content_profile_id===s[2]&&row.content_item_airtable_id===s[3]&&
+ row.publish_retry_eligible===false&&row.publish_hold_reason==null&&row.publish_next_retry_at==null&&
+ a?.authority==="supabase"&&a.actor_provenance==="authenticated_factory_submission"&&a.output_record_id===s[0]&&a.profile_record_id===s[4]&&a.request_id===s[5]&&a.approved_at===s[6]&&a.scheduled===true&&a.published===false&&
+ e?.archive_run==="47483016524"&&e.candidate_run==="47481557546"&&e.fence_run==="47483110000"&&e.sha256===s[8]&&e.prior_expired_reservation_generation===s[9]&&e.voice_verified===true&&e.music_verified===true&&e.scene_order_preserved===true&&e.technical_hold_resolved===true&&e.retry_remains_disabled===true&&
+ p?.original_approval_at===s[6]&&ms(p.original_scheduled_at)===ms(s[7])&&ownerReviewedMediaValid(row,p)&&
+ !["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At"].some(k=>has(b[k]))&&Number(b.Publish_Attempt_Count||0)===0&&Number(b.Studio_Publish_Dispatch_Count||0)===0;
+}
+
 export function historicalReleasedStoryRetry(row){
- if(historicalBrickellReleasedRetry(row))return true;
+ if(historicalBrickellReleasedRetry(row)||historicalTwoReelReleasedRetry(row))return true;
  const b=row?.error_messages,a=b?.SM_Factory_Supabase_Approval_Receipt,e=b?.Studio_3096_Released_Music_Resolution_v1,p=b?.[HISTORICAL_PROOF];
  return row?.output_number===11196&&row.airtable_record_id==="recoheiAMq2vG48V3"&&
   row.content_profile_id==="3d0d5221-9e53-4513-972c-67b70963a97d"&&row.content_item_airtable_id==="rec9qS53G7HDoyCL5"&&
