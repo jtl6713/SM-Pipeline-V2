@@ -337,7 +337,9 @@ def pick_resume_step(
     # makes R4 return waiting_for_voiceover on every loop.
     if not is_finished_route(route or "") and voiceover_missing(request, parent):
         return "audio"
-    if any(field_str(row, "Remotion_Job_ID") or field_str(row, "Render_Status").lower() == "rendering" for row in rows):
+    if any(field_str(row, "Remotion_Job_ID") or field_str(row, "Render_Status").lower() == "rendering"
+            or (field_str(row,"Render_Status")=="Waiting in Render Queue"
+                and field(row,"Studio_QA_Terminal_Render_Retry_v1")) for row in rows):
         return "render"
     if any(field_str(row, "Asset_Selection_Status") == "Selected" for row in rows):
         return "stamp"
@@ -1448,9 +1450,9 @@ def _verified_story_recovery_scope(ctx: dict[str, Any]) -> str | frozenset[str] 
         if (len(rows)!=1 or rows[0].get("id")!=GANTRY_OUTPUT
                 or (ctx.get("job") or {}).get("job_id")!="spj-fc7ae4feb567"
                 or not gantry_story_identity(rows[0],ctx.get("parent") or {})
-                or field_str(rows[0],"Render_Status") not in {"Ready for Render","Waiting in Render Queue","Rendering","Rendered"}):
+                or field_str(rows[0],"Render_Status") not in {"Ready for Render","Waiting in Render Queue","Rendering","Rendered","Failed"}):
             raise StepBlocked("Exact surviving Gantry Story recovery scope changed")
-        if field_str(rows[0],"Render_Status") in {"Rendering","Rendered"}:
+        if field_str(rows[0],"Render_Status") in {"Rendering","Rendered","Failed"}:
             receipt=parse_json_field(field(rows[0],RECEIPT)) or {}
             if receipt.get("state")!="verified" or not receipt.get("sha256") or not receipt.get("claim_token"):
                 raise StepBlocked("Gantry Story source-bound narration proof missing")
@@ -1499,6 +1501,18 @@ def _verified_story_recovery_scope(ctx: dict[str, Any]) -> str | frozenset[str] 
                    for ident, sibling in rows.items() if ident != target)):
         raise StepBlocked("Exact held Story recovery identity or approved sibling package changed")
     return target
+
+
+def _repair_failed_story_terminal(client, ctx, output):
+    from studio_produce.story_voiceover import needs_story_voiceover
+    if not needs_story_voiceover(output):
+        return False
+    from studio_produce.verified_story_terminal_retry import rearm, RetryNotProven, SIGNATURE
+    try:
+        rearm(client,ctx,output)
+    except RetryNotProven as exc:
+        raise StepBlocked(SIGNATURE+": "+str(exc)) from exc
+    return True
 
 
 def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
@@ -1586,6 +1600,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         try:
             # A pre-existing Remotion job wins over a stale queue label.
             # Reconcile/harvest by exact job before any new render is allowed.
+            if render_status.lower()=="failed" and _repair_failed_story_terminal(client,ctx,fresh):
+                remaining.append(fresh["id"])
+                continue
             if waiting_on_existing_render_job(fresh):
                 process_r5(output_record_id=fresh["id"], test_run_id=test_run_id)
                 harvested = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
@@ -1594,6 +1611,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                         propagate_render_result(client, harvested, meta["sibling_ids"])
                     continue
                 if field_str(harvested, "Render_Status").lower() == "failed":
+                    if _repair_failed_story_terminal(client,ctx,harvested):
+                        remaining.append(harvested["id"])
+                        continue
                     if not exact_story and _is_delay_render_failure(harvested):
                         _requeue_failed_render(client, harvested["id"])
                         remaining.append(harvested["id"])
@@ -1629,6 +1649,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 if result.get("processed") and _output_ready(harvested):
                     if meta.get("role") == "canonical" and meta.get("sibling_ids"):
                         propagate_render_result(client, harvested, meta["sibling_ids"])
+                    continue
+                if field_str(harvested, "Render_Status").lower()=="failed" and _repair_failed_story_terminal(client,ctx,harvested):
+                    remaining.append(harvested["id"])
                     continue
                 if not exact_story and field_str(harvested, "Render_Status").lower() == "failed" and _is_delay_render_failure(harvested):
                     _requeue_failed_render(client, harvested["id"])
