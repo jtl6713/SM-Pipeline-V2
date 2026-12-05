@@ -41,7 +41,7 @@ function VerifiedPublished($data){
 }
 function CasPatch($row,[hashtable]$patch){
   if($r.output_writes -ge 3){throw 'output_write_budget'}
-  $stamp=[uri]::EscapeDataString([string]$row.updated_at)
+  $stamp=[uri]::EscapeDataString(([DateTimeOffset]::Parse([string]$row.updated_at)).ToString('o'))
   $uri=$url+'/rest/v1/platform_outputs?output_number=eq.11011&airtable_record_id=eq.recxN5xY70EiEsiNN&updated_at=eq.'+$stamp+'&select=output_number,updated_at,publish_status,platform_post_url,published_at,error_messages'
   $wh=@{apikey=$key;Authorization=('Bearer '+$key);Prefer='return=representation'}
   $r.output_writes++
@@ -92,6 +92,14 @@ try {
   if([string]$remote.id -ne '1195650126128785' -or -not $remote.status){throw 'remote_identity_unverified'}
   $proofStep='exact_provider_precondition'
   if(-not (PendingFinish $remote)){throw 'provider_phase_changed_no_write'}
+  $desc=([string]$o.output_caption).Trim()
+  $tags=([string]$o.output_hashtags).Trim()
+  if($tags){$desc=($desc+"`n`n"+$tags).Trim()}
+  if(-not $desc -or $desc.Length -gt 4952){throw 'caption_invalid'}
+  # Verify no other output owns this saved session.
+  $dupeQuery='/rest/v1/platform_outputs?platform=eq.Facebook&output_number=neq.11011&or=(error_messages-%3E%3EFB_Slideshow_Meta_Video_ID.eq.1195650126128785,error_messages-%3E%3EPlatform_Post_ID.eq.1195650126128785)&select=output_number&limit=1'
+  $dupes=Invoke-RestMethod ($url+$dupeQuery) -Headers $h -Method Get -TimeoutSec 20
+  if(@($dupes | ForEach-Object {$_}).Count -ne 0){throw 'duplicate_session_owner'}
   # One exact durable compare-and-set claim; old retry selector cannot take this row.
   $nonce=[guid]::NewGuid().ToString()
   $bag=Bag $o
@@ -111,14 +119,13 @@ try {
   if($healthAgain.recovery_read_only -ne $false){throw 'runner_fenced_after_claim'}
   $remote=GraphGet '1195650126128785' @{fields='id,status,permalink_url,created_time'}
   if(-not (PendingFinish $remote)){throw 'provider_phase_changed_no_write'}
-  $desc=([string]$o.output_caption).Trim()
-  $tags=([string]$o.output_hashtags).Trim()
-  if($tags){$desc=($desc+"`n`n"+$tags).Trim()}
-  if(-not $desc -or $desc.Length -gt 4952){throw 'caption_invalid'}
+  $current=Invoke-RestMethod ($url+$q) -Headers $h -Method Get -TimeoutSec 20
+  $current=@($current | ForEach-Object {$_})
+  if($current.Count -ne 1 -or $current[0].error_messages.QA_11011_Finish_Only_v1.nonce -ne $nonce -or [DateTimeOffset]::Parse([string]$current[0].updated_at) -ne [DateTimeOffset]::Parse([string]$claimed.updated_at) -or $current[0].do_not_publish -ne $false -or $current[0].auto_publish_enabled -ne $true -or $current[0].publish_hold_set_at -or $current[0].publish_hold_reason -or $current[0].review_status -ne 'Approved' -or $current[0].published_at -or $current[0].platform_post_url){throw 'claim_or_hold_changed'}
   $params=@{upload_phase='finish';video_id='1195650126128785';video_state='PUBLISHED';title='Washington Square Arch Symbols';description=$desc}
   $query=($params.Keys|Sort-Object|ForEach-Object{[uri]::EscapeDataString([string]$_)+'='+[uri]::EscapeDataString([string]$params[$_])}) -join '&'
   $proofStep='single_finish'
-  if($r.provider_writes -ne 0){throw 'finish_budget'}
+  if($r.provider_writes -ne 0 -or -not $r.claim_acquired -or -not $r.owner_verified){throw 'finish_budget'}
   $r.provider_writes=1
   try{
     $finish=Invoke-RestMethod ('https://graph.facebook.com/'+$version+'/'+$page+'/video_reels?'+$query) -Method Post -Headers @{Authorization=('Bearer '+$secret);Accept='application/json'} -TimeoutSec 45 -MaximumRedirection 0
