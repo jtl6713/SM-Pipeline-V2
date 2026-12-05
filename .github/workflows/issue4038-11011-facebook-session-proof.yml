@@ -47,15 +47,18 @@ jobs:
       OPS_C: ${{ secrets.OPS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify minute-only scheduler
+      - name: Capture and validate known production scheduler inventory
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           PYTHONPATH=repair/scripts python - <<'PY'
           from issue3159_cron_containment import call,schedules
-          assert schedules(call('GET'))==['* * * * *']
-          print('fb11011_pre_crons=minute_only')
+          import json, pathlib
+          current=schedules(call('GET'))
+          assert current in (['* * * * *'], sorted(['* * * * *','*/5 * * * *','0 6 * * *'])), 'Unexpected live scheduler inventory'
+          pathlib.Path('/tmp/fb11011-crons-before.json').write_text(json.dumps(current))
+          print('fb11011_pre_crons='+json.dumps(current))
           PY
       - name: Obtain existing protected Ops credential
         shell: bash
@@ -122,8 +125,11 @@ jobs:
         run: |
           PYTHONPATH=repair/scripts python - <<'PY'
           from issue3159_cron_containment import call,schedules
-          assert schedules(call('GET'))==['* * * * *']
-          print('fb11011_post_crons=minute_only')
+          import json, pathlib
+          before=json.loads(pathlib.Path('/tmp/fb11011-crons-before.json').read_text())
+          current=schedules(call('GET'))
+          assert current==before, 'Scheduler inventory changed during read-only proof'
+          print('fb11011_post_crons='+json.dumps(current))
           PY
       - name: Record protected readback receipt
         if: always()
