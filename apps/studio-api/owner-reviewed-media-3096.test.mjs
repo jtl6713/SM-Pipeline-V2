@@ -1,7 +1,7 @@
 import test from "node:test";import assert from "node:assert/strict";
 import {OWNER_REVIEWED_KEY as KEY,OWNER_REVIEWED_SCOPE as SCOPE,ownerReviewedMediaValid as valid} from "./owner-reviewed-media-3096.mjs";
 function fixture(id){
- const s=SCOPE.targets[id],archives=s.output===5197?[]:s.sha256.map((sha,i)=>({sha256:sha,file_id:s.archive_file_id||"owner-approved-file-"+i}));
+ const s=SCOPE.targets[id],archives=s.output===5197?[]:s.sha256.map((sha,i)=>({sha256:sha,file_id:s.archive_file_id||s.archive_file_ids?.[i]||"owner-approved-file-"+i}));
  const a={version:"3096-owner-reviewed-media-v1",approval_comment:s.approval_comment||SCOPE.approval_comment,review_provenance:SCOPE.review_provenance,
   output_record_id:id,candidate_bound:true,media_sha256:s.sha256,original_approval_at:"2026-11-19T12:00:00Z",original_scheduled_at:"2026-11-20T12:00:00Z",
   owner_accepted_at:"2026-11-30T04:20:00Z",source_verified_at:"2026-11-30T04:30:00Z",archives,original_final_file_url:"https://drive.google.com/file/d/original/view"};
@@ -49,4 +49,8 @@ test("Brickell approval is exact per output despite shared archive bytes",()=>{
 test("both December Reel approvals bind only their own archive and preserve original authority",()=>{
  const ids=["recHAiu7VkP4VRiUI","recgtoz6TcTHKgg00"];
  for(const id of ids){const x=fixture(id),y=fixture(ids.find(v=>v!==id));assert.equal(SCOPE.targets[id].seconds,30);assert.equal(valid(x.r,x.p),true);x.r.error_messages[KEY]=y.r.error_messages[KEY];x.p.technical.owner_reviewed_repair=structuredClone(y.r.error_messages[KEY]);assert.equal(valid(x.r,x.p),false);}
+});
+
+test("three December creative approvals reject wrong archive IDs even with matching hashes",()=>{
+ for(const id of ["recEKHTkZGNeZcPQl","recHe3uCIGGgfmXPm","rechJwIvt5D2tTySi"]){const x=fixture(id);assert.equal(valid(x.r,x.p),true,id);x.r.error_messages[KEY].archives[0].file_id="wrong-archive";x.r.final_file_url="https://drive.google.com/file/d/wrong-archive/view";x.p.technical.owner_reviewed_repair=structuredClone(x.r.error_messages[KEY]);assert.equal(valid(x.r,x.p),false,id);}
 });
