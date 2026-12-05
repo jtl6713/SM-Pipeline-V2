@@ -72,7 +72,7 @@ def main(a):
     status=requests.get("http://127.0.0.1:3350/health",timeout=15).json()
     q.require(status.get("ok") is True and status.get("studio_write_source")=="supabase","canonical_runner_unverified")
     drive=GoogleDriveClient();results=[]
-    def read(t):
+    def preflight(t):
         r=q.one("platform_outputs",{"airtable_record_id":"eq."+t["record_id"]})
         p=q.one("content_profiles",{"id":"eq."+r["content_profile_id"]},"id,airtable_record_id")
         # Archive-only verification permits either original overdue clock or a committed
@@ -95,7 +95,7 @@ def main(a):
         for t in ROWS:
             n=t["output"];result={"output":n,"verified":False,"fresh_factory_review_required":True}
             try:
-                healthy();before,parent,approved=read(t)
+                healthy();before,parent,approved=preflight(t)
                 q.owner(drive,t["drive"],approved)
                 raw,mime=drive.download_file(t["drive"],timeout=90)
                 q.require(str(mime).startswith("video/") and 0<len(raw)<100*1024*1024 and q.sha(raw)==q.sha(q.cdn(t["url"])),"original_drive_public_bytes_differ")
@@ -122,7 +122,7 @@ def main(a):
                 h.check_media(candidate,900,1080,1920)
                 h.run(["ffmpeg","-v","error","-xerror","-nostdin","-i",str(candidate),"-f","null","-"],120)
                 corr=h.verify_audio_retention(source,candidate,30)
-                healthy();q.require(read(t)==(before,parent,approved),"canonical_revision_changed")
+                healthy();q.require(preflight(t)==(before,parent,approved),"canonical_revision_changed")
                 meta=drive.get_file(t["drive"],fields="id,parents,mimeType,trashed")
                 q.require(meta.get("id")==t["drive"] and not meta.get("trashed") and len(meta.get("parents",[]))==1,"source_folder_unverified")
                 folder=meta["parents"][0]
@@ -130,7 +130,7 @@ def main(a):
                 filename="issue3096-owner-approved-"+digest+".mp4"
                 found=drive.list_files(query="'"+folder+"' in parents and name = '"+filename+"' and trashed = false",page_size=2,fields="files(id,name,mimeType)")
                 q.require(len(found)<=1,"archive_identity_ambiguous")
-                healthy();q.require(read(t)==(before,parent,approved),"canonical_revision_changed")
+                healthy();q.require(preflight(t)==(before,parent,approved),"canonical_revision_changed")
                 if found:archive_id=found[0]["id"]
                 else:
                     archive_id=drive.generate_file_id()
@@ -140,7 +140,7 @@ def main(a):
                 q.owner(drive,archive_id)
                 saved,mime=drive.download_file(archive_id,timeout=90)
                 q.require(q.sha(saved)==digest and str(mime).split(";")[0]=="video/mp4","archive_readback_changed")
-                q.require(read(t)==(before,parent,approved),"canonical_revision_changed_after_stage")
+                q.require(preflight(t)==(before,parent,approved),"canonical_revision_changed_after_stage")
                 result.update(verified=True,original_sha256=original_digest,candidate_url=url,candidate_sha256=digest,candidate_seconds=30,candidate_frames=900,voice_seconds=seconds,original_audio_min_correlation=corr,scene_order_preserved=True,archive_drive_id=archive_id,archive_drive_url="https://drive.google.com/file/d/"+archive_id+"/view",approval_comment=APPROVAL_COMMENT,review_provenance="owner_chat_acceptance_not_authenticated_factory_submission",original_updated_at=before["updated_at"],verified_at=q.qualification_clock(),fresh_factory_review_required=False)
             except Exception as e:
                 result["reason"]=str(e) if isinstance(e,(ValueError,RuntimeError,AssertionError)) and re.fullmatch("[a-z_]+",str(e)) else type(e).__name__
