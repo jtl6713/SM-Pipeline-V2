@@ -59,7 +59,25 @@ export function historicalReleasedStoryRetry(row){
   !["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message"].some(k=>has(b[k]))&&
   Number(b.Publish_Attempt_Count||0)===0&&Number(b.Studio_Publish_Dispatch_Count||0)===0;
 }
-export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false}={}){
+// Exact ten historical missing-URL dispatch skips, not a general cooldown override.
+// The provider batch has no positive receipt; it cannot prove nonpublication.
+// Keep the 2099 fence through qualification and pending durable reservation.
+const legacyFbSentinelScope=new Map([[3694,["rec7ZzKmKkikllcKY","recT2rbKX3MF7cVFU"]],[4012,["recG89hWRUOc5aPAL","recT2rbKX3MF7cVFU"]],[4144,["rec2VPxcum4SHsiZK","recT2rbKX3MF7cVFU"]],[4742,["recWnOCxpMir77Nvc","recgtK8Z7eNADNtVy"]],[4957,["recO9EfwXTIHcgjY8","recpNlNn6U6eq0M9r"]],[5307,["recbmmosIe4MmcugT","recpNlNn6U6eq0M9r"]],[5313,["recjp4TC0oUU7gUMj","recpNlNn6U6eq0M9r"]],[5379,["reclCIZTWxKRtRKeR","recF7UAn0LkMZZrWZ"]],[5570,["recPISIIpQO1KkoUS","recpNlNn6U6eq0M9r"]],[5595,["recQSo502EBsWpKfw","recpNlNn6U6eq0M9r"]]]);
+export function historicalLegacyFbSentinel(row,profileId){
+ const b=row?.error_messages,p=b?.[HISTORICAL_PROOF],lane=b?.Studio_Overdue_Provider_Lane_V2_20261120,audit=b?.Studio_Overdue_Evidence_Audit_20261120;
+ const identity=legacyFbSentinelScope.get(row?.output_number);
+ return !!identity&&identity[0]===row.airtable_record_id&&identity[1]===profileId&&
+  p?.profile_record_id===profileId&&historicalSame(p.legacy_fb_sentinel,{"provider_audit_run":"47464898922","original_retry_at":"2099-01-01T00:00:00Z","provider_scan_nonpublication_proved":false})&&
+  ms(row.publish_next_retry_at)===ms("2099-01-01T00:00:00Z")&&
+  row.platform==="Facebook"&&row.platform_output_type==="Facebook Reel"&&row.publish_status==="Ready to Publish"&&
+  row.render_status==="Rendered"&&row.aspect_ratio==="9:16"&&
+  b.Backlog_Prep_20261120_Prior_Retry_At===""&&b.Studio_Publish_Dispatch_Note==="overdue-rescue: skipped: missing_slideshow_public_url"&&
+  b.FB_Slideshow_Status==="Video Ready"&&has(row.publish_asset_url)&&b.FB_Slideshow_Public_URL===row.publish_asset_url&&
+  !has(b.Publish_Error_Stage)&&!has(b.Publish_Error_Message)&&
+  lane?.lane==="prior_dispatch_no_exact_remote_id"&&lane.new_upload_authorized===false&&lane.provider_visibility_proven===false&&
+  audit?.category==="prior_dispatch_without_confirmed_remote_publication"&&audit.provider_verification==="NOT VERIFIED"&&audit.automatic_provider_retry_authorized===false;
+}
+export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false,allowLegacyFbSentinel=false}={}){
  const r=entry?.row,b=r?.error_messages,f=entry?.record?.fields;
  if(!r||!b||Array.isArray(b)||!f||entry.record.id!==r.airtable_record_id||!id(r.airtable_record_id)||
     !profiles.has(entry.profileId)||entry.profileUuid!==r.content_profile_id||
@@ -75,7 +93,7 @@ export function historicalSafety(entry,nowMs,{allowReleasedStoryRetry=false}={})
     remoteKeys.some(k=>has(f[k]??b[k]))||responseKeys.some(k=>!empty(f[k]??b[k]))||
     ["Publish_Locked_By","Publish_Locked_At","IG_Story_Locked_By","IG_Story_Locked_At"].some(k=>has(f[k]??b[k]))||
     b.SM_FB_Original_Photo_Stories_20261122||
-    (has(r.publish_next_retry_at)&&(!Number.isFinite(ms(r.publish_next_retry_at))||ms(r.publish_next_retry_at)>nowMs)))
+    (has(r.publish_next_retry_at)&&(!Number.isFinite(ms(r.publish_next_retry_at))||ms(r.publish_next_retry_at)>nowMs)&&!(allowLegacyFbSentinel&&historicalLegacyFbSentinel(r,entry.profileId))))
    return deny("historical_operation_requires_reconciliation");
  if(["Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"].some(k=>{
    const value=f[k]??b[k];return has(value)&&(!Number.isFinite(ms(value))||ms(value)>=nowMs-HISTORICAL_RECENT_OPERATION_MS);
@@ -104,7 +122,7 @@ function preDueProofValid(p){
    (p.original_studio_scheduled_at===null||has(d));
 }
 export function historicalEvidence(entry,nowMs,{committed=false}={}){
- const safe=historicalSafety(entry,nowMs,{allowReleasedStoryRetry:!committed});if(!safe.ok)return safe;
+ const safe=historicalSafety(entry,nowMs,{allowReleasedStoryRetry:!committed,allowLegacyFbSentinel:!committed});if(!safe.ok)return safe;
  const r=entry.row,b=r.error_messages,p=b[HISTORICAL_PROOF],receipt=b[HISTORICAL_RECEIPT];
  const preventive=isPreDueQualification(p);
  if(!p||(preventive?(p.version!==PREDUE_PROOF_VERSION||p.authorization_scope!==PREDUE_AUTHORIZATION):(p.version!=="3096-historical-qualification-v1"||p.authorization_comment!==HISTORICAL_AUTHORIZATION))||
