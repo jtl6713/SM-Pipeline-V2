@@ -48,9 +48,15 @@ export function qualityFactoryHandoffCronReceipt(report) {
  */
 export async function runQualityFactoryHandoffCron({
   read,logger=()=>{},limit=4,
-  canaryRecordId=null,repair=null,
+  canaryRecordId=null,repair=null,minute=null,
 }={}) {
-  const report=await scanRecentProductionFactoryHandoffs({read,limit});
+  // Keep the same two-read budget per tick. Four of six cycles per half-hour
+  // retain the recent handoff sampler; the others check both ends of the
+  // unresolved producer backlog. An older failure cannot be excluded merely
+  // because it is no longer in the newest four production requests.
+  const scope=minute===7||minute===37?"unresolved_oldest":
+    minute===17||minute===47?"unresolved_newest":"recent";
+  const report=await scanRecentProductionFactoryHandoffs({read,limit,scope});
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);
   // No default write authority. A protected deployment may authorize one
