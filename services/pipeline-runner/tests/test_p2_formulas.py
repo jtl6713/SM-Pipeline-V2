@@ -1,4 +1,6 @@
-from p2.elevenlabs_client import resolve_content_voice_id, voice_id_for_name
+import pytest
+
+from p2.elevenlabs_client import NarrationVoiceConfigurationError, resolve_content_voice_id, voice_id_for_name
 from p2.processor import _trigger_p3, can_commit_generated_media, item_wants_ai_thumbnail
 from p2.formulas import (
     p2_exact_content_formula,
@@ -81,26 +83,38 @@ def test_p2_commits_cover_when_status_is_generated_without_url():
     assert can_commit_generated_media(already, generated_thumb=True) is False
 
 
-def test_voice_id_mapping():
-    assert voice_id_for_name("George") == "JBFqnCBsd6RMkjVDRZzb"
-    assert voice_id_for_name("other") == "xVQH621DS3eyBYrseRt5"
+@pytest.mark.parametrize("name", ["George", "Kate", "Briony", "other", ""])
+def test_voice_id_mapping_requires_profile_authority(name):
+    with pytest.raises(NarrationVoiceConfigurationError):
+        voice_id_for_name(name)
 
 
-def test_resolve_content_voice_id_prefers_voice_id():
-    item = {
-        "fields": {
-            "Voice_ID": "6F5Zhi321D3Oq7v1oNT4",
-            "Voice_Name": "Hank - Deep and Engaging Narrator",
-            "Voice": "Kate",
-        }
-    }
-    assert resolve_content_voice_id(item) == "6F5Zhi321D3Oq7v1oNT4"
+def test_resolve_content_voice_id_ignores_stale_fields(monkeypatch):
+    import supabase_pipeline
+
+    class Client:
+        _settings = {"fixture": True}
+
+    monkeypatch.setattr(supabase_pipeline, "studio_write_source", lambda _: "supabase")
+    monkeypatch.setattr(supabase_pipeline, "supabase_configured", lambda _: True)
+
+    def rest(settings, path, method):
+        assert method == "GET"
+        if path.startswith("content_items?airtable_record_id=eq.recContent&"):
+            return [{"airtable_record_id": "recContent", "content_profile_id": "profile-1"}]
+        if path.startswith("content_profiles?id=eq.profile-1&"):
+            return [{"id": "profile-1", "platform_setup": {"Default_Narration_Voice_ID": "canonical"}}]
+        raise AssertionError(path)
+
+    monkeypatch.setattr(supabase_pipeline, "_rest", rest)
+    item = {"id": "recContent", "fields": {"Voice_ID": "stale", "Voice_Name": "Kate", "Voice": "George"}}
+    assert resolve_content_voice_id(item, client=Client()) == "canonical"
 
 
-def test_resolve_content_voice_id_falls_back_to_legacy_name():
-    assert resolve_content_voice_id({"fields": {"Voice": "George"}}) == "JBFqnCBsd6RMkjVDRZzb"
-    assert resolve_content_voice_id({"fields": {"Voice_Name": "Hank"}}) == "xVQH621DS3eyBYrseRt5"
-    assert resolve_content_voice_id({"fields": {}}) == "xVQH621DS3eyBYrseRt5"
+def test_resolve_content_voice_id_refuses_legacy_name_without_identity():
+    for fields in ({"Voice": "George"}, {"Voice_Name": "Hank"}, {}):
+        with pytest.raises(NarrationVoiceConfigurationError):
+            resolve_content_voice_id({"fields": fields}, client=object())
 
 
 def test_thumbnail_prompt_suffix():

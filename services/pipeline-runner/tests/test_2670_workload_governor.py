@@ -8,6 +8,11 @@ from studio_produce import workload_governor as gov
 
 @pytest.fixture
 def isolated_governor(tmp_path, monkeypatch):
+    # Import the producer with its import-time dispatcher disabled before
+    # exposing this test's temporary SQLite queue. Otherwise a daemon from
+    # the first import claims later fixtures' work and defeats isolation.
+    monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED", "false")
+    from studio_produce import processor  # noqa: F401
     monkeypatch.setenv("STUDIO_WORKLOAD_GOVERNOR_ENABLED", "true")
     monkeypatch.setenv("STUDIO_GOVERNOR_DB_PATH", str(tmp_path / "governor.sqlite3"))
     monkeypatch.setenv("STUDIO_MAX_PRODUCER_JOBS", "2")
@@ -50,6 +55,52 @@ def test_crash_expiry_releases_claim_but_not_the_request(isolated_governor):
     assert g.job_valid(request_id, new_claim[1])
     g.finish_job(request_id, token)
     assert g.job_valid(request_id, new_claim[1])
+
+
+
+def test_expired_producer_cannot_revive_or_remove_durable_request(isolated_governor):
+    g = isolated_governor
+    assert g.enqueue("recExpired")
+    request_id, token = g.claim_next()
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET lease_until=0 WHERE request_id=?", (request_id,))
+    # The old owner must not renew, delete, or requeue an expired claim,
+    # even if the dispatcher has not yet performed crash recovery.
+    assert g.renew_job(request_id, token) is False
+    g.finish_job(request_id, token, progressed=True)
+    with g._connect() as db:
+        state = db.execute(
+            "SELECT state,token FROM producer_jobs WHERE request_id=?", (request_id,)
+        ).fetchone()
+    assert state == ("running", token)
+    assert g.claim_next() is None  # Expired claim becomes delayed, durable queue entry.
+    assert g.snapshot()["queued_jobs"] == 1
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET available_at=0 WHERE request_id=?", (request_id,))
+    new_request, new_token = g.claim_next()
+    assert new_request == request_id and new_token != token
+    g.finish_job(request_id, token, requeue=True)  # Cannot rewrite the new claim.
+    assert g.job_valid(new_request, new_token)
+    g.finish_job(new_request, new_token)
+
+
+def test_expired_media_slot_cannot_be_reanimated_by_heartbeat(
+    isolated_governor, monkeypatch,
+):
+    g = isolated_governor
+    monkeypatch.setattr(g, "HEARTBEAT_INTERVAL", 0.01)
+    with g.resource_slot("photo_group", key="recMedia", limit=1):
+        with g._connect() as db:
+            db.execute(
+                "UPDATE resource_leases SET lease_until=0 "
+                "WHERE scope='photo_group' AND lease_key='recMedia'"
+            )
+        # The background heartbeat runs but must not renew an already
+        # expired slot. A new process is free to claim it after cleanup.
+        time.sleep(0.08)
+        assert not g.resource_active("photo_group", "recMedia")
+    with g.resource_slot("photo_group", key="recMedia", limit=1):
+        assert g.resource_active("photo_group", "recMedia")
 
 
 def test_circuit_blocks_new_heavy_jobs_without_discarding_queue(isolated_governor):
@@ -222,3 +273,548 @@ def test_read_only_mode_initializes_store_without_starting_dispatcher(
     assert g.snapshot()["enabled"] is True
     assert g._dispatch_started is False
     assert called == []
+
+
+def test_worker_and_python_share_global_two_job_limit(isolated_governor):
+    import uuid
+    g = isolated_governor
+    g.enqueue("recPythonOne")
+    g.enqueue("recPythonTwo")
+    first = g.claim_next()
+    assert first and first[0] == "recPythonOne"
+    idea = "rec" + "A" * 14
+    token = str(uuid.uuid4())
+    assert g.claim_worker_heavy(idea, token) is True
+    assert g.claim_worker_heavy(idea, token) is True  # Idempotent retry.
+    assert g.claim_worker_heavy(idea, str(uuid.uuid4())) is False
+    assert g.claim_next() is None  # Worker occupies the second global slot.
+    snap = g.snapshot()
+    assert snap["active_jobs"] == 1
+    assert snap["active_worker_heavy"] == 1
+    assert snap["combined_heavy_active"] == 2
+    assert snap["queued_jobs"] == 1
+    assert g.release_worker_heavy(idea, str(uuid.uuid4())) is False
+    assert g.claim_next() is None  # Wrong-token release didn't free capacity.
+    assert g.release_worker_heavy(idea, token) is True
+    second = g.claim_next()
+    assert second and second[0] == "recPythonTwo"
+
+
+def test_worker_lease_expiry_and_fenced_token_recovery(isolated_governor):
+    import uuid
+    g = isolated_governor
+    idea = "rec" + "B" * 14
+    old_token, next_token = str(uuid.uuid4()), str(uuid.uuid4())
+    assert g.claim_worker_heavy(idea, old_token)
+    with g._connect() as db:
+        db.execute(
+            "UPDATE resource_leases SET lease_until=0 WHERE scope=? AND lease_key=?",
+            (g.WORKER_HEAVY_SCOPE, idea),
+        )
+    assert g.renew_worker_heavy(idea, old_token) is False
+    assert g.claim_worker_heavy(idea, next_token)
+    assert g.release_worker_heavy(idea, old_token) is False
+    assert g.renew_worker_heavy(idea, next_token) is True
+    assert g.release_worker_heavy(idea, next_token) is True
+
+
+def test_worker_claims_pause_on_circuit_half_open_and_one_job_canary(isolated_governor):
+    import uuid
+    g = isolated_governor
+    idea = "rec" + "C" * 14
+    token = str(uuid.uuid4())
+    assert g.enqueue("recCanary")
+    g.trip_database_circuit(cooldown_seconds=90)
+    assert not g.claim_worker_heavy(idea, token)
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    # Cooldown alone is not a proof of database recovery: Python-only canary.
+    assert not g.claim_worker_heavy(idea, token)
+    job = g.claim_next()
+    assert job and job[0] == "recCanary"
+    assert g.claim_next() is None
+    g.finish_job(*job, progressed=True)
+    assert g.claim_worker_heavy(idea, token)
+    assert g.release_worker_heavy(idea, token)
+
+
+def test_worker_claims_are_atomic_across_competing_threads(isolated_governor):
+    import uuid
+    g = isolated_governor
+    barrier = threading.Barrier(8)
+    admitted = []
+    errors = []
+    lock = threading.Lock()
+
+    def compete(i):
+        try:
+            barrier.wait(timeout=4)
+            granted = g.claim_worker_heavy(
+                "rec" + f"{i:014d}",
+                str(uuid.uuid4()),
+            )
+            with lock:
+                admitted.append(granted)
+        except Exception as exc:
+            with lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=compete, args=(i,)) for i in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=8)
+    assert not errors
+    assert len(admitted) == 8
+    assert admitted.count(True) == 1
+    assert g.snapshot()["combined_heavy_active"] == 1
+
+
+def test_authenticated_remote_worker_broker_denies_invalid_and_recovery_claims(
+    isolated_governor, monkeypatch,
+):
+    import uuid
+    from app import app, settings
+    monkeypatch.setitem(settings, "pipeline_runner_shared_secret", "test-shared-broker-secret")
+    idea, token = "rec" + "D" * 14, str(uuid.uuid4())
+    with app.test_client() as client:
+        payload = {"action": "claim", "idea_id": idea, "token": token}
+        assert client.post("/internal/workload/worker-lease", json=payload).status_code == 401
+        headers = {"X-Pipeline-Secret": "test-shared-broker-secret"}
+        assert client.post(
+            "/internal/workload/worker-lease", json={**payload, "extra": "unsafe"},
+            headers=headers,
+        ).status_code == 422
+        claimed = client.post("/internal/workload/worker-lease", json=payload, headers=headers)
+        assert claimed.status_code == 200 and claimed.json["admitted"] is True
+        assert client.post(
+            "/internal/workload/worker-lease",
+            json={**payload, "token": str(uuid.uuid4())}, headers=headers,
+        ).status_code == 429
+        monkeypatch.setenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY", "true")
+        assert client.post(
+            "/internal/workload/worker-lease", json=payload, headers=headers,
+        ).status_code == 503
+        # A release cannot resume production, so it is allowed while frozen.
+        released = client.post(
+            "/internal/workload/worker-lease",
+            json={**payload, "action": "release"}, headers=headers,
+        )
+        assert released.status_code == 200 and released.json["released"] is True
+        assert isolated_governor.snapshot()["active_worker_heavy"] == 0
+
+
+
+def test_bounded_workload_dashboard_snapshot_has_real_runner_metrics(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recSensitiveWork")
+    g.record_db_request("GET", failed=False, latency_ms=41)
+    g.record_db_request("PATCH", failed=True, latency_ms=120)
+    status = g.snapshot()
+    assert status["queued_jobs"] == 1
+    assert status["database_circuit_phase"] == "closed"
+    assert status["active_resource_slots"]["transfer"] == 0
+    history = status["runner_request_history"]
+    assert any(row["operation"] == "read" and row["requests"] == 1 for row in history)
+    assert any(row["operation"] == "write" and row["failures"] == 1 for row in history)
+    assert len(history) <= 60
+    assert status["last_recovery"] is None
+    assert status["last_admission_decisions"] is None
+    assert "recSensitiveWork" not in str(status)
+
+
+def test_workload_history_reflects_actual_circuit_without_fabricating_recovery(
+    isolated_governor,
+):
+    g = isolated_governor
+    g.trip_database_circuit(cooldown_seconds=90)
+    status = g.snapshot()
+    assert status["database_circuit_phase"] == "open"
+    assert status["admission_paused"] is True
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    status = g.snapshot()
+    assert status["database_circuit_phase"] == "half_open"
+    assert status["database_circuit_until_epoch"] == 0
+    assert status["last_recovery"] is None
+
+
+def test_authenticated_workload_snapshot_never_admits_or_mutates_jobs(
+    isolated_governor, monkeypatch,
+):
+    from app import app, settings
+    g = isolated_governor
+    g.enqueue("recPersistentWork")
+    monkeypatch.setitem(settings, "pipeline_runner_shared_secret", "test-diagnostics-secret")
+    with app.test_client() as client:
+        assert client.get("/internal/workload/snapshot").status_code == 401
+        response = client.get("/internal/workload/snapshot", headers={
+            "X-Pipeline-Secret": "test-diagnostics-secret",
+        })
+        assert response.status_code == 200
+        assert response.json["ok"] is True
+        assert response.json["queued_jobs"] == 1
+        assert response.json["active_jobs"] == 0
+        assert response.headers["Cache-Control"] == "private, no-store"
+    assert g.snapshot()["queued_jobs"] == 1
+    assert g.snapshot()["active_jobs"] == 0
+
+
+def test_cap_one_idle_worker_can_run_without_raising_global_limit(
+    isolated_governor, monkeypatch,
+):
+    """An empty Python queue must not permanently starve Ready-production."""
+    import uuid
+    g = isolated_governor
+    monkeypatch.setenv("STUDIO_MAX_PRODUCER_JOBS", "1")
+    idea, token = "rec" + "E" * 14, str(uuid.uuid4())
+    assert g.claim_worker_heavy(idea, token) is True
+    assert g.snapshot()["max_jobs"] == 1
+    assert g.snapshot()["combined_heavy_active"] == 1
+    assert g.claim_worker_heavy(idea, token) is True  # Same owner idempotent.
+    assert g.claim_worker_heavy("rec" + "F" * 14, str(uuid.uuid4())) is False
+    assert g.enqueue("recPythonAfterWorker") is True
+    assert g.claim_next() is None  # Shared global ceiling is still one.
+    assert g.release_worker_heavy(idea, str(uuid.uuid4())) is False
+    assert g.claim_next() is None  # Wrong-token release preserves fencing.
+    assert g.release_worker_heavy(idea, token) is True
+    claimed = g.claim_next()
+    assert claimed and claimed[0] == "recPythonAfterWorker"
+    assert g.claim_worker_heavy(idea, str(uuid.uuid4())) is False
+    g.finish_job(*claimed)
+
+
+def test_cap_one_runnable_python_gets_priority_but_delayed_work_does_not(
+    isolated_governor, monkeypatch,
+):
+    """Prioritize immediately runnable Python work without blocking idle slots."""
+    import uuid
+    g = isolated_governor
+    monkeypatch.setenv("STUDIO_MAX_PRODUCER_JOBS", "1")
+    idea, owner = "rec" + "G" * 14, str(uuid.uuid4())
+    assert g.enqueue("recPythonQueued")
+    assert g.claim_worker_heavy(idea, owner) is False
+    assert g.snapshot()["queued_jobs"] == 1
+    # No side effects: the still-queued Python job is on backoff until later.
+    with g._connect() as db:
+        db.execute(
+            "UPDATE producer_jobs SET available_at=? WHERE request_id=?",
+            (time.time() + 300, "recPythonQueued"),
+        )
+    assert g.claim_worker_heavy(idea, owner) is True
+    assert g.claim_next() is None  # Backoff is preserved, not drained.
+    assert g.snapshot()["queued_jobs"] == 1
+    assert g.release_worker_heavy(idea, owner)
+    with g._connect() as db:
+        db.execute(
+            "UPDATE producer_jobs SET available_at=0 WHERE request_id=?",
+            ("recPythonQueued",),
+        )
+    result = g.claim_next()
+    assert result and result[0] == "recPythonQueued"
+    g.finish_job(*result)
+
+
+def test_cap_one_python_only_emergency_canary_never_opens_worker_ingress(
+    isolated_governor, monkeypatch,
+):
+    """Even if recovery producer-only admits Python, Worker stays frozen."""
+    import uuid
+    g = isolated_governor
+    monkeypatch.setenv("STUDIO_MAX_PRODUCER_JOBS", "1")
+    monkeypatch.setenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY", "true")
+    monkeypatch.setenv("PIPELINE_RUNNER_RECOVERY_PRODUCER_ONLY", "true")
+    monkeypatch.setenv("PIPELINE_RUNNER_RECOVERY_PRODUCER_TARGET", "recCanarySafe")
+    assert g.producer_only_recovery_enabled() is True
+    assert g.admission_paused() is False
+    idea, token = "rec" + "H" * 14, str(uuid.uuid4())
+    assert g.claim_worker_heavy(idea, token) is False
+    assert g.renew_worker_heavy(idea, token) is False
+    assert g.enqueue("recCanarySafe")
+    claimed = g.claim_next()
+    assert claimed and claimed[0] == "recCanarySafe"
+    assert g.snapshot()["active_worker_heavy"] == 0
+    g.finish_job(*claimed)
+
+
+def test_enabled_global_rpc_denial_requeues_before_canonical_producer_write(
+    isolated_governor, monkeypatch,
+):
+    from studio_produce import processor
+    from studio_produce import global_coordinator
+    from contextlib import contextmanager
+
+    g = isolated_governor
+    g.enqueue("recGlobalDenied")
+    claimed = g.claim_next()
+    assert claimed and claimed[0] == "recGlobalDenied"
+
+    @contextmanager
+    def denied(_request_id):
+        raise global_coordinator.GlobalAdmissionUnavailable(
+            "global_workload_capacity_denied")
+        yield  # pragma: no cover — context manager protocol
+
+    monkeypatch.setattr(global_coordinator, "producer_lease", denied)
+    monkeypatch.setattr(processor, "start_job", lambda *args, **kwargs: (
+        (_ for _ in ()).throw(AssertionError("canonical preparation before global admission"))
+    ))
+    processor._run_governed(*claimed)
+    assert g.snapshot()["queued_jobs"] == 1
+    assert g.snapshot()["active_jobs"] == 0
+    assert g.snapshot()["paused_jobs"] == 0
+
+
+def test_global_producer_lease_loss_requeues_without_claiming_recovery_success(
+    isolated_governor, monkeypatch,
+):
+    from studio_produce import processor, global_coordinator
+    from contextlib import contextmanager
+
+    g = isolated_governor
+    g.enqueue("recGlobalLost")
+    claimed = g.claim_next()
+    assert claimed
+    lost = threading.Event()
+    advanced = []
+
+    class FakeGlobalGuard:
+        def __init__(self):
+            self.lost = lost
+        def mark_progress(self):
+            advanced.append(True)
+
+    @contextmanager
+    def grant(_request_id):
+        yield FakeGlobalGuard()
+
+    monkeypatch.setattr(global_coordinator, "producer_lease", grant)
+    monkeypatch.setattr(processor, "start_job", lambda *a, **kw: {"accepted": True})
+    def lost_during_step(*args, **kwargs):
+        lost.set()
+        return "completed_progressed"
+    monkeypatch.setattr(processor, "_run", lost_during_step)
+    processor._run_governed(*claimed)
+    assert advanced == []  # A stale global owner cannot clear the root circuit.
+    status = g.snapshot()
+    assert status["active_jobs"] == 0
+    assert status["queued_jobs"] == 1
+    assert status["paused_jobs"] == 0
+
+
+def test_dead_database_owner_reclaimed_without_waiting_twenty_minutes(isolated_governor, monkeypatch):
+    g = isolated_governor
+    now = time.time()
+    with g._connect() as db:
+        db.execute(
+            "INSERT INTO resource_leases(scope,lease_key,token,lease_until,owner_pid) VALUES(?,?,?,?,?)",
+            ("supabase_write", "dead", "old", now + g.LEASE_SECONDS - g.DB_DEAD_OWNER_GRACE_SECONDS - 1, 99999),
+        )
+    monkeypatch.setattr(g, "_process_definitely_exited", lambda pid: pid == 99999)
+    with pytest.raises(g.AdmissionDeferred):
+        with g.resource_slot("supabase_write", limit=1, wait_seconds=0):
+            pytest.fail("first observed death must start grace, not reclaim")
+    with g._connect() as db:
+        seen = db.execute("SELECT owner_dead_seen_at FROM resource_leases WHERE lease_key='dead'").fetchone()
+        assert seen[0] is not None
+        db.execute("UPDATE resource_leases SET owner_dead_seen_at=? WHERE lease_key='dead'",
+                   (time.time() - g.DB_DEAD_OWNER_GRACE_SECONDS - 1,))
+    with g.resource_slot("supabase_write", key="replacement", limit=1, wait_seconds=0):
+        assert g.resource_active("supabase_write", "replacement")
+        assert not g.resource_active("supabase_write", "dead")
+        with g._connect() as db:
+            row = db.execute("SELECT owner_pid FROM resource_leases WHERE lease_key='replacement'").fetchone()
+        assert row == (g.os.getpid(),)
+
+
+@pytest.mark.parametrize("owner,age,dead", [(None, 500, True), (99999, 10, True), (99999, 500, False)])
+def test_database_owner_recovery_preserves_legacy_recent_and_live_slots(isolated_governor, monkeypatch, owner, age, dead):
+    g = isolated_governor
+    with g._connect() as db:
+        db.execute(
+            "INSERT INTO resource_leases(scope,lease_key,token,lease_until,owner_pid) VALUES(?,?,?,?,?)",
+            ("supabase_write", "protected", "old", time.time() + g.LEASE_SECONDS - age, owner),
+        )
+    monkeypatch.setattr(g, "_process_definitely_exited", lambda pid: dead)
+    with pytest.raises(g.AdmissionDeferred):
+        with g.resource_slot("supabase_write", limit=1, wait_seconds=0):
+            pytest.fail("must not take a live or unverified slot")
+    assert g.resource_active("supabase_write", "protected")
+
+
+def test_dead_owner_recovery_does_not_reap_media_or_bypass_circuit(isolated_governor, monkeypatch):
+    g = isolated_governor
+    with g._connect() as db:
+        for scope in ("photo_group", "supabase_write"):
+            db.execute(
+                "INSERT INTO resource_leases(scope,lease_key,token,lease_until,owner_pid) VALUES(?,?,?,?,?)",
+                (scope, "protected", "old", time.time() + g.LEASE_SECONDS - 500, 99999),
+            )
+    monkeypatch.setattr(g, "_process_definitely_exited", lambda pid: True)
+    g.trip_database_circuit()
+    for scope in ("photo_group", "supabase_write"):
+        with pytest.raises(g.AdmissionDeferred):
+            with g.resource_slot(scope, limit=1, wait_seconds=0):
+                pytest.fail("must preserve admission protection")
+        assert g.resource_active(scope, "protected")
+
+
+def test_local_process_exit_probe_does_not_treat_current_or_live_child_as_dead():
+    import subprocess
+    import sys
+
+    assert not gov._process_definitely_exited(gov.os.getpid())
+    assert not gov._process_definitely_exited(0)
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1)"]) as child:
+        assert not gov._process_definitely_exited(child.pid)
+        child.wait(timeout=10)
+        assert gov._process_definitely_exited(child.pid)
+
+
+def test_legacy_resource_schema_migration_preserves_existing_leases(isolated_governor):
+    g = isolated_governor
+    import sqlite3
+
+    with sqlite3.connect(str(g.database_path())) as db:
+        db.execute("CREATE TABLE resource_leases(scope TEXT NOT NULL, lease_key TEXT NOT NULL, token TEXT NOT NULL, lease_until REAL NOT NULL, PRIMARY KEY(scope,lease_key))")
+        db.execute("INSERT INTO resource_leases VALUES(?,?,?,?)",
+                   ("supabase_read", "legacy", "old", time.time() + 500))
+    with g._connect() as db:
+        row = db.execute("SELECT lease_key,owner_pid FROM resource_leases").fetchone()
+    assert row == ("legacy", None)
+    assert g.resource_active("supabase_read", "legacy")
+
+
+def test_reused_or_unknown_pid_clears_dead_observation(isolated_governor, monkeypatch):
+    g = isolated_governor
+    with g._connect() as db:
+        db.execute(
+            "INSERT INTO resource_leases(scope,lease_key,token,lease_until,owner_pid,owner_dead_seen_at) VALUES(?,?,?,?,?,?)",
+            ("supabase_read", "prior", "old", time.time() + 500, 99999, time.time() - 200),
+        )
+    monkeypatch.setattr(g, "_process_definitely_exited", lambda pid: False)
+    with pytest.raises(g.AdmissionDeferred):
+        with g.resource_slot("supabase_read", limit=1, wait_seconds=0):
+            pytest.fail("unknown or reused live PID is not death evidence")
+    with g._connect() as db:
+        assert db.execute("SELECT owner_dead_seen_at FROM resource_leases WHERE lease_key='prior'").fetchone() == (None,)
+
+
+def test_retry_rejoins_behind_continuously_runnable_jobs(isolated_governor, monkeypatch):
+    g = isolated_governor
+    monkeypatch.setenv("STUDIO_MAX_PRODUCER_JOBS", "1")
+    clock = [1000.0]
+    monkeypatch.setattr(g.time, "time", lambda: clock[0])
+    assert g.enqueue("recOldWaiting")
+    clock[0] += 1
+    assert g.enqueue("recNext")
+    clock[0] += 1
+    assert g.enqueue("recThird")
+    claim = g.claim_next()
+    assert claim[0] == "recOldWaiting"
+    g.finish_job(*claim, requeue=True)
+    clock[0] += 60  # Retry is already runnable when the next claim occurs.
+    # An ordinary duplicate pulse must not alter the delayed retry.
+    assert not g.enqueue("recOldWaiting")
+    with g._connect() as db:
+        row = db.execute("SELECT enqueued_at,available_at,consecutive_yields FROM producer_jobs WHERE request_id='recOldWaiting'").fetchone()
+    assert tuple(row) == (1000.0, 1032.0, 1)
+    next_claim = g.claim_next()
+    assert next_claim[0] == "recNext"
+    g.finish_job(*next_claim)
+    third_claim = g.claim_next()
+    assert third_claim[0] == "recThird"
+    g.finish_job(*third_claim)
+    retry = g.claim_next()
+    assert retry[0] == "recOldWaiting" and retry[1] != claim[1]
+    g.finish_job(*claim)  # stale owner must not remove new claim
+    assert g.job_valid(*retry)
+
+
+def test_half_open_progress_requires_exact_outage_and_live_owner(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recProbe")
+    g.trip_database_circuit()
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    job = g.claim_next()
+    assert job
+    assert g.half_open_probe_epoch(*job) == 0
+    assert not g.confirm_half_open_progress(job[0], "wrong", 0)
+    g.trip_database_circuit()
+    assert not g.confirm_half_open_progress(*job, 0)
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=1 WHERE name='database'")
+    assert not g.confirm_half_open_progress(*job, 0)
+    assert g.confirm_half_open_progress(*job, 1)
+    assert g.snapshot()["database_circuit_phase"] == "closed"
+    assert g.job_valid(*job)
+
+
+def test_maintenance_yield_preserves_retry_budget(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recDrain")
+    job = g.claim_next()
+    assert job
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET consecutive_yields=7 WHERE request_id=?", (job[0],))
+    token = "a"*32
+    assert g.set_smv1_maintenance(token,begin=True)
+    assert g.maintenance_requested()
+    g.finish_job(*job,requeue=True,maintenance_yield=True)
+    assert g.claim_next() is None
+    with g._connect() as db:
+        row=db.execute("SELECT state,consecutive_yields FROM producer_jobs WHERE request_id=?", (job[0],)).fetchone()
+    assert tuple(row)==("queued",7)
+    assert g.set_smv1_maintenance(token,begin=False)
+
+
+@pytest.mark.parametrize("transient", [False, True])
+def test_half_open_waiting_render_yields_to_next_fenced_probe(isolated_governor, monkeypatch, transient):
+    from studio_produce import processor, steps
+
+    g = isolated_governor
+    assert g.enqueue("recStalled")
+    assert g.enqueue("recNext")
+    g.trip_database_circuit()
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+        db.execute("UPDATE producer_jobs SET available_at=0 WHERE request_id='recStalled'")
+    claim = g.claim_next()
+    assert claim and claim[0] == "recStalled"
+    assert g.claim_next() is None
+    assert g.half_open_probe_epoch(*claim) == 0
+    job = {"job_id": "test-job", "step": "render", "attempt": 1}
+    request = {"id": claim[0]}
+    calls = []
+    sleeps = []
+    monkeypatch.setattr(processor, "AirtableClient", lambda: object())
+    monkeypatch.setattr(processor, "load_request", lambda *_: request)
+    monkeypatch.setattr(processor, "load_parent", lambda *_: {"id": "recParent"})
+    monkeypatch.setattr(processor, "load_outputs", lambda *_: [])
+    monkeypatch.setattr(processor, "load_slides", lambda *_: [])
+    monkeypatch.setattr(processor, "read_job", lambda *_: job)
+    monkeypatch.setattr(processor, "write_job_if_changed", lambda *_: False)
+    monkeypatch.setattr(processor, "render_progress_detail", lambda *_: "waiting")
+    monkeypatch.setattr(processor.time, "sleep", sleeps.append)
+    def fail_write(*_):
+        pytest.fail("wait must not persist a canonical stage transition")
+    monkeypatch.setattr(processor, "write_job", fail_write)
+    monkeypatch.setattr(g, "confirm_half_open_progress", fail_write)
+    monkeypatch.setattr(steps, "_is_transient_render_error", lambda *_: transient)
+    def wait(*_):
+        calls.append(1)
+        if transient:
+            raise RuntimeError("temporary renderer wait")
+        raise processor.StepWait("waiting on renderer")
+    monkeypatch.setitem(processor.STEP_HANDLERS, "render", wait)
+    assert processor._run(claim[0], lease_token=claim[1]) == "yielded"
+    assert len(calls) == 2
+    assert len(sleeps) == 1
+    assert g.snapshot()["database_circuit_phase"] == "half_open"
+    g.finish_job(*claim, requeue=True, progressed=False)
+    next_claim = g.claim_next()
+    assert next_claim and next_claim[0] == "recNext"
+    assert g.claim_next() is None
+    assert g.snapshot()["database_circuit_phase"] == "half_open"
+    assert g.snapshot()["queued_jobs"] == 1

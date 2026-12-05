@@ -27,6 +27,7 @@ from studio_produce.queue import (
     upsert_variant_queue,
 )
 from studio_produce.stamp import directive_yes, is_native_photo, stamp_outputs
+from studio_produce.native_gallery import pending_gallery, complete_gallery
 from studio_produce.thumbnail import is_designed_cover_url, needs_grid_cover
 from vibe_cut import is_vibe_cut_notes
 
@@ -205,26 +206,82 @@ def run_voiceover_p2(client: AirtableClient, ctx: dict[str, Any]) -> dict[str, A
     refreshed = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
     ctx["parent"] = refreshed
     if not field_str(refreshed, "Voiceover_URL"):
+        # P2 found an existing same-script TTS lease. This is a deliberate
+        # duplicate-generation fence, not a production error. Retain the audio
+        # step and wait for the first owner to save or expire its lease.
+        # Never clear the claim or burn the Studio self-heal retry budget.
+        if result.get("reason") == "voiceover_already_in_flight":
+            raise StepWait("Waiting for existing voiceover lease")
         if result.get("processed"):
             raise StepWait("Waiting for voiceover")
         raise StepBlocked(result.get("reason") or "P2 did not generate voiceover")
     return refreshed
 
 
+def _mutable_narration_output(output: dict[str, Any], parent_id: str) -> bool:
+    """Only unapproved, unpublished and not-yet-rendered generated video rows."""
+    from studio_produce.story_voiceover import is_story
+    if is_story(output) or _output_type(output) not in RENDERED_VIDEO_OUTPUTS:
+        return False
+    if first_linked_id(field(output, "Content_Item")) != parent_id:
+        return False
+    if field_str(output, "Studio_Effective_Voiceover_Mode").strip().lower() in {"no", "false", "0"}:
+        return False
+    if field_str(output, "Review_Status").lower() == "approved":
+        return False
+    if field_str(output, "Output_Status") != "In Production":
+        return False
+    if field_str(output, "Render_Status").lower() in {"rendering", "rendered", "waiting in render queue"}:
+        return False
+    return not any(field_str(output, key) for key in (
+        "Remotion_Job_ID", "Final_File_URL", "Production_Approved_At", "Published_At",
+        "Scheduled_Post_Date", "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At",
+        "Platform_Post_ID", "Platform_Media_ID", "Platform_Post_URL", "Publish_Started_At",
+        "Studio_Publish_Dispatch_At", "Publish_Locked_At",
+    ))
+
+
 def copy_voiceover_to_outputs(client: AirtableClient, parent: dict[str, Any], outputs: list[dict[str, Any]]) -> int:
     vo = field_str(parent or {}, "Voiceover_URL")
-    if not vo:
+    parent_id = (parent or {}).get("id")
+    if not vo or not parent_id:
         return 0
     copied = 0
-    for output in outputs or []:
-        effective_mode = field_str(output, "Studio_Effective_Voiceover_Mode").strip().lower()
-        if effective_mode in {"no", "false", "0"}:
-            continue
-        if field_str(output, "Voiceover_URL"):
-            continue
-        client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], {"Voiceover_URL": vo}, typecast=True)
-        output.setdefault("fields", {})["Voiceover_URL"] = vo
-        copied += 1
+    from p2.narration_provenance import read_receipt
+    from p2.voiceover_claim import content_tts_lock
+    from p2.processor import _reuse_verified_voiceover
+    from integrations.google_drive import GoogleDriveClient
+
+    # Keep already-completed/historical packages untouched. New verified
+    # narration can replace a stale pointer only before any render or approval.
+    candidates = [row for row in (outputs or [])
+                  if _mutable_narration_output(row, parent_id)
+                  and field_str(row, "Voiceover_URL") != vo]
+    if not candidates:
+        return 0
+    with content_tts_lock(parent_id):
+        live = client.get_record(CONTENT_ITEMS_TABLE, parent_id)
+        if field_str(live, "Voiceover_URL") != vo:
+            raise StepWait("Narration parent revision changed before output propagation")
+        receipt = read_receipt(field_str(live, "Voiceover_Normalization_Details"))
+        if not receipt:
+            raise StepBlocked("Narration provenance reconciliation required before output propagation")
+        result = _reuse_verified_voiceover(client, GoogleDriveClient(), live,
+                                           field_str(live, "Voiceover_Google_Drive_File_ID"))
+        if not result.get("processed"):
+            raise StepBlocked("Narration identity or bytes changed before output propagation")
+        for output in candidates:
+            fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+            if not _mutable_narration_output(fresh, parent_id):
+                raise StepWait("Output ownership changed before narration propagation")
+            if field_str(fresh, "Voiceover_URL") == vo:
+                output.setdefault("fields", {})["Voiceover_URL"] = vo
+                continue
+            if field_str(fresh, "Voiceover_URL") != field_str(output, "Voiceover_URL"):
+                raise StepWait("Output narration changed before propagation")
+            client.update_record(PLATFORM_OUTPUTS_TABLE, fresh["id"], {"Voiceover_URL": vo}, typecast=True)
+            output.setdefault("fields", {})["Voiceover_URL"] = vo
+            copied += 1
     return copied
 
 
@@ -269,6 +326,9 @@ def pick_resume_step(
     route: str | None = None,
 ) -> str:
     rows = outputs or []
+    # A terminal legacy producer may still have missing native associations.
+    if any(pending_gallery(row) for row in rows):
+        return "render"
     if rows and all(_output_file_ready(row) for row in rows):
         if any(_output_missing_review_cover(row) for row in rows):
             return "stamp"
@@ -277,7 +337,9 @@ def pick_resume_step(
     # makes R4 return waiting_for_voiceover on every loop.
     if not is_finished_route(route or "") and voiceover_missing(request, parent):
         return "audio"
-    if any(field_str(row, "Remotion_Job_ID") or field_str(row, "Render_Status").lower() == "rendering" for row in rows):
+    if any(field_str(row, "Remotion_Job_ID") or field_str(row, "Render_Status").lower() == "rendering"
+            or (field_str(row,"Render_Status")=="Waiting in Render Queue"
+                and field(row,"Studio_QA_Terminal_Render_Retry_v1")) for row in rows):
         return "render"
     if any(field_str(row, "Asset_Selection_Status") == "Selected" for row in rows):
         return "stamp"
@@ -807,6 +869,11 @@ def step_audio(client: AirtableClient, ctx: dict[str, Any]) -> str:
     still_voice = want_voice and not field_str(refreshed, "Voiceover_URL")
     still_thumb = want_thumb and not is_designed_cover_url(field_str(refreshed, "Thumbnail_URL"))
     if still_voice:
+        # A fresh TTS claim is expected while another P2 instance is creating
+        # the exact narration. Retrying through the wait path preserves the
+        # 20-minute lease and avoids 5 false Blocked/Needs Attention cycles.
+        if result.get("reason") == "voiceover_already_in_flight":
+            raise StepWait("Waiting for existing voiceover lease")
         if result.get("processed"):
             raise StepWait("Waiting for voiceover")
         raise StepBlocked(result.get("reason") or "P2 did not generate voiceover")
@@ -1026,6 +1093,8 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
 
 
 def _output_file_ready(output: dict[str, Any]) -> bool:
+    if pending_gallery(output):
+        return False
     status = field_str(output, "Output_Status")
     if status in {"Ready for Review", "Approved for Publishing", "Published"}:
         if field_str(output, "Final_File_URL") or field_str(output, "Studio_Preview_URL"):
@@ -1122,6 +1191,330 @@ def waiting_on_existing_render_job(output: dict[str, Any]) -> bool:
     )
 
 
+# Exact protected inventory 46161305343. Existing five finished siblings
+# are never passed to render, shared propagation, or thumbnail regeneration.
+_EXACT_3159_CACHE_SCOPES = {
+    "recyGAoFNARh8msjb": ("spj-df966d390fcf", "rec7Pz6dVvZpnDMjT", "recLzYh6rylP7ghEy",
+        {"reca0sGK6zAqbjB2z", "reczznW0ZqbaSXcdS", "recse6A8NtKbGvTKp", "rec6trCDSrCbcLpoX", "recXHofND6ZV8Zt3m"}),
+    "recv3RruCzNtq4bes": ("spj-847eb830f431", "recm83Z4R3CdpgQrI", "recRyS2Gsy8uh10ND",
+        {"rec4z6GbCVC2ZOQ9k", "rec6ljYtGgeZntLIC", "recgLHhzj6GETHT5r", "recDg9Z5w2bVsViCg", "recSD98TJ66ys0Yin"}),
+}
+
+
+def _exact_3159_cache_scope(ctx):
+    job_id, parent_id, target, siblings = _EXACT_3159_CACHE_SCOPES[ctx["request_id"]]
+    from studio_produce.story_voiceover import RECEIPT, exact_3159_cache_receipt, needs_story_voiceover
+    from render.fields import parse_json_field
+    rows = {row["id"]: row for row in ctx.get("outputs") or []}
+    row = rows.get(target)
+    if (set(rows) != siblings | {target} or len(ctx.get("outputs") or []) != 6
+            or (ctx.get("job") or {}).get("job_id") != job_id
+            or (ctx.get("parent") or {}).get("id") != parent_id or not row
+            or not field_str(ctx.get("parent") or {}, "Voiceover_URL")
+            or not needs_story_voiceover(row)
+            or first_linked_id(field(row, "Content_Item")) != parent_id
+            or not exact_3159_cache_receipt(row, parent_id, parse_json_field(field(row, RECEIPT)) or {})
+            or field_str(row, "Review_Status") not in {"", "Pending Review", "Review Sent"}
+            or field_str(row, "Publish_Status") != "Not Ready"
+            or field_str(row, "Output_Status") not in {"In Production", "Ready for Review"}
+            or field_str(row, "Render_Status") not in {"Blocked", "Ready for Render", "Waiting in Render Queue", "Rendering", "Rendered"}
+            or (field_str(row, "Render_Status") != "Blocked"
+                and (parse_json_field(field(row, RECEIPT)) or {}).get("state") != "verified")
+            or any(field_str(row, key) for key in (
+                "Scheduled_Post_Date", "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At",
+                "Production_Approved_At", "Published_At", "Platform_Post_URL", "Manual_Published_URL",
+                "Platform_Post_ID", "Platform_Media_ID", "Publish_Started_At", "Last_Publish_Attempt_At",
+                "Studio_Publish_Dispatch_At", "Publish_Locked_At", "IG_Story_Container_ID", "IG_Story_Post_ID"))
+            or any(field_str(row, key) not in {"", "0"} for key in ("Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))
+            or any(not _output_file_ready(rows[s]) or field_str(rows[s], "Output_Status") != "Approved for Publishing"
+                   or field_str(rows[s], "Review_Status") != "Approved" or _output_missing_review_cover(rows[s]) for s in siblings)):
+        raise StepBlocked("Exact cached Story recovery identity, receipt or approved sibling package changed")
+    return target
+
+
+# Two exact held history pairs from authenticated inventory 46161305343.
+_EXACT_3159_HISTORY_SCOPES = {
+    "rec9iM9aQBPhA1e2q": ("spj-6d4027b5f68c", "reccVyNLdmJJeI8hG",
+        {"recTGV5aRLO8ozQPN", "recDq8zXGSpvm0GIH", "recsWGXZRJPhud1YK", "recU8UApFqpBbWWED"}),
+    "recuuGJr8rUO5ZV4r": ("spj-6503040975b2", "recG0b34XYwYWggTp",
+        {"rec9QBtII1D3mQize", "rec6ZCHaBK3OPtzOd", "rec6guUOaK2BWOI5U", "recWLv9LxG1Pq4p5O"}),
+}
+
+
+def _exact_3159_history_scope(ctx):
+    from studio_produce.story_history_recovery import HISTORY_RECOVERY
+    from studio_produce.story_voiceover import RECEIPT, needs_story_voiceover, STORY_CACHE_ERRORS
+    from render.fields import parse_json_field
+    job_id, parent_id, siblings = _EXACT_3159_HISTORY_SCOPES[ctx["request_id"]]
+    evidence = HISTORY_RECOVERY[parent_id]
+    targets = frozenset(evidence["outputs"])
+    rows = {r["id"]:r for r in ctx.get("outputs") or []}
+    if (set(rows) != siblings | targets or len(ctx.get("outputs") or []) != 6
+            or (ctx.get("job") or {}).get("job_id") != job_id
+            or (ctx.get("parent") or {}).get("id") != parent_id
+            or not field_str(ctx.get("parent") or {}, "Voiceover_URL")
+            or any(not _output_file_ready(rows[s]) or field_str(rows[s], "Output_Status") != "Approved for Publishing"
+                   or field_str(rows[s], "Review_Status") != "Approved" or _output_missing_review_cover(rows[s]) for s in siblings)):
+        raise StepBlocked("Exact history Story parent or approved sibling package changed")
+    digest = evidence["fingerprint"]
+    url = f"https://media.chicagoshining.com/studio/previews/story-voiceover/{parent_id}/{digest}.mp3"
+    receipts = []
+    for ident in targets:
+        row = rows[ident]
+        r = parse_json_field(field(row, RECEIPT)) or {}
+        state = field_str(row, "Render_Status")
+        if (not needs_story_voiceover(row) or first_linked_id(field(row,"Content_Item")) != parent_id
+                or field(row,"Do_Not_Publish") is not True or field(row,"Auto_Publish_Enabled") is not False
+                or field_str(row,"Review_Status") not in {"","Pending Review","Review Sent"}
+                or field_str(row,"Publish_Status") != "Not Ready"
+                or field_str(row,"Output_Status") not in {"In Production","Ready for Review"}
+                or state not in {"Blocked","Ready for Render","Waiting in Render Queue","Rendering","Rendered"}
+                or any(field_str(row,k) for k in ("Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At",
+                    "Production_Approved_At","Published_At","Platform_Post_URL","Manual_Published_URL","Platform_Post_ID",
+                    "Platform_Media_ID","Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At",
+                    "Publish_Locked_At","IG_Story_Container_ID","IG_Story_Post_ID"))
+                or any(field_str(row,k) not in {"","0"} for k in ("Publish_Attempt_Count","Studio_Publish_Dispatch_Count"))
+                or not isinstance(r,dict)
+                or (state=="Blocked" and field_str(row,"Remotion_Error_Message") not in STORY_CACHE_ERRORS)
+                or (r and (r.get("fingerprint")!=digest or r.get("url")!=url
+                           or r.get("state") not in {"failed","verified"}))
+                or (r.get("state")=="failed" and r.get("sha256"))
+                or (r.get("state")=="verified" and (r.get("history_original_sha256")!=evidence["sha256"]
+                    or r.get("history_created_at")!=evidence["created_at"]
+                    or not re.fullmatch(r"[a-f0-9]{64}",str(r.get("sha256") or ""))))
+                or (state!="Blocked" and r.get("state")!="verified")):
+            raise StepBlocked("Exact audited history Story receipt or publication fence changed")
+        if r: receipts.append(r)
+    if not receipts or len({r["sha256"] for r in receipts if r.get("sha256")})>1:
+        raise StepBlocked("Exact audited history claim missing or ambiguous")
+    return targets
+
+
+# Exact held storage cohort from protected inventory 46161305343. Only the
+# two unfinished Stories may enter rendering; completed siblings are read-only.
+_EXACT_3159_STORAGE_SCOPES = {
+    "recB4H2MSi6b0zhqz": ("spj-240011e02b18", "rec98yS7Pl7tAAqih",
+        {"recZVRMvmIYwTwKTd", "recvUWDcO2Y2L0MK1"},
+        {"recazCj6ItHH0TuOl", "recXN5AI6V4kQ98Xo", "recqHtw90LTcFhXfJ", "recPRFkZmeQ3FvLOi"}),
+    "recLprSXgeNbgKABG": ("spj-b8cba2008c3b", "recbjg7rXQCiA6DzY",
+        {"recONsGlBKsE8VTdP", "recKwClsbFCOJaKbC"},
+        {"recDpIhU2YQzjNX8a", "recXr2l859AnZkK1f", "recEyaTmyn4m2YBzg", "recvLW8Slruf38vHE"}),
+    "recqfMGjV1CnCP5CB": ("spj-507e47315148", "rec0gE5IoTuSoqy5E",
+        {"receOfwtyngfyCboh", "recgCPmQEWy5cA5Nw"},
+        {"recZ4VQiZwDFdV3ES", "rec0MgDWDbnFMMv1R", "recv2FiOR2Cirmjq2", "recCdUyGSbCgELtlD"}),
+    "recKEr3ODsfNktfRr": ("spj-7312a08e15ed", "rec1LmWHV6VvfdXp0",
+        {"recv8TRI6cYAwF1AF", "recqIuVlct8IMs56a"},
+        {"recB1EBNPlsSH2wic", "recdpFoKZso5MJvqP", "recdQfNKS3NDaeu5a", "recmCasHl2KczFhHh"}),
+    "recmnzwPSdKUYTioL": ("spj-36974e5ee4a9", "recKTD3ZnQpNxxvgH",
+        {"reczMVFz209yngV1H", "recCypRwiZF4xHMgE"},
+        {"recWAZYeW0AjXRzfU", "recjZ3rO1mKOtCkw6", "rec5Uan8VDPoYosN5", "reclg0bUmZ4FujelK"}),
+    "recA97cVeskb9KQBm": ("spj-204c783abd6c", "recQnOwB4Qg9FHIup",
+        {"reclCt4yPUBDhPR9Y", "recfrU5PjR5d5VwsR"},
+        {"recdO6F0E2rIsoUu6", "recNSZat1EbYwKHYP", "rectAMY2i0IqdJijk", "rec14ac9uFPpXEwJ4"}),
+    "rec2yYRS9aVFeK1r3": ("spj-ecee66d967b7", "recrUkXlSXxtwztFU",
+        {"recRHAB4dpThNs7TT", "recewgpHg6l7SI344"},
+        {"recNKpKKQOdo7ttQM", "recKoUN5ybT1Bycrm", "recdhHruzJ1MuTlXP", "rec0p3ccFHUeGLP0u"}),
+    "reci9P7UQXRVFtuTM": ("spj-fc821999471c", "recsusqK58K0eP6z3",
+        {"recihZZobVTvXDuer", "rec5wWC93FYeXiqRR"},
+        {"recA47MByJcYZ84sk", "recqbTgXsFDUiH77C", "rec3ryKwcQbNcODCb", "recf2NMDrZMXhQXA1"}),
+    "recenOlc16BzYh6XV": ("spj-485602388fb9", "recs0vBdT1jmUIWL0",
+        {"recBOQEGqk0lgF4HF", "reckFi5S3Ynrxxggl"},
+        {"rec67KnX39WE2FEAS", "recrYAgLe1h1HIWzs", "recfUmaVUQZIllhgA", "reccS9JI9e5j0nKUp"}),
+}
+
+
+def _exact_3159_storage_scope(ctx):
+    from studio_produce.story_voiceover import (
+        HELD_STORAGE_RECOVERY, RECEIPT, storage_recovery_error,
+        held_storage_identity, needs_story_voiceover,
+    )
+    from render.fields import parse_json_field
+    job_id, parent_id, targets, siblings = _EXACT_3159_STORAGE_SCOPES[ctx["request_id"]]
+    parent = ctx.get("parent") or {}
+    rows = {r["id"]: r for r in ctx.get("outputs") or []}
+    if (set(rows) != targets | siblings or len(ctx.get("outputs") or []) != 6
+            or (ctx.get("job") or {}).get("job_id") != job_id
+            or parent.get("id") != parent_id or not field_str(parent, "Voiceover_URL")
+            or any(not _output_file_ready(rows[s])
+                   or field_str(rows[s], "Output_Status") != "Approved for Publishing"
+                   or field_str(rows[s], "Review_Status") != "Approved"
+                   or _output_missing_review_cover(rows[s]) for s in siblings)):
+        raise StepBlocked("Exact storage Story identity or approved sibling package changed")
+    checksums = set()
+    for ident in targets:
+        row = rows[ident]
+        state = field_str(row, "Render_Status")
+        receipt = parse_json_field(field(row, RECEIPT)) or {}
+        mapped = HELD_STORAGE_RECOVERY.get(ident)
+        if (not mapped or mapped[0] != parent_id
+                or not needs_story_voiceover(row) or first_linked_id(field(row, "Content_Item")) != parent_id
+                or not held_storage_identity(row, parent)
+                or field_str(row, "Output_Status") not in {"In Production", "Ready for Review"}
+                or state not in {"Blocked", "Ready for Render", "Waiting in Render Queue", "Rendering", "Rendered"}
+                or (state == "Blocked" and field_str(row, "Remotion_Error_Message") != storage_recovery_error(row))
+                or not isinstance(receipt, dict)
+                or (receipt and (receipt.get("fingerprint") != mapped[1]
+                    or receipt.get("url") != f"https://media.chicagoshining.com/studio/previews/story-voiceover/{parent_id}/{mapped[1]}.mp3"
+                    or receipt.get("state") != "verified"
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(receipt.get("sha256") or ""))))
+                or (state in {"Rendering", "Rendered"} and not receipt)):
+            raise StepBlocked("Exact held storage Story receipt or publication fence changed")
+        if receipt:
+            checksums.add(receipt["sha256"])
+    if len(checksums) > 1:
+        raise StepBlocked("Exact storage sibling narration checksums disagree")
+    return frozenset(targets)
+
+
+def _exact_highline_reserved_scope(ctx):
+    """Preserve the four approved siblings and only resume the two Stories."""
+    from studio_produce.story_history_recovery import HISTORY_RECOVERY
+    from studio_produce.story_voiceover import (
+        HIGHLINE_RESERVED_PARENT, HIGHLINE_RESERVED_DATES, HIGHLINE_RESERVED_CAPTION,
+        RECEIPT, reserved_highline_identity, STORY_CACHE_ERRORS,
+    )
+    from render.fields import parse_json_field
+    targets = frozenset(HIGHLINE_RESERVED_DATES)
+    siblings = {"recmqUkG1NuYaz9eP", "recGIjeCCyQ2ixNkK", "recmsFqaDm0ptCk6K", "recf4ViS94t18AAtq"}
+    rows = {row["id"]: row for row in ctx.get("outputs") or []}
+    parent = ctx.get("parent") or {}
+    if (set(rows) != targets | siblings or len(ctx.get("outputs") or []) != 6
+            or (ctx.get("job") or {}).get("job_id") != "spj-a595651785f9"
+            or parent.get("id") != HIGHLINE_RESERVED_PARENT
+            or not field_str(parent,"Voiceover_URL")
+            or any(not _output_file_ready(rows[s])
+                or field_str(rows[s],"Output_Status") != "Approved for Publishing"
+                or field_str(rows[s],"Review_Status") != "Approved"
+                or _output_missing_review_cover(rows[s]) for s in siblings)):
+        raise StepBlocked("Reserved High Line exact parent or approved sibling package changed")
+    evidence = HISTORY_RECOVERY[HIGHLINE_RESERVED_PARENT]
+    digest = evidence["fingerprint"]
+    url = f"https://media.chicagoshining.com/studio/previews/story-voiceover/{HIGHLINE_RESERVED_PARENT}/{digest}.mp3"
+    completed = "recGWbCjBIVt7B7nG"
+    protected = rows[completed]
+    if (field_str(protected,"Review_Status") == "Approved"
+            and field_str(protected,"Output_Status") in {"Approved for Publishing","Published"}
+            and _output_file_ready(protected)
+            and field_str(protected,"Render_Status") == "Rendered"
+            and field_str(protected,"Studio_Media_Contract_Receipt_JSON")
+            and field_str(protected,"Remotion_Job_ID") == "job-20261204195426-6d7cfd8c-2225221675b89fb30d1b3c255aacc786"):
+        proof = parse_json_field(field(protected,RECEIPT)) or {}
+        if (proof.get("state") != "verified" or proof.get("fingerprint") != digest
+                or proof.get("sha256") != "3a1e8cd7779295a4c726eb1518a1ff23118934d8070460f521781df51d947b1c"
+                or proof.get("history_original_sha256") != evidence["sha256"]):
+            raise StepBlocked("Approved High Line Story narration changed")
+        targets = targets - {completed}
+    checksums = set()
+    seen = 0
+    for ident in targets:
+        row = rows[ident]
+        state = field_str(row,"Render_Status")
+        receipt = parse_json_field(field(row,RECEIPT)) or {}
+        if (not reserved_highline_identity(row,parent)
+                or state not in {"Blocked","Ready for Render","Waiting in Render Queue","Rendering","Rendered"}
+                or (state == "Blocked" and field_str(row,"Remotion_Error_Message") not in STORY_CACHE_ERRORS)
+                or not isinstance(receipt,dict)
+                or (receipt and (receipt.get("fingerprint") != digest or receipt.get("url") != url
+                                 or receipt.get("state") not in {"failed","prepared","verified"}))
+                or (receipt.get("state") == "failed" and (ident != "recGWbCjBIVt7B7nG" or receipt.get("sha256")))
+                or (receipt.get("state") in {"prepared","verified"} and (
+                    receipt.get("history_original_sha256") != evidence["sha256"]
+                    or receipt.get("history_created_at") != evidence["created_at"]
+                    or not re.fullmatch(r"[a-f0-9]{64}",str(receipt.get("sha256") or ""))))
+                or (state != "Blocked" and (receipt.get("state") != "verified"
+                    or field_str(row,"Publish_Status") != "Not Ready"
+                    or field_str(row,"Output_Caption").replace("\\n","\n") != HIGHLINE_RESERVED_CAPTION))):
+            raise StepBlocked("Reserved High Line exact Story source or publication fence changed")
+        if receipt:
+            seen += 1
+        if receipt.get("sha256"):
+            checksums.add(receipt["sha256"])
+    if not seen or len(checksums)>1:
+        raise StepBlocked("Reserved High Line original narration receipt missing or ambiguous")
+    return targets
+
+
+def _verified_story_recovery_scope(ctx: dict[str, Any]) -> str | frozenset[str] | None:
+    """Exact #3159 probe: render only the held Story, not approved siblings.
+
+    The existing parent job remains the canonical, governed unit. Preserve
+    finished sibling packages and their schedules while proving its render
+    step can genuinely complete. Do not widen to a different revision.
+    """
+    if ctx.get("request_id") == "recrGxlPy9WgeIGGu":
+        return _exact_highline_reserved_scope(ctx)
+    if ctx.get("request_id") == "recWz4cmYNpDuxbsy":
+        from studio_produce.story_voiceover import GANTRY_OUTPUT, gantry_story_identity, RECEIPT
+        from render.fields import parse_json_field
+        rows = ctx.get("outputs") or []
+        if (len(rows)!=1 or rows[0].get("id")!=GANTRY_OUTPUT
+                or (ctx.get("job") or {}).get("job_id")!="spj-fc7ae4feb567"
+                or not gantry_story_identity(rows[0],ctx.get("parent") or {})
+                or field_str(rows[0],"Render_Status") not in {"Ready for Render","Waiting in Render Queue","Rendering","Rendered","Failed"}):
+            raise StepBlocked("Exact surviving Gantry Story recovery scope changed")
+        if field_str(rows[0],"Render_Status") in {"Rendering","Rendered","Failed"}:
+            receipt=parse_json_field(field(rows[0],RECEIPT)) or {}
+            if receipt.get("state")!="verified" or not receipt.get("sha256") or not receipt.get("claim_token"):
+                raise StepBlocked("Gantry Story source-bound narration proof missing")
+        return GANTRY_OUTPUT
+
+    if ctx.get("request_id") in _EXACT_3159_STORAGE_SCOPES:
+        return _exact_3159_storage_scope(ctx)
+    if ctx.get("request_id") in _EXACT_3159_HISTORY_SCOPES:
+        return _exact_3159_history_scope(ctx)
+    if ctx.get("request_id") in _EXACT_3159_CACHE_SCOPES:
+        return _exact_3159_cache_scope(ctx)
+    if (ctx.get("request_id") != "recEDPsqJlxaGHCyO"
+            or (ctx.get("job") or {}).get("job_id") != "spj-854f9cd1bdf8"):
+        return None
+    target = "recoheiAMq2vG48V3"
+    rows = {row["id"]: row for row in ctx.get("outputs") or []}
+    row = rows.get(target)
+    if not row or field(row, "Do_Not_Publish") is not True:
+        raise StepBlocked("Exact held Story recovery hold or identity changed")
+    from studio_produce.story_voiceover import RECEIPT, needs_story_voiceover
+    from render.fields import parse_json_field
+    receipt = parse_json_field(field(row, RECEIPT)) or {}
+    expected = {"recmeqaimrNohhz3y", "recXKsz1oxOy8ooUn", "recgtoz6TcTHKgg00",
+                "recVBua7DyEmUQs8X", "reccgtEdV1EKo4Hlp", target}
+    if (set(rows) != expected or len(ctx.get("outputs") or []) != 6
+            or (ctx.get("parent") or {}).get("id") != "rec9qS53G7HDoyCL5"
+            or (ctx.get("job") or {}).get("job_id") != "spj-854f9cd1bdf8"
+            or not needs_story_voiceover(row)
+            or not isinstance(receipt, dict) or receipt.get("state") != "verified"
+            or receipt.get("fingerprint") != "0454c4863049a512c784d2964e74a587387baa5665a2753a1bb8f5b3c501c18d"
+            or receipt.get("sha256") != "e6d305b08797e5c83f5ee30104384e702573cfe0d352a8a078f6eee6df1982fb"
+            or field(row, "Auto_Publish_Enabled") is not False
+            or field_str(row, "Review_Status") == "Approved"
+            or field_str(row, "Output_Status") not in {"In Production", "Ready for Review"}
+            or field_str(row, "Render_Status") not in {"Blocked", "Ready for Render", "Waiting in Render Queue", "Rendering", "Rendered"}
+            or any(field_str(row, key) for key in (
+                "Scheduled_Post_Date", "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At",
+                "Production_Approved_At", "Published_At", "Platform_Post_URL",
+                "Platform_Post_ID", "Platform_Media_ID", "Publish_Started_At",
+                "Studio_Publish_Dispatch_At", "Publish_Locked_At"))
+            or not field_str(ctx.get("parent") or {}, "Voiceover_URL")
+            or any(not _output_file_ready(sibling)
+                   or field_str(sibling, "Output_Status") != "Approved for Publishing"
+                   or field_str(sibling, "Review_Status") != "Approved"
+                   or _output_missing_review_cover(sibling)
+                   for ident, sibling in rows.items() if ident != target)):
+        raise StepBlocked("Exact held Story recovery identity or approved sibling package changed")
+    return target
+
+
+def _repair_failed_story_terminal(client, ctx, output):
+    from studio_produce.story_voiceover import needs_story_voiceover
+    if not needs_story_voiceover(output):
+        return False
+    from studio_produce.verified_story_terminal_retry import rearm, RetryNotProven, SIGNATURE
+    try:
+        receipt=rearm(client,ctx,output)
+    except RetryNotProven as exc:
+        raise StepBlocked(SIGNATURE+": "+str(exc)) from exc
+    return receipt.get("route")!="harvest_existing"
+
+
 def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     if is_finished(ctx):
         return "done"
@@ -1148,11 +1541,14 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 "then resume production. Do not reuse the same still or bypass "
                 "the visual-integrity guard."
             )
+    exact_story = _verified_story_recovery_scope(ctx)
+    exact_targets = {exact_story} if isinstance(exact_story,str) else exact_story
     if voiceover_missing(ctx["request"], ctx.get("parent")):
         # R4 refuses to start without narration. Generate it here instead of
         # looping on "Rendering 0/N" with no Remotion job.
         run_voiceover_p2(client, ctx)
-    copy_voiceover_to_outputs(client, ctx.get("parent") or {}, ctx["outputs"])
+    render_rows = [row for row in ctx["outputs"] if not exact_targets or row["id"] in exact_targets]
+    copy_voiceover_to_outputs(client, ctx.get("parent") or {}, render_rows)
     from studio_produce.shared_render import (
         build_shared_render_plan,
         propagate_render_result,
@@ -1160,8 +1556,8 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     )
 
     test_run_id = field_str(ctx["request"], "Test_Run_ID") or None
-    shared_plan = build_shared_render_plan(ctx["outputs"])
-    ordered_outputs = sort_outputs_for_shared_render(ctx["outputs"], shared_plan)
+    shared_plan = build_shared_render_plan(render_rows)
+    ordered_outputs = sort_outputs_for_shared_render(render_rows, shared_plan)
     remaining = []
     transient = False
     started_r4 = False
@@ -1171,6 +1567,11 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     )
     for output in ordered_outputs:
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+        # Native companion galleries must finish their real linked review
+        # package before the shared producer can call this output complete.
+        if pending_gallery(fresh):
+            complete_gallery(client, ctx["request"], ctx["parent"], fresh)
+            continue
         meta = shared_plan.get(fresh["id"], {"role": "solo", "canonical_id": fresh["id"], "sibling_ids": []})
         if meta.get("role") == "sibling":
             canonical = client.get_record(PLATFORM_OUTPUTS_TABLE, meta["canonical_id"])
@@ -1185,6 +1586,11 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             if meta.get("role") == "canonical" and meta.get("sibling_ids"):
                 propagate_render_result(client, fresh, meta["sibling_ids"])
             continue
+        # Recheck only the precise stale missing-sentence guard when fresh
+        # creator narration now qualifies. All other blocks, including paid
+        # attempt receipts, stay fenced; R4 retains its normal validation.
+        from studio_produce.story_voiceover import rearm_story_sentence_guard, needs_story_voiceover
+        fresh = rearm_story_sentence_guard(client, fresh, ctx.get("parent"))
         render_status = field_str(fresh, "Render_Status")
         native = is_native_photo(
             field_str(fresh, "Platform"),
@@ -1194,6 +1600,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         try:
             # A pre-existing Remotion job wins over a stale queue label.
             # Reconcile/harvest by exact job before any new render is allowed.
+            if render_status.lower()=="failed" and _repair_failed_story_terminal(client,ctx,fresh):
+                remaining.append(fresh["id"])
+                continue
             if waiting_on_existing_render_job(fresh):
                 process_r5(output_record_id=fresh["id"], test_run_id=test_run_id)
                 harvested = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
@@ -1202,7 +1611,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                         propagate_render_result(client, harvested, meta["sibling_ids"])
                     continue
                 if field_str(harvested, "Render_Status").lower() == "failed":
-                    if _is_delay_render_failure(harvested):
+                    if _repair_failed_story_terminal(client,ctx,harvested):
+                        remaining.append(harvested["id"])
+                        continue
+                    if not exact_story and not needs_story_voiceover(harvested) and _is_delay_render_failure(harvested):
                         _requeue_failed_render(client, harvested["id"])
                         remaining.append(harvested["id"])
                         continue
@@ -1228,7 +1640,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             # Failed + Remotion_Job_ID usually means harvest timed out after Remotion
             # already finished — keep polling R5 instead of abandoning the package.
             if render_status.lower() in {"rendering", "failed"} and field_str(fresh, "Remotion_Job_ID"):
-                if render_status.lower() == "failed" and _is_delay_render_failure(fresh):
+                if not exact_story and not needs_story_voiceover(fresh) and render_status.lower() == "failed" and _is_delay_render_failure(fresh):
                     _requeue_failed_render(client, fresh["id"])
                     remaining.append(fresh["id"])
                     continue
@@ -1238,7 +1650,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                     if meta.get("role") == "canonical" and meta.get("sibling_ids"):
                         propagate_render_result(client, harvested, meta["sibling_ids"])
                     continue
-                if field_str(harvested, "Render_Status").lower() == "failed" and _is_delay_render_failure(harvested):
+                if field_str(harvested, "Render_Status").lower()=="failed" and _repair_failed_story_terminal(client,ctx,harvested):
+                    remaining.append(harvested["id"])
+                    continue
+                if not exact_story and not needs_story_voiceover(harvested) and field_str(harvested, "Render_Status").lower() == "failed" and _is_delay_render_failure(harvested):
                     _requeue_failed_render(client, harvested["id"])
                     remaining.append(harvested["id"])
                     continue
@@ -1255,6 +1670,20 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                         )
                     remaining.append(fresh["id"])
                     continue
+                # T1 accepts only Ready for Render, never Waiting in Render
+                # Queue. Admit the exact output before asking T1 to prepare it.
+                # The busy-render check above still serializes sibling work.
+                if render_status == "Waiting in Render Queue":
+                    client.update_record(
+                        PLATFORM_OUTPUTS_TABLE,
+                        fresh["id"],
+                        {"Render_Status": "Ready for Render"},
+                        typecast=True,
+                    )
+                    fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
+                    if field_str(fresh, "Render_Status") != "Ready for Render":
+                        remaining.append(fresh["id"])
+                        continue
                 timing = field_str(fresh, "Timing_Status")
                 if timing not in {"Ready", "Skipped"}:
                     process_t1(output_record_id=fresh["id"], test_run_id=test_run_id)
@@ -1284,13 +1713,6 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                             fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
                 except Exception:
                     pass
-                if render_status == "Waiting in Render Queue":
-                    client.update_record(
-                        PLATFORM_OUTPUTS_TABLE,
-                        fresh["id"],
-                        {"Render_Status": "Ready for Render"},
-                        typecast=True,
-                    )
                 r4 = process_r4(output_record_id=fresh["id"], test_run_id=test_run_id) or {}
                 if r4.get("processed"):
                     started_r4 = True
@@ -1320,7 +1742,9 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
     # Rebuild after T1/R5 mutations so a Pending YouTube Short that was solo at
     # plan time can still inherit the Instagram Final_File_URL.
-    shared_plan = build_shared_render_plan(ctx["outputs"])
+    if exact_story and _verified_story_recovery_scope(ctx) != exact_story:
+        raise StepBlocked("Exact held Story recovery scope changed")
+    shared_plan = build_shared_render_plan([row for row in ctx["outputs"] if not exact_targets or row["id"] in exact_targets])
     for output in ctx["outputs"]:
         meta = shared_plan.get(output["id"]) or {}
         if meta.get("role") != "sibling" or _output_ready(output):
@@ -1330,6 +1754,8 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             propagate_render_result(client, canonical, [output["id"]])
     ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
     if all(_output_file_ready(row) for row in ctx["outputs"]):
+        if exact_story and any(_output_missing_review_cover(row) for row in ctx["outputs"]):
+            raise StepBlocked("Exact Story recovery cannot rewrite approved sibling covers")
         if any(_output_missing_review_cover(row) for row in ctx["outputs"]) and ctx.get("parent"):
             from studio_produce.thumbnail import ensure_platform_thumbnails
 

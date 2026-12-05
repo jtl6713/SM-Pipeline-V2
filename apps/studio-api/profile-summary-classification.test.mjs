@@ -112,7 +112,7 @@ test("record contributions support correct reversible deltas and no double count
 
 test("failed and manual counters remain distinct while attention includes both", () => {
   const failure = homeOutputContribution({ ...base, studio_state: "Failed" });
-  const manual = homeOutputContribution({ ...base, studio_state: "Manual Action Required" });
+  const manual = homeOutputContribution({ ...base, platform: "TikTok", studio_state: "Manual Action Required", tiktok_draft_status: "Draft Delivered — Manual Action Required", tiktok_draft_email_sent_at: "2026-10-25T05:10:00Z" });
   const totals = combineHomeContributions([failure, manual]);
   assert.equal(totals.failed_outputs, 1);
   assert.equal(totals.manual_action_required, 1);
@@ -221,7 +221,7 @@ test("TikTok emailed manual drafts leave only Past Due, not unpublished or Manua
    tiktok_draft_status:"Draft Delivered — Manual Action Required",manual_completion_status:"Required"};
  const notSent=homeOutputContribution(base,now);
  assert.equal(notSent.overdue_unpublished,1);
- assert.equal(notSent.manual_action_required,1);
+ assert.equal(notSent.manual_action_required,0);
  const sent={...base,tiktok_draft_email_sent_at:"2026-10-25T05:10:00Z"};
  const ready=homeOutputContribution(sent,now);
  assert.equal(ready.overdue_unpublished,0);
@@ -254,4 +254,29 @@ test("email-confirmed TikTok handoff is excluded from the V6 calendar AND missin
   assert.equal(c.manual_action_required, 1);
   assert.equal(homeApprovedUpcomingAt({ ...row, tiktok_draft_email_sent_at: null }) > 0, true);
   assert.equal(homeOutputContribution({ ...row, tiktok_draft_email_sent_at: null }, at).overdue_unpublished, 1);
+});
+
+
+test("Owner manual action requires real handoff evidence and missing public URL", () => {
+  const sent = { ...base, platform: "TikTok", studio_state: "Manual Action Required",
+    review_status: "Approved", output_status: "Approved for Publishing", publish_status: "Ready to Publish",
+    tiktok_draft_status: "Draft Delivered — Manual Action Required",
+    tiktok_draft_email_sent_at: "2026-11-28T16:00:00Z" };
+  assert.equal(homeOutputContribution(sent).manual_action_required, 1);
+  for (const patch of [
+    { studio_state: "Draft Delivered" }, { render_status: "Ready for Render" },
+  ]) assert.equal(homeOutputContribution({ ...sent, ...patch }).manual_action_required, 1);
+  for (const patch of [
+    { tiktok_draft_email_sent_at: null }, { tiktok_draft_status: "Processing" },
+    { manual_published_url: "https://www.tiktok.com/@example/video/123" },
+    { platform_post_url: "https://www.tiktok.com/@example/video/123" },
+    { published_at: "2026-11-28T16:05:00Z" }, { output_status: "Skipped" },
+    { do_not_publish: true }, { test_run_id: "qa" }, { studio_state: "Retry Pending" },
+    { publish_status: "Failed" },
+  ]) assert.equal(homeOutputContribution({ ...sent, ...patch }).manual_action_required, 0, JSON.stringify(patch));
+  const automated = { ...base, studio_state: "Manual Action Required", manual_fallback_required: true };
+  assert.equal(homeOutputContribution(automated).manual_action_required, 0);
+  assert.equal(homeOutputContribution({ ...automated, platform: "YouTube",
+    publish_status: "Manual Publish Required", manual_completion_status: "Required",
+    publish_error_stage: "YTS2_POLL" }).manual_action_required, 0);
 });

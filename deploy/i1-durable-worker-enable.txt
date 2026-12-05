@@ -1,1 +1,24 @@
-Activate STUDIO_I1_DURABLE_JOBS=true only after production runner version 2026-11-01-i1-durable-queue-v1 has passed persistent storage/restart/health verification. Use Cloudflare single-secret versioned binding update with active deployment readback and fail-safe delete on error. No automatic test publishing.
+Incident #2670 owner-authorized end-to-end I1 durable activation on Nov 23 2026.
+The persistent Windows I1 SQLite consumer was verified enabled by protected
+Actions run 45087584513; postrestart production /health confirms
+recovery_read_only=false, i1_durable_jobs=true, governor=true,
+Supabase-only reads/writes and zero Airtable activity.
+Use current runner code version read directly from services/pipeline-runner/config.py
+instead of obsolete Nov 1 pin. Add only STUDIO_I1_DURABLE_JOBS=true
+via Cloudflare single-secret/versioned binding update after active deployment
+preflight; prove the currently active Worker version contains this binding
+and rollback only the new secret on failure. No automatic test publishing,
+bulk backlog replay or bypass of per-output holds.
+
+Nov 23 2026 guarded activation retry after merged PR #2776: the
+i1-durable-worker-enable.yml now performs an authenticated repository checkout
+before reading the expected runner version. Exactly one protected feature
+binding activation is attempted, with hard live runner/Cloudflare preflight.
+This marker does not enqueue an idea batch, approve media, release DNP,
+schedule or publish. Any preflight failure must stop without mutation.
+
+Nov 23 2026 secondary safety preflight after run #45098587733. Runner health
+passed but Worker binding/deployment preflight rejected without writing. This
+attempt emits only masked Cloudflare binding metadata and active deployment
+classification; it still fails closed on an existing binding, unexpected
+deployment split, bad health, or missing authority. No provider or I1 jobs.

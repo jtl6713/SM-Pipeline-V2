@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from contextlib import ExitStack
+import hashlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +35,7 @@ from item4.media_assets import ensure_media_asset
 from item4.settings import PipelineSettings, field, pipeline_settings
 from item4.sources import resolve_master_source
 from studio_produce import workload_governor as governor
+from item4 import restart_recovery
 
 
 def _now_iso() -> str:
@@ -234,6 +235,24 @@ def requeue_stale_processing(
             # old 90-second timer. A crashed worker's durable resource lease
             # may take 20 minutes to expire. Allow a further recovery margin.
             recovery_age = max(recovery_age, 45 * 60 * 1000)
+        # Newly journaled crops can recover after proven owner exit and the
+        # transfer lease settling interval, not the legacy 45-minute timer.
+        if governor.enabled() and str(fields.get("Asset_Kind") or "")=="Platform Variant":
+            exact = restart_recovery.recoverable_claim(row["id"],str(fields.get("Transfer_ID") or ""),fields.get("Last_Attempt_At"))
+            if exact:
+                from supabase_pipeline import _rest
+                from urllib.parse import quote
+                stamp_filter=quote(str(fields["Last_Attempt_At"]),safe="")
+                status="Error" if int(fields.get("Attempt_Count") or 0)>=6 else "Pending"
+                rows_changed=_rest(client._settings,
+                    f"studio_media_transfer_queue?airtable_record_id=eq.{row['id']}&status=eq.Processing&last_attempt_at=eq.{stamp_filter}&select=airtable_record_id",
+                    "PATCH",{"status":status,"error_message":"Interrupted crop: exact durable receipt recovery"},prefer="return=representation")
+                if isinstance(rows_changed,list) and len(rows_changed)==1 and rows_changed[0].get("airtable_record_id")==row["id"]:
+                    requeued+=1
+                continue
+            # A live/unknown owner or unjournaled upload cannot authorize a
+            # replay. Keep it visible for explicit receipt reconciliation.
+            continue
         if stamp and (now_ms - stamp) < recovery_age:
             continue
         attempts = int(fields.get("Attempt_Count") or 0)
@@ -288,7 +307,7 @@ class TransferClaimConflict(RuntimeError):
     """A different actor already transitioned the same canonical transfer."""
 
 
-def _claim_row(client: AirtableClient, record_id: str, fields: dict[str, Any]) -> None:
+def _claim_row(client: AirtableClient, record_id: str, fields: dict[str, Any]) -> str:
     attempts = int(fields.get("Attempt_Count") or 0) + 1
     patch = {
         "Transfer_Status": "Processing",
@@ -310,6 +329,8 @@ def _claim_row(client: AirtableClient, record_id: str, fields: dict[str, Any]) -
         settings = getattr(client, "_settings", None)
         if not isinstance(settings, dict):
             raise RuntimeError("Supabase settings required for atomic transfer claim")
+        if expected=="Pending" and str(fields.get("Asset_Kind") or "")=="Platform Variant":
+            restart_recovery.register_claim(record_id,str(fields.get("Transfer_ID") or ""),patch["Last_Attempt_At"])
         rows = _rest(
             settings,
             f"studio_media_transfer_queue?airtable_record_id=eq.{record_id}"
@@ -327,8 +348,9 @@ def _claim_row(client: AirtableClient, record_id: str, fields: dict[str, Any]) -
             raise TransferClaimConflict("canonical transfer state changed before claim")
         if not isinstance(rows, list) or len(rows) != 1 or rows[0].get("airtable_record_id") != record_id:
             raise RuntimeError("atomic transfer claim could not be verified")
-        return
+        return patch["Last_Attempt_At"]
     client.update_record(MEDIA_TRANSFER_QUEUE_TABLE, record_id, patch)
+    return patch["Last_Attempt_At"]
 
 
 def select_eligible_rows(
@@ -510,6 +532,7 @@ def _complete_variant_upload(
     rendered: bytes,
     *,
     airtable_lock: threading.Lock | None = None,
+    source_sha256: str | None = None,
 ) -> dict[str, Any]:
     record_id = row["id"]
     fields = row.get("fields", {})
@@ -518,34 +541,50 @@ def _complete_variant_upload(
     filename = str(fields.get("Target_File_Name") or "variant.jpg")
     ratio = str(fields.get("Aspect_Ratio") or "").strip()
     _profile_id, profile_name = _production_profile(client, fields)
+    watermark_sha256 = None
     if profile_requires_watermark(profile_name):
-        rendered = watermark_photo_bytes(
-            rendered,
-            brand_watermark_bytes(client),
-            output_format="jpeg",
-        )
-    uploaded = drive.upload_file(folder_id, filename, rendered, "image/jpeg")
+        watermark_bytes = brand_watermark_bytes(client)
+        watermark_sha256 = hashlib.sha256(watermark_bytes).hexdigest()
+        rendered = watermark_photo_bytes(rendered, watermark_bytes, output_format="jpeg")
+    # Capture real byte identities before upload; this does not call providers.
+    asset_fields = dict(fields, _artifact_receipt={
+        "source_sha256": source_sha256,
+        "output_sha256": hashlib.sha256(rendered).hexdigest(),
+        "output_bytes": len(rendered),
+        "gravity": _gravity_token(fields),
+        "watermark_profile": profile_name,
+        "watermark_sha256": watermark_sha256,
+    })
+    reserved_media_id = None
+    claim_at=row.get("_smv1_claim_at")
+    if governor.enabled():
+        restart_recovery.read_claim(client,record_id,transfer_id,claim_at)
+        uploaded,reserved_media_id = restart_recovery.reserved_upload(drive,record_id,transfer_id,folder_id,filename,rendered,claim_at=claim_at)
+    else:
+        uploaded = drive.upload_file(folder_id, filename, rendered, "image/jpeg")
     drive_id = str(uploaded.get("id") or "")
     drive_url = str(uploaded.get("webViewLink") or f"https://drive.google.com/file/d/{drive_id}/view")
 
     def _write() -> str:
+        if governor.enabled():
+            restart_recovery.read_claim(client,record_id,transfer_id,claim_at)
         media_asset_id = ensure_media_asset(
-            client, fields, drive_id, drive_url, transfer_id, kind="Platform Variant"
+            client, asset_fields, drive_id, drive_url, transfer_id, kind="Platform Variant", reserved_id=reserved_media_id
         )
-        client.update_record(
-            MEDIA_TRANSFER_QUEUE_TABLE,
-            record_id,
-            {
-                "Transfer_Status": "Ready",
-                "Drive_File_ID": drive_id,
-                "Drive_URL": drive_url,
-                "Media_Asset_Record_ID": media_asset_id,
-                "Generated_Media_Asset": [media_asset_id],
-                "Completed_At": _now_iso(),
-                "Error_Message": None,
-                "Preview_Status": "Pending",
-            },
-        )
+        patch = {
+            "Transfer_Status": "Ready",
+            "Drive_File_ID": drive_id,
+            "Drive_URL": drive_url,
+            "Media_Asset_Record_ID": media_asset_id,
+            "Generated_Media_Asset": [media_asset_id],
+            "Completed_At": _now_iso(),
+            "Error_Message": None,
+            "Preview_Status": "Pending",
+        }
+        if governor.enabled():
+            restart_recovery.finish_claim(client,record_id,transfer_id,claim_at,patch)
+        else:
+            client.update_record(MEDIA_TRANSFER_QUEUE_TABLE,record_id,patch)
         return media_asset_id
 
     if airtable_lock:
@@ -594,7 +633,7 @@ def _reuse_matching_frame(source: bytes, ratio: str, gravity: str) -> bytes | No
 def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
     """Reuse a completed variant from an earlier batch only with strict provenance.
 
-    Airtable's transfer queue is persistent; do not add a second mutable cache.
+    The canonical transfer queue is persistent; do not add a second mutable cache.
     Require the same immutable Drive source, source identity, recipe, settings,
     and resolved brand profile to prevent stale or cross-brand watermarks.
     """
@@ -612,12 +651,22 @@ def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
             f'{{Aspect_Ratio}}="{airtable_quote(ratio)}")'
         )
         candidates = client.list_records(MEDIA_TRANSFER_QUEUE_TABLE, formula=formula, max_records=100)
+        if not isinstance(candidates, list):
+            raise RuntimeError("persistent variant lookup returned an invalid response")
         profile = _production_profile(client, fields)[0]
         if not profile:
             return None
         for candidate in candidates:
             other = candidate.get("fields") or {}
             if candidate.get("id") == row.get("id") or not _row_has_authority(other):
+                continue
+            if str(other.get("Transfer_Status") or "") != "Ready" or str(other.get("Asset_Kind") or "") != "Platform Variant":
+                continue
+            if str(other.get("Source_Drive_File_ID") or "").strip() != source or str(other.get("Aspect_Ratio") or "").strip() != ratio:
+                continue
+            if str(other.get("Test_Run_ID") or "").strip() != str(fields.get("Test_Run_ID") or "").strip():
+                continue
+            if str(other.get("Target_Drive_Folder_ID") or "").strip() != str(fields.get("Target_Drive_Folder_ID") or "").strip():
                 continue
             if str(other.get("Source_Asset_ID") or "").strip() != identity:
                 continue
@@ -633,9 +682,13 @@ def _find_persistent_variant(client: AirtableClient, row: dict) -> dict | None:
             if _production_profile(client, other)[0] != profile:
                 continue
             return candidate
-    except Exception:
-        # Cache misses must not interrupt the existing rendering path.
-        return None
+    except Exception as exc:
+        # A failed canonical lookup is not a verified cache miss. Creating a
+        # new physical variant here can leak an unnecessary Drive object.
+        # The governed queue owns retry and admission backoff.
+        if governor.enabled():
+            raise governor.AdmissionDeferred("persistent variant lookup unverified") from exc
+        raise
     return None
 
 
@@ -647,7 +700,7 @@ def _apply_cached_variant(client: AirtableClient, row: dict, cached: dict) -> di
     media_id = _media_asset_id(prior)
     if not drive_id or not media_id:
         raise ValueError("Incomplete cached variant authority")
-    client.update_record(MEDIA_TRANSFER_QUEUE_TABLE, row["id"], {
+    patch = {
         "Transfer_Status": "Ready",
         "Drive_File_ID": drive_id,
         "Drive_URL": prior.get("Drive_URL") or f"https://drive.google.com/file/d/{drive_id}/view",
@@ -656,7 +709,11 @@ def _apply_cached_variant(client: AirtableClient, row: dict, cached: dict) -> di
         "Completed_At": _now_iso(),
         "Error_Message": None,
         "Preview_Status": "Pending",
-    })
+    }
+    if governor.enabled():
+        restart_recovery.finish_claim(client,row["id"],str(fields.get("Transfer_ID") or ""),row.get("_smv1_claim_at"),patch)
+    else:
+        client.update_record(MEDIA_TRANSFER_QUEUE_TABLE,row["id"],patch)
     return {
         "route": "variant_persistent_cache_reuse",
         "queue_record_id": row["id"],
@@ -685,13 +742,13 @@ def _process_variant_pending(
     if governor.enabled():
         # A reused/cached asset still needs a canonical claim before writing
         # Ready, otherwise it can race a concurrent crop worker.
-        _claim_row(client, record_id, fields)
+        row["_smv1_claim_at"]=_claim_row(client, record_id, fields)
     if _row_has_authority(fields):
-        client.update_record(
-            MEDIA_TRANSFER_QUEUE_TABLE,
-            record_id,
-            {"Transfer_Status": "Ready", "Error_Message": None},
-        )
+        patch={"Transfer_Status":"Ready","Error_Message":None}
+        if governor.enabled():
+            restart_recovery.finish_claim(client,record_id,str(fields.get("Transfer_ID") or ""),row.get("_smv1_claim_at"),patch)
+        else:
+            client.update_record(MEDIA_TRANSFER_QUEUE_TABLE,record_id,patch)
         return {
             "route": "variant_authority_reuse",
             "queue_record_id": record_id,
@@ -702,12 +759,14 @@ def _process_variant_pending(
             "ratio": ratio,
         }
 
-    cached = _find_persistent_variant(client, row)
+    journal = restart_recovery.receipt(record_id) if governor.enabled() else None
+    cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row)
     if cached:
         return _apply_cached_variant(client, row, cached)
     if not governor.enabled():
         _claim_row(client, record_id, fields)
     source_bytes, _ = drive.download_file(source_drive_id)
+    source_sha256 = hashlib.sha256(source_bytes).hexdigest()
     source_ext = str(fields.get("Source_Extension") or "")
     source_bytes = rasterize_still_bytes(
         source_bytes,
@@ -723,7 +782,7 @@ def _process_variant_pending(
             source_bytes, ratio, gravity,
             drive=drive, drive_id=source_drive_id, ext=source_ext,
         )
-    result = _complete_variant_upload(client, drive, row, rendered)
+    result = _complete_variant_upload(client, drive, row, rendered, source_sha256=source_sha256)
     if reused:
         result["route"] = "variant_original_frame_reuse"
     return result
@@ -753,13 +812,14 @@ def process_variant_group(
         if not folder_id or not ratio:
             raise RuntimeError("Platform variant row is missing folder or aspect ratio")
         if _row_has_authority(fields):
+            patch = {"Transfer_Status": "Ready", "Error_Message": None}
             if governor.enabled():
                 try:
-                    _claim_row(client, row["id"], fields)
+                    stamp=_claim_row(client,row["id"],fields)
+                    restart_recovery.finish_claim(client,row["id"],str(fields.get("Transfer_ID") or ""),stamp,patch)
                 except TransferClaimConflict:
                     continue
-            patch = {"Transfer_Status": "Ready", "Error_Message": None}
-            if airtable_lock:
+            elif airtable_lock:
                 with airtable_lock:
                     client.update_record(MEDIA_TRANSFER_QUEUE_TABLE, row["id"], patch)
             else:
@@ -777,9 +837,9 @@ def process_variant_group(
         try:
             if airtable_lock:
                 with airtable_lock:
-                    _claim_row(client, row["id"], fields)
+                    row["_smv1_claim_at"]=_claim_row(client, row["id"], fields)
             else:
-                _claim_row(client, row["id"], fields)
+                row["_smv1_claim_at"]=_claim_row(client, row["id"], fields)
         except TransferClaimConflict:
             # Another owner won the canonical claim. Do not crop or fail it.
             continue
@@ -788,12 +848,13 @@ def process_variant_group(
     # Persistent cross-batch lookup before any source download or variant call.
     still_pending = []
     for row in pending_rows:
-        cached = _find_persistent_variant(client, row)
+        journal = restart_recovery.receipt(row["id"]) if governor.enabled() else None
+        cached = None if journal and journal.get("drive_id") else _find_persistent_variant(client, row)
         if cached:
-            try:
-                results.append(_apply_cached_variant(client, row, cached))
-            except Exception:
-                still_pending.append(row)
+            # A Ready write can commit even if the response is lost. Never
+            # fall through to rendering/upload after a cache binding attempt.
+            # The existing claim/recovery path must read canonical state first.
+            results.append(_apply_cached_variant(client, row, cached))
         else:
             still_pending.append(row)
     pending_rows = still_pending
@@ -801,6 +862,7 @@ def process_variant_group(
         return results
 
     source_bytes, _ = drive.download_file(source_drive_id)
+    source_sha256 = hashlib.sha256(source_bytes).hexdigest()
     source_ext = str((pending_rows[0].get("fields") or {}).get("Source_Extension") or "")
     source_bytes = rasterize_still_bytes(
         source_bytes,
@@ -844,12 +906,24 @@ def process_variant_group(
                         )
                         render_cache[key] = rendered
             result = _complete_variant_upload(
-                client, local_drive, row, rendered, airtable_lock=airtable_lock
+                client, local_drive, row, rendered, airtable_lock=airtable_lock,
+                source_sha256=source_sha256,
             )
             if reused:
                 result["route"] = "variant_original_frame_reuse"
             return result
+        except governor.AdmissionDeferred:
+            raise
         except Exception as exc:
+            if governor.enabled():
+                # Do not overwrite a Ready receipt after an ambiguous response,
+                # or reset the claim of a replacement owner.
+                try:
+                    restart_recovery.finish_claim(client,row["id"],str(fields.get("Transfer_ID") or ""),row.get("_smv1_claim_at"),
+                        {"Transfer_Status":"Pending" if is_retryable_master_error(exc) else "Error","Error_Message":str(exc)[:10000]})
+                except Exception:
+                    pass
+                raise
             try:
                 if airtable_lock:
                     with airtable_lock:
@@ -972,8 +1046,32 @@ def _process_preview_pending(
             suffix = f".{ext}" if ext else ".bin"
 
     key = r2.preview_key(production_request_id, transfer_id, suffix)
-    r2.put_object(key, preview_bytes, content_type)
     preview_url = r2.preview_url(key)
+    if not preview_bytes:
+        raise RuntimeError("Empty Item4 preview cannot be marked Ready")
+    uploaded = r2.put_object(key, preview_bytes, content_type)
+    if (not isinstance(uploaded, dict) or uploaded.get("ok") is not True
+            or uploaded.get("key") != key or uploaded.get("public_url") != preview_url
+            or ("size" in uploaded and uploaded["size"] != len(preview_bytes))):
+        raise RuntimeError("Item4 preview upload receipt unverified")
+    # The producer knows the submitted bytes, not the full shared consumer set.
+    # This is provenance only; it never permits deletion or retirement.
+    lifecycle = {
+        "schema_version": 1,
+        "producer": "item4.preview",
+        "artifact_class": "shared_derivative",
+        "retention_state": "protected_pending_dependency_verification",
+        "provider": "r2",
+        "provider_key": key,
+        "production_request_record_id": production_request_id,
+        "transfer_id": transfer_id,
+        "source_drive_file_id": drive_id,
+        "output_sha256": hashlib.sha256(preview_bytes).hexdigest(),
+        "output_bytes": len(preview_bytes),
+        "content_type": content_type,
+        "upload_receipt_verified": True,
+        "provider_bytes_verified": False,
+    }
     client.update_record(
         MEDIA_TRANSFER_QUEUE_TABLE,
         record_id,
@@ -981,6 +1079,7 @@ def _process_preview_pending(
             "Preview_Status": "Ready",
             "Preview_R2_Key": key,
             "Preview_URL": preview_url,
+            "Preview_Artifact_Lifecycle": lifecycle,
             "Preview_Error": None,
             "Preview_Ready_At": _now_iso(),
         },
@@ -1018,6 +1117,9 @@ def process_queue_row(client: AirtableClient, row: dict) -> dict[str, Any]:
                 return _process_queue_row_unlocked(client, current)
             except TransferClaimConflict:
                 return {"processed": False, "reason": "claimed_elsewhere", "queue_record_id": row["id"]}
+            finally:
+                if str(fields.get("Asset_Kind") or "")=="Platform Variant" and status=="Pending":
+                    restart_recovery.mark_settled(str(row["id"]))
     return _process_queue_row_unlocked(client, row)
 
 
@@ -1067,6 +1169,19 @@ def process_one(
     production_request_record_id: str | None = None,
     test_run_id: str | None = None,
 ) -> dict[str, Any]:
+    restart_recovery.remember_request(production_request_record_id,test_run_id)
+    try:
+        with governor.resource_slot("smv1_drain",limit=1,wait_seconds=0):
+            return _process_one_admitted(production_request_record_id=production_request_record_id,test_run_id=test_run_id)
+    except governor.AdmissionDeferred:
+        return {"processed":False,"reason":"governor_admission_deferred"}
+
+
+def _process_one_admitted(
+    *,
+    production_request_record_id: str | None = None,
+    test_run_id: str | None = None,
+) -> dict[str, Any]:
     client = AirtableClient()
     if production_request_record_id and test_run_id:
         _assert_test_mode_boundary(client, production_request_record_id, test_run_id)
@@ -1096,20 +1211,60 @@ def process_one(
             str(field(row, "Transfer_Status") or "") == "Ready"
             and str(field(row, "Preview_Status") or "") == "Pending"
         )
-        try:
-            _fail_row(
-                client,
-                row["id"],
-                message,
-                preview=preview,
-                retryable=not preview and is_retryable_master_error(exc),
-            )
-        except Exception:
-            pass
+        if not (governor.enabled() and str(field(row,"Asset_Kind") or "")=="Platform Variant" and not preview):
+            try:
+                _fail_row(
+                    client,
+                    row["id"],
+                    message,
+                    preview=preview,
+                    retryable=not preview and is_retryable_master_error(exc),
+                )
+            except Exception:
+                pass
         raise
 
 
 def process_drain(
+    *,
+    production_request_record_id: str | None = None,
+    test_run_id: str | None = None,
+    photo_workers: int = 8,
+    max_followup: int = 8,
+    _recovery_dispatch: bool = False,
+) -> dict[str, Any]:
+    """Admit one drain before doing any queue reads or launching photo groups.
+
+    Browser polling, cron and direct runner callers may overlap. The durable
+    runner-wide admission slot coalesces overlap without waiting or changing
+    the existing photo-group, transfer or database limits.
+    """
+    tracked = restart_recovery.remember_request(production_request_record_id,test_run_id)
+    with governor.resource_slot("smv1_drain", limit=1, wait_seconds=0):
+        result = _process_drain_admitted(
+            production_request_record_id=production_request_record_id,
+            test_run_id=test_run_id,
+            photo_workers=photo_workers,
+            max_followup=max_followup,
+        )
+        # Only the restart consumer retires a durable hint, after exact
+        # canonical readback. Ordinary browser/cron pulses need no extra read.
+        if tracked and _recovery_dispatch:
+            client=AirtableClient()
+            rid=airtable_quote(production_request_record_id)
+            outstanding=client.list_records(MEDIA_TRANSFER_QUEUE_TABLE,
+                formula=f'AND({{Production_Request_Record_ID}}="{rid}",{{Test_Run_ID}}=BLANK(),OR({{Transfer_Status}}="Pending",{{Transfer_Status}}="Processing",{{Transfer_Status}}="Drive Uploaded"))',
+                max_records=1)
+            if not isinstance(outstanding,list):
+                raise RuntimeError("SMV1 exact queue readback unavailable")
+            if not outstanding:
+                restart_recovery.finish_request(production_request_record_id)
+            else:
+                restart_recovery.defer_request(production_request_record_id,progressed=bool(result.get("processed_count")))
+        return result
+
+
+def _process_drain_admitted(
     *,
     production_request_record_id: str | None = None,
     test_run_id: str | None = None,
@@ -1139,20 +1294,51 @@ def process_drain(
 
     def _run_group(group_rows: list[dict]) -> list[dict[str, Any]]:
         with governor.resource_slot("photo_group", limit=governor.max_photo_groups()):
-            with ExitStack() as locks:
-                current_rows = []
-                for selected in sorted(group_rows, key=lambda row: str(row["id"])):
-                    locks.enter_context(governor.resource_slot("transfer", key=str(selected["id"]), limit=1))
-                    current = client.get_record(MEDIA_TRANSFER_QUEUE_TABLE, str(selected["id"])) if governor.enabled() else selected
-                    if str((current.get("fields") or {}).get("Transfer_Status") or "") == "Pending":
-                        current_rows.append(current)
+            if not governor.enabled():
+                # Retain the original batching optimization when no lease is required.
+                current_rows = [
+                    row for row in group_rows
+                    if str((row.get("fields") or {}).get("Transfer_Status") or "") == "Pending"
+                ]
                 if not current_rows:
                     return []
-                drive = GoogleDriveClient()
-                variant = VariantServiceClient(settings)
                 return process_variant_group(
-                    client, drive, variant, current_rows, airtable_lock=airtable_lock,
+                    client, GoogleDriveClient(), VariantServiceClient(settings),
+                    current_rows, airtable_lock=airtable_lock,
                 )
+
+            # The transfer limit is scope-wide, not per key. Holding one
+            # transfer while requesting the next at limit=1 self-deadlocks
+            # multi-ratio photos before their canonical Pending->Processing CAS.
+            # Process one exact transfer at a time; never raise the cap or
+            # drop the unique per-transfer fence. Retain completed receipts
+            # if a later sibling fails or must defer.
+            group_results: list[dict[str, Any]] = []
+            for selected in sorted(group_rows, key=lambda row: str(row["id"])):
+                record_id = str(selected["id"])
+                try:
+                    with governor.resource_slot("transfer", key=record_id, limit=1):
+                        current = client.get_record(MEDIA_TRANSFER_QUEUE_TABLE, record_id)
+                        if str((current.get("fields") or {}).get("Transfer_Status") or "") != "Pending":
+                            continue
+                        try:
+                            group_results.extend(process_variant_group(
+                                client, GoogleDriveClient(), VariantServiceClient(settings),
+                                [current], airtable_lock=airtable_lock,
+                            ))
+                        finally:
+                            restart_recovery.mark_settled(record_id)
+                except Exception:
+                    if not group_results:
+                        raise
+                    # Preserve verified earlier successes; defer the remainder
+                    # to the normal durable queue and keep the error visible.
+                    import logging
+                    logging.getLogger(__name__).exception(
+                        "SMV1 transfer group partially completed; remaining work deferred"
+                    )
+                    break
+            return group_results
 
     def _safe_leftover(row: dict) -> dict[str, Any] | None:
         try:
@@ -1165,16 +1351,17 @@ def process_drain(
                 str(field(row, "Transfer_Status") or "") == "Ready"
                 and str(field(row, "Preview_Status") or "") == "Pending"
             )
-            try:
-                _fail_row(
-                    client,
-                    row["id"],
-                    str(exc),
-                    preview=preview,
-                    retryable=not preview and is_retryable_master_error(exc),
-                )
-            except Exception:
-                pass
+            if not (governor.enabled() and str(field(row,"Asset_Kind") or "")=="Platform Variant" and not preview):
+                try:
+                    _fail_row(
+                        client,
+                        row["id"],
+                        str(exc),
+                        preview=preview,
+                        retryable=not preview and is_retryable_master_error(exc),
+                    )
+                except Exception:
+                    pass
             return {
                 "processed": False,
                 "route": "leftover_error",
@@ -1233,7 +1420,7 @@ def process_drain(
 
     followup = 0
     while followup < max(0, int(max_followup or 0)):
-        nxt = process_one(
+        nxt = _process_one_admitted(
             production_request_record_id=production_request_record_id,
             test_run_id=test_run_id,
         )

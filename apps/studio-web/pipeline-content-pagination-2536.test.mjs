@@ -33,9 +33,24 @@ test("output groups remain sorted across states, not partitioned into archived g
   const b=ui.indexOf("const head =",a);
   const body=ui.slice(a,b);
   assert.ok(body.includes("groupedPipelineRecords(source)"));
-  assert.ok(body.includes("No platform outputs generated yet"));
+  assert.ok(body.includes("Platform Outputs · ${escapeHtml(state)} ${created}/${planned}"));
+  assert.ok(body.includes("Platform Outputs · Blocked 0/0 — no enabled output plan"));
+  assert.ok(!body.includes("No platform outputs generated yet"));
   assert.ok(ui.includes("pipelineContentRecords.filter(content => !represented.has"));
   assert.ok(ui.includes("outputsResult.content_groups"));
   assert.ok(!body.includes("partitionPipelineGroups(source)"));
-  assert.match(html, /#pipelineScheduleOverview\{display:none!important\}/);
+  assert.match(html, /data-pipeline-workspace="list"/);
+  assert.ok(html.includes('data-pipeline-workspace-view="calendar"'));
+  assert.ok(html.includes('#page-outputs:not([data-pipeline-workspace="calendar"]) #pipelineScheduleOverview{display:none!important}'));
+});
+
+test("calendar is independent of the paginated content list and uses canonical reads", () => {
+  assert.ok(html.includes('data-pipeline-workspace-view="list" aria-pressed="true"'));
+  assert.ok(html.includes('data-pipeline-workspace-view="calendar" aria-pressed="false"'));
+  assert.match(ui, /if \(pipelineWorkspaceIsCalendar\(\)\) \{[\s\S]{0,400}await loadPipelineScheduleGridWindow/);
+  assert.ok(ui.includes('new URLSearchParams({ source: "supabase" })'));
+  assert.ok(ui.includes('result?.read_source !== "supabase"'));
+  assert.ok(ui.includes('pipelineScheduleGridVerified'));
+  assert.ok(ui.includes('profileAtRequest === selectedProfileId'));
+  assert.ok(ui.includes('setPipelineWorkspace("list")'));
 });

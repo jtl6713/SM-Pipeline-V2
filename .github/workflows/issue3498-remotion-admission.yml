@@ -1,0 +1,17 @@
+name: Issue 3498 renderer admission fence regression
+on:
+  pull_request:
+    paths:
+      - 'services/remotion-renderer/remotion-admission-fence.js'
+      - 'services/remotion-renderer/remotion-admission-fence.test.js'
+      - 'services/remotion-renderer/render-server.js'
+      - '.github/workflows/issue3498-remotion-admission.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: node --check services/remotion-renderer/render-server.js
+      - run: node --test services/remotion-renderer/remotion-admission-fence.test.js

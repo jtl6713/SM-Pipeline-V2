@@ -1,6 +1,8 @@
+import "./windows-outage-control.test.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
+import { assessFreshSupabasePublish, planAuditedEarlyHoldMaeReschedule } from "./approved-publish-flow.mjs";
+import { recoverAuditedOverdueMae } from "./overdue-mae-recovery.mjs";
 
 const nowMs = Date.parse("2026-11-20T19:00:00Z");
 const fresh = () => ({
@@ -80,7 +82,15 @@ const reconciledEarlyHold = () => {
   record.fields.Studio_Publish_Dispatch_At = "2026-11-18T10:30:00Z";
   record.fields.Studio_Early_Hold_Recovery_Proof = "issue-2340-scheduled-hold-v1";
   record.fields.Studio_Early_Hold_Original_Dispatch_At = record.fields.Studio_Publish_Dispatch_At;
-  record.fields.Studio_Early_Hold_Original_Scheduled_At = record.fields.Scheduled_Post_Date;
+  record.fields.Studio_Early_Hold_Original_Scheduled_At = "2026-11-19T18:30:00Z";
+  record.fields.Studio_Overdue_MAE_Recovery_Receipt = {
+    version: "issue-3096-mae-v1", state: "committed", output_record_id: record.id,
+    platform: record.fields.Platform, output_type: record.fields.Platform_Output_Type,
+    original_dispatch_at: record.fields.Studio_Publish_Dispatch_At,
+    original_scheduled_at: record.fields.Studio_Early_Hold_Original_Scheduled_At,
+    planned_at: "2026-11-20T10:00:00Z", scheduled_for: record.fields.Scheduled_Post_Date,
+    time_zone: "America/New_York",
+  };
   return record;
 };
 
@@ -125,4 +135,194 @@ test("historical single hold proof never overrides a 2099 cooldown or an active 
   record = reconciledEarlyHold();
   record.fields.Scheduled_Post_Date = "2026-11-22T18:30:00Z";
   assert.equal(check(record).eligible, false, "slot changes invalidate recovery proof");
+});
+
+test("#3096 provider-specific prior operations cannot be admitted as first create with zero general counters",()=>{
+ for(const key of ["IG_Story_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count",
+     "TikTok_Draft_Poll_Attempt_Count"]){
+  for(const value of [1,"1","invalid"]){
+   const row=fresh();row.fields[key]=value;
+   assert.equal(check(row).reason,"previous_attempt_requires_provider_reconciliation",key);
+  }
+ }
+ for(const [key,value] of [["IG_Story_Last_Attempt_At","2026-11-20T17:00:00Z"],
+   ["YouTube_Upload_Job_ID","existing-job"],
+   ["Platform_Publish_Response",{id:"previous-operation"}],
+   ["Platform_Publish_Response_JSON",'{"id":"previous-operation"}']]){
+  const row=fresh();row.fields[key]=value;
+  assert.equal(check(row).reason,"prior_provider_or_dispatch_identity",key);
+ }
+ const row=fresh();row.fields.Platform_Publish_Response_JSON="{}";
+ row.fields.IG_Story_Attempt_Count=0;
+ assert.equal(check(row).eligible,true);
+});
+test("#3096 historical early-hold proof does not supersede native provider evidence",()=>{
+ const row=reconciledEarlyHold();
+ row.fields.IG_Story_Attempt_Count=1;
+ assert.equal(check(row).eligible,false);
+ delete row.fields.IG_Story_Attempt_Count;
+ row.fields.Platform_Publish_Response_JSON='{"id":"prior"}';
+ assert.equal(check(row).eligible,false);
+});
+
+
+test("#3096 native provider response survives reset general counters and forbids first create",()=>{
+ for(const key of ["FB_Slideshow_Response_JSON","IG_Story_Response_JSON","IG_Carousel_Parent_Response_JSON",
+  "IG_Carousel_Publish_Response_JSON","TikTok_Draft_Response_JSON","YouTube_Response_JSON"]){
+  for(const row of [fresh(),reconciledEarlyHold()]){
+   row.fields[key]="{'error': {'message': 'Error validating access token'}}";
+   assert.equal(check(row).reason,"prior_provider_or_dispatch_identity",key);
+  }
+ }
+ for(const key of ["FB_Slideshow_Attempt_Count","IG_Carousel_Publish_Attempt_Count"]){
+  const row=fresh();row.fields[key]=1;
+  assert.equal(check(row).reason,"previous_attempt_requires_provider_reconciliation",key);
+ }
+ const row=fresh();row.fields.FB_Slideshow_Response_JSON="{}";
+ assert.equal(check(row).eligible,true);
+});
+
+test("#3096 expired audited hold requires a new MAE slot, not immediate publication", () => {
+  const row = reconciledEarlyHold();
+  row.fields.Scheduled_Post_Date = row.fields.Studio_Early_Hold_Original_Scheduled_At;
+  delete row.fields.Studio_Overdue_MAE_Recovery_Receipt;
+  assert.equal(check(row).reason, "overdue_recovery_requires_mae_reschedule");
+  const options = { nowMs, timeZone:"America/New_York", horizonDays:30,
+    laneOccupiedMs:[], platformOccupiedMs:[Date.parse("2026-11-20T21:30:00Z")], occupancyComplete:true };
+  const plan = planAuditedEarlyHoldMaeReschedule(row, options);
+  assert.equal(plan.ok, true);
+  assert.equal(plan.scheduled_for, "2026-11-21T10:30:00.000Z");
+  assert.equal(row.fields.Studio_Publish_Dispatch_Count, 1);
+  assert.equal(row.fields.Scheduled_Post_Date, "2026-11-19T18:30:00Z");
+  assert.equal(plan.receipt.original_scheduled_at, "2026-11-19T18:30:00.000Z");
+  row.fields.Scheduled_Post_Date = plan.scheduled_for;
+  row.fields.Studio_Overdue_MAE_Recovery_Receipt = {...plan.receipt, state:"pending_commit"};
+  assert.equal(assessFreshSupabasePublish(row, { nowMs: Date.parse(plan.scheduled_for) }).eligible, false);
+  row.fields.Studio_Overdue_MAE_Recovery_Receipt = {...plan.receipt, state:"committed"};
+  assert.equal(check(row).reason, "future_schedule");
+  assert.equal(assessFreshSupabasePublish(row, { nowMs: Date.parse(plan.scheduled_for) }).eligible, true);
+  row.fields.Studio_Overdue_MAE_Recovery_Receipt = {...plan.receipt, state:"committed", output_record_id:"rec00000000000000"};
+  assert.equal(assessFreshSupabasePublish(row, { nowMs: Date.parse(plan.scheduled_for) }).eligible, false);
+});
+test("#3096 MAE plan fails closed on incomplete occupancy, receipt or prior provider evidence", () => {
+  const original = () => {const r=reconciledEarlyHold();
+    r.fields.Scheduled_Post_Date=r.fields.Studio_Early_Hold_Original_Scheduled_At;
+    delete r.fields.Studio_Overdue_MAE_Recovery_Receipt; return r;};
+  const options={nowMs,timeZone:"America/New_York",horizonDays:30,laneOccupiedMs:[],platformOccupiedMs:[],occupancyComplete:true};
+  assert.equal(planAuditedEarlyHoldMaeReschedule(original(),{...options,occupancyComplete:false}).ok,false);
+  assert.equal(planAuditedEarlyHoldMaeReschedule(original(),{...options,timeZone:"bad-zone"}).ok,false);
+  for (const key of ["Platform_Post_ID","YouTube_Upload_Job_ID","Publish_Locked_By","IG_Story_Last_Attempt_At"]) {
+    const row=original();row.fields[key]="existing";
+    assert.equal(planAuditedEarlyHoldMaeReschedule(row,options).ok,false,key);
+  }
+  const row=original();row.fields.Do_Not_Publish=true;
+  assert.equal(planAuditedEarlyHoldMaeReschedule(row,options).ok,false);
+});
+
+function recoveryHarness({existingFence=false,failCommit=false,changed=false,profileBusy=false,missingIdentity=false,wrongGeneration=false}={}) {
+  const original=reconciledEarlyHold();
+  delete original.fields.Studio_Overdue_MAE_Recovery_Receipt;
+  original.fields.Scheduled_Post_Date=original.fields.Studio_Early_Hold_Original_Scheduled_At;
+  const id=original.id, profileId="rec11111111111111", profileUuid="11111111-1111-4111-8111-111111111111";
+  let row={id:"22222222-2222-4222-8222-222222222222",airtable_record_id:id,content_profile_id:profileUuid,
+    content_item_id:"33333333-3333-4333-8333-333333333333",platform:"Instagram",platform_output_type:"Instagram Reel",
+    updated_at:"2026-11-20T10:00:00Z",review_status:"Approved",output_status:"Approved for Publishing",
+    publish_status:"Ready to Schedule",publish_method:"Automated",do_not_publish:false,auto_publish_enabled:true,
+    scheduled_post_date:original.fields.Scheduled_Post_Date,studio_scheduled_at:original.fields.Scheduled_Post_Date,
+    youtube_scheduled_publish_at:null,published_at:null,platform_post_url:null,platform_publish_response:null,
+    publish_next_retry_at:null,test_run_id:null,asset_set_revision:"r1",
+    error_messages:Object.fromEntries(Object.entries(original.fields).filter(([k])=>k.startsWith("Studio_")))};
+  const events=[], writes=[];
+  const entry=()=>({row:structuredClone(row),profileId,profileUuid,profileTimeZone:"America/New_York",
+    record:{id,fields:{...original.fields,...row.error_messages,Scheduled_Post_Date:row.scheduled_post_date}}});
+  const deps={
+    read:async()=>entry(),enabled:()=>true,
+    claim:async()=>{events.push("profile_claim");return !profileBusy;},
+    release:async()=>events.push("profile_release"),
+    lock:async fn=>{events.push("output_lock");return fn();},
+    fenceExists:async()=>existingFence,
+    rest:async (query,options)=>{
+      if(!options)return [{airtable_record_id:"rec44444444444444",platform_output_type:"Instagram Reel",scheduled_post_date:"2026-11-20T21:30:00Z"}];
+      assert.equal(options.method,"PATCH");assert.ok(query.includes("error_messages=eq."));
+      writes.push(options.body);
+      if(changed)return [];
+      row={...row,...options.body};return [{id:row.id}];
+    },
+    atomic:async (args,cb)=>{
+      events.push("atomic_reserve");
+      assert.equal(args.content_profile_id,profileId);
+      const reservation_id=id+"::"+args.owner_operation_id, fencing_generation=7;
+      const plan=await cb.plan(missingIdentity?{occupied_reservations:[]}:{
+        occupied_reservations:[],reservation_id,fencing_generation,
+        token:{...args,reservation_id,fencing_generation}});
+
+      await cb.write(plan,{});
+      const pending=entry().record;
+      assert.equal(assessFreshSupabasePublish(pending,{nowMs:Date.parse(plan.selectedIso)}).eligible,false);
+      assert.equal(Date.parse(await cb.verify()),Date.parse(plan.selectedIso));
+      if(failCommit)throw Error("test_commit_failed");
+      events.push("atomic_commit");
+      return {atomic_schedule:true,commit:{committed:true},reservation_id,
+        fencing_generation:wrongGeneration?fencing_generation+1:fencing_generation};
+    },
+  };
+  return {id,events,writes,entry,deps};
+}
+test("#3096 exact atomic recovery reserves then independently confirms committed future MAE slot",async()=>{
+  const h=recoveryHarness();
+  const result=await recoverAuditedOverdueMae({},h.id,{horizonDays:30,now:()=>nowMs},h.deps);
+  assert.equal(result.rescheduled,true);
+  assert.equal(result.scheduled_for,"2026-11-21T10:30:00.000Z");
+  assert.deepEqual(h.events,["profile_claim","output_lock","atomic_reserve","atomic_commit","profile_release"]);
+  assert.equal(h.writes.length,2);
+  const first=h.writes[0].error_messages.Studio_Overdue_MAE_Recovery_Receipt;
+  const second=h.writes[1].error_messages.Studio_Overdue_MAE_Recovery_Receipt;
+  assert.equal(first.state,"pending_commit");assert.equal(second.state,"committed");
+  assert.equal(h.entry().row.error_messages.Studio_Publish_Dispatch_Count,1);
+  assert.equal(h.entry().row.review_status,"Approved");
+  assert.equal(assessFreshSupabasePublish(h.entry().record,{nowMs:Date.parse(result.scheduled_for)}).eligible,true);
+  for(const patch of h.writes)for(const field of ["review_status","output_status","publish_status","auto_publish_enabled","do_not_publish","published_at","platform_post_url"])
+    assert.ok(!(field in patch),field);
+});
+test("#3096 receipts bind the exact reservation and reject missing or mismatched generations",async()=>{
+  const good=recoveryHarness();
+  await recoverAuditedOverdueMae({},good.id,{horizonDays:30,now:()=>nowMs},good.deps);
+  const [pending,committed]=good.writes.map(p=>p.error_messages.Studio_Overdue_MAE_Recovery_Receipt);
+  assert.equal(pending.reservation_id,committed.reservation_id);
+  assert.equal(pending.fencing_generation,7);
+  assert.equal(committed.fencing_generation,7);
+  assert.equal(pending.owner_operation_id,committed.owner_operation_id);
+  assert.ok(pending.reservation_id.endsWith(pending.owner_operation_id));
+  const missing=recoveryHarness({missingIdentity:true});
+  await assert.rejects(recoverAuditedOverdueMae({},missing.id,{horizonDays:30,now:()=>nowMs},missing.deps),/reservation_identity_required/);
+  assert.equal(missing.writes.length,0);
+  const wrong=recoveryHarness({wrongGeneration:true});
+  await assert.rejects(recoverAuditedOverdueMae({},wrong.id,{horizonDays:30,now:()=>nowMs},wrong.deps),/reservation_commit_unverified/);
+  assert.equal(wrong.writes.length,1);
+  assert.equal(wrong.entry().row.error_messages.Studio_Overdue_MAE_Recovery_Receipt.state,"pending_commit");
+});
+
+test("#3096 recovery never replays a prior dispatch or an ambiguous schedule transaction",async()=>{
+  for(const flags of [{existingFence:true},{profileBusy:true}]){
+    const h=recoveryHarness(flags);const result=await recoverAuditedOverdueMae({},h.id,{horizonDays:30,now:()=>nowMs},h.deps);
+    assert.ok(result.skipped);assert.equal(h.writes.length,0);
+  }
+  const ambiguous=recoveryHarness({failCommit:true});
+  await assert.rejects(()=>recoverAuditedOverdueMae({},ambiguous.id,{horizonDays:30,now:()=>nowMs},ambiguous.deps),/test_commit_failed/);
+  assert.equal(ambiguous.writes.length,1);
+  assert.equal(ambiguous.entry().row.error_messages.Studio_Overdue_MAE_Recovery_Receipt.state,"pending_commit");
+  assert.equal(assessFreshSupabasePublish(ambiguous.entry().record,{nowMs:Date.parse(ambiguous.entry().row.scheduled_post_date)}).eligible,false);
+  const conflict=recoveryHarness({changed:true});
+  await assert.rejects(()=>recoverAuditedOverdueMae({},conflict.id,{horizonDays:30,now:()=>nowMs},conflict.deps),/schedule_cas_not_verified/);
+  assert.equal(conflict.writes.length,1);
+  assert.equal(conflict.entry().row.error_messages.Studio_Overdue_MAE_Recovery_Receipt,undefined);
+});
+
+test("#3159 original Facebook partial Page side-effects survive new approval and zero counters", () => {
+  for (const row of [fresh(), reconciledEarlyHold()]) {
+    row.fields.Platform="Facebook";
+    row.fields.Platform_Output_Type="Facebook Photo Set";
+    row.fields.SM_FB_Original_Photo_Stories_20261122={verified_page_story_ids:["123_456"],combined_album_post_verified:false,do_not_duplicate_parent:true};
+    assert.equal(check(row).reason,"prior_provider_or_dispatch_identity");
+  }
 });

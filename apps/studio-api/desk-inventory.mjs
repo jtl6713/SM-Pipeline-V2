@@ -1030,7 +1030,7 @@ export function classifyTtd0RouteBlankDraft(row) {
     record_id: recordId || null,
     fingerprint: fingerprint("ttd0_route_blank_draft", recordId, "cdn_video"),
     actor: "worker_heal",
-    diagnosis: "TTD0_ROUTE with a public media.chicagoshining.com MP4 but blank TikTok_Draft_Type. is_video_route used to require Draft_Type=Video, so Ready TikTok Videos looped forever (Output 2863 / 55 attempts). Worker stamps TikTok_Draft_Type=Video, copies Publish_Asset_URL from the CDN Final_File_URL when needed, clears the error, and pulses TTD0. Do not Approve.",
+    diagnosis: "TTD0_ROUTE with a public media.chicagoshining.com MP4 but blank TikTok_Draft_Type. is_video_route used to require Draft_Type=Video, so Ready TikTok Videos looped forever (Output 2863 / 55 attempts). Verify original approved video bytes and publishing fences; the legacy automatic counter-reset/rearm shortcut is retired. Do not Approve or dispatch without verified repair authority.",
   }, row);
 }
 
@@ -1577,6 +1577,7 @@ export function classifyTesterCatalogAssert() {
 }
 
 export const CLASSIFIER_KINDS = Object.freeze([
+  "production_factory_handoff",
   "produce_clip_mismatch",
   "produce_stamp_422",
   "drive_music_404",

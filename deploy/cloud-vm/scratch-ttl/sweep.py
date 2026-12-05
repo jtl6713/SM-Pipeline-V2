@@ -35,11 +35,15 @@ TARGETS = (
 def run_once() -> None:
     for path, ttl_hours, files_as_jobs in TARGETS:
         path.mkdir(parents=True, exist_ok=True)
+        # Independent sidecar has no consumer/lease authority for frame or
+        # renderer artifacts; report only until explicit lifecycle integration.
+        report_only = path.parent.name in {"frame-extractor", "remotion"}
         result = sweep_root(
             path,
             ttl_hours=ttl_hours,
             max_jobs=MAX_JOBS,
             files_as_jobs=files_as_jobs,
+            dry_run=report_only,
         )
         log.info(
             "sweep root=%s ttl_hours=%s ok=%s files=%s bytes=%s selected=%s",

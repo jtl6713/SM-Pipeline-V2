@@ -100,6 +100,10 @@ OTHER_EXACT_POWERSHELL_GUARDS = {
         "foreach($bad in @('-Method Post','-Method Patch','-Method Put','-Method Delete','/media_publish','__AIRT_HOST__','/stages/ap1_igs','Publish_Retry_Eligible=true')){",
         "if($s.Contains($bad)){throw ('mutating_operation_found: '+$bad)}",
     ),
+    ".github/workflows/issue3096-5947-story-readonly.yml": (
+        "foreach($bad in @('-Method Post','-Method Patch','-Method Put','-Method Delete','/media_publish','__AIRT_HOST__','/stages/ap1_igs','Publish_Retry_Eligible=true')){",
+        "if($s.Contains($bad)){throw ('mutating_operation_found: '+$bad)}",
+    ),
 
 }
 
@@ -197,6 +201,11 @@ def _literal_python_negative_guard_lines(lines: list[str]) -> set[int]:
             if message is not None:
                 if isinstance(message, ast.Constant):
                     if not isinstance(message.value, str):
+                        break
+                elif isinstance(message, ast.Name):
+                    # The exact literal loop variable is a harmless diagnostic
+                    # (e.g. assert forbidden not in s, forbidden).
+                    if message.id != found.group("variable"):
                         break
                 elif isinstance(message, ast.JoinedStr):
                     if any(

@@ -25,6 +25,15 @@ MAX_REQUEUE_DELAY_SECONDS = 15 * 60
 MAX_CONSECUTIVE_YIELDS = 8
 HEARTBEAT_INTERVAL = 30.0
 LEASE_SECONDS = 20 * 60
+# A dead client can leave a server-side HTTP request in flight. Preserve a
+# conservative settling interval before reclaiming a proven-dead DB owner.
+DB_DEAD_OWNER_GRACE_SECONDS = 120
+_DB_REQUEST_SCOPES = frozenset({"supabase_read", "supabase_write"})
+# Only local SMV1 resources use process-exit recovery. Never apply it to
+# cross-host Worker claims or producer-job tokens.
+_SMV1_LOCAL_SCOPES = frozenset({"smv1_drain", "photo_group", "transfer"})
+SMV1_DEAD_OWNER_GRACE_SECONDS = 120
+SMV1_MAINTENANCE_SECONDS = 1800
 DEFAULT_MAX_JOBS = 2
 DEFAULT_MAX_PHOTO_GROUPS = 4
 DEFAULT_RATIO_WORKERS = 2
@@ -146,8 +155,35 @@ def _connect() -> Iterator[sqlite3.Connection]:
                         token TEXT NOT NULL, lease_until REAL NOT NULL,
                         PRIMARY KEY (scope, lease_key)
                     )""")
+                    # Serialize the additive migration across runner processes.
+                    # Legacy leases have no owner evidence and retain normal expiry.
+                    init.execute("BEGIN IMMEDIATE")
+                    try:
+                        resource_columns = {row[1] for row in init.execute("PRAGMA table_info(resource_leases)")}
+                        if "owner_pid" not in resource_columns:
+                            init.execute("ALTER TABLE resource_leases ADD COLUMN owner_pid INTEGER")
+                        if "owner_dead_seen_at" not in resource_columns:
+                            init.execute("ALTER TABLE resource_leases ADD COLUMN owner_dead_seen_at REAL")
+                        init.commit()
+                    except BaseException:
+                        init.rollback()
+                        raise
                     init.execute("""CREATE TABLE IF NOT EXISTS governor_control (
                         name TEXT PRIMARY KEY, until_at REAL NOT NULL
+                    )""")
+                    init.execute("""CREATE TABLE IF NOT EXISTS smv1_maintenance (
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                        token TEXT NOT NULL, until_at REAL NOT NULL
+                    )""")
+                    init.execute("""CREATE TABLE IF NOT EXISTS smv1_crop_attempts (
+                        record_id TEXT PRIMARY KEY, transfer_id TEXT NOT NULL,
+                        claim_at TEXT NOT NULL, owner_pid INTEGER NOT NULL, lease_token TEXT NOT NULL,
+                        settled_at REAL, drive_id TEXT, media_id TEXT, digest TEXT, size INTEGER,
+                        folder TEXT, filename TEXT
+                    )""")
+                    init.execute("""CREATE TABLE IF NOT EXISTS smv1_pending_requests (
+                        request_id TEXT PRIMARY KEY, next_at REAL NOT NULL,
+                        failures INTEGER NOT NULL DEFAULT 0
                     )""")
                     init.execute("""CREATE TABLE IF NOT EXISTS request_metrics (
                         minute INTEGER NOT NULL, operation TEXT NOT NULL,
@@ -204,6 +240,63 @@ def circuit_open(db: sqlite3.Connection | None = None) -> bool:
     return bool(row and float(row[0]) > time.time())
 
 
+def smv1_maintenance_active(db: sqlite3.Connection) -> bool:
+    row = db.execute("SELECT until_at FROM smv1_maintenance WHERE singleton=1").fetchone()
+    return bool(row and float(row[0]) > time.time())
+
+
+def maintenance_requested() -> bool:
+    """Active producers honor the drain at their next safe checkpoint."""
+    with _connect() as db:
+        return smv1_maintenance_active(db)
+
+
+def half_open_probe_epoch(request_id: str, token: str) -> float | None:
+    with _connect() as db:
+        now = time.time()
+        row = db.execute("""SELECT g.until_at FROM governor_control g
+            WHERE g.name='database' AND g.until_at<=?
+            AND EXISTS (SELECT 1 FROM producer_jobs WHERE request_id=?
+                AND token=? AND state='running' AND lease_until>?)""",
+            (now, request_id, token, now)).fetchone()
+        return float(row[0]) if row else None
+
+
+def confirm_half_open_progress(request_id: str, token: str, epoch: float) -> bool:
+    """Close only the same cooled outage after a fenced canonical step readback."""
+    with _connect() as db:
+        _transaction(db)
+        now = time.time()
+        cleared = db.execute("""DELETE FROM governor_control
+            WHERE name='database' AND until_at=? AND until_at<=?
+            AND EXISTS (SELECT 1 FROM producer_jobs WHERE request_id=?
+                AND token=? AND state='running' AND lease_until>?)""",
+            (epoch, now, request_id, token, now)).rowcount
+        db.commit()
+        return bool(cleared)
+
+
+def set_smv1_maintenance(token: str, *, begin: bool) -> bool:
+    """Operator-only, token-fenced gate sharing the same admission transaction."""
+    if not enabled() or not re.fullmatch(r"[a-f0-9]{32}", token):
+        return False
+    with _connect() as db:
+        _transaction(db)
+        if begin:
+            current = db.execute("SELECT token,until_at FROM smv1_maintenance WHERE singleton=1").fetchone()
+            if current and current[1] > time.time() and current[0] != token:
+                db.commit()
+                return False
+            db.execute("""INSERT INTO smv1_maintenance(singleton,token,until_at) VALUES(1,?,?)
+                ON CONFLICT(singleton) DO UPDATE SET token=excluded.token,until_at=excluded.until_at""",
+                (token, time.time()+SMV1_MAINTENANCE_SECONDS))
+            changed = True
+        else:
+            changed = bool(db.execute("DELETE FROM smv1_maintenance WHERE singleton=1 AND token=?", (token,)).rowcount)
+        db.commit()
+        return changed
+
+
 def trip_database_circuit(*, cooldown_seconds: float = 90) -> None:
     with _connect() as db:
         _transaction(db)
@@ -227,7 +320,7 @@ def is_database_overload(error: BaseException) -> bool:
 
 
 def claim_next() -> tuple[str, str] | None:
-    """Atomic FIFO claim and cross-process concurrency check."""
+    """Atomic FIFO by runnable time, retaining original enqueue age and fencing."""
     # The HTTP recovery gate does not protect the autonomous dispatcher.
     # Do not read/recover/release any claims while startup is in read-only mode.
     if admission_paused():
@@ -244,10 +337,16 @@ def claim_next() -> tuple[str, str] | None:
                 consecutive_yields=consecutive_yields+1, available_at=?
             WHERE state='running' AND lease_until < ?""",
             (MAX_CONSECUTIVE_YIELDS, now + 60, now))
-        if circuit_open(db):
+        if circuit_open(db) or smv1_maintenance_active(db):
             db.commit()
             return None
-        active = db.execute("SELECT COUNT(*) FROM producer_jobs WHERE state='running'").fetchone()[0]
+        # Worker autonomous ready-production and Python producers share the
+        # same SQLite admission transaction. Without this count, two Cloudflare
+        # isolates could fill their own R2 claims while two Python jobs run.
+        worker_active = db.execute("""SELECT COUNT(*) FROM resource_leases
+            WHERE scope='worker_heavy' AND lease_until>?""", (now,)).fetchone()[0]
+        active = (db.execute("SELECT COUNT(*) FROM producer_jobs WHERE state='running'")
+                  .fetchone()[0] + worker_active)
         # After a circuit cooldown, probe with one producer before returning to
         # normal concurrency. A successful job finish clears the half-open latch.
         has_outage = db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
@@ -257,15 +356,18 @@ def claim_next() -> tuple[str, str] | None:
             return None
         target = producer_only_recovery_target() if producer_only_recovery_enabled() else "ALL"
         if target == "ALL":
+            # A yielded job rejoins at its delayed available_at, rather than
+            # jumping ahead of requests that have been continuously runnable.
+            # Retain original enqueued_at for age/audit and deterministic ties.
             row = db.execute(
                 "SELECT request_id FROM producer_jobs WHERE state='queued' AND available_at<=? "
-                "ORDER BY enqueued_at, request_id LIMIT 1", (now,)
+                "ORDER BY available_at, enqueued_at, request_id LIMIT 1", (now,)
             ).fetchone()
         else:
             # Never drain unrelated persisted requests during an exact-ID canary.
             row = db.execute(
                 "SELECT request_id FROM producer_jobs WHERE state='queued' AND available_at<=? "
-                "AND request_id=? ORDER BY enqueued_at, request_id LIMIT 1", (now, target)
+                "AND request_id=? ORDER BY available_at, enqueued_at, request_id LIMIT 1", (now, target)
             ).fetchone()
         if not row:
             db.commit()
@@ -279,6 +381,106 @@ def claim_next() -> tuple[str, str] | None:
     return str(row[0]), token
 
 
+
+# Only the authenticated Cloudflare Ready-production caller may use this scope.
+# The browser has no access to the shared secret or these durable leases.
+WORKER_HEAVY_SCOPE = "worker_heavy"
+WORKER_HEAVY_LEASE_SECONDS = 120
+WORKER_HEAVY_LIMIT = 1  # Reserve at least one of the global two slots for Python.
+
+
+def claim_worker_heavy(idea_id: str, token: str) -> bool:
+    """Atomic Worker+Python heavy-job admission, backed by the runner SQLite.
+
+    Refuse on unavailable governor, outage/circuit or duplicate idea owner.
+    Excess ideas remain in the Worker's existing R2 durable ready-production queue.
+    Repeated requests with the *same* live token are idempotent.
+    """
+    # Producer-only recovery mode is explicitly for an exact Python
+    # canary, not a back door for unrelated autonomous Worker claims.
+    if not enabled() or recovery_read_only_active():
+        return False
+    with _connect() as db:
+        _transaction(db)
+        now = time.time()
+        if recovery_read_only_active() or circuit_open(db) or smv1_maintenance_active(db):
+            db.commit()
+            return False
+        # Half-open database recovery is Python-only until a canonical
+        # producer step proves the store is healthy again.
+        if db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone():
+            db.commit()
+            return False
+        row = db.execute("""SELECT token,lease_until FROM resource_leases
+            WHERE scope=? AND lease_key=?""", (WORKER_HEAVY_SCOPE, idea_id)).fetchone()
+        if row and float(row[1]) > now:
+            db.commit()
+            return row[0] == token
+        # Cleanup only expired Worker claims, not other stages' leases.
+        db.execute("""DELETE FROM resource_leases
+            WHERE scope=? AND lease_until<=?""", (WORKER_HEAVY_SCOPE, now))
+        running = db.execute("""SELECT COUNT(*) FROM producer_jobs
+            WHERE state='running' AND lease_until>?""", (now,)).fetchone()[0]
+        worker_running = db.execute("""SELECT COUNT(*) FROM resource_leases
+            WHERE scope=? AND lease_until>?""", (WORKER_HEAVY_SCOPE, now)).fetchone()[0]
+        # The half-open recovery latch was checked above. Normal capacity is
+        # one shared pool, so a configured cap of 1 must not permanently starve
+        # autonomous Ready-production when all Python producers are idle.
+        allowed = max_jobs()
+        worker_limit = min(WORKER_HEAVY_LIMIT, allowed)
+        if allowed == 1:
+            # Give runnable Python work priority under the one-job canary cap.
+            # Delayed/backoff or parked jobs must not block an idle slot.
+            # This read and Worker insertion share the same IMMEDIATE txn as
+            # claim_next(), so no second host can claim capacity in between.
+            python_ready = db.execute("""SELECT 1 FROM producer_jobs
+                WHERE state='queued' AND available_at<=? LIMIT 1""", (now,)).fetchone()
+            if python_ready:
+                db.commit()
+                return False
+        else:
+            # At two or more slots, keep one available for Python while
+            # Worker Ready-production holds at most one global local lease.
+            worker_limit = min(worker_limit, allowed - 1)
+        if worker_running >= worker_limit or running + worker_running >= allowed:
+            db.commit()
+            return False
+        claimed = db.execute("""INSERT OR IGNORE INTO resource_leases
+            (scope,lease_key,token,lease_until) VALUES (?,?,?,?)""",
+            (WORKER_HEAVY_SCOPE, idea_id, token, now + WORKER_HEAVY_LEASE_SECONDS),
+        ).rowcount
+        db.commit()
+        return bool(claimed)
+
+
+def renew_worker_heavy(idea_id: str, token: str) -> bool:
+    """An expired or superseded token cannot resurrect a Worker workload."""
+    if not enabled() or recovery_read_only_active():
+        return False
+    now = time.time()
+    with _connect() as db:
+        if circuit_open(db) or db.execute(
+            "SELECT 1 FROM governor_control WHERE name='database'"
+        ).fetchone():
+            return False
+        return bool(db.execute("""UPDATE resource_leases SET lease_until=?
+            WHERE scope=? AND lease_key=? AND token=? AND lease_until>?""",
+            (now + WORKER_HEAVY_LEASE_SECONDS, WORKER_HEAVY_SCOPE,
+             idea_id, token, now),
+        ).rowcount)
+
+
+def release_worker_heavy(idea_id: str, token: str) -> bool:
+    """Release only the matching owner, including during outage recovery."""
+    if not enabled():
+        return False
+    with _connect() as db:
+        return bool(db.execute("""DELETE FROM resource_leases
+            WHERE scope=? AND lease_key=? AND token=?""",
+            (WORKER_HEAVY_SCOPE, idea_id, token),
+        ).rowcount)
+
+
 def claimed_resume_requested(request_id: str, token: str) -> bool:
     with _connect() as db:
         row = db.execute("""SELECT resume_requested FROM producer_jobs
@@ -290,10 +492,13 @@ def claimed_resume_requested(request_id: str, token: str) -> bool:
 
 
 def renew_job(request_id: str, token: str) -> bool:
+    # A stale heartbeat must never revive an expired claim, even when the
+    # dispatcher has not yet noticed its expiry.
+    now = time.time()
     with _connect() as db:
         changed = db.execute("""UPDATE producer_jobs SET lease_until=?
-            WHERE request_id=? AND state='running' AND token=?""",
-            (time.time() + LEASE_SECONDS, request_id, token),
+            WHERE request_id=? AND state='running' AND token=? AND lease_until>?""",
+            (now + LEASE_SECONDS, request_id, token, now),
         ).rowcount
     return bool(changed)
 
@@ -305,7 +510,7 @@ def job_valid(request_id: str, token: str) -> bool:
     return bool(row and row[0] == "running" and row[1] == token and row[2] > time.time())
 
 
-def finish_job(request_id: str, token: str, *, requeue: bool = False, progressed: bool = False) -> None:
+def finish_job(request_id: str, token: str, *, requeue: bool = False, progressed: bool = False, maintenance_yield: bool = False) -> None:
     """Yielded jobs are delayed and eventually parked for explicit review.
 
     A parked job is retained (never discarded) and can be resumed through
@@ -313,22 +518,31 @@ def finish_job(request_id: str, token: str, *, requeue: bool = False, progressed
     """
     with _connect() as db:
         _transaction(db)
+        now = time.time()
         if requeue:
             row = db.execute(
-                "SELECT consecutive_yields FROM producer_jobs WHERE request_id=? AND token=?",
-                (request_id, token),
+                """SELECT consecutive_yields FROM producer_jobs
+                WHERE request_id=? AND token=? AND state='running' AND lease_until>?""",
+                (request_id, token, now),
             ).fetchone()
             if row:
-                streak = 1 if progressed else int(row[0]) + 1
+                streak = int(row[0]) if maintenance_yield else (1 if progressed else int(row[0]) + 1)
                 parked = streak >= MAX_CONSECUTIVE_YIELDS
                 delay = min(MAX_REQUEUE_DELAY_SECONDS, 30 * (2 ** min(streak - 1, 5)))
                 db.execute("""UPDATE producer_jobs SET state=?,token=NULL,lease_until=NULL,
-                    available_at=?,consecutive_yields=? WHERE request_id=? AND token=?""",
-                    ("paused" if parked else "queued", time.time() + delay, streak, request_id, token))
+                    available_at=?,consecutive_yields=?
+                    WHERE request_id=? AND token=? AND state='running' AND lease_until>?""",
+                    ("paused" if parked else "queued", now + delay, streak, request_id, token, now))
                 if parked:
                     logger.error("producer request=%s paused after repeated no-progress yields", request_id)
         else:
-            deleted = db.execute("DELETE FROM producer_jobs WHERE request_id=? AND token=?", (request_id, token))
+            # Do not delete a durable request if this worker's lease expired.
+            # Leave it for bounded crash recovery (even before a new claim).
+            deleted = db.execute(
+                """DELETE FROM producer_jobs
+                WHERE request_id=? AND token=? AND state='running' AND lease_until>?""",
+                (request_id, token, now),
+            )
             if deleted.rowcount and progressed:
                 # Half-open recovery only exits after a governed job has
                 # confirmed a new canonical step write. A terminal no-op
@@ -380,10 +594,106 @@ def image_classification_recovery_window() -> Iterator[None]:
             _A3_METADATA_WRITES.reset(token)
 
 
+def _process_definitely_exited(pid: int) -> bool:
+    """Local host only: unknown, inaccessible and reused live PIDs fail closed."""
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        # os.kill(pid, 0) is NOT a safe Windows liveness probe.
+        # Wait on a process handle with zero timeout, never terminate it.
+        import ctypes
+        from ctypes import wintypes
+
+        try:
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel.WaitForSingleObject.restype = wintypes.DWORD
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            kernel.CloseHandle.restype = wintypes.BOOL
+            handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+            if not handle:
+                # ERROR_INVALID_PARAMETER: no process with this positive PID.
+                # Access denied and every other error are not death evidence.
+                return ctypes.get_last_error() == 87
+            try:
+                return kernel.WaitForSingleObject(handle, 0) == 0
+            finally:
+                kernel.CloseHandle(handle)
+        except (OSError, ValueError, OverflowError):
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (OSError, ValueError, OverflowError):
+        return False
+    return False
+
+
+def _reap_dead_db_owners(db: sqlite3.Connection, scope: str, now: float) -> int:
+    """Reclaim only DB slots with positive local process-exit evidence.
+
+    Called within the same SQLite admission transaction. Never reclaim
+    media/producer/Worker leases or legacy DB leases lacking owner metadata.
+    A reused live PID is conservative: the slot expires normally.
+    """
+    if scope not in _DB_REQUEST_SCOPES:
+        return 0
+    rows = db.execute("""SELECT lease_key,token,owner_pid,owner_dead_seen_at
+        FROM resource_leases WHERE scope=? AND owner_pid IS NOT NULL""",
+        (scope,)).fetchall()
+    removed = 0
+    for key, token, pid, dead_seen in rows:
+        identity = (scope, key, token, pid)
+        if not _process_definitely_exited(pid):
+            # PID reuse or inconclusive evidence invalidates the observation.
+            if dead_seen is not None:
+                db.execute("""UPDATE resource_leases SET owner_dead_seen_at=NULL
+                    WHERE scope=? AND lease_key=? AND token=? AND owner_pid=?""", identity)
+            continue
+        if dead_seen is None or dead_seen > now:
+            # Start the settling interval at observed death, NOT acquisition.
+            db.execute("""UPDATE resource_leases SET owner_dead_seen_at=?
+                WHERE scope=? AND lease_key=? AND token=? AND owner_pid=?""",
+                (now, *identity))
+            continue
+        if now - dead_seen >= DB_DEAD_OWNER_GRACE_SECONDS:
+            removed += db.execute("""DELETE FROM resource_leases
+                WHERE scope=? AND lease_key=? AND token=? AND owner_pid=?""",
+                identity).rowcount
+    return removed
+
+
+def _reap_dead_smv1_owners(db: sqlite3.Connection, now: float) -> int:
+    """Only positive local process-exit proof + settling grace permits removal.
+
+    No deletion of live, unknown or legacy owners. Token CAS prevents a
+    previous owner's observation from deleting a replacement claim.
+    """
+    removed = 0
+    for scope, key, token, pid, seen in db.execute("""
+        SELECT scope,lease_key,token,owner_pid,owner_dead_seen_at
+        FROM resource_leases WHERE scope IN ('smv1_drain','photo_group','transfer')
+        AND owner_pid IS NOT NULL AND lease_until>?""", (now,)).fetchall():
+        identity = (scope,key,token,pid)
+        where = " WHERE scope=? AND lease_key=? AND token=? AND owner_pid=?"
+        if not _process_definitely_exited(pid):
+            if seen is not None:
+                db.execute("UPDATE resource_leases SET owner_dead_seen_at=NULL"+where, identity)
+        elif seen is None or seen > now:
+            db.execute("UPDATE resource_leases SET owner_dead_seen_at=?"+where, (now,*identity))
+        elif now-seen >= SMV1_DEAD_OWNER_GRACE_SECONDS:
+            removed += db.execute("DELETE FROM resource_leases"+where, identity).rowcount
+    return removed
+
+
 @contextmanager
 def resource_slot(
     scope: str, *, key: str = "", limit: int = 1,
     allow_during_circuit: bool = False, allow_during_recovery: bool = False,
+    wait_seconds: float | None = None,
 ) -> Iterator[None]:
     """Atomic, expiring single-host claims for photo-group and transfer work."""
     if not enabled():
@@ -398,24 +708,38 @@ def resource_slot(
         raise AdmissionDeferred("runner recovery read-only: resource admission paused")
     token = uuid.uuid4().hex
     lease_key = key or token
-    wait_seconds = 30.0 if scope.startswith("supabase_") else 60.0
-    deadline = time.monotonic() + wait_seconds
+    if wait_seconds is None:
+        wait_seconds = 30.0 if scope.startswith("supabase_") else 60.0
+    deadline = time.monotonic() + max(0.0, wait_seconds)
     while True:
         with _connect() as db:
             _transaction(db)
-            db.execute("DELETE FROM resource_leases WHERE lease_until < ?", (time.time(),))
+            now = time.time()
+            db.execute("DELETE FROM resource_leases WHERE lease_until < ?", (now,))
             active = db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope=?", (scope,)).fetchone()[0]
-            if (
-                (not admission_paused() or recovery_read_allowed)
-                and (allow_during_circuit or not circuit_open(db))
-                and active < limit
-            ):
+            allowed = ((not admission_paused() or recovery_read_allowed)
+                       and (allow_during_circuit or not circuit_open(db)))
+            # Freeze only new SMV1 roots; already admitted drains must be
+            # allowed to finish their child transfers during planned quiesce.
+            if scope == "smv1_drain" and smv1_maintenance_active(db):
+                allowed = False
+            reaped = 0
+            if allowed and scope in _SMV1_LOCAL_SCOPES:
+                reaped = _reap_dead_smv1_owners(db, now)
+                active = db.execute("SELECT COUNT(*) FROM resource_leases WHERE scope=?", (scope,)).fetchone()[0]
+            if allowed and active >= limit and scope in _DB_REQUEST_SCOPES:
+                reaped = _reap_dead_db_owners(db, scope, now)
+                active -= reaped
+            if allowed and active < limit:
                 claimed = db.execute("""INSERT OR IGNORE INTO resource_leases
-                    (scope,lease_key,token,lease_until) VALUES(?,?,?,?)""",
-                    (scope, lease_key, token, time.time() + LEASE_SECONDS)).rowcount
+                    (scope,lease_key,token,lease_until,owner_pid) VALUES(?,?,?,?,?)""",
+                    (scope, lease_key, token, now + LEASE_SECONDS,
+                     os.getpid() if scope in _DB_REQUEST_SCOPES or scope in _SMV1_LOCAL_SCOPES else None)).rowcount
             else:
                 claimed = 0
             db.commit()
+        if reaped:
+            logger.warning("reclaimed %s proven-dead-owner resource slot(s): %s", reaped, scope)
         if claimed:
             break
         if time.monotonic() >= deadline:
@@ -423,10 +747,13 @@ def resource_slot(
         time.sleep(min(DISPATCH_INTERVAL, max(0.0, deadline - time.monotonic())))
     stopped = threading.Event()
     def _renew() -> bool:
+        # Never resurrect an expired resource slot; a newer owner may be
+        # preparing a fenced retry after cleanup.
+        now = time.time()
         with _connect() as db:
             return bool(db.execute("""UPDATE resource_leases SET lease_until=?
-                WHERE scope=? AND lease_key=? AND token=?""",
-                (time.time() + LEASE_SECONDS, scope, lease_key, token)).rowcount)
+                WHERE scope=? AND lease_key=? AND token=? AND lease_until>?""",
+                (now + LEASE_SECONDS, scope, lease_key, token, now)).rowcount)
     # Supabase REST has a 20-second timeout; a 20-minute lease is sufficient.
     # Spawning a heartbeat thread for *every* HTTP call would itself be a
     # measurable overhead at the incident's request rates.
@@ -482,6 +809,45 @@ def snapshot() -> dict[str, object]:
         groups = db.execute("""SELECT COUNT(*) FROM resource_leases
             WHERE scope='photo_group' AND lease_until>?""", (time.time(),)).fetchone()[0]
         queued = dict(counts)
+        now = time.time()
+        worker_heavy = db.execute("""SELECT COUNT(*) FROM resource_leases
+            WHERE scope=? AND lease_until>?""",
+            (WORKER_HEAVY_SCOPE, now)).fetchone()[0]
+        active_resources = dict(db.execute("""SELECT scope, COUNT(*)
+            FROM resource_leases WHERE lease_until>?
+            GROUP BY scope""", (now,)).fetchall())
+        permitted_resource_names = (
+            "photo_group", "ratio", "transfer", "supabase_read",
+            "supabase_write", "worker_heavy", "library_image_upload",
+            "library_image_classify", "smv1_drain",
+        )
+        active_resources = {
+            scope: int(active_resources.get(scope, 0))
+            for scope in permitted_resource_names
+        }
+        circuit_row = db.execute("""SELECT until_at FROM governor_control
+            WHERE name='database'""").fetchone()
+        circuit_phase = (
+            "open" if circuit_row and float(circuit_row[0]) > now
+            else "half_open" if circuit_row else "closed"
+        )
+        history_rows = db.execute("""SELECT minute, operation, total, failures,
+            latency_total_ms, latency_max_ms
+            FROM request_metrics WHERE minute>=?
+            ORDER BY minute DESC, operation LIMIT 60""",
+            (int(now // 60) - 29,),
+        ).fetchall()
+        history = [
+            {
+                "minute_epoch": int(minute),
+                "operation": operation,
+                "requests": int(total),
+                "failures": int(failed),
+                "mean_latency_ms": round(total_ms / max(1, total), 1),
+                "max_latency_ms": round(max_ms, 1),
+            }
+            for minute, operation, total, failed, total_ms, max_ms in history_rows
+        ]
         rows = db.execute("""SELECT operation,SUM(total),SUM(failures),
             SUM(latency_total_ms),MAX(latency_max_ms)
             FROM request_metrics WHERE minute>=? GROUP BY operation""",
@@ -500,12 +866,24 @@ def snapshot() -> dict[str, object]:
             "recovery_read_only": admission_paused(),
             "admission_paused": admission_paused() or circuit_open(db),
             "active_jobs": queued.get("running", 0),
+            "active_worker_heavy": worker_heavy,
+            "combined_heavy_active": queued.get("running", 0) + worker_heavy,
+            "worker_heavy_limit": WORKER_HEAVY_LIMIT,
             "queued_jobs": queued.get("queued", 0), "paused_jobs": queued.get("paused", 0),
             "active_photo_groups": groups,
             "max_jobs": max_jobs(), "max_photo_groups": max_photo_groups(),
             "max_ratio_workers": max_ratio_workers(), "database_circuit_open": circuit_open(db),
+            "database_circuit_phase": circuit_phase,
+            "database_circuit_until_epoch": float(circuit_row[0]) if circuit_row else None,
+            "active_resource_slots": active_resources,
+            "smv1_maintenance_active": smv1_maintenance_active(db),
+            "smv1_recovery_pending": db.execute("SELECT COUNT(*) FROM smv1_pending_requests WHERE failures<8").fetchone()[0],
+            "smv1_recovery_parked": db.execute("SELECT COUNT(*) FROM smv1_pending_requests WHERE failures>=8").fetchone()[0],
             "max_db_reads": max_db_reads(), "max_db_writes": max_db_writes(),
             "supabase_request_metrics": traffic,
+            "runner_request_history": history,  # Last 30 min; runner REST only.
+            "last_recovery": None,  # No durable recovery event ledger exists yet.
+            "last_admission_decisions": None,  # Do not invent history.
         }
 
 

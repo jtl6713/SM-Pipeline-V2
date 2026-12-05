@@ -134,6 +134,20 @@ function isReadyForReview(row) {
   // Output 3431 / Content 654 had Output_Status=Ready for Review while Remotion
   // still reported Waiting in Render Queue, so Factory incorrectly offered Approve.
   if (row?.kind === "output" && isRenderQueueActive(row)) return false;
+  // #2294: explicitly recognized unapproved gallery candidates may enter
+  // Needs Eyes for PREVIEW + REQUEST CHANGES. They are not final packages and
+  // must keep review_package_ready=false, disabling normal Approve/Submit.
+  const candidateOnly = row?.kind === "output"
+    && row.candidate_gallery_review === true
+    && row.review_package_ready === false
+    && row.do_not_publish === true && row.auto_publish_enabled !== true
+    && String(row.output_status || "").trim() === "Ready for Review"
+    && String(row.render_status || "").trim() === "Native Photo Route"
+    && ["", "Review Sent", "Pending Review", "Pending"].includes(String(row.review_status || "").trim())
+    && ["", "Not Ready"].includes(String(row.publish_status || "").trim())
+    && !row.scheduled_post_date && !row.studio_scheduled_at
+    && !row.youtube_scheduled_publish_at && !row.published_at && !row.platform_post_url;
+  if (candidateOnly) return true;
   if (row?.kind === "output" && row.review_package_ready === false) return false;
   const state = String(row?.studio_state || "").trim().toLowerCase();
   const output = String(row?.output_status || "").trim().toLowerCase();
@@ -170,6 +184,11 @@ function isTransientFactoryStuck(row) {
 }
 
 function isManualLane(row) {
+  // #2618: explicitly marked creative corrections stay visible in Factory
+  // Manual/Repair even if they were *previously* approved and scheduled.
+  // Their original scheduling history is not permission to publish.
+  if (row?.kind === "output" && row?.creative_qa_hold === true
+    && row?.do_not_publish === true) return true;
   // A Do_Not_Publish output cannot enter the autonomous render or publication
   // lane. Keep it visible as a Studio-owned safety exception, not as a task
   // requiring an operator to click through hundreds of In Production rows.
@@ -307,6 +326,34 @@ export function classifyFactoryLane(row) {
   return null;
 }
 
+/**
+ * A saved R5 Studio preview may be played directly when the authenticated
+ * Factory proxy fails (e.g. native <video> cannot pass Studio auth headers).
+ * Only an exact same-output public MP4 is allowed; never fall back to a
+ * private revised attempt, off-host URL, or a gallery cover.
+ */
+export function factorySavedR5PublicPreview(row = {}) {
+  const id = String(row.id || "").trim();
+  if (!/^rec[A-Za-z0-9]{14}$/.test(id)
+    || row.kind !== "output"
+    || row.protected_media_rework === true
+    || row.meta_repair_required === true
+    || row.review_hold_active === true
+    || String(row.render_status || "") !== "Rendered"
+    || String(row.output_status || "") !== "Ready for Review") return null;
+  try {
+    const source = new URL(String(row.studio_preview_url || ""));
+    if (source.protocol !== "https:"
+      || source.hostname !== "media.chicagoshining.com"
+      || source.port || source.username || source.password
+      || source.search || source.hash) return null;
+    const prefix = `/studio/previews/${id}/jobs/`;
+    if (!source.pathname.startsWith(prefix)) return null;
+    const file = source.pathname.slice(prefix.length);
+    return /^[A-Za-z0-9_-]{8,140}\.mp4$/.test(file) ? source.href : null;
+  } catch { return null; }
+}
+
 export function factoryCardFromRow(row, { lane = null, inPile = false } = {}) {
   const kind = row.kind || "request";
   const finalFileUrl = String(row.final_file_url || "").trim() || null;
@@ -321,7 +368,9 @@ export function factoryCardFromRow(row, { lane = null, inPile = false } = {}) {
     title: row.title || "Untitled",
     profile_name: row.profile_name || "",
     profile_id: row.profile_id || null,
-    studio_state: row.meta_repair_required === true
+    studio_state: row.creative_qa_hold === true
+      ? "Creative correction required · Publishing held"
+      : row.meta_repair_required === true
       ? "Studio repair required · Publishing held"
       : row.protected_media_rework === true
       ? (row.recovery_source_inventory_verified === true
@@ -334,6 +383,10 @@ export function factoryCardFromRow(row, { lane = null, inPile = false } = {}) {
     scheduling_approval_requirement: row.scheduling_approval_requirement || null,
     studio_owned_exception: row.do_not_publish === true && row.output_status === "In Production",
     protected_media_rework: row.protected_media_rework === true,
+    creative_qa_hold: row.creative_qa_hold === true,
+    creative_qa_reason: row.creative_qa_hold === true ? (row.creative_qa_reason || null) : null,
+    candidate_gallery_review: row.candidate_gallery_review === true,
+    review_resolve_available: row.review_resolve_available === true,
     meta_repair_required: row.meta_repair_required === true,
     meta_repair_reason: row.meta_repair_required === true ? (row.meta_repair_reason || "Studio recovery") : null,
     meta_repair_next_step: row.meta_repair_required === true ? (row.meta_repair_next_step || "Studio must inspect the exact record before proceeding.") : null,
@@ -357,12 +410,18 @@ export function factoryCardFromRow(row, { lane = null, inPile = false } = {}) {
     recovery_next_step: row.protected_media_rework === true ? (row.recovery_next_step || null) : null,
     // The existing client checks DNP and review_package_ready before showing
     // approval actions; explicit card state protects other clients too.
-    can_approve: (row.protected_media_rework === true || row.meta_repair_required === true || row.do_not_publish === true) ? false : undefined,
-    can_retry: (row.protected_media_rework === true || row.meta_repair_required === true) ? false : undefined,
-    can_publish: (row.protected_media_rework === true || row.meta_repair_required === true) ? false : undefined,
+    can_approve: (row.creative_qa_hold === true || row.protected_media_rework === true || row.meta_repair_required === true || row.do_not_publish === true) ? false : undefined,
+    can_retry: (row.creative_qa_hold === true || row.protected_media_rework === true || row.meta_repair_required === true) ? false : undefined,
+    can_publish: (row.creative_qa_hold === true || row.protected_media_rework === true || row.meta_repair_required === true) ? false : undefined,
     output_status: row.output_status || null,
     review_status: row.review_status || null,
-    review_package_ready: (row.protected_media_rework === true || row.meta_repair_required === true) ? false : row.review_package_ready !== false,
+    // #2371: Preserve canonical publication status in the authenticated
+    // Factory card. Browser historical-approval reconciliation requires the
+    // EXACT "Not Ready" status when a corrected image output re-enters review.
+    // Omitting it hid #10855/#10856 while their #10858 video sibling appeared.
+    // Do not infer the value from a prior receipt or review status.
+    publish_status: row.publish_status || null,
+    review_package_ready: (row.creative_qa_hold === true || row.protected_media_rework === true || row.meta_repair_required === true) ? false : row.review_package_ready !== false,
     review_package_readiness: row.review_package_readiness || null,
     review_package_missing: row.review_package_missing || [],
     review_package_reason: row.review_package_reason || null,
@@ -393,6 +452,7 @@ export function factoryCardFromRow(row, { lane = null, inPile = false } = {}) {
     final_file_url: finalFileUrl,
     thumbnail_url: thumbnailUrl,
     preview_url: previewPath,
+    public_preview_url: factorySavedR5PublicPreview(row),
     can_preview: Boolean(previewPath && (finalFileUrl || thumbnailUrl || /ready for review/i.test(String(row.studio_state || "")))),
   };
 }
@@ -419,6 +479,13 @@ export function partitionFactoryLanes(rows, controls = null, { ideaCandidates = 
 
   for (const pinned of desk.needs_assets) {
     const source = byId.get(pinned.id) || pinned;
+    // A former R2 asset-repair pin must not take precedence over a CURRENT,
+    // canonical, package-ready RFR output. Otherwise it is marked "claimed"
+    // here and disappears entirely from Needs Eyes, even while its video
+    // siblings appear in the same content group (#2371, #10855/#10856).
+    // Keep unresolved pins in the working pile; do not change their record,
+    // review, publishing hold, or approval flags.
+    if (source.kind === "output" && isReadyForReview(source)) continue;
     const card = factoryCardFromRow({
       ...source,
       kind: source.kind || pinned.kind,

@@ -12,9 +12,10 @@ const start = js.indexOf("  function factoryHasHumanReviewAction(");
 const end = js.indexOf("  const FACTORY_WAITING_SELECTION_KEY", start);
 assert.ok(start >= 0 && end > start, "Review/attention partition functions exist");
 
-function partition(cards, submitted = []) {
+function partition(cards, submitted = [], active = []) {
   const ctx = {
     factorySubmittedApprovalIds: () => new Set(submitted),
+    factoryActiveSubmissionIds: () => new Set(active),
     canReviewActions: (card) => card.ready === true,
   };
   vm.createContext(ctx);
@@ -53,7 +54,9 @@ test("Needs Attention provides diagnostics and exact-output remediation without 
   assert.match(js, /await openStudioTarget\(card\)/);
   assert.match(js, /const manualCards = \[\.\.\.\(desk\.lanes\?\.manual \|\| \[\]\)\]/);
   assert.match(js, /if \(!inManual\.has\(String\(card\.id \|\| ""\)\)\) manualCards\.push\(card\)/);
-  assert.match(js, /if \(reviewAllowed \|\| needsEyesOutput\)/);
+  assert.match(js, /if \(card\.kind === "output" && \(reviewAllowed \|\| reviewActionOutput\)\)/);
+  assert.match(js, /if \(reviewAllowed \|\| \(needsEyesOutput && card\.review_resolve_available!==true\)\)/);
+  assert.match(js, /card\.review_resolve_available===true\).*data-factory-review-resolve/);
   assert.match(js, /if\(reviewActionOutput && card\.review_hold_active===true/);
   assert.match(js, /reviewActionOutput && canReviewHeldOutput\(card\)/);
   assert.match(js, /reviewActionOutput && canRejectHeldOutput\(card\)/);
@@ -97,4 +100,46 @@ test("held review remains unselectable for publishing and unsafe held records re
   const result = partition(cards);
   assert.deepEqual(result.ready, ["recCreativeSafe"]);
   assert.deepEqual(result.attention, cards.slice(1).map(card => card.id));
+});
+
+test("#10855 unheld returned-to-review carousel stays visible even with historical browser acceptance", () => {
+  const returned = {
+    id:"recO494MDnQ1Tk51b", kind:"output", output_id:10855,
+    title:"Free Ferry Views or a Liberty Island Visit?",
+    output_status:"Ready for Review", review_status:"Review Sent",
+    publish_status:"Not Ready", render_status:"Native Photo Route",
+    do_not_publish:false, auto_publish_enabled:false,
+    review_package_ready:true, review_hold_active:false,
+    safety_hold_active:false, scheduled_post_date:null,
+    studio_scheduled_at:null, youtube_scheduled_publish_at:null,
+    published_at:null, platform_post_url:null, ready:true,
+  };
+  assert.deepEqual(partition([returned], [returned.id], [returned.id]), {
+    ready:[], attention:[],
+  }, "An unresolved approval owns the row; a stale RFR snapshot cannot reopen it");
+  assert.deepEqual(partition([returned], [returned.id]), {
+    ready:[], attention:[],
+  }, "Recent accepted IDs remain suppressed until reconciliation");
+  assert.deepEqual(partition([returned]), {
+    ready:[returned.id], attention:[],
+  }, "A genuinely reopened canonical review is visible once the historical fence is reconciled");
+  for (const override of [
+    {output_status:"Approved for Publishing",ready:false},
+    {review_package_ready:false,ready:false},
+    {published_at:"2026-11-22T13:00:00Z",ready:false},
+    {scheduled_post_date:"2026-11-24T15:00:00Z",ready:false},
+  ]) {
+    const card={...returned,...override};
+    const found=partition([card],[card.id]);
+    assert.deepEqual(found.ready, [], "Unsafe/unfinished state cannot override submission fence");
+  }
+});
+
+test("Factory keeps real in-flight claim fences while showing reconciled reopened rows", () => {
+  assert.match(js, /function factoryActiveSubmissionIds\(\{ ignoreClickIntent = false \} = \{\}\)/);
+  assert.match(js, /if \(!ignoreClickIntent\) add\(state\.submissionIntentIds\)/);
+  assert.match(js, /add\(state\.submittingOutputIds\)/);
+  assert.match(js, /add\(pendingFactoryApproval\(\)\?\.ids\)/);
+  assert.match(js, /factoryActiveSubmissionIds\(\{ ignoreClickIntent \}\)\.has\(String\(card\?\.id \|\| ""\)\)/);
+  assert.match(js, /visibleNeedsEyes\.sort\(\(a, b\) => Number\(factoryUnheldReviewCandidate\(b\)\)/);
 });

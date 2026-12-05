@@ -114,3 +114,12 @@ test("duplicate, test-only, partial or inconsistent candidate scans fail closed"
   assert.throws(()=>classifyQualityAgentHomeBuckets([row("recBBBBBBBBBBBBBB",{Test_Run_ID:"test"})],[],map,NOW),/invalid_or_repeated_record/);
   assert.throws(()=>classifyQualityAgentHomeBuckets([one],[],()=>({id:"wrong"}),NOW),/mapping_incomplete/);
 });
+
+
+test("explicitly deleted outputs are not QA recovery candidates; genuine overdue siblings remain",()=>{
+ const deleted=row("recAlU4bLFmWDBV4H",{Output_ID:7894});
+ const genuine=row("recAAAAAAAAAAAAAA",{Output_ID:7898});
+ const failure=row("recAlU4bLFmWDBV4H",{Output_Status:"Failed",Publish_Status:"Failed"});
+ const q=classifyQualityAgentHomeBuckets([failure],[deleted,genuine],map,NOW);
+ assert.deepEqual(q.failed,[]);assert.deepEqual(q.approved_past_due.map(x=>x.id),[genuine.id]);
+});

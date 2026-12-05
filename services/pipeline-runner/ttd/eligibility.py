@@ -97,6 +97,74 @@ def _inbox_lead_hold(record: dict[str, Any]) -> str | None:
     return "tiktok_draft_before_inbox_lead_window"
 
 
+# #3466 owner-requested one-time early inbox delivery, not public posting.
+# These five original-approved media packages have a committed MAE reservation
+# from qualification run 46456972397. No generic force/retry switch.
+_CATCHUP_SCOPE = {
+    "recd1eWOYqgcw16Xi": (5656, "recgtK8Z7eNADNtVy", "2027-01-07T16:30:00Z"),
+    "recj68KLCbQR8fYlF": (6089, "recF7UAn0LkMZZrWZ", "2027-01-15T00:30:00Z"),
+    "recSBiHi3AQrDo1Ni": (6215, "recT2rbKX3MF7cVFU", "2027-01-12T17:30:00Z"),
+    "recKv9Rvbmka8uOYH": (6281, "recF7UAn0LkMZZrWZ", "2027-01-14T19:30:00Z"),
+    "recfdkm8vv4Hqt58j": (6682, "recpNlNn6U6eq0M9r", "2027-01-06T10:30:00Z"),
+}
+_CATCHUP_START = int(datetime(2026, 11, 30, 16, 0, tzinfo=timezone.utc).timestamp()*1000)
+_CATCHUP_END = int(datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc).timestamp()*1000)
+
+
+def _catchup_inbox_due(record: dict[str, Any], now: int) -> bool:
+    import json
+    rid = str(record.get("id") or "")
+    scope = _CATCHUP_SCOPE.get(rid)
+    fields = record.get("fields") or {}
+    if not scope or not _CATCHUP_START <= now < _CATCHUP_END:
+        return False
+    number, profile, scheduled = scope
+    if (str(fields.get("Output_ID") or "") != str(number)
+        or fields.get("Content_Profile") != [profile]
+        or field_str(record, "Platform") != "TikTok"
+        or field_str(record, "Platform_Output_Type") != "TikTok Video"
+        or field_str(record, "Review_Status") != "Approved"
+        or field_str(record, "Output_Status") != "Approved for Publishing"
+        or field_str(record, "TikTok_Draft_Status") not in {"Ready for Assets", "Ready for Delivery", "Processing"}
+        or field_str(record, "Publish_Status") not in {"Ready to Publish", "Publishing"}
+        or not as_bool(fields.get("Auto_Publish_Enabled"), False)
+        or as_bool(fields.get("Do_Not_Publish"), False)
+        or any(field_str(record, k) for k in ("Publish_Hold_Reason", "Published_At", "Platform_Post_URL", "Platform_Post_ID", "Test_Run_ID", "Manual_Published_URL", "TikTok_Draft_Delivered_At", "TikTok_Draft_Email_Sent_At"))):
+        return False
+    def obj(key):
+        value = fields.get(key)
+        return json.loads(value) if isinstance(value, str) else value
+    def ms(value):
+        return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()*1000)
+    try:
+        proof = obj("Studio_3096_Historical_Qualification")
+        receipt = obj("Studio_3096_Historical_MAE_Receipt")
+        slot = ms(scheduled)
+        return bool(
+            proof["version"] == "3096-historical-qualification-v1"
+            and proof["workflow_run"] == "46456972397"
+            and proof["source_commit"] == "6210e046b036d96887ef5e7c23003ec6e2c58a44"
+            and proof["scope_source"] == "rolling_canonical_overdue"
+            and proof["output_record_id"] == rid and proof["profile_record_id"] == profile
+            and proof["technical"]["full_decode"] is True
+            and proof["technical"]["geometry_duration_audio"] is True
+            and proof["technical"]["source_ownership"] is True
+            and ms(proof["original_scheduled_at"]) < ms(proof["checked_at"]) <= now
+            and receipt["version"] == "3096-historical-mae-v1"
+            and receipt["state"] == "committed" and receipt["output_record_id"] == rid
+            and receipt["profile_record_id"] == profile and receipt["platform"] == "TikTok"
+            and receipt["output_type"] == "TikTok Video"
+            and receipt["qualification_run"] == proof["workflow_run"]
+            and receipt["qualification_commit"] == proof["source_commit"]
+            and receipt["reservation_id"] == rid + "::" + receipt["owner_operation_id"]
+            and isinstance(receipt["fencing_generation"], int) and receipt["fencing_generation"] > 0
+            and ms(receipt["scheduled_for"]) == slot == _scheduled_ms(record)
+            and ms(fields["Studio_Scheduled_At"]) == slot
+        )
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return False
+
+
 def tiktok_inbox_is_due(
     record: dict[str, Any],
     *,
@@ -107,7 +175,7 @@ def tiktok_inbox_is_due(
     if scheduled_ms is None:
         return True
     now = now_ms if now_ms is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
-    return scheduled_ms <= now + (lead_minutes * 60 * 1000)
+    return scheduled_ms <= now + (lead_minutes * 60 * 1000) or _catchup_inbox_due(record, now)
 
 
 def ttd0_eligibility_reason(record: dict[str, Any]) -> str | None:
@@ -136,6 +204,10 @@ def ttd0_eligibility_reason(record: dict[str, Any]) -> str | None:
         # The stage has already proved its approved 9:16 image set incomplete.
         # No further TTD0 invocation can prepare missing images; only a
         # verified upstream asset repair may explicitly rearm Ready for Assets.
+        # Old route failures predate the repair-required state. An explicit
+        # verified rearm must enter Ready for Assets, not Retry Pending.
+        if error_stage_starts(record, "TTD0_ROUTE"):
+            return "tiktok_asset_repair_required"
         if (
             error_stage_starts(record, "TTD0_ASSETS")
             and record.get("fields", {}).get("Publish_Retry_Eligible") is False

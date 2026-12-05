@@ -36,6 +36,7 @@ from rendering_review.http import create_rendering_review_producer_blueprint
 from rendering_review.one_job_http import create_exact_review_render_blueprint
 from rendering_review.auto_dispatch import start_consumer as start_review_dispatch_consumer, snapshot as review_dispatch_snapshot
 from rendering_review.media_http import create_review_media_blueprint
+from factory_private_preview import create_factory_private_preview_blueprint
 from rendering_review.gallery_preflight_http import create_native_gallery_preflight_blueprint
 from rendering_review.native_gallery_claim_http import create_native_gallery_claim_blueprint
 from rendering_review.native_gallery_launch_http import create_native_gallery_launch_blueprint
@@ -120,6 +121,63 @@ def recovery_producer_only_allowed() -> bool:
     return target == "ALL" or record_id == target
 
 
+RECOVERY_MEDIA_STAGES = frozenset({"smv1", "r2", "r3", "r4", "r5"})
+
+
+def recovery_nonpublishing_media_allowed(stage_name: str) -> bool:
+    """Exact-ID nonpublishing media work only; every publisher remains fenced."""
+    if (
+        stage_name not in RECOVERY_MEDIA_STAGES
+        or not recovery_image_upload_allowed()
+        or not workload_governor.producer_only_recovery_enabled()
+        or workload_governor.producer_only_recovery_target() != "ALL"
+    ):
+        return False
+    if request.content_length is not None and request.content_length > 4096:
+        return False
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or set(payload) - {
+        "output_record_id", "platform_output_id", "production_request_record_id",
+        "test_run_id", "extra",
+    }:
+        return False
+    extra = payload.get("extra") or {}
+    if not isinstance(extra, dict) or set(extra) - {"max_runs", "photo_workers", "dry_run"}:
+        return False
+    if "max_runs" in extra and (type(extra["max_runs"]) is not int or extra["max_runs"] != 1):
+        return False
+    if "photo_workers" in extra and (stage_name != "smv1" or type(extra["photo_workers"]) is not int or extra["photo_workers"] != 1):
+        return False
+    if "dry_run" in extra and type(extra["dry_run"]) is not bool:
+        return False
+    if payload.get("test_run_id") and not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", str(payload["test_run_id"])):
+        return False
+    field_name = "production_request_record_id" if stage_name == "smv1" else "output_record_id"
+    record_id = payload.get(field_name) if stage_name == "smv1" else (payload.get("output_record_id") or payload.get("platform_output_id"))
+    if not isinstance(record_id, str) or not re.fullmatch(r"rec[A-Za-z0-9]{6,}", record_id):
+        return False
+    if stage_name != "smv1" and payload.get("production_request_record_id"):
+        return False
+    if stage_name == "smv1" and (payload.get("output_record_id") or payload.get("platform_output_id")):
+        return False
+    if payload.get("output_record_id") and payload.get("platform_output_id") and payload["output_record_id"] != payload["platform_output_id"]:
+        return False
+    return True
+
+
+def recovery_idea_promotion_allowed() -> bool:
+    """Only an already-submitted, exact Worker I3 approval while publishers remain fenced."""
+    if not (recovery_image_upload_allowed()
+            and workload_governor.producer_only_recovery_enabled()
+            and workload_governor.producer_only_recovery_target() == "ALL"
+            and settings.get("pipeline_runner_shared_secret", "").strip()):
+        return False
+    if request.content_length is not None and request.content_length > 4096:
+        return False
+    from studio_produce.recovery_approval import parse_recovery_promotion
+    return parse_recovery_promotion(request.get_json(silent=True)) is not None
+
+
 def _validate_recovery_a3(request_payload: dict) -> tuple[StageRequest | None, tuple | None]:
     """Constrain A3 to an existing, profiled Supabase image; never launch A4.
 
@@ -179,6 +237,12 @@ def _recovery_read_only_gate():
     # media transfers, and publishing-related runner HTTP routes. Preserve
     # GET /health for deploy verification and independent read-only Studio.
     if recovery_read_only() and request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+        # Allow ONLY release of an existing authenticated Worker lease while
+        # frozen. No claim/renew may pass the recovery fence.
+        if request.method.upper() == "POST" and request.path == "/internal/workload/worker-lease":
+            data = request.get_json(silent=True)
+            if isinstance(data, dict) and data.get("action") == "release":
+                return None
         if (request.method.upper() == "POST" and request.path == "/stages/a3"
                 and recovery_image_classification_allowed()):
             if request.content_length is not None and request.content_length > 8192:
@@ -194,10 +258,17 @@ def _recovery_read_only_gate():
         if (request.method.upper() == "POST"
                 and request.path in {"/jobs/studio-produce", "/jobs/studio-produce/resume"}
                 and recovery_producer_only_allowed()):
-            # Governor enforces cross-process 1-job cap. Every other mutating
-            # route, including stages and all native publisher entrypoints,
-            # remains fenced by the read-only middleware.
+            # Governor enforces cross-process 1-job cap.
             return None
+        if request.method.upper() == "POST":
+            stage = request.path.removeprefix("/stages/") if request.path.startswith("/stages/") else ""
+            if stage in RECOVERY_MEDIA_STAGES and recovery_nonpublishing_media_allowed(stage):
+                # The handler holds a cross-process single-slot lease.
+                return None
+            if stage == "i3" and recovery_idea_promotion_allowed():
+                # Exact, tenant-authorized Worker approval: I3 calls I4 internally.
+                # It does NOT reenable provider publishing or arbitrary I3 decisions.
+                return None
         response = jsonify({
             "ok": False,
             "error": "runner_recovery_read_only",
@@ -215,6 +286,7 @@ def _recovery_read_only_gate():
 app.register_blueprint(create_rendering_review_producer_blueprint(settings))
 app.register_blueprint(create_exact_review_render_blueprint(settings))
 app.register_blueprint(create_review_media_blueprint(settings))
+app.register_blueprint(create_factory_private_preview_blueprint(settings))
 app.register_blueprint(create_native_gallery_preflight_blueprint(settings))
 app.register_blueprint(create_native_gallery_claim_blueprint(settings))
 app.register_blueprint(create_native_gallery_launch_blueprint(settings))
@@ -270,6 +342,104 @@ def durable_airtable_egress():
     return jsonify(result), 200 if result.get("ok") else 503
 
 
+@app.post("/internal/workload/worker-lease")
+def worker_shared_workload_lease():
+    """Server-owned cross-host admission for the Cloudflare Ready queue.
+
+    Never trusts the caller to set capacity, scope, TTL, DB path or commands.
+    No database writes; durable coordinator is the existing Windows SQLite.
+    """
+    if not settings.get("pipeline_runner_shared_secret", "").strip():
+        return jsonify({"ok": False, "error": "runner_auth_unconfigured"}), 503
+    denied, code = _verify_secret()
+    if denied is not None:
+        return denied, code
+    if request.content_length is not None and request.content_length > 1024:
+        return jsonify({"ok": False, "error": "invalid_lease_body_size"}), 413
+    # Cloudflare may use chunked HTTPS requests without Content-Length.
+    # The service secret is verified before reading a bounded JSON body.
+    raw_body = request.get_data(cache=True)
+    if not raw_body or len(raw_body) > 1024:
+        return jsonify({"ok": False, "error": "invalid_lease_body_size"}), 413
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or set(payload) != {"action", "idea_id", "token"}:
+        return jsonify({"ok": False, "error": "invalid_lease_payload"}), 422
+    action = payload.get("action")
+    idea_id = payload.get("idea_id")
+    token = payload.get("token")
+    if (action not in {"claim", "renew", "release"}
+            or not isinstance(idea_id, str)
+            or not re.fullmatch(r"rec[A-Za-z0-9]{14}", idea_id)
+            or not isinstance(token, str)
+            or not re.fullmatch(
+                r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                token,
+            )):
+        return jsonify({"ok": False, "error": "invalid_lease_identity"}), 422
+    try:
+        if action == "claim":
+            granted = workload_governor.claim_worker_heavy(idea_id, token)
+        elif action == "renew":
+            granted = workload_governor.renew_worker_heavy(idea_id, token)
+        else:
+            released = workload_governor.release_worker_heavy(idea_id, token)
+            return jsonify({"ok": True, "released": released}), 200
+    except (OSError, RuntimeError, ValueError):
+        logger.exception("shared worker admission storage unavailable")
+        return jsonify({"ok": False, "error": "admission_store_unavailable"}), 503
+    # All errors and lack of capacity fail closed; no side effects to source
+    # idea status, R2 queues, Supabase or provider publication.
+    response = jsonify({"ok": True, "admitted": granted, "retry_after_seconds": 30})
+    response.headers["Cache-Control"] = "no-store"
+    if not granted:
+        response.headers["Retry-After"] = "30"
+    return response, 200 if granted else 429
+
+
+@app.post("/internal/quality/native-media-rebuild")
+def quality_native_media_rebuild():
+    """Authenticated, governed, immutable CDN stage only."""
+    if not settings.get("pipeline_runner_shared_secret", "").strip():
+        return jsonify(ok=False, error="runner_auth_unconfigured"), 503
+    denied, code = _verify_secret()
+    if denied is not None:
+        return denied, code
+    if request.content_length is not None and request.content_length > 24576:
+        return jsonify(ok=False, error="rebuild_payload_too_large"), 413
+    raw = request.get_data(cache=True)
+    if not raw or len(raw) > 24576:
+        return jsonify(ok=False, error="rebuild_payload_too_large"), 413
+    from studio_produce.quality_native_media_rebuild import stage, validate
+    payload = request.get_json(silent=True)
+    try:
+        validate(payload)
+    except ValueError:
+        return jsonify(ok=False, error="invalid_rebuild_request"), 422
+    try:
+        return jsonify(stage(payload)), 200
+    except Exception:
+        logger.warning("quality native media rebuild blocked or incomplete")
+        return jsonify(ok=False, error="rebuild_unverified"), 503
+
+
+@app.get("/internal/workload/snapshot")
+def shared_workload_readonly_snapshot():
+    """Authenticated and bounded Worker QA proxy; no queue/Supabase writes."""
+    if not settings.get("pipeline_runner_shared_secret", "").strip():
+        return jsonify({"ok": False, "error": "runner_auth_unconfigured"}), 503
+    denied, code = _verify_secret()
+    if denied is not None:
+        return denied, code
+    try:
+        state = workload_governor.snapshot()
+    except (OSError, RuntimeError, ValueError):
+        logger.exception("shared workload snapshot unavailable")
+        return jsonify({"ok": False, "error": "governor_diagnostics_unavailable"}), 503
+    response = jsonify({"ok": True, **state})
+    response.headers["Cache-Control"] = "private, no-store"
+    return response, 200
+
+
 @app.get("/admin/workload")
 def workload_diagnostics():
     """Local-only authenticated runner workload diagnostics (never mutate jobs)."""
@@ -287,6 +457,25 @@ def workload_diagnostics():
         logger.warning("governor diagnostics unavailable: %s", type(error).__name__)
         return jsonify({"ok": False, "error": "governor_diagnostics_unavailable"}), 503
     return jsonify({"ok": True, **snapshot}), 200
+
+
+@app.post("/admin/workload/smv1-maintenance")
+def smv1_maintenance():
+    if not settings.get("pipeline_runner_shared_secret","").strip():
+        return jsonify(ok=False,error="runner_auth_unconfigured"),503
+    denied,code = _require_loopback()
+    if denied is not None:
+        return denied,code
+    denied,code = _verify_secret()
+    if denied is not None:
+        return denied,code
+    body=request.get_json(silent=True) or {}
+    action=body.get("action")
+    token=body.get("token")
+    if action not in {"begin","end"} or not isinstance(token,str) or not re.fullmatch(r"[a-f0-9]{32}",token):
+        return jsonify(ok=False,error="invalid_maintenance_request"),422
+    ok=workload_governor.set_smv1_maintenance(token,begin=action=="begin")
+    return jsonify(ok=ok),200 if ok else 409
 
 
 @app.get("/health")
@@ -316,6 +505,8 @@ def health():
             "ok": True,
             "service": "pipeline-runner",
             "version": settings["service_version"],
+            "studio_native_gallery_companion_2873": True,
+            "studio_native_gallery_distinct_recovery_2873": True,
             "airtable_activity": airtable_activity,
             "studio_write_source": settings.get("studio_write_source") or "airtable",
             "studio_phase6_write_source": settings.get("studio_phase6_write_source") or "airtable",
@@ -328,8 +519,16 @@ def health():
             "recovery_image_upload_enabled": recovery_image_upload_allowed(),
             "recovery_image_classification_enabled": recovery_image_classification_allowed(),
             "recovery_a3_metadata_write_scoped": recovery_image_classification_allowed(),
+            "a3_durable_attempts": workload_governor.enabled(),
             "workload_governor_enabled": workload_governor.enabled(),
             "recovery_producer_only_enabled": workload_governor.producer_only_recovery_enabled(),
+            "recovery_nonpublishing_media_stages": (
+                sorted(RECOVERY_MEDIA_STAGES)
+                if workload_governor.producer_only_recovery_enabled()
+                and workload_governor.producer_only_recovery_target() == "ALL"
+                and recovery_image_upload_allowed()
+                else []
+            ),
             "recovery_producer_scope": (
                 "all_governed_requests" if workload_governor.producer_only_recovery_target() == "ALL"
                 else "exact_request" if workload_governor.producer_only_recovery_enabled()
@@ -428,6 +627,32 @@ def internal_drive_media(file_id: str):
     if length.isdigit():
         headers["Content-Length"] = length
     return Response(chunks(), mimetype=mime, headers=headers)
+
+
+@app.get("/internal/story-audio/<parent_id>/<fingerprint>/<checksum>.mp3")
+def internal_story_audio(parent_id: str, fingerprint: str, checksum: str):
+    # Same-host Remotion uses the established private media bridge. Reject
+    # forwarded/public traffic and do not return storage credentials or errors.
+    denied, status = _require_loopback()
+    if denied is not None:
+        return denied, status
+    import re
+    if not (re.fullmatch(r"rec[A-Za-z0-9]{14}", parent_id)
+            and re.fullmatch(r"[a-f0-9]{64}", fingerprint)
+            and re.fullmatch(r"[a-f0-9]{64}", checksum)):
+        return jsonify({"error": "Invalid Story audio identity"}), 400
+    from integrations.r2_upload import R2UploadClient
+    key = f"studio/previews/story-voiceover/{parent_id}/{fingerprint}.mp3"
+    try:
+        data = R2UploadClient(pipeline_settings()).read_story_audio(key, checksum)
+    except FileNotFoundError:
+        return jsonify({"error": "Story audio not found"}), 404
+    except Exception:
+        return jsonify({"error": "Verified Story audio unavailable"}), 503
+    return Response(data, mimetype="audio/mpeg", headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Length": str(len(data)),
+    })
 
 
 @app.get("/internal/studio-master")
@@ -544,16 +769,71 @@ def run_stage(stage_name: str):
     if error_response is not None:
         return error_response, status
 
+    recovery_media = False
+    recovery_approval = False
     if recovery_read_only():
-        if stage_name != "a3" or not recovery_image_classification_allowed():
+        if stage_name == "a3" and recovery_image_classification_allowed():
+            body, denied = _validate_recovery_a3(request.get_json(silent=True) or {})
+            if denied is not None:
+                return denied
+        elif recovery_nonpublishing_media_allowed(stage_name):
+            recovery_media = True
+            body = StageRequest.from_dict(request.get_json(silent=True))
+            # Exact request, one poll/crop/asset action per admission.
+            body.extra["max_runs"] = 1
+            if stage_name == "smv1":
+                body.extra["photo_workers"] = 1
+        elif stage_name == "i3" and recovery_idea_promotion_allowed():
+            recovery_approval = True
+            body = StageRequest.from_dict(request.get_json(silent=True))
+        else:
             return jsonify({"error": "runner_recovery_read_only"}), 503
-        body, denied = _validate_recovery_a3(request.get_json(silent=True) or {})
-        if denied is not None:
-            return denied
     else:
         body = StageRequest.from_dict(request.get_json(silent=True))
     handler = get_handler(stage_name)
-    result = handler(body)
+    # The exact production owner is passed as a server-side argument only
+    # after _verify_secret and strict payload validation; email hooks and
+    # direct I4 calls never gain this capability from arbitrary extras.
+    trusted_production_request_id = None
+    if stage_name == "i3" and settings.get("pipeline_runner_shared_secret", "").strip():
+        from production_mode_guard import mode_capture_enabled
+        if mode_capture_enabled():
+            from studio_produce.recovery_approval import parse_recovery_promotion
+            parsed_owner = parse_recovery_promotion(request.get_json(silent=True))
+            if parsed_owner:
+                trusted_production_request_id = parsed_owner[0]
+    def execute_handler():
+        if trusted_production_request_id:
+            return handler(body, trusted_production_request_id=trusted_production_request_id)
+        return handler(body)
+    if recovery_media:
+        try:
+            with workload_governor.resource_slot("recovery_media_stage", limit=1):
+                result = execute_handler()
+        except workload_governor.AdmissionDeferred:
+            return jsonify({"error": "recovery_media_capacity_deferred"}), 503
+    elif recovery_approval:
+        from studio_produce.recovery_approval import validate_recovery_promotion_authority
+        from studio_produce.recovery_approval import parse_recovery_promotion
+        try:
+            with workload_governor.resource_slot("recovery_idea_promotion", limit=1):
+                owner_id, idea_id = parse_recovery_promotion(request.get_json(silent=True))
+                validate_recovery_promotion_authority(owner_id, idea_id)
+                result = execute_handler()
+        except workload_governor.AdmissionDeferred:
+            return jsonify({"error": "recovery_approval_capacity_deferred"}), 503
+        except (ValueError, RuntimeError, LookupError) as error:
+            logger.warning("recovery approval rejected before I3: %s", type(error).__name__)
+            return jsonify({"error": "recovery_approval_preflight_failed",
+                            "reason": str(error)[:140]}), 409
+        # I3 'processed' alone is not a durable approval: I4 must have
+        # created exactly one Content Item, or leave the Worker Submitted.
+        i4_result = (result.details.get("run") or {}).get("i4") or {}
+        if (result.status != "ok" or not i4_result.get("content_item_id")):
+            return jsonify({"error": "recovery_i4_not_confirmed",
+                            "stage": "i3", "recovery_approval_hold": True}), 503
+    else:
+        result = execute_handler()
 
     status_code = 200
     if result.status == "not_implemented":
@@ -566,7 +846,12 @@ def run_stage(stage_name: str):
         status_code = 200
 
     logger.info("stage=%s status=%s message=%s", result.stage, result.status, result.message)
-    return jsonify(result.to_dict()), status_code
+    response = result.to_dict()
+    if recovery_approval:
+        # Worker uses this attested flag to seed all new Platform Outputs held,
+        # never approved or scheduled, while the global publisher stays fenced.
+        response["recovery_approval_hold"] = True
+    return jsonify(response), status_code
 
 
 @app.post("/stages/r2/drain")
@@ -740,7 +1025,7 @@ def run_smv1_drain():
     extra.setdefault("max_runs", 8)
     body.extra = extra
     result = smv1.run(body)
-    status_code = 422 if result.status == "error" else 200
+    status_code = 422 if result.status == "error" else 202 if result.status == "deferred" else 200
     logger.info("stage=smv1-drain status=%s message=%s", result.status, result.message)
     return jsonify(result.to_dict()), status_code
 
@@ -781,6 +1066,31 @@ def run_studio_music_library():
     return jsonify(result), 201
 
 
+@app.post("/internal/music-duration/verify")
+def verify_music_duration():
+    if not settings.get("pipeline_runner_shared_secret", "").strip():
+        return jsonify({"error":"music_duration_auth_unavailable"}), 503
+    error_response, status = _verify_secret()
+    if error_response is not None:
+        return error_response, status
+    if request.content_length is not None and request.content_length > 2048:
+        return jsonify({"error":"music_duration_payload_too_large"}), 413
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"error":"invalid_music_identity"}), 422
+    from studio_music.processor import verify_catalog_music_duration
+    try:
+        return jsonify(verify_catalog_music_duration(str(body.get("record_id") or ""),
+            str(body.get("google_drive_file_id") or ""),settings=settings)), 200
+    except workload_governor.AdmissionDeferred:
+        return jsonify({"error":"music_duration_deferred"}), 503
+    except ValueError:
+        return jsonify({"error":"music_duration_invalid_asset"}), 422
+    except Exception:
+        logger.exception("music duration verification failed")
+        return jsonify({"error":"music_duration_verification_failed"}), 502
+
+
 @app.post("/jobs/studio-music-library-delete")
 def run_studio_music_library_delete():
     error_response, status = _verify_secret()
@@ -797,6 +1107,39 @@ def run_studio_music_library_delete():
         return jsonify({"error": str(exc)}), 502
     logger.info("job=studio-music-library-delete drive=%s", result.get("google_drive_file_id"))
     return jsonify(result), 200
+
+
+@app.get("/jobs/studio-existing-photo-review/<file_id>")
+def studio_existing_photo_review(file_id: str):
+    if not str(settings.get("pipeline_runner_shared_secret") or "").strip():
+        return jsonify({"error": "Original review unavailable"}), 503
+    # Private exact-source review: only the authenticated Studio service may
+    # request bytes; Studio independently authorizes the owner and asset profile.
+    denied, status = _verify_secret()
+    if denied is not None:
+        return denied, status
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9_-]{10,256}", file_id):
+        return jsonify({"error": "Invalid Drive file ID"}), 400
+    try:
+        drive = GoogleDriveClient()
+        meta = drive.get_file(file_id, fields="id,mimeType,size,trashed")
+        mime = str(meta.get("mimeType") or "").lower()
+        size = int(meta.get("size") or 0)
+        if (meta.get("id") != file_id or meta.get("trashed") is True or
+                mime not in {"image/jpeg", "image/png", "image/webp", "image/gif",
+                             "image/avif", "image/bmp", "image/x-ms-bmp"} or
+                not 0 < size <= 25 * 1024 * 1024):
+            return jsonify({"error": "Original is not an available bounded photo"}), 409
+        content, actual_mime = drive.download_file(file_id)
+        if len(content) != size or str(actual_mime).split(";")[0].strip().lower() != mime:
+            return jsonify({"error": "Original changed during review"}), 409
+        return Response(content, mimetype=mime, headers={
+            "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        })
+    except Exception:
+        logger.exception("Existing photo review could not verify original")
+        return jsonify({"error": "Original could not be verified"}), 503
 
 
 @app.post("/jobs/studio-asset-library")
@@ -936,6 +1279,35 @@ def get_studio_asset_library_job(job_id: str):
     if not job:
         return jsonify({"error": "unknown studio-asset-library job", "job_id": job_id}), 404
     return jsonify(job), 200
+
+
+@app.post("/jobs/studio-existing-photo-overlay")
+def run_studio_existing_photo_overlay():
+    # Unlike the legacy optional-secret routes, this authority is fail-closed
+    # if the shared secret is not configured.
+    if not str(settings.get("pipeline_runner_shared_secret") or "").strip():
+        return jsonify({"error": "Owner override unavailable"}), 503
+    denied, status = _verify_secret()
+    if denied is not None:
+        return denied, status
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Valid owner override input required"}), 400
+    from studio_library.existing_overlay_override import run_existing_overlay_override
+    prepare = payload.get("action") == "prepare"
+    if prepare and (recovery_read_only() or workload_governor.admission_paused() or workload_governor.circuit_open()):
+        return jsonify({"error": "Photo preparation paused by recovery safeguards"}), 503
+    try:
+        from contextlib import nullcontext
+        slot = (workload_governor.resource_slot("library_image_upload", limit=1)
+                if prepare and workload_governor.enabled() else nullcontext())
+        with slot:
+            return jsonify(run_existing_overlay_override(settings, payload)), 200
+    except ValueError:
+        return jsonify({"error": "Exact original or owner authorization could not be verified"}), 409
+    except Exception:
+        logger.exception("studio-existing-photo-overlay failed; held original preserved")
+        return jsonify({"error": "Photo preparation could not be confirmed; review status before retry"}), 503
 
 
 @app.post("/jobs/studio-asset-watermark")
@@ -1261,9 +1633,15 @@ def run_studio_produce_ops_alert():
 
 def main() -> None:
     logging.basicConfig(level=settings.get("log_level", "info").upper())
+    from item4.restart_recovery import start_consumer as start_smv1_recovery_consumer
+    start_smv1_recovery_consumer()
     start_i1_consumer()  # disabled by default; startup fails if the configured spool is not durable
     start_review_dispatch_consumer()  # protected, off by default; bounded and fail-closed
     start_native_gallery_consumer(settings)  # explicitly opt-in C5/C6; fail closed
+    from quality_agent.artifact_release import start_consumer as start_artifact_release_consumer
+    start_artifact_release_consumer()  # Windows canonical runtime only; record-only receipts
+    from studio_produce.predue_watchdog import start_consumer as start_predue_watchdog
+    start_predue_watchdog()  # opt-in; same qualification lease and pinned local source
     app.run(host=settings["host"], port=settings["port"], debug=False)
 
 

@@ -176,6 +176,8 @@ def render_equivalence_key(output: dict[str, Any], *, ignore_duration: bool = Fa
         field_str(output, "Composition_ID"),
         field_str(output, "Music_URL"),
         voiceover,
+        field_str(output, "Studio_Effective_Voiceover_Mode"),
+        field_str(output, "Studio_Effective_Background_Music_Mode"),
         str(field(output, "Music_Volume") or ""),
         str(field(output, "Music_Ducked_Volume") or ""),
         str(field(output, "Voiceover_Render_Volume") or ""),
@@ -291,6 +293,11 @@ def propagate_fields_from_source(source: dict[str, Any]) -> dict[str, Any]:
         "Render_Server_URL": field_str(source, "Render_Server_URL") or None,
         **review_fields_after_successful_render(source),
     }
+    # A shared artifact carries its original byte-level receipt, never a
+    # fabricated new proof or approval. The same public preview is retained.
+    proof = field_str(source, "Studio_Media_Contract_Receipt_JSON")
+    if proof:
+        fields["Studio_Media_Contract_Receipt_JSON"] = proof
     clip_json = field_str(source, "Render_Clip_List_JSON")
     if clip_json:
         fields["Render_Clip_List_JSON"] = clip_json
@@ -313,6 +320,27 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
     updated: list[str] = []
     for sibling_id in sibling_ids:
         if not sibling_id or sibling_id == source.get("id"):
+            continue
+        # A finished approved/scheduled package is immutable to production
+        # continuation. Re-read the target, not just the initial grouping:
+        # a reviewer may approve it after the shared plan was constructed.
+        target = client.get_record(PLATFORM_OUTPUTS_TABLE, sibling_id)
+        if not isinstance(target, dict) or target.get("id") != sibling_id:
+            raise RuntimeError("Shared render sibling identity unavailable")
+        if (field_str(target, "Review_Status") in {"Approved", "Final Approved"}
+                or field_str(target, "Output_Status") in {"Approved for Publishing", "Published"}
+                or field_str(target, "Publish_Status") in {"Ready to Schedule", "Ready to Publish", "Published"}
+                or field(target, "Auto_Publish_Enabled") is True
+                or any(field_str(target, key) for key in (
+                    "Scheduled_Post_Date", "Studio_Scheduled_At",
+                    "YouTube_Scheduled_Publish_At", "Published_At", "Platform_Post_ID",
+                    "Platform_Media_ID", "Platform_Post_URL", "Publish_Started_At",
+                    "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At", "Publish_Locked_At"))
+                or any(field_str(target, key) not in {"", "0"} for key in (
+                    "Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))):
+            continue
+        if (field_str(target, "Render_Status") == "Rendered"
+                and (field_str(target, "Final_File_URL") or field_str(target, "Studio_Preview_URL"))):
             continue
         client.update_record(PLATFORM_OUTPUTS_TABLE, sibling_id, fields, typecast=True)
         updated.append(sibling_id)

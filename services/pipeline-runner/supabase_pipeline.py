@@ -22,6 +22,9 @@ import logging
 import os
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
+
+from config import production_mode_capture_enabled
 
 from airtable.constants import (
     CAROUSEL_SLIDES_TABLE,
@@ -172,6 +175,13 @@ def side_table_kind(table_id: str) -> str:
         return "ideas"
     if table == IDEA_BATCHES_TABLE:
         return "idea_batches"
+    if table in {
+        "tblHX3UdoNszkoquG", "tblUkZB6SMtf9Ib6I",
+        "tbl7wPOAE26o2coMU", "tblalFXUJyYg5PBrz",
+        "tbl5sq9xBrF6bgPph",
+        "tbl8tuxw838DQiGKo", "tblbnKA0Cb2Mnlg5r",
+    }:
+        return "review_records"
     return ""
 
 
@@ -575,7 +585,10 @@ def _partial_output_bag_and_json(settings: dict, record: dict) -> dict:
     for key, value in fields.items():
         if key in TYPED_OUTPUT or key in OUTPUT_EXCLUDE:
             continue
-        if value == "":
+        # #3096: stage unlock_fields() explicitly supplies None for the lock
+        # clock and empty owner. Do not drop that explicit clear in _pack.
+        # Only clear this lifecycle field; absent keys and provider IDs remain.
+        if value == "" or (key == "Publish_Locked_At" and value is None):
             bag[key] = ""
     # Typed columns are SoR. Drop stale bag copies whenever a typed field is
     # patched, or TTD2 keeps reading Ready for Delivery over Processing.
@@ -693,6 +706,8 @@ def _queue_row(record: dict) -> dict:
             payload[column] = int(fields.get(airtable_key))
         except (TypeError, ValueError):
             pass
+    if isinstance(fields.get("Preview_Artifact_Lifecycle"), dict):
+        payload["preview_artifact_lifecycle_v1"] = fields["Preview_Artifact_Lifecycle"]
     if "Target_Production_Request_Outputs" in fields:
         payload["target_production_request_output_ids"] = _queue_target_ids(
             fields.get("Target_Production_Request_Outputs")
@@ -1025,6 +1040,36 @@ def _mirror_request(settings: dict, record: dict) -> None:
     _enqueue_outbox(settings, "request", record, "PATCH")
 
 
+def media_duration_seconds(row: dict) -> float | None:
+    """Return catalog duration, rejecting a stale or inconsistent probe receipt.
+
+    Legacy ingest durations without a probe remain compatible. A receipt tied
+    to another Drive identity must never authorize a replacement asset.
+    """
+    import math
+
+    meta = row.get("metadata")
+    if not isinstance(meta, dict):
+        return None
+    try:
+        duration = float(meta.get("duration_seconds") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(duration) or duration <= 0:
+        return None
+    proof = meta.get("music_duration_probe_v1")
+    if proof is not None:
+        if not isinstance(proof, dict) or not row.get("google_drive_file_id") or proof.get("drive_file_id") != row.get("google_drive_file_id"):
+            return None
+        try:
+            measured = float(proof.get("duration_seconds") or 0)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(measured) or measured <= 0 or abs(measured - duration) > 0.05:
+            return None
+    return duration
+
+
 def _media_row(record: dict) -> dict:
     """Scalar Media Asset metadata. Drive id and URL only; never file bytes.
 
@@ -1083,6 +1128,9 @@ def _media_row(record: dict) -> dict:
         meta["asset_description"] = _queue_text(fields.get("Asset_Description"))
     if "Studio_Transfer_ID" in fields:
         meta["studio_transfer_id"] = _queue_text(fields.get("Studio_Transfer_ID"))
+    for key, metadata_key in (("Artifact_Lifecycle", "artifact_lifecycle_v1"), ("A3_Frame_Provenance", "a3_frame_provenance_v1")):
+        if isinstance(fields.get(key), dict):
+            meta[metadata_key] = fields[key]
     if "Added_At" in fields:
         added = _queue_text(fields.get("Added_At"))
         meta["added_at"] = added if added is not None else fields.get("Added_At")
@@ -1096,6 +1144,22 @@ def _media_row(record: dict) -> dict:
         meta["classification_status"] = _select(fields.get("Classification_Status")) or _queue_text(
             fields.get("Classification_Status")
         )
+    if "Classification_Recovery_Attempt" in fields:
+        meta["classification_recovery_attempt"] = _queue_text(fields.get("Classification_Recovery_Attempt"))
+        # The fresh result's visual evidence and optional descriptors must
+        # survive the compatibility write. Do not touch unrelated metadata.
+        if fields.get("Classification_Status") == "Classified":
+            for key in (
+                "Orientation", "Aspect_Ratio", "Mood", "Season", "Movement",
+                "Quality_Score", "Usefulness_Score", "Metadata_Used",
+                "Frame_Images_Used", "Frames_Analyzed_Count",
+                "Evidence_From_Metadata", "Evidence_From_Frames",
+                "Visual_Details_Not_In_Metadata",
+            ):
+                if key in fields:
+                    meta[key.lower()] = fields[key]
+    if "Classification_Execution_State" in fields:
+        meta["classification_execution_state"] = _queue_text(fields.get("Classification_Execution_State"))
     if "Drive_Access_Status" in fields:
         meta["drive_access_status"] = _select(fields.get("Drive_Access_Status")) or _queue_text(
             fields.get("Drive_Access_Status")
@@ -1151,6 +1215,12 @@ def _media_row(record: dict) -> dict:
             meta["manual_classification_audit"] = raw
         else:
             meta["manual_classification_audit"] = _queue_text(raw)
+    if "Intake_Source_Drive_ID" in fields:
+        source_drive_id = _queue_text(fields.get("Intake_Source_Drive_ID"))
+        if source_drive_id:
+            meta["intake_source_drive_id"] = source_drive_id
+    if "Intake_Batch_ID" in fields:
+        meta["intake_batch_id"] = _queue_text(fields.get("Intake_Batch_ID"))
     if "Intake_Date" in fields:
         intake = _queue_text(fields.get("Intake_Date"))
         meta["intake_date"] = intake if intake is not None else fields.get("Intake_Date")
@@ -1515,7 +1585,28 @@ def _append_idea_to_batch(settings: dict, batch_id: str, idea_id: str) -> None:
     commit_idea_batches(settings, [{"id": batch_id, "fields": fields}], partial=True)
 
 
-def commit_idea_candidates(settings: dict | None, records: list[dict], *, partial: bool = True) -> dict:
+def _new_candidate_photo_watch(fields: dict, *, source=None, creating=False, existing=None):
+    """Match Worker suggestion-only defaults; never initialize from an edit or replay."""
+    if not creating or existing != [] or fields.get("Test_Run_ID") or "Studio_Candidate_Photo_Watch" in fields:
+        return None
+    if source not in (None, "", "idea") or fields.get("Candidate_Status") not in ("Generated", "Sent for Review", "Tune Requested", "On Hold"):
+        return None
+    if any(fields.get(k) for k in ("Promoted_Content_Record_ID", "Content Items", "Production Requests", "Production_Request")):
+        return None
+    import re
+    notes = "\n".join(str(fields.get(k) or "") for k in ("Candidate_Title", "Idea_Summary", "Required_Assets", "Production_Config_Notes", "Required_Asset_Checklist"))
+    if re.search(r"\[story-first|\[automatic-ez-|origin\s*=\s*(?:az-finished-video|scripted-short|vibe-cut)|ez-input\s*=\s*vibe-cut", notes, re.I):
+        return None
+    kind = fields.get("Production_Content_Type") or ""
+    eligible = kind in ("Carousel", "Photo Set", "Feed Post") or (kind == "Vertical Short Video" and fields.get("Studio_Photo_Wait_Status") in ("Waiting", "Needs new media"))
+    if not kind:
+        eligible = fields.get("Asset_Readiness") == "Needs new media" or bool(re.search(r"shining beyond downtown|no (?:pre)?existing[- ]library (?:dependencies|assets|photos)|new (?:original|authentic) (?:photos|images) only", notes, re.I))
+    if not eligible:
+        return None
+    return {"enabled": True, "started_at": datetime.now(timezone.utc).isoformat(), "last_scan_at": None, "status": "waiting", "match_ids": []}
+
+
+def commit_idea_candidates(settings: dict | None, records: list[dict], *, partial: bool = True, creating: bool = False) -> dict:
     """Commit Idea Candidates to Supabase and link them on their batch."""
     if not side_table_export_enabled(settings, SOURCE_CANDIDATES_TABLE):
         return {"ok": False, "reason": "disabled"}
@@ -1528,18 +1619,42 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
             continue
         record_id = str(record["id"])
         patch_fields = dict(record.get("fields") or {})
+        mode = patch_fields.pop("Studio_Production_Mode", None)
+        source = patch_fields.pop("Studio_Production_Source", None)
+        capturing = creating and production_mode_capture_enabled(settings.get("supabase_url", "")) and (mode is not None or source is not None)
+        if capturing and (mode != "automatic" or source != "idea"):
+            raise RuntimeError("Invalid I1 Production mode capture")
+        # Even a full snapshot must preserve the independently owned watch.
+        # A missing inventory response is not evidence that an Idea is new.
         prior: dict[str, Any] = {}
-        if partial:
-            existing = _rest(
-                cfg,
-                f"idea_candidates?airtable_record_id=eq.{record_id}&select=payload&limit=1",
-                "GET",
-                prefer="return=representation",
-            ) or []
-            row0 = existing[0] if isinstance(existing, list) and existing else None
-            if isinstance(row0, dict) and isinstance(row0.get("payload"), dict):
-                prior = dict(row0["payload"])
-        merged = {**prior, **patch_fields}
+        existing = _rest(
+            cfg,
+            f"idea_candidates?airtable_record_id=eq.{record_id}&select=airtable_record_id,payload,updated_at&limit=2",
+            "GET",
+            prefer="return=representation",
+        )
+        if capturing and (not isinstance(existing, list) or existing):
+            raise RuntimeError("I1 mode capture requires a new Idea identity")
+        if not isinstance(existing, list) or len(existing) > 1:
+            raise RuntimeError("I1 Idea identity/watch inventory unavailable")
+        row0 = existing[0] if existing else None
+        if isinstance(row0, dict) and isinstance(row0.get("payload"), dict):
+            prior = dict(row0["payload"])
+        elif existing:
+            raise RuntimeError("I1 Idea payload unavailable")
+        merged = {**prior, **patch_fields} if partial or creating else dict(patch_fields)
+        merged.pop("Studio_Production_Mode", None)
+        merged.pop("Studio_Production_Source", None)
+        # The dedicated Vibe insert receipt is immutable even across full snapshots.
+        merged.pop("Studio_Vibe_Intake_Receipt", None)
+        if "Studio_Vibe_Intake_Receipt" in prior:
+            merged["Studio_Vibe_Intake_Receipt"] = prior["Studio_Vibe_Intake_Receipt"]
+        merged.pop("Studio_Candidate_Photo_Watch", None)
+        if "Studio_Candidate_Photo_Watch" in prior:
+            merged["Studio_Candidate_Photo_Watch"] = prior["Studio_Candidate_Photo_Watch"]
+        watch = _new_candidate_photo_watch(patch_fields, source=source, creating=creating, existing=existing)
+        if watch:
+            merged["Studio_Candidate_Photo_Watch"] = watch
         profile_id = _first_record_link(merged.get("Content_Profile"))
         body = {
             "airtable_record_id": record_id,
@@ -1552,13 +1667,36 @@ def commit_idea_candidates(settings: dict | None, records: list[dict], *, partia
         profile_uuid = _profile_uuid(cfg, profile_id)
         if profile_uuid:
             body["content_profile_id"] = profile_uuid
-        _rest(
-            cfg,
-            "idea_candidates?on_conflict=airtable_record_id",
-            "POST",
-            [body],
-            prefer="resolution=merge-duplicates,return=minimal",
-        )
+        if capturing:
+            body.update(production_mode=mode, production_source=source)
+            receipt = _rest(
+                cfg, "idea_candidates?select=airtable_record_id,production_mode,production_source",
+                "POST", [body], prefer="return=representation",
+            )
+            row = receipt[0] if isinstance(receipt, list) and len(receipt) == 1 else None
+            if not isinstance(row, dict) or row.get("airtable_record_id") != record_id or row.get("production_mode") != mode or row.get("production_source") != source:
+                # Never retry the insert on an ambiguous receipt.
+                raise RuntimeError(f"I1 Production mode receipt unverified for {record_id}")
+        elif row0:
+            # The candidate watch/scanner owns the same JSONB payload. Never
+            # overwrite its newer revision with this earlier snapshot.
+            from urllib.parse import quote
+            revision = row0.get("updated_at")
+            if row0.get("airtable_record_id") != record_id or not revision:
+                raise RuntimeError("I1 Idea revision unavailable; reload")
+            receipt = _rest(
+                cfg, f"idea_candidates?airtable_record_id=eq.{quote(record_id, safe='')}"
+                f"&updated_at=eq.{quote(str(revision), safe='')}&select=airtable_record_id,updated_at",
+                "PATCH", body, prefer="return=representation",
+            )
+            if (not isinstance(receipt, list) or len(receipt) != 1 or
+                    receipt[0].get("airtable_record_id") != record_id or
+                    not receipt[0].get("updated_at")):
+                raise RuntimeError("I1 Idea revision changed or write unverified; reload")
+        else:
+            # Even a concurrent insert of a previously missing row must not
+            # merge-overwrite a watch set by the winning writer.
+            _rest(cfg, "idea_candidates", "POST", [body], prefer="return=minimal")
         batch_id = _first_record_link(merged.get("Idea_Batch"))
         if batch_id:
             _append_idea_to_batch(cfg, batch_id, record_id)
@@ -1576,6 +1714,11 @@ def mirror_airtable_records(settings: dict | None, table_id: str, records: list[
         CAROUSEL_SLIDES_TABLE: "slides",
         SOURCE_CANDIDATES_TABLE: "ideas",
         IDEA_BATCHES_TABLE: "idea_batches",
+        "tblHX3UdoNszkoquG": "review_records",
+        "tblUkZB6SMtf9Ib6I": "review_records",
+        "tbl7wPOAE26o2coMU": "review_records",
+        "tblalFXUJyYg5PBrz": "review_records",
+        "tbl5sq9xBrF6bgPph": "review_records",
     }.get(table) or table_kind(table)
     if not kind:
         return {"skipped": True, "reason": "table"}
@@ -1599,6 +1742,44 @@ def mirror_airtable_records(settings: dict | None, table_id: str, records: list[
         except Exception as error:
             logger.warning("supabase idea batch write-through failed: %s", error)
             return {"ok": False, "kind": "idea_batches", "count": 0, "error": type(error).__name__}
+    if kind == "review_records":
+        names = {
+            "tblHX3UdoNszkoquG": "rendering_review_sessions",
+            "tblUkZB6SMtf9Ib6I": "rendering_review_jobs",
+            "tbl7wPOAE26o2coMU": "rendering_review_attempts",
+            "tblalFXUJyYg5PBrz": "rendering_review_plans",
+            "tbl5sq9xBrF6bgPph": "native_gallery_jobs",
+            "tbl8tuxw838DQiGKo": "rendering_review_messages",
+            "tblbnKA0Cb2Mnlg5r": "rendering_review_requirements",
+        }
+        target = names.get(table)
+        saved = 0
+        try:
+            for record in records or []:
+                record_id = str(record.get("id") or "").strip()
+                patch = record.get("fields") if isinstance(record.get("fields"), dict) else None
+                if not record_id or patch is None:
+                    continue
+                merged = dict(patch)
+                if partial:
+                    prior = _rest(
+                        settings or {},
+                        f"{target}?airtable_record_id=eq.{quote(record_id, safe='')}&select=fields&limit=1",
+                        "GET",
+                    )
+                    if isinstance(prior, list) and prior and isinstance(prior[0].get("fields"), dict):
+                        merged = {**prior[0]["fields"], **patch}
+                _rest(
+                    settings or {}, f"{target}?on_conflict=airtable_record_id", "POST",
+                    [{"airtable_record_id": record_id, "fields": merged,
+                      "updated_at": datetime.now(timezone.utc).isoformat()}],
+                    prefer="resolution=merge-duplicates,return=minimal",
+                )
+                saved += 1
+            return {"ok": saved == len(records or []), "kind": kind, "count": saved}
+        except Exception as error:
+            logger.warning("supabase review-record write failed: %s", error)
+            return {"ok": False, "kind": kind, "count": saved, "error": type(error).__name__}
     mirrored = 0
     for record in records or []:
         if not isinstance(record, dict) or not record.get("id"):

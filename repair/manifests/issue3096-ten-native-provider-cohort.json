@@ -1,0 +1,76 @@
+{
+  "schema": "3096-provider-cohort-v1",
+  "census_at": "2026-12-01T04:13:14Z",
+  "targets": [
+    {
+      "output": 10639,
+      "record_id": "recxz5zGmFMWetpjr",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Facebook",
+      "cohort": "approved_due_without_dispatch"
+    },
+    {
+      "output": 10647,
+      "record_id": "recNixDs4bjGSNZ0J",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10653,
+      "record_id": "recXMUftZGz6ezxEA",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10684,
+      "record_id": "rec88vr9c02XjmpGC",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10688,
+      "record_id": "recaaYHCmA1O4Ry8O",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10689,
+      "record_id": "recfhnQV9erUEny3F",
+      "profile_id": "recpNlNn6U6eq0M9r",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10711,
+      "record_id": "rec2ckV8CFnyqu0l6",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10751,
+      "record_id": "recME94AK5AVnJnMr",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10752,
+      "record_id": "recPiC0aQouhK6F7R",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    },
+    {
+      "output": 10823,
+      "record_id": "recGzq4VF8IeL1tC8",
+      "profile_id": "recF7UAn0LkMZZrWZ",
+      "platform": "Instagram",
+      "cohort": "remote_publication_unconfirmed"
+    }
+  ]
+}

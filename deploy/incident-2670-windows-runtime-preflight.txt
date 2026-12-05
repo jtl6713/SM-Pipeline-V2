@@ -1,0 +1,13 @@
+Issue #2670 read-only one-time Windows Python coordinator runtime preflight. Trigger after PR review and CI merge only. No synthetic claims, Supabase writes, provider calls, publishing, approval/hold changes, feature flag changes, concurrency increases or credentials in GitHub. Report allowlisted outcomes to issue #2670.
+
+Follow-up after actual host preflight: files, config and python command present, but child Python execution failed without a status receipt. New test distinguishes interpreter launch from requests/module/API errors. No lease or production work.
+
+Second follow-up: `python` command was present but even a trivial hello failed. Probe locally installed venv, running Python process, py launcher, then PATH; only execute verified candidate and never emit executable paths or environment values. No RPC or lease in this diagnostic.
+
+If all Python candidates fail, classify registry PythonCore, LocalAppData/known installation, CIM process executable, launcher and PATH's WindowsApps alias without exposing local paths. No RPC or job mutations.
+
+2026-11-23: rerun after repairing truncated CIM/launcher diagnostic source, gated by new credential-free PowerShell parser PR check; no claims or producer mutation.
+
+Guarded Ops endpoint enforces SHELL_MAX_CHARS=8000. Read-only interpreter discovery shortened under limit; new pre-merge size check. No claims or provider work.
+
+One-shot retry after Windows registry proved installed Python but commands containing double-quoted Python literals failed. Numeric no-quote Python -c receipts isolate PowerShell 5.1 native-argument escaping. No network RPC/provider call or coordinator activation.

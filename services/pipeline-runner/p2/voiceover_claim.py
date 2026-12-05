@@ -75,3 +75,48 @@ def drive_voiceover_url(file_meta: dict[str, Any] | None, file_id: str) -> str:
     if not cleaned:
         return ""
     return f"https://drive.google.com/uc?id={cleaned}&export=download"
+
+
+def compare_and_set_content_claim(client, item, lease: str, started_at: str) -> bool:
+    """Atomically claim the canonical row, not a process-local last-writer-wins lock."""
+    import json
+    from urllib.parse import quote
+    from render.fields import field_str
+    from supabase_pipeline import _rest, studio_write_source, supabase_configured
+
+    settings = getattr(client, "_settings", {}) or {}
+    if studio_write_source(settings) != "supabase" or not supabase_configured(settings):
+        raise RuntimeError("Canonical Supabase narration claim authority unavailable")
+    content_id = str(item.get("id") or "")
+    if not content_id:
+        raise RuntimeError("Exact content identity required")
+    base = "content_items?airtable_record_id=eq." + quote(content_id, safe="")
+    rows = _rest(settings, base + "&select=airtable_record_id,content_profile_id,extras,updated_at,content_status,voiceover_status&limit=2", "GET")
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise RuntimeError("Exact content claim revision unavailable")
+    row = rows[0]
+    extras = row.get("extras")
+    if (row.get("airtable_record_id") != content_id or not isinstance(extras, dict)
+            or not row.get("updated_at") or not row.get("content_profile_id")):
+        raise RuntimeError("Invalid canonical content claim revision")
+    # Extras contain the voiceover URL, script, file pointer and generation lease.
+    for key in ("Voiceover_Normalization_Details", "Voiceover_Script",
+                "Voiceover_URL", "Voiceover_Google_Drive_File_ID"):
+        if str(extras.get(key) or "").strip() != field_str(item, key).strip():
+            return False
+    if extras.get("Voiceover_URL") or extras.get("Voiceover_Google_Drive_File_ID"):
+        return False
+    if str(row.get("content_status") or "") != "Ready for Voiceover" or str(row.get("voiceover_status") or "") != "Ready":
+        return False
+    if str(extras.get("Voiceover_Normalization_Details") or "").startswith(LEASE_PREFIX):
+        # Expiry cannot prove that the earlier provider call did not occur.
+        return False
+    patch = {"extras": {**extras, "Voiceover_Normalization_Details": lease,
+                        "Voiceover_Normalized_At": started_at},
+             "updated_at": started_at}
+    where = (base + "&updated_at=eq." + quote(str(row["updated_at"]), safe="")
+             + "&content_profile_id=eq." + quote(str(row["content_profile_id"]), safe="")
+             + "&content_status=eq.Ready%20for%20Voiceover&voiceover_status=eq.Ready"
+             + "&extras=eq." + quote(json.dumps(extras, separators=(",", ":")), safe=""))
+    result = _rest(settings, where, "PATCH", patch, prefer="return=representation")
+    return isinstance(result, list) and len(result) == 1 and result[0].get("airtable_record_id") == content_id

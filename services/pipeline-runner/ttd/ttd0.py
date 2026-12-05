@@ -11,7 +11,7 @@ from airtable.constants import PLATFORM_OUTPUTS_TABLE
 from asset.helpers import parse_int
 from carousel.timeutil import iso_utc, stamp_minutes
 from item4.settings import PipelineSettings
-from quality_agent.signatures import detect_tiktok_duplicate_slides
+from quality_agent.signatures import detect_tiktok_duplicate_slides, detect_tiktok_missing_route
 from render.fields import field, field_str
 from ap0.eligibility import asset_plan
 from ap0.public_mp4 import ensure_public_mp4_url, is_public_publish_url
@@ -366,22 +366,33 @@ def process_request(
         result["tiktok_draft_status"] = STATUS_READY_FOR_DELIVERY
         return {"processed": True, **result}
 
+    # A missing route is a durable upstream dependency, not a transient
+    # provider failure. Do not retry the same unchanged metadata on a timer.
+    signature = detect_tiktok_missing_route(photo_route=photo, video_route=video)
+    result["quality_signature"] = signature["id"]
+    result["quality_signature_details"] = signature
     client.update_record(
         PLATFORM_OUTPUTS_TABLE,
         record_id,
         {
             **unlock_fields(),
+            "Output_Notes": append_note(
+                output,
+                f"{signature['id']}: TTD0 route repair required at {stamp_minutes()}. "
+                "Verify the exact approved asset package and route metadata before explicitly rearming. "
+                "Preserve attempt history; do not retry on a timer.",
+            ),
             "Publish_Status": PUBLISH_STATUS_FAILED,
             "Publish_Error_Stage": "TTD0_ROUTE",
-            "TikTok_Draft_Status": STATUS_RETRY,
+            "TikTok_Draft_Status": STATUS_NEEDS_ASSET_REPAIR,
             "Publish_Error_Message": (
                 "TTD0 found neither a TikTok Draft 9:16 photo set nor a public media.chicagoshining.com video URL."
             ),
-            "Publish_Next_Retry_At": retry_at(RETRY_MINUTES),
-            "Publish_Retry_Eligible": True,
+            "Publish_Next_Retry_At": None,
+            "Publish_Retry_Eligible": False,
         },
     )
-    return {"processed": True, "retry": True, "reason": "no_asset_route", **result}
+    return {"processed": True, "retry": False, "needs_asset_repair": True, "reason": "route_repair_required", **result}
 
 
 def response_error(error_type: str, message: str) -> str:

@@ -1,0 +1,32 @@
+name: Native TikTok exact scheduled admission CI
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/native-tiktok-restored-guard*.mjs'
+      - 'apps/studio-api/restored-tiktok-native-dispatch.mjs'
+      - 'apps/studio-api/staged-fresh-video-*.mjs'
+      - 'apps/studio-api/approved-publish-flow.mjs'
+      - 'apps/studio-api/factory-supabase-approval.mjs'
+      - 'apps/studio-api/worker-functions-03.mjs'
+      - '.github/workflows/issue3096-native-tiktok-scheduled-admission-ci.yml'
+permissions:
+  contents: read
+jobs:
+  native-photo-schedule-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Compile changed worker modules
+        run: |
+          for f in native-tiktok-restored-guard restored-tiktok-native-dispatch staged-fresh-video-policy staged-fresh-video-publish approved-publish-flow factory-supabase-approval worker-functions-03; do
+            node --check "apps/studio-api/$f.mjs"
+          done
+      - name: Test exact native photo, historical CAS and existing fresh paths
+        run: |
+          node --test apps/studio-api/native-tiktok-restored-guard.test.mjs apps/studio-api/staged-fresh-video-policy.test.mjs apps/studio-api/historical-backlog-mae.test.mjs

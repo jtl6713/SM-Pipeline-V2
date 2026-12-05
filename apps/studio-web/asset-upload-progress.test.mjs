@@ -197,42 +197,38 @@ test("failed transfers retain measured bytes and the actionable server error", (
   assert.equal(nodes.get("libraryUploadMeter").value,40);
 });
 
-test("classification polling cannot overwrite an unresolved upload failure", () => {
-  const start=source.indexOf("function syncLibraryClassifyStatusMessage(");
+test("classification polling preserves upload failures and reports actual counts", () => {
+  const start=source.indexOf("function libraryClassificationCounts(");
   const end=source.indexOf("function libraryPreviewUrl(",start);
   let message="Upload confirmation timed out";
   const panel={dataset:{state:"partial"}};
   const context=vm.createContext({$:()=>panel,libraryUploadMessageBusy:()=>false,
-    setLibraryUploadMessage:value=>{message=value;},
-    libraryClassifyWatch:{total:1,startedAt:Date.now()},
-    libraryClassifyWatchIsFresh:()=>true,
-    clearLibraryClassificationWatch:()=>{}});
+    setLibraryUploadMessage:value=>{message=value;}});
   vm.runInContext(source.slice(start,end),context);
-  context.syncLibraryClassifyStatusMessage(1);
+  const rows=[
+    {id:"recQueued",classification_status:"Needs Classification",content_profile_id:"recProfile"},
+    {id:"recActive",classification_status:"Processing",classification_execution_state:"active"},
+    {id:"recDone",classification_status:"Classified"},
+    {id:"recFailed",classification_status:"Classification Error"},
+    {id:"recHeld",do_not_use:true},
+    {id:"recLegacy",classification_status:"Processing"},
+  ];
+  const counts=context.libraryClassificationCounts([...rows.map(r=>r.id),"recMissing","recActive"],rows);
+  assert.deepEqual(JSON.parse(JSON.stringify(counts)),{queued:1,active:1,completed:1,failed:1,held:1,unverified:2});
+  context.syncLibraryClassifyStatusMessage(counts);
   assert.equal(message,"Upload confirmation timed out");
   panel.dataset.state="complete";
-  context.syncLibraryClassifyStatusMessage(1);
-  assert.equal(message,"Classifying 1 of 1 remaining.");
+  context.syncLibraryClassifyStatusMessage(counts);
+  assert.equal(message,"Batch (7): 1 queued · 1 active · 1 completed · 1 failed · 1 held · 2 unverified");
 });
-test("classification watch expires after one minute without overwriting upload failures", () => {
-  const start=source.indexOf("function syncLibraryClassifyStatusMessage(");
-  const end=source.indexOf("function libraryPreviewUrl(",start);
-  let message="Upload confirmation timed out";
-  let cleared=false;
-  const panel={dataset:{state:"partial"}};
-  const context=vm.createContext({$:()=>panel,libraryUploadMessageBusy:()=>false,
-    setLibraryUploadMessage:(value,kind)=>{message=value; panel.dataset.lastKind=kind||"";},
-    libraryClassifyWatch:{total:1,startedAt:0},
-    libraryClassifyWatchIsFresh:()=>false,
-    clearLibraryClassificationWatch:()=>{cleared=true;}});
-  vm.runInContext(source.slice(start,end),context);
-  context.syncLibraryClassifyStatusMessage(1);
-  assert.equal(message,"Upload confirmation timed out");
-  assert.equal(cleared,false);
-  panel.dataset.state="complete";
-  context.syncLibraryClassifyStatusMessage(1);
-  assert.match(message,/Classification is taking too long/);
-  assert.equal(cleared,true);
+test("classification monitoring expiry is not a classification failure or a retry", () => {
+  const start=source.indexOf("async function pollLibraryClassification(");
+  const end=source.indexOf("function markLibraryCardsClassifying(",start);
+  const poll=source.slice(start,end);
+  assert.match(source,/LIBRARY_CLASSIFY_WATCH_MAX_AGE_MS = 2 \* 60 \* 60 \* 1000/);
+  assert.match(poll,/outstanding status remains unverified/);
+  assert.match(poll,/!\["failed", "partial"\]\.includes/);
+  assert.doesNotMatch(poll,/classify-all|Classification is taking too long/);
 });
 
 test("FLA meter advances only after classification is confirmed and runs independently of saves", () => {
@@ -241,12 +237,13 @@ test("FLA meter advances only after classification is confirmed and runs indepen
   const bar = nodes.get("libraryUploadClassificationMeter");
   assert.equal(bar.max,3);
   assert.equal(bar.value,0);
-  context.registerLibrarySavedClassification({records:[{id:"recOne",classification_status:"Processing"}]},1);
+  context.registerLibrarySavedClassification({records:[{id:"recOne",classification_status:"Processing",classification_execution_state:"active"}]},1);
   assert.equal(bar.value,0,"Saving a file does not complete its classification");
-  assert.match(nodes.get("libraryUploadClassificationFiles").textContent,/1 classifying/);
+  assert.match(nodes.get("libraryUploadClassificationFiles").textContent,/1 active/);
   context.updateLibraryBatchClassification({id:"recOne",classification_status:"Classified"});
   assert.equal(bar.value,1);
-  context.registerLibrarySavedClassification({records:[{id:"recTwo",classification_status:"Processing"}]},1);
+  context.registerLibrarySavedClassification({records:[{id:"recTwo",classification_status:"Needs Classification",content_profile_id:"recProfile"}]},1);
+  assert.match(nodes.get("libraryUploadClassificationFiles").textContent,/1 queued/);
   assert.equal(bar.value,1,"Next file saving never resets classified count");
   context.updateLibraryBatchClassification({id:"recTwo",classification_status:"Classification Error"});
   assert.equal(bar.value,1,"Failed classification is never counted as success");

@@ -72,6 +72,18 @@ _MEDIA_COLUMNS = {
     "Search_Keywords": "metadata->>search_keywords",
 }
 
+# Dedicated Supabase JSONB workflow ledgers; never query nonexistent extras.
+# This list is intentionally narrower than a generic Airtable-side-table router.
+_REVIEW_JSON_TABLES = frozenset({
+    "tblHX3UdoNszkoquG",  # rendering_review_sessions
+    "tblUkZB6SMtf9Ib6I",  # rendering_review_jobs
+    "tbl7wPOAE26o2coMU",  # rendering_review_attempts
+    "tblalFXUJyYg5PBrz",  # rendering_review_plans
+    "tbl5sq9xBrF6bgPph",  # native_gallery_jobs (creative C5/C6 only)
+    "tbl8tuxw838DQiGKo",  # rendering_review_messages
+    "tblbnKA0Cb2Mnlg5r",  # rendering_review_requirements
+})
+
 _RECORD_ID = re.compile(r'^RECORD_ID\(\)="(rec[A-Za-z0-9]+)"$')
 _EQ = re.compile(r'^\{([A-Za-z0-9_ ]+)\}="([^"]*)"$')
 _BLANK = re.compile(r'^\{([A-Za-z0-9_ ]+)\}=BLANK\(\)$')
@@ -149,7 +161,7 @@ def _bag(table_id: str) -> str:
         return "publish_status"
     if table_id == MEDIA_ASSETS_TABLE:
         return "metadata"
-    if table_id == CAROUSEL_SLIDES_TABLE:
+    if table_id == CAROUSEL_SLIDES_TABLE or table_id in _REVIEW_JSON_TABLES:
         return "fields"
     return "extras"
 
@@ -468,9 +480,12 @@ def _predicate_filter(table_id: str, pred: str) -> str | None:
     if _FIND_CONTAINS.match(text) or _FIND_CONTAINS_SQ.match(text):
         return _find_text_filter(table_id, text)
     upper = text.upper()
-    if ("FIND(" in upper or "ARRAYJOIN(" in upper) and not (
+    # Composite AND/OR with FIND must reach recursive per-clause validation.
+    # Python 'and' binds tighter than 'or'; the old precedence rejected all
+    # nested FIND calls, including R2's supported exact-output selector.
+    if (("FIND(" in upper or "ARRAYJOIN(" in upper) and not (
         text.startswith("AND(") or text.startswith("OR(")
-    ):
+    )):
         return None
 
     match = _RECORD_ID.match(text)
@@ -511,6 +526,21 @@ def _predicate_filter(table_id: str, pred: str) -> str | None:
     checkbox = _checkbox_one_filter(table_id, text)
     if checkbox:
         return checkbox
+
+    # The guarded Rendering Review scan compares numeric zero on JSONB
+    # attempt/fence fields. Never silently skip these conditions; doing so
+    # would allow a previously attempted job to appear in an eligible scan.
+    if table_id in _REVIEW_JSON_TABLES:
+        zero = re.fullmatch(r"\{(Retry_Count|Lease_Fence|Progress_Percent)\}=0", text)
+        if zero:
+            return f"fields->>{zero.group(1)}.eq.0"
+
+    # A2 intake dedupe compares the canonical bigint file size, not a checkbox.
+    # Keep numeric equality narrowly allowlisted; never drop the size predicate.
+    if table_id == MEDIA_ASSETS_TABLE:
+        size = re.fullmatch(r"\{File_Size_Bytes\}=([0-9]+)", text)
+        if size and int(size.group(1)) <= 9223372036854775807:
+            return f"file_size_bytes.eq.{int(size.group(1))}"
 
     match = _EQ.match(text)
     if match:
@@ -578,6 +608,7 @@ def formula_to_postgrest_filter(table_id: str, formula: str | None) -> str | Non
         PRODUCTION_REQUESTS_TABLE,
         MEDIA_ASSETS_TABLE,
         CAROUSEL_SLIDES_TABLE,
+        *_REVIEW_JSON_TABLES,
     ):
         return None
     if formula is None:

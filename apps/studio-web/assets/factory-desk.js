@@ -60,6 +60,16 @@
     retryBatchNotice: null,
     lastBatchSuccessMs: 0,
     batchActivityError: "",
+    batchActivityPartialError: "",
+    batchRefreshRequested: false,
+    submissionPreview: null,
+    batchDiscoveryLoading: false,
+    batchDiscoveryStartedMs: Date.now(),
+    batchDiscoveryProfile: null,
+    batchDiscoveryChildCursor: "",
+    batchDiscoveryGroupCursor: "",
+    batchDiscoveryChildDone: false,
+    batchDiscoveryGroupDone: false,
   };
   const FACTORY_SELECTION_KEY = "studio.factory.batch-selection.v1";
   const FACTORY_LAST_BATCH_KEY = "studio.factory.last-batch.v1";
@@ -83,11 +93,15 @@
   }
   function rememberFactoryGroupRequest(batch) {
     const request_id = String(batch?.request_id || "");
-    if (!batch?.group || !/^[A-Za-z0-9_-]{12,128}$/.test(request_id)) return;
-    const profiles = [...new Set((batch.profile_ids || (batch.items || []).map(item => item.profile_id))
+    if (!batch?.job_id || !/^[A-Za-z0-9_-]{12,128}$/.test(request_id)) return;
+    const group = batch.group === true;
+    const profiles = [...new Set((batch.profile_ids ||
+      (group ? (batch.items || []).map(item => item.profile_id) : [batch.profile_id]))
       .map(String).filter(id => /^rec[A-Za-z0-9]+$/.test(id)))];
+    if (!profiles.length) return;
     const previous = recentFactoryGroupRequests();
-    const rows = [{ request_id, profiles, saved_ms: Date.now() },
+    const rows = [{ request_id, group, profile_id: group ? null : batch.profile_id,
+      profiles, saved_ms: Date.now() },
       ...previous.filter(row => row.request_id !== request_id)].slice(0, 24);
     try { localStorage.setItem(FACTORY_RECENT_GROUPS_KEY, JSON.stringify(rows)); } catch {}
   }
@@ -141,14 +155,96 @@
     }
     return rows;
   }
+  // A timed-out POST may already have committed a durable Factory parent. Its
+  // original ID is persisted *before* the POST but isn't in accepted history.
+  // Poll that exact ID by GET instead of depending on a slow global R2 scan.
+  // These are UNCONFIRMED candidates, never fabricated accepted batches.
+  function factoryPendingExactCandidates(pending, entries = []) {
+    const found = [];
+    for (const saved of [pending, ...(entries || []).map(entry => entry?.saved)]) {
+      if (!saved || !Array.isArray(saved.ids)) continue;
+      const global = saved.profile_id === "global";
+      const profile = String(saved.profile_id || "");
+      if (!global && !/^rec[A-Za-z0-9]+$/.test(profile)) continue;
+      const plans = global ? saved.batches :
+        [{ request_id: saved.request_id, ids: saved.ids }];
+      if (!Array.isArray(plans)) continue;
+      for (const plan of plans) {
+        const request_id = String(plan?.request_id || "");
+        const ids = plan?.ids;
+        if (!/^[A-Za-z0-9_-]{12,128}$/.test(request_id) ||
+            !Array.isArray(ids) || !ids.length ||
+            ids.some(id => !/^rec[A-Za-z0-9]+$/.test(String(id)))) continue;
+        const profiles = global
+          ? [...new Set((Array.isArray(plan.payload?.items) ? plan.payload.items : [])
+            .map(item => String(item?.profile_id || ""))
+            .filter(id => /^rec[A-Za-z0-9]+$/.test(id)))]
+          : [profile];
+        found.push({
+          request_id, group: global, profile_id: global ? null : profile,
+          profiles, unconfirmed: true, expected_ids: ids.map(String).sort(),
+        });
+      }
+    }
+    return [...new Map(found.map(row => [row.request_id, row])).values()].slice(0, 24);
+  }
+
   function archiveFactoryPending() {
     if (state.submittingBatch) return;
     const saved = pendingFactoryApproval();
+    // Upgrade archived multi-plan envelopes too; their original backend IDs
+    // remain exact and must not be replaced by the browser-only preview ID.
+    for (const { key, saved: old } of factoryRecoveryEntries()) {
+      if (old.profile_id !== "global" || !Array.isArray(old.batches) || old.batches.length < 2
+          || !old.batches.every(plan => plan.request_id && Array.isArray(plan.ids))) continue;
+      const rejectedId = old.last_error ? factoryRejectedOutputId(old) : null;
+      // Write every sibling before replacing the legacy key (which usually
+      // names the first plan). Do not overwrite an independently tracked plan.
+      const envelopes = old.batches.map(plan => {
+        const envelope = { ...old, ids: plan.ids, batches: [plan] };
+        if (rejectedId && !plan.ids.includes(rejectedId)) {
+          delete envelope.last_error;
+          delete envelope.retry_blocked;
+          delete envelope.terminal_eligibility;
+          delete envelope.next_retry_ms;
+          delete envelope.attempts;
+        }
+        return { key: FACTORY_RECOVERY_PREFIX + plan.request_id, envelope };
+      });
+      for (const row of envelopes.filter(row => row.key !== key)) {
+        if (!localStorage.getItem(row.key)) localStorage.setItem(row.key, JSON.stringify(row.envelope));
+      }
+      const original = envelopes.find(row => row.key === key);
+      if (original) localStorage.setItem(key, JSON.stringify(original.envelope));
+      else localStorage.removeItem(key);
+    }
     if (!saved) return;
-    const identity = saved.request_id || saved.batches?.[0]?.request_id || "legacy";
-    const key = FACTORY_RECOVERY_PREFIX + identity;
+    // Partition the persisted intent before any POST. A rejection belongs to
+    // exactly one backend request, never to its unrelated sibling plans.
+    const plans = saved.profile_id === "global" && Array.isArray(saved.batches)
+      ? saved.batches : [];
+    if (plans.length > 1 && plans.every(plan => plan.request_id && Array.isArray(plan.ids))) {
+      const rejectedId = saved.last_error ? factoryRejectedOutputId(saved) : null;
+      for (const plan of plans) {
+        const envelope = { ...saved, ids: plan.ids, batches: [plan] };
+        // Legacy shared error is ambiguous unless the server identified one
+        // rejected member. Never guess which old plan was rejected.
+        if (rejectedId && !plan.ids.includes(rejectedId)) {
+          delete envelope.last_error;
+          delete envelope.retry_blocked;
+          delete envelope.terminal_eligibility;
+          delete envelope.next_retry_ms;
+          delete envelope.attempts;
+        }
+        const key = FACTORY_RECOVERY_PREFIX + plan.request_id;
+        if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(envelope));
+      }
+    } else {
+      const identity = saved.request_id || saved.batches?.[0]?.request_id || "legacy";
+      const key = FACTORY_RECOVERY_PREFIX + identity;
+      if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify(saved));
+    }
     // Write before removing the legacy slot: a storage failure loses no identity.
-    localStorage.setItem(key, JSON.stringify(saved));
     localStorage.removeItem(FACTORY_PENDING_REQUEST_KEY);
   }
   function factoryRecoveringIds() {
@@ -160,20 +256,77 @@
   // so a slow Desk response or browser reload cannot resurrect checkboxes.
   function factorySubmittedApprovalIds() {
     const ids = new Set();
-    const add = (values) => {
+    const inFlight = new Set();
+    const historical = new Set();
+    const add = (target, values) => {
+      for (const id of values || []) {
+        if (/^rec[A-Za-z0-9]+$/.test(String(id))) target.add(String(id));
+      }
+    };
+    add(inFlight, state.submissionIntentIds);
+    add(inFlight, state.submittingOutputIds);
+    add(inFlight, pendingFactoryApproval()?.ids);
+    for (const { saved } of factoryRecoveryEntries()) add(inFlight, saved.ids);
+    const accepted = recentFactoryAccepted();
+    add(historical, Object.keys(accepted));
+    for (const batch of factoryActivityRows(state.batch)) {
+      const items = [...(batch?.items || []), ...(batch?.children || []).flatMap(child => child?.items || [])];
+      for (const item of items) {
+        const status = String(item?.status || "pending").toLowerCase();
+        const target = ["approved", "already_satisfied", "failed",
+          "skipped_removed", "superseded_duplicate"].includes(status) ? historical : inFlight;
+        add(target, [item?.id]);
+      }
+    }
+    add(ids, inFlight);
+    add(ids, historical);
+    // A terminal approval from the previous review cycle must not hide a
+    // canonical item returned to Ready for Review after a gallery/creative
+    // correction. Keep click intent, unresolved recovery requests and live
+    // batch claims fenced. The server independently verifies the exact
+    // slide package and atomically claims approval before any MAE scheduling.
+    for (const card of state.desk?.lanes?.needs_eyes || []) {
+      const id = String(card?.id || "");
+      if (!historical.has(id) || inFlight.has(id)) continue;
+      const age = Date.now() - Number(accepted[id] || 0);
+      if (accepted[id] && (!Number.isFinite(age) || age < 5 * 60 * 1000)) continue;
+      if (card?.kind !== "output"
+          || String(card.output_status || "") !== "Ready for Review"
+          || String(card.review_status || "") !== "Review Sent"
+          || String(card.publish_status || "") !== "Not Ready"
+          || !["Rendered", "Native Photo Route"].includes(String(card.render_status || ""))
+          || card.do_not_publish !== false
+          || card.auto_publish_enabled === true
+          || card.review_package_ready === false
+          || card.scheduled_post_date || card.studio_scheduled_at
+          || card.youtube_scheduled_publish_at || card.published_at
+          || card.platform_post_url) continue;
+      ids.delete(id);
+    }
+    return ids;
+  }
+
+  // Only truly unresolved submissions block a new human approval. A terminal
+  // historical Activity receipt is not proof that a freshly returned RFR output
+  // still has a live approval in flight (#10855 / #2371).
+  function factoryActiveSubmissionIds({ ignoreClickIntent = false } = {}) {
+    const ids = new Set();
+    const add = values => {
       for (const id of values || []) {
         if (/^rec[A-Za-z0-9]+$/.test(String(id))) ids.add(String(id));
       }
     };
-    add(state.submissionIntentIds);
+    if (!ignoreClickIntent) add(state.submissionIntentIds);
     add(state.submittingOutputIds);
-    add(Object.keys(recentFactoryAccepted()));
     add(pendingFactoryApproval()?.ids);
-    for (const { saved } of factoryRecoveryEntries()) add(saved.ids);
+    for (const { saved } of factoryRecoveryEntries()) add(saved?.ids);
     for (const batch of factoryActivityRows(state.batch)) {
-      add((batch?.items || []).map(item => item?.id));
-      for (const child of batch?.children || []) {
-        add((child?.items || []).map(item => item?.id));
+      const items = [...(batch?.items || []),
+        ...(batch?.children || []).flatMap(child => child?.items || [])];
+      for (const item of items) {
+        if (!["approved", "already_satisfied", "failed",
+          "skipped_removed", "superseded_duplicate"].includes(
+            String(item?.status || "pending").toLowerCase())) add([item?.id]);
       }
     }
     return ids;
@@ -186,19 +339,38 @@
     return canReviewActions(card) || canReviewHeldOutput(card) || canRejectHeldOutput(card);
   }
 
+  // The canonical output has returned to a fresh, unheld review state. Browser
+  // submission/history fences may require reconciliation, but must not make
+  // the item itself invisible. Unresolved claims remain non-selectable.
+  function factoryUnheldReviewCandidate(card) {
+    return card?.kind === "output"
+      && String(card.output_status || "") === "Ready for Review"
+      && String(card.review_status || "") === "Review Sent"
+      && String(card.publish_status || "") === "Not Ready"
+      && ["Rendered", "Native Photo Route"].includes(String(card.render_status || ""))
+      && card.do_not_publish === false && card.auto_publish_enabled !== true
+      && card.review_hold_active !== true && card.safety_hold_active !== true
+      && card.review_package_ready !== false
+      && !card.scheduled_post_date && !card.studio_scheduled_at
+      && !card.youtube_scheduled_publish_at && !card.published_at
+      && !card.platform_post_url;
+  }
+
   function factoryVisibleNeedsEyes(cards) {
     const submitted = factorySubmittedApprovalIds();
+    const active = factoryActiveSubmissionIds();
     return (cards || []).filter(card => {
       if (card?.kind !== "output") return false;
-      // Historical accepted/batch receipts and 48-hour browser fences are NOT
-      // evidence of a completed creative-only review. The authoritative Desk
-      // may have returned an output to a publication-held Ready for Review
-      // state; keep its safe held-review/rejection controls and preview visible.
-      // These actions cannot schedule/publish, and batch selection still uses
-      // the independent server/Do_Not_Publish eligibility gates.
-      const heldReview = canReviewHeldOutput(card) || canRejectHeldOutput(card);
-      if (heldReview) return true;
-      return !submitted.has(String(card.id || "")) && factoryHasHumanReviewAction(card);
+      const id = String(card.id || "");
+      // Click intent, saved requests and active claims take precedence over
+      // even a stale review-ready Desk snapshot. Activity owns these rows.
+      if (active.has(id)) return false;
+      // A genuinely new held creative review is distinct from historical
+      // publishing approval. Keep that independent review action available.
+      if (canReviewHeldOutput(card) || canRejectHeldOutput(card)) return true;
+      // The submitted-ID helper already reconciles a genuinely reopened
+      // canonical review cycle. Never bypass its recent acceptance fence.
+      return !submitted.has(id) && factoryHasHumanReviewAction(card);
     });
   }
 
@@ -274,8 +446,13 @@
     if (/\blive Factory approval\b|still committing\b|overlap another (live )?Factory approval\b/i.test(text)) {
       return false;
     }
+    // Prior creative-only vetoes are revalidated through the authenticated
+    // read-only route; do not retire their original saved approval intent.
+    if (/Output #(\d+|rec[A-Za-z0-9]{14}):[^\n]*(?:Story render duration differs|Generated video (?:voiceover|background music) differs from original (?:Yes|No))[^\n]*No new batch was accepted/i.test(text)) return false;
     return /\bpast_review\b|no longer ready for approval|Approved for Publishing|already past review/i
-      .test(text);
+      .test(text) || /Output #(\d+|rec[A-Za-z0-9]{14}):[^\n]*No new batch was accepted[.!]?/i.test(text)
+      || (/Native gallery publication blocked:\s*native_gallery_[a-z0-9_]+/i.test(text)
+        && /No new batch was accepted[.!]?/i.test(text));
   }
 
   // Flood/deleted Platform Outputs return a durable 409 from global preflight.
@@ -295,6 +472,7 @@
     let dropped = 0;
     for (const { key, saved } of factoryRecoveryEntries()) {
       const unrecoverable = factoryUnrecoverableSubmitError(saved?.last_error)
+        || factoryTerminalEligibilityError(saved?.last_error)
         || saved?.terminal_eligibility === true;
       if (onlyUnrecoverable && !unrecoverable) continue;
       if (onlyUnrecoverable) {
@@ -302,7 +480,10 @@
         // Continue only if the backend identified exactly which output failed
         // BEFORE acceptance; otherwise preserve the fence for inspection.
         const recovered = dropFactoryRecoveryEntry(key, saved,
-          "The identified stale output was skipped; remaining approvals are preserved.");
+          factoryTerminalEligibilityError(saved?.last_error) &&
+          /Native gallery publication blocked:/i.test(String(saved?.last_error || ""))
+            ? "Native gallery is missing verified slides. This output was not approved; its rejected request was retired. Other selected outputs remain available."
+            : "The identified stale output was skipped; remaining approvals are preserved.");
         if (recovered.dropped) dropped += 1;
         continue;
       }
@@ -316,7 +497,10 @@
       if (pending && (factoryUnrecoverableSubmitError(pending.last_error)
           || pending.terminal_eligibility === true)) {
         const recovered = dropFactoryRecoveryEntry(FACTORY_PENDING_REQUEST_KEY, pending,
-          "The identified stale output was skipped; remaining approvals are preserved.");
+          factoryTerminalEligibilityError(pending?.last_error) &&
+          /Native gallery publication blocked:/i.test(String(pending?.last_error || ""))
+            ? "Native gallery is missing verified slides. This output was not approved; its rejected request was retired. Other selected outputs remain available."
+            : "The identified stale output was skipped; remaining approvals are preserved.");
         if (recovered.dropped) dropped += 1;
       }
     }
@@ -412,8 +596,9 @@
       const recordId = recordMatches[0][1];
       return recordMatches.length === 1 && ids.includes(recordId) ? recordId : null;
     }
-    const match = text.match(/Output #(\d+):[^\n]+?No new batch was accepted[.!]?/i);
-    if (!match) return null;
+    const numericMatches = [...text.matchAll(/Output #(\d+):[^\n]+?No new batch was accepted[.!]?/gi)];
+    if (numericMatches.length !== 1) return null;
+    const match = numericMatches[0];
     const member = (saved?.batches || []).flatMap(plan =>
       Array.isArray(plan?.payload?.items) ? plan.payload.items : [])
       .filter(item => String(item?.output_id || "") === match[1]
@@ -432,11 +617,40 @@
           "All saved output IDs and request IDs are preserved; inspect Activity rather than discarding or resubmitting the batch.",
       };
     }
-    // Persist the surviving selection BEFORE releasing its old rejected
-    // request ID. The next ordinary submission allocates a fresh idempotency
-    // key; never reuse the invalid plan's original key for a different set.
-    const survivors = (saved.ids || []).filter(id =>
-      id !== rejectedId && state.selectedOutputs.has(id));
+    // For an exact saved authenticated click, preserve its unaffected
+    // members even if their checkboxes are hidden by the recovery fence.
+    // A changed output set must get a new idempotency key. The original
+    // definitive preflight rejection proves no batch was accepted.
+    const original = saved.profile_id === "global" && saved.batches?.length === 1 ? saved.batches[0] : null;
+    const exact = saved.auto_retry === true && original?.payload?.action === "start_group"
+      && original.payload.request_id === original.request_id
+      && Array.isArray(original.payload.record_ids)
+      && JSON.stringify([...original.payload.record_ids].sort()) === JSON.stringify([...(saved.ids || [])].sort())
+      && JSON.stringify([...(original.ids || [])].sort()) === JSON.stringify([...(saved.ids || [])].sort())
+      && /No new batch was accepted[.!]?/i.test(String(saved.last_error || ""));
+    const survivors = (saved.ids || []).filter(id => id !== rejectedId && (exact || state.selectedOutputs.has(id)));
+    if (exact && survivors.length) {
+      const request_id = newFactoryRequestId();
+      const plan = {request_id, ids:survivors, payload:{...original.payload,request_id,
+        record_ids:survivors,items:(original.payload.items || []).filter(item=>survivors.includes(item.id))}};
+      const key = FACTORY_RECOVERY_PREFIX + request_id;
+      const replacement = {profile_id:"global",ids:survivors,batches:[plan],
+        saved_ms:saved.saved_ms,auto_retry:true,needs_review_revalidation:true,previous_rejected_request_id:original.request_id};
+      try {
+        localStorage.setItem(key,JSON.stringify(replacement));
+        localStorage.removeItem(recoveryKey);
+      } catch {
+        return {resolved:false,dropped:false,message:"Unable to persist unaffected approvals; original selection preserved."};
+      }
+      state.selectedOutputs.delete(rejectedId);
+      (state.submissionRejectedIds ||= new Set()).add(rejectedId);
+      saveFactorySelection();
+      return {resolved:true,count:0,dropped:true,skipped_output_id:rejectedId,remaining:survivors.length,
+        message:"Output rejected before acceptance: " + String(saved.last_error || reason)
+          + " Preserved " + survivors.length + " unaffected original approvals for safe independent submission."};
+    }
+    // Legacy requests without an exact saved payload retain only the
+    // still-selected survivors, never manufacture a new click.
     const waiting = [...new Set([...waitingFactorySelection(), ...survivors])]
       .filter(id => id !== rejectedId);
     try {
@@ -449,6 +663,7 @@
       };
     }
     state.selectedOutputs.delete(rejectedId);
+    (state.submissionRejectedIds ||= new Set()).add(rejectedId);
     saveFactorySelection();
     if (!factoryRecoveryEntries().some(({ saved: row }) =>
       (row.ids || []).some(id => state.selectedOutputs.has(id)))) {
@@ -552,14 +767,17 @@
     }
   }
 
-  function canReviewActions(card, { pile = false, candidate = false } = {}) {
+  function canReviewActions(card, { pile = false, candidate = false, ignoreClickIntent = false } = {}) {
     if (pile || candidate || state.submittingOutputIds?.has(card?.id)) return false;
+    if (typeof factoryActiveSubmissionIds === "function"
+        && factoryActiveSubmissionIds({ ignoreClickIntent }).has(String(card?.id || ""))) return false;
     // A 48-hour local acceptance hint is not a saved approval. If the server
     // still reports Ready for Review, allow a fresh explicit operator action;
     // the canonical per-output lease prevents duplicate committed approvals.
     if (recentFactoryAccepted()[String(card?.id || "")] &&
         String(card?.output_status || "").trim().toLowerCase() !== "ready for review") return false;
     if (card?.kind !== "output") return false;
+    if (card.creative_qa_hold === true) return false;
     if (card.review_package_ready === false) return false;
     // Held revisions must be discoverable and previewable, never approvable
     // from Factory until their separate review and QA handoff completes.
@@ -579,7 +797,8 @@
   function canDelete(card, { candidate = false } = {}) {
     // Recovery Source approved media is intentionally preserved. A generic
     // Delete button in Repair must not destroy the only source of the package.
-    if (card?.protected_media_rework === true || card?.meta_repair_required === true) return false;
+    if (card?.protected_media_rework === true || card?.meta_repair_required === true
+      || card?.creative_qa_hold === true) return false;
     if (candidate) return false;
     if (card?.kind === "idea") return true;
     if (card?.kind === "output") return true;
@@ -656,8 +875,13 @@
   }
 
   let factoryGalleryPreviewEpoch = 0;
+  let factoryReviewSaveInFlight = false;
   function clearFactoryNativeGalleryControls() {
     $("factoryNativeGalleryControls")?.remove();
+  }
+  function isFactoryTikTokPhotoGallery(card) {
+    return card?.kind === "output" && String(card.platform || "").trim().toLowerCase() === "tiktok"
+      && /^(multi[\s-]?photo|(?:tiktok\s+)?slideshow)$/i.test(String(card.studio_output_type || "").trim());
   }
   function isFactoryNativeGallery(card) {
     return /carousel|multi[\s-]?image|photo[\s-]?set/i.test(
@@ -665,15 +889,18 @@
   }
   // Never infer a complete gallery from its one cover. Load the exact active
   // native Carousel Slides inventory through the authorized Supabase-only API.
-  async function showFactoryNativeGallery(card, image, dialog, epoch) {
+  async function showFactoryNativeGallery(card, image, dialog, epoch, resolve=false) {
     try {
       const id = String(card?.id || "");
       if (!/^rec[A-Za-z0-9]{14}$/.test(id)) throw new Error("Invalid gallery output identity");
-      const data = await fetchJson(`/api/factory/outputs/${encodeURIComponent(id)}/slides`, {
+      const data = await fetchJson(`/api/factory/outputs/${encodeURIComponent(id)}/slides${resolve ? "?resolve=1" : ""}`, {
         timeoutMs: 18000,
       });
       if (epoch !== factoryGalleryPreviewEpoch) return;
       const slides = data?.slides;
+      const resolving = resolve && data?.review_resolve_available===true && data?.source==="verified-held-gallery-review"
+        && data?.do_not_publish===true && data?.publication_authorized===false && /^[a-f0-9]{64}$/.test(data?.package_sha256||"");
+      if(resolve&&!resolving) throw new Error("Review resolution is not verified; Studio must repair the package.");
       const draftOnly = data?.provisional === true
         && ["unverified-selected-source-images", "unverified-native-draft-slides"].includes(data?.source)
         && data?.do_not_publish === true && data?.publication_authorized === false;
@@ -715,6 +942,58 @@
       }
       dialog.appendChild(controls);
       let index = 0;
+      const seen=new Set();
+      let reviewButton, checks=[], saving=false, resolved=false, uncertain=false;
+      const updateReview=()=>{if(reviewButton)reviewButton.disabled=saving||resolved||uncertain||seen.size!==slides.length||checks.some(c=>!c.checked);};
+      if(resolving){
+        const caption=document.createElement("p");caption.style.cssText="flex-basis:100%;white-space:pre-wrap;text-align:left";caption.textContent="Caption: "+data.caption;controls.appendChild(caption);
+        for(const label of ["I reviewed all images in order","I reviewed the caption","I confirm branding and applicable image rights"]){
+          const wrap=document.createElement("label"),check=document.createElement("input");check.type="checkbox";wrap.append(check,document.createTextNode(" "+label));wrap.style.flexBasis="100%";controls.appendChild(wrap);checks.push(check);check.addEventListener("change",updateReview);
+        }
+        const status=document.createElement("p");status.id="factoryGalleryReviewSaveStatus";status.setAttribute("role","status");status.setAttribute("aria-live","polite");status.style.cssText="flex-basis:100%;font-weight:700;white-space:pre-wrap;overflow-wrap:anywhere";status.textContent="Your review has not been saved. Review every image and confirm all three requirements.";
+        controls.appendChild(status);
+        reviewButton=document.createElement("button");reviewButton.type="button";reviewButton.className="primary-button";reviewButton.textContent="Save review & resolve hold";reviewButton.disabled=true;controls.appendChild(reviewButton);
+        const checkReceipt=document.createElement("button");checkReceipt.type="button";checkReceipt.className="secondary-button";checkReceipt.textContent="Check saved review";checkReceipt.hidden=true;controls.appendChild(checkReceipt);
+        const done=document.createElement("button");done.type="button";done.className="primary-button";done.textContent="Return to Factory for approval";done.hidden=true;controls.appendChild(done);
+        const lock=(active)=>{saving=active;factoryReviewSaveInFlight=active;const close=$("factoryPreviewClose");if(close)close.disabled=active;back.disabled=active||index===0;next.disabled=active||index===slides.length-1;checks.forEach(c=>c.disabled=active||resolved);checkReceipt.disabled=active;updateReview();};
+        const acceptReceipt=(receipt)=>{
+          if(receipt?.review_resolved!==true||receipt.id!==id||receipt.package_sha256!==data.package_sha256||receipt.slide_count!==slides.length||!receipt.saved_at||receipt.released!==true)throw new Error("No matching verified save receipt was returned.");
+          resolved=true;uncertain=false;reviewButton.hidden=true;checkReceipt.hidden=true;done.hidden=false;
+          status.textContent="Review saved and verified: "+receipt.slide_count+" of "+slides.length+" images. Receipt saved at "+receipt.saved_at+". "+(receipt.scheduled||receipt.published?"Factory approval or scheduling has already progressed; check the output status.":"Return to Factory for the separate approval. Nothing has been scheduled or published by this review.");
+          setStatus(status.textContent);
+        };
+        const readReceipt=async()=>{
+          const receipt=await fetchJson("/api/factory/outputs/"+encodeURIComponent(id)+"/slides?resolve=receipt&package_sha256="+encodeURIComponent(data.package_sha256),{timeoutMs:18000,cache:"no-store"});
+          if(receipt?.review_resolved===true){acceptReceipt(receipt);return true;}
+          if(receipt?.id!==id||receipt.review_resolved!==false||receipt.held!==true)throw new Error("Review status could not be verified.");
+          uncertain=false;status.textContent="No completed review receipt exists. Publishing remains held. You may retry the exact review; the server prevents concurrent saves.";checkReceipt.hidden=false;return false;
+        };
+        checkReceipt.addEventListener("click",async(event)=>{
+          event.preventDefault();event.stopPropagation();if(saving||resolved||epoch!==factoryGalleryPreviewEpoch)return;
+          lock(true);status.textContent="Checking the saved review directly…";
+          try{await readReceipt();}catch(error){uncertain=true;status.textContent="Review status is not verified: "+String(error?.message||error)+". Use Check saved review again; do not assume approval.";checkReceipt.hidden=false;}
+          finally{lock(false);}
+        });
+        reviewButton.addEventListener("click",async(event)=>{
+          event.preventDefault();event.stopPropagation();
+          if(reviewButton.disabled||saving||resolved||epoch!==factoryGalleryPreviewEpoch)return;
+          // Three explicit confirmations plus this click are the user's decision.
+          // Do not depend on a browser-native confirm dialog or dismiss the modal.
+          lock(true);status.textContent="Saving your review and verifying all image bytes. Publishing remains held until the server confirms the save.";
+          try{
+            const result=await fetchJson("/api/factory/desk",{method:"POST",timeoutMs:90000,body:JSON.stringify({action:"review_resolve",id,kind:"output",package_sha256:data.package_sha256,confirm_images:true,confirm_caption:true,confirm_branding_rights:true})});
+            acceptReceipt(result?.result);
+          }catch(error){
+            uncertain=true;const reason=String(error?.message||error);status.textContent="Review not confirmed: "+reason+". Checking the stored receipt…";checkReceipt.hidden=false;
+            try{if(!await readReceipt())status.textContent="Review not saved: "+reason+". No completed receipt exists; publishing remains held. You may retry.";}
+            catch(receiptError){status.textContent="Review outcome unverified: "+reason+". "+String(receiptError?.message||receiptError)+". Use Check saved review before retrying.";}
+          }finally{lock(false);}
+        });
+        done.addEventListener("click",async(event)=>{
+          event.preventDefault();event.stopPropagation();if(!resolved||saving)return;
+          closeFactoryPreview();await loadFactoryDesk(true);setStatus("Review saved and verified. Select the output for separate Factory approval.");
+        });
+      }
       const show = (nextIndex) => {
         index = nextIndex;
         image.src = slides[index].image_url;
@@ -731,8 +1010,9 @@
           ? `UNVERIFIED source preview only — missing linked slides · ${cardLabel(card)}`
           : `Viewing native slide ${index + 1} of ${slides.length} · ${cardLabel(card)}`, draftOnly);
       };
-      image.onerror = () => setStatus(
-        `Native gallery slide ${index + 1} could not load · ${cardLabel(card)}`, true);
+      image.onload=()=>{if(resolving&&epoch===factoryGalleryPreviewEpoch&&image.getAttribute("src")===slides[index].image_url){seen.add(index);updateReview();}};
+      image.onerror = () => {seen.delete(index);updateReview();setStatus(
+        `Native gallery slide ${index + 1} could not load · ${cardLabel(card)}`, true);};
       back.addEventListener("click", () => show(index - 1));
       next.addEventListener("click", () => show(index + 1));
       show(0);
@@ -742,13 +1022,18 @@
       const empty = $("factoryPreviewEmpty");
       if (empty) {
         empty.hidden = false;
-        empty.textContent = "Cannot verify the individual native slides in Factory. Do not approve this output until the slide inventory loads.";
+        const status = Number(error?.status || 0);
+        const message = String(error?.message || "");
+        const safeDetail = /^(Review & Resolve requires|Supabase Content Profiles unavailable|Studio must |This output has a different|A prior partial review|Review resolution is not verified|Full verified native gallery|Invalid gallery output identity|Untrusted candidate gallery)/.test(message)
+          ? message.slice(0, 300) : status ? "Gallery request failed (HTTP " + status + ")." : "Gallery inventory could not be loaded.";
+        empty.textContent = "Cannot verify the individual native slides in Factory. " + safeDetail + " Publishing remains held; use Request Changes or contact Studio if the condition persists.";
       }
       image.hidden = true;
     }
   }
 
   function closeFactoryPreview() {
+    if (factoryReviewSaveInFlight) return;
     factoryGalleryPreviewEpoch += 1;
     clearFactoryNativeGalleryControls();
     clearFactoryRecoveryGalleryControls();
@@ -774,7 +1059,8 @@
     if (backdrop) backdrop.hidden = true;
   }
 
-  function openFactoryPreview(card) {
+  function openFactoryPreview(card, resolve=false) {
+    if (factoryReviewSaveInFlight) return;
     const galleryEpoch = ++factoryGalleryPreviewEpoch;
     clearFactoryNativeGalleryControls();
     clearFactoryRecoveryGalleryControls();
@@ -799,6 +1085,10 @@
     const thumb = String(card.thumbnail_url || "").trim();
     const previewUrl = String(card.preview_url || "").trim()
       || (/^rec[A-Za-z0-9]+$/.test(String(card.id || "")) ? `/api/outputs/${card.id}/preview` : "");
+    // Server has already verified an exact-output R5 media.chicagoshining.com
+    // MP4. Only use this if the authenticated Factory proxy cannot play.
+    const publicPreviewUrl = String(card.public_preview_url || "").trim();
+    let triedSavedR5 = false;
     const imageOnly = looksLikeImageOnly(card);
 
     // A recovery-marked, publishing-held gallery is NOT a video preview.
@@ -825,6 +1115,29 @@
       return;
     }
 
+    // TikTok native photos are ordered selected media, not a Meta C9 gallery or MP4.
+    // Reuse the exact-output swipe viewer already shipped in Pipeline. Never
+    // fall through to video or the shared cover on missing/unverified data.
+    if (isFactoryTikTokPhotoGallery(card)) {
+      backdrop.hidden = true;
+      video.hidden = true;
+      if (resolve || !/^rec[A-Za-z0-9]{14}$/.test(String(card.id || "")) || !window.StudioPipelineGallery?.open) {
+        empty.hidden = false;
+        empty.textContent = "TikTok photo preview unavailable. No video or cover was substituted.";
+        backdrop.hidden = false;
+        setStatus(empty.textContent, true);
+        return;
+      }
+      const id = String(card.id);
+      void window.StudioPipelineGallery.open({
+        recordId: id, label: cardLabel(card),
+        load: () => fetchJson(`/api/outputs/${encodeURIComponent(id)}/creative`, {timeoutMs: 25000, cache: "no-store"}),
+        isCurrent: () => galleryEpoch === factoryGalleryPreviewEpoch,
+        requireCompleteTikTok: true,
+      });
+      return;
+    }
+
     if (isFactoryNativeGallery(card)) {
       dialog.classList.remove("is-video");
       dialog.classList.add("is-image");
@@ -835,7 +1148,7 @@
       }
       backdrop.hidden = false;
       setStatus(`Loading verified native gallery slides · ${cardLabel(card)}`);
-      void showFactoryNativeGallery(card, image, dialog, galleryEpoch);
+      void showFactoryNativeGallery(card, image, dialog, galleryEpoch, resolve);
       return;
     }
 
@@ -863,18 +1176,53 @@
     dialog.classList.remove("is-image");
     if (thumb) video.setAttribute("poster", thumb);
     video.onerror = () => {
+      if (galleryEpoch !== factoryGalleryPreviewEpoch || backdrop.hidden) return;
+      // Native <video> cannot attach the API client's authenticated headers.
+      // A proxy failure must not strand an otherwise valid saved R5 MP4.
+      // One guarded fallback only: never invent a render or loop forever.
+      if (!triedSavedR5 && publicPreviewUrl && publicPreviewUrl !== previewUrl) {
+        triedSavedR5 = true;
+        video.pause();
+        video.src = publicPreviewUrl;
+        video.hidden = false;
+        empty.hidden = true;
+        video.load();
+        setStatus(`Factory stream unavailable; trying saved Studio MP4 · ${cardLabel(card)}`, true);
+        video.play?.().catch(() => {
+          if (!video.error) setStatus(`Saved MP4 ready · tap Play · ${cardLabel(card)}`);
+        });
+        return;
+      }
       // A failed video is not a successful still render. Never silently
       // replace the movie with its cover image (Output 3129).
       video.pause();
       video.hidden = true;
       image.hidden = true;
       empty.hidden = false;
-      empty.textContent = "Video playback failed — this cover is not the finished render. Open the output in Pipeline or its original video file to review the scenes.";
-      setStatus(`Video preview failed for ${cardLabel(card)} — not a single-image render.`, true);
+      empty.textContent = "Video playback failed — this cover is not the finished render. Do not approve until you have watched the full video.";
+      // A read-only escape hatch for an exact stored Drive final. It never
+      // turns a still/thumbnail into a successful preview or grants approval.
+      // Avoid arbitrary/off-domain links from untrusted output metadata.
+      try {
+        const source = new URL(String(card.final_file_url || ""));
+        const match = /^\/file\/d\/[A-Za-z0-9_-]{20,}\/view$/.test(source.pathname);
+        if (source.protocol === "https:" && source.hostname === "drive.google.com"
+          && !source.port && !source.username && !source.password
+          && !source.search && !source.hash && match) {
+          const link = document.createElement("a");
+          link.href = source.href;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = "Open this output's finished video in Google Drive";
+          empty.appendChild(document.createTextNode(" "));
+          empty.appendChild(link);
+        }
+      } catch {}
+      setStatus(`Video preview failed for ${cardLabel(card)} — verify the video before approving.`, true);
     };
-    video.onplaying = () => setStatus(`Playing video · ${cardLabel(card)}`);
+    video.onplaying = () => setStatus(`${triedSavedR5 ? "Playing saved original Studio MP4" : "Playing video"} · ${cardLabel(card)}`);
     video.onloadedmetadata = () => {
-      if (video.paused) setStatus(`Video ready · tap Play to review all scenes of ${cardLabel(card)}`);
+      if (video.paused) setStatus(`${triedSavedR5 ? "Saved original Studio MP4" : "Video"} ready · tap Play to review all scenes of ${cardLabel(card)}`);
     };
     video.controls = true;
     video.src = previewUrl;
@@ -916,7 +1264,9 @@
     return { ...card, profile_id: profileId };
   }
 
-  function canSelectBatchOutput(card) {
+  function canSelectBatchOutput(card, { ignoreClickIntent = false } = {}) {
+    if (typeof factoryActiveSubmissionIds === "function"
+        && factoryActiveSubmissionIds({ ignoreClickIntent }).has(String(card?.id || ""))) return false;
     if (recentFactoryAccepted()[String(card?.id || "")] &&
         String(card?.output_status || "").trim().toLowerCase() !== "ready for review") return false;
     if (state.batchApprovalsEnabled === false) return false;
@@ -1006,7 +1356,12 @@
         if (!(includeOtherProfiles || factoryMatchesProfile(card)) || card?.kind !== "output") return false;
         if (submitted.has(String(card.id || ""))
             && !(includeClickIntent && state.submissionIntentIds.has(card.id))) return false;
-        return canReviewActions(card) && canSelectBatchOutput(card);
+        // The click hides rows immediately, but the same transient fence must
+        // not invalidate the exact selection being submitted after policy read.
+        // Ignore ONLY this tab's own click-intent marker. Pending persisted
+        // requests, other claims, holds and backend eligibility remain blocked.
+        return canReviewActions(card, { ignoreClickIntent: includeClickIntent }) &&
+          canSelectBatchOutput(card, { ignoreClickIntent: includeClickIntent });
       })
       .map(withResolvedFactoryProfile);
   }
@@ -1114,9 +1469,9 @@
     }
     const ageSeconds = Math.floor((Date.now() - state.lastBatchSuccessMs) / 1000);
     const ageLabel = ageSeconds < 5 ? "just now" : ageSeconds + "s ago";
-    if (state.batchActivityError || ageSeconds > 15) {
+    if (state.batchActivityError || state.batchActivityPartialError || ageSeconds > 15) {
       updated.textContent = "Status delayed · last updated " + ageLabel +
-        (state.batchActivityError ? " · retrying" : "");
+        (state.batchActivityError ? " · retrying" : state.batchActivityPartialError ? " · partial update" : "");
     } else {
       updated.textContent = "Updated " + ageLabel + " · auto-refreshing";
     }
@@ -1158,7 +1513,11 @@
   }
 
   function factoryLiveItemHtml(item, compact = false, now = Date.now()) {
-    const phase = factoryLivePhaseLabel(item, now);
+    const phase = item?.local_preview
+      ? (item.phase === "checking_acceptance" ? "Checking server acceptance" : "Submitting")
+      : factoryLivePhaseLabel(item, now);
+    if (item?.local_preview) return '<span class="factory-live-phase">' + esc(phase) +
+      '</span><small class="factory-live-meta">Selected · not yet confirmed by server</small>';
     const running = item?.status === "processing";
     const nextRetry = Number(item?.next_attempt_ms || 0);
     const last = item?.last_progress_at || null;
@@ -1236,8 +1595,7 @@
     // light-weight rendering/test contexts without an active Factory filter.
     if (!batch?.job_id || Array.isArray(batch.batches)) return batch;
     const effectiveProfileFilter = profileFilter === undefined ? (factoryProfileId() || null) : profileFilter;
-    const active = ["queued", "running", "enqueuing"].includes(batch.status)
-      || Number(batch.pending_count || 0) > 0 || Number(batch.failed_count || 0) > 0;
+    const active = factoryBatchActiveRow(batch);
     return {
       ...batch, view: "active", filter_profile_id: effectiveProfileFilter, batches: [batch],
       totals: {
@@ -1251,7 +1609,7 @@
 
   function factoryBatchActiveRow(row) {
     return ["queued", "running", "enqueuing"].includes(String(row?.status || "")) ||
-      Number(row?.pending_count || 0) > 0 || Number(row?.failed_count || 0) > 0;
+      Number(row?.pending_count || 0) > 0;
   }
   function factoryBatchRecountActive(activity, rows) {
     const batches = rows.slice(0, 40);
@@ -1270,7 +1628,7 @@
   // committed those approvals. Accumulate identity-unique original groups.
   function factoryBatchMergeAcceptedActivity(previous, accepted) {
     const envelope = factoryBatchActivityEnvelope(accepted);
-    if (!accepted?.group || !Array.isArray(envelope?.batches)) return envelope;
+    if (!accepted?.job_id || !Array.isArray(envelope?.batches)) return envelope;
     const prior = previous?.filter_profile_id === envelope.filter_profile_id
       ? (previous.batches || []) : [];
     const rows = [accepted, ...prior.filter(row =>
@@ -1283,11 +1641,100 @@
   function factoryBatchMergeDiscoveredActivity(previous, fetched) {
     if (!Array.isArray(fetched?.batches) || fetched?.view !== "active" ||
         previous?.filter_profile_id !== fetched.filter_profile_id) return fetched;
-    const known = new Set(fetched.batches.map(row => String(row.request_id || row.job_id || "")));
+    const prior = new Map((previous.batches || []).map(row =>
+      [String(row.request_id || row.job_id || ""), row]));
+    // An expensive historical discovery may be older than the exact receipt.
+    // It discovers other requests; it never overrides the last exact snapshot
+    // of a known request, including a legitimate retry that resets progress.
+    const rows = fetched.batches.map(row =>
+      prior.get(String(row.request_id || row.job_id || "")) || row);
+    const known = new Set(rows.map(row => String(row.request_id || row.job_id || "")));
     const pending = (previous.batches || []).filter(row =>
-      row?.group && row?.request_id && factoryBatchActiveRow(row) &&
+      row?.request_id && (row.group || row.profile_id) &&
+      (factoryBatchActiveRow(row) || Number(row.failed_count || 0) > 0) &&
       !known.has(String(row.request_id)));
-    return factoryBatchRecountActive(fetched, [...fetched.batches, ...pending]);
+    return factoryBatchRecountActive(fetched, [...rows, ...pending]);
+  }
+
+
+  // A click is not a server receipt. Show what was selected immediately, then
+  // replace it only after authoritative POST/GET acknowledgement of the items.
+  function factorySubmissionPreview(cards) {
+    const items = cards.map(card => ({
+      id: String(card.id), output_id: card.output_id || null,
+      profile_id: String(card.profile_id || ""), platform: card.platform || null,
+      format: card.studio_output_type || null, title: card.title || null,
+      status: "pending", phase: "submitting", local_preview: true,
+    }));
+    const byProfile = new Map();
+    for (const item of items) {
+      const existing = byProfile.get(item.profile_id) || [];
+      existing.push(item);
+      byProfile.set(item.profile_id, existing);
+    }
+    const children = [...byProfile].map(([profile_id, rows]) => ({
+      profile_id, status: "submitting", total: rows.length,
+      done_count: 0, approved_count: 0, failed_count: 0, pending_count: rows.length,
+    }));
+    return {
+      preview_only: true, group: true, job_id: "client_" + newFactoryRequestId(),
+      request_id: null, status: "submitting", total: items.length,
+      done_count: 0, approved_count: 0, failed_count: 0, pending_count: items.length,
+      profile_ids: [...byProfile.keys()], items, children,
+    };
+  }
+
+  function factoryShowSubmissionPreview(cards) {
+    if (!cards.length) return;
+    state.submissionPreview = factorySubmissionPreview(cards);
+    state.submissionRejectedIds = new Set();
+    state.completedOpen = false;
+    state.activeApprovalsCollapsed = false;
+    state.inspectedBatchKey = state.submissionPreview.job_id;
+    state.batchDetailsOpen = true;
+    renderFactoryBatchActivity(state.batch);
+  }
+
+  function factoryDismissSubmissionPreview() {
+    if (!state.submissionPreview) return;
+    state.submissionPreview = null;
+    renderFactoryBatchActivity(state.batch);
+  }
+
+  // A multi-group selection can contain both accepted and not-yet-accepted
+  // outputs. Remove only authoritative matches to avoid duplicate progress.
+  function factoryReconcileSubmissionPreview(serverRows) {
+    const preview = state.submissionPreview;
+    if (!preview) return null;
+    const confirmed = new Set(serverRows.flatMap(row =>
+      Array.isArray(row.items) && !row.preview_only ? row.items.map(item => item.id) : []));
+    for (const id of state.submissionRejectedIds || []) confirmed.add(id);
+    if (!confirmed.size) return preview;
+    const remaining = preview.items.filter(item => !confirmed.has(item.id));
+    if (remaining.length === preview.items.length) return preview;
+    if (!remaining.length) {
+      state.submissionPreview = null;
+      return null;
+    }
+    const children = preview.children.map(child => {
+      const count = remaining.filter(item => item.profile_id === child.profile_id).length;
+      return { ...child, total: count, pending_count: count };
+    }).filter(child => child.total > 0);
+    state.submissionPreview = {
+      ...preview, items: remaining, children, total: remaining.length,
+      pending_count: remaining.length, profile_ids: children.map(child => child.profile_id),
+    };
+    return state.submissionPreview;
+  }
+
+  function factoryMarkSubmissionUnconfirmed() {
+    if (!state.submissionPreview) return;
+    const preview = state.submissionPreview;
+    state.submissionPreview = {
+      ...preview, status: "awaiting_acceptance",
+      items: preview.items.map(item => ({ ...item, phase: "checking_acceptance" })),
+    };
+    renderFactoryBatchActivity(state.batch);
   }
 
   function renderFactoryBatchActivity(batch) {
@@ -1313,23 +1760,28 @@
     // Activity is split into active and completed snapshots. Always render the
     // selected snapshot: using 'batch.batches' here silently replaced completed
     // history with the (often empty) active list.
-    const batches = (Array.isArray(viewed?.batches) ? viewed.batches :
-      (viewed?.job_id ? [viewed] : [])).map(factoryBatchDisplayRow);
+    const serverRows = Array.isArray(viewed?.batches) ? viewed.batches :
+      (viewed?.job_id ? [viewed] : []);
+    const preview = !state.completedOpen ? factoryReconcileSubmissionPreview(serverRows) : null;
+    const batches = [...serverRows, ...(preview ? [preview] : [])].map(factoryBatchDisplayRow);
+    const activityUnknown = !state.completedOpen && (
+      (!viewed && !preview) ||
+      (Boolean(state.batchActivityError) && batches.length === 0) ||
+      (["saved-requests-only", "bounded-partial"].includes(viewed?.activity_confidence)
+        && batches.length === 0));
     // The old metric read state.batch.totals.batches even when an active row
     // was on screen; always derive every number from the SAME visible snapshot.
     const totals = {
       batches: batches.length,
-      active: batches.filter(row => ["queued", "running", "enqueuing"].includes(row.status) ||
-        Number(row.pending_count || 0) > 0 || Number(row.failed_count || 0) > 0).length,
+      active: batches.filter(factoryBatchActiveRow).length,
       approved: batches.reduce((sum, row) => sum + Number(row.approved_count || 0), 0),
       pending: batches.reduce((sum, row) => sum + Number(row.pending_count || 0), 0),
       failed: batches.reduce((sum, row) => sum + Number(row.failed_count || 0), 0),
     };
-    if (count) count.textContent = String(state.completedOpen
-      ? ((state.batch?.batches || []).filter(row => ["queued","running","enqueuing"].includes(row.status) ||
-          Number(row.pending_count || 0) > 0 || Number(row.failed_count || 0) > 0).length)
+    if (count) count.textContent = activityUnknown ? "—" : String(state.completedOpen
+      ? ((state.batch?.batches || []).map(factoryBatchDisplayRow).filter(factoryBatchActiveRow).length)
       : totals.active);
-    if (listHeading) listHeading.textContent = state.completedOpen ? "Completed approvals" : "Active approvals";
+    if (listHeading) listHeading.textContent = state.completedOpen ? "Completed approvals" : "Active approvals & recent results";
     if (toggle) {
       toggle.hidden = state.completedOpen;
       toggle.textContent = "Completed Batches";
@@ -1351,9 +1803,17 @@
     const ledgerLag = batches.reduce((sum, row) => sum + Number(row.progress_lag || 0), 0);
     const verificationUnavailable = batches.some(row => row.group &&
       row.progress_verification?.status === "unavailable");
-    summary.textContent = `${totals.active} active · ${totals.approved} approved · ${totals.pending} pending · ${totals.failed} failed`
-      + (ledgerLag ? ` · ${ledgerLag} verified approval(s) syncing to Activity` : "")
-      + (verificationUnavailable ? " · Supabase verification unavailable; ledger-only view" : "");
+    summary.textContent = activityUnknown
+      ? (state.batchActivityError ? "Approval activity unavailable · retrying automatically"
+        : viewed?.activity_confidence === "saved-requests-only"
+          ? "Saved submission not accepted; global activity discovery is still unverified"
+          : viewed?.activity_confidence === "bounded-partial"
+            ? "Checking Factory activity in bounded history pages; totals not yet verified"
+            : "Loading latest approval activity…")
+      : `${totals.active} active · ${totals.approved} approved · ${totals.pending} pending · ${totals.failed} failed`
+        + (preview ? " · " + preview.total + " selected output(s) awaiting server acceptance" : "")
+        + (ledgerLag ? ` · ${ledgerLag} verified approval(s) syncing to Activity` : "")
+        + (verificationUnavailable ? " · Supabase verification unavailable; ledger-only view" : "");
     // Aggregate the selected batch snapshot, not the profile's output queue.
     // Failed/skipped outputs count as processed, never as successfully approved.
     const aggregateTotal = batches.reduce((sum, row) => sum + Math.max(0, Number(row.total) || 0), 0);
@@ -1362,7 +1822,7 @@
       const pending = Math.max(0, Number(row.pending_count) || 0);
       return sum + Math.min(total, Math.max(0, Number(row.done_count ?? (total - pending)) || 0));
     }, 0);
-    const aggregatePercent = aggregateTotal ? Math.round(100 * aggregateDone / aggregateTotal) : 0;
+    const aggregatePercent = aggregateTotal ? Math.round(100 * totals.approved / aggregateTotal) : 0;
     let overall = $("factoryBatchOverallProgress");
     if (!overall) {
       overall = document.createElement("div");
@@ -1370,10 +1830,12 @@
       overall.className = "factory-batch-overall-progress";
       summary.insertAdjacentElement("afterend", overall);
     }
-    overall.hidden = !batches.length || (!state.completedOpen &&
-      !Number(totals.active) && !Number(totals.pending));
-    overall.innerHTML = `<div class="factory-batch-progress-label"><strong>${state.completedOpen ? "Completed batch history" : "Overall active approval progress"}</strong><span>${aggregateDone} of ${aggregateTotal} processed · ${aggregatePercent}%</span></div>
-      <progress max="${aggregateTotal || 1}" value="${aggregateDone}" aria-label="Overall approval batch processing progress">${aggregatePercent}%</progress>
+    // A terminal 100% receipt is still useful until the next completed-history
+    // reconciliation. Do not hide the bar at the exact moment the last item finishes.
+    overall.hidden = !batches.length;
+    overall.innerHTML = `<div class="factory-batch-progress-label"><strong>${state.completedOpen ? "Completed batch history" : totals.active ? "Overall active approval progress" : "Latest completed submission"}</strong><span>${aggregatePercent}% approved</span></div>
+      <progress max="${aggregateTotal || 1}" value="${Math.min(aggregateTotal, totals.approved)}" aria-label="Overall successful approvals">${aggregatePercent}%</progress>
+      <small>${aggregateDone} of ${aggregateTotal} processed</small>
       <small>${Number(totals.approved)||0} approved · ${Number(totals.pending)||0} pending · ${Number(totals.failed)||0} failed</small>
       ${factoryLiveSummaryHtml(batches.flatMap(row => row.items || []))}`;
     if (updated && state.completedOpen) updated.textContent =
@@ -1393,11 +1855,13 @@
           : item.output_id ? `Output #${item.output_id}` : `${row.total || 0} outputs`;
         const label = row.group ? `Global approval · ${groupLabel}`
           : item.title || [item.platform, item.format].filter(Boolean).join(" ") || "Approval batch";
-        const active = ["running", "queued", "enqueuing"].includes(row.status);
-        const stateLabel = row.progress_lag ? "Syncing approvals" :
-          active ? "Processing" : row.failed_count ? "Needs attention" : "Completed";
+        const active = factoryBatchActiveRow(row);
+        const stateLabel = row.preview_only
+          ? (row.status === "awaiting_acceptance" ? "Checking acceptance" : "Submitting")
+          : row.progress_lag ? "Syncing approvals" :
+            active ? "Processing" : row.failed_count ? "Completed with failures" : "Completed";
         const completed = Number(row.done_count ?? (Number(row.total||0)-Number(row.pending_count||0)));
-        const percent = row.total ? Math.round(100 * completed / row.total) : 0;
+        const percent = row.total ? Math.round(100 * Number(row.approved_count || 0) / row.total) : 0;
         const picked = state.batchDetailsOpen && latest?.job_id === row.job_id;
         return `<button type="button" class="factory-batch-recent-row factory-batch-activity-choice${picked ? " is-selected" : ""}"
           data-factory-activity-key="${esc(row.job_id)}" aria-pressed="${picked}"
@@ -1411,47 +1875,62 @@
             <strong>${esc(stateLabel)}</strong><span>${Number(row.failed_count)||0} failed</span>
           </span>
           ${factoryLiveSummaryHtml(row.items || [])}
-          <span class="factory-batch-progress-caption">${completed} of ${Number(row.total)||0} processed · ${percent}%</span>
-          <progress class="factory-batch-row-progress" max="${Number(row.total)||1}" value="${Math.min(Math.max(0,completed),Number(row.total)||1)}" aria-label="${esc(label)} processing progress">${percent}%</progress>
+          <span class="factory-batch-progress-caption">${percent}% approved · ${completed} of ${Number(row.total)||0} processed</span>
+          <progress class="factory-batch-row-progress" max="${Number(row.total)||1}" value="${Math.min(Math.max(0,Number(row.approved_count)||0),Number(row.total)||1)}" aria-label="${esc(label)} successful approvals">${percent}%</progress>
         </button>`;
       }).join("")
       : '<p class="subtle">' + (state.completedOpen
         ? (state.completedLoading ? "Loading completed batches…" : "No completed batches in this page.")
-        : "No active approval batches. All clear.") + '</p>';
+        : activityUnknown
+          ? (state.batchActivityError
+            ? "Approval history could not be verified. This is not an all-clear; original saved request IDs are checked automatically."
+            : viewed?.activity_confidence === "saved-requests-only"
+              ? "No accepted batch found for saved request IDs. Other activity has not yet been verified."
+              : viewed?.activity_confidence === "bounded-partial"
+                ? "Scanning Factory history in safe pages. No all-clear until the sweep completes."
+                : "Checking approval activity…")
+          : "No active approval batches. All clear.") + '</p>';
     if (inspect) {
       inspect.hidden = !latest || listCollapsed;
       inspect.setAttribute("aria-expanded", String(state.batchDetailsOpen));
     }
     if (retry) {
-      retry.hidden = listCollapsed || !(latest?.failed_count > 0 && latest?.can_retry);
+      const resume = factoryPendingGroupResumePayload(latest);
+      retry.hidden = listCollapsed || !(resume || (latest?.failed_count > 0 && latest?.can_retry));
       retry.disabled = state.submittingBatch;
-      retry.textContent = state.submittingBatch ? "Checking retry…" : "Retry Failed";
+      retry.textContent = state.submittingBatch ? "Checking request…" : resume ? "Resume Pending" : "Retry Failed";
     }
     details.hidden = listCollapsed || !state.batchDetailsOpen || !latest;
     const items = Array.isArray(latest?.items) ? latest.items : [];
     const children = Array.isArray(latest?.children) ? latest.children : [];
     const childrenHtml = children.length ? `<div class="factory-batch-child-grid">${children.map(child => {
       const done = Number(child.done_count ?? (Number(child.total||0)-Number(child.pending_count||0)));
-      const percent = child.total ? Math.round(100*done/child.total) : 0;
+      const percent = child.total ? Math.round(100*Number(child.approved_count||0)/child.total) : 0;
       return `<section class="factory-batch-child">
         <strong>${esc(factoryProfileLabel(child.profile_id))}</strong>
-        <span>${esc(child.progress_lag ? "Syncing approvals" :
-          ["queued","running","enqueuing","missing"].includes(child.status) ? "Processing" :
-          child.failed_count ? "Needs attention" : "Completed")}</span>
-        <progress max="${Number(child.total)||1}" value="${done}">${percent}%</progress>
+        <span>${esc(latest.preview_only ? (latest.status === "awaiting_acceptance" ? "Checking acceptance" : "Submitting") :
+          child.progress_lag ? "Syncing approvals" :
+          ["queued","running","enqueuing","missing"].includes(child.status) || Number(child.pending_count) > 0 ? "Processing" :
+          child.failed_count ? "Completed with failures" : "Completed")}</span>
+        <strong>${percent}% approved</strong><progress max="${Number(child.total)||1}" value="${Math.min(Number(child.total)||1,Number(child.approved_count)||0)}" aria-label="Successful approvals">${percent}%</progress><small>${done} of ${Number(child.total)||0} processed</small>
         <small>${Number(child.approved_count)||0} approved · ${Number(child.pending_count)||0} pending · ${Number(child.failed_count)||0} failed</small>
         ${factoryLiveSummaryHtml(items.filter(item => item.profile_id === child.profile_id))}
       </section>`;
     }).join("")}</div>` : "";
     const retryNotice = state.retryBatchNotice?.job_id === latest?.job_id ? state.retryBatchNotice : null;
-    const failedItems = items.filter(item => item.status === "failed" || item.error && !["approved", "already_satisfied"].includes(item.status));
-    details.innerHTML = latest ? `${retryNotice ? '<p class="factory-batch-retry-result" role="status">' + esc(retryNotice.message) + '</p>' : ""}
+    const failedItems = items.filter(item => item.status === "failed");
+    const retryItems = items.filter(item => item.status === "pending" && item.error);
+    details.innerHTML = latest ? `${latest.preview_only && state.batchSubmissionError ? '<p class="error-text" role="alert">' + esc(state.batchSubmissionError) + '</p>' : ""}${retryNotice ? '<p class="factory-batch-retry-result" role="status">' + esc(retryNotice.message) + '</p>' : ""}
       ${failedItems.length ? '<section class="factory-batch-failed-details"><strong>Failed outputs (' + failedItems.length + ')</strong><ul>' +
         failedItems.map(item => '<li><strong>' + esc(item.title || "Output " + item.output_id) + '</strong> · ' +
           esc(factoryProfileLabel(item.profile_id)) + ' · Output ' + esc(item.output_id || item.id) +
           '<p>' + esc(item.error || "No error details were returned.") + '</p>' +
           (item.previous_failure_error ? '<small>Previous failure: ' + esc(item.previous_failure_error) + '</small>' : '') +
           '</li>').join('') + '</ul><p>Retry only after checking the failure. A retry is not proof of success.</p></section>' : ""}
+      ${retryItems.length ? '<section role="status"><strong>Queued for automatic retry (' + retryItems.length + ')</strong><ul>' +
+        retryItems.map(item => '<li><strong>' + esc(item.title || "Output " + item.output_id) + '</strong> · Output ' +
+          esc(item.output_id || item.id) + '<p>' + esc(item.error) + '</p></li>').join('') +
+        '</ul><p>Studio will continue the existing approval request. No resubmission is needed.</p></section>' : ""}
       <div class="factory-batch-inspect-heading">
         <strong>${esc(latest.group ? "Global approval · per-profile progress" : factoryProfileLabel(latest.profile_id))}</strong>
         <span>${Number(latest.done_count)||0} / ${Number(latest.total)||0} processed</span>
@@ -1462,11 +1941,19 @@
         <span>${esc(item.output_id ? `Output #${item.output_id}` : "Output")} · ${esc(item.profile_id ? factoryProfileLabel(item.profile_id)+" · " : "")}${factoryLiveItemHtml(item)}</span>
         ${item.error ? `<small>${esc(item.error)}</small>` : ""}</li>`).join("")}</ul>
       <details class="factory-batch-technical"><summary>Technical reference</summary>
-      <code>${esc(latest.job_id)}</code> <button type="button" class="secondary-button"
+      <code>${esc(latest.job_id)}</code>
+      ${latest.preview_only ? factoryPendingExactCandidates(pendingFactoryApproval(), factoryRecoveryEntries()).map(row => '<div><code>' + esc(row.request_id) + '</code> <button type="button" class="secondary-button" data-factory-copy-request="' + esc(row.request_id) + '">Copy request ID</button></div>').join("") : ""}
+      <button type="button" class="secondary-button"
       data-factory-copy-batch="${esc(latest.job_id)}">Copy batch ID</button></details>` : "";
     details.querySelector("[data-factory-copy-batch]")?.addEventListener("click", () => {
       const value = String(latest?.job_id || "");
       if (value) navigator.clipboard?.writeText(value).catch(() => {});
+    });
+    details.querySelectorAll?.("[data-factory-copy-request]")?.forEach(button => {
+      button.addEventListener("click", () => {
+        const value = button.getAttribute("data-factory-copy-request");
+        if (value) navigator.clipboard?.writeText(value).catch(() => {});
+      });
     });
     recent?.querySelectorAll("[data-factory-activity-key]").forEach(button => {
       button.addEventListener("click", () => {
@@ -1655,15 +2142,14 @@
             + "). Cleared the browser queue so your current Ready for Review selection can submit.");
           continue;
         }
-        if (!result?.resolved && result?.message && touchesSelection) {
+        if (!result?.resolved && result?.message && (touchesSelection || (saved.ids || []).length)) {
           const message = "Submission not accepted yet: " + result.message;
           setBatchSubmissionError(message);
           setStatus(message, true);
         }
       }
       // A past failed recovery must not keep painting after the operator moves on.
-      if (state.batchSubmissionError && !factoryRecoveryEntries().some(({ saved }) =>
-        (saved.ids || []).some((id) => state.selectedOutputs.has(id)))) {
+      if (state.batchSubmissionError && !factoryRecoveryEntries().length) {
         setBatchSubmissionError(null);
       }
     } finally {
@@ -1743,6 +2229,7 @@
     const graceExpired = Number(saved.saved_ms) > 0
       && ageMs >= FACTORY_PENDING_MISSING_GRACE_MS;
     const committed = [];
+    const retiredRejected = [];
     for (const plan of plans) {
       const requestId = String(plan.request_id);
       const url = isGlobal
@@ -1783,6 +2270,79 @@
         if (!verifiedMissing) {
           return { resolved: false, message: "Saved approval " + requestId
             + " cannot yet be reconciled. Automatic verification will retry." };
+        }
+        // A definitive POST rejection stops automatic retries. Once an exact
+        // authenticated GET proves this original request never existed and its
+        // commit grace expired, keeping the archived browser fence is a dead end.
+        // Do not replay or automatically select these outputs: fresh human
+        // approval is required; live server admission/overlap checks still apply.
+        if ((saved.retry_blocked === true && graceExpired) || saved.needs_review_revalidation === true) {
+          const creativeOnly = /Output #(\d+|rec[A-Za-z0-9]{14}):[^\n]*(?:Story render duration differs|Generated video (?:voiceover|background music) differs from original (?:Yes|No))[^\n]*No new batch was accepted/i.test(String(saved.last_error || ""));
+          if ((creativeOnly || saved.needs_review_revalidation === true) && isGlobal && factorySavedPayloadMatchesPlan(saved,plan)) {
+            // Exact GET has proved no ledger exists. Ask only the read-only
+            // authenticated preflight to verify the original selection and
+            // canonical versions; no approval POST while the old veto exists.
+            if (Number(saved.next_retry_ms || 0) > Date.now())
+              return {resolved:false,message:saved.last_error || "Original approval is awaiting read-only review validation."};
+            saved.next_retry_ms=Date.now()+60000;
+            const fence=JSON.stringify(saved);
+            localStorage.setItem(recoveryKey,fence);
+            let check;
+            try {
+              check=await fetchJson("/api/factory/approval-batches",{
+                method:"POST",body:JSON.stringify({...plan.payload,action:"validate_group"})
+              });
+            } catch(error) {
+              if(localStorage.getItem(recoveryKey)!==fence)
+                return {resolved:false,message:"Saved approval changed during read-only validation."};
+              const detail=String(error.message || error);
+              if(factoryTerminalEligibilityError(detail)||factoryUnrecoverableSubmitError(detail)) {
+                saved.last_error=detail;
+                saved.terminal_eligibility=true;
+                localStorage.setItem(recoveryKey,JSON.stringify(saved));
+                return dropFactoryRecoveryEntry(recoveryKey,saved,detail);
+              }
+              return {resolved:false,message:"Original approval retained; read-only validation: "+detail};
+            }
+            if(localStorage.getItem(recoveryKey)!==fence)
+              return {resolved:false,message:"Saved approval changed during read-only validation."};
+            const rows=Array.isArray(check?.records)?check.records:[];
+            const versions=new Map(rows.map(row=>[row.id,row]));
+            if(check?.accepted!==false || check?.read_only!==true || check?.preflight_valid!==true
+                || check?.request_id!==plan.request_id || rows.length!==plan.ids.length
+                || versions.size!==plan.ids.length || plan.ids.some(id=>!versions.has(id))
+                || !Number.isFinite(Number(saved.saved_ms)) || Number(saved.saved_ms)<=0
+                || rows.some(row=>!Number.isFinite(Date.parse(String(row.review_updated_at||"")))
+                  || typeof row.requires_current_approval!=="boolean"))
+              return {resolved:false,message:"Original approval retained; canonical review versions unavailable."};
+            const changed=rows.find(row=>row.requires_current_approval
+              && Date.parse(row.review_updated_at)>Number(saved.saved_ms));
+            if(changed) {
+              saved.last_error="Output #"+(changed.output_id || changed.id)
+                +": review changed after the original saved approval; fresh review required. No new batch was accepted.";
+              saved.terminal_eligibility=true;
+              localStorage.setItem(recoveryKey,JSON.stringify(saved));
+              return dropFactoryRecoveryEntry(recoveryKey,saved,saved.last_error);
+            }
+            // Preserve original request ID and exact output set; the backend
+            // compares these canonical versions again BEFORE taking claims.
+            const items=plan.payload.items || [];
+            if(items.length!==plan.ids.length || new Set(items.map(item=>item.id)).size!==plan.ids.length
+                || items.some(item=>!versions.has(item.id)||versions.get(item.id).profile_id!==item.profile_id))
+              return {resolved:false,message:"Original approval retained; saved profile identity differs."};
+            plan.payload={...plan.payload,items:items.map(item=>({...item,
+              expected_review_updated_at:versions.get(item.id).review_updated_at}))};
+            saved.retry_blocked=false;
+            saved.next_retry_ms=0;
+            delete saved.terminal_eligibility;
+            delete saved.needs_review_revalidation;
+            delete saved.last_error;
+            localStorage.setItem(recoveryKey,JSON.stringify(saved));
+          } else {
+            if(saved.needs_review_revalidation === true) return {resolved:false,message:"Original approval retained; exact saved payload unavailable for validation."};
+            retiredRejected.push(...plan.ids);
+            continue;
+          }
         }
         if (factorySavedPayloadMatchesPlan(saved, plan)) {
           const accepted = await retrySavedFactoryPlan(saved, recoveryKey, plan);
@@ -1826,17 +2386,26 @@
     catch {
       return { resolved: false, message: "The previous request was verified, but its browser lock could not be released." };
     }
-    if (committed.length) {
-      rememberFactoryAccepted(committed);
-      committed.forEach(id => state.selectedOutputs.delete(id));
+    if (committed.length) rememberFactoryAccepted(committed);
+    if (committed.length || retiredRejected.length) {
+      for (const id of retiredRejected) (state.submissionRejectedIds ||= new Set()).add(id);
+      const released = new Set([...committed, ...retiredRejected]);
+      released.forEach(id => state.selectedOutputs.delete(id));
+      if (retiredRejected.length) {
+        // Prevent the waiting-selection dispatcher from replaying an old click.
+        localStorage.setItem(FACTORY_WAITING_SELECTION_KEY,
+          JSON.stringify(waitingFactorySelection().filter(id => !released.has(id))));
+      }
       saveFactorySelection();
     }
     if (!factoryRecoveryEntries().length) setBatchSubmissionError(null);
     if (state.desk) renderDesk(state.desk);
     updateFactoryBatchToolbar();
-    const message = committed.length
-      ? "Verified " + committed.length + " previously submitted outputs. Their original batches remain in history."
-      : "Verified saved approval was never created; submission is unblocked.";
+    const message = retiredRejected.length
+      ? "Verified " + retiredRejected.length + " rejected outputs had no accepted request. Review and select them again; no approval was submitted. Existing batches remain in history."
+      : committed.length
+        ? "Verified " + committed.length + " previously submitted outputs. Their original batches remain in history."
+        : "Verified saved approval was never created; submission is unblocked.";
     setStatus(message);
     return { resolved: true, count: committed.length, message };
   }
@@ -1867,6 +2436,8 @@
     const byId = new Map(refreshed.map(row => [row.request_id, row]));
     const prior = previous?.batches || [];
     const known = new Set(prior.map(row => row.request_id));
+    // Original-request GETs are authoritative even when processed counts go
+    // backwards during a verified failed-only retry. Never suppress that reset.
     const batches = [...prior.map(row => byId.get(row.request_id) || row),
       ...refreshed.filter(row => !known.has(row.request_id))];
     // Show the exact verified terminal completion once before the next
@@ -1893,7 +2464,8 @@
   }
 
   function factoryBatchPreferExactProgress(groupCount, lastFullFetchMs, now, force) {
-    return groupCount > 0 && (force || !lastFullFetchMs || now - lastFullFetchMs < 18000);
+    // Known original requests take priority over expensive historical scans.
+    return groupCount > 0;
   }
 
   // Slow global R2 history discovery must never suppress already-known exact
@@ -1908,10 +2480,64 @@
     }
   }
 
+  // The first exact status read is independent of an already-running slow
+  // global history scan. A 12-second R2 discovery must not delay the first
+  // server-confirmed progress after Submit. GET-only; no approval mutation.
+  async function refreshFactoryAcceptedReceipt(accepted) {
+    if (!accepted?.job_id || !accepted?.request_id) return null;
+    const profileAtStart = factoryProfileId();
+    const params = new URLSearchParams({
+      request_id: String(accepted.request_id), fresh: String(Date.now()),
+    });
+    if (accepted.group === true) params.set("scope", "all");
+    else if (/^rec[A-Za-z0-9]+$/.test(String(accepted.profile_id || ""))) {
+      params.set("content_profile_id", accepted.profile_id);
+    } else return null;
+    try {
+      const value = await fetchJson(`/api/factory/approval-batches?${params.toString()}`, {
+        cache: "no-store", timeoutMs: 12000,
+      });
+      const row = accepted.group
+        ? (value?.ok === true && value.batches?.length === 1 ? value.batches[0] : null)
+        : value;
+      if (row?.job_id !== accepted.job_id || row?.request_id !== accepted.request_id ||
+          (!accepted.group && row?.profile_id !== accepted.profile_id)) {
+        throw new Error("Original Factory receipt is not yet available");
+      }
+      if (factoryProfileId() !== profileAtStart) return null;
+      // The first-receipt GET can complete after a newer ordinary exact GET.
+      // It is for initial acceptance only (never retry); don't repaint 0%
+      // over an already verified later result from the same request.
+      const existing = (state.batch?.batches || []).find(item =>
+        item?.request_id === accepted.request_id);
+      const done = item => Number(item?.done_count ??
+        (Number(item?.total || 0) - Number(item?.pending_count || 0)));
+      if (existing && done(existing) > done(row)) return state.batch;
+      const progress = factoryBatchMergeExactActivity(state.batch, [row]);
+      state.lastBatchSuccessMs = Date.now();
+      state.lastBatchFetchMs = Date.now();
+      state.batchActivityError = "";
+      state.batchActivityPartialError = "";
+      renderFactoryBatchActivity(progress);
+      document.dispatchEvent(new CustomEvent("factory:batch-status", {detail: progress}));
+      return progress;
+    } catch (error) {
+      // Continue ordinary polling. This does not mean the submission failed.
+      state.batchActivityPartialError = "First exact receipt delayed; auto-refreshing";
+      updateFactoryBatchFreshness();
+      return null;
+    }
+  }
+
   async function refreshFactoryBatchActivity(force = false) {
-    if (state.batchActivityLoading || (state.submittingBatch && !force)) return state.batch;
+    if (state.batchActivityLoading) {
+      if (force) state.batchRefreshRequested = true;
+      return state.batch;
+    }
     const now = Date.now();
-    const hasPendingWork = Number(state.batch?.totals?.pending || 0) > 0 ||
+    const hasPendingWork = ["bounded-partial", "saved-requests-only"]
+      .includes(state.batch?.activity_confidence) ||
+      Number(state.batch?.totals?.pending || 0) > 0 ||
       (state.batch?.batches || []).some(row => Number(row.pending_count || 0) > 0 ||
         ["queued", "running", "enqueuing"].includes(row.status));
     const minInterval = hasPendingWork ? 3000 : 15000;
@@ -1928,14 +2554,24 @@
       // No POST, approval, scheduling, publishing, or claim mutation occurs.
       const filterId = factoryProfileId() || null;
       const knownGroups = state.batch?.filter_profile_id === filterId
-        ? (state.batch?.batches || []).filter(row => row.group && row.request_id &&
-            factoryBatchActiveRow(row)) : [];
+        ? (state.batch?.batches || []).filter(row => row.request_id &&
+            (row.group || row.profile_id) &&
+              (factoryBatchActiveRow(row) || Number(row.failed_count || 0) > 0)) : [];
       const knownIds = new Set(knownGroups.map(row => row.request_id));
       // After reload there may be no state.batch yet. An accepted group is
       // recoverable from the same original R2 request without re-submitting.
-      const remembered = recentFactoryGroupRequests().filter(row =>
-        (!filterId || row.profiles.includes(filterId)) && !knownIds.has(row.request_id))
-        .map(row => ({ group: true, request_id: row.request_id }));
+      // Unacknowledged saved requests are eligible for GET-only exact recovery
+      // even if the submission POST timed out before an accepted receipt.
+      const pendingExact = factoryPendingExactCandidates(
+        pendingFactoryApproval(), factoryRecoveryEntries());
+      const remembered = [...new Map([
+        ...pendingExact, ...recentFactoryGroupRequests(),
+      ].filter(row => (!filterId || row.profiles.includes(filterId)) &&
+        !knownIds.has(row.request_id)).map(row => [row.request_id, row])).values()]
+        .map(row => ({ group: row.group !== false, request_id: row.request_id,
+          profile_id: row.profile_id || row.profiles[0] || null,
+          unconfirmed: row.unconfirmed === true,
+          expected_ids: row.expected_ids || null }));
       const window = factoryBatchPollWindow([...knownGroups, ...remembered],
         state.batchPollCursor || 0, 4);
       const fastGroups = window.groups;
@@ -1946,19 +2582,77 @@
       const preferExact = factoryBatchPreferExactProgress(fastGroups.length,
         state.lastBatchFullFetchMs, now, force);
       const readExact = async () => {
-        const updates = await Promise.all(fastGroups.map(async row => {
+        const outcomes = await Promise.allSettled(fastGroups.map(async row => {
           const exactParams = new URLSearchParams({
-            scope: "all", request_id: row.request_id, fresh: String(now),
+            request_id: row.request_id, fresh: String(now),
           });
+          if (row.group) exactParams.set("scope", "all");
+          else exactParams.set("content_profile_id", row.profile_id);
           const value = await fetchJson(`/api/factory/approval-batches?${exactParams.toString()}`, {
             cache: "no-store", timeoutMs: 12000,
           });
-          if (value?.ok !== true || value.batches?.length !== 1 ||
-              value.batches[0]?.request_id !== row.request_id) {
+          // A saved unacknowledged POST can be conclusively absent in R2.
+          // The exact-ID endpoint returns an EMPTY list in that case. It is
+          // NOT a failed GET, nor proof that all global approvals are clear.
+          // Preserve the idempotency record for the separate recovery flow.
+          if (row.unconfirmed && row.group && value?.ok === true &&
+              value.exact_request_id === row.request_id &&
+              Array.isArray(value.batches) && value.batches.length === 0) {
+            return { verified_absent: true, request_id: row.request_id };
+          }
+          const verifiedRow = row.group ? (
+            value?.ok === true && value.batches?.length === 1 ? value.batches[0] : null
+          ) : value;
+          if (verifiedRow?.request_id !== row.request_id ||
+              (row.job_id && verifiedRow.job_id !== row.job_id) ||
+              (!row.group && verifiedRow.profile_id !== row.profile_id)) {
             throw new Error("Exact Factory progress is unavailable; retaining prior snapshot");
           }
-          return value.batches[0];
+          // A saved-but-unacknowledged POST cannot become a confirmed UI row
+          // unless the exact canonical output set matches its original plan.
+          if (row.unconfirmed) {
+            const actual = (verifiedRow.items || []).map(item => String(item.id)).sort();
+            const expected = row.expected_ids || [];
+            if (actual.length !== expected.length ||
+                actual.some((id, index) => id !== expected[index])) {
+              throw new Error("Saved Factory request identity mismatch; no approval was repeated");
+            }
+          }
+          // Paint each completed GET as it arrives; one slow sibling status
+          // cannot postpone another approved output until the 12s timeout.
+          // Normalize blank All-Profiles filter to null, matching filterId.
+          // A raw ""===null comparison skipped every incremental repaint on
+          // the default global Factory view until the slowest GET had finished.
+          if ((factoryProfileId() || null) === filterId) {
+            const incremental = factoryBatchMergeExactActivity(state.batch, [verifiedRow]);
+            state.lastBatchSuccessMs = Date.now();
+            state.batchActivityError = "";
+            renderFactoryBatchActivity(incremental);
+            document.dispatchEvent(new CustomEvent("factory:batch-status", { detail: incremental }));
+          }
+          return verifiedRow;
         }));
+        const fulfilled = outcomes.filter(row => row.status === "fulfilled").map(row => row.value);
+        const absent = fulfilled.filter(row => row?.verified_absent).length;
+        const updates = fulfilled.filter(row => !row?.verified_absent);
+        const failed = outcomes.filter(row => row.status === "rejected");
+        state.batchActivityPartialError = failed.length
+          ? String(failed.length) + " batch status request(s) delayed" : "";
+        if (!updates.length) {
+          if (failed.length) throw failed[0].reason;
+          if (!absent) throw new Error("Factory activity status is temporarily unavailable");
+          // All saved original IDs were conclusively NOT accepted. A historic
+          // global listing is still unverified; no invented all-clear / 0 count.
+          // A separate throttled background discovery may find other owners'
+          // activity without blocking the screen or resubmitting the POST.
+          return {
+            ...(state.batch || {}), ok: true, scope: "all", view: "active",
+            filter_profile_id: filterId, batches: state.batch?.batches || [],
+            totals: state.batch?.totals || {},
+            activity_confidence: "saved-requests-only",
+            history_complete: false,
+          };
+        }
         // Only a verified terminal clean group is forgotten. Failed groups
         // remain visible for explicit exception handling.
         forgetFactoryGroupRequests(updates.filter(row => row.status === "completed" &&
@@ -1967,18 +2661,50 @@
         return factoryBatchMergeExactActivity(state.batch, updates);
       };
       const readFull = async () => {
-        const value = await fetchJson(`/api/factory/approval-batches?${params.toString()}&fresh=${now}`, {
+        // Discover small canonical R2 windows with separate child/group cursors.
+        // A completed history scan must NEVER run in the foreground Activity GET.
+        if (state.batchDiscoveryProfile !== filterId) {
+          state.batchDiscoveryProfile = filterId;
+          state.batchDiscoveryChildCursor = "";
+          state.batchDiscoveryGroupCursor = "";
+          state.batchDiscoveryChildDone = false;
+          state.batchDiscoveryGroupDone = false;
+        }
+        const scanParams = new URLSearchParams(params);
+        scanParams.set("bounded_discovery", "1");
+        if (state.batchDiscoveryChildCursor)
+          scanParams.set("child_cursor", state.batchDiscoveryChildCursor);
+        if (state.batchDiscoveryGroupCursor)
+          scanParams.set("group_cursor", state.batchDiscoveryGroupCursor);
+        if (state.batchDiscoveryChildDone) scanParams.set("child_done", "1");
+        if (state.batchDiscoveryGroupDone) scanParams.set("group_done", "1");
+        const value = await fetchJson(`/api/factory/approval-batches?${scanParams.toString()}&fresh=${now}`, {
           cache: "no-store", timeoutMs: 12000,
         });
-        if (value?.ok === false || !Array.isArray(value?.batches)) {
-          throw new Error("Approval activity response was incomplete");
+        if (value?.ok === false || !Array.isArray(value?.batches) ||
+            value.discovery?.mode !== "bounded-r2-cursor") {
+          throw new Error("Bounded Factory activity response was incomplete");
         }
+        if ((factoryProfileId() || null) === filterId) {
+          state.batchDiscoveryChildCursor = value.discovery.child_cursor || "";
+          state.batchDiscoveryGroupCursor = value.discovery.group_cursor || "";
+          state.batchDiscoveryChildDone = value.discovery.child_done === true;
+          state.batchDiscoveryGroupDone = value.discovery.group_done === true;
+          if (value.discovery.complete) {
+            state.batchDiscoveryChildCursor = "";
+            state.batchDiscoveryGroupCursor = "";
+            state.batchDiscoveryChildDone = false;
+            state.batchDiscoveryGroupDone = false;
+          }
+        }
+        value.activity_confidence = value.discovery.complete ? "verified" : "bounded-partial";
         state.lastBatchFullFetchMs = Date.now();
         return factoryBatchMergeDiscoveredActivity(state.batch, value);
       };
       const fetched = await factoryBatchPollWithFallback({
         preferExact, hasKnownGroups: fastGroups.length > 0, readExact, readFull,
       });
+      if (!fastGroups.length) state.batchActivityPartialError = "";
       if (fetched?.ok === false || !Array.isArray(fetched?.batches)) {
         throw new Error("Approval activity response was incomplete");
       }
@@ -2011,6 +2737,30 @@
       document.dispatchEvent(new CustomEvent("factory:batch-status", { detail: batch }));
       reconcileFinishedBatchDesk(batch?.batches?.[0] || batch).catch(() => {});
       reconcilePersistedFactoryPending().catch(() => {});
+      // Fast exact-ID receipts always win. When a global inventory is
+      // incomplete, continue its bounded cursor every 3s rather than waiting
+      // 60s for each page. After a full sweep, the normal 60s cadence applies.
+      const discoveryAge = now - Math.max(
+        state.lastBatchFullFetchMs || 0, state.batchDiscoveryStartedMs || 0);
+      const discoveryIncomplete = ["bounded-partial", "saved-requests-only"]
+        .includes(state.batch?.activity_confidence);
+      if (fastGroups.length && (discoveryIncomplete
+            ? discoveryAge >= 3000 : discoveryAge >= 60000) &&
+          !state.batchDiscoveryLoading) {
+        // Throttle attempts, not just successes: a failed R2 global scan must
+        // not be retried every 3 seconds under a database/memory incident.
+        state.batchDiscoveryStartedMs = now;
+        state.batchDiscoveryLoading = true;
+        const discoveryProfile = params.get("factory_profile") || "";
+        readFull().then(discovered => {
+          if (factoryProfileId() !== discoveryProfile) return;
+          const rebased = factoryBatchMergeDiscoveredActivity(state.batch, discovered);
+          renderFactoryBatchActivity(rebased);
+          document.dispatchEvent(new CustomEvent("factory:batch-status", { detail: rebased }));
+        }).catch(() => {
+          // Historical discovery failure is not a failed exact status read.
+        }).finally(() => { state.batchDiscoveryLoading = false; });
+      }
       // The API intentionally omits completed jobs from the active feed.
       // When a running batch disappears, refresh the authoritative Desk once,
       // without fetching terminal batch history or leaving stale Needs Eyes rows.
@@ -2028,10 +2778,15 @@
       state.batchActivityError = String(error?.message || error);
       // Keep the last verified counts and bars. A timed-out read is not
       // evidence that approvals stopped or that a batch disappeared.
-      updateFactoryBatchFreshness();
+      if (!state.batch && !state.submissionPreview) renderFactoryBatchActivity(null);
+      else updateFactoryBatchFreshness();
       return null;
     } finally {
       state.batchActivityLoading = false;
+      if (state.batchRefreshRequested) {
+        state.batchRefreshRequested = false;
+        Promise.resolve().then(() => refreshFactoryBatchActivity(true).catch(() => {}));
+      }
     }
   }
 
@@ -2086,11 +2841,13 @@
       }));
     };
     persistRemaining(planned);
+    archiveFactoryPending();
     setBatchSubmissionError(null);
     state.submittingBatch = true;
     state.submittingOutputIds = new Set(selectionIds);
     let acceptedOutputs = 0;
     let acceptedBatches = 0;
+    const failures = [];
     try {
       setStatus(`Submitting ${ready.length} outputs…`);
       updateFactoryBatchToolbar();
@@ -2106,22 +2863,43 @@
         });
         // One bounded foreground POST. A timeout or busy response moves the
         // saved envelope to background recovery, keeping other selections usable.
-        const batch = await submitPlan();
-        if (!batch.accepted) throw new Error("Approval queue did not acknowledge the batch.");
+        const recoveryKey = FACTORY_RECOVERY_PREFIX + plan.request_id;
+        let batch;
+        try {
+          batch = await submitPlan();
+          if (!batch.accepted) throw new Error("Approval queue did not acknowledge the batch.");
+          const actual = (batch.items || []).map(item => String(item.id)).sort();
+          if (JSON.stringify(actual) !== JSON.stringify(plan.ids.map(String).sort()))
+            throw new Error("Approval queue returned a different output set; verifying original request.");
+        } catch (error) {
+          const saved = JSON.parse(localStorage.getItem(recoveryKey) || "null");
+          if (!saved) throw error; // Do not send further requests without durable recovery.
+          saved.last_error = String(error.message || error);
+          saved.retry_blocked = [400, 401, 403, 409, 422].includes(Number(error.status));
+          saved.next_retry_ms = Date.now() + Math.max(15000, Number(error.retryAfterSeconds || 0) * 1000);
+          localStorage.setItem(recoveryKey, JSON.stringify(saved));
+          failures.push(plan.request_id + ": " + saved.last_error);
+          factoryMarkSubmissionUnconfirmed();
+          // Continue unrelated original plans. Never change the failing plan's
+          // request ID, selection or retry disposition.
+          continue;
+        }
         acceptedOutputs += chunk.length;
         acceptedBatches++;
         rememberFactoryAccepted(plan.ids);
         chunk.forEach((card) => state.selectedOutputs.delete(card.id));
         saveFactorySelection();
         if (state.desk) renderDesk(state.desk);
-        const remaining = planned.slice(index + 1);
-        persistRemaining(remaining);
+        localStorage.removeItem(recoveryKey);
         state.lastBatchProfile = "global";
         try { localStorage.setItem(FACTORY_LAST_BATCH_KEY, JSON.stringify({
           job_id: batch.job_id, profile_id: "global",
         })); } catch {}
         rememberFactoryGroupRequest(batch);
+        state.inspectedBatchKey = batch.job_id;
         renderFactoryBatchActivity(factoryBatchMergeAcceptedActivity(state.batch, batch));
+        refreshFactoryAcceptedReceipt(batch).catch(() => {});
+        refreshFactoryBatchActivity(true).catch(() => {});
         setStatus(batch.duplicate_prevented
           ? `These outputs were already submitted. Original batch restored; no duplicate created. ${acceptedOutputs} of ${ready.length} reconciled.`
           : batch.recovered_after_error
@@ -2130,8 +2908,12 @@
       }
       if (state.desk) renderDesk(state.desk);
       closeFactoryPreview();
-      setBatchSubmissionError(null);
-      setStatus(`All ${ready.length} outputs accepted as ${acceptedBatches} durable approval batch${acceptedBatches === 1 ? "" : "es"}. Server processing continues after leaving Factory.`);
+      if (failures.length) {
+        setBatchSubmissionError(`Confirmed ${acceptedOutputs} of ${ready.length} outputs accepted; ${ready.length - acceptedOutputs} not confirmed. ${failures.join(" | ")}`);
+      } else {
+        setBatchSubmissionError(null);
+        setStatus(`All ${ready.length} outputs accepted as ${acceptedBatches} durable approval batch${acceptedBatches === 1 ? "" : "es"}. Server processing continues after leaving Factory.`);
+      }
       refreshFactoryBatchActivity(true).catch(() => {});
       // Never wait for all approvals in the click handler.
     } catch (error) {
@@ -2145,6 +2927,7 @@
         saved.next_retry_ms = Date.now() + Math.max(15000, Number(error.retryAfterSeconds || 0) * 1000);
         localStorage.setItem(FACTORY_PENDING_REQUEST_KEY, JSON.stringify(saved));
       }
+      factoryMarkSubmissionUnconfirmed();
       setBatchSubmissionError(`Confirmed ${acceptedOutputs} of ${ready.length} outputs accepted; ${remaining} from this attempt are unconfirmed. ${error.message || error} Unconfirmed outputs are checked automatically in the background.`);
       await refreshFactoryBatchActivity();
     } finally {
@@ -2166,12 +2949,16 @@
     localStorage.setItem(FACTORY_WAITING_SELECTION_KEY, JSON.stringify([...submitIntent]));
     try { await refreshFactoryApprovalPolicy(); }
     catch (error) {
+      factoryDismissSubmissionPreview();
       setBatchSubmissionError("Submission saved; approval configuration will be checked automatically. " + (error.message || error));
       setStatus(state.batchSubmissionError, true);
       return;
     }
     if (state.submittingBatch) return;
-    if (state.batchApprovalsEnabled === false) { setStatus("Batch approvals are not enabled yet; individual approvals still work.", true); return; }
+    if (state.batchApprovalsEnabled === false) {
+      factoryDismissSubmissionPreview();
+      setStatus("Batch approvals are not enabled yet; individual approvals still work.", true); return;
+    }
     const selected = readyFactoryOutputs(true, true).filter(card => state.selectedOutputs.has(card.id)
       && (!requestedIds || requestedIds.includes(card.id)));
     const recovering = factoryRecoveringIds();
@@ -2189,6 +2976,7 @@
     localStorage.setItem(FACTORY_WAITING_SELECTION_KEY, JSON.stringify([...waiting]));
     const ready = selected.filter(card => !recovering.has(card.id)).map(withResolvedFactoryProfile);
     if (!ready.length) {
+      factoryDismissSubmissionPreview();
       updateFactoryBatchToolbar();
       setStatus(selected.length ? "Your submission is saved. Previously submitted outputs are being checked automatically; any not yet accepted will continue automatically." : "Select one or more review-ready outputs.");
       await reconcilePersistedFactoryPending(true);
@@ -2202,10 +2990,12 @@
     const limit = Math.max(1, Number(global ? state.batchGlobal.max_total : (state.batchRollout?.max_items || 100)));
     const missingProfile = profiles.some((id) => !/^rec[A-Za-z0-9]+$/.test(id));
     if (missingProfile) {
+      factoryDismissSubmissionPreview();
       setStatus("Some selected outputs are missing a Content Profile id, so multi-profile Submit Approvals cannot partition them safely. Refresh Factory, then reselect. Individual Approve still works.", true);
       return;
     }
     if (!global && profiles.length !== 1) {
+      factoryDismissSubmissionPreview();
       setStatus("Global multi-profile approvals are not enabled for this selection. Choose one city profile, or wait for Global Factory to load, then submit again.", true);
       return;
     }
@@ -2213,6 +3003,7 @@
       return submitFactoryGlobalApprovalBatches(ready);
     }
     if (ready.length > limit) {
+      factoryDismissSubmissionPreview();
       setStatus(`The current rollout permits at most ${limit} eligible outputs.`, true);
       return;
     }
@@ -2250,11 +3041,13 @@
       });
       if (!batch.accepted) throw new Error("Approval queue did not acknowledge the batch.");
       if (batch.already_running && !batch.already_submitted) {
+        factoryDismissSubmissionPreview();
         renderFactoryBatchActivity(batch);
         setStatus("A previous batch for this profile is still running. Selection is preserved; submit again after it completes.", true);
         return;
       }
       rememberFactoryAccepted(selectionIds);
+      rememberFactoryGroupRequest(batch);
       state.lastBatchProfile = profiles[0];
       try { localStorage.setItem(FACTORY_LAST_BATCH_KEY, JSON.stringify({ job_id: batch.job_id, profile_id: profiles[0] })); } catch {}
       try { localStorage.removeItem(FACTORY_PENDING_REQUEST_KEY); } catch {}
@@ -2262,10 +3055,14 @@
       saveFactorySelection();
       if (state.desk) renderDesk(state.desk);
       closeFactoryPreview();
-      renderFactoryBatchActivity(batch);
+      state.inspectedBatchKey = batch.job_id;
+      renderFactoryBatchActivity(factoryBatchMergeAcceptedActivity(state.batch, batch));
+      refreshFactoryAcceptedReceipt(batch).catch(() => {});
+      refreshFactoryBatchActivity(true).catch(() => {});
       setStatus(`Batch accepted for ${ready.length} outputs. Server processing continues after leaving Factory.`);
       // Never wait for all approvals in the click handler.
     } catch (error) {
+      factoryMarkSubmissionUnconfirmed();
       setStatus(`Batch submission not confirmed: ${error.message || error}. Check Activity before retrying.`, true);
       await refreshFactoryBatchActivity();
     } finally {
@@ -2278,6 +3075,44 @@
     }
   }
 
+  // Reuse only the existing durable group and its complete original identity set.
+  // Never create a new group from the remaining items or from browser selection.
+  function factoryPendingGroupResumePayload(batch) {
+    if (!batch?.group || batch.preview_only || !(Number(batch.pending_count) > 0) ||
+        !/^[A-Za-z0-9_-]{12,128}$/.test(String(batch.request_id || "")) ||
+        !Array.isArray(batch.items)) return null;
+    const ids = batch.items.map(item => item.id);
+    if (ids.length < 1 || ids.length > 20 || ids.length !== Number(batch.total) ||
+        new Set(ids).size !== ids.length || ids.some(id => !/^rec[A-Za-z0-9]+$/.test(String(id || "")))) return null;
+    return { action: "start_group", request_id: batch.request_id, record_ids: ids };
+  }
+
+  async function resumeFactoryPendingGroup(batch, payload, viewed) {
+    state.inspectedBatchKey = batch.job_id;
+    state.batchDetailsOpen = true;
+    state.submittingBatch = true;
+    state.retryBatchNotice = {job_id:batch.job_id,message:"Resuming the original approval request; completed approvals remain unchanged."};
+    renderFactoryBatchActivity(viewed);
+    updateFactoryBatchToolbar();
+    try {
+      const result = await fetchJson("/api/factory/approval-batches", {
+        method:"POST", body:JSON.stringify(payload),
+      });
+      if (result.accepted !== true || result.already_submitted !== true || result.request_id !== payload.request_id) {
+        throw new Error("Original batch resume was not confirmed");
+      }
+      state.retryBatchNotice = {job_id:batch.job_id,message:"Original batch resume accepted. Waiting for verified progress; no new approval group was created."};
+      setStatus(state.retryBatchNotice.message);
+    } catch (error) {
+      state.retryBatchNotice = {job_id:batch.job_id,message:"Resume not confirmed: " + (error.message || error) + ". Refresh Activity to check the original request."};
+      setStatus(state.retryBatchNotice.message,true);
+    } finally {
+      state.submittingBatch = false;
+      await refreshFactoryBatchActivity(true);
+      updateFactoryBatchToolbar();
+    }
+  }
+
   async function retryFactoryBatchFailures() {
     const viewed = state.completedOpen ? state.completedBatch : state.batch;
     const batches = Array.isArray(viewed?.batches) ? viewed.batches : (viewed?.job_id ? [viewed] : []);
@@ -2286,6 +3121,8 @@
     // must use that same visible batch, not the first active-snapshot row.
     const batch = selected || batches[0] || null;
     if (state.submittingBatch) return;
+    const resume = factoryPendingGroupResumePayload(batch);
+    if (resume) return resumeFactoryPendingGroup(batch, resume, viewed);
     if (!batch?.job_id || !batch.can_retry) {
       setStatus("Select the batch showing failed outputs, then retry. No approvals were resubmitted.", true);
       return;
@@ -2333,6 +3170,13 @@
   // instead of silently omitting the checkbox while leaving Approve active.
   function factoryBatchSelectionReason(card) {
     if (card?.kind !== "output") return "Only platform outputs can be batch approved.";
+    if (card.creative_qa_hold === true) {
+      return "Creative QA hold: " + (card.creative_qa_reason || "incorrect source imagery; publishing blocked");
+    }
+    if (typeof factoryActiveSubmissionIds === "function"
+        && factoryActiveSubmissionIds().has(String(card?.id || ""))) {
+      return "Previous approval request remains in flight or awaiting reconciliation. Check Active Approvals before retrying.";
+    }
     if (card.review_package_ready === false) {
       return "Review package incomplete: " + ((card.review_package_missing || []).join(", ") || card.review_package_reason || "required assets not verified");
     }
@@ -2372,6 +3216,7 @@
     const render = String(card?.render_status || "").trim().toLowerCase();
     const publish = String(card?.publish_status || "").trim().toLowerCase();
     return card?.kind === "output"
+      && card.creative_qa_hold !== true
       && card.do_not_publish === true
       && !card.held_review_decision
       && card.review_hold_active !== true
@@ -2394,7 +3239,8 @@
     const review = String(card?.review_status || "").trim().toLowerCase();
     const render = String(card?.render_status || "").trim().toLowerCase();
     const publish = String(card?.publish_status || "").trim().toLowerCase();
-    return card?.kind === "output" && card.do_not_publish === true
+    return card?.kind === "output" && card.creative_qa_hold !== true
+      && card.do_not_publish === true
       && !card.held_review_decision
       && card.review_hold_active !== true
       && output === "ready for review"
@@ -2414,6 +3260,7 @@
     const render = String(card?.render_status || "").trim().toLowerCase();
     const publish = String(card?.publish_status || "").trim().toLowerCase();
     return card?.kind === "output"
+      && card.creative_qa_hold !== true
       && card.do_not_publish === true
       && card.review_hold_active !== true
       && card.safety_hold_active !== true
@@ -2442,8 +3289,9 @@
     const batchReason = reviewActionOutput ? factoryBatchSelectionReason(card) : "";
     const reasonId = batchReason ? `factory-batch-reason-${card.id}` : "";
     if (card.kind === "output" && (reviewAllowed || reviewActionOutput)) {
+      if(card.review_resolve_available===true) actions.push(`<button type="button" class="primary-button" data-factory-review-resolve="${esc(card.id)}">Review &amp; Resolve</button>`);
       // Remediation outputs do not offer a disabled or unsafe approval action.
-      if (reviewAllowed || needsEyesOutput) {
+      if (reviewAllowed || (needsEyesOutput && card.review_resolve_available!==true)) {
         actions.push(`<button type="button" class="primary-button" data-factory-approve="${esc(card.id)}" ${reviewAllowed ? "" : `disabled title="${esc(batchReason || "Not yet eligible for approval")}"`}>Approve</button>`);
       }
       if(reviewActionOutput && card.review_hold_active===true && card.do_not_publish===true) {
@@ -2496,7 +3344,9 @@
       ? `<span class="factory-output-visual">${media}<small class="factory-output-visual-label">${hasSharedCover ? "Shared cover" : (thumb ? "Output image" : "Needs asset")}</small></span>`
       : media;
     const alert = card.stuck_kind || card.produce_error || "";
-    const stateLabel = card.meta_repair_required === true
+    const stateLabel = card.creative_qa_hold === true
+      ? "Creative correction required · Publishing held"
+      : card.meta_repair_required === true
       ? "Studio repair required · Publishing held"
       : card.protected_media_rework === true
       ? (card.recovery_source_inventory_verified === true
@@ -2523,6 +3373,11 @@
           ? `<span class="factory-output-heading">${outputVisual}<span class="factory-output-title-copy"><span class="factory-output-title-name">${esc(card.title || cardLabel(card))}</span>${card.output_id ? `<small class="factory-output-number">Output #${esc(card.output_id)}</small>` : ""}</span></span>`
           : `${titleMarkup}${card.output_id ? `<small class="factory-output-number">Output #${esc(card.output_id)}</small>` : ""}`}
         ${reviewActionOutput && batchReason ? `<span id="${esc(reasonId)}" class="factory-batch-unavailable" role="status"><strong>${card.review_hold_active===true ? "Publishing approval held:" : "Needs attention:"}</strong> ${esc(batchReason)}</span>` : ""}
+        ${card.creative_qa_hold === true
+          ? `<span class="factory-batch-unavailable factory-creative-qa" role="status"><strong>Creative QA: incorrect media · Publishing held</strong><br>
+              ${esc(card.creative_qa_reason || "Location/season or source image needs replacement and verification.")}
+              <small>Open this exact output for media correction. Prior approval or provisional schedule does not authorize publication. No automatic approval, retry, deletion or hold release.</small></span>`
+          : ""}
         ${card.meta_repair_required === true
           ? `<span class="factory-batch-unavailable factory-meta-repair" role="status"><strong>Studio repair required · ${esc(card.meta_repair_reason || "Recovery")}</strong> · Publishing held<br>
               ${esc(card.meta_repair_next_step || "Studio must diagnose and repair this output.")}
@@ -2680,10 +3535,14 @@
       bits.push(`${ready.length} publishing-approvable`);
       bits.push("Publishing safety hold");
     } else {
-      const heldForReview = (group.cards || []).filter(canRejectHeldOutput);
-      if (ready.length) bits.push(`${ready.length} ready`);
-      if (heldForReview.length) bits.push(`${heldForReview.length} ready for your review · publishing held`);
-      if (!ready.length && !heldForReview.length) bits.push("0 approvable · inspect hold or render status");
+      const needsResolve=(group.cards||[]).filter(c=>c.review_resolve_available===true);
+      const heldForReview=(group.cards||[]).filter(c=>!c.review_resolve_available&&canReviewHeldOutput(c));
+      const blocked=(group.cards||[]).filter(c=>c.candidate_gallery_review===true&&!c.review_resolve_available);
+      if(ready.length)bits.push(`${ready.length} ready to approve`);
+      if(needsResolve.length)bits.push(`${needsResolve.length} require Review & Resolve`);
+      if(heldForReview.length)bits.push(`${heldForReview.length} ready for held creative review`);
+      if(blocked.length)bits.push(`${blocked.length} Studio repair required`);
+      if(!ready.length)bits.push("0 approvable");
     }
     if (pendingLabel) bits.push(pendingLabel);
     const meta = bits.join(" · ");
@@ -3588,6 +4447,10 @@
         } finally { button.disabled = false; }
       });
     });
+    root.querySelectorAll("[data-factory-review-resolve]").forEach(button=>button.addEventListener("click",()=>{
+      const card=byId.get(button.getAttribute("data-factory-review-resolve"));
+      if(card?.review_resolve_available===true)openFactoryPreview(card,true);
+    }));
     root.querySelectorAll("[data-factory-preview]").forEach((button) => {
       button.addEventListener("click", () => {
         const card = byId.get(button.getAttribute("data-factory-preview"));
@@ -3971,6 +4834,11 @@
     // Display exactly the still-selectable review queue, excluding every
     // submitted output while durable Activity owns its progress and failures.
     const visibleNeedsEyes = factoryVisibleNeedsEyes(desk.lanes?.needs_eyes);
+    // Operators should see the very small actionable unheld review cohort
+    // before long publication-held preview queues, even with 12-group paging.
+    // Display order cannot grant approval or change the canonical Factory state.
+    visibleNeedsEyes.sort((a, b) => Number(factoryUnheldReviewCandidate(b))
+      - Number(factoryUnheldReviewCandidate(a)));
     const attentionCards = factoryReviewAttentionCards(desk.lanes?.needs_eyes);
     const manualCards = [...(desk.lanes?.manual || [])];
     const inManual = new Set(manualCards.map(card => String(card.id || "")));
@@ -4307,9 +5175,10 @@
     // If preflight definitively refuses the request, the finally block restores
     // the selectable rows. Accepted/uncertain batches remain hidden via the
     // durable pending, recovery, accepted and Activity fences.
-    const clicked = readyFactoryOutputs(true)
-      .filter(card => state.selectedOutputs.has(card.id))
-      .map(card => card.id);
+    const clickedCards = readyFactoryOutputs(true)
+      .filter(card => state.selectedOutputs.has(card.id));
+    const clicked = clickedCards.map(card => card.id);
+    factoryShowSubmissionPreview(clickedCards);
     for (const id of clicked) state.submissionIntentIds.add(id);
     if (clicked.length && state.desk) renderDesk(state.desk);
     submitFactoryBatchApprovals()
@@ -4380,6 +5249,7 @@
   // Populate the Factory filter as soon as this lightweight page module loads.
   // Waiting for /api/factory/desk makes an already-available profile list
   // appear empty while the much more expensive queue request is in flight.
+  renderFactoryBatchActivity(state.batch);
   syncFactoryFilterOptions();
   // The topbar may hydrate from /api/profiles after Factory opens. Observe
   // only its option list; never tie Factory's profile choices to Desk latency.

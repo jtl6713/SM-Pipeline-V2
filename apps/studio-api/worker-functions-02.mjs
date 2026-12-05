@@ -1,3 +1,13 @@
+import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
+import { runnerWorkerLease } from "./worker-shared-admission.mjs";
+import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
+import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
+import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
+import { verifiedAutomaticEzDraftInput, verifiedAutomaticEzDraftReceipt, automaticEzExistingDraftId, automaticEzMediaContext, automaticEzAiTarget, queueAcceptedAutomaticEz } from "./automatic-ez-intake.mjs";
+import { storyFirstAutomaticHandoffEnabled, queueApprovedStoryFirst } from "./story-first-automatic-handoff.mjs";
+import { readyProductionEnqueue, readyProductionRead } from "./ready-production-queue.mjs";
+import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
+import { claimItem4PollResume } from "./item4-poll-resume.mjs";
 import { readCommittedPromotionFanout } from "./production-promotion-readback.mjs";
 import { NYC_20261121_EXACT_HANDOFF, selectExactNycHandoffSlot, exactNycHandoffPreflight } from "./nyc-handoff-20261121.mjs";
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
@@ -45,6 +55,7 @@ import {
   listSupabaseIdeaLane,
   listSupabaseOpenProductionRequestsForIdea,
   listSupabaseRevisionOpenProductionRequests,
+  listSupabaseManualProductionRequests,
   syncAllProfilesPipelineToSupabase,
   syncProfilePipelineToSupabase,
   syncAirtableOutputRowToSupabase,
@@ -264,14 +275,15 @@ import {
   mergeAutonomousOccupied,
   parseAutonomousLastRun,
   pickAutonomousMusicAssetId,
-  pickNarrationVoiceFromProfiles,
+  resolveRequiredProfileNarrationVoice,
+  resolveProductionNarrationVoice,
   resolveAutonomousNarrationVoice,
   parseAutonomousPick,
   parseRssItemTitles,
   summarizeObservations,
   youtubePublishedAfterIso,
 } from "./autonomous-produce.mjs";
-import { selectLegacyIdeaListenerCandidates, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual } from "./idea-photo-wait.mjs";
+import { exploreIdeaNeedsApproval, selectLegacyIdeaListenerCandidates, ideaAutoListenContentType, ideaManagePhotoPauseActive, ideaProductionConfigFields, mergeIdeaProductionNotes, mergeProductionRequestNotes, parseIdeaMachineNotes, parseIdeaNotedMediaIds, productionNotesForPromotionHandoff, productionPhotoWaitAutoOff, productionPhotoWaitRejectedIds, shouldAttachPhotoWaitAssets, withIdeaManagePhotoPause, withoutIdeaManagePhotoPause, withProductionPhotoWaitManual } from "./idea-photo-wait.mjs";
 import { preserveProducerThreadOnEdit } from "./producer-conversation.mjs";
 import {
   STUDIO_PUBLISH_RECONCILE_SCHEDULE_FORMULA,
@@ -470,6 +482,7 @@ import {
   IDEA_PHOTO_WAIT_TYPES,
   PRODUCTION_REQUEST_OUTPUT_TABLE,
   ITEM4_MEDIA_PUBLIC_BASE,
+  ITEM4_LARGE_UPLOAD_PART_BYTES,
   ITEM4_RATIO_SPECS,
   ITEM4_MEDIA_ASSET_TABLE,
   STUDIO_OCCUPIED_LIST_LIMIT,
@@ -669,7 +682,7 @@ import {
   listLibraryBatchExistingNames,
   item4PreviewPendingRows,
   item4DrainPreviewCacheWorker,
-  phase6NarrationVoiceFromRequest,
+  phase6ResolveNarrationVoice,
   phase6MakeApiConfig,
   cadenceQueueHasWork,
   studioFirstLinkedId,
@@ -950,6 +963,12 @@ export async function item4PulseSmv1Python(env, recordId, maxRuns) {
       response.status,
       payload?.message || payload?.error || `Python SMV1 drain failed (${response.status})`
     );
+  }
+  if (response.status === 202 || payload?.status === "deferred") {
+    console.warn("smv1_drain_admission_deferred", { request_id: recordId,
+      reason: payload?.details?.reason === "governor_admission_deferred"
+        ? "governor_admission_deferred" : "runner_deferred" });
+    return [];
   }
   const processed = Number(payload?.details?.processed_count || 0);
   return processed > 0 ? [`python:smv1:${recordId}`] : [];
@@ -1271,11 +1290,17 @@ export function studioRenderAudioPreflight(row) {
   const voice = mode("Studio_Effective_Voiceover_Mode") === "yes";
   const music = mode("Studio_Effective_Background_Music_Mode") === "yes";
   if (voice) {
-    if (!String(f(row, "Voiceover_URL") || "").trim()) return "voiceover_missing";
+    const missingVoice = !String(f(row, "Voiceover_URL") || "").trim();
+    const story = [f(row, "Studio_Output_Type"), f(row, "Output_Type"), f(row, "Format")]
+      .some(v => /^story$/i.test(String(v || "").trim()));
+    // Only generated Story work may enter R4 to prepare its own narration.
+    // This is admission to preparation, not permission to render silently.
+    const prepareStory = missingVoice && story && String(f(row, "Output_Filename") || "").startsWith("studio-");
+    if (missingVoice && !prepareStory) return "voiceover_missing";
     const seconds = Number(f(row, "Voiceover_Duration_Seconds")
       || f(row, "Studio_Effective_Voiceover_Duration_Seconds") || 0);
     const frames = Number(f(row, "Render_Total_Frames") || 0);
-    if (!(seconds > 0) || !(frames > 0) || frames / 30 < seconds + 0.1)
+    if (!prepareStory && (!(seconds > 0) || !(frames > 0) || frames / 30 < seconds + 0.1))
       return "voiceover_exceeds_video";
   }
   if (music && !String(
@@ -1287,6 +1312,7 @@ export function studioRenderAudioPreflight(row) {
 /*__STUDIO_WORKER_END:studioRenderAudioPreflight__*/
 
 export async function studioAdmitRenderQueue(env, options = {}) {
+  if (windowsOutageProductionPaused()) return { admitted: false, reason: "windows_outage_paused", waiting: null, started: null };
   const controls = options.controls || await readOpsQueueControls(env);
   const candidates = await studioLoadRenderQueueCandidates(env, {
     limit: Number(options.limit || 80),
@@ -1871,27 +1897,36 @@ export async function item4DrainAllPendingWork(env, options = {}) {
   const started = Date.now();
   const requestIds = await item4ListPendingQueueRequestIds(env);
   const drained = [];
+  const deferred = [];
   for (const recordId of requestIds) {
     if (Date.now() - started >= maxMs) break;
-    const remaining = Math.max(4000, maxMs - (Date.now() - started));
-    const rows = await item4VariantQueueRows(env, recordId);
-    const outstanding = rows.filter(item4QueueRowIsOutstanding);
-    if (!outstanding.length) {
+    try {
+      const remaining = Math.max(4000, maxMs - (Date.now() - started));
+      const rows = await item4VariantQueueRows(env, recordId);
+      const outstanding = rows.filter(item4QueueRowIsOutstanding);
+      if (!outstanding.length) {
+        try { await item4ReconcileMasterAuthority(env, recordId); } catch {}
+        try { await item4ReconcileVariants(env, recordId); } catch {}
+        continue;
+      }
+      const executionIds = await item4DrainVariantWorker(
+        env,
+        recordId,
+        Math.min(20, outstanding.length + 2),
+        { maxMs: remaining }
+      );
       try { await item4ReconcileMasterAuthority(env, recordId); } catch {}
       try { await item4ReconcileVariants(env, recordId); } catch {}
-      continue;
+      const result = { record_id: recordId, outstanding: outstanding.length, executions: executionIds.length };
+      if (executionIds.length) drained.push(result);
+      else deferred.push({ ...result, reason: "no_execution_reported" });
+    } catch (error) {
+      // An individual request failure must not starve all later requests.
+      deferred.push({ record_id: recordId, reason: "drain_or_reconcile_error" });
+      console.warn("Item 4 scheduled drain deferred", recordId, error);
     }
-    const executionIds = await item4DrainVariantWorker(
-      env,
-      recordId,
-      Math.min(20, outstanding.length + 2),
-      { maxMs: remaining }
-    );
-    try { await item4ReconcileMasterAuthority(env, recordId); } catch {}
-    try { await item4ReconcileVariants(env, recordId); } catch {}
-    drained.push({ record_id: recordId, outstanding: outstanding.length, executions: executionIds.length });
   }
-  return { request_ids: requestIds, drained };
+  return { request_ids: requestIds, drained, deferred };
 }
 /*__STUDIO_WORKER_END:item4DrainAllPendingWork__*/
 
@@ -2600,6 +2635,7 @@ export async function getItem4Variants(request, env, url, authorization, ctx = n
   if (reconciled.status === "Preparing" && ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil((async () => {
       try {
+        if (!await claimItem4PollResume(env.STUDIO_MEDIA, recordId)) return;
         // Crop queue creation requires ALL masters to have Drive + Media Asset
         // authority. A failed original previously blocked every later crop,
         // while /variants polling only retried variants (not the missing master).
@@ -2947,6 +2983,9 @@ export async function getItem4WorkspaceStatus(request, env, url, authorization, 
     return respond(request, env, {
       ok: true,
       snapshot: true,
+      production_request_id: record.id,
+      multipart_part_size: ITEM4_LARGE_UPLOAD_PART_BYTES,
+      idea_id: Array.isArray(f(record,"Idea_Candidate")) && f(record,"Idea_Candidate").length === 1 ? f(record,"Idea_Candidate")[0] : null,
       state: f(record, "Studio_Item4_State") || "Draft",
       assets_status: f(record, "Studio_Master_Asset_Status") || "None",
       assets,
@@ -3061,6 +3100,7 @@ export async function getItem4WorkspaceStatus(request, env, url, authorization, 
       if (reconciled.status === "Preparing" && ctx && typeof ctx.waitUntil === "function") {
         ctx.waitUntil((async () => {
           try {
+            if (!await claimItem4PollResume(env.STUDIO_MEDIA, recordId)) return;
             await item4ResumePendingVariants(env, recordId, reconciled.record);
           } catch (error) {
             console.warn("Item 4 workspace variant resume deferred", error);
@@ -3403,12 +3443,17 @@ export function normalizeRequestedVoice(payload, voiceoverMode) {
 }
 /*__STUDIO_WORKER_END:normalizeRequestedVoice__*/
 
-export function requestedVoiceFromProductionRequest(record) {
+export function requestedVoiceFromProductionRequest(record, profile) {
   const mode = String(f(record, "Voiceover_Mode") || "").trim();
   if (mode !== "Yes") return { voice_id: null, voice_name: null, voice_choice: null };
-  const voiceId = String(f(record, "Voice_ID") || "").trim() || PHASE6_DEFAULT_VOICE_ID;
-  const voiceName = String(f(record, "Voice_Name") || "").trim()
-    || (voiceId === PHASE6_GEORGE_VOICE_ID ? "George" : voiceId === PHASE6_DEFAULT_VOICE_ID ? "Kate" : voiceId);
+  let resolved;
+  try {
+    resolved = resolveProductionNarrationVoice(f(record, "Voice_ID"), f(record, "Voice_Name"),
+      profile?.fields || profile, PHASE6_DEFAULT_VOICE_ID);
+  } catch (error) {
+    throw new HttpError(409, error.message);
+  }
+  const { voice_id: voiceId, voice_name: voiceName } = resolved;
   const lower = voiceName.toLowerCase();
   const voiceChoice = voiceId === PHASE6_GEORGE_VOICE_ID || lower === "george"
     ? "George"
@@ -3787,32 +3832,18 @@ export async function loadContentProfileRecord(env, authorization, profileId) {
 /*__STUDIO_WORKER_END:loadContentProfileRecord__*/
 
 export async function resolveDraftNarrationVoice(env, idea, authorization, fallback = {}, preferredProfileId = null) {
-  const fallbackId = String(fallback.voice_id || PHASE6_DEFAULT_VOICE_ID).trim() || PHASE6_DEFAULT_VOICE_ID;
-  const fallbackName = String(fallback.voice_name || "Kate").trim() || "Kate";
   const ideaProfileId = arrayOrEmpty(f(idea, "Content_Profile"))[0]
-    || arrayOrEmpty(f(idea, "Content Profiles"))[0]
-    || "";
-  const candidateIds = [...new Set([ideaProfileId, preferredProfileId].filter(Boolean))];
-  const profiles = [];
+    || arrayOrEmpty(f(idea, "Content Profiles"))[0] || "";
+  const profileId = ideaProfileId || preferredProfileId;
+  const record = profileId
+    ? await loadContentProfileRecord(env, authorization, profileId)
+    : await resolveWorkingContentProfile(env, authorization, null).catch(() => null);
+  if (!record || (profileId && record.id !== profileId))
+    throw new HttpError(409, "Content profile could not be resolved for narration");
   try {
-    for (const profileId of candidateIds) {
-      const record = await loadContentProfileRecord(env, authorization, profileId);
-      if (record) profiles.push(mapOperationsProfile(record));
-    }
-    const working = await resolveWorkingContentProfile(env, authorization, preferredProfileId || null).catch(() => null);
-    if (working && !profiles.some((row) => row.id === working.id)) {
-      profiles.push(mapOperationsProfile(working));
-    }
-    return pickNarrationVoiceFromProfiles(profiles, {
-      voice_id: fallbackId,
-      voice_name: fallbackName,
-    });
+    return resolveRequiredProfileNarrationVoice(record.fields || record);
   } catch (error) {
-    console.warn("draft narration voice profile lookup failed", idea?.id, error);
-    return pickNarrationVoiceFromProfiles(profiles, {
-      voice_id: fallbackId,
-      voice_name: fallbackName,
-    });
+    throw new HttpError(409, error.message);
   }
 }
 /*__STUDIO_WORKER_END:resolveDraftNarrationVoice__*/
@@ -3827,12 +3858,11 @@ export function isUnsetOrKateDefaultVoice(voiceId, { explicit = false } = {}) {
 export async function maybeHealDraftNarrationVoice(env, record, idea, authorization, preferredProfileId = null) {
   if (String(f(record, "Voiceover_Mode") || "Yes").trim() !== "Yes") return record;
   const storedId = String(f(record, "Voice_ID") || "").trim();
-  if (!isUnsetOrKateDefaultVoice(storedId)) return record;
   const narration = await resolveDraftNarrationVoice(env, idea, authorization, {
     voice_id: PHASE6_DEFAULT_VOICE_ID,
     voice_name: "Kate",
   }, preferredProfileId);
-  if (!narration.voice_id || narration.voice_id === storedId) return record;
+  if (narration.voice_id === storedId && narration.voice_name === String(f(record, "Voice_Name") || "").trim()) return record;
   try {
     return await item4UpdateRequestState(env, record.id, {
       Voice_ID: narration.voice_id,
@@ -3845,23 +3875,20 @@ export async function maybeHealDraftNarrationVoice(env, record, idea, authorizat
 }
 /*__STUDIO_WORKER_END:maybeHealDraftNarrationVoice__*/
 
-export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null } = {}) {
+export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false } = {}) {
   const now = new Date().toISOString();
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
   // picked a voice, so Admin profile defaults (Hank, etc.) still win.
-  const incomingVoiceId = String(input?.voice_id || defaults.voice_id || "").trim();
-  const explicitVoice = Boolean(input?.voice_explicit);
   if (
     String((input || defaults).voiceover_mode || "Yes").trim() === "Yes"
-    && isUnsetOrKateDefaultVoice(incomingVoiceId, { explicit: explicitVoice })
   ) {
     const narration = await resolveDraftNarrationVoice(env, idea, authorization, {
       voice_id: PHASE6_DEFAULT_VOICE_ID,
       voice_name: "Kate",
     }, preferredProfileId);
-    defaults.voice_id = narration.voice_id || PHASE6_DEFAULT_VOICE_ID;
-    defaults.voice_name = narration.voice_name || "Kate";
+    defaults.voice_id = narration.voice_id;
+    defaults.voice_name = narration.voice_name;
     if (input && typeof input === "object") {
       input = { ...input, voice_id: defaults.voice_id, voice_name: defaults.voice_name };
     }
@@ -3910,10 +3937,24 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
     ...productionRequestFields(cleaned, now),
   };
 
-  return airtableFetch(env, PRODUCTION_REQUEST_TABLE, "", {
+  const save = () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, "", {
     method: "POST",
     body: JSON.stringify({ fields, typecast: true }),
   });
+  if (!directModeLease || !scopedIdeaModeTransitionEnabled(env)) return save();
+  const token = crypto.randomUUID();
+  if (!(await runnerWorkerLease(env,"claim",idea.id,token)).admitted)
+    throw new HttpError(409,"Idea production admission is busy; refresh and retry");
+  try {
+    const current = await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
+    if (current?.id !== idea.id || isExplicitManualIdea(current) || f(current,"Candidate_Status") === "On Hold")
+      throw new HttpError(409,"Idea mode or hold changed; refresh before production");
+    if (!(await runnerWorkerLease(env,"renew",idea.id,token)).admitted)
+      throw new HttpError(409,"Idea production admission lease lost");
+    return await save();
+  } finally {
+    await runnerWorkerLease(env,"release",idea.id,token);
+  }
 }
 /*__STUDIO_WORKER_END:createDraftForIdea__*/
 
@@ -4036,6 +4077,59 @@ export async function ensureStoryFirstProductionMedia(env, requestRecord, valida
 }
 
 /*__STUDIO_WORKER_END:ensureStoryFirstProductionMedia__*/
+// Dedicated authoring approval; the caller owns the exact Idea lock.
+export async function approveStoryFirstAutomaticHandoff(request,env,url,authorization) {
+  if(!storyFirstAutomaticHandoffEnabled(env)||!env.STUDIO_MEDIA)
+    throw new HttpError(503,"Automatic storyboard handoff is not enabled");
+  const ideaId=ideaRecordIdFromPath(url);
+  let payload;try{payload=await request.json();}catch{throw new HttpError(400,"JSON required");}
+  if(!payload||Object.keys(payload).length!==1||payload.approve_storyboard!==true)
+    throw new HttpError(400,"Explicit saved storyboard approval required");
+  const idea=await loadAuthorizedIdea(env,ideaId,authorization);
+  try {
+    const receipt=await queueApprovedStoryFirst({
+      idea,
+      verifyStory:row=>verifiedStoryFirstProduction(env,row),
+      listRequests:id=>listSupabaseOpenProductionRequestsForIdea(env,id),
+      loadRequest:id=>loadAuthorizedProductionRequest(env,id,authorization),
+      createDraft:async(row,approved)=>{
+        const defaults=productionRequestDefaultsFromIdea(row);
+        const platforms=defaults.platforms.length?defaults.platforms:[...AUTONOMOUS_STANDARD_PLATFORMS];
+        const input=await cleanProductionRequestPayload({...defaults,
+          content_type:"Vertical Short Video",platforms,
+          video_duration_seconds:approved.story.target_seconds,
+          video_clip_count_mode:"Exact",video_clip_count_exact:approved.story.scenes.length,
+        },env);
+        return createDraftForIdea(env,row,authorization,input,{preferredProfileId:approved.story.profile_id});
+      },
+      verifyDraft:async(draft,approved)=>{
+        await ensureStoryFirstProductionMedia(env,draft,approved);
+        const saved=await loadAuthorizedProductionRequest(env,draft.id,authorization);
+        if(String(f(saved,"Studio_Master_Asset_Status")||"")!=="Ready"||
+           item4AssetManifest(saved).map(asset=>String(asset?.media_asset_record_id||"")).join(",")!==approved.ids.join(","))
+          throw new Error("Saved storyboard media is not ready in exact selected order");
+        return saved;
+      },
+      commitRequestApproval:async(draft,notes)=>{
+        await item4UpdateRequestState(env,draft.id,{Production_Notes:notes});
+        return loadAuthorizedProductionRequest(env,draft.id,authorization);
+      },
+      commitIdeaAcceptance:async(row)=>{
+        await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,row.id,{method:"PATCH",body:JSON.stringify({fields:{
+          Candidate_Status:"Approved",Approved_At:f(row,"Approved_At")||new Date().toISOString(),
+        },typecast:true})});
+        return loadAuthorizedIdea(env,row.id,authorization);
+      },
+      readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
+      enqueue:async(id,profileId)=>(await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId})).job,
+    });
+    return respond(request,env,{ok:true,...receipt},receipt.queued?202:200);
+  }catch(error){
+    if(error instanceof HttpError)throw error;
+    throw new HttpError(409,String(error?.message||"Storyboard handoff requires reconciliation"));
+  }
+}
+/*__STUDIO_WORKER_END:approveStoryFirstAutomaticHandoff__*/
 export async function getOrCreateProductionRequestForIdea(request, env, url, authorization, ctx = null) {
   const ideaRecordId = ideaRecordIdFromPath(url);
   const idea = await loadAuthorizedIdea(env, ideaRecordId, authorization);
@@ -4082,24 +4176,73 @@ export async function getOrCreateProductionRequestForIdea(request, env, url, aut
 }
 /*__STUDIO_WORKER_END:getOrCreateProductionRequestForIdea__*/
 
-export async function createProductionRequestFromBody(request, env, authorization, url, ctx = null) {
+export async function createProductionRequestFromBody(request, env, authorization, url, ctx = null, { automaticEzIntake = false, automaticEzAcceptId = null, dedicatedVibe = false } = {}) {
   let payload;
   try { payload = await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
+  if(automaticEzAcceptId) {
+    if(!payload||Object.keys(payload).length!==1||payload.accept_intake!==true)
+      throw new HttpError(400,"Explicit saved EZ intake acceptance required");
+    const draft=await loadAuthorizedProductionRequest(env,automaticEzAcceptId,authorization);
+    const ideaId=firstLinkedRecordId(f(draft,"Idea_Candidate"));
+    const idea=await loadAuthorizedIdea(env,ideaId,authorization);
+    const platforms=canonicalProductionPlatforms(f(draft,"Target_Platforms"));
+    const contentType=String(f(draft,"Master_Content_Type")||"").trim();
+    if(!platforms.length||!contentType)throw new HttpError(409,"Saved EZ destination settings are incomplete");
+    try {
+      const receipt=await queueAcceptedAutomaticEz({idea,draft,
+        listRequests:id=>listSupabaseOpenProductionRequestsForIdea(env,id),
+        commitDraft:async(row,notes)=>{
+          await item4UpdateRequestState(env,row.id,{Production_Notes:notes});
+          return loadAuthorizedProductionRequest(env,row.id,authorization);
+        },
+        commitIdea:async(row)=>{
+          await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,row.id,{method:"PATCH",body:JSON.stringify({fields:{
+            Candidate_Status:"Approved",Approved_At:f(row,"Approved_At")||new Date().toISOString(),
+            Production_Target_Platforms:platforms,Production_Content_Type:contentType,
+          },typecast:true})});
+          return loadAuthorizedIdea(env,row.id,authorization);
+        },
+        readJob:id=>readyProductionRead(env.STUDIO_MEDIA,id),
+        enqueue:async(id,profileId)=>(await readyProductionEnqueue(env.STUDIO_MEDIA,{ideaId:id,profileId})).job,
+      });
+      return respond(request,env,{ok:true,...receipt},202);
+    }catch(error){if(error instanceof HttpError)throw error;throw new HttpError(409,String(error?.message||"Automatic EZ acceptance needs reconciliation"));}
+  }
   const ideaRecordId = String(payload?.idea_record_id || "").trim();
   if (!/^rec[A-Za-z0-9]+$/.test(ideaRecordId)) throw new HttpError(400, "idea_record_id is required");
 
   let idea = await loadAuthorizedIdea(env, ideaRecordId, authorization);
+  if (dedicatedVibe && !verifiedVibeDraftInput(idea,payload))
+    throw new HttpError(409,"Dedicated Vibe Cut owner or configuration changed");
+  if (automaticEzIntake && !verifiedAutomaticEzDraftInput(idea,payload))
+    throw new HttpError(409,"Automatic EZ intake owner or configuration changed");
   if (promotionCompleted(idea)) throw new HttpError(409, "This idea has already been promoted");
   const preferredProfileId = requestedProfileId(url, payload);
+  if ((automaticEzIntake || dedicatedVibe) && preferredProfileId!==payload.content_profile_id)
+    throw new HttpError(409,"Automatic EZ intake profile mismatch");
   const approvedStory = String(f(idea, "Production_Config_Notes") || "").includes("[story-first.1]")
     ? await verifiedStoryFirstProduction(env, idea) : null;
-  const existing = await existingDraftForIdea(env, ideaRecordId, authorization, idea);
+  let existing;
+  if (automaticEzIntake || dedicatedVibe) {
+    let existingId;
+    try {
+      existingId=automaticEzExistingDraftId(await listSupabaseOpenProductionRequestsForIdea(env,ideaRecordId),idea);
+    } catch(error) { throw new HttpError(409,error?.message||"Automatic EZ draft ownership unverified"); }
+    existing=existingId ? await loadAuthorizedProductionRequest(env,existingId,authorization) : null;
+    if (existingId && existing?.id!==existingId) throw new HttpError(409,"Automatic EZ draft could not be read");
+  } else existing=await existingDraftForIdea(env, ideaRecordId, authorization, idea);
   if (existing) {
+    if (dedicatedVibe && !verifiedVibeDraftReceipt(existing,idea,payload))
+      throw new HttpError(409,"Existing Vibe Cut draft requires reconciliation before reuse");
+    if (automaticEzIntake && !verifiedAutomaticEzDraftReceipt(existing,idea,payload))
+      throw new HttpError(409,"Existing draft is not the verified automatic EZ intake; reconcile before retrying");
     const validatedExisting = approvedStory
       ? await ensureStoryFirstProductionMedia(env, existing, approvedStory) : existing;
     return respond(request, env, {
       ok: true,
       created: false,
+      ...(automaticEzIntake ? { automatic_ez_draft_verified: true } : {}),
+      ...(dedicatedVibe ? { dedicated_vibe_draft_verified: true } : {}),
       record: mapProductionRequestLight(validatedExisting),
       ...(approvedStory ? {
         storyboard_verified: true,
@@ -4109,8 +4252,8 @@ export async function createProductionRequestFromBody(request, env, authorizatio
     });
   }
 
-  const explicitVoice = Boolean(payload?.voice_explicit)
-    || (String(payload?.voice_id || "").trim() && String(payload.voice_id).trim() !== PHASE6_DEFAULT_VOICE_ID);
+  // Stored IDs and client booleans are not a durable owner authorization record.
+  const explicitVoice = false;
   const input = await cleanProductionRequestPayload(payload, env);
   if (!explicitVoice && String(input.voiceover_mode || "Yes").trim() === "Yes") {
     input.voice_id = "";
@@ -4145,6 +4288,18 @@ export async function createProductionRequestFromBody(request, env, authorizatio
     }
   }
   const created = await createDraftForIdea(env, idea, authorization, input, { preferredProfileId });
+  if (dedicatedVibe) {
+    const saved=await loadAuthorizedProductionRequest(env,created.id,authorization);
+    if (!verifiedVibeDraftReceipt(saved,idea,payload))throw new HttpError(409,"Vibe Cut draft receipt is unverified; reconcile before retrying");
+    return respond(request,env,{ok:true,created:true,dedicated_vibe_draft_verified:true,record:mapProductionRequestLight(saved)},201);
+  }
+  if (automaticEzIntake) {
+    const saved=await loadAuthorizedProductionRequest(env,created.id,authorization);
+    if (!verifiedAutomaticEzDraftReceipt(saved,idea,payload))
+      throw new HttpError(409,"Automatic EZ draft receipt is unverified; reconcile the saved Idea before retrying");
+    return respond(request,env,{ok:true,created:true,automatic_ez_draft_verified:true,
+      record:mapProductionRequestLight(saved)},201);
+  }
   const validatedCreated = approvedStory ? await ensureStoryFirstProductionMedia(env, created, approvedStory) : created;
   return respond(request, env, {
     ok: true,
@@ -4305,6 +4460,24 @@ export async function listProductionRequests(request, env, url, authorization) {
   const limit = clampLimit(url, 100, 100);
   const profile = await resolveWorkingContentProfile(env, authorization, requestedProfileId(url));
   const orgId = String(authorization?.organization?.record_id || "none");
+  if (productionModeRoutingEnabled(env)) {
+    // Ordinary editor list only. Do not use the broad cached list or
+    // post-limit mode filtering. A fresh canonical FK read keeps a stale
+    // manual card from surviving an authorized mode change.
+    const brands = arrayOrEmpty(f(profile, "Brand"))
+      .filter(id => membershipAllowsBrand(authorization, [id]));
+    const manual = await listSupabaseManualProductionRequests(env, {
+      profileId: profile.id, organizationId: orgId, brandIds: brands, limit,
+    });
+    return respond(request, env, {
+      ok: true, production_mode_scope: "manual",
+      records: manual.map(({record,ideaTitle}) => ({
+        ...mapProductionRequestSummary(record, ideaTitle),
+        production_mode: "manual", production_source: "idea",
+      })),
+      photo_watch_waiting_count: 0,
+    });
+  }
   const payload = await studioReadCoalesce(`production-requests:${orgId}:${profile.id}:${limit}`, 25000, async () => {
   const records = await listOpenProductionRequests(env, { limit });
   const profileBrandIds = new Set(arrayOrEmpty(f(profile, "Brand")));
@@ -5376,7 +5549,26 @@ export async function syncProductionRequestDirectivesToContentItem(env, requestR
     }
   }
 
-  const requestedVoice = requestedVoiceFromProductionRequest(requestRecord);
+  let narrationProfile = null;
+  if (String(f(requestRecord, "Voiceover_Mode") || "").trim() === "Yes") {
+    const contentProfileId = studioFirstLinkedId(f(existingContentItem, "Content_Profile"));
+    const requestProfileId = studioFirstLinkedId(f(requestRecord, "Content_Profile"));
+    if (!contentProfileId || (requestProfileId && requestProfileId !== contentProfileId))
+      throw new HttpError(409, "Content profile missing or mismatched; narration cannot be assigned");
+    narrationProfile = await airtableFetch(env, STUDIO_IDEA_PROFILE_TABLE_ID, contentProfileId);
+    if (narrationProfile?.id !== contentProfileId)
+      throw new HttpError(409, "Could not resolve the exact content profile for narration");
+  }
+  const requestedVoice = requestedVoiceFromProductionRequest(requestRecord, narrationProfile);
+  if (requestedVoice.voice_id) {
+    const priorVoice = String(f(existingContentItem, "Voice_ID") || "").trim();
+    if ((f(existingContentItem, "Voiceover_URL") || f(existingContentItem, "Voiceover_Google_Drive_File_ID"))
+      && priorVoice !== requestedVoice.voice_id && !Object.prototype.hasOwnProperty.call(fields, "Voiceover_URL"))
+      throw new HttpError(409, "Existing narration voice differs from the resolved profile voice; regenerate audio before rendering");
+    snapshot.voice_id = requestedVoice.voice_id;
+    snapshot.voice_name = requestedVoice.voice_name;
+    fields.Production_Request_Directives_JSON = JSON.stringify(snapshot);
+  }
   if (requestedVoice.voice_id) {
     fields.Voice_ID = requestedVoice.voice_id;
     fields.Voice_Name = requestedVoice.voice_name;
@@ -5558,7 +5750,7 @@ export function studioMusicFromMediaRecord(record) {
 }
 /*__STUDIO_WORKER_END:studioMusicFromMediaRecord__*/
 
-export async function preferredMusicForProductionRequestOutput(env, outputRow, requestRecord) {
+export async function preferredMusicForProductionRequestOutput(env, outputRow, requestRecord, { verifyDuration = false } = {}) {
   const overrideLinks = arrayOrEmpty(f(outputRow, "Selected_Music_Asset_Override"));
   const masterLinks = arrayOrEmpty(f(requestRecord, "Selected_Music_Asset"));
   const recordId = overrideLinks[0] || masterLinks[0] || null;
@@ -5566,7 +5758,27 @@ export async function preferredMusicForProductionRequestOutput(env, outputRow, r
   if (!recordId) return emptyStudioMusic();
 
   const media = await airtableFetch(env, env.AIRTABLE_MEDIA_TABLE_ID, recordId);
-  return studioMusicFromMediaRecord(media);
+  const music = studioMusicFromMediaRecord(media);
+  if (!verifyDuration || !music.url || music.duration_seconds > 0 || !music.google_drive_file_id) return music;
+  const runner = String(env.PIPELINE_RUNNER_URL || "").trim().replace(/\/+$/, "");
+  const secret = String(env.PIPELINE_RUNNER_SHARED_SECRET || "");
+  if (!runner || !secret) return music;
+  // One exact authenticated verification; the runner owns admission and CAS.
+  // No arbitrary media URLs or replacement music are submitted.
+  try {
+    const response = await fetch(runner + "/internal/music-duration/verify", {
+      method:"POST", headers:{"Content-Type":"application/json","X-Pipeline-Secret":secret},
+      body:JSON.stringify({record_id:recordId,google_drive_file_id:music.google_drive_file_id}),
+      signal:AbortSignal.timeout(60000),
+    });
+    const proof = await response.json().catch(()=>null);
+    if (!response.ok || proof?.ok !== true || proof.record_id !== recordId ||
+        proof.google_drive_file_id !== music.google_drive_file_id ||
+        !Number.isFinite(proof.duration_seconds) || proof.duration_seconds <= 0) return music;
+    return {...music,duration_seconds:proof.duration_seconds};
+  } catch {
+    return music; // retain the fail-closed duration gate
+  }
 }
 /*__STUDIO_WORKER_END:preferredMusicForProductionRequestOutput__*/
 
@@ -5614,7 +5826,7 @@ export async function resolveStudioRenderMusic(env, outputRow, requestRecord, ef
   const overrideLinks = arrayOrEmpty(f(outputRow, "Selected_Music_Asset_Override"));
   const masterLinks = arrayOrEmpty(f(requestRecord, "Selected_Music_Asset"));
   if (mode !== "yes" && !overrideLinks.length && !masterLinks.length) return emptyStudioMusic();
-  const preferred = await preferredMusicForProductionRequestOutput(env, outputRow, requestRecord);
+  const preferred = await preferredMusicForProductionRequestOutput(env, outputRow, requestRecord, {verifyDuration:mode === "yes"});
   if (preferred.url) return preferred;
   if (mode !== "yes") return preferred;
   return catalogFallbackMusic(env, { minDurationSeconds: Number(effective?.video_duration_seconds) || 0 });
@@ -5715,18 +5927,12 @@ export async function buildOutputWorkItemEffective(env, outputRow, requestRecord
   );
 
   const companionStory = String(f(outputRow, "Output_Type") || "").trim() === "Story";
-  const hasVoiceOverride = ["Yes", "No", "Use Profile Default"].includes(
-    String(f(outputRow, "Voiceover_Mode_Override") || "").trim()
-  );
-  const hasMusicOverride = ["Yes", "No", "Use Profile Default"].includes(
-    String(f(outputRow, "Background_Music_Mode_Override") || "").trim()
-  );
   const effective = {
     platform: String(f(outputRow, "Platform") || "").trim(),
     output_type: String(f(outputRow, "Output_Type") || "").trim(),
     route,
 
-    voiceover_mode: companionStory && !hasVoiceOverride ? "No" : resolvedOutputTriState(
+    voiceover_mode: resolvedOutputTriState(
       outputRow,
       "Voiceover_Mode_Override",
       requestRecord,
@@ -5734,7 +5940,7 @@ export async function buildOutputWorkItemEffective(env, outputRow, requestRecord
       profileDefaults.include_voiceover,
       f(parentContentItem, "Include_Voiceover")
     ),
-    background_music_mode: companionStory && !hasMusicOverride ? "Yes" : resolvedOutputTriState(
+    background_music_mode: resolvedOutputTriState(
       outputRow,
       "Background_Music_Mode_Override",
       requestRecord,
@@ -5861,6 +6067,11 @@ export async function buildOutputWorkItemEffective(env, outputRow, requestRecord
     scheduled_at: f(outputRow, "Scheduled_At") || null,
   };
 
+  // A companion Story gets a separately measured narration at R4.
+  if (companionStory) {
+    effective.voiceover_duration_seconds = 0;
+    effective.voiceover_tail_seconds = 0;
+  }
   // Exact original narration wins over an earlier 30s request plan. Keep all
   // six approved scenes, never cut off the end of spoken audio.
   if (effective.voiceover_mode === "Yes" && !companionStory) {
@@ -6191,7 +6402,7 @@ export async function item4GeneratePreProductionImageBytes(env, prompt, ratio) {
 }
 /*__STUDIO_WORKER_END:item4GeneratePreProductionImageBytes__*/
 
-export async function generateItem4PreProductionAiMaster(request, env, url, authorization, ctx = null) {
+export async function generateItem4PreProductionAiMaster(request, env, url, authorization, ctx = null, {automaticEzIntake=false}={}) {
   const recordId = productionRequestRecordIdFromPath(url);
   let record = await loadAuthorizedProductionRequest(env, recordId, authorization);
   const status = String(f(record, "Request_Status") || "Draft").trim();
@@ -6199,12 +6410,23 @@ export async function generateItem4PreProductionAiMaster(request, env, url, auth
     throw new HttpError(409, "AI images can only be generated while this request is editable");
   }
   const body = await request.json().catch(() => ({}));
-  const requestedTarget = Math.round(Number(body?.target_ai_count || 0));
+  let automaticTarget=null;
+  let automaticProfile=null;
+  if(automaticEzIntake) {
+    const ideaId=firstLinkedRecordId(f(record,"Idea_Candidate"));
+    const idea=ideaId?await loadAuthorizedIdea(env,ideaId,authorization):null;
+    const context=automaticEzMediaContext(record,idea);
+    automaticProfile=context?.profileId;
+    automaticTarget=context?automaticEzAiTarget(context.kind,record,body,automaticProfile):null;
+    if(!automaticTarget||[url.searchParams.get("profile"),url.searchParams.get("content_profile_id")].some(id=>id!=null&&id!==automaticProfile))
+      throw new HttpError(409,"AI generation must match the saved automatic EZ intake and profile");
+  }
+  const requestedTarget = automaticTarget || Math.round(Number(body?.target_ai_count || 0));
   const requestedAdd = Math.round(Number(body?.add_ai_count || 0));
   const promptGuidance = String(body?.prompt_guidance || "").trim().slice(0, 2000);
   // Prefer the profile the operator is currently on (UI selectedProfileId). Idea /
   // Content fallbacks only apply when the request body has no profile.
-  const preferredProfileId = requestedProfileId(url, body);
+  const preferredProfileId = automaticProfile || requestedProfileId(url, body);
   let productionProfile = null;
   if (/^rec[A-Za-z0-9]+$/.test(String(preferredProfileId || "").trim())) {
     productionProfile = await resolveWorkingContentProfile(env, authorization, preferredProfileId).catch(() => null);
@@ -6213,8 +6435,8 @@ export async function generateItem4PreProductionAiMaster(request, env, url, auth
     productionProfile = await item4ProductionProfileRecord(env, record, preferredProfileId)
       || await resolveWorkingContentProfile(env, authorization, preferredProfileId || null);
   }
-  if (!productionProfile?.id) {
-    throw new HttpError(409, "This Production Request does not have a Content Profile");
+  if (!productionProfile?.id || (automaticProfile && productionProfile.id!==automaticProfile)) {
+    throw new HttpError(409, "This Production Request does not have a verified Content Profile");
   }
   const explicitAiAdd = (Number.isFinite(requestedTarget) && requestedTarget > 0)
     || (Number.isFinite(requestedAdd) && requestedAdd > 0);
@@ -6349,7 +6571,18 @@ export async function generateItem4PreProductionAiMaster(request, env, url, auth
   // while this request is in flight. Re-read the manifest before committing.
   // A delete stamps ez-ai-auto=off; if an asset disappeared since this request
   // started, the delete wins and this generated image is discarded.
-  const latestBeforeAiCommit = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, recordId).catch(() => record);
+  const latestBeforeAiCommit = automaticEzIntake
+    ? await loadAuthorizedProductionRequest(env,recordId,authorization)
+    : await airtableFetch(env, PRODUCTION_REQUEST_TABLE, recordId).catch(() => record);
+  if(automaticEzIntake) {
+    const ideaId=firstLinkedRecordId(f(latestBeforeAiCommit,"Idea_Candidate"));
+    const idea=ideaId?await loadAuthorizedIdea(env,ideaId,authorization):null;
+    const context=automaticEzMediaContext(latestBeforeAiCommit,idea);
+    if(!context||context.profileId!==automaticProfile||
+       automaticEzAiTarget(context.kind,latestBeforeAiCommit,body,automaticProfile)!==automaticTarget||
+       JSON.stringify(item4AssetManifest(latestBeforeAiCommit))!==JSON.stringify(assets))
+      throw new HttpError(409,"Automatic EZ intake changed during AI generation; no generated asset was committed");
+  }
   const latestBeforeAiAssets = item4AssetManifest(latestBeforeAiCommit);
   const originalAssetIds = new Set(assets.map((asset) => String(asset?.id || "")).filter(Boolean));
   const latestAssetIds = new Set(latestBeforeAiAssets.map((asset) => String(asset?.id || "")).filter(Boolean));
@@ -6514,7 +6747,9 @@ export async function item4SeedAiCarouselSlides(env, parentId, requestRecord, ne
   const title = item4StudioThemeTitle(requestRecord, parentRecord)
     || String(f(requestRecord, "Production_Request_ID") || "Chicago").trim();
   const caption = String(f(requestRecord, "Requested_Caption") || "").trim();
-  const narration = phase6NarrationVoiceFromRequest(requestRecord, parentRecord);
+  const narration = String(f(requestRecord, "Voiceover_Mode") || "").trim() === "Yes"
+    ? await phase6ResolveNarrationVoice(env, {fields: {Content_Item: [parentId]}}, parentRecord)
+    : {voice_id: null, voice_name: null};
   const created = [];
   for (let i = 0; i < missing; i += 1) {
     const n = afterLive.length + created.length + 1;
@@ -7195,7 +7430,7 @@ export function item4StudioSourcePackageForOutput(requestRecord, outputRow, effe
     brand_text: brandText,
     music_url: String(effective?.music?.url || "").trim(),
     music_volume: String(effective?.music?.url || "").trim() ? STUDIO_DEFAULT_MUSIC_VOLUME : 0,
-    voiceover_url: item4StudioDirectiveYes(effective?.voiceover_mode)
+    voiceover_url: !storyTeaser && item4StudioDirectiveYes(effective?.voiceover_mode)
       ? String(f(parentContentItem, "Voiceover_URL") || "").trim()
       : "",
     render_total_frames: totalFrames,
@@ -7504,7 +7739,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     Output_Notes: [
       `Studio single-parent output seed. Production Request Output ${String(f(outputRow,"Production_Request_Output_ID")||outputRow.id)} is the per-platform execution authority.`,
       effective.output_type === "Story"
-        ? `Companion 10-second Story teaser from the first photo, slight zoom, music, no voiceover. After the matching ${effective.platform} main post is live, attach that post URL as the Story link.`
+        ? `Companion 10-second Story teaser from the first photo, slight zoom, independently timed audio per requested defaults. After the matching ${effective.platform} main post is live, attach that post URL as the Story link.`
         : "",
     ].filter(Boolean).join(" "),
     Asset_Need_Status: "Not Needed",
@@ -7561,8 +7796,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     Requested_Carousel_Slide_Count_Max: effective.carousel_slide_count_mode === "Target range" ? effective.carousel_slide_count_max : null,
     Studio_Effective_Carousel_Image_Mode: effective.carousel_image_mode,
     Preferred_Music_Media_Asset_ID: effective.music?.record_id || null,
-    // Companion Stories intentionally have no narration but MUST retain music.
-    // Only finished-video passthrough forbids a new soundtrack overlay.
+    // Respect per-output audio intent; finished-video passthrough keeps its separate policy.
     Preferred_Music_URL: studioIsFinishedPassthrough(requestRecord)
       ? null : (effective.music?.url || null),
     Music_URL: studioIsFinishedPassthrough(requestRecord)
@@ -7573,7 +7807,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       ? null : (effective.music?.record_id || null),
     Music_Volume: studioIsFinishedPassthrough(requestRecord)
       ? 0 : (effective.music?.url ? STUDIO_DEFAULT_MUSIC_VOLUME : 0),
-    Voiceover_URL: item4StudioDirectiveYes(effective.voiceover_mode)
+    Voiceover_URL: effective.output_type !== "Story" && item4StudioDirectiveYes(effective.voiceover_mode)
       ? (String(f(parentContentItem, "Voiceover_URL") || "").trim() || null)
       : null,
     ...(sourcePackage?.story_teaser ? {} : studioFinishedSeedOverlay(requestRecord, clips, nativeReady)),
@@ -10945,9 +11179,15 @@ export async function studioSweepSimilarAccountTimes(env, options = {}) {
 export async function restoreParentContentItemFromStudioUmbrella(env, parentContentItem) {
   const cleaned = String(f(parentContentItem,"Internal_Notes")||"")
     .split("\n").filter(line => !line.includes("Studio master/umbrella Content Item.")).join("\n").trim();
-  return airtableFetch(env, env.AIRTABLE_CONTENT_TABLE_ID, parentContentItem.id, {
-    method:"PATCH", body:JSON.stringify({fields:{Do_Not_Produce:false,Internal_Notes:cleaned||null},typecast:false})
+  const patch = {Do_Not_Produce:false,Internal_Notes:cleaned||null};
+  const receipt = await airtableFetch(env, env.AIRTABLE_CONTENT_TABLE_ID, parentContentItem.id, {
+    method:"PATCH", body:JSON.stringify({fields:patch,typecast:false})
   });
+  if (receipt?.id !== parentContentItem.id) throw new Error("Studio parent restore identity mismatch");
+  // Supabase-only writes echo the changed fields, not the complete row.
+  // Losing Include_Voiceover, Include_Background_Music and Content_Profile
+  // here falsely converts enabled defaults into silent output directives.
+  return {...parentContentItem, fields:{...parentContentItem.fields, ...patch, ...receipt.fields}};
 }
 /*__STUDIO_WORKER_END:restoreParentContentItemFromStudioUmbrella__*/
 
@@ -11026,6 +11266,13 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     wrapped.recoveryStage = "fanout_" + label;
     throw wrapped;
   };
+  // A preceding Supabase PATCH may have returned only changed fields.
+  // Read the exact authoritative request once before resolving output intent.
+  const requestId = requestRecord?.id;
+  if (!requestId) throw new Error("Studio fanout requires an exact production request");
+  requestRecord = await canonicalFanoutRead("request_directives",
+    () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId));
+  if (requestRecord?.id !== requestId) throw new Error("Studio fanout request identity mismatch");
   const onlyMissing = Boolean(options.onlyMissing);
   if (String(f(requestRecord, "Request_Status") || "").trim() === "Cancelled") return {enabled_output_count:0,routed_count:0,blocked_count:0,remaining:0,work_items:[],single_parent_mode:true,discarded_request:true};
   const limit = Number(options.limit);
@@ -11067,10 +11314,13 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
   if (String(f(parent, "Content_Status") || "").trim() === "Archived") return {enabled_output_count:outputRows.length,routed_count:0,blocked_count:candidates.length,remaining:0,work_items:[],single_parent_mode:true,discarded_archived_parent:true};
   const filledAssets = item4FillAiOverlayFallbacks(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), []), requestRecord, parent);
   if (JSON.stringify(filledAssets) !== JSON.stringify(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), []))) {
-    requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
+    const assetPatch = { Studio_Master_Assets_JSON: JSON.stringify(filledAssets) };
+    const receipt = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
       method: "PATCH",
-      body: JSON.stringify({ fields: { Studio_Master_Assets_JSON: JSON.stringify(filledAssets) }, typecast: false }),
+      body: JSON.stringify({ fields: assetPatch, typecast: false }),
     });
+    if (receipt?.id !== requestRecord.id) throw new Error("Studio fanout master asset identity mismatch");
+    requestRecord = {...requestRecord, fields:{...requestRecord.fields, ...assetPatch, ...receipt.fields}};
   }
   parent=await restoreParentContentItemFromStudioUmbrella(env,parent);
   const profileDefaults=await productionProfileDefaultsForParentContentItem(env,parent);
@@ -11348,10 +11598,10 @@ export function assertProductionRequestFanoutComplete(outputFanout) {
   if (enabled < 1) {
     throw new HttpError(409, "Promotion created the Content Item, but there are no enabled outputs to route into the Platform Pipeline.");
   }
-  if (blocked > 0 || remaining > 0 || (routed < 1 && !already)) {
+  if (blocked > 0 || remaining > 0 || (!already && routed !== enabled)) {
     throw new HttpError(
       409,
-      `Promotion created the Content Item, but Platform Output routing is incomplete (${routed}/${enabled} routed, ${blocked} blocked, ${remaining} remaining). The request is not complete and can be retried safely.`
+      `Platform Output routing is incomplete (${routed}/${enabled} routed, ${blocked} blocked, ${remaining} remaining). ${[...new Set((outputFanout?.work_items || []).flatMap(item => item.issues || []))].join(" ").slice(0,800)} Existing content is preserved; do not create a replacement request.`
     );
   }
 }
@@ -12374,7 +12624,9 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   }
 
   if (promotionCompleted(ideaRecord)) {
-    const finalized = await finalizeProductionRequestPromotion(env, requestRecordId, ideaRecord, ctx);
+    const finalized = await finalizeProductionRequestPromotion(
+      env, requestRecordId, ideaRecord, ctx, { recoveryHold: requestStatus !== "Promoted" }
+    );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
         ok: true,
@@ -12414,7 +12666,9 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     const autonomous = skipsProductionApprove(f(requestRecord, "Production_Notes"));
     ideaRecord = await waitForPromotionResult(env, ideaRecordId, autonomous ? 24 : 3, autonomous ? 1250 : 750);
     if (promotionCompleted(ideaRecord)) {
-      const finalized = await finalizeProductionRequestPromotion(env, requestRecordId, ideaRecord, ctx);
+      const finalized = await finalizeProductionRequestPromotion(
+        env, requestRecordId, ideaRecord, ctx, { recoveryHold: true }
+      );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
         ok: true,
@@ -12468,6 +12722,24 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   if (!title) throw new HttpError(409, "Idea title is required before promotion");
   if (!summary) throw new HttpError(409, "Idea summary is required by the existing I4 promotion gate");
 
+  // Validate explicit soundtrack identity before I3 creates a Content Item.
+  // A catalog URL alone does not establish a usable audio duration.
+  const plannedDestinations = (await outputRowsForProductionRequest(env, requestRecord.id))
+    .filter(row => Boolean(f(row, "Enabled")));
+  const checkedMusic = new Map();
+  for (const row of plannedDestinations) {
+    const mode = String(f(row, "Background_Music_Mode_Override") || "Inherit").trim();
+    if (mode === "No" || (mode === "Inherit" && String(f(requestRecord, "Background_Music_Mode") || "") !== "Yes")) continue;
+    const chosen = arrayOrEmpty(f(row, "Selected_Music_Asset_Override"))[0]
+      || arrayOrEmpty(f(requestRecord, "Selected_Music_Asset"))[0];
+    if (!chosen) continue; // existing catalog fallback and render checks remain authoritative
+    if (!checkedMusic.has(chosen)) checkedMusic.set(chosen,
+      await preferredMusicForProductionRequestOutput(env, row, requestRecord, {verifyDuration:true}));
+    const music = checkedMusic.get(chosen);
+    if (!music.url || !(music.duration_seconds > 0)) {
+      throw new HttpError(409, "Selected soundtrack is unavailable or its duration is not verified. Studio must verify the existing audio asset before creating the Content Item. Your saved photos, crops and settings are preserved.");
+    }
+  }
   const input = promotionInputFromProductionRequest(requestRecord);
 
   // Mark Submitted before firing I3. This creates an idempotency fence in Studio.
@@ -12477,30 +12749,47 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     Submitted_At: submittedAt,
   });
 
+  let promotionHandoff = null;
   try {
     const webhook = promotionWebhookUrl(env, ideaRecordId, input);
-    await fetchPromotionHandoff(env, webhook);
+    promotionHandoff = await fetchPromotionHandoff(env, webhook, requestRecordId);
   } catch (error) {
-    // The I3 request itself did not complete. Return to Draft so the user can
-    // safely correct/retry rather than leaving a false Submitted state.
-    try {
-      requestRecord = await updateProductionRequestPromotionState(env, requestRecordId, {
-        Request_Status: "Draft",
-        Submitted_At: null,
-      });
-    } catch {}
-    throw error;
+    // A 5xx can happen AFTER I3/I4 committed a Content Item. Never reset that
+    // transaction to Draft or repeat it just because the HTTP response failed.
+    const persistedIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaRecordId).catch(() => null);
+    if (persistedIdea && promotionCompleted(persistedIdea)) {
+      ideaRecord = persistedIdea;
+      promotionHandoff = { recoveryHold: true };
+    } else {
+      const candidateStatus = String(f(persistedIdea || {}, "Candidate_Status") || "");
+      // Exact explicit runner fence rejection cannot have started I3 writes.
+      const neverStarted = candidateStatus === "Generated" &&
+        String(error?.message || "").includes("runner_recovery_read_only");
+      if (neverStarted) {
+        try {
+          requestRecord = await updateProductionRequestPromotionState(env, requestRecordId, {
+            Request_Status: "Draft", Submitted_At: null,
+          });
+        } catch {}
+        throw new HttpError(503, "The production approval service is temporarily gated. Your saved platform choices and crops are intact.");
+      }
+      // Ambiguous or partial I3 transaction: keep Submitted, don't fabricate
+      // failure or rerun I3; subsequent read-only checks show the real state.
+      throw new HttpError(503, "Approval handoff is not yet verified. This request remains Submitted; check approval status to reconcile the result safely.");
+    }
   }
 
   const autonomousSubmit = skipsProductionApprove(f(requestRecord, "Production_Notes"));
-  ideaRecord = await waitForPromotionResult(
+  if (!promotionCompleted(ideaRecord)) ideaRecord = await waitForPromotionResult(
     env,
     ideaRecordId,
     autonomousSubmit ? 24 : 3,
     autonomousSubmit ? 1250 : 750
   );
   if (promotionCompleted(ideaRecord)) {
-    const finalized = await finalizeProductionRequestPromotion(env, requestRecordId, ideaRecord, ctx);
+    const finalized = await finalizeProductionRequestPromotion(
+      env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true }
+    );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
         ok: true,
@@ -12696,13 +12985,21 @@ export function promotionWebhookUrl(env, recordId, input) {
 }
 /*__STUDIO_WORKER_END:promotionWebhookUrl__*/
 
-export async function fetchPromotionHandoff(env, webhook) {
+export async function fetchPromotionHandoff(env, webhook, requestRecordId) {
   const extra = Object.fromEntries(webhook.searchParams.entries());
   extra.trigger_i4 = true;
+  // This is an authenticated Worker-derived request owner, never a browser
+  // supplied Idea id. Recovery I3 verifies that exact Supabase relationship.
+  extra.production_request_record_id = requestRecordId;
   const { response, payload } = await item4PulsePipelineStage(env, "i3", { extra }, "I3");
   if (!response.ok || payload?.status === "error") {
-    throw new HttpError(502, payload?.message || `Python I3 returned HTTP ${response.status}`);
+    throw new HttpError(502, payload?.message || payload?.error || `Python I3 returned HTTP ${response.status}`);
   }
+  const i4 = payload?.details?.run?.i4 || {};
+  if (!/^rec[A-Za-z0-9]{14}$/.test(String(i4.content_item_id || ""))) {
+    throw new HttpError(503, "I3 did not confirm an I4 Content Item. Approval remains Submitted for readback.");
+  }
+  return { recoveryHold: payload?.recovery_approval_hold === true, contentItemId: i4.content_item_id };
 }
 /*__STUDIO_WORKER_END:fetchPromotionHandoff__*/
 
@@ -12732,6 +13029,12 @@ export async function promoteIdeaViaI3I4(request, env, url, authorization) {
 
   const recordId = ideaRecordIdFromPath(url);
   const record = await loadAuthorizedIdea(env, recordId, authorization);
+
+  if (Object.prototype.hasOwnProperty.call(payload, "automatic_photo_wait_existing")) {
+    try {
+      assertAutomaticPhotoWaitExisting(env, authorization, record, payload.automatic_photo_wait_existing, payload);
+    } catch (error) { throw new HttpError(409, error?.message || "Invalid automatic existing-Idea photo wait"); }
+  }
 
   if (promotionCompleted(record)) {
     return respond(request, env, {
@@ -12777,6 +13080,7 @@ export async function promoteIdeaViaI3I4(request, env, url, authorization) {
     }
     return approveIdeaAndWaitForPhotos(request, env, record, input, authorization);
   }
+  if (isExplicitManualIdea(record)) throw new HttpError(409, "Manual Production requires intermediate review and approval");
   if (!summary) throw new HttpError(409, "Idea summary is required by the existing I4 promotion gate; add a summary before promoting");
   const webhook = promotionWebhookUrl(env, recordId, input);
   try {
@@ -13134,6 +13438,12 @@ export async function autoListenOpenPhotoIdeas(env, { limit = 12, initializeOnly
       // media, opened Production, or placed a hold after discovery.
       const live = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id);
       const liveStatus = String(f(live, "Candidate_Status") || "").trim();
+      // Explore is an editorial-only generation choice. Never silently
+      // start an asset search or production handoff before approval.
+      if (exploreIdeaNeedsApproval({
+        sourcingMode: f(live, "Asset_Sourcing_Mode"),
+        candidateStatus: liveStatus,
+      })) continue;
       if (String(f(live, "Studio_Photo_Wait_Status") || "").trim()
           || liveStatus === "On Hold" || liveStatus === "Rejected"
           || liveStatus === "Promoted"
@@ -13798,6 +14108,7 @@ export async function acceptScriptedShortRoute(request, env, authorization, ctx 
         Candidate_Title: title,
         Idea_Summary: creativeBrief,
         Candidate_Status: "Approved",
+        ...newIdeaProductionCapture(env, "script_a_short"),
         Batch_Date: new Date().toISOString().slice(0, 10),
         Content_Profile: [profile.id],
         Production_Content_Type: "Vertical Short Video",

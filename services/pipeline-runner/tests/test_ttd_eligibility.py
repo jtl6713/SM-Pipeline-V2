@@ -71,7 +71,7 @@ def test_ttd0_gates():
 
 def test_ttd_retry_backoff_and_attempt_ceiling():
     future = (datetime.now(timezone.utc) + timedelta(minutes=25)).isoformat()
-    for stage in ("TTD0_ASSETS", "TTD0_ROUTE"):
+    for stage in ("TTD0_ASSETS", "TTD0_VIDEO_ASSET"):
         base = dict(
             Platform="TikTok", Auto_Publish_Enabled=True,
             TikTok_Draft_Status="Retry Pending", Publish_Error_Stage=stage,
@@ -389,3 +389,22 @@ def test_render_clip_photo_urls_preserves_stamped_order():
         "https://media.chicagoshining.com/a.jpg",
         "https://media.chicagoshining.com/b.jpg",
     ]
+
+
+def test_legacy_route_failure_never_retries_on_timer():
+    for attempt in (0, 1, 4, 5, 701):
+        record = _record(
+            Platform="TikTok", Auto_Publish_Enabled=True,
+            TikTok_Draft_Status="Retry Pending", Publish_Error_Stage="TTD0_ROUTE",
+            Publish_Attempt_Count=attempt, Publish_Retry_Eligible=True,
+        )
+        assert ttd0_eligibility_reason(record) == "tiktok_asset_repair_required"
+        # Even repaired metadata is not itself authority to replay a draft.
+        record["fields"].update(
+            Image_Output_Selected=True, Image_Publish_Mode="TikTok Draft",
+            Asset_Aspect_Family="9:16", TikTok_Draft_Type="Photo Carousel",
+        )
+        assert ttd0_eligibility_reason(record) == "tiktok_asset_repair_required"
+        record["fields"]["TikTok_Draft_Status"] = "Ready for Assets"
+        assert ttd0_eligibility_reason(record) is None
+        assert record["fields"]["Publish_Attempt_Count"] == attempt

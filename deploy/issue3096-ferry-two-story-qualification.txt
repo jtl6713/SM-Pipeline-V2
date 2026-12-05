@@ -1,0 +1,1 @@
+2026-12-05 UTC #3971 protected worker deployment succeeded and original caption SQL applied; fresh exact original media qualification for 5727/5730 only. Main slot dependency must remain guarded. No schedule/provider writes.

@@ -1,0 +1,120 @@
+name: Issue 3466 direct due TikTok draft and email recovery
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue3466-direct-due-draft-recovery.yml'
+      - 'repair/scripts/issue3466-direct-due-draft-recovery.ps1'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue3466-direct-due-draft-recovery.yml'
+      - 'repair/scripts/issue3466-direct-due-draft-recovery.ps1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('issue3466-direct-ci-{0}', github.event.pull_request.number) || 'issue3466-direct-due-tiktok-draft' }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate recovery script syntax
+        shell: powershell
+        run: |
+          $tokens=$null; $errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location) 'repair/scripts/issue3466-direct-due-draft-recovery.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count){$errors | ForEach-Object { Write-Error $_.Message }; exit 1}
+          $fn=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'NormalizeRows'},$true)
+          if(-not $fn){throw 'normalizer_missing'}
+          . ([scriptblock]::Create($fn.Extent.Text))
+          $a=[pscustomobject]@{output_number=1};$b=[pscustomobject]@{output_number=2}
+          $nested=,@($a,$b)
+          foreach($shape in @(@{input=@($a,$b);count=2},@{input=$nested;count=2},@{input=,@($a);count=1},@{input=$null;count=0})){
+            $rows=@(NormalizeRows $shape.input)
+            if($rows.Count -ne $shape.count){throw 'row_normalization_failed'}
+            foreach($row in $rows){if($row.output_number -isnot [int]){throw 'nested_row_not_normalized'}}
+          }
+  due-drafts:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate existing Ops control
+        shell: bash
+        run: |
+          set -euo pipefail
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 20 -o /tmp/ops-catalog.json -w '%{http_code}' \
+              -H "Authorization: Bearer $candidate" 'https://ops.chicagoshining.com/api/catalog' || true)
+            if [[ "$code" == '200' ]] && jq -e '.ok==true' /tmp/ops-catalog.json >/dev/null; then
+              echo "::add-mask::$candidate"
+              echo "RECOVERY_OPS_TOKEN=$candidate" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done
+          echo "exact_tt3466_ops_auth=FAILED"
+          exit 1
+
+      - name: Run existing draft-only stages on due approved TikTok outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib
+          source=pathlib.Path('repair/scripts/issue3466-direct-due-draft-recovery.ps1')
+          commit=os.environ['GITHUB_SHA']
+          assert len(commit)==40 and all(c in '0123456789abcdef' for c in commit)
+          digest=hashlib.sha256(source.read_bytes()).hexdigest()
+          url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{commit}/{source.as_posix()}'
+          cmd="$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';"
+          cmd+="$script=Join-Path $env:TEMP 'issue3466-direct-due-draft-recovery.ps1';"
+          cmd+=f"Invoke-WebRequest -Uri '{url}' -Method Get -OutFile $script -UseBasicParsing -TimeoutSec 55;"
+          cmd+=f"if((Get-FileHash -LiteralPath $script -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'immutable_source_mismatch'}};"
+          cmd+="try{& $script;if(-not $?){throw 'direct_recovery_failed'}}finally{Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue}"
+          assert len(cmd)<8000
+          pathlib.Path('/tmp/exact-tt3466.json').write_text(json.dumps({'command':cmd,'confirm':True}))
+          PY
+          admitted=false
+          for attempt in $(seq 1 120); do
+            code=$(curl -sS --max-time 30 -o /tmp/ops-start.json -w '%{http_code}' \
+              -X POST 'https://ops.chicagoshining.com/api/shell' \
+              -H "Authorization: Bearer $RECOVERY_OPS_TOKEN" -H 'Content-Type: application/json' \
+              --data-binary @/tmp/exact-tt3466.json || true)
+            if [[ "$code" == '200' || "$code" == '202' ]]; then
+              admitted=true
+              break
+            fi
+            # A confirmed 409 means no job was accepted. Never retry an ambiguous response.
+            if [[ "$code" != '409' ]] || ! jq -e '.ok==false and (.error|startswith("Another Ops job is still running"))' /tmp/ops-start.json >/dev/null; then
+              echo "exact_tt3466_ops_submit_http=$code"; exit 2
+            fi
+            echo "exact_tt3466_ops_busy_attempt=$attempt"
+            sleep 10
+          done
+          if [[ "$admitted" != 'true' ]]; then echo 'exact_tt3466_ops_busy_deadline'; exit 2; fi
+          job=$(jq -er '.job.id // .jobId' /tmp/ops-start.json)
+          for n in $(seq 1 650); do
+            curl -fsS --max-time 30 -H "Authorization: Bearer $RECOVERY_OPS_TOKEN" \
+                "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/ops-status.json
+            status=$(jq -r '.job.status // empty' /tmp/ops-status.json)
+            if [[ "$status" == 'ok' ]]; then
+              jq -r '.job.log // ""' /tmp/ops-status.json | grep '^exact_tt3466_' || true
+              exit 0
+            elif [[ "$status" == 'failed' ]]; then
+              jq -r '.job.log // ""' /tmp/ops-status.json | grep -E 'exact_tt3466_|Exception|error|failed' | tail -25 || true
+              exit 3
+            fi
+            sleep 4
+          done
+          echo 'exact_tt3466_ops_job_not_verified'; exit 4

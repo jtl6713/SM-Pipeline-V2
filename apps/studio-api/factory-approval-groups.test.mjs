@@ -4,9 +4,9 @@ import {
   FACTORY_GROUP_PREFIX, factoryApprovalGroupPlan, factoryApprovalGroupBuild,
   factoryApprovalGroupEnqueue, factoryApprovalGroupRead, factoryApprovalGroupResume,
   factoryApprovalGroupStatus, factoryApprovalGroupRetryFailures,
-  factoryApprovalGroupList, factoryApprovalGroupCronScan,
+  factoryApprovalGroupList, factoryApprovalGroupCronScan, factoryApprovalGroupCanReuseForNewSubmission,
 } from "./factory-approval-groups.mjs";
-import {factoryBatchRead, factoryBatchDrain, factoryBatchCounts, factoryBatchMarkExceptionRouted} from "./factory-approval-queue.mjs";
+import {factoryBatchRead, factoryBatchDrain, factoryBatchCounts, factoryBatchMarkExceptionRouted, factoryBatchLockKey} from "./factory-approval-queue.mjs";
 
 class FakeR2 {
   constructor() {this.objects=new Map();this.version=0;this.rejectOnce=false;}
@@ -274,7 +274,9 @@ test("active history scans hundreds of terminal groups with bounded parallel rea
   }
   const originalGet = bucket.get.bind(bucket);
   let current = 0, peak = 0, gets = 0;
+  const claimReads = [];
   bucket.get = async key => {
+    if (key.includes("/locks/")) claimReads.push(key);
     current++; gets++; peak = Math.max(peak, current);
     await new Promise(resolve => setImmediate(resolve));
     try { return await originalGet(key); } finally { current--; }
@@ -282,7 +284,8 @@ test("active history scans hundreds of terminal groups with bounded parallel rea
   const live = await factoryApprovalGroupList(bucket, { mode: "active", maxScan: 1000 });
   assert.deepEqual(live.groups.map(row => row.request_id), ["history_latency_0179"]);
   assert.equal(live.scanned, 180);
-  assert.equal(gets, 360);
+  assert.equal(gets, 361, "one extra read for the sole pending group claim snapshot");
+  assert.deepEqual(claimReads, [factoryBatchLockKey(chi)], "never read claims for terminal groups");
   assert.equal(peak, 6, "history work overlaps but never starts unbounded storage calls");
 });
 
@@ -308,4 +311,74 @@ test("Factory group cron cursor inspects every parent, with no silent 50-to-12 s
   assert.match(worker, /const parentInspectionBudget = 12/);
   assert.match(worker, /maxScan: parentInspectionBudget/);
   assert.match(worker, /inspectedGroups >= parentInspectionBudget/);
+});
+
+test("#2618: global Factory submission actor survives parent to child and R2 resume", async () => {
+  const bucket = new FakeR2();
+  const actor = "recAuthUser123456";
+  const first = await factoryApprovalGroupEnqueue(bucket, {
+    ...opts, submittedBy:actor,
+  });
+  const parent = await factoryApprovalGroupRead(bucket,opts.requestId);
+  assert.equal(parent.submitted_by,actor);
+  for (const child of parent.children) {
+    const job = await factoryBatchRead(bucket,child.profile_id,child.request_id);
+    assert.equal(job.submitted_by,actor);
+  }
+  const restarted = await factoryApprovalGroupResume(bucket,opts.requestId);
+  assert.ok(restarted);
+  const after = await factoryApprovalGroupRead(bucket,opts.requestId);
+  assert.equal(after.submitted_by,actor);
+  const legacy = await factoryApprovalGroupBuild(opts);
+  assert.equal(legacy.submitted_by,null);
+});
+
+
+test("#2915 new approval must never attach to a terminal historical group",()=>{
+  const records=outputs.slice(0,2).map(row=>({...row,requires_current_approval:true}));
+  const prior={status:"completed",pending_count:0,items:records.map((row,i)=>({...row,status:i?"approved":"failed"}))};
+  assert.equal(factoryApprovalGroupCanReuseForNewSubmission(prior,records,{canonical:true}),false);
+  assert.equal(factoryApprovalGroupCanReuseForNewSubmission({...prior,status:"failed"},records,{canonical:true}),false);
+  const live={status:"running",pending_count:1,items:[{...records[0],status:"pending"},{...records[1],status:"approved"}]};
+  assert.equal(factoryApprovalGroupCanReuseForNewSubmission(live,records,{canonical:true}),false,"reopened terminal member needs current approval");
+  assert.equal(factoryApprovalGroupCanReuseForNewSubmission(live,[records[0],{...records[1],requires_current_approval:false}],{canonical:true}),true);
+  assert.equal(factoryApprovalGroupCanReuseForNewSubmission({...live,items:[{...records[0],status:"pending"},{...records[1],status:"pending"}]},records,{canonical:true}),true);
+  assert.equal(factoryApprovalGroupCanReuseForNewSubmission({...live,items:[{...records[0],status:"pending"},{...records[1],profile_id:chi,status:"pending"}]},records,{canonical:true}),false);
+});
+
+test("#2959 submission observations are durable without extra writes and survive resume",async()=>{
+  const bucket=new FakeR2();
+  const requestId="factory_2959_submission_observed";
+  const base=Date.now()-2000;
+  const iso=ms=>new Date(base+ms).toISOString();
+  const submissionTiming={route_entered_at:iso(0),preflight_finished_at:iso(300),claims_reserved_at:iso(500)};
+  const baseline=new FakeR2();
+  await factoryApprovalGroupEnqueue(baseline,{...opts,requestId});
+  const result=await factoryApprovalGroupEnqueue(bucket,{...opts,requestId,submissionTiming});
+  assert.equal(bucket.version,baseline.version,"no extra R2 writes for instrumentation");
+  assert.equal(result.submission_timing.route_preflight_ms,300);
+  assert.equal(result.submission_timing.output_claims_ms,200);
+  assert.ok(result.submission_timing.route_to_children_durable_ms>=500);
+  const before=(await factoryApprovalGroupRead(bucket,requestId)).submission_timing;
+  const duplicate=await factoryApprovalGroupEnqueue(bucket,{...opts,requestId,
+    submissionTiming:{route_entered_at:iso(600),preflight_finished_at:iso(700),claims_reserved_at:iso(800)}});
+  assert.equal(duplicate.already_submitted,true);
+  assert.deepEqual((await factoryApprovalGroupRead(bucket,requestId)).submission_timing,before);
+  assert.equal((await factoryApprovalGroupStatus(baseline,requestId)).submission_timing,null);
+  const malformed=await factoryApprovalGroupBuild({...opts,submissionTiming:{...submissionTiming,preflight_finished_at:iso(-1)}});
+  assert.equal(malformed.submission_timing,undefined);
+});
+
+test("authenticated creative review snapshot survives durable parent enqueue and resume",async()=>{
+  const store=new FakeR2();
+  const creative_review={revision_sha256:"a".repeat(64),warnings:["Story planned 300 frames, rendered 900 frames"]};
+  const records=[{...outputs[0],creative_review},outputs[1]];
+  await factoryApprovalGroupEnqueue(store,{...opts,records,submittedBy:"recActor123456789"});
+  const first=await factoryApprovalGroupRead(store,opts.requestId);
+  assert.deepEqual(first.records.find(r=>r.id===outputs[0].id).creative_review,creative_review);
+  assert.deepEqual(first.children.find(c=>c.profile_id===chi).records[0].creative_review,creative_review);
+  assert.equal(first.records.find(r=>r.id===outputs[1].id).creative_review,undefined);
+  await factoryApprovalGroupResume(store,opts.requestId);
+  const resumed=await factoryApprovalGroupRead(store,opts.requestId);
+  assert.deepEqual(resumed.records.find(r=>r.id===outputs[0].id).creative_review,creative_review);
 });

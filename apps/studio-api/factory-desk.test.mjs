@@ -1,3 +1,4 @@
+import "./factory-native-inventory-2890.test.mjs";
 import { combineHomeContributions, homeOutputContribution, homeIdeaContribution } from "./profile-summary-classification.mjs";
 import { readStudioWorkerSource } from "./worker-source-reader.mjs";
 import test from "node:test";
@@ -13,6 +14,7 @@ import {
   classifyFactoryLane,
   emptyFactoryDeskControls,
   factoryCardFromRow,
+  factorySavedR5PublicPreview,
   normalizeFactoryDeskControls,
   partitionFactoryLanes,
   pinFactoryNeedsAssets,
@@ -558,8 +560,130 @@ test("held but unreviewed RFR media enters Needs Eyes with explicit release opti
   assert.match(ui, /data-factory-release-approval/);
   assert.match(ui, /action: "release_for_approval"/);
   assert.match(server, /withOutputApprovalLock\(env\.STUDIO_MEDIA, id, async \(\) =>/);
-  assert.match(server, /factoryApprovalHoldReleaseEligibility\(current, readiness\)/);
+  const release = await readFile(path.join(here, "factory-hold-release.mjs"), "utf8");
+  assert.match(server, /releaseFactoryHoldInSupabase\(env, id, scoped\)/);
+  assert.match(release, /factoryApprovalHoldReleaseEligibility\(current, readiness\)/);
+  assert.match(release, /auto_publish_enabled:false/);
   assert.match(server, /Auto_Publish_Enabled: false/);
   assert.match(server, /requireAnyPermission\(authorization, \["publishing_control", "tenant_admin"\]\)/);
   assert.match(server, /refresh_required: true/);
+});
+
+
+test("Factory supplies only exact same-output R5 MP4 fallback, never a private revision or gallery cover", () => {
+  const id = "rec94S2G7FU5HdExh";
+  const mp4 = "https://media.chicagoshining.com/studio/previews/rec94S2G7FU5HdExh/jobs/job-20261122225847-a3db3877.mp4";
+  const row = {
+    id, kind: "output", output_number: 11153, output_status: "Ready for Review",
+    render_status: "Rendered", review_hold_active: false, do_not_publish: true,
+    auto_publish_enabled: false, studio_preview_url: mp4,
+  };
+  assert.equal(factorySavedR5PublicPreview(row), mp4);
+  const card = factoryCardFromRow(row);
+  assert.equal(card.public_preview_url, mp4);
+  assert.equal(card.preview_url, `/api/factory/outputs/${id}/preview`);
+  // A single failed proxy may fall back only to that exact saved public R5
+  // object. Never to another output, off-host path, a URL with query, or HTML.
+  for (const url of [
+    "https://evil.example/studio/previews/rec94S2G7FU5HdExh/jobs/job-20261122225847-a3db3877.mp4",
+    mp4.replace(id, "recpWHfw74GxcybAA"),
+    mp4 + "?token=unsafe",
+    mp4.replace(".mp4", ".jpg"),
+    mp4.replace("/jobs/job-", "/job-"),
+    mp4.replace("https:", "http:"),
+  ]) assert.equal(factorySavedR5PublicPreview({ ...row, studio_preview_url: url }), null);
+  for (const changes of [
+    { kind: "request" }, { output_status: "In Production" },
+    { render_status: "Rendering" }, { review_hold_active: true },
+    { protected_media_rework: true }, { meta_repair_required: true },
+  ]) assert.equal(factorySavedR5PublicPreview({ ...row, ...changes }), null);
+});
+
+test("Factory ops queue actually carries the exact saved R5 preview URL into card construction", async () => {
+  const worker = await readFile(path.join(here, "worker-functions-04.mjs"), "utf8");
+  assert.match(worker, /studio_preview_url: f\(record, "Studio_Preview_URL"\) \|\| null/);
+});
+
+test("issue #2371: three stale Needs Assets pins cannot hide the image siblings of visible NYC #10858", () => {
+  const rows = [
+    ["recO494MDnQ1Tk51b",10855,"Instagram","Native Photo Route"],
+    ["recWIWOrdflmqyxKW",10856,"Facebook","Native Photo Route"],
+    ["rec8I104V9gQmiOxf",10857,"TikTok","Native Photo Route"],
+    ["recrmu0sv44I7J2Ks",10858,"YouTube","Rendered"],
+  ].map(([id,output_id,platform,render_status])=>({
+    id,kind:"output",output_id,platform,render_status,
+    content_id:2221,content_item_id:"reclHHAP4oFodMt91",
+    profile_id:"recgtK8Z7eNADNtVy",
+    studio_state:"Ready for Review",output_status:"Ready for Review",
+    review_status:"Review Sent",publish_status:"Not Ready",
+    do_not_publish:false,auto_publish_enabled:false,
+    review_package_ready:true,
+    thumbnail_url:"https://media.chicagoshining.com/studio/previews/nyc.jpg",
+  }));
+  const controls={
+    needs_assets: rows.slice(0,3).map(({id})=>({id,kind:"output",title:"Historic missing native image"})),
+  };
+  const part=partitionFactoryLanes(rows,controls);
+  assert.deepEqual(part.lanes.needs_eyes.map(r=>r.output_id),[10855,10856,10857,10858]);
+  assert.equal(part.summary.needs_eyes,4);
+  assert.equal(part.summary.needs_assets_pile,0);
+  assert.equal(part.lanes.needs_eyes.every(r=>r.do_not_publish===false),true);
+  // The R2 pin history is untouched; only the read-only lane claim changes.
+  assert.equal(controls.needs_assets.length,3);
+});
+
+test("incomplete pinned media stays in Needs Assets and gains no final approval",()=>{
+  const needsRepair={
+    id:"recO494MDnQ1Tk51b",kind:"output",output_id:10855,
+    studio_state:"Ready for Review",output_status:"Ready for Review",
+    render_status:"Native Photo Route",review_status:"Review Sent",
+    review_package_ready:false,do_not_publish:true,auto_publish_enabled:false,
+  };
+  const controls={needs_assets:[{id:needsRepair.id,kind:"output",title:"Review package missing"}]};
+  const part=partitionFactoryLanes([needsRepair],controls);
+  assert.equal(part.summary.needs_assets_pile,1);
+  assert.equal(part.summary.needs_eyes,0);
+  assert.equal(part.lanes.needs_assets[0].do_not_publish,true);
+});
+
+test("#2371 Factory cards carry exact Not Ready publishing status for NYC gallery review history recovery", async () => {
+  // Reproduces authenticated Factory response before this fix: all three
+  // cards were in Needs Eyes, but only #10858 appeared in the browser because
+  // #10855/#10856 had historical approval submission receipts.
+  const input = [10855,10856,10858].map((output_id)=>({
+    id: output_id===10855 ? "recO494MDnQ1Tk51b" :
+        output_id===10856 ? "recWIWOrdflmqyxKW" : "recrmu0sv44I7J2Ks",
+    output_id, kind:"output", content_id:2221,
+    content_item_id:"reclHHAP4oFodMt91",
+    profile_id:"recgtK8Z7eNADNtVy",
+    studio_state:output_id===10858 ? "Ready for Review" : "Scheduling approval ready · Media verified",
+    output_status:"Ready for Review",review_status:"Review Sent",
+    render_status:output_id===10858 ? "Rendered" : "Native Photo Route",
+    publish_status:"Not Ready",do_not_publish:false,
+    auto_publish_enabled:false,review_package_ready:true,
+    scheduled_post_date:null,studio_scheduled_at:null,
+    published_at:null,platform_post_url:null,
+    thumbnail_url:"https://media.chicagoshining.com/studio/previews/example.jpg",
+  }));
+  const cards=partitionFactoryLanes(input).lanes.needs_eyes;
+  assert.deepEqual(cards.map(card=>card.output_id),[10855,10856,10858]);
+  assert.ok(cards.every(card=>card.publish_status==="Not Ready"),
+    "Factory cards must not drop canonical Publish_Status into null");
+  const ui=await readFile(path.join(here,"../studio-web/assets/factory-desk.js"),"utf8");
+  const start=ui.indexOf("function factoryUnheldReviewCandidate(card)");
+  const end=ui.indexOf("\n  }",start);
+  assert.ok(start>=0 && end>start);
+  const candidate=runInNewContext("(" + ui.slice(start,end+4) + ")");
+  assert.equal(candidate(cards[0]),true,
+    "previously submitted Instagram gallery must be visible for new review");
+  assert.equal(candidate(cards[1]),true,
+    "previously submitted Facebook photo set must be visible for new review");
+  assert.equal(candidate({...cards[0],publish_status:null}),false,
+    "confirm missing projection was the actual exclusion condition");
+  assert.equal(candidate({...cards[1],publish_status:"Scheduled"}),false,
+    "a scheduled output must never re-enter Needs Eyes from a stale receipt");
+  assert.equal(candidate({...cards[1],do_not_publish:true}),false,
+    "publishing hold stays authoritative");
+  assert.equal(candidate({...cards[0],review_package_ready:false}),false,
+    "incomplete creative media cannot masquerade as approval ready");
 });

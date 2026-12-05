@@ -29,6 +29,7 @@ from supabase_pipeline import (
     CONTENT_PATCH_COLUMNS,
     OUTPUT_JSON_COLUMNS,
     OUTPUT_PATCH_COLUMNS,
+    media_duration_seconds,
     _rest,
     studio_phase6_write_source,
     studio_write_source,
@@ -36,6 +37,19 @@ from supabase_pipeline import (
 )
 
 logger = logging.getLogger("pipeline-runner.supabase-reads")
+
+# Rendering Review kept Airtable-shaped JSON records.  The archive is retired,
+# so these four durable workflow tables use the same compatibility shape while
+# Supabase remains the only read authority.
+_REVIEW_TABLES = {
+    "tblHX3UdoNszkoquG": "rendering_review_sessions",
+    "tblUkZB6SMtf9Ib6I": "rendering_review_jobs",
+    "tbl7wPOAE26o2coMU": "rendering_review_attempts",
+    "tblalFXUJyYg5PBrz": "rendering_review_plans",
+    "tbl5sq9xBrF6bgPph": "native_gallery_jobs",
+    "tbl8tuxw838DQiGKo": "rendering_review_messages",
+    "tblbnKA0Cb2Mnlg5r": "rendering_review_requirements",
+}
 
 # An empty Supabase list for these tables is the answer. Output and Content
 # writes already commit to Supabase, and both copies are ahead of the frozen
@@ -52,6 +66,7 @@ FALLBACK_STOPPED_TABLES: frozenset[str] = frozenset({
     CAROUSEL_SLIDES_TABLE,
     SOURCE_CANDIDATES_TABLE,
     IDEA_BATCHES_TABLE,
+    *_REVIEW_TABLES.keys(),
 })
 
 # Legacy R4 expects these Airtable-named fields. Render package details are
@@ -62,6 +77,7 @@ _OUTPUT_FIELDS = {
     "Do_Not_Publish": "do_not_publish",
     "Output_Filename": "output_filename",
     "Render_Total_Frames": "render_total_frames",
+    "Publish_Hold_Reason": "publish_hold_reason",
 }
 _CONTENT_FIELDS = dict(CONTENT_PATCH_COLUMNS)
 _REQUEST_FIELDS = {
@@ -119,6 +135,8 @@ def _columns_for(table_id: str) -> dict[str, str]:
 
 
 def _supabase_table(table_id: str) -> str:
+    if table_id in _REVIEW_TABLES:
+        return _REVIEW_TABLES[table_id]
     if table_id == PLATFORM_OUTPUTS_TABLE:
         return "platform_outputs"
     if table_id == CONTENT_ITEMS_TABLE:
@@ -324,6 +342,42 @@ def try_list_supabase_records(
         return stored_settings
     if runner_table_read_source(settings, table_id) != "supabase":
         return None
+    if table_id in _REVIEW_TABLES:
+        # The ledger is Supabase-only and may contain thousands of archived
+        # attempts. Never ignore a caller's Job_ID, Retry_Count, lease fence,
+        # or output predicate while taking the first ten rows: that can hide
+        # valid work or incorrectly present attempted work as queue candidates.
+        # Unrecognized Airtable formulas fail closed, with no archive fallback.
+        if view or sort_field:
+            return None
+        query_filter = None
+        if formula:
+            query_filter = formula_to_postgrest_filter(table_id, formula)
+            if query_filter is None:
+                return None
+        limit = max(1, min(int(max_records or 10), 100))
+        table = _supabase_table(table_id)
+        path = (
+            f"{table}?select=airtable_record_id,fields,created_at"
+            f"&order=created_at.asc&limit={limit}"
+        )
+        path = attach_formula_filter(path, query_filter)
+        try:
+            payload = _rest(settings or {}, path, "GET")
+        except Exception as error:
+            logger.warning("supabase review queue read failed for %s: %s", table_id, error)
+            return None
+        records = [
+            shaped for row in (payload if isinstance(payload, list) else [])
+            if isinstance(row, dict) and (shaped := _record_from_row(row, table_id))
+        ]
+        if fields:
+            records = [
+                {"id": row["id"], "createdTime": row.get("createdTime"),
+                 "fields": {key: value for key, value in row["fields"].items() if key in fields}}
+                for row in records
+            ]
+        return records
     # Unknown views and views that use an Airtable formula field stay on Airtable.
     # A snapshotted view filter is combined with an allowlisted formula.
     # Carousel slide lists already encode readiness in the formula (PO_Output_ID
@@ -414,6 +468,8 @@ def try_list_supabase_records(
 
 
 def _list_select(table_id: str) -> str:
+    if table_id in _REVIEW_TABLES:
+        return "airtable_record_id,fields,created_at"
     columns = _columns_for(table_id)
     base = ",".join(["airtable_record_id", *dict.fromkeys(columns.values())])
     if table_id == PLATFORM_OUTPUTS_TABLE:
@@ -468,6 +524,15 @@ def _linked(row: dict, key: str) -> str:
 
 
 def _record_from_row(row: dict, table_id: str) -> dict | None:
+    if table_id in _REVIEW_TABLES:
+        record_id = str(row.get("airtable_record_id") or "").strip()
+        fields = row.get("fields") if isinstance(row.get("fields"), dict) else None
+        if not record_id or fields is None:
+            return None
+        shaped = {"id": record_id, "fields": dict(fields)}
+        if row.get("created_at"):
+            shaped["createdTime"] = row.get("created_at")
+        return shaped
     if table_id == PLATFORM_OUTPUTS_TABLE:
         bag = row.get("error_messages") if isinstance(row.get("error_messages"), dict) else {}
         columns = _OUTPUT_FIELDS
@@ -570,6 +635,12 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
         # Library densify lives in metadata (no content_profile_id FK column).
         # A3 requires Content_Profile; without this map every classify skips.
         meta = bag if isinstance(bag, dict) else {}
+        # The generic metadata overlay has snake_case names; expose the
+        # canonical compatibility field only when the source receipt matches.
+        shaped["fields"].pop("Duration_Seconds", None)
+        duration = media_duration_seconds(row)
+        if duration is not None:
+            shaped["fields"]["Duration_Seconds"] = duration
         profile_id = str(meta.get("content_profile_airtable_id") or "").strip()
         if profile_id.startswith("rec") and "Content_Profile" not in shaped["fields"]:
             shaped["fields"]["Content_Profile"] = [profile_id]
@@ -579,10 +650,19 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Asset_Description"] = meta.get("asset_description")
         if meta.get("studio_transfer_id") and "Studio_Transfer_ID" not in shaped["fields"]:
             shaped["fields"]["Studio_Transfer_ID"] = meta.get("studio_transfer_id")
+        for key, metadata_key in (("Artifact_Lifecycle", "artifact_lifecycle_v1"), ("A3_Frame_Provenance", "a3_frame_provenance_v1")):
+            if isinstance(meta.get(metadata_key), dict):
+                shaped["fields"][key] = meta[metadata_key]
         if meta.get("google_drive_url") and "Google Drive URL" not in shaped["fields"]:
             shaped["fields"]["Google Drive URL"] = meta.get("google_drive_url")
         if meta.get("classification_status") is not None and "Classification_Status" not in shaped["fields"]:
             shaped["fields"]["Classification_Status"] = meta.get("classification_status")
+        if isinstance(meta.get("classification_reconciliation_audit"), dict):
+            shaped["fields"]["Classification_Reconciliation_Audit"] = meta["classification_reconciliation_audit"]
+        if meta.get("classification_recovery_attempt") is not None:
+            shaped["fields"]["Classification_Recovery_Attempt"] = meta["classification_recovery_attempt"]
+        if meta.get("classification_execution_state") is not None:
+            shaped["fields"]["Classification_Execution_State"] = meta["classification_execution_state"]
         if meta.get("drive_access_status") is not None and "Drive_Access_Status" not in shaped["fields"]:
             shaped["fields"]["Drive_Access_Status"] = meta.get("drive_access_status")
         if meta.get("raw_source_eligibility") is not None and "Raw_Source_Eligibility" not in shaped["fields"]:
@@ -591,6 +671,8 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Exclusion_Reasons"] = meta.get("exclusion_reasons")
         if meta.get("potential_match_notes") is not None and "Potential_Match_Notes" not in shaped["fields"]:
             shaped["fields"]["Potential_Match_Notes"] = meta.get("potential_match_notes")
+        if isinstance(meta.get("existing_overlay_override"), dict):
+            shaped["fields"]["Existing_Overlay_Override"] = meta["existing_overlay_override"]
         if meta.get("search_keywords") is not None and "Search_Keywords" not in shaped["fields"]:
             shaped["fields"]["Search_Keywords"] = meta.get("search_keywords")
         if meta.get("ai_tags") is not None and "AI_Tags" not in shaped["fields"]:
@@ -613,10 +695,17 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Manual_Classification_JSON"] = meta.get("manual_classification_json")
         if meta.get("manual_classification_audit") is not None and "Manual_Classification_Audit" not in shaped["fields"]:
             shaped["fields"]["Manual_Classification_Audit"] = meta.get("manual_classification_audit")
+        if meta.get("intake_source_drive_id"):
+            shaped["fields"]["Intake_Source_Drive_ID"] = meta["intake_source_drive_id"]
+        if meta.get("intake_batch_id") is not None:
+            shaped["fields"]["Intake_Batch_ID"] = meta["intake_batch_id"]
         if meta.get("intake_date") is not None and "Intake_Date" not in shaped["fields"]:
             shaped["fields"]["Intake_Date"] = meta.get("intake_date")
-    elif table_id == SOURCE_CANDIDATES_TABLE and row.get("status") is not None:
-        shaped["fields"]["Candidate_Status"] = row.get("status")
+    elif table_id == SOURCE_CANDIDATES_TABLE:
+        from production_mode_guard import project_typed_idea_mode
+        project_typed_idea_mode(row, shaped["fields"])
+        if row.get("status") is not None:
+            shaped["fields"]["Candidate_Status"] = row.get("status")
     elif table_id == CONTENT_PROFILES_TABLE:
         if row.get("profile_name") is not None:
             shaped["fields"]["Profile_Name"] = row.get("profile_name")
