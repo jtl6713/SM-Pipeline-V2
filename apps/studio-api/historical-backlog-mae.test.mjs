@@ -3,7 +3,7 @@ import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-v
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,preduePriorReservation} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation} from "./historical-backlog-mae.mjs";
 import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives,shouldDrainExpiredProofs} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
@@ -549,4 +549,24 @@ test("expired proof archive gets alternating recovery ticks even when future boo
  assert.equal(shouldDrainExpiredProofs([overdue,future],expired,100,at),false);
  assert.equal(shouldDrainExpiredProofs([],expired,101,at),true);
  assert.equal(shouldDrainExpiredProofs([future],[],100,at),false);
+});
+
+test("exact legacy FB sentinel plans only after positive original media evidence; preserve other cooldowns and active provider operations",()=>{
+ const r=fixture();delete r.error_messages[HISTORICAL_PROOF];
+ Object.assign(r,{output_number:3694,airtable_record_id:"rec7ZzKmKkikllcKY",platform:"Facebook",platform_output_type:"Facebook Reel",studio_output_type:"Reel",publish_status:"Ready to Publish",youtube_scheduled_publish_at:null,publish_next_retry_at:"2099-01-01T00:00:00Z"});
+ Object.assign(r.error_messages,{Backlog_Prep_20261120_Prior_Retry_At:"",Studio_Publish_Dispatch_Note:"overdue-rescue: skipped: missing_slideshow_public_url",FB_Slideshow_Status:"Video Ready",FB_Slideshow_Public_URL:r.publish_asset_url,
+ Studio_Overdue_Provider_Lane_V2_20261120:{lane:"prior_dispatch_no_exact_remote_id",new_upload_authorized:false,provider_visibility_proven:false},
+ Studio_Overdue_Evidence_Audit_20261120:{category:"prior_dispatch_without_confirmed_remote_publication",provider_verification:"NOT VERIFIED",automatic_provider_retry_authorized:false}});
+ const proof={version:"3096-historical-qualification-v1",authorization_comment:"7264651050",output_record_id:r.airtable_record_id,profile_record_id:profile,
+ historical_nonpublication_proved:false,provider_disposition:"no_known_success_or_active_operation",source_commit:"a".repeat(40),workflow_run:"123456789",checked_at:new Date(at-60000).toISOString(),original_scheduled_at:r.scheduled_post_date,original_approval_at:r.error_messages.Review_Decision_At,media:historicalSnapshot(r),original_history:structuredClone(r.error_messages),technical:{original_approved_revision:true,full_decode:true,geometry_duration_audio:true,source_ownership:true,sha256:["b".repeat(64)]},legacy_fb_sentinel:{"provider_audit_run":"47464898922","original_retry_at":"2099-01-01T00:00:00Z","provider_scan_nonpublication_proved":false}};
+ r.error_messages[HISTORICAL_PROOF]=proof;
+ const e=entry(r);e.record.id=r.airtable_record_id;
+ assert.equal(historicalLegacyFbSentinel(r,profile),true);
+ assert.equal(planHistoricalMae(e,context).ok,true);
+ assert.equal(r.publish_next_retry_at,"2099-01-01T00:00:00Z");
+ assert.equal(historicalEvidence(e,at,{committed:true}).ok,false);
+ for(const mutate of [x=>x.output_number=5915,x=>x.publish_next_retry_at="2026-12-31T00:00:00Z",x=>x.error_messages.Studio_Publish_Dispatch_Note="overdue-rescue: target=FBS2 | webhook=FAILED 502 | ap0=failed",x=>delete x.error_messages[HISTORICAL_PROOF].legacy_fb_sentinel,x=>x.error_messages.FB_Video_ID="existing",x=>x.error_messages.Publish_Locked_At="2026-11-20T07:15:14Z",x=>x.publish_hold_reason="owner hold",x=>x.error_messages[HISTORICAL_PROOF].technical.full_decode=false]){
+   const bad=structuredClone(e);mutate(bad.row);bad.record.fields={...bad.record.fields,...bad.row.error_messages};
+   assert.equal(planHistoricalMae(bad,context).ok,false);
+ }
 });

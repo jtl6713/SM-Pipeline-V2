@@ -180,6 +180,28 @@ def released_story_retry(r):
         and stamp(r["scheduled_post_date"])==stamp("2026-11-30T01:23:00Z")
         and stamp(r["studio_scheduled_at"])==stamp(r["scheduled_post_date"])
         and not any(b.get(k) for k in ["Publish_Started_At","Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Error_Stage","Publish_Error_Message","Publish_Attempt_Count","Studio_Publish_Dispatch_Count"]))
+# Exact ten legacy pre-init missing-URL skips; #3887 bounded provider audit
+# found no positive publication receipt, NOT proof of nonpublication.
+LEGACY_FB_SENTINEL_SCOPE={3694:("rec7ZzKmKkikllcKY","recT2rbKX3MF7cVFU"),4012:("recG89hWRUOc5aPAL","recT2rbKX3MF7cVFU"),4144:("rec2VPxcum4SHsiZK","recT2rbKX3MF7cVFU"),4742:("recWnOCxpMir77Nvc","recgtK8Z7eNADNtVy"),4957:("recO9EfwXTIHcgjY8","recpNlNn6U6eq0M9r"),5307:("recbmmosIe4MmcugT","recpNlNn6U6eq0M9r"),5313:("recjp4TC0oUU7gUMj","recpNlNn6U6eq0M9r"),5379:("reclCIZTWxKRtRKeR","recF7UAn0LkMZZrWZ"),5570:("recPISIIpQO1KkoUS","recpNlNn6U6eq0M9r"),5595:("recQSo502EBsWpKfw","recpNlNn6U6eq0M9r")}
+LEGACY_FB_SENTINEL_EVIDENCE={"provider_audit_run":"47464898922","original_retry_at":"2099-01-01T00:00:00Z","provider_scan_nonpublication_proved":False}
+def legacy_fb_sentinel(r,profile=None):
+    b=r.get("error_messages") or {}; lane=b.get("Studio_Overdue_Provider_Lane_V2_20261120") or {}; audit=b.get("Studio_Overdue_Evidence_Audit_20261120") or {}
+    identity=LEGACY_FB_SENTINEL_SCOPE.get(r.get("output_number"))
+    try:
+        retry=stamp(r.get("publish_next_retry_at"))
+    except (TypeError,ValueError):
+        return False
+    return bool(identity and identity[0]==r.get("airtable_record_id") and (profile is None or identity[1]==profile)
+      and retry==stamp(LEGACY_FB_SENTINEL_EVIDENCE["original_retry_at"])
+      and r.get("platform")=="Facebook" and r.get("platform_output_type")=="Facebook Reel"
+      and r.get("publish_status")=="Ready to Publish" and r.get("render_status")=="Rendered" and r.get("aspect_ratio")=="9:16"
+      and b.get("Backlog_Prep_20261120_Prior_Retry_At")=="" and b.get("Studio_Publish_Dispatch_Note")=="overdue-rescue: skipped: missing_slideshow_public_url"
+      and b.get("FB_Slideshow_Status")=="Video Ready" and bool(r.get("publish_asset_url")) and b.get("FB_Slideshow_Public_URL")==r.get("publish_asset_url")
+      and not b.get("Publish_Error_Stage") and not b.get("Publish_Error_Message")
+      and lane.get("lane")=="prior_dispatch_no_exact_remote_id" and lane.get("new_upload_authorized") is False and lane.get("provider_visibility_proven") is False
+      and audit.get("category")=="prior_dispatch_without_confirmed_remote_publication" and audit.get("provider_verification")=="NOT VERIFIED"
+      and audit.get("automatic_provider_retry_authorized") is False)
+
 def preflight(r,t,profile,now,*,upcoming_evidence_only=False):
     b=r.get("error_messages") or {}
     require(r["airtable_record_id"]==t["record_id"] and r["output_number"]==t["output"] and profile==t["profile_id"] and r["platform"]==t["platform"],"frozen_identity_changed")
@@ -192,7 +214,7 @@ def preflight(r,t,profile,now,*,upcoming_evidence_only=False):
         require(now<stamp(r["scheduled_post_date"])<=now+48*3600 and stamp(r["scheduled_post_date"])==stamp(t["slot"]),"not_exact_upcoming_slot")
     else:
         require(stamp(r["scheduled_post_date"])<now-20*60,"not_historical_overdue")
-    require(not r.get("publish_next_retry_at") or stamp(r["publish_next_retry_at"])<=now,"provider_cooldown")
+    require(not r.get("publish_next_retry_at") or stamp(r["publish_next_retry_at"])<=now or (not upcoming_evidence_only and legacy_fb_sentinel(r,profile)),"provider_cooldown")
     require(not b.get("Studio_Render_Review_Hold_Active") and b.get("SM_2618_Creative_QA_Hold",{}).get("publishing_permitted") is not False and
       not b.get("Manual_Fallback_Required") and not b.get("SM_FB_Original_Photo_Stories_20261122"),"independent_quality_or_provider_hold")
     remote=["Platform_Post_ID","Platform_Media_ID","Manual_Published_URL","YouTube_Video_ID","YouTube_Upload_Job_ID","IG_Story_Container_ID",
@@ -215,6 +237,13 @@ def preflight(r,t,profile,now,*,upcoming_evidence_only=False):
     require(approved and stamp(approved)<=stamp(r["scheduled_post_date"]),"original_approval_timestamp_required")
     return approved
 def selftest():
+    assert len(LEGACY_FB_SENTINEL_SCOPE)==10 and 5915 not in LEGACY_FB_SENTINEL_SCOPE
+    sample={"output_number":3694,"airtable_record_id":"rec7ZzKmKkikllcKY","platform":"Facebook","platform_output_type":"Facebook Reel","publish_status":"Ready to Publish","render_status":"Rendered","aspect_ratio":"9:16","publish_next_retry_at":"2099-01-01T00:00:00Z","publish_asset_url":"https://media.chicagoshining.com/fixture.mp4","error_messages":{"Backlog_Prep_20261120_Prior_Retry_At":"","Studio_Publish_Dispatch_Note":"overdue-rescue: skipped: missing_slideshow_public_url","FB_Slideshow_Status":"Video Ready","FB_Slideshow_Public_URL":"https://media.chicagoshining.com/fixture.mp4","Studio_Overdue_Provider_Lane_V2_20261120":{"lane":"prior_dispatch_no_exact_remote_id","new_upload_authorized":False,"provider_visibility_proven":False},"Studio_Overdue_Evidence_Audit_20261120":{"category":"prior_dispatch_without_confirmed_remote_publication","provider_verification":"NOT VERIFIED","automatic_provider_retry_authorized":False}}}
+    assert legacy_fb_sentinel(sample,"recT2rbKX3MF7cVFU")
+    assert not legacy_fb_sentinel(sample,"recgtK8Z7eNADNtVy")
+    assert not legacy_fb_sentinel({**sample,"output_number":5915})
+    assert not legacy_fb_sentinel({**sample,"publish_next_retry_at":"2026-12-05T00:00:00Z"})
+    assert not legacy_fb_sentinel({**sample,"publish_asset_url":"https://media.chicagoshining.com/changed.mp4"})
     candidates=[{"record_id":str(n)} for n in range(160)]
     for recent_count in (0,10,25,40,55):
         recent={str(n) for n in range(160-recent_count,160)}
@@ -416,7 +445,7 @@ def rolling_preflight(r):
         and not b.get("TikTok_Draft_Status") and not any(b.get(k) for k in
           ("Publish_Started_At","Publish_Locked_At","Publish_Locked_By","TikTok_Draft_Publish_ID","TikTok_Draft_Response_JSON","TikTok_Draft_Last_Checked_At","TikTok_Draft_Poll_Attempt_Count","TikTok_Draft_Delivered_At","TikTok_Draft_Email_Sent_At")))
     require(not re.search(r"image_url is required|slide-set mismatch",detail,re.I) and
-        (preinit_skip or (not re.search(r"skipped:",detail,re.I) and stage not in {"RESCUE_SKIP","FACEBOOK_STORY_RATE_LIMIT_368","FBS3_RATE_LIMIT","FB_GRAPH_RATE_LIMIT"})),"rolling_existing_error_or_cooldown")
+        (preinit_skip or legacy_fb_sentinel(r) or (not re.search(r"skipped:",detail,re.I) and stage not in {"RESCUE_SKIP","FACEBOOK_STORY_RATE_LIMIT_368","FBS3_RATE_LIMIT","FB_GRAPH_RATE_LIMIT"})),"rolling_existing_error_or_cooldown")
     require(str(b.get("Manual_Completion_Status") or "").lower() not in {"required","published","posted","completed"} and not b.get("Manual_Published_URL"),"rolling_manual_completion")
     require(not any(b.get(k) for k in ("Studio_3096_Historical_MAE_Receipt","SM_3159_Outage_MAE_Receipt","Studio_Overdue_MAE_Recovery_Receipt")),"rolling_prior_reservation")
     # Waiting for Schedule and Ready for Assets are ordinary pre-initialization
@@ -495,6 +524,8 @@ def main(args):
                   "source_commit":args.commit,"workflow_run":args.run,"checked_at":qualification_clock(),"original_scheduled_at":r["scheduled_post_date"],
                   "original_approval_at":approved,"media":{k:r[k] for k in MEDIA},"original_history":r["error_messages"],
                   "technical":{"original_approved_revision":review is None,"owner_reviewed_repair":review,"full_decode":True,"geometry_duration_audio":True,"source_ownership":True,"sha256":hashes}}
+                if legacy_fb_sentinel(r,p["airtable_record_id"]):
+                    proof["legacy_fb_sentinel"]=dict(LEGACY_FB_SENTINEL_EVIDENCE)
                 if args.rolling:
                     require(stamp(r["scheduled_post_date"])<stamp(observed_at),"rolling_original_slot_changed")
                     proof.update({"scope_source":"rolling_canonical_overdue","scope_observed_at":observed_at})

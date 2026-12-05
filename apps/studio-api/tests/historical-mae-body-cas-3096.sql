@@ -394,3 +394,54 @@ BEGIN
 END $historical_archive_test$;
 RESET ROLE;
 SELECT 'expired historical qualification archive preserves original slot and evidence' AS result;
+
+\ir ../migrations/20261205_legacy_fb_sentinel_batch_3096.sql
+UPDATE public.platform_outputs SET output_number=3694,airtable_record_id='rec7ZzKmKkikllcKY',platform='Facebook',platform_output_type='Facebook Reel',
+ studio_output_type='Reel',aspect_ratio='9:16',publish_status='Ready to Publish',render_status='Rendered',
+ output_status='Approved for Publishing',review_status='Approved',publish_method='Automated',auto_publish_enabled=true,do_not_publish=false,
+ published_at=NULL,platform_post_url=NULL,platform_publish_response=NULL,platform_publish_response_text=NULL,
+ publish_hold_reason=NULL,publish_retry_eligible=NULL,scheduled_post_date=now()-interval '2 hours',studio_scheduled_at=now()-interval '2 hours',
+ youtube_scheduled_publish_at=NULL,publish_next_retry_at='2099-01-01T00:00:00Z',updated_at=now()-interval '1 hour',
+ publish_asset_url='https://media.chicagoshining.com/fixture.mp4',
+ error_messages=jsonb_build_object('Review_Decision_At',now()-interval '3 hours','Backlog_Prep_20261120_Prior_Retry_At','',
+ 'Studio_Publish_Dispatch_Note','overdue-rescue: skipped: missing_slideshow_public_url','FB_Slideshow_Status','Video Ready','FB_Slideshow_Public_URL','https://media.chicagoshining.com/fixture.mp4',
+ 'Studio_Overdue_Provider_Lane_V2_20261120','{"lane":"prior_dispatch_no_exact_remote_id","new_upload_authorized":false,"provider_visibility_proven":false}'::jsonb,
+ 'Studio_Overdue_Evidence_Audit_20261120','{"category":"prior_dispatch_without_confirmed_remote_publication","provider_verification":"NOT VERIFIED","automatic_provider_retry_authorized":false}'::jsonb,
+ 'Publish_Attempt_Count',1,'Studio_Publish_Dispatch_Count',2);
+SET ROLE service_role;
+DO $legacy_fb$
+DECLARE expected jsonb; proof jsonb; receipt jsonb; patch jsonb; n integer; 
+ keys constant text[]:=ARRAY['id','airtable_record_id','content_profile_id','content_item_id','platform','platform_output_type','updated_at','output_status','review_status','publish_status','publish_method','do_not_publish','auto_publish_enabled','test_run_id','scheduled_post_date','studio_scheduled_at','youtube_scheduled_publish_at','published_at','platform_post_url','platform_publish_response','publish_next_retry_at','asset_set_revision','error_messages','render_status','final_file_url','publish_asset_url','publish_hold_reason','publish_hold_released_at','publish_hold_set_at','output_number','content_item_airtable_id','studio_output_type','aspect_ratio','output_title','output_caption','studio_preview_url','selected_assets','render_clip_list','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode','platform_publish_response_text','publish_retry_eligible','ig_carousel_status','fb_publish_status','tiktok_draft_status','youtube_stage','assets_ready_count'];
+ k constant text:='Studio_3096_Historical_MAE_Receipt';
+BEGIN
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ proof:=jsonb_build_object('version','3096-historical-qualification-v1','authorization_comment','7264651050',
+ 'output_record_id','rec7ZzKmKkikllcKY','profile_record_id','recT2rbKX3MF7cVFU','checked_at',now(),
+ 'original_scheduled_at',expected->>'scheduled_post_date','original_approval_at',expected->'error_messages'->>'Review_Decision_At',
+ 'source_commit',repeat('a',40),'workflow_run','123456789','historical_nonpublication_proved',false,'provider_disposition','no_known_success_or_active_operation',
+ 'legacy_fb_sentinel','{"provider_audit_run":"47464898922","original_retry_at":"2099-01-01T00:00:00Z","provider_scan_nonpublication_proved":false}'::jsonb,
+ 'technical',jsonb_build_object('original_approved_revision',true,'full_decode',true,'geometry_duration_audio',true,'source_ownership',true,'sha256',jsonb_build_array(repeat('b',64))),
+ 'original_history',expected->'error_messages',
+ 'media',(SELECT jsonb_object_agg(x,expected->x) FROM unnest(ARRAY['id','airtable_record_id','output_number','content_profile_id','content_item_id','content_item_airtable_id','platform','platform_output_type','studio_output_type','aspect_ratio','output_title','output_caption','render_status','final_file_url','publish_asset_url','studio_preview_url','selected_assets','render_clip_list','asset_set_revision','selected_clip_count','image_count','image_output_selected','studio_effective_voiceover_mode','studio_effective_background_music_mode']) x));
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,proof-'legacy_fb_sentinel');
+ IF n<>0 THEN RAISE EXCEPTION 'sentinel without explicit evidence admitted'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,jsonb_set(proof,'{technical,full_decode}','false'));
+ IF n<>0 THEN RAISE EXCEPTION 'sentinel without original media admitted'; END IF;
+ SELECT count(*) INTO n FROM public.studio_3096_historical_qualify(expected,proof);
+ IF n<>1 THEN RAISE EXCEPTION 'exact sentinel qualification failed'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM public.platform_outputs WHERE publish_next_retry_at='2099-01-01T00:00:00Z') THEN RAISE EXCEPTION 'qualification cleared fence'; END IF;
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ receipt:=jsonb_build_object('version','3096-historical-mae-v1','state','pending_commit','authorization_comment','7264651050',
+ 'output_record_id','rec7ZzKmKkikllcKY','profile_record_id','recT2rbKX3MF7cVFU','platform','Facebook','output_type','Facebook Reel',
+ 'qualification_run','123456789','qualification_commit',repeat('a',40),'original_scheduled_at',proof->>'original_scheduled_at','original_approval_at',proof->>'original_approval_at',
+ 'reservation_id','synthetic-reservation','owner_operation_id','synthetic-operation','fencing_generation',7,'planned_at',now(),'scheduled_for',now()+interval '2 hours','time_zone','America/Chicago');
+ patch:=jsonb_build_object('scheduled_post_date',receipt->>'scheduled_for','studio_scheduled_at',receipt->>'scheduled_for','youtube_scheduled_publish_at',NULL,'updated_at',now(),'error_messages',expected->'error_messages'||jsonb_build_object(k,receipt));
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,patch);
+ IF n<>1 OR NOT EXISTS(SELECT 1 FROM public.platform_outputs WHERE publish_next_retry_at='2099-01-01T00:00:00Z') THEN RAISE EXCEPTION 'pending sentinel fence lost or CAS failed'; END IF;
+ SELECT jsonb_object_agg(x,to_jsonb(o)->x) INTO expected FROM public.platform_outputs o CROSS JOIN unnest(keys) x;
+ patch:=jsonb_set(patch,ARRAY['error_messages',k,'state'],'"committed"');
+ SELECT count(*) INTO n FROM public.studio_3096_historical_mae_body_cas(expected,patch);
+ IF n<>1 OR NOT EXISTS(SELECT 1 FROM public.platform_outputs WHERE publish_next_retry_at IS NULL AND error_messages->k->>'state'='committed' AND error_messages->>'Publish_Attempt_Count'='1' AND error_messages->>'Studio_Publish_Dispatch_Count'='2' AND (error_messages-'Studio_3096_Historical_Qualification'-k)=proof->'original_history') THEN RAISE EXCEPTION 'sentinel finalization or evidence preservation failed'; END IF;
+END $legacy_fb$;
+RESET ROLE;
+SELECT 'ten legacy Facebook sentinel contract preserves fence through pending commit' AS result;
