@@ -1,10 +1,10 @@
 /**
  * #4038 1151: calendar / schedule-miss MAE wrote Supabase only. Make + Python
- * stages still read Airtable Scheduled_Post_Date / Publish_Status, so Past Due
- * tips stayed Nov RTS with "held until" while Supabase already had Dec due + RTP.
- * Mirror the committed schedule (and gallery Ready to Publish) onto Airtable.
+ * stages still read Airtable due/status, so Past Due tips stayed Nov RTS with
+ * "held until" while Supabase already had Dec due + RTP.
  *
- * Best-effort. Never Creates Meta objects. Never Approves.
+ * Pure field builders only — Airtable PATCH stays in worker.js (audited
+ * schedule-writer surface). Never Creates Meta objects. Never Approves.
  */
 
 const GALLERY_TYPES = new Set(["Instagram Carousel", "Facebook Photo Set"]);
@@ -39,10 +39,9 @@ export function scheduleMissAirtableSyncFields(tip) {
   const status = String(tip.publish_status || "").trim();
   const galleryImmediate = GALLERY_TYPES.has(type)
     && (!status || /ready to publish/i.test(status));
-  return {
+  const fields = {
     Scheduled_Post_Date: iso,
     Studio_Scheduled_At: iso,
-    ...(type.startsWith("YouTube") ? { YouTube_Scheduled_Publish_At: iso } : {}),
     Publish_Status: galleryImmediate ? "Ready to Publish" : (status || "Ready to Schedule"),
     Studio_Publish_Dispatch_Note: "",
     Studio_Publish_Dispatch_Count: 0,
@@ -51,39 +50,6 @@ export function scheduleMissAirtableSyncFields(tip) {
     Publish_Error_Stage: "",
     Publish_Error_Message: "",
   };
-}
-
-/**
- * After a schedule-miss commit, mirror due + publish arm onto Airtable.
- */
-export async function syncScheduleMissCommitsToAirtable(env, result, {
-  airtableFetch,
-  readTips,
-} = {}) {
-  const targets = scheduleMissAirtableSyncTargets(result);
-  if (!targets.length || typeof airtableFetch !== "function") {
-    return { synced: [], skipped: "unavailable" };
-  }
-  const tipById = typeof readTips === "function"
-    ? await readTips(targets.map((t) => t.id)).catch(() => new Map())
-    : new Map();
-  const synced = [];
-  for (const target of targets) {
-    const tip = tipById.get?.(target.id) || tipById[target.id] || {};
-    const fields = scheduleMissAirtableSyncFields({
-      scheduled_for: target.scheduled_for,
-      platform_output_type: tip.platform_output_type || tip.platformOutputType,
-      publish_status: tip.publish_status || tip.publishStatus,
-    });
-    try {
-      await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, target.id, {
-        method: "PATCH",
-        body: JSON.stringify({ fields, typecast: true }),
-      });
-      synced.push(target.id);
-    } catch {
-      // Airtable miss (ghost rec) must not roll back the Supabase reservation.
-    }
-  }
-  return { synced, skipped: synced.length ? null : "all_failed" };
+  if (type.startsWith("YouTube")) fields.YouTube_Scheduled_Publish_At = iso;
+  return fields;
 }

@@ -110,7 +110,10 @@ import {
 import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-home-heal.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
-import { syncScheduleMissCommitsToAirtable } from "./schedule-miss-airtable-sync.mjs";
+import {
+  scheduleMissAirtableSyncTargets,
+  scheduleMissAirtableSyncFields,
+} from "./schedule-miss-airtable-sync.mjs";
 import { studioHealStaleMusicDurationHold } from "./stale-music-duration-hold-heal.mjs";
 import { studioHealYouTubeStaleYt2Virgin } from "./youtube-stale-yt2-virgin-heal.mjs";
 export { StudioProfileSummary } from "./profile-summary-do.mjs";
@@ -5050,7 +5053,8 @@ export default {
                 // must dirty Home V6 so Past Due / future stamps stay in sync.
                 const dirtyIds = scheduleMissCommittedIds(result);
                 if (dirtyIds.length) {
-                  // 1151: Make/Python still read Airtable due+status — mirror MAE.
+                  // 1151: Make/Python still read Airtable due+status — mirror MAE
+                  // through the audited worker.js schedule-writer surface.
                   const tipMap = new Map();
                   try {
                     const rows = await adminHoldSupabaseRest(
@@ -5063,11 +5067,25 @@ export default {
                       tipMap.set(row.airtable_record_id, row);
                     }
                   } catch { /* tip shape optional for gallery vs video status */ }
-                  const airtableSync = await syncScheduleMissCommitsToAirtable(env, result, {
-                    airtableFetch,
-                    readTips: async () => tipMap,
-                  });
-                  console.info("schedule miss Airtable sync", JSON.stringify(airtableSync));
+                  const synced = [];
+                  for (const target of scheduleMissAirtableSyncTargets(result)) {
+                    const tip = tipMap.get(target.id) || {};
+                    const fields = scheduleMissAirtableSyncFields({
+                      scheduled_for: target.scheduled_for,
+                      platform_output_type: tip.platform_output_type,
+                      publish_status: tip.publish_status,
+                    });
+                    try {
+                      await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, target.id, {
+                        method: "PATCH",
+                        body: JSON.stringify({ fields, typecast: true }),
+                      });
+                      synced.push(target.id);
+                    } catch {
+                      // Ghost Airtable ids must not roll back the Supabase reservation.
+                    }
+                  }
+                  console.info("schedule miss Airtable sync", JSON.stringify({ synced }));
                   await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
                     records: dirtyIds.map((id) => ({ id })),
                   });
