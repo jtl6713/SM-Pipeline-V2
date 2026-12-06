@@ -14118,11 +14118,15 @@ export async function studioEnsureYoutubePublish(env, record) {
   if (/^complete$/i.test(stage) && videoId) {
     return { ok: true, skipped: "already-complete", target: "YT0", backend: "python", video_id: videoId };
   }
-  if (!videoId && studioYoutubeFailedPrivateSource(record)) {
+  // #4038: a public CDN publish asset already proves source readiness (2885).
+  // heal-miss must not abort YT0/YT1 when Publish_Asset_URL is already public —
+  // the private-source classifier can still fire on stale YT0 Drive JSON.
+  const publicSource = studioYoutubePublicSourceUrl(record);
+  if (!videoId && !publicSource && studioYoutubeFailedPrivateSource(record)) {
     const healed = await studioHealFailedYoutubeSourceDownloads(env, { limit: 1, recordId: record.id });
     return healed[0] || { ok: false, skipped: "heal-miss", target: "AP0" };
   }
-  if (!videoId && !studioYoutubePublicSourceUrl(record)) {
+  if (!videoId && !publicSource) {
     const staged = await studioPulseAp0PublicAsset(env, record);
     if (!staged?.ok || staged.skipped) return { ...staged, blocked: "missing_public_publish_url" };
   }
@@ -14916,7 +14920,7 @@ export async function studioStampPublishDispatch(env, record, note) {
   if (/\bskipped:\s*(?:windows_outage_paused|outage_overdue_requires_mae_reschedule)\s*$/i.test(String(note || "").trim())) return;
   // #4038: local AP0 eligibility reject is not a provider attempt. Stamping it
   // + leaving the initial fence parked Chicago 2885 Longform at attempt=0.
-  if (/\bskipped:\s*not_eligible_video_type\b/i.test(String(note || "").trim())) return;
+  if (/\bskipped:\s*(?:not_eligible_video_type|heal-miss)\b/i.test(String(note || "").trim())) return;
   // A future schedule reservation / scheduled-hold is NOT a provider dispatch.
   // Counting it as an attempt permanently excludes the output from the
   // Supabase due-time first-publish lane (issue #2340). Preserve the actual
