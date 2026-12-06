@@ -7,13 +7,13 @@ import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, review
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
-import { CALENDAR_PAST_DUE_LOOKBACK_MS, CALENDAR_PAST_DUE_RECEIPT } from "./calendar-past-due-mae.mjs";
+import { CALENDAR_PAST_DUE_RECEIPT } from "./calendar-past-due-mae.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
 export const FRESH_VIDEO_TICK_PREFIX = "studio/state/3159-gallery-v1/tick/";
 export const FRESH_VIDEO_MAX_PER_TICK=4;
-/** #4038: virgin Past Due tips stay publishable past the 5-minute due window. */
-export const VIRGIN_PAST_DUE_LOOKBACK_MS = CALENDAR_PAST_DUE_LOOKBACK_MS;
+/** Virgin first-send lookback stays short; older Past Due tips rebook via calendar MAE (90d). */
+export const VIRGIN_PAST_DUE_LOOKBACK_MS = 72 * 60 * 60 * 1000;
 // Bounded capacity trial; keep old durable tick keys and provider fences.
 export function freshVideoTickBudget(env={}){return env.STUDIO_3159_VIDEO_FOURTH_SLOT_DISABLED==="true"?3:FRESH_VIDEO_MAX_PER_TICK;}
 export function freshVideoTickKey(slot,index=0){
