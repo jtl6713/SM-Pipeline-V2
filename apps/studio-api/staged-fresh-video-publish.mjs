@@ -224,13 +224,43 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           try{
             const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
             bag.Studio_Publish_Dispatch_Note="";bag.Studio_Publish_Dispatch_At="";bag.Studio_Publish_Dispatch_Count=0;
+            // RESCUE_SKIP / not_eligible left Publish_Error_* + Next_Retry_At which
+            // keep assess at retry_cooldown / gate at saved_attempt_or_error_evidence
+            // after the note alone is cleared (2885 after 1138).
+            if(/not_eligible_video_type|RESCUE_SKIP/i.test(String(bag.Publish_Error_Message||bag.Publish_Error_Stage||""))){
+              bag.Publish_Error_Stage="";bag.Publish_Error_Message="";
+              bag.Publish_Next_Retry_At="";bag.Publish_Retry_Eligible="";
+            }
+            const patch={error_messages:bag,updated_at:new Date(now()).toISOString()};
+            if(/not_eligible_video_type|RESCUE_SKIP/i.test(String(entry?.row?.publish_error_message||entry?.record?.fields?.Publish_Error_Message||""))){
+              patch.publish_error_stage=null;patch.publish_error_message=null;
+              patch.publish_next_retry_at=null;
+            }
             await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)+"&published_at=is.null",{
-              method:"PATCH",body:{error_messages:bag,updated_at:new Date(now()).toISOString()},
-              headers:{Prefer:"return=minimal"},
+              method:"PATCH",body:patch,headers:{Prefer:"return=minimal"},
             });
             entry=await read(id);f=entry?.record?.fields||{};
             gate=freshVideoEntryGate(entry,now());
           }catch{ /* fall through; prior path may still skip */ }
+        }
+        // 1138 cleared the note but left RESCUE_SKIP error columns — still retry.
+        if(!localEligibilitySkip&&/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||""))
+          &&/not_eligible_video_type/i.test(String(f.Publish_Error_Message||""))
+          &&Number(f.Publish_Attempt_Count||0)===0){
+          try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
+          try{
+            const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
+            bag.Studio_Publish_Dispatch_Note="";bag.Studio_Publish_Dispatch_At="";bag.Studio_Publish_Dispatch_Count=0;
+            bag.Publish_Error_Stage="";bag.Publish_Error_Message="";bag.Publish_Next_Retry_At="";bag.Publish_Retry_Eligible="";
+            await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)+"&published_at=is.null",{
+              method:"PATCH",body:{
+                error_messages:bag,updated_at:new Date(now()).toISOString(),
+                publish_error_stage:null,publish_error_message:null,publish_next_retry_at:null,
+              },headers:{Prefer:"return=minimal"},
+            });
+            entry=await read(id);f=entry?.record?.fields||{};
+            gate=freshVideoEntryGate(entry,now());
+          }catch{ /* fall through */ }
         }
         const prior=Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
           String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim();

@@ -85,13 +85,22 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   // *single* fake attempt to the same fenced first-publish path. The proof is
   // not a provider receipt; ambiguous/multi-dispatch rows remain blocked.
   const historicalMarker=read(HISTORICAL_RECEIPT);
-  const generalized=historicalMarker!=null?historicalRecordEvidence(row,nowMs):null;
-  if(generalized&&!generalized.ok)return block(generalized.reason);
-  const historicalRecovered=generalized?.ok===true;
   const dispatchCount = Number(read("Studio_Publish_Dispatch_Count", "studio_publish_dispatch_count") || 0);
   const providerAttempts = Number(read("Publish_Attempt_Count", "publish_attempt_count") || 0);
   const dispatchAt = time(read("Studio_Publish_Dispatch_At", "studio_publish_dispatch_at"));
   const slotAt = time(read("Scheduled_Post_Date", "scheduled_post_date"));
+  // #4038: calendar/virgin rebook moves due past a committed historical booking
+  // (LA 6543). Requiring historicalRecordEvidence then fails on scrubbed virgin
+  // stamps vs original_history hold-dispatch — park forever. Mirror the gate's
+  // virginMisalignedHistorical and fall through as fresh.
+  const histDue=time(historicalMarker?.scheduled_for);
+  const virginMisalignedHistorical=historicalMarker!=null&&slotAt!==null&&histDue!==null&&histDue!==slotAt
+    && dispatchCount===0&&providerAttempts===0
+    &&!present(read("Studio_Publish_Dispatch_Note","studio_publish_dispatch_note"))
+    &&!present(read("Studio_Publish_Dispatch_At","studio_publish_dispatch_at"));
+  const generalized=historicalMarker!=null&&!virginMisalignedHistorical?historicalRecordEvidence(row,nowMs):null;
+  if(generalized&&!generalized.ok)return block(generalized.reason);
+  const historicalRecovered=generalized?.ok===true;
   const originalSlot = time(read("Studio_Early_Hold_Original_Scheduled_At", "studio_early_hold_original_scheduled_at"));
   const originalProof =
     dispatchCount === 1 && providerAttempts === 0 &&
