@@ -108,3 +108,13 @@ test("worker readiness rejects incomplete or changed prepared manifests", () => 
   assert.equal(selectedVoReady(idea, request, null, manifest), false);
   assert.equal(selectedVoReady(idea, {...request, id: ids[0]}, timeline, manifest), false);
 });
+
+
+test("half-open selected-photo checkpoint is verified before heavy work",()=>{
+ const route=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+ const a=route.slice(route.indexOf("if (body.automatic_selected_media === true)"),route.indexOf("// Create VO timeline is distinct"));
+ assert.match(a,/pendingIntentId \? "claim_selected_vo" : "claim"/);
+ assert.ok(a.indexOf("writeSelectedVoIntent(env, selectedVoRest, before.row") < a.indexOf('runnerWorkerLease(env, "confirm_selected_vo"'));
+ assert.ok(a.indexOf('runnerWorkerLease(env, "confirm_selected_vo"') < a.indexOf("pulseIdeaTimedScriptWriter"));
+ assert.match(a,/if \(!confirmation.admitted\) return pendingResponse/);
+});

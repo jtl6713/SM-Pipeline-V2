@@ -14601,7 +14601,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       throw new HttpError(503,"Production is paused. Your photos are saved.");
     }
     const token = crypto.randomUUID();
-    const admission = await runnerWorkerLease(env, "claim", recordId, token);
+    const admission = await runnerWorkerLease(env, pendingIntentId ? "claim_selected_vo" : "claim", recordId, token);
     if (!admission.admitted) {
       // Release only this token on uncertain claims; never start heavy work.
       if (admission.reason!=="capacity_or_circuit") await runnerWorkerLease(env,"release",recordId,token);
@@ -14615,6 +14615,29 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         throw new HttpError(409, "Production admission was lost. Reopen the Idea before retrying.");
     };
     try {
+      if (admission.recovery_probe === true) {
+        if (!pendingIntentId) throw new HttpError(409, "Recovery checkpoint requires a durable selected-photo intent.");
+        const before = await readCurrent();
+        const current = before.row.payload[SELECTED_VO_PENDING];
+        if (current?.id !== pendingIntentId || !selectedVoCandidate(before.current.fields) ||
+            !selectedVoIntentMatches(current, authorization, intakeIds, recordId, profileId))
+          throw new HttpError(409, "Queued selection or authorization changed during recovery.");
+        exactSelectedVoIds(before.current.fields, intakeIds);
+        // This is a real, token-bound admission checkpoint, not a fake job or
+        // a readiness/status change. The broker independently reads it back.
+        const proof = {schema:"studio.selected-vo.recovery-probe.1", intent_id:current.id, token};
+        try {
+          await assertLease();
+          const saved = await writeSelectedVoIntent(env, selectedVoRest, before.row, {...current, recovery_probe:proof});
+          const verified = saved.payload[SELECTED_VO_PENDING]?.recovery_probe;
+          if (verified?.schema !== proof.schema || verified.intent_id !== proof.intent_id || verified.token !== proof.token)
+            return pendingResponse(before.current, "recovery_probe_unconfirmed");
+          const confirmation = await runnerWorkerLease(env, "confirm_selected_vo", recordId, token);
+          if (!confirmation.admitted) return pendingResponse(before.current, "recovery_probe_unconfirmed");
+        } catch (error) {
+          return pendingResponse(before.current, "recovery_probe_unconfirmed");
+        }
+      }
       const initial = await readCurrent();
       idea = initial.current;
       const alreadyAccepted = selectedVoAccepted(idea.fields);

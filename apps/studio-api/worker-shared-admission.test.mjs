@@ -103,3 +103,14 @@ test("broker diagnostics distinguish explicit capacity refusal from unsafe or un
   const timeout=await runnerWorkerLease(env,"claim",idea,token,{transport:async()=>{const e=new Error("private");e.name="TimeoutError";throw e;}});
   assert.deepEqual(timeout,{admitted:false,reason:"broker_timeout"});
 });
+
+
+test("only explicit selected-photo claim carries recovery checkpoint receipt",async()=>{
+ for(const action of ["claim_selected_vo","confirm_selected_vo"]){
+  const result=await runnerWorkerLease(env,action,idea,token,{transport:async(_url,opts)=>{
+   assert.equal(JSON.parse(opts.body).action,action);
+   return response(200,{ok:true,admitted:true,recovery_probe:action==="claim_selected_vo"});
+  }});
+  assert.deepEqual(result,action==="claim_selected_vo"?{admitted:true,recovery_probe:true}:{admitted:true});
+ }
+});

@@ -15,7 +15,7 @@ export async function runnerWorkerLease(
   env, action, ideaId, token,
   { transport = fetch } = {},
 ) {
-  if (!["claim", "renew", "release"].includes(action)
+  if (!["claim", "claim_selected_vo", "confirm_selected_vo", "renew", "release"].includes(action)
     || !IDEA_ID.test(String(ideaId || ""))
     || !OWNER_ID.test(String(token || ""))) {
     return { admitted: false, reason: "invalid_lease_identity" };
@@ -54,7 +54,7 @@ export async function runnerWorkerLease(
         : response.ok ? "broker_receipt_invalid" : "broker_unavailable";
       return { admitted: false, reason, http_status: Number.isInteger(code) && code >= 100 && code <= 599 ? code : null };
     }
-    return { admitted: true };
+    return result.recovery_probe === true ? { admitted: true, recovery_probe: true } : { admitted: true };
   } catch (error) {
     // A timeout, 502, invalid JSON or uncertain claim outcome must not
     // start new work; token-only release can be attempted by the caller.

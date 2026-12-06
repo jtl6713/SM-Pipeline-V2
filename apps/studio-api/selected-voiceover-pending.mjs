@@ -35,6 +35,7 @@ export async function writeSelectedVoIntent(env, rest, row, next) {
       saved[0].content_profile_id!==row.content_profile_id || saved[0].status!==row.status ||
       saved[0].production_mode!==row.production_mode || saved[0].production_source!==row.production_source ||
       !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts"].some(key=>actual[key]!==next[key]) ||
+      (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
       !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
       actual.selected_ids.some((id,i)=>id!==next.selected_ids[i]))
     throw fail("Idea changed while saving the selected-photo request; reopen Manage.");
@@ -73,8 +74,8 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
     const result=await response.json();
     if (response.status===202 && result?.pending_admission===true) {
       const reason=result.admission_reason;
-      if (reason==="capacity_or_circuit"||reason==="production_paused")
-        return await finish(reason==="capacity_or_circuit"?"awaiting_capacity":"production_paused",false,p.attempts||0,reason);
+      if (reason==="capacity_or_circuit"||reason==="production_paused"||reason==="recovery_probe_unconfirmed")
+        return await finish(reason==="production_paused"?"production_paused":"awaiting_capacity",false,p.attempts||0,reason);
       if (["invalid_lease_identity","shared_admission_not_configured","broker_redirect_rejected","broker_auth_denied","broker_request_rejected","broker_receipt_invalid"].includes(reason))
         return await finish("admission_configuration_requires_review",true,p.attempts||0,reason);
       const attempts=Number(p.attempts||0)+1;
