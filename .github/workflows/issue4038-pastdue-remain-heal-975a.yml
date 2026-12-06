@@ -1,4 +1,4 @@
-# Heal NYC FB Photo Set 10007: stamp selected_clips from known slide URLs, pulse FB0.
+# Heal NYC FB Photo Set 10007: ensure Image_Output_Selected + clips in Supabase, pulse FB0.
 name: Issue 4038 Past Due remain heal
 on:
   workflow_dispatch:
@@ -38,7 +38,7 @@ jobs:
           [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
           echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-      - name: Stamp clips + pulse FB0 for 10007
+      - name: Stamp Supabase gates + pulse FB0 for 10007
         shell: bash
         env:
           OPS_TOKEN: ${{ steps.ops.outputs.token }}
@@ -63,23 +63,23 @@ jobs:
             @{order=2; url=$u2; src=$u2; slide_id='rec1CMo7we2lNWZc2'},
             @{order=3; url=$u3; src=$u3; slide_id='recLkMYZUZ5M9VcLD'}
           )
-          $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=id,updated_at,publish_status,error_messages&limit=1') -Headers $hr -TimeoutSec 30)[0]
-          $bag=@{}; if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$bag[$p.Name]=$p.Value}}
           $manifest=@{selected_clips=$clips; source='predue_heal_carousel_slides'; version=1}
+          $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=id,error_messages&limit=1') -Headers $hr -TimeoutSec 30)[0]
+          $bag=@{}; if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$bag[$p.Name]=$p.Value}}
           $bag.Selected_Assets_JSON=($manifest|ConvertTo-Json -Compress -Depth 8)
           $bag.Selected_Clip_1_URL=$u1; $bag.Selected_Clip_2_URL=$u2; $bag.Selected_Clip_3_URL=$u3
-          $bag.Selected_Clip_Count='3'
-          $bag.FB_Publish_Status='Ready for Assets'
+          $bag.Selected_Clip_Count='3'; $bag.Image_Count='3'; $bag.Image_Output_Selected='true'
+          $bag.FB_Publish_Status='Ready for Assets'; $bag.Auto_Publish_Enabled='true'
           $bag.Publish_Error_Stage=''; $bag.Publish_Error_Message=''
-          $body=@{selected_assets=$manifest; render_clip_list=@{clips=$clips; source='predue_heal_carousel_slides'; version=1}; publish_status='Ready to Publish'; publish_retry_eligible=$true; updated_at=(Get-Date).ToUniversalTime().ToString('o'); error_messages=$bag}
+          $body=@{selected_assets=$manifest; render_clip_list=@{clips=$clips; source='predue_heal_carousel_slides'; version=1}; publish_status='Ready to Publish'; publish_retry_eligible=$true; image_output_selected=$true; image_count=3; auto_publish_enabled=$true; fb_publish_status='Ready for Assets'; updated_at=(Get-Date).ToUniversalTime().ToString('o'); error_messages=$bag}
           $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&published_at=is.null') -Headers $hr -Method Patch -Body ($body|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
           $req=Join-Path $env:TEMP 'fb0-10007.json'; $resp=Join-Path $env:TEMP 'fb0-10007-r.json'
           Set-Content -LiteralPath $req -Value '{"output_record_id":"reclxMtQxJEyk0kyO","extra":{}}' -Encoding ascii -NoNewline
           $c=curl.exe -sS --max-time 200 -o $resp -w '%{http_code}' -X POST 'http://127.0.0.1:3350/stages/fb0' -H ('X-Pipeline-Secret: '+$secret) -H 'Content-Type: application/json' --data-binary ('@'+$req)
           $b=if(Test-Path $resp){[string](Get-Content $resp -Raw)}else{''}
-          $after=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=publish_status,published_at,platform_post_url,error_messages&limit=1') -Headers $hr -TimeoutSec 30)[0]
-          $eb=@{}; if($after.error_messages){foreach($p in $after.error_messages.PSObject.Properties){if($p.Name -match 'Error|Stage|FB_|Selected_Clip|Platform_Post'){$s=[string]$p.Value;if($s.Length -gt 140){$s=$s.Substring(0,140)};$eb[$p.Name]=$s}}}
-          $j=((@{ok=$true;n=10007;clips=3;http=[int]$c;status=([regex]::Match($b,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value;reason=([regex]::Match($b,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value;after=$after.publish_status;pub=$after.published_at;url=$after.platform_post_url;err=$eb}|ConvertTo-Json -Compress -Depth 8)|Out-String).Trim();Write-Output ('ISSUE4038_REMAIN='+$j)
+          $after=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=publish_status,published_at,platform_post_url,fb_publish_status,image_output_selected,error_messages&limit=1') -Headers $hr -TimeoutSec 30)[0]
+          $eb=@{}; if($after.error_messages){foreach($p in $after.error_messages.PSObject.Properties){if($p.Name -match 'Error|Stage|FB_|Selected_Clip|Platform_Post|Image_'){$s=[string]$p.Value;if($s.Length -gt 140){$s=$s.Substring(0,140)};$eb[$p.Name]=$s}}}
+          $j=((@{ok=$true;n=10007;clips=3;http=[int]$c;status=([regex]::Match($b,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value;reason=([regex]::Match($b,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value;after=$after.publish_status;fb=$after.fb_publish_status;img=$after.image_output_selected;pub=$after.published_at;url=$after.platform_post_url;err=$eb;body=$b.Substring(0,[Math]::Min(220,$b.Length))}|ConvertTo-Json -Compress -Depth 8)|Out-String).Trim();Write-Output ('ISSUE4038_REMAIN='+$j)
           '''
           payload = json.dumps({'command': ps, 'confirm': True})
           assert len(payload) < 8000, len(payload)
@@ -101,5 +101,5 @@ jobs:
           done
           jq -r '.job.log // ""' /tmp/status.json | tail -n 160 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
           line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_REMAIN=' | tail -1 | sed 's/^ISSUE4038_REMAIN=//' || true)
-          echo "$line" | jq '{ok,n,clips,http,status,reason,after,pub,url,err}' || true
+          echo "$line" | jq '{ok,n,clips,http,status,reason,after,fb,img,pub,url,err,body}' || true
           [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
