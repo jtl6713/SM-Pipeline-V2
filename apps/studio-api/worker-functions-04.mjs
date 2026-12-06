@@ -10,7 +10,7 @@ import { automaticEzIdeaKind, automaticEzAcceptanceMarked, automaticEzAcceptedCo
 import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./manual-production-list.mjs";
 import { carouselCronCandidateAdmission } from "./carousel-cron-legacy-admission.mjs";
 import { pulseBlankParentCarouselRepair } from "./carousel-blank-parent-repair.mjs";
-import { listReconcileDeskOrAirtable } from "./reconcile-desk-or-airtable.mjs";
+import {listReconcileDeskOrAirtable,clearFreshYoutubeRetryCooldown} from "./reconcile-desk-or-airtable.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { globalWorkloadEnabled, globalWorkloadAdmission, globalWorkloadRpc, startGlobalWorkloadHeartbeat } from "./global-workload-coordinator.mjs";
 import { protectedMediaReworkSummary } from "./factory-protected-media-rework.mjs";
@@ -1151,7 +1151,7 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
     {
       stage: "ytp1",
       target: "YTP1",
-      deskKind: "youtube_ytp1",
+      deskKind:"youtube_ytp1",
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="YouTube",{Do_Not_Publish}=0,{YouTube_Stage}="YT1",{YouTube_Upload_Job_ID}="",{YouTube_Video_ID}="",OR({Publish_Status}!="Manual Publish Required",AND({Publish_Retry_Eligible}=1,OR({Publish_Next_Retry_At}=BLANK(),IS_BEFORE({Publish_Next_Retry_At},NOW())))),OR({Publish_Next_Retry_At}=BLANK(),IS_BEFORE({Publish_Next_Retry_At},NOW())))',
     },
     {
@@ -1173,10 +1173,7 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
   for (const scan of scans) {
     let rows = [];
     try {
-      rows = await listReconcileDeskOrAirtable(env, {
-        deskKind: scan.deskKind, limit, formula: scan.formula, listRecords,
-        listSupabaseDeskHealOutputs, studioWriteSource, studioSupabaseConfigured,
-      });
+      rows = await listReconcileDeskOrAirtable(env,{deskKind:scan.deskKind,limit,formula:scan.formula,listRecords,listSupabaseDeskHealOutputs,studioWriteSource,studioSupabaseConfigured});
     } catch (error) {
       console.warn(`youtube ${scan.stage} reconcile scan failed`, error);
       continue;
@@ -1194,6 +1191,7 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
           });
           continue;
         }
+        if (scan.stage === "ytp1") await clearFreshYoutubeRetryCooldown(env,row,{airtableFetch,f,publicUrl:studioYoutubePublicSourceUrl(row),dueMs:Date.parse(String(f(row,"Scheduled_Post_Date")||""))});
         const pulsed = await studioPulseYtRecord(env, scan.stage, scan.target, row);
         results.push({
           id: row.id,
@@ -1523,8 +1521,7 @@ export async function studioReconcileFacebookPhotos(env, options = {}) {
   if (pipelineStageBackend(env, "FB0").mode !== "python") return [];
   const limit = Number(options.limit || 3);
   const results = [];
-  // Finalize first; otherwise queued FB0/FB1/FB2 work can consume the cron
-  // budget and leave already-public posts in Publishing for days.
+  // Finalize before FB0/FB1/FB2 creation stages.
   const scans = [
     {
       stage: "fb3",
@@ -1534,7 +1531,7 @@ export async function studioReconcileFacebookPhotos(env, options = {}) {
     {
       stage: "fb0",
       pulse: studioPulseFb0,
-      deskKind: "facebook_fb0_ready",
+      deskKind:"facebook_fb0_ready",
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Facebook",{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Platform_Post_ID}="",OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW())),OR({FB_Publish_Status}="Ready for Assets",AND({FB_Publish_Status}="Retry Pending",FIND("FB0",UPPER({Publish_Error_Stage}&""))>0)))',
     },
     {
@@ -1557,11 +1554,7 @@ export async function studioReconcileFacebookPhotos(env, options = {}) {
     if (graphPublishHeld && scan.stage !== "fb3") continue;
     let rows = [];
     try {
-      rows = await listReconcileDeskOrAirtable(env, {
-        deskKind: scan.deskKind, limit, formula: scan.formula,
-        sortField: "Scheduled_Post_Date", sortDirection: "asc", listRecords,
-        listSupabaseDeskHealOutputs, studioWriteSource, studioSupabaseConfigured,
-      });
+      rows = await listReconcileDeskOrAirtable(env,{deskKind:scan.deskKind,limit,formula:scan.formula,sortField: "Scheduled_Post_Date", sortDirection: "asc",listRecords,listSupabaseDeskHealOutputs,studioWriteSource,studioSupabaseConfigured});
     } catch (error) {
       console.warn(`facebook photo ${scan.stage} reconcile scan failed`, error);
       continue;
@@ -1615,17 +1608,18 @@ export async function studioReconcileInstagramCarousels(env, options = {}) {
       stage: "ap0c",
       pulse: studioPulseAp0c,
       deskKind: "instagram_ap0c_ready",
-      // Blank IG status (10906) + Ready to Schedule Past Due enter AP0C.
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Carousel",{Review_Status}="Approved",{Output_Status}="Approved for Publishing",OR({Publish_Status}="Ready to Publish",{Publish_Status}="Ready to Schedule"),{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Platform_Post_ID}="",IS_BEFORE({Scheduled_Post_Date},NOW()),OR({IG_Carousel_Status}=BLANK(),{IG_Carousel_Status}="Not Selected",{IG_Carousel_Status}="Ready for Asset Prep",AND({IG_Carousel_Status}="Retry Pending",{Publish_Retry_Eligible}=1)))',
     },
     {
       stage: "ap1c",
       pulse: studioPulseAp1c,
+      deskKind:"instagram_ap1c_ready",
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Do_Not_Publish}=0,{Platform_Post_ID}="",{IG_Carousel_Status}="Assets Ready")',
     },
     {
       stage: "ap2c",
       pulse: studioPulseAp2c,
+      deskKind:"instagram_ap2c_ready",
       formula: 'AND({Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{IG_Carousel_Status}="Children Processing")',
     },
     {
@@ -1642,10 +1636,7 @@ export async function studioReconcileInstagramCarousels(env, options = {}) {
   for (const scan of scans) {
     let rows = [];
     try {
-      rows = await listReconcileDeskOrAirtable(env, {
-        deskKind: scan.deskKind, limit, formula: scan.formula, listRecords,
-        listSupabaseDeskHealOutputs, studioWriteSource, studioSupabaseConfigured,
-      });
+      rows = await listReconcileDeskOrAirtable(env,{deskKind:scan.deskKind,limit,formula:scan.formula,listRecords,listSupabaseDeskHealOutputs,studioWriteSource,studioSupabaseConfigured});
     } catch (error) {
       console.warn(`instagram carousel ${scan.stage} reconcile scan failed`, error);
       continue;
@@ -1768,7 +1759,6 @@ export async function studioReconcileOverdueScheduledPublishes(env, options = {}
   return results;
 }
 /*__STUDIO_WORKER_END:studioReconcileOverdueScheduledPublishes__*/
-
 
 
 export function studioScheduleOperationToken(prefix, row, fallback = "current") {

@@ -31,3 +31,24 @@ export async function listReconcileDeskOrAirtable(env, {
   }
   return rows;
 }
+
+/** Clear a fresh Publish_Next_Retry_At so past-due YT1 with CDN can pulse (2885). */
+export async function clearFreshYoutubeRetryCooldown(env, row, {
+  airtableFetch,
+  f,
+  publicUrl,
+  dueMs,
+}) {
+  if (!publicUrl || !Number.isFinite(dueMs) || dueMs > Date.now()) return;
+  const retryMs = Date.parse(String(f(row, "Publish_Next_Retry_At") || ""));
+  if (!(Number.isFinite(retryMs) && retryMs > Date.now() - 15 * 60000)) return;
+  try {
+    await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id, {
+      method: "PATCH",
+      body: JSON.stringify({
+        fields: { Publish_Next_Retry_At: null, Publish_Retry_Eligible: true },
+        typecast: true,
+      }),
+    });
+  } catch { /* best-effort */ }
+}
