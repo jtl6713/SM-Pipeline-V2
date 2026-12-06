@@ -389,96 +389,153 @@ WORKER_HEAVY_LEASE_SECONDS = 120
 WORKER_HEAVY_LIMIT = 1  # Reserve at least one of the global two slots for Python.
 
 
-def claim_worker_heavy(idea_id: str, token: str) -> bool:
-    """Atomic Worker+Python heavy-job admission, backed by the runner SQLite.
+# One explicitly selected-photo admission checkpoint may prove a cooled
+# outage when the Python queue cannot supply a canonical progress probe.
+# The marker is a second, expiring SQLite lease, bound to the exact outage
+# epoch and the same globally counted Worker lease/token.
+WORKER_RECOVERY_SCOPE = "worker_selected_vo_recovery"
 
-    Refuse on unavailable governor, outage/circuit or duplicate idea owner.
-    Excess ideas remain in the Worker's existing R2 durable ready-production queue.
-    Repeated requests with the *same* live token are idempotent.
-    """
-    # Producer-only recovery mode is explicitly for an exact Python
-    # canary, not a back door for unrelated autonomous Worker claims.
+
+def _worker_probe_key(idea_id: str, epoch: float) -> str:
+    return idea_id + ":" + float(epoch).hex()
+
+
+def _worker_probe_owned(db, idea_id: str, token: str, epoch: float, now: float) -> bool:
+    return bool(db.execute("""SELECT 1 FROM resource_leases h
+        JOIN resource_leases p ON p.token=h.token
+        WHERE h.scope=? AND h.lease_key=? AND h.token=? AND h.lease_until>?
+          AND p.scope=? AND p.lease_key=? AND p.lease_until>?""",
+        (WORKER_HEAVY_SCOPE, idea_id, token, now, WORKER_RECOVERY_SCOPE,
+         _worker_probe_key(idea_id, epoch), now)).fetchone())
+
+
+def claim_worker_heavy(idea_id: str, token: str) -> bool:
+    return _claim_worker_heavy(idea_id, token, selected_vo=False)[0]
+
+
+def claim_selected_vo_heavy(idea_id: str, token: str) -> tuple[bool, bool]:
+    """Return (admitted, recovery checkpoint required). No other caller gets this lane."""
+    return _claim_worker_heavy(idea_id, token, selected_vo=True)
+
+
+def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool) -> tuple[bool, bool]:
+    if not enabled() or recovery_read_only_active():
+        return False, False
+    with _connect() as db:
+        _transaction(db)
+        now = time.time()
+        if recovery_read_only_active() or smv1_maintenance_active(db):
+            db.commit()
+            return False, False
+        outage = db.execute("SELECT until_at FROM governor_control WHERE name='database'").fetchone()
+        epoch = float(outage[0]) if outage else None
+        if epoch is not None and (epoch > now or not selected_vo):
+            db.commit()
+            return False, False
+        row = db.execute("""SELECT token,lease_until FROM resource_leases
+            WHERE scope=? AND lease_key=?""", (WORKER_HEAVY_SCOPE, idea_id)).fetchone()
+        if row and float(row[1]) > now:
+            owned = row[0] == token and (epoch is None or _worker_probe_owned(db, idea_id, token, epoch, now))
+            db.commit()
+            return owned, owned and epoch is not None
+        db.execute("""DELETE FROM resource_leases WHERE scope IN (?,?) AND lease_until<=?""",
+                   (WORKER_HEAVY_SCOPE, WORKER_RECOVERY_SCOPE, now))
+        running = db.execute("""SELECT COUNT(*) FROM producer_jobs
+            WHERE state='running' AND lease_until>?""", (now,)).fetchone()[0]
+        worker_running = db.execute("""SELECT COUNT(*) FROM resource_leases
+            WHERE scope=? AND lease_until>?""", (WORKER_HEAVY_SCOPE, now)).fetchone()[0]
+        python_ready = db.execute("""SELECT 1 FROM producer_jobs
+            WHERE state='queued' AND available_at<=? LIMIT 1""", (now,)).fetchone()
+        allowed = max_jobs()
+        worker_limit = min(WORKER_HEAVY_LIMIT, allowed if allowed == 1 else allowed - 1)
+        if epoch is not None:
+            # Python retains first opportunity. A cooled outage admits exactly
+            # one probe across both producers, never ordinary heavy Work.
+            if python_ready or running or worker_running:
+                db.commit()
+                return False, False
+        elif (allowed == 1 and python_ready) or worker_running >= worker_limit or running + worker_running >= allowed:
+            db.commit()
+            return False, False
+        claimed = db.execute("""INSERT OR IGNORE INTO resource_leases
+            (scope,lease_key,token,lease_until) VALUES (?,?,?,?)""",
+            (WORKER_HEAVY_SCOPE, idea_id, token, now + WORKER_HEAVY_LEASE_SECONDS)).rowcount
+        if claimed and epoch is not None:
+            db.execute("""INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES (?,?,?,?)""",
+                       (WORKER_RECOVERY_SCOPE, _worker_probe_key(idea_id, epoch), token, now + WORKER_HEAVY_LEASE_SECONDS))
+        db.commit()
+        return bool(claimed), bool(claimed and epoch is not None)
+
+
+def selected_vo_probe_epoch(idea_id: str, token: str) -> float | None:
+    if not enabled() or recovery_read_only_active():
+        return None
+    with _connect() as db:
+        now = time.time()
+        row = db.execute("SELECT until_at FROM governor_control WHERE name='database'").fetchone()
+        if not row or float(row[0]) > now or smv1_maintenance_active(db):
+            return None
+        epoch = float(row[0])
+        return epoch if _worker_probe_owned(db, idea_id, token, epoch, now) else None
+
+
+def confirm_selected_vo_probe(idea_id: str, token: str, epoch: float) -> bool:
+    """Caller must first independently verify the exact canonical checkpoint."""
     if not enabled() or recovery_read_only_active():
         return False
     with _connect() as db:
         _transaction(db)
         now = time.time()
-        if recovery_read_only_active() or circuit_open(db) or smv1_maintenance_active(db):
+        if recovery_read_only_active() or smv1_maintenance_active(db) or not _worker_probe_owned(db, idea_id, token, epoch, now):
             db.commit()
             return False
-        # Half-open database recovery is Python-only until a canonical
-        # producer step proves the store is healthy again.
-        if db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone():
-            db.commit()
-            return False
-        row = db.execute("""SELECT token,lease_until FROM resource_leases
-            WHERE scope=? AND lease_key=?""", (WORKER_HEAVY_SCOPE, idea_id)).fetchone()
-        if row and float(row[1]) > now:
-            db.commit()
-            return row[0] == token
-        # Cleanup only expired Worker claims, not other stages' leases.
-        db.execute("""DELETE FROM resource_leases
-            WHERE scope=? AND lease_until<=?""", (WORKER_HEAVY_SCOPE, now))
-        running = db.execute("""SELECT COUNT(*) FROM producer_jobs
-            WHERE state='running' AND lease_until>?""", (now,)).fetchone()[0]
-        worker_running = db.execute("""SELECT COUNT(*) FROM resource_leases
-            WHERE scope=? AND lease_until>?""", (WORKER_HEAVY_SCOPE, now)).fetchone()[0]
-        # The half-open recovery latch was checked above. Normal capacity is
-        # one shared pool, so a configured cap of 1 must not permanently starve
-        # autonomous Ready-production when all Python producers are idle.
-        allowed = max_jobs()
-        worker_limit = min(WORKER_HEAVY_LIMIT, allowed)
-        if allowed == 1:
-            # Give runnable Python work priority under the one-job canary cap.
-            # Delayed/backoff or parked jobs must not block an idle slot.
-            # This read and Worker insertion share the same IMMEDIATE txn as
-            # claim_next(), so no second host can claim capacity in between.
-            python_ready = db.execute("""SELECT 1 FROM producer_jobs
-                WHERE state='queued' AND available_at<=? LIMIT 1""", (now,)).fetchone()
-            if python_ready:
-                db.commit()
-                return False
-        else:
-            # At two or more slots, keep one available for Python while
-            # Worker Ready-production holds at most one global local lease.
-            worker_limit = min(worker_limit, allowed - 1)
-        if worker_running >= worker_limit or running + worker_running >= allowed:
-            db.commit()
-            return False
-        claimed = db.execute("""INSERT OR IGNORE INTO resource_leases
-            (scope,lease_key,token,lease_until) VALUES (?,?,?,?)""",
-            (WORKER_HEAVY_SCOPE, idea_id, token, now + WORKER_HEAVY_LEASE_SECONDS),
-        ).rowcount
+        cleared = db.execute("""DELETE FROM governor_control
+            WHERE name='database' AND until_at=? AND until_at<=?""", (epoch, now)).rowcount
+        if cleared:
+            db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND token=?",
+                       (WORKER_RECOVERY_SCOPE, _worker_probe_key(idea_id, epoch), token))
         db.commit()
-        return bool(claimed)
+        return bool(cleared)
 
 
 def renew_worker_heavy(idea_id: str, token: str) -> bool:
-    """An expired or superseded token cannot resurrect a Worker workload."""
+    """A probe may renew only the exact cooled epoch; a new outage fences it."""
     if not enabled() or recovery_read_only_active():
         return False
-    now = time.time()
     with _connect() as db:
-        if circuit_open(db) or db.execute(
-            "SELECT 1 FROM governor_control WHERE name='database'"
-        ).fetchone():
+        _transaction(db)
+        now = time.time()
+        if recovery_read_only_active():
+            db.commit()
             return False
-        return bool(db.execute("""UPDATE resource_leases SET lease_until=?
+        row = db.execute("SELECT until_at FROM governor_control WHERE name='database'").fetchone()
+        if row:
+            epoch = float(row[0])
+            if epoch > now or not _worker_probe_owned(db, idea_id, token, epoch, now):
+                db.commit()
+                return False
+            db.execute("""UPDATE resource_leases SET lease_until=?
+                WHERE scope=? AND lease_key=? AND token=? AND lease_until>?""",
+                (now + WORKER_HEAVY_LEASE_SECONDS, WORKER_RECOVERY_SCOPE,
+                 _worker_probe_key(idea_id, epoch), token, now))
+        renewed = db.execute("""UPDATE resource_leases SET lease_until=?
             WHERE scope=? AND lease_key=? AND token=? AND lease_until>?""",
-            (now + WORKER_HEAVY_LEASE_SECONDS, WORKER_HEAVY_SCOPE,
-             idea_id, token, now),
-        ).rowcount)
+            (now + WORKER_HEAVY_LEASE_SECONDS, WORKER_HEAVY_SCOPE, idea_id, token, now)).rowcount
+        db.commit()
+        return bool(renewed)
 
 
 def release_worker_heavy(idea_id: str, token: str) -> bool:
-    """Release only the matching owner, including during outage recovery."""
     if not enabled():
         return False
     with _connect() as db:
-        return bool(db.execute("""DELETE FROM resource_leases
-            WHERE scope=? AND lease_key=? AND token=?""",
-            (WORKER_HEAVY_SCOPE, idea_id, token),
-        ).rowcount)
+        _transaction(db)
+        released = db.execute("""DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND token=?""",
+                              (WORKER_HEAVY_SCOPE, idea_id, token)).rowcount
+        db.execute("""DELETE FROM resource_leases WHERE scope=? AND lease_key LIKE ? AND token=?""",
+                   (WORKER_RECOVERY_SCOPE, idea_id + ":%", token))
+        db.commit()
+        return bool(released)
 
 
 def claimed_resume_requested(request_id: str, token: str) -> bool:

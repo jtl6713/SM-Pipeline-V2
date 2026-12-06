@@ -369,7 +369,7 @@ def worker_shared_workload_lease():
     action = payload.get("action")
     idea_id = payload.get("idea_id")
     token = payload.get("token")
-    if (action not in {"claim", "renew", "release"}
+    if (action not in {"claim", "claim_selected_vo", "confirm_selected_vo", "renew", "release"}
             or not isinstance(idea_id, str)
             or not re.fullmatch(r"rec[A-Za-z0-9]{14}", idea_id)
             or not isinstance(token, str)
@@ -379,8 +379,37 @@ def worker_shared_workload_lease():
             )):
         return jsonify({"ok": False, "error": "invalid_lease_identity"}), 422
     try:
+        recovery_probe = False
         if action == "claim":
             granted = workload_governor.claim_worker_heavy(idea_id, token)
+        elif action == "claim_selected_vo":
+            granted, recovery_probe = workload_governor.claim_selected_vo_heavy(idea_id, token)
+        elif action == "confirm_selected_vo":
+            epoch = workload_governor.selected_vo_probe_epoch(idea_id, token)
+            granted = False
+            if epoch is not None:
+                # Independent canonical readback of the exact new checkpoint.
+                # No writes here; the authenticated Worker uses its existing CAS.
+                from supabase_pipeline import _rest, supabase_configured, studio_write_source
+                if supabase_configured(settings) and studio_write_source(settings) == "supabase":
+                    rows = _rest(settings, f"idea_candidates?airtable_record_id=eq.{idea_id}&select=airtable_record_id,status,production_mode,payload&limit=2", "GET")
+                    if isinstance(rows, list) and len(rows) == 1:
+                        row = rows[0]
+                        fields = row.get("payload") or {}
+                        pending = fields.get("Studio_Selected_VO_Pending") or {}
+                        proof = pending.get("recovery_probe") or {}
+                        ids = pending.get("selected_ids")
+                        valid = (row.get("airtable_record_id") == idea_id and row.get("status") not in {"Approved", "On Hold", "Promoted"}
+                                 and row.get("production_mode") != "manual" and not fields.get("Studio_Hold_At")
+                                 and pending.get("schema") == "studio.selected-vo.pending.1"
+                                 and pending.get("status") == "queued" and pending.get("idea_id") == idea_id
+                                 and isinstance(ids, list) and 2 <= len(ids) <= 10
+                                 and all(isinstance(x, str) and re.fullmatch(r"rec[A-Za-z0-9]{14}", x) for x in ids)
+                                 and len(set(ids)) == len(ids)
+                                 and proof.get("schema") == "studio.selected-vo.recovery-probe.1"
+                                 and proof.get("intent_id") == pending.get("id") and proof.get("token") == token)
+                        if valid:
+                            granted = workload_governor.confirm_selected_vo_probe(idea_id, token, epoch)
         elif action == "renew":
             granted = workload_governor.renew_worker_heavy(idea_id, token)
         else:
@@ -391,7 +420,7 @@ def worker_shared_workload_lease():
         return jsonify({"ok": False, "error": "admission_store_unavailable"}), 503
     # All errors and lack of capacity fail closed; no side effects to source
     # idea status, R2 queues, Supabase or provider publication.
-    response = jsonify({"ok": True, "admitted": granted, "retry_after_seconds": 30})
+    response = jsonify({"ok": True, "admitted": granted, "retry_after_seconds": 30, "recovery_probe": recovery_probe})
     response.headers["Cache-Control"] = "no-store"
     if not granted:
         response.headers["Retry-After"] = "30"

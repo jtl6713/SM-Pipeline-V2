@@ -58,3 +58,10 @@ test("queue acceptance requires exact persisted actor and photo receipt",async()
   await assert.rejects(()=>writeSelectedVoIntent({},rest,row,intent),/changed while saving/);
  }
 });
+
+
+test("unconfirmed recovery checkpoint defers without exhausting retries",async()=>{
+ const f=fixture({execute:()=>new Response(JSON.stringify({pending_admission:true,admission_reason:"recovery_probe_unconfirmed"}),{status:202})});
+ for(let i=0;i<4;i++)assert.equal((await runSelectedVoPending({},f.deps)).status,"queued");
+ assert.equal(f.get().attempts,0);assert.equal(f.get().admission_detail,"recovery_probe_unconfirmed");
+});

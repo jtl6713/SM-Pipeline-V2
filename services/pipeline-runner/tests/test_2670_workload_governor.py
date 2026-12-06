@@ -818,3 +818,78 @@ def test_half_open_waiting_render_yields_to_next_fenced_probe(isolated_governor,
     assert g.claim_next() is None
     assert g.snapshot()["database_circuit_phase"] == "half_open"
     assert g.snapshot()["queued_jobs"] == 1
+
+
+def test_selected_vo_idle_half_open_is_single_fenced_probe(isolated_governor):
+    import uuid
+    g = isolated_governor
+    idea, other = "rec" + "A"*14, "rec" + "B"*14
+    token, other_token = str(uuid.uuid4()), str(uuid.uuid4())
+    g.trip_database_circuit()
+    assert g.claim_selected_vo_heavy(idea, token) == (False, False)
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    assert not g.claim_worker_heavy(idea, token)
+    assert g.claim_selected_vo_heavy(idea, token) == (True, True)
+    assert g.claim_selected_vo_heavy(idea, token) == (True, True)
+    assert g.claim_selected_vo_heavy(other, other_token) == (False, False)
+    assert g.selected_vo_probe_epoch(idea, token) == 0
+    assert g.selected_vo_probe_epoch(idea, other_token) is None
+    assert g.renew_worker_heavy(idea, token)
+    assert g.enqueue("recPython")
+    assert g.claim_next() is None
+    assert not g.confirm_selected_vo_probe(idea, other_token, 0)
+    assert g.confirm_selected_vo_probe(idea, token, 0)
+    assert g.snapshot()["database_circuit_phase"] == "closed"
+    assert g.renew_worker_heavy(idea, token)
+    assert g.claim_next()[0] == "recPython"
+    assert g.release_worker_heavy(idea, token)
+
+
+def test_selected_vo_probe_respects_python_priority_new_outage_and_release(isolated_governor):
+    import uuid
+    g = isolated_governor
+    idea, token = "rec" + "C"*14, str(uuid.uuid4())
+    g.trip_database_circuit()
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    assert g.enqueue("recPython")
+    assert g.claim_selected_vo_heavy(idea, token) == (False, False)
+    job = g.claim_next()
+    g.finish_job(*job, progressed=False)
+    assert g.claim_selected_vo_heavy(idea, token) == (True, True)
+    g.trip_database_circuit()
+    assert not g.renew_worker_heavy(idea, token)
+    assert not g.confirm_selected_vo_probe(idea, token, 0)
+    assert g.release_worker_heavy(idea, token)
+    assert g.snapshot()["database_circuit_phase"] == "open"
+
+
+def test_selected_vo_probe_requires_independent_canonical_receipt(isolated_governor, monkeypatch):
+    import uuid
+    import supabase_pipeline
+    from app import app, settings
+    g = isolated_governor
+    monkeypatch.setitem(settings, "pipeline_runner_shared_secret", "test-shared-broker-secret")
+    monkeypatch.setattr(supabase_pipeline, "supabase_configured", lambda _: True)
+    monkeypatch.setattr(supabase_pipeline, "studio_write_source", lambda _: "supabase")
+    idea, token = "rec" + "D"*14, str(uuid.uuid4())
+    g.trip_database_circuit()
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    row = {"airtable_record_id": idea, "status": "Generated", "production_mode": None,
+           "payload": {"Studio_Selected_VO_Pending": {"schema":"studio.selected-vo.pending.1", "status":"queued",
+           "idea_id":idea, "id":"intent", "selected_ids":["rec"+"E"*14,"rec"+"F"*14]}}}
+    monkeypatch.setattr(supabase_pipeline, "_rest", lambda *args: [row])
+    headers = {"X-Pipeline-Secret":"test-shared-broker-secret"}
+    payload = {"action":"claim_selected_vo","idea_id":idea,"token":token}
+    with app.test_client() as client:
+        assert client.post("/internal/workload/worker-lease", json=payload).status_code == 401
+        result = client.post("/internal/workload/worker-lease", json=payload, headers=headers)
+        assert result.status_code == 200 and result.json["recovery_probe"] is True
+        confirm = {**payload, "action":"confirm_selected_vo"}
+        assert client.post("/internal/workload/worker-lease", json=confirm, headers=headers).status_code == 429
+        assert g.snapshot()["database_circuit_phase"] == "half_open"
+        row["payload"]["Studio_Selected_VO_Pending"]["recovery_probe"] = {"schema":"studio.selected-vo.recovery-probe.1","intent_id":"intent","token":token}
+        assert client.post("/internal/workload/worker-lease", json=confirm, headers=headers).status_code == 200
+        assert g.snapshot()["database_circuit_phase"] == "closed"
