@@ -18,6 +18,9 @@ ELIGIBLE_VIDEO_TYPES = frozenset(
         ("instagram", "instagram reel"),
         ("instagram", "instagram story"),
         ("youtube", "youtube short"),
+        # Fresh-video admits Longform (YT0); AP0 must stage the public MP4 too
+        # or 2885-class tips fence then forever-skip not_eligible_video_type.
+        ("youtube", "youtube longform"),
         ("facebook", "facebook reel"),
         ("tiktok", "tiktok video"),
         ("tiktok", "tiktok video draft"),

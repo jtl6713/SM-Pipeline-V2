@@ -14914,6 +14914,9 @@ export async function studioStampPublishDispatch(env, record, note) {
   if (!id) return;
   // #3159: admission deferral is not a provider attempt, retry or failure.
   if (/\bskipped:\s*(?:windows_outage_paused|outage_overdue_requires_mae_reschedule)\s*$/i.test(String(note || "").trim())) return;
+  // #4038: local AP0 eligibility reject is not a provider attempt. Stamping it
+  // + leaving the initial fence parked Chicago 2885 Longform at attempt=0.
+  if (/\bskipped:\s*not_eligible_video_type\b/i.test(String(note || "").trim())) return;
   // A future schedule reservation / scheduled-hold is NOT a provider dispatch.
   // Counting it as an attempt permanently excludes the output from the
   // Supabase due-time first-publish lane (issue #2340). Preserve the actual
