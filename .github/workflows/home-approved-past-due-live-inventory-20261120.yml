@@ -57,16 +57,24 @@ jobs:
                   return {http:0, data:{_fetch_error:String(error?.message||error)}};
                 }
               };
-              // Full triage/ERC scans CPU-kill this ephemeral Worker (1101).
-              // Overview + health only; tip dump needs Worker triage early-stop.
+              // Overview first. Tip dump uses triage max_pages=1 (Worker ≥1149).
               const overview = await read("/api/profiles/overview");
               const health = await read("/api/health");
+              const triage = await read("/api/admin/approved-past-due/triage?limit=40&max_pages=1");
               const records = Array.isArray(overview.data.records)?overview.data.records:[];
               const r=records.map(x=>({
                 id:x.id,city:x.city_label||x.name,
                 past_due:x.approved_past_due,missing_date:x.approved_missing_date,
                 future:x.approved_future,read_source:x.read_source||null
               }));
+              const tips=Array.isArray(triage.data?.items)?triage.data.items.map(t=>({
+                record_id:t.record_id,output_id:t.output_id,platform:t.platform,
+                output_type:t.output_type,publish_status:t.publish_status,
+                scheduled_at:t.scheduled_at,attempts:t.attempts,
+                action_group:t.action_group,first_publish_gate_reason:t.first_publish_gate_reason,
+                evidence_state:t.evidence_state,hold_active:t.hold_active,
+                retry_eligible:t.retry_eligible,auto_publish_enabled:t.auto_publish_enabled,
+              })):[];
               return Response.json({
                 ok:overview.http===200&&overview.data.ok===true&&r.length===4,
                 overview_http:overview.http,overview_cached:overview.data.cached,
@@ -78,11 +86,11 @@ jobs:
                 health_http:health.http,
                 records:r,
                 home_total:r.reduce((n,x)=>n+Number(x.past_due||0),0),
-                triage_http:null,
-                triage_ok:null,
-                triage_total:null,
-                tips:[],
-                triage_keys:[],
+                triage_http:triage.http,
+                triage_ok:triage.data?.status==="ok"||triage.data?.ok===true,
+                triage_total:triage.data?.total??tips.length,
+                tips,
+                triage_keys:Object.keys(triage.data||{}).slice(0,20),
                 strictly_readonly:true
               },{status:overview.http===200&&r.length===4?200:409});
             }
