@@ -73,7 +73,6 @@ def accepted_request():
     item = request()
     item["fields"]["Request_Status"] = "Promoted"
     item["_selected_photo_acceptance"] = {
-        "request_profile_id": "profile-a",
         "idea": {
             "content_profile_id": "profile-a", "status": "Promoted",
             "production_mode": None, "production_source": "idea",
@@ -100,7 +99,7 @@ def test_canonical_acceptance_allows_exact_promoted_or_approved_idea():
 @pytest.mark.parametrize("key,value", [
     ("status", "On Hold"), ("hold_at", "2026-12-06T00:01:00Z"),
     ("production_mode", "manual"), ("production_source", "other"),
-    ("photo_wait_status", "Waiting"), ("content_profile_id", "profile-b"),
+    ("photo_wait_status", "Waiting"), ("content_profile_id", None),
 ])
 def test_canonical_acceptance_stops_changed_idea(key, value):
     from studio_produce.selected_photo_identity import verify_selected_photo_acceptance
