@@ -268,7 +268,8 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).ordinary_grace,true);
  assert.equal(queries.length,4);assert.equal(h.calls(),1);
  assert.ok(queries[1].includes("actor_provenance=eq.authenticated_factory_submission"));
- assert.ok(queries[2].includes("Studio_Publish_Dispatch_At.is.null"));
+ assert.ok(!queries[2].includes("Studio_Publish_Dispatch_At"));
+ assert.ok(queries[2].includes("Studio_Publish_Dispatch_Note.is.null"));
  assert.ok(queries[2].includes("scheduled_post_date=lte."));
  assert.ok(queries[3].includes("Studio_3096_Historical_MAE_Receipt->>state=eq.committed"));
  assert.ok(queries[3].includes("scheduled_post_date=gte."));
