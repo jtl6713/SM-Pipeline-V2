@@ -418,3 +418,23 @@ test("Home finished-video uses a single original master and bounded missing-only
   assert.match(worker,/onlyMissing: true, limit: Math\.min\(2, azExpectedOutputCount/);
   assert.match(worker,/shared_original_master_not_verified/);
 });
+
+
+test("4208 guarded AZ resumes one explicit live request, excludes released and legacy, never falls back to archive",async()=>{
+ const code=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+ const start=code.indexOf("export async function resumeAzFinishedVideoRequests(");
+ const end=code.indexOf("/*__STUDIO_WORKER_END:resumeAzFinishedVideoRequests__*/",start);
+ assert.ok(start>=0&&end>start);
+ const row=(id,mode,status="Submitted",extra="")=>({id,fields:{Request_Status:status,Production_Notes:"origin=az-finished-video; az-auto-queue=1; "+(mode?"az-publish-mode="+mode+"; ":"")+extra}});
+ let rows=[row("legacy",""),row("done","immediate","Promoted","az-publish-now-released=2026-12-06T17:00:00Z"),row("cancelled","immediate","Cancelled"),row("normal","approval"),row("live","immediate")];
+ const called=[];let auth={organization:{record_id:"org"}};
+ const context={studioPhase6WriteSource:()=>"supabase",studioSupabaseConfigured:()=>true,listSupabaseDeskInventoryRequests:async()=>rows,listRecords:async()=>assert.fail("guarded must never fallback"),f:(r,k)=>r?.fields?.[k],studioRequestNotesText:r=>r.fields.Production_Notes,studioIsAzFinishedVideo:()=>true,finishedPublishMode:notes=>/az-publish-mode=(immediate|approval)/.exec(notes)?.[1]||"legacy",resolveStudioCronAuthorization:async()=>auth,advanceAzFinishedVideo:async(_env,id)=>{called.push(id);return {waiting:"outputs"};}};
+ vm.runInNewContext(code.slice(start,end).replace(/^export /,""),context);
+ assert.equal((await context.resumeAzFinishedVideoRequests({},null,{guarded:true,scheduledTime:60000})).resumed,1);
+ assert.deepEqual(called,["live"]);
+ rows=null;
+ assert.equal((await context.resumeAzFinishedVideoRequests({},null,{guarded:true})).skipped,"canonical_inventory_unavailable");
+ rows=[row("live","immediate")];auth=null;
+ assert.equal((await context.resumeAzFinishedVideoRequests({},null,{guarded:true})).skipped,"authorization_unavailable");
+ assert.deepEqual(called,["live"]);
+});
