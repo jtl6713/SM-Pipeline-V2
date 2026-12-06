@@ -3895,7 +3895,7 @@
   const selectedVoInFlight = new Set();
   function automaticSelectedVoCandidate(idea) {
     return ordinaryEditorGuardActive && idea?.candidate_media_editable === true &&
-      !ideaIsPromoted(idea) && !idea?.is_on_hold && idea?.production_mode !== "manual" &&
+      !idea?.is_on_hold && !ideaIsPromoted(idea) && idea?.production_mode !== "manual" &&
       (!idea?.production_source || idea.production_source === "idea") &&
       ["", "Not Needed"].includes(String(idea?.photo_wait_status || ""));
   }
