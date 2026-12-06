@@ -12120,6 +12120,128 @@ export async function studioRecoverEmptyPlatformOutputCron(env, ctx = null) {
   } catch(error) {
     return {skipped:"candidate_query_unavailable",error:String(error?.message||error).slice(0,120)};
   }
+  // #3334: the exact existing Geneva job previously committed only two of
+  // six destinations. Continue only after the protected runner has recovered
+  // the original paid narration, never by removing its unresolved TTS claim.
+  // Each bounded batch has a durable claim and independent canonical readback.
+  const genevaId = "recR6L9zaB206JLnO";
+  const geneva = (candidates || []).find(row => row.id === genevaId
+    && parseStudioProductionJob(row)?.step === "escalated"
+    && parseStudioProductionJob(row)?.error === "voiceover_claim_or_attempt_reconciliation_required");
+  if (geneva) {
+    const ideaId = "rec9892fa65d1ab7e", contentId = "reczgaSUWtJzvZEh0";
+    const expectedPros = new Set(["rectxaJoaYsrKqt80","receRGo30xMlow0g3","recVBBu5IhN1YOBku",
+      "recdGehDr3y3DvjzV","recjEWThsFoMrrA4B","rec51x9bA0pPuLw8X"]);
+    const exactOriginals = new Set(["recYgzz0wObbdOJA5","recEbpSC0nU8zmxGx"]);
+    const outputIds = row => arrayOrEmpty(f(row,"Platform_Output"));
+    const readScope = async () => {
+      const [request,idea,parent,rows,outputs] = await Promise.all([
+        airtableFetch(env,PRODUCTION_REQUEST_TABLE,genevaId),
+        airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId),
+        airtableFetch(env,env.AIRTABLE_CONTENT_TABLE_ID,contentId),
+        outputRowsForProductionRequest(env,genevaId),
+        listSupabaseContentPlatformOutputs(env,contentId,{limit:12}),
+      ]);
+      const job = parseStudioProductionJob(request);
+      let receipt;
+      try { receipt=JSON.parse(String(f(parent,"Voiceover_Normalization_Details")||"").split("\n[runner-narration-v1] ")[1]||"null"); }
+      catch { receipt=null; }
+      const enabled=rows.filter(row=>Boolean(f(row,"Enabled")));
+      const links=enabled.flatMap(outputIds);
+      const actualIds=new Set(outputs.map(row=>row.id));
+      const valid=String(f(request,"Request_Status"))==="Submitted" &&
+        request.id===genevaId && idea.id===ideaId && parent.id===contentId &&
+        job?.job_id==="spj-e6b6fb230dec" && job?.step==="escalated" &&
+        job?.error==="voiceover_claim_or_attempt_reconciliation_required" &&
+        !productionRequestRevisionOpen(request) && !f(request,"Test_Run_ID") &&
+        String(f(request,"Studio_Master_Asset_Status"))==="Ready" &&
+        String(f(request,"Studio_Output_Plan_Status"))==="Ready" &&
+        String(f(request,"Studio_Variant_Status"))==="Ready" &&
+        studioFirstLinkedId(f(request,"Idea_Candidate"))===ideaId &&
+        studioFirstLinkedId(f(request,"Promoted_Content_Item"))===contentId &&
+        studioFirstLinkedId(f(parent,"Content_Profile"))==="recT2rbKX3MF7cVFU" &&
+        arrayOrEmpty(f(parent,"Production_Request")).length===1 &&
+        arrayOrEmpty(f(parent,"Production_Request"))[0]===genevaId &&
+        String(f(idea,"Candidate_Status"))==="Promoted" &&
+        String(f(idea,"Promoted_Content_Record_ID"))===contentId && !f(idea,"Studio_Hold_At") &&
+        receipt?.version===1 && receipt?.content_id===contentId &&
+        receipt?.profile_id==="3d0d5221-9e53-4513-972c-67b70963a97d" &&
+        receipt?.voice_id==="xVQH621DS3eyBYrseRt5" &&
+        receipt?.attempt==="tts-lease:1796573165531:2ebd9d9d5efc:5609749b8ec8579e" &&
+        receipt?.url===String(f(parent,"Voiceover_URL")||"") &&
+        receipt?.file_id===String(f(parent,"Voiceover_Google_Drive_File_ID")||"") &&
+        /^[a-f0-9]{64}$/.test(receipt?.audio_sha256||"") &&
+        receipt?.provider_receipts?.length===6 &&
+        enabled.length===6 && enabled.every(row=>expectedPros.has(row.id)
+          && !f(row,"Scheduled_At") && outputIds(row).length<=1) &&
+        links.length===outputs.length && links.length>=2 && new Set(links).size===links.length &&
+        links.every(id=>actualIds.has(id)) && [...exactOriginals].every(id=>actualIds.has(id)) &&
+        outputs.every(row=>String(f(row,"Review_Status"))==="Pending Review" &&
+          !f(row,"Auto_Publish_Enabled") && !f(row,"Scheduled_Post_Date") &&
+          !f(row,"Studio_Scheduled_At") && !f(row,"YouTube_Scheduled_Publish_At") &&
+          !f(row,"Published_At") && !f(row,"Platform_Post_URL") &&
+          !f(row,"Remotion_Job_ID") && !f(row,"Review_Decision_At") &&
+          !f(row,"Publish_Started_At") && !f(row,"Last_Publish_Attempt_At") &&
+          Number(f(row,"Publish_Attempt_Count")||0)===0 &&
+          enabled.some(pro=>outputIds(pro)[0]===row.id &&
+            arrayOrEmpty(f(row,"Production_Request_Output")).includes(pro.id) &&
+            String(f(pro,"Platform"))===String(f(row,"Platform")) &&
+            String(f(pro,"Output_Type"))===String(f(row,"Studio_Output_Type"))));
+      return {valid,request,idea,parent,enabled,links,outputs};
+    };
+    try {
+      const before=await readScope();
+      if (before.valid) {
+        const count=before.links.length;
+        // Require the previous successful receipt before advancing any partial
+        // batch. Unknown/failed writes never get a blind replay.
+        const prefix="studio/recovery/geneva-3334-paid-narration/";
+        if(count>2) {
+          const previous=await env.STUDIO_MEDIA.get(prefix+(count-2)+".json");
+          let proof;
+          try {proof=previous&&JSON.parse(await previous.text());}catch{}
+          if(proof?.status!=="verified"||proof?.after!==count)
+            return {request:genevaId,skipped:"geneva_previous_batch_not_verified"};
+        }
+        const key=prefix+count+".json";
+        const claim={request:genevaId,content:contentId,before:count,status:"attempted",started_at:new Date().toISOString()};
+        const claimed=await env.STUDIO_MEDIA.put(key,JSON.stringify(claim),{
+          onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"},
+        });
+        if(!claimed)return {request:genevaId,skipped:"geneva_batch_already_attempted"};
+        try {
+          if(count<6) {
+            const routed=await fanoutProductionRequestOutputsToContentItems(env,before.request,contentId,
+              {onlyMissing:true,limit:2,recoveryHold:true,recoveryReviewOnly:true});
+            const after=await readScope();
+            if(!after.valid||after.links.length!==count+2||Number(routed?.routed_count)!==2||
+              Number(routed?.blocked_count||0)!==0||!before.links.every(id=>after.links.includes(id)))
+              throw new Error("geneva_partial_readback_incomplete");
+            const done={...claim,status:"verified",after:after.links.length,finished_at:new Date().toISOString()};
+            await env.STUDIO_MEDIA.put(key,JSON.stringify(done),{httpMetadata:{contentType:"application/json"}});
+            return done;
+          }
+          // The normal finalizer independently verifies all typed FKs before
+          // Promoted. Existing narration and source assets remain unchanged.
+          const committed=await readCommittedPromotionFanout(env,genevaId,contentId,6);
+          if(!committed?.ok)throw new Error("geneva_committed_fanout_incomplete");
+          const result=await finalizeProductionRequestPromotion(env,genevaId,before.idea,ctx,
+            {recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true});
+          if(result?.supersededByRequestId||String(f(result?.requestRecord,"Request_Status"))!=="Promoted")
+            throw new Error("geneva_normal_promotion_unconfirmed");
+          const resumed=await enqueueStudioProductionJob(env,genevaId,{resume:true});
+          const done={...claim,status:resumed?.accepted===true||resumed?.ok===true?"verified_fanout_resume_accepted":"verified_fanout_resume_pending",
+            after:6,finished_at:new Date().toISOString(),resume_accepted:resumed?.accepted===true||resumed?.ok===true};
+          await env.STUDIO_MEDIA.put(key,JSON.stringify(done),{httpMetadata:{contentType:"application/json"}});
+          return done;
+        }catch(error) {
+          const failed={...claim,status:"failed_no_auto_retry",error:String(error?.message||error).slice(0,200),finished_at:new Date().toISOString()};
+          await env.STUDIO_MEDIA.put(key,JSON.stringify(failed),{httpMetadata:{contentType:"application/json"}}).catch(()=>{});
+          return failed;
+        }
+      }
+    }catch(error) {console.warn("Geneva exact partial recovery preflight unavailable",String(error?.message||error).slice(0,150));}
+  }
   const eligible = (candidates || []).filter(row => {
     const job = parseStudioProductionJob(row);
     return String(job?.step || "") === "escalated"
