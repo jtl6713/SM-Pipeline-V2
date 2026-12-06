@@ -6095,6 +6095,16 @@ export async function buildOutputWorkItemEffective(env, outputRow, requestRecord
       effective.video_duration_seconds = Math.max(effective.video_duration_seconds, speechCoverage);
     }
   }
+  if (studioIsAzFinishedVideo(requestRecord) && studioFinishedOriginKind(requestRecord) === "finished-video") {
+    const master = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
+    const measured = Number(master?.duration_seconds || master?.source_duration_seconds || 0);
+    if (Number.isFinite(measured) && measured > 0) effective.video_duration_seconds = measured;
+    // The uploaded audio is already in the original file; no external music or narration.
+    effective.voiceover_mode = "No";
+    effective.background_music_mode = "No";
+    effective.voiceover_duration_seconds = 0;
+    effective.voiceover_tail_seconds = 0;
+  }
   try {
     effective.music = await resolveStudioRenderMusic(env, outputRow, requestRecord, effective);
   } catch (error) {
