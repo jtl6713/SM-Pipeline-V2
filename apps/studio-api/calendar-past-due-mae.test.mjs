@@ -5,7 +5,9 @@ import {
   CALENDAR_PAST_DUE_HORIZON_DAYS,
   CALENDAR_PAST_DUE_LEAD_MS,
   CALENDAR_PAST_DUE_LOOKBACK_MS,
+  CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS,
   calendarPastDueMaeEvidence,
+  calendarPastDueHealthyForImmediate,
   calendarPastDueMaeQuery,
 } from "./calendar-past-due-mae.mjs";
 import { scheduleMissClass, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
@@ -140,8 +142,11 @@ test("live Home Past Due wave matches calendar evidence (not soft-scratch)", () 
     assert.equal(proof.kind, "calendar_allowlisted");
     assert.equal(proof.clear_stale_remotes, true);
     assert.equal(proof.reset_publish_status, true);
-    assert.equal(proof.horizonDays, 90);
-    assert.equal(proof.leadMs, CALENDAR_PAST_DUE_LEAD_MS);
+    assert.equal(proof.immediate_publish, true, String(tip.n));
+    assert.equal(proof.leadMs, 0, String(tip.n));
+    assert.equal(proof.receipt.provider_retry_authorized, true, String(tip.n));
+    assert.equal(proof.receipt.provider_disposition, "healthy_immediate_publish_retry", String(tip.n));
+    assert.equal(calendarPastDueHealthyForImmediate(e), true, String(tip.n));
     const miss = scheduleMissClass(e, NOW);
     assert.equal(miss.ok, true, String(tip.n));
     assert.equal(miss.kind, "calendar_past_due_allowlist", String(tip.n));
@@ -174,8 +179,8 @@ test("confirmed remotes and already-committed same-due receipts refuse calendar 
   assert.equal(calendarPastDueMaeEvidence(committed, NOW), null);
 });
 
-test("calendar MAE books beyond 2h lead, scrubs soft scratch, never provider-calls", async () => {
-  const tip = LIVE[3]; // 5915 webhook FAILED, no remotes
+test("healthy calendar MAE books immediate due (not far MAE) and scrubs soft scratch", async () => {
+  const tip = LIVE[3]; // 5915 webhook FAILED, no remotes — media still healthy
   const current = entry(tip);
   const writes = [];
   const lane = {
@@ -192,7 +197,11 @@ test("calendar MAE books beyond 2h lead, scrubs soft scratch, never provider-cal
         assert.equal(options.body.error_messages.Studio_Publish_Dispatch_Note, "");
         assert.equal(options.body.error_messages.Studio_Publish_Dispatch_Count, 0);
         assert.equal(options.body.error_messages.Publish_Attempt_Count, 0);
-        assert.equal(options.body.error_messages[CALENDAR_PAST_DUE_RECEIPT].state, "committed");
+        const receipt = options.body.error_messages[CALENDAR_PAST_DUE_RECEIPT];
+        assert.equal(receipt.state, "committed");
+        assert.equal(receipt.provider_retry_authorized, true);
+        assert.equal(receipt.immediate_publish, true);
+        assert.equal(receipt.provider_disposition, "healthy_immediate_publish_retry");
         return [{ ...current.row, ...options.body, airtable_record_id: tip.rid }];
       }
       if (String(query).includes("id=eq.")) {
@@ -209,7 +218,9 @@ test("calendar MAE books beyond 2h lead, scrubs soft scratch, never provider-cal
     atomic: async (_env, args, callbacks) => {
       assert.match(args.operation_id, /^calendar-past-due:/);
       const plan = await callbacks.plan({ occupied_reservations: [] });
-      assert.ok(Date.parse(plan.selectedIso) > NOW + CALENDAR_PAST_DUE_LEAD_MS);
+      const selected = Date.parse(plan.selectedIso);
+      assert.ok(selected < NOW);
+      assert.ok(selected >= NOW - CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS - 2000);
       const written = await callbacks.write(plan, {});
       assert.equal(await callbacks.verify(written, plan), plan.selectedIso);
       return { atomic_schedule: true };
@@ -218,6 +229,23 @@ test("calendar MAE books beyond 2h lead, scrubs soft scratch, never provider-cal
   assert.equal(booked.ok, true);
   assert.equal(booked.kind, "calendar_past_due_allowlist");
   assert.equal(booked.provider_calls, 0);
-  assert.ok(Date.parse(booked.scheduled_for) > NOW + CALENDAR_PAST_DUE_LEAD_MS);
+  assert.ok(Date.parse(booked.scheduled_for) < NOW);
   assert.equal(writes.length, 1);
+});
+
+test("rate-limit park is not healthy for immediate publish", () => {
+  const tip = LIVE[1];
+  const e = entry(tip, {
+    bag: { Publish_Error_Stage: "FACEBOOK_STORY_RATE_LIMIT_368" },
+    row: {
+      publish_asset_url: "https://media.chicagoshining.com/studio/previews/recx/jobs/job-x.mp4",
+      platform_output_type: "Facebook Story",
+      platform: "Facebook",
+    },
+  });
+  // Force Facebook Story type on the tip clone
+  e.row.platform = "Facebook";
+  e.row.platform_output_type = "Facebook Story";
+  e.row.publish_asset_url = "https://media.chicagoshining.com/studio/previews/recx/jobs/job-x.mp4";
+  assert.equal(calendarPastDueHealthyForImmediate(e), false);
 });

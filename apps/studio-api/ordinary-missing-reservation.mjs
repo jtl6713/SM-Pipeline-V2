@@ -17,6 +17,7 @@ import {
   CALENDAR_PAST_DUE_RECEIPT,
   CALENDAR_PAST_DUE_HORIZON_DAYS,
   CALENDAR_PAST_DUE_LEAD_MS,
+  CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS,
   calendarPastDueMaeEvidence,
 } from "./calendar-past-due-mae.mjs";
 import { recordMaeCapacityExhaustion } from "./mae-capacity-signal.mjs";
@@ -385,15 +386,18 @@ async function bookNextSlot(env, entry, lane, {
   const resetPublishStatus = (proof.kind === "miami_allowlisted" || proof.kind === "chicago_allowlisted"
     || proof.kind === "la_miami_allowlisted" || proof.kind === "calendar_allowlisted")
     && proof.reset_publish_status === true;
+  const immediatePublish = proof.immediate_publish === true || receipt.immediate_publish === true;
   const planHorizonDays = Number.isInteger(proof.horizonDays) && proof.horizonDays > 0
     ? proof.horizonDays
     : (proof.kind === "calendar_allowlisted" || proof.kind === "la_miami_allowlisted"
       || proof.kind === "chicago_allowlisted" || proof.kind === "miami_allowlisted"
       ? CALENDAR_PAST_DUE_HORIZON_DAYS
       : MAE_SUGGEST_HORIZON_DAYS);
-  const planLeadMs = Number.isFinite(proof.leadMs) && proof.leadMs > 0
-    ? proof.leadMs
-    : (proof.kind === "calendar_allowlisted" ? CALENDAR_PAST_DUE_LEAD_MS : MAE_SUGGEST_LEAD_MS);
+  const planLeadMs = immediatePublish
+    ? 0
+    : (Number.isFinite(proof.leadMs) && proof.leadMs > 0
+      ? proof.leadMs
+      : (proof.kind === "calendar_allowlisted" ? CALENDAR_PAST_DUE_LEAD_MS : MAE_SUGGEST_LEAD_MS));
   let selected = "";
   try {
     const result = await atomic(env, {
@@ -409,6 +413,14 @@ async function bookNextSlot(env, entry, lane, {
         if (proof.repeat_companion === true) {
           selected=await planRepeatStoryCompanion(entry,receipt,rest,occupied_reservations,nowMs,zone);
           return {action:"move",previousIso:String(row.scheduled_post_date),selectedIso:selected};
+        }
+        // Healthy Past Due tips publish immediately — do not park them months out.
+        if (immediatePublish) {
+          selected = new Date(nowMs - CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS).toISOString();
+          if (Date.parse(selected) === dueMs) {
+            selected = new Date(nowMs - CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS - 1000).toISOString();
+          }
+          return { action: "move", previousIso: String(row.scheduled_post_date), selectedIso: selected };
         }
         const occupied = await futureOccupancy(rest, entry, nowMs, planHorizonDays);
         for (const reservation of occupied_reservations) {
@@ -679,10 +691,26 @@ async function bookNextSlot(env, entry, lane, {
     });
     if (result?.already_committed) {
       const iso = Date.parse(String(result.reservation?.scheduled_iso || result.reservation?.authoritative_iso || ""));
-      if (iso > nowMs) return { ok: true, scheduled_for: new Date(iso).toISOString(), provider_calls: 0, writes: 0, already_committed: true };
+      if (immediatePublish
+        ? (Number.isFinite(iso) && iso <= nowMs && iso >= nowMs - CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS - 5000)
+        : iso > nowMs) {
+        return { ok: true, scheduled_for: new Date(iso).toISOString(), provider_calls: 0, writes: 0, already_committed: true };
+      }
       return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
     }
-    if (!selected || Date.parse(selected) <= nowMs) return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
+    // Immediate healthy retries intentionally land slightly in the past so the
+    // guarded fresh-video due window can publish on the next minute tick.
+    if (!selected || !Number.isFinite(Date.parse(selected))) {
+      return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
+    }
+    if (immediatePublish) {
+      const at = Date.parse(selected);
+      if (at > nowMs || at < nowMs - CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS - 5000) {
+        return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
+      }
+    } else if (Date.parse(selected) <= nowMs) {
+      return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
+    }
     const kind = proof.kind === "chicago_allowlisted"
       ? "chicago_past_due_allowlist"
       : proof.kind === "miami_allowlisted"
