@@ -1061,6 +1061,7 @@ def finished_source_package(
             effective["video_duration_seconds"] = measured
         effective["voiceover_mode"] = "No"
         effective["background_music_mode"] = "No"
+        effective["music_url"] = None
         effective["voiceover_duration_seconds"] = 0
         effective["voiceover_tail_seconds"] = 0
     if kind == "finished-video" and story and not az:
