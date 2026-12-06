@@ -56,6 +56,9 @@ test("instagram_ap1c_ready and ap2c_ready use column=eq form", () => {
   assertColumnEqForm(ap2c, "instagram_ap2c_ready");
   assert.match(ap1c, /ig_carousel_status=eq\.Assets%20Ready/);
   assert.match(ap1c, /scheduled_post_date=lte\.now\(\)/);
+  // #4038 1150: sticky image_url failures must not own the oldest AP1C slots.
+  assert.match(ap1c, /not\.error_messages->>IG_Carousel_Error_Message\.ilike/);
+  assert.match(ap1c, /image_url%20is%20required/);
   assert.match(ap2c, /ig_carousel_status=eq\.Children%20Processing/);
 });
 

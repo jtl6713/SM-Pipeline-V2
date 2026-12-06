@@ -2093,3 +2093,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4090 protected Worker activation of merged #4127/#4128 d265a20e2093c95d699d51d475b3cdcb145c4a40. Seven and fourteen exact-head PR workflows successful. Exact atomic acceptance migration installed and verified service-role-only, SECURITY INVOKER, two-second lock timeout and rejected null input. Activate existing versioned Ready/Idea acceptance path and preserve all current release markers and production safeguards. No live fixture or final approval/publish claim.
 
 2026-12-06 UTC — #4038 Worker 0.10.1149: approved-past-due triage max_pages bound so inventory probes stop before Cloudflare 1101 (full 2k scan).
+
+2026-12-06 UTC — #4038 Worker 0.10.1150: AP1C image_url desk exclude+heal; virgin past-due fence retry; clear stale music holds; clear bogus YT2 without job (Home Past Due 13).

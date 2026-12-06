@@ -411,7 +411,20 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         if(staleVirginFence){
           try{await bucket.delete(key);}catch{ /* best-effort */ }
         }
-        if(await bucket.get(key))return {status:"skipped",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
+        // #4038 1150: Past Due virgin tips (due >= 5m) must not forever-skip
+        // prior_fenced when R2 delete is racy — retry delete once, then proceed
+        // only if the fence is gone. Same-window fences (<5m, no soft_scratch)
+        // stay durable so attempt stamps can land (1145 contract).
+        if(await bucket.get(key)){
+          const pastDueVirgin=gate.virginPastDue===true&&now()-gate.due>=300000
+            &&Number(f.Publish_Attempt_Count||0)===0
+            &&Number(f.Studio_Publish_Dispatch_Count||0)===0;
+          if(pastDueVirgin){
+            try{await bucket.delete(key);}catch{ /* best-effort */ }
+          }
+          if(await bucket.get(key))
+            return {status:"skipped",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
+        }
         phase="destination_read";
         if(!await owner(entry,gate))return {status:"skipped",reason:"provider_owner_unverified"};
         phase="authority_reread";
