@@ -40,13 +40,20 @@ def configure_runner(root, environ=None):
     old = env.get("REMOTION_CLEANUP_TOKEN", "")
     if token is None or (old and old != token):
         env.pop("REMOTION_CLEANUP_TOKEN", None)
-        env.pop("REMOTION_ADMISSION_TOKEN", None)
         return False
     env["REMOTION_CLEANUP_TOKEN"] = token
-    admission = read_credentials(path, purpose="admission")
-    old_admission = env.get("REMOTION_ADMISSION_TOKEN", "")
-    if admission is None or (old_admission and old_admission != admission):
-        env.pop("REMOTION_ADMISSION_TOKEN", None)
-    else:
-        env["REMOTION_ADMISSION_TOKEN"] = admission
     return True
+
+
+def selected_photo_admission_token(root=None):
+    """Read admission only at the dedicated local render call site.
+
+    Never place the drain/admission credential in the Runner environment,
+    where unrelated subprocesses would inherit it.
+    """
+    if os.name != "nt":
+        return None
+    root = Path(root) if root is not None else Path(__file__).resolve().parents[1]
+    if root.name.lower() != "service" or root.parent.name.lower() != "pipeline-runner" or root.parent.parent.name.lower() != "services":
+        return None
+    return read_credentials(root / ".env.remotion-housekeeping", purpose="admission")
