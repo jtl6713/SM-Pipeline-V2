@@ -18,7 +18,8 @@ export const CALENDAR_PAST_DUE_HORIZON_DAYS = 90;
 export const CALENDAR_PAST_DUE_LEAD_MS = 2 * 60 * 60 * 1000;
 /** Immediate retry books slightly in the past so fresh-video due window admits it. */
 export const CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS = 90 * 1000;
-export const CALENDAR_PAST_DUE_LOOKBACK_MS = 72 * 60 * 60 * 1000;
+/** Home Past Due has no age cap; keep recovery aligned so Oct/Nov tips (5378/2485/8926) are not stranded past a 72h window. */
+export const CALENDAR_PAST_DUE_LOOKBACK_MS = 90 * 24 * 60 * 60 * 1000;
 export const CALENDAR_PAST_DUE_BATCH_LIMIT = 20;
 
 const TYPES = Object.freeze([
