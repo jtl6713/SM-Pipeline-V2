@@ -167,8 +167,21 @@ def _current_or_stale(
     *,
     expected_job_id: str,
     expected_status_url: str,
+    expected_selected_identity: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output_record_id)
+    from studio_produce.selected_photo_render import current_render_identity, render_receipt, source_receipt
+    from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+    if expected_selected_identity is not None or source_receipt(current) is not None or render_receipt(current) is not None:
+        try:
+            identity = current_render_identity(client, current)
+            if (identity is None or identity != expected_selected_identity or render_receipt(current) != identity
+                    or not expected_job_id or not expected_status_url
+                    or field_str(current, "Remotion_Job_ID") != expected_job_id
+                    or field_str(current, "Remotion_Status_URL") != expected_status_url):
+                return current, "Selected-photo render completion identity changed"
+        except SelectedPhotoJobConflict as exc:
+            return current, str(exc)
     return current, _stale_completion_error(
         current,
         expected_job_id=expected_job_id,
@@ -240,11 +253,15 @@ def process_one_output(
 
     expected_job_id = field_str(output, "Remotion_Job_ID")
     expected_status_url = status_url
+    from studio_produce.selected_photo_render import source_receipt, render_receipt
+    from render.fields import field
+    expected_selected_identity = source_receipt(output) or render_receipt(output)
     current, stale_error = _current_or_stale(
         client,
         output["id"],
         expected_job_id=expected_job_id,
         expected_status_url=expected_status_url,
+        expected_selected_identity=expected_selected_identity,
     )
     if stale_error:
         return {
@@ -254,12 +271,17 @@ def process_one_output(
             "output_record_id": output["id"],
             "make_scenario_id": MAKE_SCENARIO_ID,
         }
+    if ((source_receipt(output) is not None or render_receipt(output) is not None)
+            and (source_receipt(current) != source_receipt(output) or render_receipt(current) != render_receipt(output))):
+        return {"processed": False, "reason": "stale_render_completion", "output_record_id": output["id"]}
     output = current
 
     remotion = RemotionClient(get_render_server_url(client))
     status = remotion.get_status(status_url)
     route = _classify_status(status)
     payload = _status_payload(status)
+    if expected_selected_identity is not None and payload.get("jobId") not in (None, "", expected_job_id):
+        return {"processed": False, "reason": "selected_photo_render_job_mismatch", "output_record_id": output["id"]}
 
     preview = {
         "output_record_id": output["id"],
@@ -282,6 +304,7 @@ def process_one_output(
             output["id"],
             expected_job_id=expected_job_id,
             expected_status_url=expected_status_url,
+            expected_selected_identity=expected_selected_identity,
         )
         if stale_error:
             return {
@@ -304,6 +327,8 @@ def process_one_output(
 
     render_url = str(payload.get("renderUrl") or field_str(output, "Render_Server_URL"))
     job_id = str(payload.get("jobId") or field_str(output, "Remotion_Job_ID"))
+    if source_receipt(output) is not None and job_id != expected_job_id:
+        return {"processed": False, "reason": "selected_photo_render_job_mismatch", **preview}
 
     client.update_record(
         PLATFORM_OUTPUTS_TABLE,
@@ -315,7 +340,9 @@ def process_one_output(
             "Remotion_Error_Message": "",
             "Output_Status": "In Production",
             "Output_Filename": field_str(output, "Output_Filename"),
-            "Remotion_Props_JSON": field_str(output, "Remotion_Props_JSON"),
+            "Remotion_Props_JSON": (json.dumps(field(output, "Remotion_Props_JSON"))
+                if expected_selected_identity is not None and isinstance(field(output, "Remotion_Props_JSON"), dict)
+                else field_str(output, "Remotion_Props_JSON")),
             "Render_Server_URL": render_url,
             "Remotion_Job_ID": job_id,
             "Remotion_Status_URL": status_url,
@@ -332,6 +359,7 @@ def process_one_output(
             current, stale_error = _current_or_stale(
                 client, output["id"], expected_job_id=expected_job_id,
                 expected_status_url=expected_status_url,
+                expected_selected_identity=expected_selected_identity,
             )
             if stale_error:
                 return {"processed": False, "reason": "stale_render_completion", "error": stale_error, **preview}
@@ -362,6 +390,7 @@ def process_one_output(
             output["id"],
             expected_job_id=expected_job_id,
             expected_status_url=expected_status_url,
+            expected_selected_identity=expected_selected_identity,
         )
         if stale_error:
             return {
@@ -384,6 +413,7 @@ def process_one_output(
             output["id"],
             expected_job_id=expected_job_id,
             expected_status_url=expected_status_url,
+            expected_selected_identity=expected_selected_identity,
         )
         if stale_error:
             return {
@@ -429,6 +459,7 @@ def process_one_output(
             output["id"],
             expected_job_id=expected_job_id,
             expected_status_url=expected_status_url,
+            expected_selected_identity=expected_selected_identity,
         )
         if post_write_stale:
             cleanup = stale_finalization_cleanup_fields(
@@ -493,6 +524,7 @@ def process_one_output(
             output["id"],
             expected_job_id=expected_job_id,
             expected_status_url=expected_status_url,
+            expected_selected_identity=expected_selected_identity,
         )
         if stale_error:
             try:
@@ -564,6 +596,7 @@ def process_one_output(
             output["id"],
             expected_job_id=expected_job_id,
             expected_status_url=expected_status_url,
+            expected_selected_identity=expected_selected_identity,
         )
         if stale_error:
             return {
