@@ -25,6 +25,8 @@ test("capacity denial retains queued receipt; subsequent minute can resume same 
  assert.equal((await runSelectedVoPending({},f.deps)).status,"queued");
  assert.equal(f.get().id,intent.id);assert.deepEqual(f.get().selected_ids,ids);
  assert.equal(f.get().attempts,0);
+ assert.equal(f.get().admission_detail,"capacity_or_circuit");
+ assert.ok(Number.isFinite(Date.parse(f.get().last_attempt_at)));
  assert.equal((await runSelectedVoPending({},f.deps)).status,"queued");
  assert.equal(f.calls(),2);
 });
