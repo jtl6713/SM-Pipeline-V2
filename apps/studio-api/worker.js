@@ -1489,7 +1489,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1144-desk-eq-syntax",
+          version: "0.10.1145-ig-pastdue-heal-fence",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4989,6 +4989,19 @@ export default {
             })))
             .catch((error) => console.warn("3159 guarded FBS4 existing-video failed",
               String(error?.message || error))));
+          // #4038 1145: AP2C EXPIRED/child-count heals lived only on the legacy
+          // light/heavy branch the guarded scheduler never reaches (8128/1076).
+          // Keep too-many-children heavy-gated (post-publish-release contract).
+          ctx.waitUntil(studioHealIgCarouselChildPollFailure(env, { limit: 4 })
+            .then((pulses) => console.info("3159 guarded IG AP2C child-poll heal",
+              JSON.stringify({ count: Array.isArray(pulses) ? pulses.length : 0, pulses })))
+            .catch((error) => console.warn("3159 guarded IG AP2C child-poll heal failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealIgCarouselChildVerificationRace(env, { limit: 4 })
+            .then((pulses) => console.info("3159 guarded IG AP1C verify-race heal",
+              JSON.stringify({ count: Array.isArray(pulses) ? pulses.length : 0 })))
+            .catch((error) => console.warn("3159 guarded IG AP1C verify-race heal failed",
+              String(error?.message || error))));
         }
         ctx.waitUntil(factoryBatchCronResume(env, ctx).catch(error => console.warn("3159 staged Factory recovery deferred", String(error?.message || error))));
         // Stage 3B: one independently fenced native-gallery active at a time.
@@ -6736,6 +6749,7 @@ const AIRTABLE_BATCH_LIMIT = 10;
 /*__STUDIO_WORKER_EXTRACT:studioPublishHandoffFields__*/
 /*__STUDIO_WORKER_EXTRACT:studioPatchExistingNativeSlides__*/
 /*__STUDIO_WORKER_EXTRACT:studioEnsureNativePublishSlides__*/
+/*__STUDIO_WORKER_EXTRACT:pulseAp0cSlides__*/
 /*__STUDIO_WORKER_EXTRACT:studioMixRerenderInProgress__*/
 /*__STUDIO_WORKER_EXTRACT:normalizedOutputState__*/
 const CONTENT_OUTPUT_TERMINAL_STATES = new Set([

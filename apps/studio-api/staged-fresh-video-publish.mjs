@@ -380,6 +380,20 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         if(/skipped:\s*not_eligible_video_type/i.test(String(f.Studio_Publish_Dispatch_Note||""))){
           try{await bucket.delete(key);}catch{ /* best-effort */ }
         }
+        // #4038 1145: virgin Past Due tips (attempt=0) can still carry a stale
+        // initial fence from an older ambiguous Meta attempt that Pilot_Recovery
+        // archived off Publish_Error_*. Soft-heal is skipped once assessFresh
+        // admits, so the fence forever-skipped Ready to Schedule (LA 5378).
+        // Keep the durable same-window fence (due < 5m) so a just-written fence
+        // is not deleted before attempt stamps land.
+        const staleVirginFence=gate.virginPastDue===true&&(
+          now()-gate.due>=300000
+          ||Boolean(String(f.Pilot_Recovery_Previous_Publish_Error||"").trim())
+          ||Boolean(String(f.Pilot_Recovery_Previous_Publish_Stage||"").trim())
+          ||f.Studio_Calendar_Past_Due_MAE_Receipt_v1?.soft_scratch_present===true);
+        if(staleVirginFence){
+          try{await bucket.delete(key);}catch{ /* best-effort */ }
+        }
         if(await bucket.get(key))return {status:"skipped",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
         phase="destination_read";
         if(!await owner(entry,gate))return {status:"skipped",reason:"provider_owner_unverified"};

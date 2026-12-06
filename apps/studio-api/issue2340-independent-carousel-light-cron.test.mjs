@@ -22,6 +22,9 @@ test("#2340 / #4038 carousel reconcile runs on guarded minute path (legacy light
   assert.match(worker, /3159 guarded facebook photo reconcile/);
   assert.match(worker, /3159 guarded youtube publish reconcile/);
   assert.match(worker, /3159 guarded FBS4 existing-video/);
+  // #4038 1145: AP2C EXPIRED/child-count heal must run on guarded path.
+  assert.match(worker, /3159 guarded IG AP2C child-poll heal/);
+  assert.match(worker, /studioHealIgCarouselChildPollFailure\(env, \{ limit: 4 \}\)/);
   assert.match(worker, /studioReconcileFacebookPhotos\(env, \{ limit: 2 \}\)/);
   assert.match(worker, /studioReconcileYoutubePublishes\(env, \{ limit: 2 \}\)/);
   assert.match(worker, /studioReconcileFacebookReelFinalizes\(env, \{ limit: 3 \}\)/);

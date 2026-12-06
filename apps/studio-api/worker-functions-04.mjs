@@ -718,6 +718,7 @@ import {
   mapYoutubePrivateSourceDeskRow,
   studioPublishHandoffFields,
   studioEnsureNativePublishSlides,
+  pulseAp0cSlides,
   normalizedOutputState,
   mapIdea,
   mapContent,
@@ -1606,7 +1607,7 @@ export async function studioReconcileInstagramCarousels(env, options = {}) {
     },
     {
       stage: "ap0c",
-      pulse: studioPulseAp0c,
+      pulse: pulseAp0cSlides,
       deskKind: "instagram_ap0c_ready",
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Carousel",{Review_Status}="Approved",{Output_Status}="Approved for Publishing",OR({Publish_Status}="Ready to Publish",{Publish_Status}="Ready to Schedule"),{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Platform_Post_ID}="",IS_BEFORE({Scheduled_Post_Date},NOW()),OR({IG_Carousel_Status}=BLANK(),{IG_Carousel_Status}="Not Selected",{IG_Carousel_Status}="Ready for Asset Prep",AND({IG_Carousel_Status}="Retry Pending",{Publish_Retry_Eligible}=1)))',
     },
@@ -1759,7 +1760,6 @@ export async function studioReconcileOverdueScheduledPublishes(env, options = {}
   return results;
 }
 /*__STUDIO_WORKER_END:studioReconcileOverdueScheduledPublishes__*/
-
 
 export function studioScheduleOperationToken(prefix, row, fallback = "current") {
   const cycle = String(
@@ -3075,7 +3075,6 @@ export async function studioReconcileFacebookReels(env, options = {}) {
   return results;
 }
 /*__STUDIO_WORKER_END:studioReconcileFacebookReels__*/
-
 
 export function studioStoryCompanionPlatformBlockers(platformOccupiedMs, companionIso) {
   const companionMs = Date.parse(String(companionIso || ""));
@@ -8265,7 +8264,6 @@ export function repairInspectorClone(value, depth = 0) {
   return String(value);
 }
 
-
 /*__STUDIO_WORKER_END:repairInspectorClone__*/
 
 export function repairProbeModuleIndex(blueprint) {
@@ -11236,7 +11234,6 @@ export async function getStudioExceptionRecoveryReceipt(request, env) {
 }
 /*__STUDIO_WORKER_END:getStudioExceptionRecoveryReceipt__*/
 
-
 // Project only classification and identity fields for the 8k+ row canonical census.
 // Full media manifests, render timelines, provider responses and other large JSON
 // columns are not needed to count Home/Pipeline publication exceptions.
@@ -14008,7 +14005,6 @@ export async function advanceVibeCutToReview(request, env, url, authorization, c
   }, 202);
 }
 /*__STUDIO_WORKER_END:advanceVibeCutToReview__*/
-
 
 const READY_PRODUCTION_IDEA_FORMULA =
   "AND({Test_Run_ID}=BLANK(),{Studio_Photo_Wait_Status}='Ready',{Promoted_Content_Record_ID}=BLANK(),{Content Items}=BLANK(),{Candidate_Status}!='On Hold',{Candidate_Status}!='Rejected',{Candidate_Status}!='Promoted')";
@@ -17879,9 +17875,8 @@ export async function studioQualityScheduleHeldMetaSpam(env, options={}) {
 }
 /*__STUDIO_WORKER_END:studioQualityScheduleHeldMetaSpam__*/
 
-
 export function isTikTokPostUrl(url) {
-  // Keep aligned with apps/studio-api/tiktok-complete.mjs (Worker deploy is this file only).
+  // Keep aligned with tiktok-complete.mjs.
   const value = String(url || "").trim();
   if (!value) return false;
   return value.toLowerCase().includes("tiktok.com");
@@ -18028,7 +18023,6 @@ export async function patchYoutubeManualClose(env, record, { url, autoHealed = f
   });
 }
 /*__STUDIO_WORKER_END:patchYoutubeManualClose__*/
-
 
 // Keep aligned with apps/studio-api/meta-complete.mjs (Worker deploy is this file only).
 export function isMetaPostUrl(url, platform = "") {
@@ -18279,8 +18273,6 @@ export async function markStudioMetaComplete(request, env, url) {
   return respond(request, env, { ok: true, published: true, record: mapOutput(updated) });
 }
 /*__STUDIO_WORKER_END:markStudioMetaComplete__*/
-
-
 
 export async function resendStudioTiktokDraft(request, env, url, authorization, ctx = null) {
   const match = /^\/api\/outputs\/(rec[A-Za-z0-9]+)\/tiktok-resend$/.exec(url.pathname);
@@ -18926,7 +18918,6 @@ export async function getStudioLibraryIntakeStatus(request, env, url) {
 }
 
 /*__STUDIO_WORKER_END:getStudioLibraryIntakeStatus__*/
-
 
 /**
  * Factory Batch Approval V2: R2 CAS storage, profile scoped, canonical approval.
@@ -20005,8 +19996,6 @@ async function factoryGroupRecordsFromAirtablePreflight(env, authorization, ids,
   return records;
 }
 
-
-
 /**
  * Bounded Factory failure disposition. Only exact failed R2 entries are read.
  * Airtable Platform Outputs remains the authority; missing rows require two
@@ -20406,9 +20395,6 @@ export async function factoryBatchCronResume(env, ctx = null) {
   return selected.length + dispatchedProfiles.size;
 }
 /*__STUDIO_WORKER_END:factoryBatchCronResume__*/
-
-
-
 
 /**
  * Fenced QA-IG pre-remote recovery. Invoked only after Quality Agent persisted

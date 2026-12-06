@@ -639,6 +639,7 @@ import {
   studioImageContentType,
   studioPutPublicObjectViaUploadWorker,
   studioPutPublicObjectMultipartFromDrive,
+  studioPulseAp0c,
   studioPulseAp1c,
   studioPulseAp2c,
   studioPulseAp3c,
@@ -2185,6 +2186,44 @@ export async function studioEnsureNativePublishSlides(env, record) {
   return airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, record.id);
 }
 /*__STUDIO_WORKER_END:studioEnsureNativePublishSlides__*/
+
+/** #4038 AP0C: materialize missing C9 slides (NYC 10906) then pulse. Lives in 01 to keep 04 under 1MB. */
+export async function pulseAp0cSlides(env, row) {
+  let current = row;
+  const igErr = String(f(row, "IG_Carousel_Error_Message") || "");
+  const linked = Array.isArray(f(row, "Carousel Slides")) ? f(row, "Carousel Slides") : [];
+  if (!linked.length || /no C9 final slides/i.test(igErr)) {
+    try {
+      current = await studioEnsureNativePublishSlides(env, row);
+    } catch (error) {
+      console.warn("ap0c native slide ensure failed", row.id, error);
+    }
+    const after = Array.isArray(f(current, "Carousel Slides")) ? f(current, "Carousel Slides") : [];
+    if (after.length) {
+      await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, current.id, {
+        method: "PATCH",
+        body: JSON.stringify({
+          fields: {
+            IG_Carousel_Status: "Ready for Asset Prep",
+            Publish_Retry_Eligible: true,
+            Publish_Next_Retry_At: null,
+            IG_Carousel_Error_Stage: "",
+            IG_Carousel_Error_Message: "",
+            IG_Carousel_Next_Retry_At: null,
+            IG_Carousel_Child_Count: after.length,
+            Image_Count: after.length,
+            Publish_Locked_By: "",
+            Publish_Locked_At: null,
+          },
+          typecast: true,
+        }),
+      });
+      current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, current.id).catch(() => current);
+    }
+  }
+  return studioPulseAp0c(env, current);
+}
+/*__STUDIO_WORKER_END:pulseAp0cSlides__*/
 
 export function studioMixRerenderInProgress(record) {
   const fields = record?.fields || {};
@@ -14708,10 +14747,22 @@ export async function studioHealIgCarouselChildPollFailure(env, options = {}) {
         });
       }
       for (const slide of required) {
+        const terminalSlide = /^(ERROR|EXPIRED)$/i.test(String(f(slide, "IG_Child_Container_Status") || "").trim());
+        // #4038 1145: EXPIRED/ERROR children must be wiped before AP1C recreate
+        // (Miami 8128). Leaving the dead Meta child id makes AP1C no-op / re-fail.
         await airtableFetch(env, PHASE6_CAROUSEL_SLIDES_TABLE, slide.id, {
           method: "PATCH",
           body: JSON.stringify({
-            fields: {
+            fields: terminalSlide || !String(f(slide, "IG_Child_Container_ID") || "").trim() ? {
+              IG_Child_Container_ID: "",
+              IG_Child_Container_Status: "Not Created",
+              IG_Child_Container_Attempt_Count: 0,
+              IG_Child_Container_Error: "",
+              IG_Carousel_Item_Ready: false,
+              IG_Child_Container_Response_JSON: "",
+              IG_Child_Container_Created_At: null,
+              IG_Child_Container_Last_Checked_At: null,
+            } : {
               IG_Child_Container_Attempt_Count: 0,
             },
             typecast: true,
