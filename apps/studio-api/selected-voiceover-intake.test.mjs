@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { mergeTimedScriptNotes, timedScriptFromNotes, buildTimelineFromScenes, ideaTimedScriptReady } from "./idea-timed-script.mjs";
 import {
   selectedVoCandidate, selectedVoAcceptedMarker, selectedVoReady, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches,
   selectedVoSceneIdsMatch, selectedVoManifestMatches,
@@ -117,4 +118,26 @@ test("half-open selected-photo checkpoint is verified before heavy work",()=>{
  assert.ok(a.indexOf("writeSelectedVoIntent(env, selectedVoRest, before.row") < a.indexOf('runnerWorkerLease(env, "confirm_selected_vo"'));
  assert.ok(a.indexOf('runnerWorkerLease(env, "confirm_selected_vo"') < a.indexOf("pulseIdeaTimedScriptWriter"));
  assert.match(a,/if \(!confirmation.admitted\) return pendingResponse/);
+});
+
+
+test("#4090 completed narration survives initial draft save and asset preparation failure", () => {
+  const timeline = buildTimelineFromScenes(ids.map((asset_id, i) => ({asset_id, voiceover_text: "Explore place " + i + ".", suggested_visual: "Photo " + i})));
+  const persisted = mergeTimedScriptNotes(selectedVoMarker(ids), timeline) + "\nIdea creative direction";
+  const resumed = timedScriptFromNotes(persisted);
+  assert.equal(ideaTimedScriptReady(resumed), true);
+  assert.deepEqual(resumed, timeline);
+  assert.equal(selectedVoMarkerMatches(persisted, ids), true);
+  assert.equal(selectedVoSceneIdsMatch(resumed, ids), true);
+  assert.equal(selectedVoManifestMatches([], ids), false); // Not ready merely because narration was saved.
+  const route = readFileSync(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
+  const automatic = route.slice(route.indexOf("if (body.automatic_selected_media === true)"), route.indexOf("// Create VO timeline is distinct"));
+  const checkpoint = automatic.indexOf("production_notes: mergeTimedScriptNotes(selectedVoMarker(ids), timeline)");
+  const create = automatic.indexOf("draft = await createDraftForIdea", checkpoint);
+  const verify = automatic.indexOf("JSON.stringify(savedTimeline) !== JSON.stringify(timeline)", create);
+  const prepare = automatic.indexOf("await applyLibraryAssetsToProductionRequest", verify);
+  assert.ok(checkpoint >= 0 && checkpoint < create && create < verify && verify < prepare);
+  assert.match(automatic, /if \(!ideaTimedScriptReady\(timeline\) \|\| !selectedVoSceneIdsMatch\(timeline, ids\)\)/);
+  assert.match(automatic, /let timeline = draft && timedScriptFromNotes/);
+  assert.ok(automatic.indexOf('status: "Approved", updated_at:') > prepare);
 });

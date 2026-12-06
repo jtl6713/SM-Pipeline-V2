@@ -14680,7 +14680,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
             throw new HttpError(409, "Assigned photo " + id + " is not currently eligible. Review that photo in Asset Manager; no substitute was selected.");
           catalog.push(ideaTimedScriptCatalogRow({id, record: asset, score: 100, confidence: "high"}));
         }
-        if (!selectedVoSceneIdsMatch(timeline, ids)) {
+        if (!ideaTimedScriptReady(timeline) || !selectedVoSceneIdsMatch(timeline, ids)) {
           const writer = await pulseIdeaTimedScriptWriter(env, idea, catalog, {requiredSceneCount: ids.length});
           const scenes = assignScenesToStills(writer.scenes, catalog);
           timeline = buildTimelineFromScenes(scenes);
@@ -14703,12 +14703,19 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
             video_duration_seconds: duration, voiceover_duration_seconds: duration,
             video_clip_count_mode: "Exact", video_clip_count_exact: timeline.segments.length,
             carousel_image_mode: "Manual Upload", script_mode: "Force exact", requested_script: script,
-            production_notes: selectedVoMarker(ids),
+            // #4090: save completed narration with the first durable draft.
+            // Asset preparation may fail later; the same draft can resume
+            // without calling the script writer again or adding another queue.
+            production_notes: mergeTimedScriptNotes(selectedVoMarker(ids), timeline),
           }, env);
           draft = await createDraftForIdea(env, beforeDraft.current, authorization, input, {preferredProfileId: profileId});
           draft = await loadAuthorizedProductionRequest(env, draft.id, authorization);
-          if (!selectedVoMarkerMatches(f(draft, "Production_Notes"), ids))
-            throw new HttpError(409, "Saved draft receipt is unverified. Reopen before retrying.");
+          const savedTimeline = timedScriptFromNotes(f(draft, "Production_Notes"));
+          if (!selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
+              !ideaTimedScriptReady(savedTimeline) || !selectedVoSceneIdsMatch(savedTimeline, ids) ||
+              JSON.stringify(savedTimeline) !== JSON.stringify(timeline) ||
+              String(f(draft, "Requested_Script") || "") !== script)
+            throw new HttpError(409, "Saved draft narration receipt is unverified. No asset preparation was started.");
         }
         const sceneIds = timeline.segments.map(segment => segment.asset_id);
         if (!selectedVoManifestMatches(item4AssetManifest(draft), sceneIds)) {
