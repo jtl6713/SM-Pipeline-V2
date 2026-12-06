@@ -1,0 +1,18 @@
+name: Issue 4090 durable keyed render terminal journal
+on:
+  pull_request:
+    paths:
+      - 'services/remotion-renderer/selected-photo-terminal-journal.js'
+      - 'services/remotion-renderer/selected-photo-terminal-journal.test.js'
+      - 'services/remotion-renderer/selected-photo-render-admission.js'
+      - '.github/workflows/selected-photo-terminal-journal-4090.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: node --check services/remotion-renderer/selected-photo-terminal-journal.js
+      - run: node --test services/remotion-renderer/selected-photo-terminal-journal.test.js services/remotion-renderer/selected-photo-render-admission.test.js services/remotion-renderer/terminal-status-handoff.test.js
