@@ -23,7 +23,12 @@ BEGIN
  OR jsonb_typeof(p_expected_idea_payload) IS DISTINCT FROM 'object'
  OR jsonb_typeof(p_identity) IS DISTINCT FROM 'object'
  OR coalesce(p_job_id,'')='' OR coalesce(p_status_url,'')=''
- OR (p_candidate_drive_id IS NOT NULL AND p_candidate_drive_id !~ '^[A-Za-z0-9_-]{10,200}
+ OR (p_candidate_drive_id IS NOT NULL AND p_candidate_drive_id !~ '^[A-Za-z0-9_-]{10,200}$')
+ OR coalesce(p_folder_id,'') !~ '^[A-Za-z0-9_-]{1,200}$'
+ OR p_filename IS NULL OR char_length(p_filename) NOT BETWEEN 5 AND 244
+ OR right(lower(p_filename),4)<>'.mp4' OR p_filename ~ '[[:cntrl:]/]' OR strpos(p_filename,chr(92))>0
+ OR coalesce(p_sha256,'') !~ '^[a-f0-9]{64}$'
+ OR p_size_bytes IS NULL OR p_size_bytes NOT BETWEEN 1 AND 2147483648 THEN RETURN; END IF;
  -- Discover lineage, then lock in canonical order: request, Idea, parent, output.
  -- Recheck every edge under lock, never trust the discovery snapshot alone.
  SELECT c.id,c.production_request_id INTO parent_id,req_id
