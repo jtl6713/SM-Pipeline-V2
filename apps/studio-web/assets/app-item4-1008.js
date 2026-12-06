@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1138-selected-vo-auto-4059";
+  const BUILD_ID = "item4-0.6.1139-selected-vo-queue-3334";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3907,7 +3907,7 @@
   }
   function automaticSelectedVoEligible(idea) {
     const count = automaticSelectedVoIds(idea).length;
-    return automaticSelectedVoCandidate(idea) && count >= 2 && count <= 10;
+    return automaticSelectedVoCandidate(idea) && idea?.selected_vo_pending?.status !== "queued" && count >= 2 && count <= 10;
   }
   async function createAutomaticSelectedVo(idea) {
     const button = $("createIdeaTimelineButton");
@@ -3924,7 +3924,7 @@
         timeoutMs: 150000, retries: 0,
       });
       if (result?.automatic_selected_media !== true || result?.queued !== true ||
-          result?.record?.id !== idea.id || result.scene_count !== ids.length)
+          result?.record?.id !== idea.id || (result.pending_admission === true ? result.selected_count : result.scene_count) !== ids.length)
         throw new Error("Automatic handoff not confirmed. Refresh Ideas and check the existing request before retrying.");
       if (activeIdea?.id === idea.id) {
         updateIdeaDrawer(result.record);
@@ -3964,9 +3964,15 @@
         control.hidden = false;
         control.disabled = !automaticSelectedVoEligible(idea) || selectedVoInFlight.has(idea.id);
       }
+      if (control && idea?.selected_vo_pending?.status === "queued") control.textContent = "Queued for production";
+      if (control && idea?.selected_vo_pending?.status !== "queued" && !selectedVoInFlight.has(idea.id)) control.textContent = "Create VO timeline";
       if (hint) {
         hint.hidden = false;
-        hint.textContent = count >= 2 && count <= 10
+        hint.textContent = idea?.selected_vo_pending?.status === "queued"
+          ? "Your selected photos are queued. Studio will start when capacity is available; you can close Manage."
+          : idea?.selected_vo_pending?.status === "blocked"
+          ? "The queued request needs review. Verify the selected photos and click Create VO timeline to try again."
+          : count >= 2 && count <= 10
           ? `${count} assigned photos are saved. Select Create VO timeline to prepare a narrated video automatically for Approval Factory. No Production editor or publishing approval is required here.`
           : "Save 2–10 eligible assigned photos, then select Create VO timeline. Automatic Production stops at Approval Factory.";
       }

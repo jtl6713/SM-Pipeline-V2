@@ -1,5 +1,7 @@
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
+import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
+import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
 import { dashboardV2Request } from "./home-dashboard-v2-http.mjs";
 import { refreshDashboardCache, readDashboardHead } from "./home-dashboard-cache.mjs";
 import { recordPastDueHealth, recordGalleryHealth, readPublicationHealth, postHomePastDueDeskIncident } from "./publication-health-3096.mjs";
@@ -4849,6 +4851,25 @@ export default {
         rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}), limit: 1,
       }).then(result => console.info("CANDIDATE_MEDIA_WATCH_3334", JSON.stringify(result)))
         .catch(() => console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
+    }
+    // #3334: durable explicitly requested selected-photo VO intake. One
+    // candidate per minute; the existing Runner lease gates all heavy work.
+    if (collectorCron==="* * * * *" && !windowsOutageState().active && !windowsOutageProductionPaused()
+        && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
+        && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()) {
+      ctx.waitUntil(runSelectedVoPending(env,{
+        rest:selectedVoPendingRest,shape:selectedVoPendingShape,
+        authorize:email=>resolveAuthorization({headers:{get:name=>String(name).toLowerCase()==="cf-access-authenticated-user-email"?email:""}},env),
+        execute:(intent,authorization)=>{
+          requirePermission(authorization,"ideas_promote");
+          requirePermission(authorization,"production_configure");
+          const url=new URL("https://studio.internal/api/ideas/"+encodeURIComponent(intent.idea_id)+"/timed-script");
+          const request=new Request(url,{method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({create_voiceover_timeline:true,automatic_selected_media:true,library_asset_ids:intent.selected_ids})});
+          return createIdeaTimedScriptRoute(request,env,url,authorization,ctx,intent.id);
+        },
+      }).then(result=>{if(result.examined)console.info("SELECTED_VO_PENDING_3334",JSON.stringify(result));})
+        .catch(()=>console.warn("SELECTED_VO_PENDING_3334 unavailable")));
     }
     // #3437: classification is a bounded, nonpublishing owner independent of
     // the legacy light/heavy scheduler (which guarded recovery bypasses).
