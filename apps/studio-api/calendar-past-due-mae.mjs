@@ -6,14 +6,18 @@
  * stale Publish_Error_Stage / webhook notes with no confirmed remotes.
  * Soft-scratch requires Factory/Historical approval; those tips have neither.
  *
- * This path is schedule-only: scrub soft scratch, book the next open slot
- * with a 90-day horizon and a 2h lead so the tip does not re-enter Past Due
- * on the next MAE window. Never calls a provider. Never fabricates a Factory
- * receipt. Confirmed remotes (post ids / published URLs) stay out.
+ * Healthy tips (rendered + media, no remotes) must NOT be parked on a far MAE
+ * slot — that is how LA 6783/6543 cleared Past Due while never publishing.
+ * Book due ≈ now (90s ago) so the guarded fresh-video lane can publish on the
+ * next minute tick. Broken media / rate-limit parks stay out of this path.
+ * Never fabricates a Factory receipt. Confirmed remotes stay out.
  */
 export const CALENDAR_PAST_DUE_RECEIPT = "Studio_Calendar_Past_Due_MAE_Receipt_v1";
+/** Kept for occupancy fallbacks / allowlist peers; healthy tips ignore it. */
 export const CALENDAR_PAST_DUE_HORIZON_DAYS = 90;
 export const CALENDAR_PAST_DUE_LEAD_MS = 2 * 60 * 60 * 1000;
+/** Immediate retry books slightly in the past so fresh-video due window admits it. */
+export const CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS = 90 * 1000;
 export const CALENDAR_PAST_DUE_LOOKBACK_MS = 72 * 60 * 60 * 1000;
 export const CALENDAR_PAST_DUE_BATCH_LIMIT = 20;
 
@@ -84,6 +88,46 @@ function hasSoftScratch(entry) {
   return false;
 }
 
+/**
+ * Media is ready for an immediate provider retry. Rate-limit / remote-verify
+ * parks are not "healthy" — they need cooldown or exact identity recovery.
+ */
+export function calendarPastDueHealthyForImmediate(entry) {
+  const row = entry?.row || {};
+  const fields = entry?.record?.fields || {};
+  const bag = bagOf(entry);
+  const render = String(row.render_status || fields.Render_Status || "");
+  if (render && render !== "Rendered" && render !== "Native Photo Route") return false;
+  const stage = String(fields.Publish_Error_Stage || bag.Publish_Error_Stage || "");
+  if (/RATE_LIMIT|368|REMOTE_VERIFICATION/i.test(stage)) return false;
+  const finalUrl = row.final_file_url || fields.Final_File_URL || bag.Final_File_URL;
+  const assetUrl = row.publish_asset_url || fields.Publish_Asset_URL || bag.Publish_Asset_URL
+    || row.studio_preview_url || fields.Studio_Preview_URL || bag.Studio_Preview_URL;
+  const type = String(row.platform_output_type || "");
+  // Facebook Graph Stories need a public CDN preview at dispatch; Instagram
+  // Stories can still be healthy with a Drive final (AP0 stages the CDN).
+  if (type === "Facebook Story") {
+    const preview = String(assetUrl || "");
+    if (!preview.startsWith("https://media.chicagoshining.com/")) return false;
+    return true;
+  }
+  if (type === "Instagram Story") {
+    return present(finalUrl) || present(assetUrl);
+  }
+  // Native stills/carousels are publishable without a Final_File_URL once the
+  // Native Photo Route render status is stamped.
+  if (render === "Native Photo Route") return true;
+  if (type.includes("Carousel") || type.includes("Photo Set") || type.includes("Feed Post")
+      || type === "Single Image" || type === "Multi-Image Post") {
+    if (!present(finalUrl) && !present(assetUrl)
+        && !(Number(row.assets_ready_count || fields.Assets_Ready_Count || 0) > 0)) {
+      return false;
+    }
+    return true;
+  }
+  return present(finalUrl) || present(assetUrl);
+}
+
 export function calendarPastDueMaeQuery(nowMs) {
   const due = encodeURIComponent(new Date(nowMs).toISOString());
   const from = encodeURIComponent(new Date(nowMs - CALENDAR_PAST_DUE_LOOKBACK_MS).toISOString());
@@ -99,8 +143,9 @@ export function calendarPastDueMaeQuery(nowMs) {
 }
 
 /**
- * Evidence for schedule-only calendar recovery. Returns null when a confirmed
- * remote exists or the tip is outside the autonomous Past Due window.
+ * Evidence for schedule recovery. Returns null when a confirmed remote exists
+ * or the tip is outside the autonomous Past Due window. Healthy tips request
+ * an immediate due-slot so publish can fire on the next fresh-video tick.
  */
 export function calendarPastDueMaeEvidence(entry, nowMs = Date.now()) {
   const row = entry?.row;
@@ -128,13 +173,15 @@ export function calendarPastDueMaeEvidence(entry, nowMs = Date.now()) {
   const render = String(row.render_status || "");
   if (render && render !== "Rendered" && render !== "Native Photo Route") return null;
 
+  const healthy = calendarPastDueHealthyForImmediate(entry);
   return {
     kind: "calendar_allowlisted",
     clear_stale_hold: false,
     clear_stale_remotes: true,
     reset_publish_status: true,
-    horizonDays: CALENDAR_PAST_DUE_HORIZON_DAYS,
-    leadMs: CALENDAR_PAST_DUE_LEAD_MS,
+    immediate_publish: healthy,
+    horizonDays: healthy ? 1 : CALENDAR_PAST_DUE_HORIZON_DAYS,
+    leadMs: healthy ? 0 : CALENDAR_PAST_DUE_LEAD_MS,
     factory_request_id: null,
     receipt: {
       version: "calendar-past-due-mae-v1",
@@ -148,10 +195,13 @@ export function calendarPastDueMaeEvidence(entry, nowMs = Date.now()) {
       content_item_id: row.content_item_airtable_id || null,
       original_scheduled_at: new Date(due).toISOString(),
       soft_scratch_present: soft,
-      provider_disposition: soft
-        ? "stale_scratch_cleared_without_confirmed_publication"
-        : "virgin_or_blank_tip_calendar_move_only",
-      provider_retry_authorized: false,
+      immediate_publish: healthy,
+      provider_disposition: healthy
+        ? "healthy_immediate_publish_retry"
+        : (soft
+          ? "stale_scratch_cleared_without_confirmed_publication"
+          : "virgin_or_blank_tip_calendar_move_only"),
+      provider_retry_authorized: healthy,
       historical_nonpublication_proved: false,
     },
   };
