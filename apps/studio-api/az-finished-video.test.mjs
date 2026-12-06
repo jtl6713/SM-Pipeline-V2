@@ -446,19 +446,23 @@ test("4208 exact published sibling is reconciled without replay; missing metadat
   const start=source.indexOf("export async function azAutoApproveIfReady(");
   const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
   assert.ok(start>=0 && end>start);
-  const master="https://media.chicagoshining.com/original.mp4";
+  const master="https://media.chicagoshining.com/studio/previews/finished-video/recRequest/d48dde9bd841468184.mp4";
+  const legacy=master.replace(/\.mp4$/i,"");
   const req={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=immediate"}};
   const plans=[], rows=[];
   for (const [index,key] of FINISHED_DESTINATION_KEYS.entries()) {
     const [Platform,Output_Type]=key.split("::"), id="recOut"+index, pro="recPro"+index;
     plans.push({id:pro,fields:{Enabled:true,Platform,Output_Type,Platform_Output:[id]}});
     rows.push({id,fields:{Platform,Studio_Output_Type:Output_Type,Production_Request_Output:[pro],
-      Final_File_URL:master,Publish_Asset_URL:master,Output_Status:"Ready for Review",Publish_Status:"Not Ready"}});
+      Final_File_URL:legacy,Publish_Asset_URL:legacy,Output_Status:"Ready for Review",Publish_Status:"Not Ready"}});
   }
   const published=rows.find(x=>x.fields.Platform==="YouTube");
   Object.assign(published.fields,{Output_Status:"Published",Publish_Status:"Published",
     Published_At:"2026-12-06T17:30:06Z",Platform_Post_URL:"https://www.youtube.com/watch?v=receipt"});
   const resumes=[], writes=[], releases=[];
+  const helpersStart=source.indexOf("export function item4NormalizeFinishedPlayUrl(");
+  const helpersEnd=source.indexOf("/*__STUDIO_WORKER_END:item4FinishedPlayUrlEquivalent__*/",helpersStart);
+  assert.ok(helpersStart>=0 && helpersEnd>helpersStart);
   const context={
     PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
     airtableFetch:async (_env,table,id)=>table==="req"?req:rows.find(x=>x.id===id),
@@ -467,7 +471,7 @@ test("4208 exact published sibling is reconciled without replay; missing metadat
     outputRowsForProductionRequest:async()=>plans,isHorizontalFinishedAspect,azExpectedOutputCount,
     canonicalFinishedDestinationKey,studioOutputTypeLabel:r=>r.fields.Studio_Output_Type,
     item4AssetManifest:()=>[{url:master}],item4LooksLikeVideoAsset:()=>true,item4FinishedMasterPlayUrl:a=>a.url,
-    item4UrlIsPublicPublishCdn:x=>x===master,
+    item4UrlIsPublicPublishCdn:x=>String(x||"").startsWith("https://media.chicagoshining.com/studio/previews/"),
     item4PlatformOutputHasPublishedIdentity:r=>Boolean(r.fields.Platform_Post_URL || r.fields.Publish_Status==="Published"),
     finishedPublishPreflight,azOutputQueueBlockers:r=>r.fields.Output_Caption?[]:["caption"],
     studioOutputReadyForPublishApproval:()=>true,
@@ -475,7 +479,11 @@ test("4208 exact published sibling is reconciled without replay; missing metadat
     airtableBatchUpdate:async(_env,_table,batch)=>{writes.push(...batch);return batch;},
     item4UpdateRequestState:async(_env,id,fields)=>{releases.push({id,fields});},
   };
-  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),context);
+  vm.runInNewContext(
+    source.slice(helpersStart, helpersEnd).replace(/^export /gm,"") + "\n" +
+    source.slice(start,end).replace(/^export /,""),
+    context,
+  );
   const invoke=()=>context.azAutoApproveIfReady({AIRTABLE_OUTPUT_TABLE_ID:"out"},req.id,{skipCover:true,skipFinals:true});
   const first=await invoke();
   assert.equal(first.waiting,"publish_now_preflight");
@@ -485,7 +493,8 @@ test("4208 exact published sibling is reconciled without replay; missing metadat
   assert.equal(writes.length,0);
   assert.equal(releases.length,0);
   for(const row of rows.filter(r=>r!==published)) Object.assign(row.fields,{
-    Output_Caption:"Prepared caption",Review_Status:"Approved",Output_Status:"Approved for Publishing",Auto_Publish_Enabled:false});
+    Output_Caption:"Prepared caption",Review_Status:"Approved",Output_Status:"Approved for Publishing",Auto_Publish_Enabled:false,
+    Final_File_URL:master,Publish_Asset_URL:master});
   delete published.fields.Published_At;
   const uncertain=await invoke();
   assert.equal(uncertain.reason,"provider_identity_requires_reconciliation");
@@ -497,6 +506,21 @@ test("4208 exact published sibling is reconciled without replay; missing metadat
   assert.ok(writes.every(x=>x.id!==published.id));
   assert.equal(releases.length,1);
   assert.equal(resumes.length,1);
+});
+
+test("4208 published extensionless finished-video stamp still matches the .mp4 master", () => {
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export function item4NormalizeFinishedPlayUrl(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:item4FinishedPlayUrlEquivalent__*/",start);
+  assert.ok(start>=0 && end>start);
+  const context={};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /gm,""),context);
+  const master="https://media.chicagoshining.com/studio/previews/finished-video/recm5BUfC7iJtNnBD/d48dde9bd841468184.mp4";
+  const legacy=master.replace(/\.mp4$/i,"");
+  assert.equal(context.item4NormalizeFinishedPlayUrl(legacy),master);
+  assert.equal(context.item4FinishedPlayUrlEquivalent(legacy,master),true);
+  assert.equal(context.item4FinishedPlayUrlEquivalent(master,master),true);
+  assert.equal(context.item4FinishedPlayUrlEquivalent(legacy,legacy+".bak"),false);
 });
 
 test("4208 guarded promoted immediate request prioritizes exact preflight, not repeated media scans", async()=>{
