@@ -1,5 +1,6 @@
 # After PO_Output_ID exact-find + PGRST201: restage AP0C UNSTAGED tips,
 # continue Children Ready via AP3C+, and re-verify 1076 AP2C children.
+# Redeploy bump: wait for po-output-exact-find-v2 (v1 Ops sync failed).
 name: Issue 4038 APC restage + continue after exact PO find
 on:
   push:
@@ -55,7 +56,7 @@ jobs:
           import json, pathlib
           ps = r'''
           $ProgressPreference='SilentlyContinue'
-          $want='2026-12-06-po-output-exact-find-v1'
+          $want='2026-12-06-po-output-exact-find-v2'
           for($i=0;$i -lt 60;$i++){
             $h=curl.exe -sS --max-time 20 http://127.0.0.1:3350/health
             if($h -match $want){ Write-Output ('ISSUE4038_RUNNER_LIVE='+$h); exit 0 }
