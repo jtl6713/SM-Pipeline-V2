@@ -1,5 +1,5 @@
 const SERVICE = "chicagoshining-r2-upload";
-const VERSION = "1.3.3-exact-render-preview-read";
+const VERSION = "1.3.4-conditional-render-preview-put";
 const LEGACY_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 const ALLOWED_PREFIXES = ["publish/", "studio/previews/"];
 // Authenticated Studio post-publish release may delete pointed-at production keys.
@@ -41,6 +41,7 @@ export default {
           version: VERSION,
           bucket_configured: Boolean(resolveBucket(env)),
           exact_render_preview_read_v1: true,
+          managed_render_preview_conditional_put_v1: true,
           accepted_methods: ["GET", "PUT", "POST", "DELETE"],
           multipart_actions: ["mpu-create", "mpu-part", "mpu-complete", "mpu-abort"],
           cleanup_prefixes: CLEANUP_PREFIXES,
@@ -105,7 +106,7 @@ export default {
 
       if (request.method === "PUT") {
         const result = await putObject(bucket, request, url);
-        const status = result.ok ? 200 : result.error === "Upload too large" ? 413 : 400;
+        const status = result.ok ? 200 : result.error === "Upload too large" ? 413 : result.error === "Render preview already exists" ? 412 : 400;
         return json(result, status);
       }
 
@@ -418,6 +419,15 @@ async function mpuAbort(bucket, url) {
   return { ok: true, key, uploadId, aborted: true };
 }
 
+// Only managed render job keys are immutable on the direct PUT path.
+// Other upload namespaces keep their established behavior. A Worker binding
+// multipart complete has no conditional option; do not claim that it is
+// protected by this direct PUT fence.
+function managedRenderPreviewKey(key) {
+  return /^studio\/previews\/(?:rec[A-Za-z0-9]{14}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/jobs\/job-[0-9]{14}-[a-f0-9]{8}-[a-f0-9]{32}\.mp4$/.test(key)
+    && !/[\r\n]/.test(key);
+}
+
 async function putObject(bucket, request, url) {
   const key = normalizeKey(url.searchParams.get("key") || "");
   if (!key) return { ok: false, error: "Missing key" };
@@ -428,7 +438,9 @@ async function putObject(bucket, request, url) {
   const outputId = String(request.headers.get("x-output-id") || outputIdFromKey(key) || "");
   const finalFileId = String(request.headers.get("x-final-file-id") || finalFileIdFromKey(key) || "");
   const retainClass = String(request.headers.get("x-retain-class") || (key.startsWith("studio/previews/") ? "preview" : "publish"));
-  await bucket.put(key, request.body, {
+  const createOnly = managedRenderPreviewKey(key);
+  const committed = await bucket.put(key, request.body, {
+    ...(createOnly ? {onlyIf: new Headers({"If-None-Match":"*"})} : {}),
     httpMetadata: {
       contentType,
       cacheControl: key.startsWith("publish/") ? "public, max-age=31536000, immutable" : "public, max-age=300",
@@ -441,6 +453,7 @@ async function putObject(bucket, request, url) {
       retainClass,
     },
   });
+  if (createOnly && !committed) return {ok:false,error:"Render preview already exists",key};
   return {
     ok: true,
     key,
