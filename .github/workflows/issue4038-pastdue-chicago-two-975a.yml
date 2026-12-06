@@ -1,4 +1,5 @@
 # Heal two new Chicago Home Past Due: FB Story 7752 + YouTube Short 8050.
+# 2026-12-06b: 7752 uses fb_story_graph (publish_fb was 422).
 name: Issue 4038 Past Due Chicago two
 on:
   push:
