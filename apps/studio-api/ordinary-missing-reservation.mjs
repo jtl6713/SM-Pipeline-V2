@@ -874,8 +874,15 @@ async function bookNextSlot(env, entry, lane, {
     });
     if (result?.already_committed) {
       const iso = Date.parse(String(result.reservation?.scheduled_iso || result.reservation?.authoritative_iso || ""));
+      // Virgin tips armed once (due=now-90s) then sit >95s while ledger mismatches.
+      // Requiring iso inside the rolling 90s window forever-failed with
+      // reservation_commit_unverified → virgin_past_due_schedule_unverified
+      // (6783/3519/2885 after 1135). Accept the tip's current due slot too.
       if (immediatePublish
-        ? (Number.isFinite(iso) && iso <= nowMs && iso >= nowMs - CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS - 5000)
+        ? (Number.isFinite(iso) && iso <= nowMs && (
+          iso >= nowMs - CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS - 5000
+          || iso === dueMs
+        ))
         : iso > nowMs) {
         const scheduledFor = new Date(iso).toISOString();
         // Reservation noop used to skip write() entirely — soft scratch and the

@@ -257,32 +257,40 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           const booked=gate.virginPastDue
             ? await commitScheduleMiss(env,entry,laneState,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone})
             : await commitOrdinaryMissingReservation(env,entry,laneState,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
+          // #4038: stale already_committed (iso outside rolling 90s) returned ok:false
+          // and parked virgin tips at virgin_past_due_schedule_unverified forever
+          // (6783/3519/2885 after 1135). Due is already tipped — fence/dispatch now.
           if(!booked?.ok){
-            return {status:"skipped",reason:gate.virginPastDue
-              ?"virgin_past_due_schedule_unverified"
-              :"exact_committed_reservation_unverified"};
+            if(gate.virginPastDue&&gate.due<=now()){
+              virginAlreadyImmediate=true;
+            }else{
+              return {status:"skipped",reason:gate.virginPastDue
+                ?"virgin_past_due_schedule_unverified"
+                :"exact_committed_reservation_unverified"};
+            }
+          }else{
+            // #4038: virgin Past Due tips with no matching lane reservation used to
+            // MAE-rebook (writes=1, due=now-90s) and return reservation_committed
+            // every tick — forever tip Home Past Due without provider dispatch
+            // (6783/6543/3519/2885 after 1134). Continue same tip to fence/dispatch.
+            if(scheduleMissMoved(booked)&&!gate.virginPastDue){
+              return {
+                status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
+                provider_calls:0,writes:booked.writes||0,kind:booked.kind||null,
+              };
+            }
+            // already_committed OR virgin schedule move: re-read and dispatch now.
+            if(!(gate.virginPastDue&&(booked.already_committed===true||scheduleMissMoved(booked)))){
+              return {status:"skipped",reason:"reservation_already_committed_noop"};
+            }
+            entry=await read(id);f=entry?.record?.fields||{};
+            gate=freshVideoEntryGate(entry,now());
+            if(!gate.ok)return {status:"skipped",reason:gate.reason};
+            if(Boolean(gate.ordinaryTiktok)!==ordinaryOnly)return {status:"skipped",reason:"separate_ordinary_tiktok_lane"};
+            if(gate.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
+            laneState=await reservation(entry);
+            virginAlreadyImmediate=true;
           }
-          // #4038: virgin Past Due tips with no matching lane reservation used to
-          // MAE-rebook (writes=1, due=now-90s) and return reservation_committed
-          // every tick — forever tip Home Past Due without provider dispatch
-          // (6783/6543/3519/2885 after 1134). Continue same tip to fence/dispatch.
-          if(scheduleMissMoved(booked)&&!gate.virginPastDue){
-            return {
-              status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
-              provider_calls:0,writes:booked.writes||0,kind:booked.kind||null,
-            };
-          }
-          // already_committed OR virgin schedule move: re-read and dispatch now.
-          if(!(gate.virginPastDue&&(booked.already_committed===true||scheduleMissMoved(booked)))){
-            return {status:"skipped",reason:"reservation_already_committed_noop"};
-          }
-          entry=await read(id);f=entry?.record?.fields||{};
-          gate=freshVideoEntryGate(entry,now());
-          if(!gate.ok)return {status:"skipped",reason:gate.reason};
-          if(Boolean(gate.ordinaryTiktok)!==ordinaryOnly)return {status:"skipped",reason:"separate_ordinary_tiktok_lane"};
-          if(gate.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
-          laneState=await reservation(entry);
-          virginAlreadyImmediate=true;
         }
         phase="fence_read";
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
