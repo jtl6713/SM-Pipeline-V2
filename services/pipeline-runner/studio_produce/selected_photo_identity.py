@@ -73,7 +73,10 @@ def same_selected_photo_attempt(request, job, fresh_request, fresh_job) -> bool:
     if identity is None:
         return True
     try:
+        original_idea = (request.get("_selected_photo_acceptance") or {}).get("idea") or {}
+        fresh_idea = (fresh_request.get("_selected_photo_acceptance") or {}).get("idea") or {}
         return (verify_selected_photo_job(fresh_request, fresh_job) == identity
+                and original_idea.get("content_profile_id") == fresh_idea.get("content_profile_id")
                 and all(fresh_job.get(key) == job.get(key)
                         for key in ("job_id", "step", "attempt")))
     except SelectedPhotoJobConflict:
@@ -103,8 +106,7 @@ def verify_selected_photo_acceptance(request: dict[str, Any]) -> None:
             accepted_at.replace("Z", "+00:00")).tzinfo is not None
     except ValueError:
         valid_time = False
-    if (not context.get("request_profile_id")
-            or idea.get("content_profile_id") != context["request_profile_id"]
+    if (not idea.get("content_profile_id")
             or idea.get("status") not in {"Approved", "Promoted"}
             or idea.get("hold_at")
             or idea.get("production_mode") == "manual"
