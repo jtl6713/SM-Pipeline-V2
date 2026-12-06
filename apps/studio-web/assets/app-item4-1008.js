@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1137-factory-saved-requests-2847";
+  const BUILD_ID = "item4-0.6.1138-selected-vo-auto-4059";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3966,8 +3966,9 @@
       }
     }
     if (!blocked) return;
-    for (const id of ["configureProductionButton", "openIdeaProductionButton", ...(!selectedVo ? ["createIdeaTimelineButton"] : []),
+    for (const id of ["configureProductionButton", "openIdeaProductionButton", "createIdeaTimelineButton",
       ...(!candidateMediaUiAllowed(idea) ? ["useExistingLibraryButton", "ideaLibraryContinueButton"] : [])]) {
+      if (id === "createIdeaTimelineButton" && selectedVo) continue;
       const control = $(id);
       if (control) { control.hidden = true; control.disabled = true; }
     }
