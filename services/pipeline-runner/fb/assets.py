@@ -535,6 +535,10 @@ def recover_missing_photo_slides(
             "Asset_Family_Key": family,
             "Review Status": "Final Approved",
             "Shared_Asset_Approved": True,
+            # V2 native preflight requires explicit Final approval (or a
+            # legacy-3096 receipt). Manifest recovery only runs for already-
+            # Approved Photo Sets with HTTP-verified lettered 4:5 URLs.
+            "Approved For Final": True,
             "Asset_4x5_Public_Status": "Ready",
             "Asset_4x5_Public_URL": url,
             "Current Image URL": url,
