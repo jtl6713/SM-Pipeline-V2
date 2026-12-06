@@ -94,7 +94,7 @@ test("4208 finished-video guarded continuation is a separate durable lease befor
  assert.equal((await runNormalCapacityMaintenance(b,"quality",async()=>({verified:1}),o)).status,"returned");
  done();assert.equal((await a).result.resumed,1);
  const w=readFileSync(new URL("worker.js",import.meta.url),"utf8");
- const beforeReturn=w.split("if (windowsOutageGuardedScheduler()) {")[1].split("// #2853: verified independent Supabase production recovery")[0];
+ const beforeReturn=w.split("// #3159: emergency scheduler containment.")[1].split("// #2853: verified independent Supabase production recovery")[0];
  assert.match(beforeReturn,/collectorCron === "\* \* \* \* \*" && fastMaintenance && capacityHealthy\(\)/);
  assert.match(beforeReturn,/runNormalCapacityMaintenance\(env\.STUDIO_MEDIA, "finished-video"/);
  assert.match(beforeReturn,/resumeAzFinishedVideoRequests\(env, ctx, \{ guarded: true, scheduledTime: scheduledAt \}\)/);
