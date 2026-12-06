@@ -80,6 +80,25 @@ export function selectedVoManifestMatches(assets, ids) {
 }
 
 /** Recheck the exact accepted request, narration scenes and ordered prepared masters. */
+export function selectedVoDeliveryIdentity(fields = {}) {
+  const receipt=fields.Studio_Selected_VO_Receipt;
+  if (receipt?.selection_revision===undefined) return null;
+  if (receipt.schema!=="studio.selected-vo.1" || !revisionId.test(String(receipt.selection_revision||"")) ||
+      !recordId.test(String(receipt.request_id||"")) || !recordId.test(String(receipt.actor_id||"")) ||
+      !Number.isFinite(Date.parse(receipt.accepted_at||"")) || !Array.isArray(receipt.selected_ids) ||
+      receipt.selected_ids.length<SELECTED_VO_MIN || receipt.selected_ids.length>SELECTED_VO_MAX ||
+      receipt.selected_ids.some(id=>!recordId.test(id)) || new Set(receipt.selected_ids).size!==receipt.selected_ids.length)
+    throw fail("Selected-photo delivery identity is unverified.");
+  return {selection_revision:receipt.selection_revision,production_request_id:receipt.request_id};
+}
+export function selectedVoDeliveryRequestMatches(fields,request) {
+  const identity=selectedVoDeliveryIdentity(fields);
+  if (!identity) return false;
+  const notes=request?.fields?.Production_Notes;
+  return request?.id===identity.production_request_id &&
+    selectedVoRevisionMatches(notes,identity.selection_revision) &&
+    selectedVoMarkerMatches(notes,fields.Studio_Selected_VO_Receipt.selected_ids);
+}
 export function selectedVoReady(idea, request, timeline, manifest) {
   const fields = idea?.fields || {};
   const ids = candidateMediaIds(fields);

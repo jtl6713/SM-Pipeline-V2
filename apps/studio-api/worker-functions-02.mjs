@@ -1,7 +1,7 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
-import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches } from "./selected-voiceover-intake.mjs";
+import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { candidateAssetIsNew } from "./idea-candidate-media.mjs";
 import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
@@ -14893,8 +14893,9 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       if (!/(?:^|\n)origin=prepare-to-review(?:\n|$)/i.test(priorNotes)) {
         draft = await item4UpdateRequestState(env, draft.id, {Production_Notes: "origin=prepare-to-review\n" + priorNotes});
       }
+      const selectedPhotoIdentity = selectedVoDeliveryIdentity(accepted.fields);
       const queued = await readyProductionEnqueue(env.STUDIO_MEDIA, {ideaId: recordId, profileId,
-        createdAt: f(accepted, "Create_Date") || accepted.createdTime || null});
+        selectedPhotoIdentity, createdAt: f(accepted, "Create_Date") || accepted.createdTime || null});
       if (!queued?.job || queued.job.idea_id !== recordId || queued.job.profile_id !== profileId ||
           !["queued", "running", "retry_wait", "awaiting_review", "completed"].includes(queued.job.status))
         throw new HttpError(409, "Voiceover saved; automatic queue requires reconciliation. Check progress before retrying.");

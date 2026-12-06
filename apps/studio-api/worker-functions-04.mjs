@@ -1,4 +1,5 @@
-import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady } from "./selected-voiceover-intake.mjs";
+import { resolveReadyProductionRequest, verifyReadyProductionDelivery } from "./ready-production-delivery.mjs";
+import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
@@ -14125,38 +14126,7 @@ async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
 }
 
 async function readyProductionRequestForIdea(env, idea) {
-  let ids = linkedRecordIds(f(idea, "Production Requests"));
-  if(automaticEzIdeaKind(idea)) {
-    const canonical=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
-    if(!Array.isArray(canonical)||canonical.length>1||ids.some(id=>id!==canonical[0]?.id))
-      throw new HttpError(409,"Automatic EZ request ownership requires reconciliation");
-    ids=canonical.map(row=>row.id);
-  }
-  // Phase 6 SoR: Idea reciprocal bag is often empty. Fall back to
-  // production_requests.idea_candidate_id before treating this as "no request".
-  if (!ids.length && idea?.id) {
-    const fromFk = await listSupabaseOpenProductionRequestsForIdea(env, idea.id).catch(() => null);
-    if (Array.isArray(fromFk) && fromFk.length) {
-      ids = fromFk.map((row) => row.id).filter(Boolean);
-    }
-  }
-  if (!ids.length) return null;
-  // Fail closed if any linked row cannot be read so a transient read failure
-  // cannot mint a duplicate request.
-  const rows = await Promise.all(ids.map((id) => airtableFetch(env, PRODUCTION_REQUEST_TABLE, id)));
-  const candidates = rows.filter((row) => {
-    if (!row?.id || !f(row, "Active")) return false;
-    if (!linkedRecordIds(f(row, "Idea_Candidate")).includes(idea.id)) return false;
-    return ["Draft", "Ready", "Submitted", "Promoted"].includes(String(f(row, "Request_Status") || "").trim());
-  });
-  const order = { Promoted: 4, Submitted: 3, Ready: 2, Draft: 1 };
-  return candidates.sort((left, right) => {
-    const status = (order[String(f(right, "Request_Status") || "").trim()] || 0)
-      - (order[String(f(left, "Request_Status") || "").trim()] || 0);
-    if (status) return status;
-    return Date.parse(f(right, "Created_At") || right.createdTime || "")
-      - Date.parse(f(left, "Created_At") || left.createdTime || "");
-  })[0] || null;
+  return resolveReadyProductionRequest(env,idea,{f,linkedRecordIds,listSupabaseOpenProductionRequestsForIdea,HttpError,automaticEzIdeaKind,airtableFetch,PRODUCTION_REQUEST_TABLE});
 }
 
 function readyProductionIdeaPlan(idea, requestRecord = null) {
@@ -14276,7 +14246,9 @@ async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
 async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false } = {}) {
   if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
-  let requestRecord = await readyProductionRequestForIdea(env, idea);
+  const delivery = await verifyReadyProductionDelivery(env,idea,lease,{f,firstLinkedRecordId,readyProductionRequestForIdea,timedScriptFromNotes,item4AssetManifest});
+  if (delivery.blocked) return delivery.result;
+  let requestRecord = delivery.requestRecord;
   if (requestRecord && String(f(requestRecord, "Request_Status") || "").trim() === "Promoted") {
     const monitored = await monitorReadyProductionRequest(env, requestRecord);
     if (monitored.complete) {
@@ -14461,12 +14433,20 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   stage = "enqueue";
   const enqueued = [];
   for (const idea of discovered) {
-    const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
-      ideaId: idea.id,
-      profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
-      createdAt: f(idea, "Create_Date") || idea.createdTime || null,
-    });
-    enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
+    try {
+      const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
+        ideaId: idea.id,
+        profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
+        selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
+        createdAt: f(idea, "Create_Date") || idea.createdTime || null,
+      });
+      enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
+    } catch (error) {
+      // A conflicting selected-photo delivery must not stall other profiles.
+      // Preserve the existing fail-closed behavior for unrelated discovery.
+      if (idea.fields?.Studio_Selected_VO_Receipt?.selection_revision===undefined) throw error;
+      console.warn("Ready-production discovery enqueue unverified",idea.id,String(error?.message||error).slice(0,160));
+    }
   }
   stage = "list";
   // Rotate the bounded R2 scan across minutes. Otherwise only the first 500
@@ -14576,6 +14556,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
         ideaId,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
+        selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
         createdAt: f(idea, "Create_Date") || idea.createdTime || f(draft, "Created_At") || null,
       });
       if (result.created || result.revived) {

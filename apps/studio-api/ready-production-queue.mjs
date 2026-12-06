@@ -1,7 +1,7 @@
 /**
  * Durable Ready-to-produce dispatcher state.
  *
- * Airtable remains authoritative for idea/request/output state. R2 stores only
+ * Canonical Supabase idea/request/output state remains authoritative. R2 stores only
  * idempotency, leases, retry timing and progress so overlapping cron isolates
  * cannot start the same idea twice.
  */
@@ -67,18 +67,28 @@ async function cas(bucket, key, update, max = 8) {
   throw Error("Concurrent Ready-to-produce update; retry on the next cron tick");
 }
 
-export function readyProductionBuildJob({ ideaId, profileId = null, createdAt = null, now = new Date().toISOString() }) {
+function validSelectedPhotoIdentity(identity) {
+  return identity && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(String(identity.selection_revision||"")) &&
+    /^rec[A-Za-z0-9]{14}$/.test(String(identity.production_request_id||""));
+}
+function selectedPhotoJobMatches(job,identity,profileId) {
+  return validSelectedPhotoIdentity(identity) && job.selected_photo_revision===identity.selection_revision &&
+    job.production_request_id===identity.production_request_id && job.profile_id===profileId;
+}
+export function readyProductionBuildJob({ ideaId, profileId = null, createdAt = null, now = new Date().toISOString(), selectedPhotoIdentity = null }) {
   const id = String(ideaId || "").trim();
   const profile = String(profileId || "").trim() || null;
   readyProductionJobKey(id);
   if (profile && !ID.test(profile)) throw Error("Invalid Ready-to-produce profile ID");
+  if (selectedPhotoIdentity && (!profile || !validSelectedPhotoIdentity(selectedPhotoIdentity))) throw Error("Invalid selected-photo delivery identity");
   return {
     schema: READY_PRODUCTION_SCHEMA,
     idea_id: id,
     profile_id: profile,
     status: "queued",
     stage: "discovered",
-    production_request_id: null,
+    production_request_id: selectedPhotoIdentity?.production_request_id || null,
+    ...(selectedPhotoIdentity ? {selected_photo_revision:selectedPhotoIdentity.selection_revision} : {}),
     attempts: 0,
     next_attempt_ms: 0,
     owner: null,
@@ -100,6 +110,35 @@ export async function readyProductionEnqueue(bucket, options) {
   if (prior.value.schema !== READY_PRODUCTION_SCHEMA || prior.value.idea_id !== job.idea_id) {
     throw Error("Ready-to-produce key is bound to invalid state");
   }
+  // A bound delivery can only be reused by its exact canonical revision. A
+  // legacy discovery caller may observe it but cannot revive or relabel it.
+  if (prior.value.selected_photo_revision!==undefined) {
+    if (!options.selectedPhotoIdentity) return {job:prior.value,created:false};
+    if (!selectedPhotoJobMatches(prior.value,options.selectedPhotoIdentity,job.profile_id))
+      throw Error("Selected-photo delivery identity conflicts with existing job");
+  } else if (options.selectedPhotoIdentity) {
+    // Existing unbound work is verified/bound under its actual claim. Never
+    // steal a live owner, replace its request, or create a second R2 key.
+    if ((prior.value.profile_id && prior.value.profile_id!==job.profile_id) ||
+        (prior.value.production_request_id && prior.value.production_request_id!==job.production_request_id))
+      throw Error("Selected-photo delivery request conflicts with existing job");
+    if (ACTIVE.has(prior.value.status)) return {job:prior.value,created:false};
+    if (prior.value.status==="completed" && prior.value.completed_reason==="awaiting_final_approval")
+      return {job:prior.value,created:false};
+    const adopted=await cas(bucket,key,value=>{
+      if (value.selected_photo_revision!==undefined || ACTIVE.has(value.status) ||
+          (value.status==="completed"&&value.completed_reason==="awaiting_final_approval") ||
+          (value.owner&&Number(value.lease_expires_ms||0)>Date.now()) ||
+          (value.profile_id&&value.profile_id!==job.profile_id) ||
+          (value.production_request_id&&value.production_request_id!==job.production_request_id)) return null;
+      return {...value,profile_id:job.profile_id,production_request_id:job.production_request_id,
+        selected_photo_revision:job.selected_photo_revision,status:"queued",stage:"rediscovered",
+        next_attempt_ms:0,owner:null,lease_expires_ms:0,updated_at:job.updated_at,last_error:null,completed_reason:null};
+    });
+    if (!selectedPhotoJobMatches(adopted,options.selectedPhotoIdentity,job.profile_id))
+      throw Error("Selected-photo delivery binding requires reconciliation");
+    return {job:adopted,created:false,revived:true};
+  }
   // Incident #907: the split Worker briefly omitted PR_PLATFORMS, giving every
   // planned claim a 30-minute permanent-error backoff. Once the deployment
   // contains the corrected import, the regular Airtable eligibility discovery
@@ -107,7 +146,7 @@ export async function readyProductionEnqueue(bucket, options) {
   // All other retry delays and human gates remain untouched.
   if (prior.value.status === "retry_wait" && prior.value.last_error === "PR_PLATFORMS is not defined") {
     const recovered = await cas(bucket, key, (value) => {
-      if (value.status !== "retry_wait" || value.last_error !== "PR_PLATFORMS is not defined"
+      if ((value.selected_photo_revision!==undefined && !selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id)) || value.status !== "retry_wait" || value.last_error !== "PR_PLATFORMS is not defined"
           || (value.owner && Number(value.lease_expires_ms || 0) > Date.now())) return null;
       return {
         ...value,
@@ -131,7 +170,7 @@ export async function readyProductionEnqueue(bucket, options) {
       && prior.value.last_error === obsoleteEmptyPlanError
       && !prior.value.empty_plan_recovered_at) {
     const recovered = await cas(bucket, key, (value) => {
-      if (value.status !== "retry_wait"
+      if ((value.selected_photo_revision!==undefined && !selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id)) || value.status !== "retry_wait"
           || value.last_error !== obsoleteEmptyPlanError
           || value.empty_plan_recovered_at
           || (value.owner && Number(value.lease_expires_ms || 0) > Date.now())) return null;
@@ -161,7 +200,7 @@ export async function readyProductionEnqueue(bucket, options) {
       && String(prior.value.last_error || "").trim() === missingDestinationError
       && !prior.value.missing_destinations_recovered_at) {
     const recovered = await cas(bucket, key, (value) => {
-      if (value.status !== "retry_wait"
+      if ((value.selected_photo_revision!==undefined && !selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id)) || value.status !== "retry_wait"
           || String(value.last_error || "").trim() !== missingDestinationError
           || value.missing_destinations_recovered_at
           || (value.owner && Number(value.lease_expires_ms || 0) > Date.now())) return null;
@@ -182,7 +221,11 @@ export async function readyProductionEnqueue(bucket, options) {
   // etc.). Fresh Airtable eligibility revives it. Truly completed promoted work
   // never appears in the discovery query again.
   if (!ACTIVE.has(prior.value.status) && prior.value.completed_reason !== "awaiting_final_approval") {
-    const revived = await cas(bucket, key, (value) => ({
+    const revived = await cas(bucket, key, (value) => {
+      if (value.selected_photo_revision!==undefined &&
+          (!selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id) || ACTIVE.has(value.status) ||
+           value.completed_reason==="awaiting_final_approval" || (value.owner&&Number(value.lease_expires_ms||0)>Date.now()))) return null;
+      return {
       ...value,
       profile_id: job.profile_id || value.profile_id || null,
       status: "queued",
@@ -193,8 +236,8 @@ export async function readyProductionEnqueue(bucket, options) {
       updated_at: job.updated_at,
       last_error: null,
       completed_reason: null,
-    }));
-    return { job: revived, created: false, revived: true };
+    }; });
+    return { job: revived, created: false, revived: revived.status==="queued" && revived.stage==="rediscovered" };
   }
   return { job: prior.value, created: false };
 }
@@ -212,14 +255,14 @@ export async function readyProductionRecoverVerifiedVibeBridge(bucket, ideaId) {
   const initial = await read(bucket, key);
   if (!initial) return { job: null, revived: false };
   const obsolete = "Autonomous bridge not ready: Master media must be Ready before source-to-production handoff.";
-  if (initial.value.status !== "retry_wait"
+  if (initial.value.selected_photo_revision!==undefined || initial.value.status !== "retry_wait"
       || !String(initial.value.last_error || "").startsWith(obsolete)
       || initial.value.vibe_bridge_snapshot_recovered_at
       || (initial.value.owner && Number(initial.value.lease_expires_ms || 0) > Date.now())) {
     return { job: initial.value, revived: false };
   }
   const recovered = await cas(bucket, key, (value) => {
-    if (value.status !== "retry_wait"
+    if (value.selected_photo_revision!==undefined || value.status !== "retry_wait"
         || !String(value.last_error || "").startsWith(obsolete)
         || value.vibe_bridge_snapshot_recovered_at
         || (value.owner && Number(value.lease_expires_ms || 0) > Date.now())) return null;
@@ -364,6 +407,25 @@ export async function readyProductionClaim(bucket, ideaId, owner, nowMs = Date.n
   return null;
 }
 
+// Bind a preexisting unversioned delivery only after the caller has verified
+// the canonical accepted revision and exact request, while this claim owns it.
+export async function readyProductionBindSelectedPhotoClaim(bucket,lease,identity,profileId,nowMs=Date.now()) {
+  if (!lease?.key || !lease?.owner || !validSelectedPhotoIdentity(identity) || !ID.test(String(profileId||"")))
+    throw Error("Selected-photo claim identity is unverified");
+  const bound=await cas(bucket,lease.key,value=>{
+    if (value.owner!==lease.owner || value.status!=="running" || Number(value.lease_expires_ms||0)<=nowMs ||
+        (value.profile_id&&value.profile_id!==profileId) ||
+        (value.production_request_id&&value.production_request_id!==identity.production_request_id) ||
+        (value.selected_photo_revision!==undefined&&value.selected_photo_revision!==identity.selection_revision)) return null;
+    if (selectedPhotoJobMatches(value,identity,profileId)) return null;
+    return {...value,profile_id:profileId,production_request_id:identity.production_request_id,
+      selected_photo_revision:identity.selection_revision,updated_at:new Date(nowMs).toISOString()};
+  });
+  if (bound.owner!==lease.owner || bound.status!=="running" || Number(bound.lease_expires_ms||0)<=nowMs || !selectedPhotoJobMatches(bound,identity,profileId))
+    throw Error("Selected-photo claim owner or revision changed");
+  return bound;
+}
+
 export function readyProductionRetryDelayMs(attempts) {
   const exponent = Math.max(0, Math.min(10, Number(attempts || 1) - 1));
   return Math.min(READY_PRODUCTION_RETRY_MAX_MS, READY_PRODUCTION_RETRY_BASE_MS * (2 ** exponent));
@@ -383,6 +445,11 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
   const status = String(outcome.status || "retry_wait");
   return cas(bucket, lease.key, (value) => {
     if (value.owner !== lease.owner) return null;
+    if (value.selected_photo_revision!==undefined &&
+        ((outcome.production_request_id!==undefined && outcome.production_request_id!==value.production_request_id) ||
+         (outcome.selected_photo_revision!==undefined && outcome.selected_photo_revision!==value.selected_photo_revision) ||
+         (outcome.profile_id!==undefined && outcome.profile_id!==value.profile_id)))
+      throw Error("Selected-photo claim cannot replace its bound delivery identity");
     const retryDelay = status === "retry_wait"
       ? Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts))
       : status === "awaiting_review"

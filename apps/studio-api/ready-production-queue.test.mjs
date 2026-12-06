@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
+  readyProductionBindSelectedPhotoClaim,
   readyProductionEnqueue,
   readyProductionRecoverVerifiedVibeBridge,
   readyProductionFinishClaim,
@@ -495,4 +496,44 @@ test("#2574 overdue photo-ready priority does not bypass backoff or monitoring",
   jobs[1].next_attempt_ms = now + 100000;
   assert.deepEqual(readyProductionSelectJobs(jobs, { nowMs:now, priorityIdeaIds:["recovery"] })
     .map((j)=>j.idea_id), ["older","monitor"]);
+});
+
+
+test("#4090 one revision-bound delivery per Idea survives retries without replacing request identity",async()=>{
+  const bucket=new FakeR2();
+  const ideaId="rec00000000000001",profileId="rec00000000000002";
+  const selectedPhotoIdentity={selection_revision:"aabbccdd-1234-4abc-8abc-123456789012",production_request_id:"rec00000000000003"};
+  const opts={ideaId,profileId,selectedPhotoIdentity};
+  const first=await readyProductionEnqueue(bucket,opts);
+  assert.equal(first.created,true);
+  assert.equal(first.job.selected_photo_revision,selectedPhotoIdentity.selection_revision);
+  assert.equal(first.job.production_request_id,selectedPhotoIdentity.production_request_id);
+  assert.equal((await readyProductionEnqueue(bucket,opts)).created,false);
+  assert.equal((await readyProductionEnqueue(bucket,{ideaId,profileId})).created,false);
+  await assert.rejects(()=>readyProductionEnqueue(bucket,{...opts,selectedPhotoIdentity:{...selectedPhotoIdentity,production_request_id:"rec00000000000004"}}),/conflicts/);
+  await assert.rejects(()=>readyProductionEnqueue(bucket,{...opts,selectedPhotoIdentity:{...selectedPhotoIdentity,selection_revision:"aabbccdd-1234-4abc-8abc-123456789013"}}),/conflicts/);
+  assert.equal((await readyProductionList(bucket)).length,1);
+  const claim=await readyProductionClaim(bucket,ideaId,"owner-a",1000,5000);
+  await assert.rejects(()=>readyProductionFinishClaim(bucket,claim,{status:"completed",production_request_id:"rec00000000000004"},2000),/cannot replace/);
+  const retry=await readyProductionFinishClaim(bucket,claim,{status:"retry_wait",retry_delay_ms:1000},2000);
+  assert.equal(retry.selected_photo_revision,selectedPhotoIdentity.selection_revision);
+  assert.equal(retry.production_request_id,selectedPhotoIdentity.production_request_id);
+  const resumed=await readyProductionClaim(bucket,ideaId,"owner-b",4000,5000);
+  assert.equal(resumed.job.production_request_id,selectedPhotoIdentity.production_request_id);
+});
+
+test("#4090 existing unbound delivery adopts only verified revision under its live owner",async()=>{
+  const bucket=new FakeR2(),ideaId="rec00000000000011",profileId="rec00000000000012";
+  const identity={selection_revision:"aabbccdd-1234-4abc-8abc-123456789012",production_request_id:"rec00000000000013"};
+  await readyProductionEnqueue(bucket,{ideaId,profileId});
+  const claim=await readyProductionClaim(bucket,ideaId,"owner-a",1000,5000);
+  assert.equal((await readyProductionEnqueue(bucket,{ideaId,profileId,selectedPhotoIdentity:identity})).job.selected_photo_revision,undefined);
+  await assert.rejects(()=>readyProductionBindSelectedPhotoClaim(bucket,{...claim,owner:"other"},identity,profileId,2000),/owner or revision/);
+  await assert.rejects(()=>readyProductionBindSelectedPhotoClaim(bucket,claim,identity,profileId,6000),/owner or revision/);
+  const bound=await readyProductionBindSelectedPhotoClaim(bucket,claim,identity,profileId,2000);
+  assert.equal(bound.selected_photo_revision,identity.selection_revision);
+  assert.equal(bound.production_request_id,identity.production_request_id);
+  assert.equal(bound.owner,"owner-a");
+  await assert.rejects(()=>readyProductionBindSelectedPhotoClaim(bucket,claim,{...identity,production_request_id:"rec00000000000014"},profileId,2000),/owner or revision/);
+  assert.equal((await readyProductionList(bucket)).length,1);
 });
