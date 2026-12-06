@@ -13,6 +13,7 @@ import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supab
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import { commitOrdinaryMissingReservation, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
 import { calendarPastDueMaeEvidence } from "./calendar-past-due-mae.mjs";
+import { assessFreshSupabasePublish } from "./approved-publish-flow.mjs";
 import { pipelineStageBackend } from "./worker-functions-01.mjs";
 import { studioPublishDispatchTarget,studioDispatchOutageFreshVideo,studioStampPublishDispatch,studioPublishDispatchNote,verifyStagedFacebookStoryOwner } from "./worker-functions-03.mjs";
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -26,6 +27,12 @@ function scheduleMissMoved(booked){
 function pastDueNeedsFixThenPublish(entry,nowMs){
   const calendar=calendarPastDueMaeEvidence(entry,nowMs);
   if(!calendar||calendar.immediate_publish!==true)return false;
+  // #4038: once assessFresh already admits (YT0 prep / FB Slideshow Video Ready /
+  // stale attempt stamps), soft-heal MUST NOT rebook due=now-90s every tick —
+  // that parks Past Due forever behind reservation_committed and never dispatches
+  // (3519/2885 after 1133).
+  const record=entry?.record;
+  if(record&&assessFreshSupabasePublish(record,{nowMs}).eligible===true)return false;
   const f=entry?.record?.fields||{},bag=entry?.row?.error_messages||{};
   const soft=(k)=>{
     const v=f[k]??bag[k];
