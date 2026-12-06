@@ -50,7 +50,8 @@ jobs:
           $ids=@('recSlcSX1t94sYX4t','recRl8aQLgK9vqQ2S')
           $out=@()
           foreach($rid in $ids){
-            $rows=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$rid+'&select=output_number,airtable_record_id,platform,platform_output_type,publish_status,output_status,review_status,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,platform_post_id,youtube_video_id,error_messages,updated_at&limit=1') -Headers $h -Method Get -TimeoutSec 30
+            # Keep select columns aligned with the working arm workflow (+ platform fields).
+            $rows=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$rid+'&select=output_number,airtable_record_id,platform,platform_output_type,publish_status,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,error_messages,updated_at&limit=1') -Headers $h -Method Get -TimeoutSec 30
             if(@($rows).Count -ne 1){ throw 'identity_'+$rid }
             $r=$rows[0]
             $bag=$r.error_messages
@@ -60,15 +61,11 @@ jobs:
               platform=$r.platform
               type=$r.platform_output_type
               publish_status=$r.publish_status
-              output_status=$r.output_status
-              review_status=$r.review_status
               scheduled_post_date=$r.scheduled_post_date
               studio_scheduled_at=$r.studio_scheduled_at
               youtube_scheduled_publish_at=$r.youtube_scheduled_publish_at
               published_at=$r.published_at
               platform_post_url=$r.platform_post_url
-              platform_post_id=$r.platform_post_id
-              youtube_video_id=$r.youtube_video_id
               updated_at=$r.updated_at
               dispatch_count=$(if($bag){$bag.Studio_Publish_Dispatch_Count}else{$null})
               dispatch_note=$(if($bag){$bag.Studio_Publish_Dispatch_Note}else{$null})
