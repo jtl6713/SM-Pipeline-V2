@@ -2101,3 +2101,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1152: fix AP1C desk sticky image_url exclude to column.not.ilike (PGRST100 emptied desk after 1150; Assets Ready tips never pulsed).
 
 2026-12-06 UTC — #4038 Worker 0.10.1153: selectedVisualClips falls back to Selected_Clip_N_URL; ensure C9 slides for IG carousels missing Selected_Assets_JSON (NYC 10906/10918 AP0C no-C9).
+
+2026-12-06 UTC — #4038 Worker 0.10.1154: predue weed arm — wrong FB/YT stage, gallery Selected_Clip_N_URL rebuild, TikTok typed handoff (schedule-only, cap 6/min, no provider storm).

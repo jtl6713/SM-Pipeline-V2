@@ -17,6 +17,7 @@ import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMainten
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
 import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
 import {runPreDueClockRebook,preDueCommittedIds} from "./predue-rebook.mjs";
+import {runPreDueWeedRepair,preDueWeedCommittedIds} from "./predue-weed.mjs";
 import {runPreDueCrossingClassify} from "./predue-crossing-classify.mjs";
 import {recordPastDueZeroStreak} from "./past-due-zero-streak.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
@@ -1498,7 +1499,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1153-carousel-selected-clip-slides",
+          version: "0.10.1154-predue-weed",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -5182,6 +5183,23 @@ export default {
           try{qualification=await runQualificationWatchdog(args);}catch{qualification={status:"unavailable",alert:true,reason:"watchdog_failed"};}
           if(qualification.alert)console.warn("3159_QUALIFICATION_HEARTBEAT",JSON.stringify(qualification));
           const readiness=await runPreDueReadiness(args);
+          // #4038: schedule-only weed (wrong FB/YT stage, gallery manifest, TikTok typed
+          // handoff) before clock repair — still no provider storm from this lease.
+          let weed={status:"skipped"};
+          try{
+            weed=await runPreDueWeedRepair(env,{readiness,healthy:capacityHealthy});
+            const weedDirty=preDueWeedCommittedIds(weed);
+            if(weedDirty.length){
+              await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{
+                records:weedDirty.map((id)=>({id})),
+              });
+              console.info("4038 predue weed Home dirty",JSON.stringify({
+                dirtyIds:weedDirty,
+                weeds:weed.weeds||0,
+                repaired:Array.isArray(weed.repaired)?weed.repaired.length:weedDirty.length,
+              }));
+            }
+          }catch{weed={status:"unavailable",reason:"predue_weed_failed"};}
           // #4038: clock-only 2h risks sync/rebook (schedule-only); other risks desk-ticket.
           // Still forbids provider dispatch / fresh-video publish / outage MAE from this lease.
           let rebook={status:"skipped"};
@@ -5214,12 +5232,13 @@ export default {
               console.info("4038_PREDUE_CROSSING_CLASSIFY",JSON.stringify(crossingClassify));
             }
           }catch{crossingClassify={status:"unavailable",reason:"crossing_classify_failed"};}
-          return {...readiness,crossing,crossingClassify,qualification,rebook};
+          return {...readiness,crossing,crossingClassify,qualification,weed,rebook};
         },{healthy:capacityHealthy}).then(result=>{
           const {items: _items, ...loggable} = result || {};
           console.info("3159_PREDUE_READINESS",JSON.stringify({
             ...loggable,
             item_count: Array.isArray(_items) ? _items.length : 0,
+            weed: result?.weed || null,
             rebook: result?.rebook || null,
             crossingClassify: result?.crossingClassify || null,
           }));

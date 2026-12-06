@@ -30,10 +30,11 @@ export const PRE_DUE_TICKET_REASONS = Object.freeze([
   "attempt_history_requires_reconciliation",
   "existing_hold",
   "approved_caption_missing",
-  "missing_gallery_manifest",
   "missing_video_pointer",
   "tiktok_handoff_reconciliation",
 ]);
+// Gallery manifest + wrong FB/YT stage + TikTok typed handoff desk from
+// runPreDueWeedRepair after schedule-only repair attempts (not here).
 
 /** Soft stamps we may clear when no remote/provider hard evidence exists. */
 export const PRE_DUE_SOFT_SCRATCH_REASONS = Object.freeze([
