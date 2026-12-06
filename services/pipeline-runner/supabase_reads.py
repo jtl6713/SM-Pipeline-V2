@@ -476,7 +476,7 @@ def _list_select(table_id: str) -> str:
         blobs = ",".join(OUTPUT_JSON_COLUMNS.values())
         return (
             f"{base},content_profile_id,error_messages,{blobs},"
-            "content_items(airtable_record_id,content_title,production_request_id,content_profile_id),content_profiles(airtable_record_id)"
+            "content_items(airtable_record_id,content_title,production_request_id,content_profile_id,production_requests(id,production_notes,selected_photo_identity:production_job->selected_photo_identity)),content_profiles(airtable_record_id)"
         )
     if table_id == CONTENT_ITEMS_TABLE:
         return f"{base},extras,content_profiles(airtable_record_id)"
@@ -624,14 +624,24 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Content_Item"] = [content_id]
         if profile_id:
             shaped["fields"]["Content_Profile"] = [profile_id]
-        # Attach typed lineage only to marked packages or render receipts.
+        # Detect versioned authority independently of mutable output receipts.
+        # Use the existing typed parent FK join, not a second per-output query.
         from studio_produce.selected_photo_render import source_receipt, render_receipt
-        if source_receipt(shaped) is not None or render_receipt(shaped) is not None:
-            parent = row.get("content_items") or {}
+        parent = row.get("content_items")
+        parent = parent if isinstance(parent, dict) else {}
+        request_uuid = parent.get("production_request_id")
+        linked_request = parent.get("production_requests")
+        linked_request = linked_request if isinstance(linked_request, dict) else {}
+        if request_uuid or source_receipt(shaped) is not None or render_receipt(shaped) is not None:
+            verified = bool(request_uuid and linked_request.get("id") == request_uuid)
+            marked = any(line.strip().startswith("[selected-vo-revision.1]")
+                         for line in str(linked_request.get("production_notes") or "").splitlines())
             shaped["_selected_photo_lineage"] = {
-                "request_uuid": parent.get("production_request_id"),
+                "request_uuid": request_uuid,
                 "parent_profile": parent.get("content_profile_id"),
                 "output_profile": row.get("content_profile_id"),
+                "canonical_authority_verified": verified,
+                "canonical_versioned": marked or linked_request.get("selected_photo_identity") is not None,
             }
         from publish_queue import apply_publish_queue_fields
 
@@ -774,7 +784,7 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
     if not table:
         return None
     if table_id == PLATFORM_OUTPUTS_TABLE:
-        select = "*,content_items(airtable_record_id,content_title,production_request_id,content_profile_id),content_profiles(airtable_record_id)"
+        select = "*,content_items(airtable_record_id,content_title,production_request_id,content_profile_id,production_requests(id,production_notes,selected_photo_identity:production_job->selected_photo_identity)),content_profiles(airtable_record_id)"
     elif table_id == CONTENT_ITEMS_TABLE:
         select = "*,content_profiles(airtable_record_id)"
     else:

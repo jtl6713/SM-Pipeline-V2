@@ -344,11 +344,15 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
             continue
         from studio_produce.selected_photo_render import current_render_identity, render_receipt, source_receipt
         from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
-        if source_receipt(source) is not None or source_receipt(target) is not None:
+        target_identity = current_render_identity(client, target)
+        source_lineage = source.get("_selected_photo_lineage") or {}
+        if (source_receipt(source) is not None or source_lineage.get("canonical_versioned")
+                or source_lineage.get("request_uuid") and not source_lineage.get("canonical_authority_verified")
+                or target_identity is not None):
             canonical = client.get_record(PLATFORM_OUTPUTS_TABLE, source["id"])
             identity = current_render_identity(client, canonical)
             if (identity is None or render_receipt(canonical) != identity
-                    or current_render_identity(client, target) != identity
+                    or target_identity != identity
                     or propagate_fields_from_source(canonical) != fields
                     or field_str(canonical, "Remotion_Job_ID") != field_str(source, "Remotion_Job_ID")):
                 raise SelectedPhotoJobConflict("shared render selected-photo identity changed")

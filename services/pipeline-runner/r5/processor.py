@@ -172,13 +172,17 @@ def _current_or_stale(
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output_record_id)
     from studio_produce.selected_photo_render import current_render_identity, render_receipt, source_receipt
     from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
-    if expected_selected_identity is not None or source_receipt(current) is not None or render_receipt(current) is not None:
+    # Even absent output receipts cannot downgrade a canonical selected-photo job.
+    lineage = current.get("_selected_photo_lineage") or {}
+    if (expected_selected_identity is not None or source_receipt(current) is not None
+            or render_receipt(current) is not None or lineage.get("request_uuid")):
         try:
             identity = current_render_identity(client, current)
-            if (identity is None or identity != expected_selected_identity or render_receipt(current) != identity
+            if (identity != expected_selected_identity or (identity is not None and (
+                    render_receipt(current) != identity
                     or not expected_job_id or not expected_status_url
                     or field_str(current, "Remotion_Job_ID") != expected_job_id
-                    or field_str(current, "Remotion_Status_URL") != expected_status_url):
+                    or field_str(current, "Remotion_Status_URL") != expected_status_url))):
                 return current, "Selected-photo render completion identity changed"
         except SelectedPhotoJobConflict as exc:
             return current, str(exc)

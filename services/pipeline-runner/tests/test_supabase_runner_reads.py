@@ -782,3 +782,29 @@ def test_selected_photo_request_get_uses_exact_typed_idea_fk(monkeypatch):
     item = _client().get_record(PRODUCTION_REQUESTS_TABLE, request_id)
     verify_selected_photo_acceptance(item)
     assert len(seen) == 2
+
+
+
+def test_render_output_detects_canonical_revision_without_output_receipt(monkeypatch):
+    from studio_produce.selected_photo_render import current_render_identity
+    from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+    seen = []
+    def fake_request(method, url, *, headers, json, timeout):
+        assert method == "GET"
+        seen.append(url)
+        return Response([{
+            "airtable_record_id": "recOutput1", "content_profile_id": "profile-a",
+            "content_items": {
+                "airtable_record_id": "recParent1", "content_profile_id": "profile-a",
+                "production_request_id": "request-a",
+                "production_requests": {"id": "request-a", "production_notes":
+                    "[selected-vo-revision.1] aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},
+            },
+        }])
+    monkeypatch.setattr(requests, "request", fake_request)
+    client = _client()
+    output = client.get_record(PLATFORM_OUTPUTS_TABLE, "recOutput1")
+    assert output["_selected_photo_lineage"]["canonical_versioned"]
+    with pytest.raises(SelectedPhotoJobConflict, match="receipt missing"):
+        current_render_identity(client, output)
+    assert len(seen) == 1
