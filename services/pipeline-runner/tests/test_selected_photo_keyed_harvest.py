@@ -216,3 +216,35 @@ def test_r5_missing_terminal_proof_never_changes_output_or_uploads(monkeypatch,s
     download.assert_not_called()
     drive.assert_not_called()
     client.update_record.assert_not_called()
+
+
+def test_only_exact_absence_authorizes_recovery(monkeypatch):
+    session(monkeypatch,response(status=404,payload={"found":False,"error":"Job not found."}))
+    with pytest.raises(harvest.KeyedRenderMissing):
+        harvest.read_status(BINDING)
+    for status in (403,409,429,503):
+        session(monkeypatch,response(status=status,payload={"found":False,"error":"Job not found."}))
+        with pytest.raises(RuntimeError) as exc:
+            harvest.read_status(BINDING)
+        assert not isinstance(exc.value,harvest.KeyedRenderMissing)
+
+
+def test_attached_recovery_preserves_exact_identity_and_checks_authorization(monkeypatch):
+    from studio_produce import selected_photo_r4_launch as launch, selected_photo_render
+    from r4.processor import render_snapshot_identity
+    row=output()
+    row["fields"]={"Remotion_Job_ID":JOB,"Remotion_Status_URL":STATUS}
+    snapshot=row["_selected_photo_output_snapshot"]
+    snapshot.update(render_status="Rendering",output_status="In Production",publish_status="Not Ready")
+    snapshot["remotion_props"][launch.ADMISSION]["snapshot_sha256"]=launch.snapshot_digest(render_snapshot_identity(row))
+    monkeypatch.setattr(selected_photo_render,"render_identity_error",lambda *a,**k:None)
+    renderer=Mock()
+    renderer.post_selected_photo_render.return_value={"jobId":JOB,"statusUrl":STATUS,"renderUrl":URL}
+    assert launch.recover_attached_render(Mock(),renderer,row,IDENTITY,BINDING)["jobId"]==JOB
+    renderer.post_selected_photo_render.assert_called_once_with({},CLAIM,expected_job_id=JOB)
+    for field,value in [("review_status","Approved"),("auto_publish_enabled",True),("render_status","Rendered"),("final_file_url","existing")]:
+        changed=deepcopy(row)
+        changed["_selected_photo_output_snapshot"][field]=value
+        with pytest.raises(launch.SelectedPhotoJobConflict):
+            launch.recover_attached_render(Mock(),renderer,changed,IDENTITY,BINDING)
+    renderer.post_selected_photo_render.assert_called_once()
