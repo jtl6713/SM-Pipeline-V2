@@ -1,0 +1,33 @@
+name: Issue 4090 selected-photo atomic finalization terminal proof contract
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/migrations/20261206_selected_photo_finalization_terminal_proof_4090.sql'
+      - 'apps/studio-api/tests/selected-photo-finalization-terminal-proof-4090.sql'
+      - '.github/workflows/selected-photo-finalization-terminal-proof-4090.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: render_finalize_fixture
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres -d render_finalize_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Isolated terminal and artifact proof contract
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: 5432
+          PGUSER: postgres
+          PGPASSWORD: fixture-only
+          PGDATABASE: render_finalize_fixture
+        run: psql -v ON_ERROR_STOP=1 -f apps/studio-api/tests/selected-photo-finalization-terminal-proof-4090.sql
