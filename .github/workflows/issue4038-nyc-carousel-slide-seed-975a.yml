@@ -63,7 +63,7 @@ jobs:
           $sbUrl=(E 'SUPABASE_URL').TrimEnd('/')
           $sbKey=E 'SUPABASE_SERVICE_ROLE_KEY'
           $sbRead=@{ apikey=$sbKey; Authorization=('Bearer '+$sbKey); Accept='application/json'; Prefer='return=representation'; 'Content-Type'='application/json' }
-          $sbUpsert=@{ apikey=$sbKey; Authorization=('Bearer '+$sbKey); Accept='application/json'; Prefer='resolution=merge-duplicates,return=representation'; 'Content-Type'='application/json' }
+          $sbUpsert=@{ apikey=$sbKey; Authorization=('Bearer '+$sbKey); Accept='application/json'; Prefer='resolution=merge-duplicates,return=minimal'; 'Content-Type'='application/json' }
           $tips=@(
             @{ n=10906; id='rec7lxDuOA3BReDs1'; content='recgJpGwfE5iYJJ9D' },
             @{ n=10918; id='recLqKQKH8PzVfVac'; content='recB25pioC0NYBKme' }
@@ -125,8 +125,7 @@ jobs:
               }
               $slideIds += $slideId
             }
-            $written=@(Invoke-RestMethod ($sbUrl+'/rest/v1/carousel_slides?on_conflict=airtable_record_id') -Headers $sbUpsert -Method Post -Body ($sbSlides|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 60)
-            if($written.Count -lt $clips.Count){ throw 'slide_upsert_short_'+$t.n+'_got_'+$written.Count }
+            $null=Invoke-RestMethod ($sbUrl+'/rest/v1/carousel_slides?on_conflict=airtable_record_id') -Headers $sbUpsert -Method Post -Body ($sbSlides|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 60
             $like=[uri]::EscapeDataString(('sb-native:2294:'+$t.n+':*'))
             $verify=@(Invoke-RestMethod ($sbUrl+'/rest/v1/carousel_slides?airtable_record_id=like.'+$like+'&select=airtable_record_id&order=current_order.asc') -Headers $sbRead -Method Get -TimeoutSec 30)
             if($verify.Count -lt $clips.Count){ throw 'slide_verify_missing_'+$t.n+'_got_'+$verify.Count }
