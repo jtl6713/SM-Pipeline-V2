@@ -1,5 +1,5 @@
 const SERVICE = "chicagoshining-r2-upload";
-const VERSION = "1.3.2-lifecycle-readonly-pagination";
+const VERSION = "1.3.3-exact-render-preview-read";
 const LEGACY_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 const ALLOWED_PREFIXES = ["publish/", "studio/previews/"];
 // Authenticated Studio post-publish release may delete pointed-at production keys.
@@ -40,6 +40,7 @@ export default {
           service: SERVICE,
           version: VERSION,
           bucket_configured: Boolean(resolveBucket(env)),
+          exact_render_preview_read_v1: true,
           accepted_methods: ["GET", "PUT", "POST", "DELETE"],
           multipart_actions: ["mpu-create", "mpu-part", "mpu-complete", "mpu-abort"],
           cleanup_prefixes: CLEANUP_PREFIXES,
@@ -53,6 +54,10 @@ export default {
 
       const bucket = resolveBucket(env);
       if (!bucket) return json({ ok: false, error: "R2 bucket binding missing" }, 500);
+
+      if (request.method === "GET" && url.pathname === "/internal/render-preview") {
+        return await readRenderPreview(bucket, url);
+      }
 
       if (request.method === "GET" && url.pathname === "/internal/story-audio") {
         return await readStoryAudio(bucket, url);
@@ -210,6 +215,36 @@ async function reportPrefix(bucket, rawPrefix, cursor = "") {
     ttl_policy: PUBLISH_TTL_POLICY,
     objects,
   };
+}
+
+async function readRenderPreview(bucket, url) {
+  // Authenticated, exact revision-specific video only. Stream the conditional
+  // object read; the caller independently hashes every byte. No arbitrary
+  // bucket reads, public cache, mutation, or unbounded Worker buffering.
+  const key = url.searchParams.get("key") || "";
+  const size = url.searchParams.get("size") || "";
+  if (!/^studio\/previews\/(?:rec[A-Za-z0-9]{14}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/jobs\/job-[A-Za-z0-9_-]{1,116}\.mp4$/.test(key)
+      || !/^[1-9][0-9]{0,9}$/.test(size) || Number(size) > 2147483648
+      || url.searchParams.getAll("key").length !== 1 || url.searchParams.getAll("size").length !== 1) {
+    return json({ok:false,error:"Invalid render preview identity"},400);
+  }
+  const head = await bucket.head(key);
+  if (!head) return json({ok:false,error:"Not found",key},404);
+  if (head.key !== key || head.size !== Number(size) || !head.etag
+      || head.httpMetadata?.contentType !== "video/mp4") {
+    return json({ok:false,error:"Render preview metadata conflict"},409);
+  }
+  const object = await bucket.get(key,{onlyIf:{etagMatches:head.etag}});
+  if (!object || !object.body || object.key !== key || object.size !== head.size
+      || object.etag !== head.etag || object.httpMetadata?.contentType !== "video/mp4") {
+    return json({ok:false,error:"Render preview changed during read"},409);
+  }
+  return new Response(object.body,{headers:{
+    "Content-Type":"video/mp4",
+    "Content-Length":String(head.size),
+    "Cache-Control":"private, no-store",
+    "X-Content-Type-Options":"nosniff"
+  }});
 }
 
 async function readStoryAudio(bucket, url) {
