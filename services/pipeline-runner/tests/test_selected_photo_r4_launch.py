@@ -41,7 +41,9 @@ def test_unconfirmed_claim_never_submits(monkeypatch):
         raise SelectedPhotoJobConflict("claim rejected")
     monkeypatch.setattr(mod,"commit_launch",rejected)
     class Renderer:
-        def post_render(self,payload):
+        def selected_photo_admission_ready(self):
+            return True
+        def post_selected_photo_render(self,payload,claim_id):
             pytest.fail("unconfirmed claim submitted")
     result=launch_versioned_render(client,Renderer(),output,identity,{},"base",
                                     expected_snapshot=(),expected_revision=None,preview={})
@@ -64,7 +66,9 @@ def test_ambiguous_post_keeps_claim_without_replay(monkeypatch):
     monkeypatch.setattr(selected_photo_render,"render_identity_error",lambda *a,**k:None)
     class Renderer:
         calls=0
-        def post_render(self,payload):
+        def selected_photo_admission_ready(self):
+            return True
+        def post_selected_photo_render(self,payload,claim_id):
             self.calls+=1
             raise TimeoutError("uncertain")
     renderer=Renderer()
@@ -72,3 +76,89 @@ def test_ambiguous_post_keeps_claim_without_replay(monkeypatch):
                                     expected_snapshot=(),expected_revision=None,preview={})
     assert result["reason"]=="selected_photo_launch_requires_reconciliation"
     assert phases==["claim"] and renderer.calls==1
+
+
+def test_old_unkeyed_claim_never_replays(monkeypatch):
+    from studio_produce.selected_photo_r4_launch import reconcile_versioned_render
+    _, output, identity, client, _ = setup()
+    output["_selected_photo_output_snapshot"].update(
+        remotion_props={"selected_photo_render_identity":identity},
+        error_messages={CLAIM:{"claim_id":"old","state":"claimed","identity":identity}})
+    class Renderer:
+        def post_selected_photo_render(self,*a):
+            pytest.fail("old unkeyed claim replayed")
+    assert reconcile_versioned_render(client,Renderer(),output,identity,"base")["processed"] is False
+
+
+def test_keyed_claim_replays_saved_payload_once(monkeypatch):
+    from studio_produce import selected_photo_r4_launch as mod
+    from studio_produce import selected_photo_render
+    from r4.processor import render_snapshot_identity
+    _, output, identity, client, _ = setup()
+    payload={"durationInFrames":300}
+    props={**payload,"selected_photo_render_identity":identity,
+           mod.ADMISSION:{"claim_id":"claim-a","snapshot_sha256":mod.snapshot_digest(render_snapshot_identity(output))}}
+    output["_selected_photo_output_snapshot"].update(
+        remotion_props=props,error_messages={CLAIM:{"claim_id":"claim-a","state":"claimed","identity":identity}})
+    monkeypatch.setattr(client,"get_record",lambda *a:output)
+    monkeypatch.setattr(selected_photo_render,"render_identity_error",lambda *a,**k:None)
+    attached=[]
+    monkeypatch.setattr(mod,"commit_launch",lambda *a,**k:attached.append(k))
+    class Renderer:
+        def selected_photo_admission_ready(self):
+            return True
+        def post_selected_photo_render(self,body,claim):
+            assert body==payload and claim=="claim-a"
+            return {"jobId":"job-a"}
+    assert mod.reconcile_versioned_render(client,Renderer(),output,identity,"base")["processed"]
+    assert attached[0]["phase"]=="attach" and attached[0]["props"]==props
+    output["fields"]["Render_Total_Frames"]=301
+    assert not mod.reconcile_versioned_render(client,Renderer(),output,identity,"base")["processed"]
+    assert len(attached)==1
+
+
+def test_keyed_http_is_local_no_redirects_no_proxy(monkeypatch):
+    from quality_agent import housekeeping_config
+    from render import remotion_client as mod
+    token = "a" * 64
+    claim = "10000000-0000-4000-8000-000000000001"
+    job = "job-20261206060000-12345678-" + "b" * 32
+    base = "http://127.0.0.1:3333"
+    receipt = {"accepted": True, "jobId": job,
+               "statusUrl": base + "/status/" + job,
+               "renderUrl": base + "/out/managed-v1-" + job + "-" + "c" * 32 + ".mp4"}
+    calls = []
+    monkeypatch.setattr(housekeeping_config, "selected_photo_admission_token", lambda: token)
+    class Response:
+        status_code = 200
+        def __init__(self, data):
+            self.data = data
+        def json(self):
+            return self.data
+    class Session:
+        trust_env = True
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def get(self, url, **kwargs):
+            assert not self.trust_env and kwargs["allow_redirects"] is False
+            assert url == base + "/health"
+            calls.append("health")
+            return Response({"ok": True, "selectedPhotoAdmissionV1": True})
+        def post(self, url, **kwargs):
+            assert not self.trust_env and kwargs["allow_redirects"] is False
+            assert url == base + "/render"
+            assert kwargs["headers"]["Authorization"] == "Bearer " + token
+            assert kwargs["headers"]["X-Studio-Render-Claim"] == claim
+            assert kwargs["json"] == {"fps": 30, "artifactLifecycle": 1}
+            calls.append("post")
+            return Response(receipt)
+    monkeypatch.setattr(mod.requests, "Session", Session)
+    assert not mod.RemotionClient("https://example.invalid").selected_photo_admission_ready()
+    assert calls == []
+    assert mod.RemotionClient(base).post_selected_photo_render({"fps": 30}, claim) == receipt
+    assert calls == ["health", "post"]
+    monkeypatch.setattr(housekeeping_config, "selected_photo_admission_token", lambda: None)
+    assert not mod.RemotionClient(base).selected_photo_admission_ready()
+    assert calls == ["health", "post"]

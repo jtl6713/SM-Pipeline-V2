@@ -6,7 +6,7 @@ from pathlib import Path
 
 TOKEN = re.compile(r"[a-f0-9]{64}")
 
-def read_credentials(path):
+def read_credentials(path, *, purpose="cleanup"):
     """Return only well-formed independent credentials, never log values."""
     try:
         with Path(path).open("rb") as handle:
@@ -21,7 +21,7 @@ def read_credentials(path):
         a, c = data["admission"], data["cleanup"]
         if not isinstance(a, str) or not isinstance(c, str) or not TOKEN.fullmatch(a) or not TOKEN.fullmatch(c) or a == c:
             return None
-        return c
+        return {"cleanup": c, "admission": a}.get(purpose)
     except (OSError, ValueError, TypeError):
         return None
 
@@ -43,3 +43,17 @@ def configure_runner(root, environ=None):
         return False
     env["REMOTION_CLEANUP_TOKEN"] = token
     return True
+
+
+def selected_photo_admission_token(root=None):
+    """Read admission only at the dedicated local render call site.
+
+    Never place the drain/admission credential in the Runner environment,
+    where unrelated subprocesses would inherit it.
+    """
+    if os.name != "nt":
+        return None
+    root = Path(root) if root is not None else Path(__file__).resolve().parents[1]
+    if root.name.lower() != "service" or root.parent.name.lower() != "pipeline-runner" or root.parent.parent.name.lower() != "services":
+        return None
+    return read_credentials(root / ".env.remotion-housekeeping", purpose="admission")

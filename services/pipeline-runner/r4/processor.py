@@ -255,10 +255,14 @@ def process_one(
         return {"processed": False, "reason": "selected_photo_identity_conflict",
                 "error": str(exc), "output_record_id": output["id"]}
     if selected_identity is not None:
-        from studio_produce.selected_photo_r4_launch import launch_claim
+        from studio_produce.selected_photo_r4_launch import launch_claim, reconcile_versioned_render
         if launch_claim(output) is not None:
-            return {"processed": False, "reason": "selected_photo_launch_requires_reconciliation",
-                    "output_record_id": output["id"]}
+            if dry_run:
+                return {"processed": False, "dry_run": True,
+                        "reason": "selected_photo_launch_requires_reconciliation", "output_record_id": output["id"]}
+            fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+            base = get_render_server_url(client)
+            return reconcile_versioned_render(client, RemotionClient(base), fresh, selected_identity, base)
     repaired_sources, unresolved_sources = repair_studio_stream_render_sources(client, output)
     if unresolved_sources:
         message = (

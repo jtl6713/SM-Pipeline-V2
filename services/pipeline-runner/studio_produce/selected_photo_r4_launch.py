@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from uuid import uuid4
+import hashlib
+import json
 from render.fields import field, parse_json_field
 from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
 from studio_produce.context import load_request
@@ -9,6 +11,11 @@ from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
 from studio_produce.selected_photo_render import KEY, request_render_identity, source_receipt, render_receipt
 
 CLAIM = "Studio_Selected_Photo_Render_Claim"
+ADMISSION = "studio_selected_photo_admission_v1"
+
+
+def snapshot_digest(snapshot):
+    return hashlib.sha256(json.dumps(list(snapshot), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def launch_claim(output):
@@ -75,9 +82,11 @@ def launch_versioned_render(client, remotion, current, identity, payload, render
     from r4.processor import render_snapshot_error
     from studio_produce.selected_photo_render import render_identity_error
     claim_id = str(uuid4())
-    props = {**payload, KEY: identity}
+    props = {**payload, KEY: identity, ADMISSION: {"claim_id": claim_id, "snapshot_sha256": snapshot_digest(expected_snapshot)}}
     def unverified(reason):
         return {"processed": False, "reason": reason, **preview}
+    if not remotion.selected_photo_admission_ready():
+        return unverified("selected_photo_durable_admission_unavailable")
     try:
         commit_launch(client, current, identity, claim_id=claim_id, phase="claim", props=props)
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, current["id"])
@@ -93,7 +102,7 @@ def launch_versioned_render(client, remotion, current, identity, payload, render
     # No replay of this POST on timeout. A durable claim remains for
     # provider-side reconciliation; no destructive compensation.
     try:
-        response = remotion.post_render(payload)
+        response = remotion.post_selected_photo_render(payload, claim_id)
     except Exception:
         return unverified("selected_photo_launch_requires_reconciliation")
     try:
@@ -106,3 +115,36 @@ def launch_versioned_render(client, remotion, current, identity, payload, render
     except Exception:
         return unverified("selected_photo_launch_requires_reconciliation")
     return {"processed": True, **preview, "job_id": response.get("jobId")}
+
+
+def reconcile_versioned_render(client, remotion, current, identity, render_base):
+    """Replay only a claim explicitly created with durable provider admission.
+
+    Older unkeyed submissions are never relabeled or resubmitted.
+    """
+    from r4.processor import render_snapshot_identity
+    from studio_produce.selected_photo_render import render_identity_error
+    result = {"processed": False, "reason": "selected_photo_launch_requires_reconciliation",
+              "output_record_id": current["id"]}
+    try:
+        claim = launch_claim(current)
+        props = (current.get("_selected_photo_output_snapshot") or {}).get("remotion_props")
+        marker = props.get(ADMISSION) if isinstance(props, dict) else None
+        claim_id = claim.get("claim_id") if isinstance(claim, dict) else None
+        if (not claim_id or claim.get("state") != "claimed" or claim.get("identity") != identity
+                or not isinstance(marker, dict) or marker.get("claim_id") != claim_id
+                or marker.get("snapshot_sha256") != snapshot_digest(render_snapshot_identity(current))
+                or render_identity_error(client, current, identity, require_saved=True)
+                or not remotion.selected_photo_admission_ready()):
+            return result
+        payload = {k: v for k, v in props.items() if k not in {KEY, ADMISSION}}
+        response = remotion.post_selected_photo_render(payload, claim_id)
+        fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, current["id"])
+        if (marker.get("snapshot_sha256") != snapshot_digest(render_snapshot_identity(fresh))
+                or render_identity_error(client, fresh, identity, require_saved=True)):
+            return result
+        commit_launch(client, fresh, identity, claim_id=claim_id, phase="attach",
+                      props=props, response=response, render_base=render_base)
+        return {"processed": True, "output_record_id": current["id"], "job_id": response["jobId"]}
+    except Exception:
+        return result
