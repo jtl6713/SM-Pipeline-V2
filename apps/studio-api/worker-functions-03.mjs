@@ -1063,7 +1063,9 @@ export async function unfinishedIntakeBatchIds(env, batchIds) {
 }
 /*__STUDIO_WORKER_END:unfinishedIntakeBatchIds__*/
 
-export async function applyLibraryAssetsToProductionRequest(env, requestRecord, mediaIds, { replaceWaitAssets = false, allowManagePaused = false, replaceAll = false, allowVideo = false, maxWaitAssets = null, minWaitAssets = 1, requireAll = false, approvedStoryboard = false, allowLowQuality = false } = {}) {
+export async function applyLibraryAssetsToProductionRequest(env, requestRecord, mediaIds, { replaceWaitAssets = false, allowManagePaused = false, replaceAll = false, allowVideo = false, maxWaitAssets = null, minWaitAssets = 1, requireAll = false, approvedStoryboard = false, allowLowQuality = false, selectedPhotoCheckpoint = null } = {}) {
+  if (selectedPhotoCheckpoint && (!requireAll || !replaceAll || allowVideo || approvedStoryboard || maxWaitAssets != null))
+    throw new HttpError(409, "Selected-photo checkpoint requires the exact all-or-nothing still selection.");
   // Vibe Cut masters must come from the user's uploaded footage. Never
   // substitute photo-wait/library imagery (including replaceAll recovery).
   if (studioIsVibeCut(requestRecord)) {
@@ -1082,12 +1084,24 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
   for (const mediaId of mediaIds) {
     if (appended.length >= cap) break;
     if (already.has(mediaId)) continue;
+    if (selectedPhotoCheckpoint) await selectedPhotoCheckpoint.guard();
     let media = await airtableFetch(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, mediaId);
     // Check the library policy BEFORE calling the provenance-aware watermark
     // runner. A disqualified image must never be fed to that service.
     if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard })) {
       if (!allowLowQuality || ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true })) {
         blockedAssetIds.push(mediaId);
+        continue;
+      }
+    }
+    // The revision-bound caller checks the saved receipt against the current
+    // canonical media row after the ordinary hard policy gate. Never resume
+    // with a substituted/reordered master or reuse another job's receipt.
+    if (selectedPhotoCheckpoint) {
+      const cached = await selectedPhotoCheckpoint.reuse(media, mediaId, appended.length + 1);
+      if (cached) {
+        appended.push(cached);
+        already.add(mediaId);
         continue;
       }
     }
@@ -1124,7 +1138,7 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     const name = String(f(media, "Asset Name") || "photo");
     const video = ideaLibraryIsEligibleVideo(media) || mime.toLowerCase().startsWith("video/");
     const durationSeconds = Number(f(media, "Duration_Seconds") || 0);
-    appended.push({
+    const preparedAsset = {
       id: crypto.randomUUID().replace(/-/g, "").slice(0, 18),
       order: existing.length + appended.length + 1,
       name,
@@ -1157,7 +1171,9 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
           ? "ChicagoShining watermark not verified on source; verify on rendered output before publishing."
           : null,
       } : {}),
-    });
+    };
+    if (selectedPhotoCheckpoint) await selectedPhotoCheckpoint.save(preparedAsset, media);
+    appended.push(preparedAsset);
     already.add(media.id);
   }
   // Story-first handoff is all-or-nothing: watermark/overlay policy may skip
@@ -1198,6 +1214,7 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     String(asset?.google_drive_file_id || "").trim() && String(asset?.media_asset_record_id || "").trim()
   );
   const mediaAssetIds = [...new Set(assets.map((asset) => String(asset?.media_asset_record_id || "").trim()).filter(Boolean))];
+  if (selectedPhotoCheckpoint) await selectedPhotoCheckpoint.beforeCommit(latest, assets, existingAll);
   const updated = await item4UpdateRequestState(env, requestRecord.id, {
     Studio_Master_Assets_JSON: JSON.stringify(assets),
     Studio_Master_Asset_Count: assets.length,
