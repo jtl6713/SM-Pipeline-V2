@@ -11451,9 +11451,9 @@ export async function azEnsurePublicFinalFiles(env, requestId, options = {}) {
     // Never rewrite a destination after an approval or provider attempt.
     const review = String(f(row, "Review_Status") || "").trim();
     const status = String(f(row, "Output_Status") || "").trim();
-    const publish = String(f(row, "Publish_Status") || "").trim();
+    const publishStatus = String(f(row, "Publish_Status") || "").trim();
     if (review === "Approved" || /^(Approved for Publishing|Published)$/i.test(status)
-        || /^(Publishing|Published)$/i.test(publish) || item4PlatformOutputHasPublishedIdentity(row)) continue;
+        || /^(Publishing|Published)$/i.test(publishStatus) || item4PlatformOutputHasPublishedIdentity(row)) continue;
     const finalUrl = String(f(row, "Final_File_URL") || "").trim();
     const preview = String(f(row, "Studio_Preview_URL") || "").trim();
     const publish = String(f(row, "Publish_Asset_URL") || "").trim();
