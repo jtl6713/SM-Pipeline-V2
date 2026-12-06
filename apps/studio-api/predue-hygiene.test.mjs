@@ -137,5 +137,5 @@ test("worker lease wires hygiene beside weed", () => {
   const hygieneAt = block.indexOf("runPreDueStampHygiene");
   const clockAt = block.indexOf("runPreDueClockRebook");
   assert.ok(hygieneAt > 0 && clockAt > hygieneAt);
-  assert.match(w, /0\.10\.1155-predue-hygiene/);
+  assert.match(w, /0\.10\.1156-predue-gallery-slides/);
 });

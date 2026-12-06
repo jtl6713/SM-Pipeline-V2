@@ -75,6 +75,67 @@ export function predueClipUrlsFromBag(bag = {}) {
   return clips;
 }
 
+/** Parse Carousel Slides link ids from bag (Airtable/Supabase shaped). */
+export function predueCarouselSlideIds(bag = {}) {
+  const raw = bag["Carousel Slides"] ?? bag.Carousel_Slides ?? bag.carousel_slides;
+  if (Array.isArray(raw)) {
+    return [...new Set(raw.map((v) => {
+      if (typeof v === "string") return v.trim();
+      if (v && typeof v === "object") return String(v.id || v.airtable_record_id || "").trim();
+      return "";
+    }).filter((id) => RECORD.test(id)))];
+  }
+  if (typeof raw === "string" && raw.trim()) {
+    try {
+      return predueCarouselSlideIds({ "Carousel Slides": JSON.parse(raw) });
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+/**
+ * Load Final/4x5 public URLs for Carousel Slides (schedule-only Supabase read).
+ * Dedupes by URL while preserving slide order.
+ */
+export async function predueClipsFromCarouselSlideIds(slideIds, {
+  rest = null,
+} = {}) {
+  if (typeof rest !== "function" || !Array.isArray(slideIds) || slideIds.length < 2) return [];
+  const ids = [...new Set(slideIds.filter((id) => RECORD.test(id)))].slice(0, 20);
+  if (ids.length < 2) return [];
+  const rows = await rest(
+    "carousel_slides?airtable_record_id=in.(" + ids.map(encodeURIComponent).join(",") + ")"
+    + "&deleted_from_carousel=eq.false"
+    + "&select=airtable_record_id,current_order,fields&limit=40",
+  );
+  if (!Array.isArray(rows) || !rows.length) return [];
+  const byId = new Map(rows.map((r) => [String(r.airtable_record_id || ""), r]));
+  const seen = new Set();
+  const clips = [];
+  for (const id of ids) {
+    const row = byId.get(id);
+    if (!row) continue;
+    const fields = row.fields && typeof row.fields === "object" ? row.fields : {};
+    const url = String(
+      fields.Asset_4x5_Public_URL
+      || fields["Final Image URL"]
+      || fields["Current Image URL"]
+      || "",
+    ).trim();
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    clips.push({
+      order: clips.length + 1,
+      url,
+      src: url,
+      slide_id: id,
+    });
+  }
+  return clips;
+}
+
 /** Extra classify reasons for the weed arms (mutates reasons array). */
 export function appendPreDueWeedReasons(row, reasons) {
   if (!row || !Array.isArray(reasons)) return reasons;
@@ -155,8 +216,10 @@ export function preDueWeedRepairable(entry, item, nowMs = Date.now()) {
     if (!GALLERY.has(String(row.platform_output_type || ""))) return { ok: false, reason: "not_gallery" };
     if (nonempty(row.selected_assets)) return { ok: false, reason: "gallery_already_present" };
     const clips = predueClipUrlsFromBag(bag);
-    if (clips.length < 2) return { ok: false, reason: "gallery_clip_urls_insufficient" };
-    actions.push("rebuild_gallery_manifest");
+    const slideIds = predueCarouselSlideIds(bag);
+    if (clips.length >= 2) actions.push("rebuild_gallery_manifest");
+    else if (slideIds.length >= 2) actions.push("rebuild_gallery_from_carousel_slides");
+    else return { ok: false, reason: "gallery_clip_urls_insufficient" };
   }
   if (reasons.includes("tiktok_handoff_typed_status")) {
     if (String(row.platform || "") !== "TikTok") return { ok: false, reason: "not_tiktok" };
@@ -232,14 +295,30 @@ export function buildPreDueWeedPatch(entry, item, nowMs = Date.now()) {
     body.publish_status = "Ready to Publish";
     body.publish_retry_eligible = true;
   }
-  if (actions.includes("rebuild_gallery_manifest")) {
-    const clips = predueClipUrlsFromBag(bag);
-    const manifest = { selected_clips: clips, source: "predue_weed_selected_clip_urls", version: 1 };
+  if (actions.includes("rebuild_gallery_manifest") || actions.includes("rebuild_gallery_from_carousel_slides")) {
+    const clips = Array.isArray(entry._predueCarouselClips) && entry._predueCarouselClips.length >= 2
+      ? entry._predueCarouselClips
+      : predueClipUrlsFromBag(bag);
+    if (clips.length < 2) return null;
+    const source = actions.includes("rebuild_gallery_from_carousel_slides")
+      ? "predue_weed_carousel_slides"
+      : "predue_weed_selected_clip_urls";
+    const manifest = { selected_clips: clips, source, version: 1 };
     body.selected_assets = manifest;
     nextBag.Selected_Assets_JSON = JSON.stringify(manifest);
-    if (!nonempty(row.render_clip_list)) {
-      body.render_clip_list = { clips, source: "predue_weed_selected_clip_urls", version: 1 };
+    nextBag.Selected_Clip_Count = String(clips.length);
+    for (let i = 0; i < clips.length; i += 1) {
+      nextBag[`Selected_Clip_${i + 1}_URL`] = clips[i].url;
     }
+    if (!nonempty(row.render_clip_list)) {
+      body.render_clip_list = { clips, source, version: 1 };
+    }
+    // Admit FB0 / AP0C asset staging at due without pulsing from this lease.
+    if (String(row.platform || "") === "Facebook") {
+      nextBag.FB_Publish_Status = "Ready for Assets";
+    }
+    body.publish_status = "Ready to Publish";
+    body.publish_retry_eligible = true;
   }
   if (actions.includes("stamp_tiktok_typed_status")) {
     body.tiktok_draft_status = DELIVERED;
@@ -278,6 +357,15 @@ export function buildPreDueWeedPatch(entry, item, nowMs = Date.now()) {
 }
 
 async function applyWeedPatch(entry, item, { nowMs, rest }) {
+  const gate = preDueWeedRepairable(entry, item, nowMs);
+  if (gate.ok && gate.actions.includes("rebuild_gallery_from_carousel_slides")) {
+    const slideIds = predueCarouselSlideIds(bagOf(entry));
+    const clips = await predueClipsFromCarouselSlideIds(slideIds, { rest });
+    if (clips.length < 2) {
+      return { ok: false, reason: "gallery_carousel_slides_unresolved", provider_calls: 0, writes: 0 };
+    }
+    entry._predueCarouselClips = clips;
+  }
   const built = buildPreDueWeedPatch(entry, item, nowMs);
   if (!built) return { ok: false, reason: "weed_patch_unavailable", provider_calls: 0, writes: 0 };
   const row = entry.row;
@@ -368,12 +456,13 @@ export async function runPreDueWeedRepair(env, {
       }
       const reason = booked?.reason || "weed_failed";
       // Unrepairable gallery/stage stay ticket-only in 2h via clock rebook path.
-      if (["gallery_clip_urls_insufficient", "gallery_already_present", "fb_already_ready",
+      if (["gallery_clip_urls_insufficient", "gallery_carousel_slides_unresolved",
+        "gallery_already_present", "fb_already_ready",
         "yt_stage_not_wrong", "tiktok_already_typed", "tiktok_handoff_incomplete",
         "caption_unrecoverable", "video_pointer_unrecoverable", "caption_present",
         "video_pointer_present", "graph_stage_not_stale", "graph_has_live_evidence",
         "not_pre_due", "no_weed_action"].includes(reason)) {
-        // Unrecoverable caption/media/graph still fall through to 2h desk below.
+        // Unrecoverable caption/media/graph/gallery still fall through to 2h desk below.
         continue;
       }
       const fingerprint = preDueRepairBlockedFingerprint(item, reason);
