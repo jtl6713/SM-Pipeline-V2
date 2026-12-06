@@ -762,7 +762,7 @@ def test_selected_photo_request_get_uses_exact_typed_idea_fk(monkeypatch):
         if "production_requests?" in url:
             return Response([{
                 "airtable_record_id": request_id, "request_status": "Promoted",
-                "idea_candidate_id": idea_id, "content_profile_id": profile_id,
+                "idea_candidate_id": idea_id,
                 "production_notes": f"[selected-vo-intake.1] {','.join(ids)}\n[selected-vo-revision.1] {revision}",
                 "publish_status": {"Idea_Candidate": ["recWrong"]},
             }])
