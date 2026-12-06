@@ -422,3 +422,35 @@ test("#4038 already_committed MAE no-op must not burn the fresh-video tick",asyn
   assert.equal(result.output,2);
   assert.equal(h.calls(),1);
 });
+
+test("#4038 virgin already_committed continues to dispatch instead of forever-skip",async()=>{
+  // Due already immediate + MAE already_committed + reservation type mismatch used to
+  // return virgin_past_due_already_immediate forever (attempt=0 on live tips).
+  const late=Date.parse(due)+600000;
+  const immediate=new Date(late-90000).toISOString();
+  const e=fixture();
+  e.row.id="11111111-1111-1111-1111-111111111111";
+  e.profileUuid="22222222-2222-2222-2222-222222222222";
+  e.row.scheduled_post_date=immediate;
+  e.row.studio_scheduled_at=immediate;
+  e.row.youtube_scheduled_publish_at=immediate;
+  e.record.fields.Scheduled_Post_Date=immediate;
+  e.record.fields.Studio_Scheduled_At=immediate;
+  e.record.fields.SM_Factory_Supabase_Approval_Receipt=null;
+  const h=harness();
+  h.deps.now=()=>late;
+  h.deps.rest=async()=>[{airtable_record_id:id}];
+  h.deps.read=async()=>e;
+  h.deps.atomic=async()=>({already_committed:true,reservation:{scheduled_iso:immediate}});
+  h.deps.reservation=async()=>{
+    const l=lane();
+    // Mismatch: wrong output_type so matches() fails and MAE path runs.
+    l.recent_reservations[0]={...l.recent_reservations[0],platform_output_record_id:id,
+      output_type:"Instagram Reel",scheduled_iso:immediate,content_item_id:parent};
+    return l;
+  };
+  const result=await runStagedFreshVideoPublish(h.env,h.deps);
+  assert.equal(result.status,"dispatch_returned");
+  assert.equal(result.output,9);
+  assert.equal(h.calls(),1);
+});
