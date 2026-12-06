@@ -82,3 +82,21 @@ test("3159 quality repair and technical receipt remain independent and single-ow
  assert.doesNotMatch(segment,/studioDispatchApprovedPublish|runStagedFreshVideoPublish|runStagedGalleryRecovery|runOutageMaeRebookCron|factoryBatchCronResume|release.*Hold/);
  assert.match(w,/if \(!fastQuality\) await sweepSchedulingApprovalPreflight\(env, \{ limit: 2 \}\)/);
 });
+
+
+test("4208 finished-video guarded continuation is a separate durable lease before the legacy return", async()=>{
+ const b=bucket(),o={now:()=>at,owner:()=>"finished-test"};
+ let done,start;
+ const ready=new Promise(r=>start=r),gate=new Promise(r=>done=r);
+ const a=runNormalCapacityMaintenance(b,"finished-video",async()=>{start();await gate;return {resumed:1};},o);
+ await ready;
+ assert.equal((await runNormalCapacityMaintenance(b,"finished-video",async()=>assert.fail("duplicate"),o)).status,"busy");
+ assert.equal((await runNormalCapacityMaintenance(b,"quality",async()=>({verified:1}),o)).status,"returned");
+ done();assert.equal((await a).result.resumed,1);
+ const w=readFileSync(new URL("worker.js",import.meta.url),"utf8");
+ const beforeReturn=w.split("if (windowsOutageGuardedScheduler()) {")[1].split("// #2853: verified independent Supabase production recovery")[0];
+ assert.match(beforeReturn,/collectorCron === "\* \* \* \* \*" && fastMaintenance && capacityHealthy\(\)/);
+ assert.match(beforeReturn,/runNormalCapacityMaintenance\(env\.STUDIO_MEDIA, "finished-video"/);
+ assert.match(beforeReturn,/resumeAzFinishedVideoRequests\(env, ctx, \{ guarded: true, scheduledTime: scheduledAt \}\)/);
+ assert.ok(beforeReturn.indexOf("4208_FINISHED_VIDEO_RESUME")<beforeReturn.lastIndexOf("return;"));
+});
