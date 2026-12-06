@@ -61,3 +61,17 @@ def test_unmarked_output_rejected_by_versioned_producer():
     output["fields"]["Selected_Assets_JSON"] = "{}"
     with pytest.raises(SelectedPhotoJobConflict):
         assert_source_receipt(request, output)
+
+
+
+def test_r5_rejects_lost_receipts_after_poll_started():
+    from r5.processor import _current_or_stale
+    _, output, identity, _ = fixture()
+    output["fields"] = {"Remotion_Job_ID": "job-1", "Remotion_Status_URL": "https://example.test/status"}
+    class Client:
+        def get_record(self, table, record_id):
+            return output
+    _, error = _current_or_stale(Client(), output["id"], expected_job_id="job-1",
+                                 expected_status_url="https://example.test/status",
+                                 expected_selected_identity=identity)
+    assert error
