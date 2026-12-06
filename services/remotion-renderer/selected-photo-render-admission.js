@@ -19,16 +19,23 @@ function digest(body) {
     return crypto.createHash('sha256').update(canonical(body)).digest('hex');
 }
 function createAdmissionLedger(root) {
-    const dir = path.join(root,'selected-photo-render-admission-v1');
+    const dir = path.resolve(root,'selected-photo-render-admission-v1');
+    const prefix = dir + path.sep;
     function filename(claim) {
-        if (!CLAIM.test(claim)) throw Error('invalid_render_claim');
+        if (typeof claim !== 'string' || claim.length !== 36 || !CLAIM.test(claim)) throw Error('invalid_render_claim');
         fs.mkdirSync(dir,{recursive:true,mode:0o700});
         const stat=fs.lstatSync(dir);
         if (!stat.isDirectory() || stat.isSymbolicLink() || !equalPath(fs.realpathSync(dir),path.resolve(dir))) throw Error('render_claim_directory_unverified');
-        return path.join(dir,claim+'.json');
+        // A caller supplies an identity, never a filename. The digest has
+        // a fixed hex alphabet and cannot contain path separators or ADS.
+        const name=crypto.createHash('sha256').update(claim,'utf8').digest('hex')+'.json';
+        const file=path.resolve(dir,name);
+        if (!file.startsWith(prefix) || path.dirname(file)!==dir) throw Error('render_claim_path_unverified');
+        return file;
     }
     function read(claim) {
         const file=filename(claim);
+        if (!file.startsWith(prefix)) throw Error('render_claim_path_unverified');
         let stat;
         try { stat=fs.lstatSync(file); } catch(e) { if(e.code==='ENOENT') return null; throw e; }
         if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink!==1 || stat.size<1 || stat.size>4096 || !equalPath(fs.realpathSync(file),path.resolve(file))) throw Error('render_claim_receipt_unverified');
@@ -43,6 +50,7 @@ function createAdmissionLedger(root) {
         if(!JOB.test(job.jobId)||!FILE.test(job.filename)||!job.filename.startsWith('managed-v1-'+job.jobId+'-')) throw Error('invalid_managed_render_receipt');
         const receipt={schema:1,claim,digest:hash,jobId:job.jobId,filename:job.filename};
         const file=filename(claim);
+        if (!file.startsWith(prefix)) throw Error('render_claim_path_unverified');
         let fd;
         try {
             fd=fs.openSync(file,'wx',0o600);
