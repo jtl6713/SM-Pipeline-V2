@@ -27,3 +27,5 @@ This release does NOT raise max_jobs, enable disabled I1/Rendering Review/native
 2026-12-06 UTC — #4208 bounded missing-only finished-video fanout; preserve one provider-compatible master across every enabled destination; skip already retired unlinked plan history. Protected current-main deploy and exact source verification required. No synthetic publishing, no forced status changes or bypass of authorization, governor, or deployment safety.
 
 2026-12-06 UTC — #4208 resume missing-only finished-video captions without touching published destinations or rerendering the original master; retain protected deployment gates.
+
+2026-12-06 UTC — #4208/#3334 release current main after #4232 and #4234 merged. Runner run 47681273011 refused an obsolete main commit before cutover. Deploy both prior merged changes through existing exact-main, drain, governor and health gates. Preserve original media and provider identities; no status override or publishing by this marker.
