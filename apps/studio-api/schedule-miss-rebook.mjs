@@ -21,7 +21,7 @@ import { chicagoPastDueMaeQuery } from "./chicago-past-due-mae.mjs";
 import { laMiamiPastDueMaeQuery } from "./la-miami-past-due-mae.mjs";
 import { calendarPastDueMaeQuery, CALENDAR_PAST_DUE_BATCH_LIMIT } from "./calendar-past-due-mae.mjs";
 
-const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "Instagram Carousel", "Facebook Photo Set"];
+const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "YouTube Longform", "Instagram Carousel", "Facebook Photo Set"];
 const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
 /** Historical NYC fence objects still block unless the miss is schedule-only. */
 const FENCED_INITIAL_PUBLISH_IDS = Object.freeze([
@@ -74,7 +74,7 @@ export function unreservedGalleryQuery(nowMs) {
  */
 export function softScratchTipQuery(nowMs) {
   const due = encodeURIComponent(new Date(nowMs).toISOString());
-  const from = encodeURIComponent(new Date(nowMs - 48 * 3600000).toISOString());
+  const from = encodeURIComponent(new Date(nowMs - 72 * 3600000).toISOString());
   const types = HOLD_TYPES.map(type => encodeURIComponent(type)).join(",");
   return "platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true"
     + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated"

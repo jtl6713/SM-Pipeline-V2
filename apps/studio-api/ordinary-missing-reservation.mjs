@@ -54,7 +54,7 @@ const REMOTE_FIELDS = [
 const HOLD_NOTE = /^(?:(?:overdue-rescue|reconcile):\s*)*(?:held until (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z)|skipped:\s*scheduled-hold\b)/i;
 const PROVIDER_NOTE = /webhook\s*=|dispatch failed\b|graph_create_failed|^\s*accepted:|\btarget=/i;
 const GALLERY_TYPES = new Set(["Instagram Carousel", "Facebook Photo Set"]);
-const VIDEO_TYPES = new Set(["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short"]);
+const VIDEO_TYPES = new Set(["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "YouTube Longform"]);
 
 function present(value) {
   return value != null && String(value).trim() !== "";
@@ -111,8 +111,8 @@ export function softScratchTipEvidence(entry, nowMs = Date.now()) {
   if (!row || !VIDEO_TYPES.has(row.platform_output_type)) return false;
   const due = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(due) || !Number.isFinite(nowMs) || due > nowMs) return false;
-  // Bound recovery to recent tips (48h) — older rows stay ticket/allowlist territory.
-  if (nowMs - due > 48 * 3600000) return false;
+  // Bound recovery to the Home Past Due lookback (72h) — older rows stay ticket/allowlist.
+  if (nowMs - due > 72 * 3600000) return false;
   if (hardRemoteEvidence(entry)) return false;
   const note = noteOf(entry);
   if (PROVIDER_NOTE.test(note)) return false;
@@ -530,6 +530,12 @@ async function bookNextSlot(env, entry, lane, {
             FB_Photo_IDs_JSON: "",
             FB_Photo_Count: 0,
             FB_Last_Checked_At: "",
+            FB_Slideshow_Attempt_Count: 0,
+            FB_Slideshow_Error_Message: "",
+            // Fresh FBS3 admission requires Ready to Render / Not Required — not a stale Video Ready without Meta id.
+            ...(row.platform_output_type === "Facebook Reel" && !present(bagOf(entry).FB_Slideshow_Meta_Video_ID)
+              && !present(entry?.record?.fields?.FB_Slideshow_Meta_Video_ID)
+              ? { FB_Slideshow_Status: "Ready to Render" } : {}),
             IG_Story_Container_ID: "",
             IG_Story_Post_ID: "",
             IG_Story_Status: "",
@@ -539,6 +545,19 @@ async function bookNextSlot(env, entry, lane, {
             IG_Story_Locked_At: "",
             IG_Story_Locked_By: "",
             IG_Story_Asset_URL: "",
+            IG_Carousel_Error_Stage: "",
+            IG_Carousel_Error_Message: "",
+            // Stalled Parent Ready / child-creation tips restart APCAR without remotes.
+            ...(row.platform_output_type === "Instagram Carousel"
+              && !present(bagOf(entry).IG_Carousel_Published_Media_ID)
+              && !present(entry?.record?.fields?.IG_Carousel_Published_Media_ID)
+              ? {
+                IG_Carousel_Status: "Ready for Asset Prep",
+                IG_Carousel_Parent_Container_ID: "",
+                IG_Carousel_Parent_Status: "Not Created",
+                IG_Carousel_Parent_Poll_Attempt_Count: 0,
+                IG_Carousel_Publish_Attempt_Count: 0,
+              } : {}),
           } : {}),
         };
         const body = {

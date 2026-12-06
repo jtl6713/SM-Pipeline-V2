@@ -6,16 +6,43 @@ import {verifyOrdinaryTikTokPhotoPackage,verifyOrdinaryTikTokOwner} from "./ordi
 // #3159 bounded fresh approved videos across distinct lanes per five-minute budget.
 // The normal publisher's outage fence remains in place for all other calls.
 import { windowsOutageFreshCutoff } from "./windows-outage-control.mjs";
-import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,freshVideoTickBudget,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS,historicalCatchupDayStart,VIRGIN_PAST_DUE_LOOKBACK_MS } from "./staged-fresh-video-policy.mjs";
+import { freshVideoEntryGate,freshVideoReservationMatches,freshVideoMarker,FRESH_VIDEO_FENCE_PREFIX,freshVideoTickKey,ordinaryTikTokTickKey,freshVideoTickBudget,FRESH_VIDEO_CUTOFF,TIKTOK_INBOX_LEAD_MS,historicalCatchupDayStart,VIRGIN_PAST_DUE_LOOKBACK_MS,FRESH_VIDEO_OUTPUT_TYPES } from "./staged-fresh-video-policy.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { supabaseRest,studioWriteSource,studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import { commitOrdinaryMissingReservation, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
+import { calendarPastDueMaeEvidence } from "./calendar-past-due-mae.mjs";
 import { pipelineStageBackend } from "./worker-functions-01.mjs";
 import { studioPublishDispatchTarget,studioDispatchOutageFreshVideo,studioStampPublishDispatch,studioPublishDispatchNote,verifyStagedFacebookStoryOwner } from "./worker-functions-03.mjs";
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const validId=id=>/^rec[A-Za-z0-9]{14}$/.test(String(id||""));
+const freshTypeIn=()=>FRESH_VIDEO_OUTPUT_TYPES.map(t=>encodeURIComponent(t)).join(",");
+/** Soft identity that blocks assessFresh but is not a confirmed remote. */
+function pastDueNeedsFixThenPublish(entry,nowMs){
+  const calendar=calendarPastDueMaeEvidence(entry,nowMs);
+  if(!calendar||calendar.immediate_publish!==true)return false;
+  const f=entry?.record?.fields||{},bag=entry?.row?.error_messages||{};
+  const soft=(k)=>{
+    const v=f[k]??bag[k];
+    if(v==null)return false;
+    if(typeof v==="number")return v>0;
+    if(typeof v==="string"){const t=v.trim();return t!==""&&t!=="0";}
+    if(typeof v==="object")return !Array.isArray(v)&&Object.keys(v).length>0;
+    return Boolean(v);
+  };
+  const softKeys=["Publish_Attempt_Count","Studio_Publish_Dispatch_Count","Studio_Publish_Dispatch_Note","Studio_Publish_Dispatch_At",
+    "Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At",
+    "IG_Story_Attempt_Count","IG_Story_Response_JSON","IG_Story_Locked_By","IG_Story_Locked_At",
+    "IG_Story_Container_ID","IG_Story_Post_ID","Platform_Media_ID","FB_Slideshow_Attempt_Count","FB_Slideshow_Error_Message",
+    "IG_Carousel_Error_Stage","IG_Carousel_Error_Message"];
+  if(softKeys.some(soft))return true;
+  const story=String(f.IG_Story_Status||bag.IG_Story_Status||"").trim();
+  if(story&&!["Not Needed","Ready"].includes(story))return true;
+  const slide=String(f.FB_Slideshow_Status||bag.FB_Slideshow_Status||"").trim();
+  if(slide&&!["Not Required","Ready to Render"].includes(slide))return true;
+  return false;
+}
 async function claim(bucket,key,receipt){
   const wrote=await bucket.put(key,JSON.stringify(receipt),{onlyIf:new Headers({"If-None-Match":"*"}),httpMetadata:{contentType:"application/json"}});
   if(!wrote)return false;
@@ -74,7 +101,8 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   if(budgetIndex>=maxBudget)return {status:"budget_used"};
   const tick=ordinaryOnly?null:freshVideoTickKey(slot,budgetIndex);
   const ordinaryQuery="platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&published_at=is.null&platform=eq.TikTok&platform_output_type=in.(TikTok%20Video,TikTok%20Slideshow)&render_status=in.(Rendered,Native%20Photo%20Route)&scheduled_post_date=gt."+encodeURIComponent(new Date(cutoff).toISOString())+"&scheduled_post_date=lte."+encodeURIComponent(inboxTo)+"&studio_scheduled_at=not.is.null&or=(error_messages->SM_Factory_Supabase_Approval_Receipt->>tiktok_forward_schedule.eq.ordinary-tiktok-v1,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1)&or=(tiktok_draft_status.is.null,tiktok_draft_status.eq.,tiktok_draft_status.eq.Waiting%20for%20Schedule,tiktok_draft_status.eq.Not%20Selected,tiktok_draft_status.eq.Ready%20for%20Assets)&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=80";
-  const list=await rest(ordinaryOnly?ordinaryQuery:"platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short,TikTok%20Video,TikTok%20Slideshow)&scheduled_post_date=gt."+encodeURIComponent(from)+""+"&or=(and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+"and(platform_output_type.eq.TikTok%20Slideshow,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+(nativeEnabled?"and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),":"")+"and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))"+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+  const typesIn=freshTypeIn();
+  const list=await rest(ordinaryOnly?ordinaryQuery:"platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=in.(Rendered,Native%20Photo%20Route)&published_at=is.null&platform_output_type=in.("+typesIn+",TikTok%20Video,TikTok%20Slideshow)&scheduled_post_date=gt."+encodeURIComponent(from)+""+"&or=(and(platform_output_type.eq.TikTok%20Video,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+"and(platform_output_type.eq.TikTok%20Slideshow,error_messages->SM_Factory_Supabase_Approval_Receipt->tiktok_photo_package->>version.eq.ordinary-tiktok-photo-v1,scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),"+(nativeEnabled?"and(platform_output_type.eq.TikTok%20Slideshow,airtable_record_id.in.(recx8BrHMemXATmYc,recorT18VvqOTUFMq,rectmXzJfDC0r4dtn),scheduled_post_date.lte."+encodeURIComponent(inboxTo)+"),":"")+"and(platform_output_type.neq.TikTok%20Video,platform_output_type.neq.TikTok%20Slideshow,scheduled_post_date.lte."+encodeURIComponent(to)+"))"+"&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
   if(!Array.isArray(list)||list.length>(ordinaryOnly?80:20))return {status:"unavailable",reason:"inventory_unverified"};
   // Exact recovery candidates are already canonical, re-read and fenced
   // below. A missing reservation on an ordinary first-send is booked onto
@@ -87,7 +115,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   if(!ordinaryOnly&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED!=="true"){
     try{
       const older=new Date(cutoff).toISOString();
-      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&error_messages->SM_Factory_Supabase_Approval_Receipt->>actor_provenance=eq.authenticated_factory_submission&platform_post_url=is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.("+typesIn+")&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&error_messages->SM_Factory_Supabase_Approval_Receipt->>actor_provenance=eq.authenticated_factory_submission&platform_post_url=is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
       if(Array.isArray(rows)&&rows.length<=20)grace=rows;
     }catch{console.warn("3159 ordinary grace discovery unavailable");}
   }
@@ -100,7 +128,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
       // Do NOT filter dispatch stamps in SQL. Arming clears stamps to "" / 0, and
       // PostgREST jsonb ->> is.null/eq. misses empty-string keys (LA 6783/6543
       // virgin_hits=[] while rows were Ready). Gate enforces virgin stamps.
-      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&platform_post_url=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.("+typesIn+")&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&platform_post_url=is.null&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
       if(Array.isArray(rows)&&rows.length<=20)virginPastDue=rows;
     }catch{console.warn("4038 virgin past-due discovery unavailable");}
   }
@@ -110,7 +138,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
     try{
       const start=new Date(Math.max(cutoff+1,historicalCatchupDayStart(at))).toISOString();
       if(Date.parse(start)<=Date.parse(from)){
-        const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&studio_scheduled_at=not.is.null&scheduled_post_date=gte."+encodeURIComponent(start)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&error_messages->"+HISTORICAL_RECEIPT+"->>state=eq.committed&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+        const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&platform_post_url=is.null&publish_hold_reason=is.null&platform_output_type=in.("+typesIn+")&studio_scheduled_at=not.is.null&scheduled_post_date=gte."+encodeURIComponent(start)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&error_messages->"+HISTORICAL_RECEIPT+"->>state=eq.committed&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
         if(Array.isArray(rows)&&rows.length<=20)committedLate=rows;
       }
     }catch{console.warn("3096 committed historical catchup discovery unavailable");}
@@ -129,13 +157,25 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
     try{
       outcome=await lock(id,async()=>{
         phase="canonical_read";
-        const entry=await read(id);output=entry?.row?.output_number??null;
-        const f=entry?.record?.fields||{};
+        let entry=await read(id);output=entry?.row?.output_number??null;
+        let f=entry?.record?.fields||{};
+        // #4038: healthy Past Due with soft scratch (attempt counters, cross-platform
+        // IG/FB identity keys, slideshow stage) must be fixed then published now —
+        // not skipped while a matching reservation leaves calendar MAE unrun.
+        // Within a few hours, scrub + immediate rebook; next tick dispatches.
+        if(!ordinaryOnly&&pastDueNeedsFixThenPublish(entry,now())){
+          try{
+            const holdLane=await reservation(entry);
+            const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
+            if(booked?.ok)return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
+              provider_calls:0,writes:booked.writes||0,kind:booked.kind||"calendar_past_due_allowlist",fix_then_publish:true};
+          }catch{ /* fall through to gate / prior handling */ }
+        }
         // The previous count-only rule stranded otherwise fully qualified committed
         // historical bookings. Admit ONLY the independently validated canonical
         // historical proof for non-TikTok video; exact ledger and immutable
         // operation fences below still apply before dispatch.
-        const gate=freshVideoEntryGate(entry,now());
+        let gate=freshVideoEntryGate(entry,now());
         const prior=Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
           String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim();
         const historical=gate.ok&&gate.historicalRecovery===true&&["Facebook","Instagram","YouTube"].includes(entry?.row?.platform);
@@ -147,7 +187,20 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           } catch { /* lane read stays a recorded prior attempt */ }
           return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
         }
-        if(!gate.ok)return {status:"skipped",reason:gate.reason};
+        if(!gate.ok){
+          // Healthy calendar tip whose gate failed after a no-op heal attempt:
+          // still try schedule-miss so far MAE is never the first response.
+          const calendar=calendarPastDueMaeEvidence(entry,now());
+          if(calendar?.immediate_publish===true){
+            try{
+              const holdLane=await reservation(entry);
+              const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
+              if(booked?.ok)return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
+                provider_calls:0,writes:booked.writes||0,kind:booked.kind||"calendar_past_due_allowlist",fix_then_publish:true};
+            }catch{ /* keep gate reason */ }
+          }
+          return {status:"skipped",reason:gate.reason};
+        }
         if(historical&&now()-gate.due>=300000&&env.STUDIO_3096_HISTORICAL_CATCHUP_DISABLED==="true")
           return {status:"skipped",reason:"historical_catchup_disabled"};
         if(now()-gate.due>=300000&&gate.ordinaryVideo&&env.STUDIO_3159_ORDINARY_GRACE_DISABLED==="true")return {status:"skipped",reason:"ordinary_grace_disabled"};
