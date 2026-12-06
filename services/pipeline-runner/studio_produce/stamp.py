@@ -1051,8 +1051,11 @@ def finished_source_package(
             if not str(item.get("mime_type") or "").lower().startswith("video/")
         ] or masters
     story = effective["output_type"] in STORY_OUTPUT_TYPES
-    # Finished-video Stories are short teasers (first N seconds), not full-file passthrough.
-    if kind == "finished-video" and story:
+    # Home finished video retains the same full master on every destination.
+    # Preserve the legacy non-Home Story teaser behavior.
+    notes = str(field(request, "Production_Notes") or "").lower()
+    az = "origin=az-finished-video" in notes or ("az-auto-queue=1" in notes and "ez-input=finished-video" in notes)
+    if kind == "finished-video" and story and not az:
         master = masters[0]
         url = _public_master_url(master)
         if not url:
