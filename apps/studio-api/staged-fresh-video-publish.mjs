@@ -215,6 +215,23 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // historical proof for non-TikTok video; exact ledger and immutable
         // operation fences below still apply before dispatch.
         let gate=freshVideoEntryGate(entry,now());
+        const localEligibilitySkip=/skipped:\s*not_eligible_video_type/i.test(String(f.Studio_Publish_Dispatch_Note||""));
+        // #4038 1138: AP0 Longform miss left note+dispatch_at with attempt=0. Soft-heal
+        // often already_committed/writes=0, then prior_attempt returned forever (2885).
+        // Clear local eligibility scratch and continue same tick to fence/dispatch.
+        if(localEligibilitySkip){
+          try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
+          try{
+            const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
+            bag.Studio_Publish_Dispatch_Note="";bag.Studio_Publish_Dispatch_At="";bag.Studio_Publish_Dispatch_Count=0;
+            await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)+"&published_at=is.null",{
+              method:"PATCH",body:{error_messages:bag,updated_at:new Date(now()).toISOString()},
+              headers:{Prefer:"return=minimal"},
+            });
+            entry=await read(id);f=entry?.record?.fields||{};
+            gate=freshVideoEntryGate(entry,now());
+          }catch{ /* fall through; prior path may still skip */ }
+        }
         const prior=Number(f.Studio_Publish_Dispatch_Count||0)!==0||Number(f.Publish_Attempt_Count||0)!==0||
           String(f.Studio_Publish_Dispatch_Note||"").trim()||String(f.Studio_Publish_Dispatch_At||"").trim();
         const historical=gate.ok&&gate.historicalRecovery===true&&["Facebook","Instagram","YouTube"].includes(entry?.row?.platform);
