@@ -68,6 +68,7 @@ import { selectTargetedScheduleOverages } from "./targeted-schedule-selection.mj
 import { readStudioProfileSummary, validVerifiedStudioSummary } from "./profile-summary-controller.mjs";
 import { homeOutputContribution, homeIdeaContribution, homeApprovedUpcomingAt, combineHomeContributions } from "./profile-summary-classification.mjs";
 import { homeApprovedCalendarCounts } from "./home-approved-calendar-counts.mjs";
+import { instagramStoryReplyAllowsContinuation, instagramStoryRateLimitScratch } from "./instagram-story-reconcile-reply.mjs";
 import { countPendingPlatformDispatch } from "./overview-dispatch-counts.mjs";
 import {
   claimProfilesOverviewRefresh,
@@ -2714,8 +2715,10 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
       const expected = String(f(candidate, "IG_Story_Container_ID") || "");
       const reply = String(f(row, "IG_Story_Response_JSON") || "");
       const checked = Date.parse(String(f(row, "IG_Story_Last_Attempt_At") || ""));
-      // Fail closed on uncertain previous publish; only queued/IN_PROGRESS
-      // evidence authorizes continuation of the identical saved container.
+      const errStage = String(f(row, "Publish_Error_Stage") || "");
+      const errMsg = String(f(row, "Publish_Error_Message") || "");
+      const dispatchNote = String(f(row, "Studio_Publish_Dispatch_Note") || "");
+      // Fail closed unless queued/processing/rate-limit scratch on same Publishing container.
       if (!container || container !== expected
           || Boolean(f(row, "IG_Story_Post_ID")) || Boolean(f(row, "Platform_Post_ID"))
           || Boolean(f(row, "Published_At")) || Boolean(f(row, "Test_Run_ID"))
@@ -2725,9 +2728,9 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
           || !["", "Automated"].includes(String(f(row, "Publish_Method") || "").trim())
           || String(f(row, "Platform_Output_Type") || "") !== "Instagram Story"
           || String(f(row, "IG_Story_Status") || "") !== "Publishing"
-          || String(f(row, "Publish_Error_Stage") || "") === "AP1_IGS_PUBLISHED_UNVERIFIED"
-          || !/container created and queued|container still processing/i.test(reply)
-          || /media_publish failed|publish response|Published Story ID/i.test(reply)
+          || errStage === "AP1_IGS_PUBLISHED_UNVERIFIED"
+          || !(instagramStoryReplyAllowsContinuation(reply)
+            || instagramStoryRateLimitScratch(errStage, errMsg, dispatchNote))
           || (Number.isFinite(checked) && Date.now() - checked < 6 * 60 * 1000)) {
         results.push({ id: candidate.id, skipped: "identity_or_prior_publish_uncertain", new_containers: 0 });
         continue;
@@ -2981,8 +2984,7 @@ export async function studioReconcileFacebookReels(env, options = {}) {
   const graphHeld = studioFacebookGraphPublishHeld(env);
   const limit = Number(options.limit || 3);
   const results = [];
-  // #3096: the compatibility selector can over-return. Never dispatch or stamp
-  // an unrelated platform/format even if upstream filters regress.
+  // #3096: never dispatch unrelated platform/format.
   const isReel = row => f(row, "Platform") === "Facebook"
     && f(row, "Platform_Output_Type") === "Facebook Reel";
   let ready = [];

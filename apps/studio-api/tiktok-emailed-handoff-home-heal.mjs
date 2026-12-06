@@ -7,6 +7,9 @@
  * Exact 2026-12-05 All-Profiles 1/1/1 cohort (LA / Miami / NYC):
  * 6305, 7245, 7731 — inbox draft + email present, blank typed status until heal.
  *
+ * Also scan ANY past-due TikTok with durable email + draft id (2026-12-06
+ * 7629/7257 class). Allowlist stays preferred, but cannot be the only path.
+ *
  * Schedule-only / provider-free: stamp the typed handoff status when needed,
  * dirty the Home ledger for those record IDs, never publish or fabricate receipts.
  */
@@ -88,6 +91,45 @@ export function tiktokHandoffHomeHealPatch(row, nowMs = Date.now()) {
   };
 }
 
+async function loadHandoffRows(env, { due, select, limit, allow }) {
+  const exact = await supabaseRest(env,
+    "platform_outputs?airtable_record_id=in.(" + allow + ")"
+    + "&platform=eq.TikTok&test_run_id=is.null&do_not_publish=eq.false"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+    + "&published_at=is.null&platform_post_url=is.null"
+    + "&scheduled_post_date=lte." + due
+    + "&select=" + select + "&limit=" + limit);
+  if (!Array.isArray(exact)) throw new Error("tiktok_handoff_home_heal_inventory_unavailable");
+
+  // Broaden beyond the exact cohort so new emailed drafts leave Past Due.
+  const open = Math.max(0, limit - exact.length);
+  let discovered = [];
+  if (open > 0) {
+    discovered = await supabaseRest(env,
+      "platform_outputs?platform=eq.TikTok&test_run_id=is.null&do_not_publish=eq.false"
+      + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+      + "&published_at=is.null&platform_post_url=is.null"
+      + "&scheduled_post_date=lte." + due
+      + "&error_messages->>TikTok_Draft_Email_Sent_At=not.is.null"
+      + "&error_messages->>TikTok_Draft_Publish_ID=not.is.null"
+      + "&or=(tiktok_draft_status.is.null,tiktok_draft_status.eq.,"
+      + "tiktok_draft_status.eq." + encodeURIComponent(DELIVERED) + ")"
+      + "&select=" + select
+      + "&order=scheduled_post_date.asc&limit=" + open);
+    if (!Array.isArray(discovered)) throw new Error("tiktok_handoff_home_heal_discovery_unavailable");
+  }
+
+  const seen = new Set();
+  const merged = [];
+  for (const row of [...exact, ...discovered]) {
+    const id = String(row?.airtable_record_id || "");
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    merged.push(row);
+  }
+  return merged;
+}
+
 export async function studioHealTikTokEmailedHandoffPastDue(env, options = {}) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
     return { healed: [], dirtyIds: [] };
@@ -101,18 +143,11 @@ export async function studioHealTikTokEmailedHandoffPastDue(env, options = {}) {
     "review_status", "output_status", "do_not_publish", "test_run_id",
     "published_at", "platform_post_url", "scheduled_post_date", "error_messages",
   ].join(",");
-  const exact = await supabaseRest(env,
-    "platform_outputs?airtable_record_id=in.(" + allow + ")"
-    + "&platform=eq.TikTok&test_run_id=is.null&do_not_publish=eq.false"
-    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
-    + "&published_at=is.null&platform_post_url=is.null"
-    + "&scheduled_post_date=lte." + due
-    + "&select=" + select + "&limit=" + limit);
-  if (!Array.isArray(exact)) throw new Error("tiktok_handoff_home_heal_inventory_unavailable");
+  const rows = await loadHandoffRows(env, { due, select, limit, allow });
 
   const healed = [];
   const dirtyIds = [];
-  for (const row of exact) {
+  for (const row of rows) {
     const patch = tiktokHandoffHomeHealPatch(row, nowMs);
     if (!patch) continue;
     const already = Boolean(bagOf(row)[TIKTOK_HANDOFF_HOME_HEAL_RECEIPT]) && !patch.needsStamp;
