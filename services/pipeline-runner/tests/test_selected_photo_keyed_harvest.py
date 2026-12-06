@@ -184,3 +184,35 @@ def test_missing_credential_never_contacts_provider(monkeypatch):
     with pytest.raises(RuntimeError,match="credential"):
         harvest.read_terminal_proof(BINDING,"completed")
     constructor.assert_not_called()
+
+
+@pytest.mark.parametrize("state",["completed","failed"])
+def test_r5_missing_terminal_proof_never_changes_output_or_uploads(monkeypatch,state):
+    from r5 import processor
+    from studio_produce import selected_photo_render
+    from studio_produce import selected_photo_r5_outcome
+
+    row=output()
+    row["fields"]={"Remotion_Job_ID":JOB,"Remotion_Status_URL":STATUS}
+    client=Mock()
+    monkeypatch.setattr(processor,"_current_or_stale",lambda *a,**k:(row,None))
+    monkeypatch.setattr(selected_photo_render,"source_receipt",lambda *a:IDENTITY)
+    monkeypatch.setattr(selected_photo_render,"render_receipt",lambda *a:IDENTITY)
+    monkeypatch.setattr(processor,"get_render_server_url",lambda *a:harvest.BASE)
+    monkeypatch.setattr(harvest,"read_status",lambda *a:{**PROVIDER,"status":state})
+    def fail(*a,**k):
+        raise RuntimeError("Durable terminal proof unavailable")
+    monkeypatch.setattr(harvest,"read_terminal_proof",fail)
+    write=Mock(side_effect=AssertionError("unexpected outcome mutation"))
+    download=Mock(side_effect=AssertionError("unexpected download"))
+    drive=Mock(side_effect=AssertionError("unexpected Drive access"))
+    monkeypatch.setattr(selected_photo_r5_outcome,"commit_r5_outcome",write)
+    monkeypatch.setattr(harvest,"read_media",download)
+    monkeypatch.setattr(processor,"GoogleDriveClient",drive)
+    result=processor.process_one_output(client,row)
+    assert result["reason"]=="selected_photo_terminal_proof_unverified"
+    assert not result["processed"]
+    write.assert_not_called()
+    download.assert_not_called()
+    drive.assert_not_called()
+    client.update_record.assert_not_called()
