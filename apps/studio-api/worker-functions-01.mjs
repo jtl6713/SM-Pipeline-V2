@@ -8,7 +8,7 @@ import { readyProductionRead } from "./ready-production-queue.mjs";
 import { supabaseRest, listSupabaseContentPlatformOutputs } from "./supabase-pipeline-reads.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
-import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
+import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch, scanCandidateMediaWatches } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
 import { newIdeaProductionCapture } from "./production-mode-capture.mjs";
@@ -619,6 +619,7 @@ import {
 } from "./worker-functions-02.mjs";
 import {
   matchNewlyCreatedIdeaPhotos,
+  rankStillsForIdeaPhotoWait,
   respondStudioMappedList,
   libraryProfileScopeFormula,
   resolveLibraryScopeProfileId,
@@ -4668,8 +4669,23 @@ export async function updateIdea(request, env, url, authorization) {
     const profileId = String(payload.content_profile_id || "");
     const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
     if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
-    const saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch});
-    return respond(request, env, {ok: true, candidate_media_only: true, record: mapIdea(saved)});
+    let saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch});
+    let initialScan = null;
+    if (payload.candidate_media_watch === true && !candidateWatchState(saved.fields).last_scan_at) {
+      // Run the exact candidate's suggestion-only ranking now, not the next cron slice.
+      // Existing canonical revision fence protects stop/edit races.
+      try {
+        initialScan = await scanCandidateMediaWatches(env, {
+          ideaId: recordId, profileId, initialOnly: true, limit: 1,
+          rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}),
+        });
+        saved = await loadAuthorizedIdea(env, recordId, authorization);
+      } catch (error) {
+        console.warn("Immediate candidate image scan deferred", recordId, error?.name || "Error");
+        initialScan = {scanned:0,errors:1};
+      }
+    }
+    return respond(request, env, {ok: true, candidate_media_only: true, initial_scan: initialScan, record: mapIdea(saved)});
   }
   if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_selection")) {
     const profileId = String(payload.content_profile_id || "");

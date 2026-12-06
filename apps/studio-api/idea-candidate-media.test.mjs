@@ -137,3 +137,21 @@ test("listener enable and scan reject dedicated/nonphoto and active Production r
   assert.equal(row.status,"On Hold");
   assert.equal(row.production_mode,"manual");
 });
+
+test("initial scan targets the exact enabled candidate, not an older queued Idea",async()=>{
+  const ideaId="rec"+"a".repeat(14),profileId="rec"+"b".repeat(14),uuid="profile";
+  const base={content_profile_id:uuid,status:"Generated",production_mode:"manual",production_source:"idea",updated_at:"2026-12-06T22:00:00Z",payload:{Content_Profile:[profileId],Candidate_Status:"Generated",Production_Content_Type:"Carousel",Studio_Candidate_Photo_Watch:{enabled:true,started_at:"2026-12-06T22:00:00Z",last_scan_at:null,status:"waiting",match_ids:[]}}};
+  let row={...structuredClone(base),airtable_record_id:ideaId}, other={...structuredClone(base),airtable_record_id:"rec"+"c".repeat(14)};
+  const deps={resolveProfile:async()=>uuid,openRequests:async()=>[],rest:async(_env,url,options={})=>{
+    assert.ok(url.includes("airtable_record_id=eq."+ideaId));
+    if(options.method==="PATCH"){row={...row,...options.body};return [structuredClone(row)];}
+    return [structuredClone(other),structuredClone(row)];
+  }};
+  let calls=0;
+  const rank=async idea=>{calls++;assert.equal(idea.id,ideaId);return [];};
+  assert.equal((await scanCandidateMediaWatches(env,{rank,ideaId,profileId,initialOnly:true},deps)).scanned,1);
+  assert.equal(calls,1);
+  assert.ok(row.payload.Studio_Candidate_Photo_Watch.last_scan_at);
+  assert.equal((await scanCandidateMediaWatches(env,{rank,ideaId,profileId,initialOnly:true},deps)).scanned,0);
+  assert.equal(calls,1);
+});

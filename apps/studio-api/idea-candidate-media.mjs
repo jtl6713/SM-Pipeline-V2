@@ -202,17 +202,21 @@ export async function setCandidateMediaWatch(env, {ideaId,profileId,enabled}, de
  * photo-wait state. It never creates drafts, links assets, or enqueues work.
  * A changed/stopped watch wins over any earlier scan via the revision fence.
  */
-export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()}={},deps={}) {
+export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now(),ideaId=null,profileId=null,initialOnly=false}={},deps={}) {
   if (!candidateStorageAvailable(env)) return {scanned:0};
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
-  const rows = await rest(env,"idea_candidates?payload->Studio_Candidate_Photo_Watch->>enabled=eq.true" +
+  if (ideaId && (!ID.test(ideaId) || !ID.test(profileId))) throw fail(400,"Exact Idea and profile required for immediate scan");
+  const profileUuid = ideaId ? await resolveProfile(env,profileId) : null;
+  if (ideaId && !profileUuid) throw fail(403,"Idea profile not available");
+  const exact = ideaId ? "&airtable_record_id=eq." + encodeURIComponent(ideaId) + "&content_profile_id=eq." + encodeURIComponent(profileUuid) : "";
+  const rows = await rest(env,"idea_candidates?payload->Studio_Candidate_Photo_Watch->>enabled=eq.true" + exact +
     "&status=in.(Generated,Sent%20for%20Review,Tune%20Requested,On%20Hold)" +
     "&select=" + candidateSelect(env) + "&order=updated_at.asc&limit=100");
   if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
   const due = rows.filter(row=>{
     const watch = candidateWatchState(row.payload);
-    return row.payload?.Studio_Selected_VO_Pending?.status !== "queued" && watch.enabled && (!watch.last_scan_at || now-Date.parse(watch.last_scan_at)>=300000);
+    return (!ideaId || (row.airtable_record_id===ideaId && row.content_profile_id===profileUuid)) && row.payload?.Studio_Selected_VO_Pending?.status !== "queued" && watch.enabled && (!watch.last_scan_at || (!initialOnly && now-Date.parse(watch.last_scan_at)>=300000));
   }).slice(0,Math.min(2,Math.max(0,Number(limit)||0)));
   let scanned=0, errors=0;
   for(const row of due) {
