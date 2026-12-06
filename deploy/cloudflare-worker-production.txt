@@ -2068,3 +2068,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1138 also clears not_eligible_video_type dispatch scratch and continues same tick (2885 after AP0 Longform).
 
 2026-12-06 UTC — #4038 Worker 0.10.1139: virginMisalignedHistorical in assessFresh (6543) + clear RESCUE_SKIP error/cooldown leftovers (2885).
+
+2026-12-06 UTC — #4090 protected release of #4101 05c37f631499de1961f970c7e54d4dbebfbc9217; 25/25 PR and 7/7 main workflows passed. Bind canonical selected-photo revision and exact request to the existing R2 delivery; extract request/claim resolution under hard source-size gate. No additional queue, record mutation or approval bypass. Verify active source and authenticated runtime; live end-to-end acceptance remains pending.
