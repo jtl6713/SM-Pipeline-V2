@@ -235,8 +235,9 @@ jobs:
 
           # Sync the guarded deploy script before launching the allowlisted
           # deployment. A dirty/diverged local checkout fails closed.
+          # Wait out concurrent Speakeasy shells before sync (APC pulses can hold Ops ~5–10m).
           SYNC=''
-          for attempt in $(seq 1 40); do
+          for attempt in $(seq 1 120); do
             code=$(curl -sS --max-time 30 -o /tmp/sync.json -w '%{http_code}' \
               -X POST "$BASE/api/run" -H "Authorization: Bearer $selected" \
               -H 'Content-Type: application/json' \
@@ -250,7 +251,7 @@ jobs:
               ACTIVE=$(jq -r '.jobId // .job.id // "unknown"' /tmp/sync.json 2>/dev/null || echo unknown)
               ACTIVE_ACTION=$(jq -r '.job.action // "unknown"' /tmp/sync.json 2>/dev/null || echo unknown)
               echo "ops_sync_busy attempt=$attempt active_job=$ACTIVE action=$ACTIVE_ACTION"
-              sleep 5
+              sleep 10
               continue
             fi
             echo "runner_guard_sync_http=$code" >&2
@@ -259,7 +260,7 @@ jobs:
           done
           test -n "$SYNC"
           SYNC_OK=false
-          for attempt in $(seq 1 60); do
+          for attempt in $(seq 1 90); do
             curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$SYNC" -o /tmp/sync-status.json
             state=$(jq -r '.job.status // empty' /tmp/sync-status.json)
             echo "ops_sync_status=$state attempt=$attempt"
