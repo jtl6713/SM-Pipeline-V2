@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import { verifyPromotionReadback } from "./production-promotion-readback.mjs";
+import { airtableShapedProOutputFromSupabase } from "./supabase-pipeline-reads.mjs";
 
 const good = () => ({
   request: { id: "request-uuid", promoted_content_item_id: null },
@@ -93,4 +94,21 @@ test("partial handoff resumes five missing destinations without rejecting the ex
   assert.equal(verifyPromotionReadback(unlinked).ok, false);
   assert.match(source, /const previously_linked_count = outputRows.length - candidates.length/);
   assert.match(source, /routed_count:routed,previously_linked_count/);
+});
+
+test("finished Publish Now can read exact legacy IDs from typed PRO foreign keys", () => {
+  const row = {airtable_record_id:"rec00000000000001", enabled:true, platform:"Facebook",
+    output_type:"Reel", platform_output_id:"po-uuid", content_item_id:"ci-uuid",
+    platform_outputs:{id:"po-uuid",airtable_record_id:"rec00000000000002",
+      content_item_id:"ci-uuid",platform:"Facebook",studio_output_type:"Reel"},
+    content_items:{id:"ci-uuid",airtable_record_id:"rec00000000000003"}};
+  const f = airtableShapedProOutputFromSupabase(row).fields;
+  assert.equal(f.Platform_Output_Exists,true);
+  assert.deepEqual(f.Platform_Output,["rec00000000000002"]);
+  assert.deepEqual(f.Content_Item,["rec00000000000003"]);
+  for(const wrong of [{id:"wrong"},{content_item_id:"wrong"},{platform:"Instagram"},{studio_output_type:"Story"}]){
+    assert.deepEqual(airtableShapedProOutputFromSupabase({...row,platform_outputs:{...row.platform_outputs,...wrong}}).fields.Platform_Output,[]);
+  }
+  assert.deepEqual(airtableShapedProOutputFromSupabase({...row,platform_outputs:null}).fields.Platform_Output,[]);
+  assert.deepEqual(airtableShapedProOutputFromSupabase({...row,content_items:{...row.content_items,id:"wrong"}}).fields.Content_Item,[]);
 });
