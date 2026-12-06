@@ -1,7 +1,7 @@
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
-import { commitSelectedPhotoAcceptance } from "./selected-photo-acceptance-cas.mjs";
+import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -14980,9 +14980,9 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
           draft = applied.record;
         }
         await assertLease();
-        const notes = withProductionPhotoWaitManual(mergeTimedScriptNotes(
-          String(f(draft, "Production_Notes") || ""), timeline));
-        const stamped = /idea-vo-timeline=/i.test(notes) ? notes : notes + "\nidea-vo-timeline=1";
+        const notes = orderedSelection ? selectedPhotoReadyNotes(f(draft,"Production_Notes")) :
+          withProductionPhotoWaitManual(mergeTimedScriptNotes(String(f(draft,"Production_Notes") || ""), timeline));
+        const stamped = orderedSelection || /idea-vo-timeline=/i.test(notes) ? notes : notes + "\nidea-vo-timeline=1";
         if (stamped.length > 9900) throw new HttpError(409, "Voiceover timeline is too long to save safely.");
         if (orderedSelection) {
           // The versioned path commits Ready and internal acceptance together.
