@@ -11972,6 +11972,14 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
   const phase = String(options.phase || "auto").trim().toLowerCase() || "auto";
   let record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
   if (!studioIsAzFinishedVideo(record)) return { skipped: "not_az" };
+  if (options.guarded === true) {
+    const notes = studioRequestNotesText(record);
+    if (!["Draft","Ready","Submitted","Promoted"].includes(String(f(record,"Request_Status") || ""))
+        || String(f(record,"Test_Run_ID") || "").trim()
+        || !["approval","immediate"].includes(finishedPublishMode(notes))
+        || /az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes))
+      return { skipped: "guarded_request_no_longer_eligible", production_request_id: requestId };
+  }
   let auth = authorization;
   if (!auth?.organization?.record_id) {
     auth = await resolveStudioCronAuthorization(env);
@@ -12266,7 +12274,7 @@ export async function resumeAzFinishedVideoRequests(env, ctx = null, options = {
   const results = [];
   for (const row of rows.slice(0, guarded ? 1 : 4)) {
     try {
-      results.push(await advanceAzFinishedVideo(env, row.id, auth, ctx));
+      results.push(await advanceAzFinishedVideo(env, row.id, auth, ctx, { guarded }));
     } catch (error) {
       results.push({ id: row.id, error: error instanceof Error ? error.message : String(error) });
     }
