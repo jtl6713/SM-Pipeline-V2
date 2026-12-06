@@ -22,7 +22,8 @@ import { chicagoPastDueMaeQuery } from "./chicago-past-due-mae.mjs";
 import { miamiPastDueMaeQuery } from "./miami-past-due-mae.mjs";
 import { laMiamiPastDueMaeQuery } from "./la-miami-past-due-mae.mjs";
 import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
-import { calendarPastDueMaeQuery, CALENDAR_PAST_DUE_BATCH_LIMIT } from "./calendar-past-due-mae.mjs";
+import { calendarPastDueMaeQuery, CALENDAR_PAST_DUE_BATCH_LIMIT, CALENDAR_PAST_DUE_COMMIT_LIMIT } from "./calendar-past-due-mae.mjs";
+import fs from "node:fs";
 
 const KINDS = [
   "expired_hold",
@@ -109,4 +110,14 @@ test("schedule-miss cron preference order: holds → Chicago → Miami → LA/Mi
   assert.equal(result.status, "no_expired_hold");
   assert.equal(result.calendar, 0);
   assert.equal(CALENDAR_PAST_DUE_BATCH_LIMIT, 20);
+});
+
+test("#4038 1148 calendar/soft-scratch MAE commits at most 2 real schedule moves per tick", () => {
+  assert.equal(CALENDAR_PAST_DUE_COMMIT_LIMIT, 2);
+  assert.ok(CALENDAR_PAST_DUE_COMMIT_LIMIT < CALENDAR_PAST_DUE_BATCH_LIMIT);
+  const src = fs.readFileSync(new URL("./schedule-miss-rebook.mjs", import.meta.url), "utf8");
+  assert.match(src, /CALENDAR_PAST_DUE_COMMIT_LIMIT/);
+  assert.match(src, /calendarBatch\.length >= CALENDAR_PAST_DUE_COMMIT_LIMIT/);
+  assert.match(src, /softBatch\.length >= CALENDAR_PAST_DUE_COMMIT_LIMIT/);
+  assert.match(src, /Number\(booked\.writes \|\| 0\) > 0 && booked\.already_committed !== true/);
 });

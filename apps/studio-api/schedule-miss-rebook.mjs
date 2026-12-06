@@ -19,7 +19,12 @@ import { nycAmbiguousDispatchQuery } from "./nyc-ambiguous-dispatch-mae.mjs";
 import { miamiPastDueMaeQuery } from "./miami-past-due-mae.mjs";
 import { chicagoPastDueMaeQuery } from "./chicago-past-due-mae.mjs";
 import { laMiamiPastDueMaeQuery } from "./la-miami-past-due-mae.mjs";
-import { calendarPastDueMaeQuery, CALENDAR_PAST_DUE_BATCH_LIMIT, CALENDAR_PAST_DUE_LOOKBACK_MS } from "./calendar-past-due-mae.mjs";
+import {
+  calendarPastDueMaeQuery,
+  CALENDAR_PAST_DUE_BATCH_LIMIT,
+  CALENDAR_PAST_DUE_COMMIT_LIMIT,
+  CALENDAR_PAST_DUE_LOOKBACK_MS,
+} from "./calendar-past-due-mae.mjs";
 
 const HOLD_TYPES = ["Facebook Reel", "Facebook Story", "Instagram Reel", "Instagram Story", "YouTube Short", "YouTube Longform", "Instagram Carousel", "Facebook Photo Set"];
 const GALLERY_TYPES = ["Instagram Carousel", "Facebook Photo Set"];
@@ -230,8 +235,11 @@ export async function runExpiredHoldRebook(env, {
   }
   const calendarBatch = [];
   for (const item of calendar) {
+    if (calendarBatch.length >= CALENDAR_PAST_DUE_COMMIT_LIMIT) break;
     const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
-    if (booked?.ok) {
+    // Count only schedule moves. already_committed/writes=0 no-ops must not
+    // fill the commit cap or dirty Home for the whole scan.
+    if (booked?.ok && Number(booked.writes || 0) > 0 && booked.already_committed !== true) {
       calendarBatch.push({
         output_record_id: item.airtable_record_id,
         scheduled_for: booked.scheduled_for,
@@ -248,6 +256,7 @@ export async function runExpiredHoldRebook(env, {
       provider_calls: 0,
       writes: calendarBatch.reduce((sum, row) => sum + (row.writes || 0), 0),
       kind: "calendar_past_due_allowlist",
+      commit_cap: CALENDAR_PAST_DUE_COMMIT_LIMIT,
     };
   }
   // Soft-scratch tips before galleries: attempt/dispatch stamps with no remotes
@@ -256,8 +265,9 @@ export async function runExpiredHoldRebook(env, {
   if (!Array.isArray(softScratch) || softScratch.length > 8) return { status: "unavailable", reason: "inventory_unverified", provider_calls: 0 };
   const softBatch = [];
   for (const item of softScratch) {
+    if (softBatch.length >= CALENDAR_PAST_DUE_COMMIT_LIMIT) break;
     const booked = await tryBook(env, item?.airtable_record_id, { nowMs, rest, read, lock, reservation, atomic });
-    if (booked?.ok) {
+    if (booked?.ok && Number(booked.writes || 0) > 0 && booked.already_committed !== true) {
       softBatch.push({
         output_record_id: item.airtable_record_id,
         scheduled_for: booked.scheduled_for,
@@ -274,6 +284,7 @@ export async function runExpiredHoldRebook(env, {
       provider_calls: 0,
       writes: softBatch.reduce((sum, row) => sum + (row.writes || 0), 0),
       kind: "soft_scratch_tip",
+      commit_cap: CALENDAR_PAST_DUE_COMMIT_LIMIT,
     };
   }
   const galleries = await rest(unreservedGalleryQuery(nowMs));
