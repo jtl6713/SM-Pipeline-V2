@@ -3899,14 +3899,20 @@
       (!idea?.production_source || idea.production_source === "idea") &&
       ["", "Not Needed"].includes(String(idea?.photo_wait_status || ""));
   }
+  // The API maps this field from persisted candidate associations, not transient photo-match suggestions.
+  function automaticSelectedVoIds(idea) {
+    const ids = idea?.library_asset_ids;
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !/^rec[A-Za-z0-9]{14}$/.test(id)) || new Set(ids).size !== ids.length) return [];
+    return ids.slice();
+  }
   function automaticSelectedVoEligible(idea) {
-    const count = ideaLibraryIdsFromIdea(idea).length;
+    const count = automaticSelectedVoIds(idea).length;
     return automaticSelectedVoCandidate(idea) && count >= 2 && count <= 10;
   }
   async function createAutomaticSelectedVo(idea) {
     const button = $("createIdeaTimelineButton");
     if (!automaticSelectedVoEligible(idea) || selectedVoInFlight.has(idea.id)) return;
-    const ids = ideaLibraryIdsFromIdea(idea);
+    const ids = automaticSelectedVoIds(idea);
     if (!window.confirm("Create a narrated video using all " + ids.length + " saved photos? Studio will prepare it automatically for Approval Factory. Nothing publishes.")) return;
     selectedVoInFlight.add(idea.id);
     if (button) { button.disabled = true; button.textContent = "Creating voiceover…"; }
@@ -3952,7 +3958,7 @@
     if (hint && candidateMediaUiAllowed(idea) && idea.candidate_media_watch?.enabled) { const watch=idea.candidate_media_watch; hint.hidden=false; hint.textContent += watch.status==="error" ? " Photo listening could not complete its last scan. Find images now or reopen Manage to retry." : ` Photo listening is on (${watch.match_ids?.length || 0} strong matches). Use Find images now to review suggestions.`; }
     const selectedVo = automaticSelectedVoCandidate(idea);
     if (selectedVo) {
-      const count = ideaLibraryIdsFromIdea(idea).length;
+      const count = automaticSelectedVoIds(idea).length;
       const control = $("createIdeaTimelineButton");
       if (control) {
         control.hidden = false;

@@ -92,3 +92,22 @@ test("released Geneva candidate with six saved photos enables Create VO only, no
   ctx.syncOrdinaryIdeaModeControls({...idea,is_on_hold:true});
   assert.equal(ctx.$("createIdeaTimelineButton").hidden,true);
 });
+
+
+test("selected VO submits only persisted Geneva associations, ignoring stale match suggestions",async()=>{
+  const ids=Array.from({length:6},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
+  const stale="rec"+"9".repeat(14);
+  const idea={id:"rec"+"8".repeat(14),status:"Generated",candidate_media_editable:true,library_asset_ids:ids,photo_match:{selected:[stale]},photo_wait_status:"Not Needed"};
+  let submitted;
+  const ctx={ordinaryEditorGuardActive:true,ideaIsPromoted:()=>false,ideaLibraryIdsFromIdea:()=>[...ids,stale],
+    $:()=>null,window:{confirm:()=>true},activeIdea:null,setManageMessage:()=>{},setIdeasAutonomousMessage:()=>{},
+    api:async(path,options)=>{submitted=JSON.parse(options.body);return {automatic_selected_media:true,queued:true,record:{id:idea.id},scene_count:6};},
+    loadIdeas:async()=>{},loadDashboard:async()=>{}};
+  vm.createContext(ctx);vm.runInContext(code,ctx);
+  assert.deepEqual(Array.from(ctx.automaticSelectedVoIds(idea)),ids);
+  await ctx.createAutomaticSelectedVo(idea);
+  assert.deepEqual(submitted.library_asset_ids,ids);
+  assert.equal(ctx.automaticSelectedVoEligible({...idea,library_asset_ids:[]}),false);
+  assert.equal(ctx.automaticSelectedVoEligible({...idea,library_asset_ids:[ids[0],ids[0]]}),false);
+  assert.equal(ctx.automaticSelectedVoEligible({...idea,library_asset_ids:[ids[0],"invalid"]}),false);
+});
