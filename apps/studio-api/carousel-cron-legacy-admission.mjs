@@ -3,8 +3,14 @@
  * Restoring canonical stage discovery must not replay an unreviewed historic
  * AP1C or AP3C provider CREATE. A documented original gallery audit can
  * authorize a specific historical output; recent due outputs use normal flow.
+ *
+ * Continuation stages (poll / publish / finalize) operate on Meta objects that
+ * already exist — they are not CREATEs. Past Due Parent Ready tips (1076) must
+ * reach AP4C even when Scheduled_Post_Date predates the historical cutoff.
  */
 const HISTORICAL_CUTOFF_MS = Date.parse("2026-11-22T02:00:00Z");
+/** Poll/publish/finalize — never a new Graph CREATE. */
+const CONTINUATION_STAGES = new Set(["ap2c", "ap3p", "ap4c", "ap4r", "ap5c"]);
 const value = (row, key) => row?.fields?.[key] ?? null;
 const str = x => String(x ?? "").trim();
 
@@ -28,7 +34,7 @@ export function carouselCronCandidateAdmission(row, stage, nowMs = Date.now()) {
   const dueAt = Date.parse(str(value(row, "Scheduled_Post_Date")));
   if (!Number.isFinite(dueAt) || dueAt > nowMs)
     return deny("scheduled_or_missing_due_time");
-  if (dueAt < HISTORICAL_CUTOFF_MS) {
+  if (dueAt < HISTORICAL_CUTOFF_MS && !CONTINUATION_STAGES.has(String(stage || ""))) {
     const audit = value(row, "Issue_2340_AP0C_Gallery_Due_Promotion");
     if (!audit || typeof audit !== "object" ||
         audit.source_record_id !== row.id ||

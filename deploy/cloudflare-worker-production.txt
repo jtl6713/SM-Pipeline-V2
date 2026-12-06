@@ -2086,3 +2086,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1145: virgin Past Due clears stale initial fence (5378); quote IG poll-failure desk or=(); guarded AP2C child-poll heal; AP0C Retry Pending + ensure native slides before pulse (10906/8128/1076).
 
 2026-12-06 UTC — #4038 Worker 0.10.1146: extend calendar/soft-scratch Past Due MAE lookback to 90d so Home tips older than 72h (5378/2485/8926/8128) can rebook immediate and publish.
+
+2026-12-06 UTC — #4038 Worker 0.10.1147: AP4C/AP5C historical continuation; Parent Ready restore + DNP clear (1076); AP1C due-only desk + limit 4 (8926); scrub stale RESCUE_SKIP container_in_progress without remotes (2485).

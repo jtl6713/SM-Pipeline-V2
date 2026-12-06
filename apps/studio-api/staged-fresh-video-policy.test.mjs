@@ -79,6 +79,30 @@ test("#4038 1145 same-window virgin fence stays durable without soft_scratch",as
   assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"no_eligible_fresh_video");
   assert.equal(h.calls(),0);
 });
+test("#4038 1147 scrub stale RESCUE_SKIP container_in_progress without remotes",async()=>{
+  // Chicago/NYC 2485: local RESCUE_SKIP left attempt=2 with no Meta container id.
+  const late=at+600000;
+  const h=harness();
+  h.deps.now=()=>late;
+  let cleared=false;
+  h.deps.read=async()=>{
+    const e=fixture();
+    if(!cleared){
+      e.record.fields.Publish_Error_Stage="RESCUE_SKIP";
+      e.record.fields.Publish_Error_Message="skipped: container_in_progress";
+      e.record.fields.Publish_Attempt_Count=2;
+      e.row.error_messages={Publish_Error_Stage:"RESCUE_SKIP",Publish_Error_Message:"skipped: container_in_progress",Publish_Attempt_Count:2};
+    }
+    return e;
+  };
+  h.deps.rest=async(path,opts)=>{
+    if(opts?.method==="PATCH"){cleared=true;return null;}
+    return [{airtable_record_id:id}];
+  };
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+  assert.equal(h.calls(),1);
+  assert.equal(cleared,true);
+});
 
 test("legacy canonical approval receipt remains valid without invented actor; corrupt receipts stay blocked",()=>{
   const e=fixture(),a=e.record.fields.SM_Factory_Supabase_Approval_Receipt;

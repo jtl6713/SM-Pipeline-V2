@@ -76,6 +76,9 @@ test("#2340 exact Getty original can continue but other legacy Graph creates sta
   olderUnaudited.fields.Issue_2340_AP0C_Gallery_Due_Promotion = null;
   assert.equal(carouselCronCandidateAdmission(olderUnaudited, "ap3c", now).reason,
     "historical_provider_operations_need_audit");
+  // #4038 1147: AP4C publish of an existing parent is continuation, not CREATE.
+  assert.equal(carouselCronCandidateAdmission(olderUnaudited, "ap4c", now).eligible, true);
+  assert.equal(carouselCronCandidateAdmission(olderUnaudited, "ap5c", now).eligible, true);
 });
 
 test("#2340 new carousel may continue without old-archive proof but future slots cannot", () => {

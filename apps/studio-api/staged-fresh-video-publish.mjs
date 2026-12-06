@@ -203,11 +203,24 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // #4038 1140: scrub local AP0 eligibility leftovers BEFORE soft-heal.
         // Soft-heal saw Publish_Error_Stage=RESCUE_SKIP and returned
         // reservation_committed every tick, so the 1139 clear never ran (2885).
+        // #4038 1147: RESCUE_SKIP + container_in_progress with no remote id is a
+        // stale local skip (2485) — not a live Meta container. Scrub so virgin /
+        // calendar tips can fence+dispatch. Keep real remotes intact.
+        const bag0=entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{};
+        const hasRemoteContainer=Boolean(String(f.Platform_Media_ID||bag0.Platform_Media_ID||"").trim()
+          ||String(f.Instagram_Reel_Container_ID||bag0.Instagram_Reel_Container_ID||"").trim()
+          ||String(f.Platform_Post_ID||bag0.Platform_Post_ID||"").trim()
+          ||String(f.IG_Story_Container_ID||bag0.IG_Story_Container_ID||"").trim());
+        const staleContainerSkip=/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||""))
+          &&/container_in_progress/i.test(String(f.Publish_Error_Message||""))
+          &&!hasRemoteContainer;
         const eligibilityLeftover=/skipped:\s*(?:not_eligible_video_type|heal-miss)/i.test(String(f.Studio_Publish_Dispatch_Note||""))
           ||(/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||""))
-            &&/not_eligible_video_type|heal-miss/i.test(String(f.Publish_Error_Message||"")));
-        // heal-miss stamps attempt=1; still a local false-negative when CDN exists.
-        if(eligibilityLeftover&&Number(f.Publish_Attempt_Count||0)<=1){
+            &&/not_eligible_video_type|heal-miss/i.test(String(f.Publish_Error_Message||"")))
+          ||staleContainerSkip;
+        // heal-miss stamps attempt=1; container_in_progress can sit at attempt=2
+        // with no remote (2485). Still a local false-negative when CDN exists.
+        if(eligibilityLeftover&&Number(f.Publish_Attempt_Count||0)<=2){
           try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
           try{
             const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
@@ -275,9 +288,13 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           }catch{ /* fall through; prior path may still skip */ }
         }
         // 1138 cleared the note but left RESCUE_SKIP error columns — still retry.
-        if(!localEligibilitySkip&&/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||""))
-          &&/not_eligible_video_type|heal-miss/i.test(String(f.Publish_Error_Message||""))
-          &&Number(f.Publish_Attempt_Count||0)<=1){
+        // 1147 also clears stale container_in_progress without a remote id (2485).
+        const staleRescueNoRemote=/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||""))
+          &&(/not_eligible_video_type|heal-miss|container_in_progress/i.test(String(f.Publish_Error_Message||"")))
+          &&!(String(f.Platform_Media_ID||"").trim()||String(f.Instagram_Reel_Container_ID||"").trim()
+            ||String(f.Platform_Post_ID||"").trim()||String(f.IG_Story_Container_ID||"").trim());
+        if(!localEligibilitySkip&&staleRescueNoRemote
+          &&Number(f.Publish_Attempt_Count||0)<=2){
           try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
           try{
             const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
