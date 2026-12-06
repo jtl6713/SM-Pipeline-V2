@@ -26,7 +26,7 @@ const DEFAULT_MUSIC_END_FADE_SECONDS = 0.5;
 const PIPELINE_RUNNER_INTERNAL_URL = String(
     process.env.PIPELINE_RUNNER_INTERNAL_URL || 'http://127.0.0.1:3350'
 ).replace(/\/$/, '');
-const SERVICE_VERSION = '2026-12-06-4090-terminal-proof-v1';
+const SERVICE_VERSION = '2026-12-06-4090-interrupted-recovery-v1';
 const PROJECT_DIR = __dirname;
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const OUT_DIR = path.join(PROJECT_DIR, 'out');
@@ -72,6 +72,7 @@ app.use((req,res,next) => {
 const jobs = require('./terminal-status-handoff').loadTerminalHandoff(PROJECT_DIR);
 const {CLAIM: SELECTED_PHOTO_CLAIM,createAdmissionLedger}=require('./selected-photo-render-admission');
 const renderAdmissionLedger=createAdmissionLedger(PROJECT_DIR);
+const executionLedger=require('./selected-photo-execution').createExecutionLedger(PROJECT_DIR);
 const terminalJournal=require('./selected-photo-terminal-journal').createTerminalJournal(PROJECT_DIR);
 const keyedTerminal=require('./keyed-terminal-lifecycle').createKeyedTerminalLifecycle(terminalJournal,jobs,PORT);
 function isLocalRendererRequest(req){
@@ -205,6 +206,7 @@ app.get('/health', (req, res) => {
         selectedPhotoAdmissionV1: true,
         selectedPhotoTerminalJournalV1: true,
         selectedPhotoTerminalProofV1: true,
+        selectedPhotoInterruptedRecoveryV1: true,
         remotionActiveRenders: activeRemotionRenders,
         // Slot holders only (rendering / holdsRemotionSlot) — not preparing.
         remotionInFlightJobs: slotSync.inFlight,
@@ -1701,6 +1703,9 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
     const body = req.body || {};
     const managed = body.artifactLifecycle === 1;
     const claim=req.headers['x-studio-render-claim'];
+    const expectedJob=req.headers['x-studio-expected-job'];
+    let recoveryReceipt=null;
+    if(expectedJob!==undefined&&claim===undefined)return res.status(403).json({accepted:false,error:'render_claim_authorization_unavailable'});
     if(claim!==undefined){
         // This extension is for the host-local authenticated Runner only.
         // Never expose existing admission credentials to public clients.
@@ -1710,16 +1715,25 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
             return res.status(403).json({accepted:false,error:'render_claim_authorization_unavailable'});
         try{
             const receipt=renderAdmissionLedger.read(claim);
+            if(expectedJob!==undefined&&(!receipt||expectedJob!==receipt.jobId))
+                return res.status(409).json({accepted:false,error:'render_recovery_expected_job_conflict'});
             if(receipt && !jobs.has(receipt.jobId))await keyedTerminal.restore(receipt.jobId);
             const prior=renderAdmissionLedger.replay(claim,body,jobs);
             if(prior){
-                if(!prior.conflict)prior.status=keyedTerminal.publicStatus(jobs.get(prior.jobId));
-                return res.status(prior.conflict?409:200).json(prior);
+                if(!prior.conflict){
+                    prior.status=keyedTerminal.publicStatus(jobs.get(prior.jobId));
+                    return res.status(200).json(prior);
+                }
+                if(prior.reason!=='render_claim_reconciliation_required'||!receipt||jobs.has(receipt.jobId))
+                    return res.status(409).json(prior);
+                // Only exact payload match with a missing in-memory job can
+                // enter the durable, bounded pre-subprocess recovery fence.
+                recoveryReceipt=receipt;
             }
         }catch{return res.status(409).json({accepted:false,error:'render_claim_reconciliation_required'});}
     }
     // Managed jobs never reuse a caller's job ID or physical output filename.
-    const jobId = managed ? makeJobId() + '-' + crypto.randomBytes(16).toString('hex') : (body.jobId || makeJobId());
+    const jobId = recoveryReceipt ? recoveryReceipt.jobId : managed ? makeJobId() + '-' + crypto.randomBytes(16).toString('hex') : (body.jobId || makeJobId());
     if (typeof jobId !== 'string' || !/^job-[A-Za-z0-9_-]+$/.test(jobId) || jobs.has(jobId)) {
         return res.status(409).json({ accepted: false, error: 'Invalid or already owned render job ID.' });
     }
@@ -1743,7 +1757,7 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
         });
     }
 
-    const filename = managed ? `managed-v1-${jobId}-${crypto.randomBytes(16).toString('hex')}.mp4` : sanitizeOutputFilename(body.filename || `${jobId}.mp4`);
+    const filename = recoveryReceipt ? recoveryReceipt.filename : managed ? `managed-v1-${jobId}-${crypto.randomBytes(16).toString('hex')}.mp4` : sanitizeOutputFilename(body.filename || `${jobId}.mp4`);
     if (!managed && filename.toLowerCase().startsWith('managed-v1-')) {
         return res.status(409).json({ accepted: false, error: 'Reserved managed artifact namespace.' });
     }
@@ -1764,14 +1778,19 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
         logs: [],
     };
 
+    let executionReceipt=null,executionAttempt=null;
     if(claim!==undefined){
         try{
-            const reservation=renderAdmissionLedger.reserve(claim,body,job);
+            const reservation=recoveryReceipt ? {created:true,receipt:recoveryReceipt} : renderAdmissionLedger.reserve(claim,body,job,{recoveryProtocol:1});
             if(!reservation.created){
                 const prior=renderAdmissionLedger.replay(claim,body,jobs);
                 if(prior&&!prior.conflict)prior.status=keyedTerminal.publicStatus(jobs.get(prior.jobId));
                 return res.status(prior?.conflict||!prior?409:200).json(prior||{accepted:false,error:'render_claim_reconciliation_required'});
             }
+            executionReceipt=reservation.receipt;
+            const admitted=executionLedger.begin(executionReceipt);
+            if(!admitted.ok)return res.status(409).json({accepted:false,error:admitted.reason});
+            executionAttempt=admitted.attempt;
         }catch{return res.status(409).json({accepted:false,error:'render_claim_reconciliation_required'});}
     }
     if(claim!==undefined)keyedTerminal.begin(jobId,claim);
@@ -1790,6 +1809,7 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
         status: job.status,
         statusUrl,
         renderUrl,
+        ...(recoveryReceipt?{replayed:true,resumed:true}:{}),
     });
 
     setImmediate(() => {
@@ -1812,6 +1832,9 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
                 job.updatedAt = nowIso();
                 appendLog(job, 'Prepare complete; starting Remotion');
 
+                // Before any private temp allocation or renderer subprocess,
+                // durably close the pre-render restart window.
+                if(executionReceipt)executionLedger.markRenderStart(executionReceipt,executionAttempt);
                 if (managed && process.env.REMOTION_PRIVATE_RENDER_TEMP === '1') {
                     job.privateTemp = await createPrivateRenderTemp(PROJECT_DIR,jobId);
                 }
