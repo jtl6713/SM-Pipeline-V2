@@ -1,0 +1,127 @@
+# Read-only SoR dump for LA 6783/6543 gate diagnosis after virgin-priority Worker.
+name: Issue 4038 LA gate diag (6783+6543)
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4038-la-gate-diag.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4038-la-gate-diag
+  cancel-in-progress: false
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dump LA tip SoR + virgin-query probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $url=(E 'SUPABASE_URL').TrimEnd('/')
+          $key=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $h=@{ apikey=$key; Authorization=('Bearer '+$key); Accept='application/json' }
+          $ids=@('recSlcSX1t94sYX4t','recRl8aQLgK9vqQ2S')
+          $now=[DateTime]::UtcNow
+          $from=$now.AddMinutes(-5).ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+          $older=$now.AddHours(-72).ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+          $cutoff='2026-11-29T05:58:23.557Z'
+          if([DateTime]::Parse($cutoff) -gt [DateTime]::Parse($older)){ $older=$cutoff }
+          $select='output_number,airtable_record_id,platform,platform_output_type,publish_status,output_status,review_status,render_status,publish_method,do_not_publish,auto_publish_enabled,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,final_file_url,publish_asset_url,studio_preview_url,publish_hold_reason,test_run_id,content_profile_id,error_messages,updated_at'
+          $rows=@()
+          foreach($rid in $ids){
+            $r=(Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$rid+'&select='+$select+'&limit=1') -Headers $h -Method Get -TimeoutSec 30)[0]
+            $bag=$r.error_messages
+            $keys=@()
+            if($bag){ $keys=@($bag.PSObject.Properties.Name | Sort-Object) }
+            $factory=$null
+            if($bag -and $bag.PSObject.Properties.Name -contains 'SM_Factory_Supabase_Approval_Receipt'){ $factory=$bag.SM_Factory_Supabase_Approval_Receipt }
+            $rows += [ordered]@{
+              output_number=$r.output_number
+              airtable_record_id=$r.airtable_record_id
+              platform=$r.platform
+              type=$r.platform_output_type
+              publish_status=$r.publish_status
+              output_status=$r.output_status
+              review_status=$r.review_status
+              render_status=$r.render_status
+              publish_method=$r.publish_method
+              do_not_publish=$r.do_not_publish
+              auto_publish_enabled=$r.auto_publish_enabled
+              scheduled_post_date=$r.scheduled_post_date
+              studio_scheduled_at=$r.studio_scheduled_at
+              published_at=$r.published_at
+              platform_post_url=$r.platform_post_url
+              final_file_url=$r.final_file_url
+              publish_asset_url=$r.publish_asset_url
+              studio_preview_url=$r.studio_preview_url
+              publish_hold_reason=$r.publish_hold_reason
+              test_run_id=$r.test_run_id
+              content_profile_id=$r.content_profile_id
+              updated_at=$r.updated_at
+              error_message_keys=$keys
+              dispatch_count=$(if($bag){$bag.Studio_Publish_Dispatch_Count}else{$null})
+              dispatch_note=$(if($bag){$bag.Studio_Publish_Dispatch_Note}else{$null})
+              dispatch_at=$(if($bag){$bag.Studio_Publish_Dispatch_At}else{$null})
+              attempt_count=$(if($bag){$bag.Publish_Attempt_Count}else{$null})
+              factory_actor=$(if($factory){$factory.actor_provenance}else{$null})
+              factory_approved_at=$(if($factory){$factory.approved_at}else{$null})
+              factory_scheduled_for=$(if($factory){$factory.scheduled_for}else{$null})
+              calendar_mae=$(if($bag -and $bag.PSObject.Properties.Name -contains 'Studio_Calendar_Past_Due_MAE_Receipt_v1'){$true}else{$false})
+            }
+          }
+          $virginUrl=$url+'/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&scheduled_post_date=gt.'+[uri]::EscapeDataString($older)+'&scheduled_post_date=lte.'+[uri]::EscapeDataString($from)+'&studio_scheduled_at=not.is.null&platform_post_url=is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&select=airtable_record_id,output_number,scheduled_post_date&order=scheduled_post_date.asc&limit=20'
+          $virgin=@(Invoke-RestMethod $virginUrl -Headers $h -Method Get -TimeoutSec 45)
+          $hit=@($virgin | Where-Object { $ids -contains $_.airtable_record_id })
+          Write-Output ('ISSUE4038_LA_GATE_DIAG='+(@{now=$now.ToString('o'); from=$from; older=$older; rows=$rows; virgin_hits=$hit; virgin_count=$virgin.Count}|ConvertTo-Json -Compress -Depth 10))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 80 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          state=$(jq -r '.job.status' /tmp/status.json)
+          [[ "$state" == ok ]] || exit 3
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_LA_GATE_DIAG=' | tail -1 | sed 's/^ISSUE4038_LA_GATE_DIAG=//')
+          echo "$line" | jq .
