@@ -64,14 +64,18 @@ class RemotionClient:
         import re
         if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", claim_id):
             raise RuntimeError("invalid selected-photo renderer claim")
-        response = requests.post(
-            "http://127.0.0.1:3333/render",
-            json={**payload, "artifactLifecycle": 1},
-            headers={"Content-Type": "application/json",
-                     "Authorization": "Bearer " + os.environ["REMOTION_ADMISSION_TOKEN"],
-                     "X-Studio-Render-Claim": claim_id},
-            timeout=300, allow_redirects=False,
-        )
+        # Disable environment proxy discovery as well as redirects: the
+        # admission credential is valid only at the local renderer.
+        with requests.Session() as session:
+            session.trust_env = False
+            response = session.post(
+                "http://127.0.0.1:3333/render",
+                json={**payload, "artifactLifecycle": 1},
+                headers={"Content-Type": "application/json",
+                         "Authorization": "Bearer " + os.environ["REMOTION_ADMISSION_TOKEN"],
+                         "X-Studio-Render-Claim": claim_id},
+                timeout=300, allow_redirects=False,
+            )
         if response.status_code != 200:
             raise RuntimeError("selected-photo renderer reconciliation unverified")
         data = response.json()
