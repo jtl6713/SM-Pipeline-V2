@@ -130,6 +130,71 @@ class R2UploadClient:
                 raise ValueError("Story audio checksum mismatch")
             return bytes(data)
 
+    def _render_preview_endpoint(self, key: str) -> str:
+        if not isinstance(key, str) or not re.fullmatch(
+            r"studio/previews/(?:rec[A-Za-z0-9]{14}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/jobs/job-[A-Za-z0-9_-]{1,116}\.mp4",
+            key,
+        ):
+            raise ValueError("Invalid render preview identity")
+        origin = urlsplit(self._upload_url())
+        if (origin.scheme != "https" or not origin.hostname or origin.username or origin.password
+                or origin.path not in ("", "/") or origin.query or origin.fragment):
+            raise ValueError("Render preview storage authority must be an HTTPS origin")
+        return urlunsplit((origin.scheme, origin.netloc, "/internal/render-preview", "", ""))
+
+    def verify_render_preview(self, key: str, *, sha256: str, size_bytes: int) -> bool:
+        """True only for authenticated exact bytes; False only for exact absence."""
+        if (type(size_bytes) is not int or not 1 <= size_bytes <= 2147483648
+                or not isinstance(sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", sha256)):
+            raise ValueError("Invalid render preview byte identity")
+        endpoint = self._render_preview_endpoint(key)
+        with requests.get(endpoint, params={"key": key, "size": str(size_bytes)},
+                          headers=self._headers(extra={"Accept-Encoding": "identity"}),
+                          stream=True, timeout=(5, 60), allow_redirects=False) as response:
+            if response.status_code == 404:
+                try:
+                    missing = response.json()
+                except (ValueError, TypeError) as exc:
+                    raise RuntimeError("Render preview absence unverified") from exc
+                if missing == {"ok": False, "error": "Not found", "key": key}:
+                    return False
+                raise RuntimeError("Render preview absence unverified")
+            if response.status_code != 200:
+                raise RuntimeError("Authenticated render preview read unavailable")
+            if (response.headers.get("Content-Length") != str(size_bytes)
+                    or response.headers.get("Content-Type", "").lower() != "video/mp4"
+                    or response.headers.get("Content-Encoding", "identity").lower() != "identity"):
+                raise RuntimeError("Render preview response metadata conflict")
+            digest = hashlib.sha256()
+            received = 0
+            deadline = time.monotonic() + 900
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                received += len(chunk)
+                if received > size_bytes or time.monotonic() > deadline:
+                    raise RuntimeError("Render preview stream exceeds bound")
+                digest.update(chunk)
+            if received != size_bytes or digest.hexdigest() != sha256:
+                raise RuntimeError("Render preview bytes conflict")
+            return True
+
+    def ensure_render_preview(self, key: str, content: bytes) -> dict[str, Any]:
+        """Reuse verified bytes or upload only the exact absent revision key."""
+        sha256 = hashlib.sha256(content).hexdigest()
+        size_bytes = len(content)
+        def verify():
+            return self.verify_render_preview(key, sha256=sha256, size_bytes=size_bytes)
+        if not verify():
+            try:
+                self.put_object(key, content, "video/mp4")
+            except (requests.RequestException, RuntimeError, OSError):
+                if not verify():
+                    raise
+            else:
+                if not verify():
+                    raise RuntimeError("Render preview creation not verified")
+        return {"schema": "studio.r2-render-preview.1", "key": key,
+                "sha256": sha256, "size_bytes": size_bytes}
+
     def put_object(self, key: str, content: bytes, content_type: str) -> dict[str, Any]:
         data = content if isinstance(content, (bytes, bytearray)) else bytes(content)
         if len(data) > DIRECT_PUT_MAX_BYTES:
