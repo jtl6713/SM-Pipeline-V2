@@ -9,6 +9,7 @@ import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./st
 import { automaticEzIdeaKind, automaticEzAcceptanceMarked, automaticEzAcceptedContext, automaticEzIntakeEnabled, hasAutomaticEzIntakeMarker, automaticEzDestinationPlanMatches } from "./automatic-ez-intake.mjs";
 import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./manual-production-list.mjs";
 import { carouselCronCandidateAdmission } from "./carousel-cron-legacy-admission.mjs";
+import { pulseBlankParentCarouselRepair } from "./carousel-blank-parent-repair.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { globalWorkloadEnabled, globalWorkloadAdmission, globalWorkloadRpc, startGlobalWorkloadHeartbeat } from "./global-workload-coordinator.mjs";
 import { protectedMediaReworkSummary } from "./factory-protected-media-rework.mjs";
@@ -1576,9 +1577,15 @@ export async function studioReconcileInstagramCarousels(env, options = {}) {
   if (pipelineStageBackend(env, "AP0C").mode !== "python") return [];
   const limit = Number(options.limit || 3);
   const results = [];
-  // Publish/finalize stages first so a due Parent Ready row cannot starve behind
-  // asset/child prep work for other carousels in the same cron budget.
+  // Finalize/publish stages first so prep work cannot starve due Parent Ready rows.
   const scans = [
+    {
+      stage: "ap3c_parent_blank",
+      pulse: (env, row) => pulseBlankParentCarouselRepair(env, row, {
+        airtableFetch, studioPulseAp3c, outputTableId: env.AIRTABLE_OUTPUT_TABLE_ID,
+      }),
+      formula: 'AND({Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Platform}="Instagram",{Platform_Output_Type}="Instagram Carousel",{Platform_Post_ID}="",{IG_Carousel_Status}="Parent Ready",OR({IG_Carousel_Parent_Container_ID}=BLANK(),{IG_Carousel_Parent_Container_ID}=""),OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW())))',
+    },
     {
       stage: "ap4c",
       pulse: studioPulseAp4c,
@@ -1597,9 +1604,7 @@ export async function studioReconcileInstagramCarousels(env, options = {}) {
     {
       stage: "ap0c",
       pulse: studioPulseAp0c,
-      // Ready to Schedule Past Due tips must enter AP0C too — calendar MAE used to
-      // reset galleries to Ready to Schedule while this formula required Ready to
-      // Publish, permanently stranding Chicago 1076-class Home Past Due carousels.
+      // Ready to Schedule Past Due must enter AP0C (calendar MAE used to strand 1076).
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Carousel",{Review_Status}="Approved",{Output_Status}="Approved for Publishing",OR({Publish_Status}="Ready to Publish",{Publish_Status}="Ready to Schedule"),{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Platform_Post_ID}="",IS_BEFORE({Scheduled_Post_Date},NOW()),OR({IG_Carousel_Status}="Ready for Asset Prep",AND({IG_Carousel_Status}="Retry Pending",{Publish_Retry_Eligible}=1)))',
     },
     {
