@@ -1,5 +1,5 @@
-# After #4158 slide seed: AP0C ok for 10906/10918 but AP1C skipped
-# carousel_assets_not_ready (status lag). Re-pulse AP1C→AP4C from Assets Ready.
+# #4158 Prefer-header collision skipped Supabase slide upsert; AP0C "ok" was the
+# no-C9 fail path. Re-seed sb-native slides (fixed Prefer), then AP0C→AP4C.
 name: Issue 4038 NYC 10906/10918 AP1C continue
 on:
   push:
@@ -44,7 +44,7 @@ jobs:
           [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
           echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-      - name: Pulse AP1C→AP4C for 10906/10918
+      - name: Re-seed slides + pulse AP0C→AP4C for 10906/10918
         shell: bash
         env:
           OPS_TOKEN: ${{ steps.ops.outputs.token }}
@@ -54,6 +54,7 @@ jobs:
           python3 - <<'PY'
           import json, pathlib
           ps = r'''
+          $ErrorActionPreference='Stop'
           $ProgressPreference='SilentlyContinue'
           $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
           if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
@@ -61,9 +62,10 @@ jobs:
           $secret=E 'PIPELINE_RUNNER_SHARED_SECRET'
           $sbUrl=(E 'SUPABASE_URL').TrimEnd('/')
           $sbKey=E 'SUPABASE_SERVICE_ROLE_KEY'
-          $sbH=@{ apikey=$sbKey; Authorization=('Bearer '+$sbKey); Accept='application/json'; Prefer='return=representation'; 'Content-Type'='application/json' }
+          $sbRead=@{ apikey=$sbKey; Authorization=('Bearer '+$sbKey); Accept='application/json'; Prefer='return=representation'; 'Content-Type'='application/json' }
+          $sbUpsert=@{ apikey=$sbKey; Authorization=('Bearer '+$sbKey); Accept='application/json'; Prefer='resolution=merge-duplicates,return=representation'; 'Content-Type'='application/json' }
           function TipState([string]$id){
-            $rows=@(Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=published_at,platform_post_url,ig_carousel_status,publish_status,error_messages&limit=1') -Headers $sbH -Method Get -TimeoutSec 30)
+            $rows=@(Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=published_at,platform_post_url,ig_carousel_status,publish_status,error_messages&limit=1') -Headers $sbRead -Method Get -TimeoutSec 30)
             if($rows.Count -ne 1){ throw 'identity_'+$id }
             return $rows[0]
           }
@@ -78,9 +80,60 @@ jobs:
             $reason=([regex]::Match($body,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value
             return @{ n=$n; stage=$stage; http=[int]$code; status=$topStatus; reason=$reason; body_len=$body.Length }
           }
+          function SeedSlides($t,$bag){
+            $clips=@()
+            for($i=1; $i -le 20; $i++){
+              $url=[string]$bag.('Selected_Clip_'+$i+'_URL')
+              if(-not $url){ $url=[string]$bag.('Clip_'+$i+'_URL') }
+              if(-not $url){ break }
+              $clips += @{ order=$i; url=$url; media=[string]$bag.('Selected_Clip_'+$i+'_Media_Asset_ID') }
+            }
+            if($clips.Count -lt 2){ throw 'need_clips_'+$t.n }
+            $content=[string]$bag.('Content_Item')
+            if(-not $content -and $bag.Content_Item){ $content=[string]@($bag.Content_Item)[0] }
+            if(-not $content){ $content=[string]$t.content }
+            $sbSlides=@(); $slideIds=@()
+            foreach($c in $clips){
+              $slideId=('sb-native:2294:'+$t.n+':'+$c.order.ToString('00'))
+              $fields=@{
+                'Slide Name'=('Instagram '+$t.n+' slide '+$c.order)
+                'Slide Number'=$c.order
+                'Current Order'=$c.order
+                'Is Cover'=($c.order -eq 1)
+                'Current Image URL'=$c.url
+                'Final Image URL'=$c.url
+                'Watermarked Image URL'=$c.url
+                'Asset_4x5_Public_URL'=$c.url
+                'Asset_4x5_Public_Status'='Ready'
+                'Platform Output'=@($t.id)
+                'PO_Output_ID'=@($t.n)
+                'Platform'='Instagram'
+                'Approved For Final'=$true
+                'Review Status'='Final Approved'
+                'Shared_Asset_Approved'=$true
+                'Content Item'=@($content)
+                'Deleted From Carousel'=$false
+              }
+              if($c.media){ $fields['Asset_Family_Key']=$c.media }
+              $sbSlides += @{
+                airtable_record_id=$slideId
+                current_order=[int]$c.order
+                deleted_from_carousel=$false
+                fields=$fields
+                updated_at=(Get-Date).ToUniversalTime().ToString('o')
+              }
+              $slideIds += $slideId
+            }
+            $written=@(Invoke-RestMethod ($sbUrl+'/rest/v1/carousel_slides?on_conflict=airtable_record_id') -Headers $sbUpsert -Method Post -Body ($sbSlides|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 60)
+            if($written.Count -lt $clips.Count){ throw 'slide_upsert_short_'+$t.n+'_got_'+$written.Count }
+            $like=[uri]::EscapeDataString(('sb-native:2294:'+$t.n+':*'))
+            $verify=@(Invoke-RestMethod ($sbUrl+'/rest/v1/carousel_slides?airtable_record_id=like.'+$like+'&select=airtable_record_id,current_order,deleted_from_carousel&order=current_order.asc') -Headers $sbRead -Method Get -TimeoutSec 30)
+            if($verify.Count -lt $clips.Count){ throw 'slide_verify_missing_'+$t.n+'_got_'+$verify.Count }
+            return @{ count=$clips.Count; slides=$slideIds; verified=$verify.Count }
+          }
           $tips=@(
-            @{ n=10906; id='rec7lxDuOA3BReDs1' },
-            @{ n=10918; id='recLqKQKH8PzVfVac' }
+            @{ n=10906; id='rec7lxDuOA3BReDs1'; content='recgJpGwfE5iYJJ9D' },
+            @{ n=10918; id='recLqKQKH8PzVfVac'; content='recB25pioC0NYBKme' }
           )
           $results=@()
           foreach($t in $tips){
@@ -89,27 +142,31 @@ jobs:
               $results += @{ n=$t.n; already_published=$true; url=$row.platform_post_url; status=$row.ig_carousel_status }
               continue
             }
+            $bag=@{}; if($row.error_messages){ foreach($p in $row.error_messages.PSObject.Properties){ $bag[$p.Name]=$p.Value } }
+            $seed=SeedSlides $t $bag
+            $results += @{ n=$t.n; seeded=$seed.count; verified=$seed.verified; slides=$seed.slides }
+            $bag.'Carousel Slides'=$seed.slides
+            $bag.IG_Carousel_Status='Ready for Asset Prep'
+            $bag.IG_Carousel_Error_Stage=''; $bag.IG_Carousel_Error_Message=''
+            $bag.IG_Carousel_Child_Count=$seed.count
+            $bag.Image_Count=$seed.count
+            $bag.Publish_Locked_At=''; $bag.Publish_Locked_By=''
+            $bag.Publish_Retry_Eligible=$true
+            $bag.Studio_Carousel_Slide_Seed_v2=@{ at=(Get-Date).ToUniversalTime().ToString('o'); count=$seed.count; slide_ids=$seed.slides; source='supabase_only_fixed_prefer' }
+            $null=Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $sbRead -Method Patch -Body (@{
+              ig_carousel_status='Ready for Asset Prep'
+              ig_carousel_child_count=$seed.count
+              ig_carousel_children_ready_count=0
+              publish_retry_eligible=$true
+              do_not_publish=$false
+              updated_at=(Get-Date).ToUniversalTime().ToString('o')
+              error_messages=$bag
+            }|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 45
+            $results += (Pulse 'ap0c' $t.id $t.n)
+            Start-Sleep -Seconds 5
+            $row=TipState $t.id
             $status=[string]$row.ig_carousel_status
-            $results += @{ n=$t.n; before=$status }
-            # If AP0C left Retry Pending / Ready for Asset Prep, restage then AP0C once.
-            if($status -match 'Retry Pending|Ready for Asset Prep|Preparing Assets'){
-              $bag=@{}; if($row.error_messages){ foreach($p in $row.error_messages.PSObject.Properties){ $bag[$p.Name]=$p.Value } }
-              $bag.IG_Carousel_Error_Message=''; $bag.IG_Carousel_Error_Stage=''; $bag.Publish_Locked_At=''; $bag.Publish_Locked_By=''
-              $bag.Publish_Retry_Eligible=$true
-              $null=Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $sbH -Method Patch -Body (@{
-                ig_carousel_status='Ready for Asset Prep'
-                publish_retry_eligible=$true
-                do_not_publish=$false
-                updated_at=(Get-Date).ToUniversalTime().ToString('o')
-                error_messages=$bag
-              }|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 45
-              $results += (Pulse 'ap0c' $t.id $t.n)
-              Start-Sleep -Seconds 5
-              $row=TipState $t.id
-              $status=[string]$row.ig_carousel_status
-            }
-            # AP1C needs Assets Ready; retry a few times for read-after-write lag.
-            $ap1=$null
+            $results += @{ n=$t.n; after_ap0c=$status; err=[string]$bag.IG_Carousel_Error_Message }
             for($i=1; $i -le 6; $i++){
               $row=TipState $t.id
               $status=[string]$row.ig_carousel_status
@@ -135,10 +192,9 @@ jobs:
             }
             if($status -eq 'Children Ready' -or $status -eq 'Parent Processing'){
               if($status -eq 'Children Ready'){
-                # Bridge Children Ready → Parent Processing so AP3P/AP4C can run.
                 $bag=@{}; if($row.error_messages){ foreach($p in $row.error_messages.PSObject.Properties){ $bag[$p.Name]=$p.Value } }
                 $bag.IG_Carousel_Status='Parent Processing'
-                $null=Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $sbH -Method Patch -Body (@{
+                $null=Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $sbRead -Method Patch -Body (@{
                   ig_carousel_status='Parent Processing'
                   updated_at=(Get-Date).ToUniversalTime().ToString('o')
                   error_messages=$bag
@@ -172,7 +228,7 @@ jobs:
             [[ "$state" == ok || "$state" == failed ]] && break
             sleep 5
           done
-          jq -r '.job.log // ""' /tmp/status.json | tail -n 120 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 140 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
           line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_NYC_AP1C_CONTINUE=' | tail -1 | sed 's/^ISSUE4038_NYC_AP1C_CONTINUE=//' || true)
-          echo "$line" | jq '{ok,results:[.results[]|{n,before,after,stage,http,status,reason,already_published,url,published_at,stamped,wait_ap1c}]}' || true
+          echo "$line" | jq '{ok,results:[.results[]|{n,seeded,verified,before,after_ap0c,after,stage,http,status,reason,already_published,url,published_at,stamped,wait_ap1c}]}' || true
           [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
