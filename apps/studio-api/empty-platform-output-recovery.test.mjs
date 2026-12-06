@@ -204,3 +204,44 @@ test("review-only cron executes exact isolated recovery and refuses unsafe readb
    assert.equal(receipts.at(-1).schedule_actions,0);
  }
 });
+
+test("Geneva paid narration gates exact 2+2+2 fanout, receipt replay, and ordinary review-only resume",async()=>{
+ const req={id:"recR6L9zaB206JLnO",fields:{Request_Status:"Submitted",Idea_Candidate:["rec9892fa65d1ab7e"],
+   Promoted_Content_Item:["reczgaSUWtJzvZEh0"],Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Ready"}};
+ const idea={id:"rec9892fa65d1ab7e",fields:{Candidate_Status:"Promoted",Promoted_Content_Record_ID:"reczgaSUWtJzvZEh0"}};
+ const receipt={version:1,content_id:"reczgaSUWtJzvZEh0",profile_id:"3d0d5221-9e53-4513-972c-67b70963a97d",
+   voice_id:"xVQH621DS3eyBYrseRt5",attempt:"tts-lease:1796573165531:2ebd9d9d5efc:5609749b8ec8579e",
+   url:"verified-audio",file_id:"drive-id",audio_sha256:"a".repeat(64),provider_receipts:Array.from({length:6},()=>({}))};
+ const parent={id:"reczgaSUWtJzvZEh0",fields:{Production_Request:[req.id],Content_Profile:["recT2rbKX3MF7cVFU"],
+   Voiceover_Normalization_Details:"tts-lease",Voiceover_URL:"verified-audio",Voiceover_Google_Drive_File_ID:"drive-id"}};
+ const pros=["rectxaJoaYsrKqt80","recVBBu5IhN1YOBku","receRGo30xMlow0g3","recdGehDr3y3DvjzV","recjEWThsFoMrrA4B","rec51x9bA0pPuLw8X"];
+ const pos=["recEbpSC0nU8zmxGx","recYgzz0wObbdOJA5","new1","new2","new3","new4"];
+ const destinations=[["Facebook","Reel"],["Instagram","Reel"],["Facebook","Story"],["Instagram","Story"],["TikTok","Video Draft"],["YouTube","Short"]];
+ let count=2, writes=0, resumes=0, finalize=0, fault=false;
+ const ledger=new Map();
+ const env={AIRTABLE_IDEA_TABLE_ID:"ideas",AIRTABLE_CONTENT_TABLE_ID:"contents",
+   STUDIO_MEDIA:{get:async k=>ledger.has(k)?{text:async()=>JSON.stringify(ledger.get(k))}:null,
+     put:async(k,v,o)=>{if(o.onlyIf&&ledger.has(k))return null;ledger.set(k,JSON.parse(v));return {};}}};
+ const cron=vm.runInNewContext(section("studioRecoverEmptyPlatformOutputCron").replace(/^export /,"")+"\nstudioRecoverEmptyPlatformOutputCron",{
+   studioWriteSource:()=>"supabase",studioSupabaseConfigured:()=>true,PRODUCTION_REQUEST_TABLE:"requests",
+   listRecords:async()=>[req],parseStudioProductionJob:()=>({job_id:"spj-e6b6fb230dec",step:"escalated",error:"voiceover_claim_or_attempt_reconciliation_required"}),
+   f:(r,k)=>r?.fields?.[k],studioFirstLinkedId:a=>a?.[0],arrayOrEmpty:x=>Array.isArray(x)?x:[],
+   airtableFetch:async(e,t)=>({requests:req,ideas:idea,contents:parent}[t]),
+   productionRequestRevisionOpen:()=>false,Headers,console:{info(){},warn(){},error(){}},
+   outputRowsForProductionRequest:async()=>pros.map((id,i)=>({id,fields:{Platform:destinations[i][0],Output_Type:destinations[i][1],Enabled:true,Platform_Output:i<count?[pos[i]]:[]}})),
+   listSupabaseContentPlatformOutputs:async()=>pos.slice(0,count).map((id,i)=>({id,fields:{Platform:destinations[i][0],Studio_Output_Type:destinations[i][1],
+     Production_Request_Output:[pros[i]],Review_Status:"Pending Review",Auto_Publish_Enabled:false,Published_At:fault&&i===0?"now":null}})),
+   fanoutProductionRequestOutputsToContentItems:async(e,r,p,o)=>{assert.equal(o.onlyMissing,true);assert.equal(o.limit,2);assert.equal(o.recoveryReviewOnly,true);writes++;count+=2;return {routed_count:2,blocked_count:0};},
+   readCommittedPromotionFanout:async(e,r,p,n)=>({ok:count===n}),
+   finalizeProductionRequestPromotion:async(e,r,i,c,o)=>{assert.equal(o.skipDirectiveSync,true);assert.equal(o.recoveryReviewOnly,true);finalize++;return {requestRecord:{fields:{Request_Status:"Promoted"}}};},
+   enqueueStudioProductionJob:async(e,r,o)=>{assert.equal(o.resume,true);resumes++;return {accepted:true};},
+ });
+ await cron(env);
+ assert.equal(writes,0,"unreconciled claim cannot fan out");
+ parent.fields.Voiceover_Normalization_Details="recovered\n[runner-narration-v1] "+JSON.stringify(receipt);
+ fault=true;await cron(env);assert.equal(writes,0,"existing provider activity blocks repair");
+ fault=false;assert.equal((await cron(env)).after,4);assert.equal(writes,1);assert.equal(finalize,0);
+ assert.equal((await cron(env)).after,6);assert.equal(writes,2);assert.equal(finalize,0);
+ assert.equal((await cron(env)).status,"verified_fanout_resume_accepted");assert.equal(finalize,1);assert.equal(resumes,1);
+ await cron(env);assert.equal(finalize,1,"receipt prevents replay");assert.equal(writes,2);
+});
