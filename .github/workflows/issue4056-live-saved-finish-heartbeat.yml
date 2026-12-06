@@ -1,5 +1,9 @@
 name: Issue 4056 live saved-finish heartbeat
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4056-live-saved-finish-heartbeat.yml']
+  workflow_dispatch:
   workflow_run:
     workflows: ['Deploy Studio API Worker Production']
     types: [completed]
@@ -11,7 +15,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   observe:
-    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && contains(github.event.workflow_run.head_commit.message, '#4056')
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && (contains(github.event.workflow_run.head_commit.message, '#4056') || contains(github.event.workflow_run.head_commit.message, '/4056-'))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
