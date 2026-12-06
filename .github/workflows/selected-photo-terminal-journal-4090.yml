@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'services/remotion-renderer/keyed-terminal-lifecycle*.js'
+      - 'services/remotion-renderer/selected-photo-terminal-proof*.js'
       - 'services/remotion-renderer/render-server.js'
       - 'services/remotion-renderer/selected-photo-terminal-journal.js'
       - 'services/remotion-renderer/selected-photo-terminal-journal.test.js'
@@ -17,4 +18,4 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: node --check services/remotion-renderer/selected-photo-terminal-journal.js
-      - run: node --test services/remotion-renderer/keyed-terminal-lifecycle.test.js services/remotion-renderer/selected-photo-terminal-journal.test.js services/remotion-renderer/selected-photo-render-admission.test.js services/remotion-renderer/terminal-status-handoff.test.js
+      - run: node --test services/remotion-renderer/selected-photo-terminal-proof.test.js services/remotion-renderer/keyed-terminal-lifecycle.test.js services/remotion-renderer/selected-photo-terminal-journal.test.js services/remotion-renderer/selected-photo-render-admission.test.js services/remotion-renderer/terminal-status-handoff.test.js

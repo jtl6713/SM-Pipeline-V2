@@ -3,7 +3,7 @@
 const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const {createServer}=require('node:http');
-const {randomBytes,randomUUID}=require('node:crypto');
+const {randomBytes,randomUUID,createHash}=require('node:crypto');
 const fs=require('node:fs/promises');
 const path=require('node:path');
 const {setTimeout:sleep}=require('node:timers/promises');
@@ -46,6 +46,7 @@ async function main(){
   assert.equal((await request('/render',{compositionId:'ARM-SMOKE',artifactLifecycle:1})).status,503);
   assert.equal((await request('/admin/admission-fence',{action:'end',owner},token)).status,200);
   assert.equal(health.selectedPhotoTerminalJournalV1,true);
+  assert.equal(health.selectedPhotoTerminalProofV1,true);
   const claim=randomUUID();
   const body={compositionId:'ARM-SMOKE',artifactLifecycle:1,filename:'fixture.mp4'};
   const submitted=await request('/render',body,token,claim);
@@ -114,6 +115,13 @@ async function main(){
   assert.equal(restored.data.status,'completed');
   assert.equal(restored.data.filename,name);
   assert.equal(restored.data.privateTempChildExited,false);
+  const proofRoute='/internal/terminal-proof/'+id;
+  assert.equal((await request(proofRoute,undefined,undefined,claim)).status,403);
+  assert.equal((await request(proofRoute,undefined,token,randomUUID())).status,409);
+  const proof=await request(proofRoute,undefined,token,claim);
+  assert.equal(proof.status,200);
+  assert.deepEqual(proof.data,{ok:true,schema:'studio.selected-photo-terminal.1',claim_id:claim,
+    job_id:id,filename:name,status:'completed',artifact:{sha256:createHash('sha256').update(before).digest('hex'),size_bytes:before.length}});
   assert.equal(restored.data.renderUrl,submitted.data.renderUrl);
   const replay=await request('/render',body,token,claim);
   assert.equal(replay.status,200);
