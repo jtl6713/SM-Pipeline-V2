@@ -1,6 +1,6 @@
 # Heal remaining Home Past Due: FB Story 6967 + IG carousels 8306/10222.
 # Ops Speakeasy hard-caps commands at 8000 chars — send two compact scripts.
-# 2026-12-06: Miami settings via Invoke-WebRequest + per-name eq (fix Object[] IRM).
+# 2026-12-06: Miami settings via curl.exe + per-name eq (IWR NRE / IRM Object[]).
 name: Issue 4038 Past Due remain three
 on:
   push:

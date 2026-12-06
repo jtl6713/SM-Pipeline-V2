@@ -3,14 +3,17 @@ $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\se
 if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
 function E($n){$x=@(Get-Content -LiteralPath $ef|?{$_ -match ('^\s*'+[regex]::Escape($n)+'\s*=')}|Select -Last 1);if(-not $x){throw "missing_$n"};([string]$x -split '=',2)[1].Trim().Trim('"',[char]39)}
 $sb=(E 'SUPABASE_URL').TrimEnd('/');$k=E 'SUPABASE_SERVICE_ROLE_KEY'
-# Avoid Prefer on GETs — Speakeasy IRM previously returned a 1-row Object[] payload shape.
-$hg=@{apikey=$k;Authorization=('Bearer '+$k);Accept='application/json'}
 $hp=@{apikey=$k;Authorization=('Bearer '+$k);Accept='application/json';Prefer='return=representation';'Content-Type'='application/json'}
 function Bag($row){$b=@{};if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$b[$p.Name]=$p.Value}};$b}
 function Emit($obj){$j=(($obj|ConvertTo-Json -Compress -Depth 6)|Out-String).Trim();Write-Output ('HOME_FB6967='+$j)}
+# curl.exe avoids Speakeasy Invoke-WebRequest NRE and IRM 1-row Object[] payload quirk
 function SupaGet($path){
- $resp=Invoke-WebRequest -Uri ($sb+$path) -Headers $hg -TimeoutSec 30
- $data=$resp.Content|ConvertFrom-Json
+ $tmp=Join-Path $env:TEMP ('sb-'+[guid]::NewGuid().ToString('n')+'.json')
+ $code=curl.exe -sS --max-time 30 -o $tmp -w '%{http_code}' -H ('apikey: '+$k) -H ('Authorization: Bearer '+$k) -H 'Accept: application/json' ($sb+$path)
+ if([int]$code -lt 200 -or [int]$code -ge 300){throw ('supabase_get_'+$code+'_'+$path)}
+ $txt=[string](Get-Content -LiteralPath $tmp -Raw);Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+ if(-not $txt){return @()}
+ $data=$txt|ConvertFrom-Json
  if($null -eq $data){return @()}
  if($data -is [System.Array]){return @($data)}
  return @($data)
@@ -66,7 +69,7 @@ if(-not $media){$reason='missing_media'}elseif(-not $page -or -not $token){$reas
 if($verified){
  $bag.Platform_Post_ID=$evidence.post_id;if($evidence.url){$bag.Platform_Post_URL=$evidence.url}
  $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.FB_Publish_Status='Published';$bag.Auto_Publish_Enabled=$false
- $bag.Studio_Publish_Dispatch_Note='QA-AUTOVERIFY-RECOVERED: iwr miami settings exact media_id; no duplicate Graph send'
+ $bag.Studio_Publish_Dispatch_Note='QA-AUTOVERIFY-RECOVERED: curl miami settings exact media_id; no duplicate Graph send'
  $patch=@{publish_status='Published';output_status='Published';fb_publish_status='Published';auto_publish_enabled=$false;publish_retry_eligible=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}
  if($evidence.url){$patch.platform_post_url=$evidence.url}
  if($evidence.published_at){$patch.published_at=$evidence.published_at}else{$patch.published_at=(Get-Date).ToUniversalTime().ToString('o')}
