@@ -1,3 +1,4 @@
+2026-12-06 UTC — #4207 UI 0.6.1144-finished-upload-4207: Home finished-video upload byte progress, explicit persisted-source confirmation and exact-request destination status; protected Pages release/version checks required. No approval, scheduling, publishing or data mutation by this release.
 2026-12-06 UTC — UI 0.6.1140-compact-ideas: default collapsed 100-character Ideas descriptions with independent expansion, full asset brief on demand and unchanged action/status controls.
 2026-12-04 UTC — UI 0.6.1134-render-recovery: failed creative render retry, immediate click acknowledgment and current-revision progress. Preserve all approval and publish gates.
 2026-12-03 UTC — UI 0.6.1133-start-request-field: Start a request opens its prefilled field above the sticky footer so it can be typed in. Hard-refresh and confirm the footer says UI build 0.6.1133-start-request-field.
