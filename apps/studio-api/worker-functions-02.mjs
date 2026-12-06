@@ -11315,12 +11315,16 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
         !Boolean(f(row, "Platform_Output_Exists"))
         && !arrayOrEmpty(f(row, "Platform_Output")).some((id) => /^rec[A-Za-z0-9]+$/.test(String(id || ""))))
     : outputRows;
+  // Resume counts describe this attempt, not the entire destination set.
+  // Skipped links are provisional until the finalizer verifies all typed FKs.
+  const previously_linked_count = outputRows.length - candidates.length;
   const batch = batchLimit == null ? candidates : candidates.slice(0, batchLimit);
   const remaining = Math.max(0, candidates.length - batch.length);
   if (!batch.length) {
     return {
       enabled_output_count: outputRows.length,
       routed_count: 0,
+      previously_linked_count,
       blocked_count: 0,
       remaining: 0,
       work_items: [],
@@ -11508,7 +11512,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       }),
     }).catch(() => null);
   }
-  return {enabled_output_count:outputRows.length,routed_count:routed,blocked_count:blocked,remaining,work_items:workItems,single_parent_mode:true};
+  return {enabled_output_count:outputRows.length,routed_count:routed,previously_linked_count,blocked_count:blocked,remaining,work_items:workItems,single_parent_mode:true};
 }
 /*__STUDIO_WORKER_END:fanoutProductionRequestOutputsToContentItems__*/
 
@@ -11625,14 +11629,19 @@ export function assertProductionRequestFanoutComplete(outputFanout) {
   const blocked = Number(outputFanout?.blocked_count || 0);
   const remaining = Number(outputFanout?.remaining || 0);
   const already = outputFanout?.already === true;
+  const prior = Number(outputFanout?.previously_linked_count ?? (already ? enabled : 0));
 
   if (enabled < 1) {
     throw new HttpError(409, "Promotion created the Content Item, but there are no enabled outputs to route into the Platform Pipeline.");
   }
-  if (blocked > 0 || remaining > 0 || (!already && routed !== enabled)) {
+  // This is only attempt accounting. The mandatory committed readback below
+  // independently verifies every prior and newly routed destination.
+  if (!Number.isInteger(prior) || prior < 0 || prior > enabled ||
+      !Number.isInteger(routed) || routed < 0 || blocked > 0 || remaining > 0 ||
+      prior + routed !== enabled) {
     throw new HttpError(
       409,
-      `Platform Output routing is incomplete (${routed}/${enabled} routed, ${blocked} blocked, ${remaining} remaining). ${[...new Set((outputFanout?.work_items || []).flatMap(item => item.issues || []))].join(" ").slice(0,800)} Existing content is preserved; do not create a replacement request.`
+      `Platform Output routing is incomplete (${routed} newly routed + ${prior} previously linked / ${enabled}, ${blocked} blocked, ${remaining} remaining). ${[...new Set((outputFanout?.work_items || []).flatMap(item => item.issues || []))].join(" ").slice(0,800)} Existing content is preserved; do not create a replacement request.`
     );
   }
 }
