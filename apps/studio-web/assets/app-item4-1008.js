@@ -3778,7 +3778,7 @@
 
   function ideaAssignedAssetRows(idea) {
     const rows = new Map();
-    for (const id of ideaLibraryIdsFromIdea(idea)) {
+    for (const id of (candidateMediaUiAllowed(idea) ? (idea?.library_asset_ids || []) : ideaLibraryIdsFromIdea(idea))) {
       rows.set(id, { id, preview_path: `/api/media-assets/${encodeURIComponent(id)}/preview` });
     }
     for (const selected of Array.isArray(idea?.photo_match?.selected) ? idea.photo_match.selected : []) {
@@ -4106,8 +4106,8 @@
     }
     if (candidateMediaUiAllowed(idea) && watchPhotosButton) {
       watchPhotosButton.hidden = false;
-      watchPhotosButton.disabled = candidateMediaBusy;
-      watchPhotosButton.textContent = idea.candidate_media_watch?.enabled ? "Stop listening for photos" : "Listen for photos";
+      watchPhotosButton.disabled = candidateMediaBusy || idea.selected_vo_pending?.status === "queued";
+      watchPhotosButton.textContent = idea.selected_vo_pending?.status === "queued" ? "Photo listening suspended" : idea.candidate_media_watch?.enabled ? "Stop listening for photos" : "Listen for photos";
     }
     restoreIdeaLibraryPickerAfterDrawerUpdate(idea, pickerWasOpen ? {
       selected: preservedSelected,
@@ -4479,7 +4479,7 @@
   });
 
   $("watchIdeaPhotosButton")?.addEventListener("click", async () => {
-    if (!activeIdea?.id) return;
+    if (!activeIdea?.id || activeIdea.selected_vo_pending?.status === "queued") return;
     const button = $("watchIdeaPhotosButton");
     if (candidateMediaUiAllowed(activeIdea)) {
       const idea=activeIdea, enabled=!idea.candidate_media_watch?.enabled;
@@ -16627,7 +16627,7 @@ function timedScriptAssetLabel(asset, index) {
     if (button) {
       const candidate = candidateMediaUiAllowed(activeIdea);
       button.textContent = candidate ? "Save selection to Idea" : "Continue to Production";
-      button.disabled = candidate ? candidateMediaBusy || ideaLibrarySelected.size > 50 || samePlatformList([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
+      button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || samePlatformList([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
     }
     const selectNone = $("ideaLibrarySelectNone");
     if (selectNone) selectNone.checked = ideaLibrarySelected.size === 0;
@@ -17540,7 +17540,7 @@ function timedScriptAssetLabel(asset, index) {
   });
 
   async function saveCandidateMediaChange(idea,fields,message) {
-    if (candidateMediaBusy || ideaRowWatchInFlight.has(idea?.id) || !candidateMediaUiAllowed(idea)) return;
+    if (candidateMediaBusy || idea?.selected_vo_pending?.status === "queued" || ideaRowWatchInFlight.has(idea?.id) || !candidateMediaUiAllowed(idea)) return;
     const profile=selectedProfileId, profileId=idea.content_profile_links?.[0];
     candidateMediaBusy=true;
     syncIdeaLibraryContinue();
@@ -17552,7 +17552,7 @@ function timedScriptAssetLabel(asset, index) {
       updateIdeaDrawer(result.record); refreshIdeaListRow(result.record);
       setManageMessage(message,"success");
     } catch(error) { if (selectedProfileId===profile && activeIdea?.id===idea.id) setManageMessage(error.message || "Candidate save failed; reopen Manage to verify.","error-text"); }
-    finally { candidateMediaBusy=false; syncIdeaLibraryContinue(); if (candidateMediaUiAllowed(activeIdea) && $("watchIdeaPhotosButton")) $("watchIdeaPhotosButton").disabled=false; }
+    finally { candidateMediaBusy=false; syncIdeaLibraryContinue(); if (candidateMediaUiAllowed(activeIdea) && $("watchIdeaPhotosButton")) $("watchIdeaPhotosButton").disabled=activeIdea?.selected_vo_pending?.status === "queued"; }
   }
   $("ideaLibraryContinueButton")?.addEventListener("click", async () => {
     if (candidateMediaUiAllowed(activeIdea)) { await saveCandidateMediaChange(activeIdea,{candidate_media_selection:[...ideaLibrarySelected],expected_media_ids:activeIdea.library_asset_ids||[]},"Selection saved to Idea. Production mode and lifecycle unchanged."); return; }
