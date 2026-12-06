@@ -81,7 +81,7 @@ jobs:
             state=$(jq -r '.job.status // empty' /tmp/status.json)
             if [[ "$state" == ok || "$state" == failed ]]; then
               jq -r '.job.log // ""' /tmp/status.json | grep -E '^geneva_[a-zA-Z0-9_]+=[a-zA-Z0-9_]+$' || true
-              [[ "$state" == ok ]] && jq -e '.job.log|contains("geneva_existing_draft_requeued=PASS")' /tmp/status.json >/dev/null
+              [[ "$state" == ok ]] && jq -e '.job.log|contains("geneva_original_voice_resume=PASS")' /tmp/status.json >/dev/null
               exit $?
             fi
             sleep 4
