@@ -159,6 +159,11 @@ def test_keyed_http_is_local_no_redirects_no_proxy(monkeypatch):
     assert calls == []
     assert mod.RemotionClient(base).post_selected_photo_render({"fps": 30}, claim) == receipt
     assert calls == ["health", "post"]
+    assert mod.RemotionClient("https://render.chicagoshining.com").post_selected_photo_render({"fps": 30}, claim) == receipt
+    assert calls == ["health", "post", "health", "post"]
+    assert not mod.RemotionClient("https://render.chicagoshining.com.example.invalid").selected_photo_admission_ready()
+    assert not mod.RemotionClient("https://render.chicagoshining.com:444").selected_photo_admission_ready()
+    assert not mod.RemotionClient("https://render.chicagoshining.com/other").selected_photo_admission_ready()
     monkeypatch.setattr(housekeeping_config, "selected_photo_admission_token", lambda: None)
     assert not mod.RemotionClient(base).selected_photo_admission_ready()
-    assert calls == ["health", "post"]
+    assert calls == ["health", "post", "health", "post"]
