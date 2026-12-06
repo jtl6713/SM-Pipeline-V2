@@ -2079,3 +2079,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1142: guarded YouTube YT1+ reconcile + Supabase desk scans for ytp1/FB0/AP0C blank (2885/10944/11045/10906).
 
 2026-12-06 UTC — #4038 Worker 0.10.1143: flatten youtube_ytp1/FB0/AP0C desk filters (nested PostgREST or= failed closed); past-due-only YT1; AP1C/AP2C Supabase desk kinds; clear stale YT1 next-retry when CDN public (2885).
+
+2026-12-06 UTC — #4038 Worker 0.10.1144: fix YT1/FB0/AP0C/AP1C/AP2C desk filters to PostgREST column=op.value (1143 used column.op.value which PostgREST ignores); quote FB0/AP0C or= statuses (2885/10944/11045/10906/1076/8128).
