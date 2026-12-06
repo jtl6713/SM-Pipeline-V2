@@ -2088,3 +2088,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1146: extend calendar/soft-scratch Past Due MAE lookback to 90d so Home tips older than 72h (5378/2485/8926/8128) can rebook immediate and publish.
 
 2026-12-06 UTC — #4038 Worker 0.10.1147: AP4C/AP5C historical continuation; Parent Ready restore + DNP clear (1076); AP1C due-only desk + limit 4 (8926); scrub stale RESCUE_SKIP container_in_progress without remotes (2485).
+2026-12-06 UTC — #4090 protected Worker activation of merged #4127/#4128 d265a20e2093c95d699d51d475b3cdcb145c4a40. Seven and fourteen exact-head PR workflows successful. Exact atomic acceptance migration installed and verified service-role-only, SECURITY INVOKER, two-second lock timeout and rejected null input. Activate existing versioned Ready/Idea acceptance path and preserve all current release markers and production safeguards. No live fixture or final approval/publish claim.
