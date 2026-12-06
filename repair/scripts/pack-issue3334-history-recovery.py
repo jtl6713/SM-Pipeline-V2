@@ -23,6 +23,7 @@ command=r"""$ErrorActionPreference='Stop'
 $r='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
 $h=Invoke-RestMethod http://127.0.0.1:3350/health -TimeoutSec 15
 if (!$h.ok -or $h.recovery_read_only -or !$h.workload_governor_enabled -or $h.studio_write_source -ne 'supabase'){throw 'runner_health_gate_failed'}
+$env:PORT='3350'
 $env:PYTHONPATH=$r
 $env:PYTHONDONTWRITEBYTECODE='1'
 Set-Location $r
