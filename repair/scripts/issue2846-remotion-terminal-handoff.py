@@ -99,6 +99,40 @@ def archive_path(root):
 def load(path):
     need(path.is_file() and is_plain(path) and 0<path.stat().st_size<=MAX,"archive_file_unverified")
     return json.loads(path.read_bytes())
+def persist_snapshot(path,data,confirm):
+    raw=json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
+    need(len(raw)<=MAX,"archive_size")
+    if path.exists():
+        prior=load(path)
+        if prior!=data:
+            # The previous runtime restored this archive. Retain every old
+            # terminal status and physical byte proof before extending it.
+            # Changed canonical consumer references are checked by snapshot.
+            need(prior.get("schema")==1 and isinstance(prior.get("jobs"),list)
+                 and isinstance(prior.get("evidence"),list),"existing_archive_invalid")
+            jobs={x["jobId"]:x for x in data["jobs"]}
+            proofs={x["jobId"]:x["artifact"] for x in data["evidence"]}
+            need(all(jobs.get(x["jobId"])==x for x in prior["jobs"])
+                 and all(x["jobId"] in proofs and proofs[x["jobId"]]==x["artifact"]
+                         for x in prior["evidence"]),"existing_archive_conflict")
+            prior_raw=path.read_bytes()
+            backup=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(prior_raw).hexdigest()+".json")
+            if not backup.exists():
+                with backup.open("xb") as handle:
+                    handle.write(prior_raw); handle.flush(); os.fsync(handle.fileno())
+            need(backup.is_file() and is_plain(backup) and backup.read_bytes()==prior_raw
+                 and path.read_bytes()==prior_raw,"archive_backup_unverified")
+            stage=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(raw).hexdigest()+".pending")
+            with stage.open("xb") as handle:
+                handle.write(raw); handle.flush(); os.fsync(handle.fileno())
+            need(stage.read_bytes()==raw and confirm()==data
+                 and path.read_bytes()==prior_raw,"archive_rollover_unverified")
+            os.replace(stage,path)
+    else:
+        with path.open("xb") as handle:
+            handle.write(raw); handle.flush(); os.fsync(handle.fileno())
+    need(load(path)==data,"archive_readback_mismatch")
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("action",choices=("prepare","verify","readback"))
@@ -113,38 +147,7 @@ def main():
     version=TARGET if args.action=="readback" else PRIOR
     if args.action=="prepare":
         data=snapshot(root,runner,version)
-        raw=json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
-        need(len(raw)<=MAX,"archive_size")
-        if path.exists():
-            prior=load(path)
-            if prior!=data:
-                # The previous runtime restored this archive. Retain every old
-                # terminal status and physical byte proof before extending it.
-                # Changed canonical consumer references are checked by snapshot.
-                need(prior.get("schema")==1 and isinstance(prior.get("jobs"),list)
-                     and isinstance(prior.get("evidence"),list),"existing_archive_invalid")
-                jobs={x["jobId"]:x for x in data["jobs"]}
-                proofs={x["jobId"]:x["artifact"] for x in data["evidence"]}
-                need(all(jobs.get(x["jobId"])==x for x in prior["jobs"])
-                     and all(x["jobId"] in proofs and proofs[x["jobId"]]==x["artifact"]
-                             for x in prior["evidence"]),"existing_archive_conflict")
-                prior_raw=path.read_bytes()
-                backup=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(prior_raw).hexdigest()+".json")
-                if not backup.exists():
-                    with backup.open("xb") as handle:
-                        handle.write(prior_raw); handle.flush(); os.fsync(handle.fileno())
-                need(backup.is_file() and is_plain(backup) and backup.read_bytes()==prior_raw
-                     and path.read_bytes()==prior_raw,"archive_backup_unverified")
-                stage=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(raw).hexdigest()+".pending")
-                with stage.open("xb") as handle:
-                    handle.write(raw); handle.flush(); os.fsync(handle.fileno())
-                need(stage.read_bytes()==raw and snapshot(root,runner,version)==data
-                     and path.read_bytes()==prior_raw,"archive_rollover_unverified")
-                os.replace(stage,path)
-        else:
-            with path.open("xb") as handle:
-                handle.write(raw); handle.flush(); os.fsync(handle.fileno())
-        need(load(path)==data,"archive_readback_mismatch")
+        persist_snapshot(path,data,lambda: snapshot(root,runner,version))
     else:
         data=load(path)
         need(snapshot(root,runner,version)==data,"archive_snapshot_mismatch")
