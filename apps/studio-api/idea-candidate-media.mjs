@@ -212,7 +212,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
   const due = rows.filter(row=>{
     const watch = candidateWatchState(row.payload);
-    return watch.enabled && (!watch.last_scan_at || now-Date.parse(watch.last_scan_at)>=300000);
+    return row.payload?.Studio_Selected_VO_Pending?.status !== "queued" && watch.enabled && (!watch.last_scan_at || now-Date.parse(watch.last_scan_at)>=300000);
   }).slice(0,Math.min(2,Math.max(0,Number(limit)||0)));
   let scanned=0, errors=0;
   for(const row of due) {
