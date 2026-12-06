@@ -1,3 +1,4 @@
+import vm from "node:vm";
 import { readStudioWorkerSource } from "./worker-source-reader.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -347,7 +348,24 @@ test("Completed Video only records Publish Now success after a durable Airtable 
 test("Completed Video Home progress does not confuse staged approval with published release", () => {
   const browser = fs.readFileSync(path.join(here, "../studio-web/assets/app-item4-1008.js"), "utf8");
   assert.match(browser, /azFinishedGroupReleased = \/az-publish-now-released=/);
-  assert.match(browser, /azFinishedPublishMode\(\) === "immediate" && azFinishedGroupReleased/);
-  assert.match(browser, /return azFinishedPublishMode\(\) === "immediate" \? "group-release" : "queued"/);
+  assert.match(browser, /const released = \/az-publish-now-released=/);
+  const begin = browser.indexOf("  function azProgressStage(");
+  const finish = browser.indexOf("  async function pollAzFinishedProgress(", begin);
+  assert.ok(begin >= 0 && finish > begin);
+  const context = {
+    item4WorkspaceCompressionFailed: () => false,
+    item4WorkspaceNeedsCompression: () => false,
+    azVerifiedUpload: () => true,
+    outputHasLivePostUrl: () => false,
+  };
+  vm.runInNewContext(browser.slice(begin, finish), context);
+  const workspace = { assets_status: "Ready" };
+  const staged = [{ enabled: true, active: true, platform_output_links: ["recExample"], status: "Approved for Publishing" }];
+  assert.equal(context.azProgressStage(workspace, staged, "immediate", false), "group-release");
+  assert.equal(context.azProgressStage(workspace, staged, "immediate", true), "queued");
+  assert.equal(context.azProgressStage(workspace, staged, "approval", false), "cover/caption");
+  assert.notEqual(context.azDestinationStatus({studio_state:"Approved",publish_status:"Ready to Schedule"}), "Published");
+  assert.notEqual(context.azDestinationStatus({studio_state:"Published",publish_status:"Published"}), "Published");
+  assert.equal(context.azDestinationStatus({studio_state:"Published",publish_status:"Published",published_at:"2026-12-06"}), "Published");
   assert.match(browser, /No output dispatches until the complete Publish Now group is released/);
 });

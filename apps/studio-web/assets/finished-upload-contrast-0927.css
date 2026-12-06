@@ -30,3 +30,15 @@
 
 /* Keep the full panel title and radio labels visible on narrow screens. */
 @media (max-width:600px){#azFinishedDrop .az-publish-choices{padding:14px 12px;gap:10px}#azFinishedDrop .az-publish-choices > .az-publish-heading{font-size:1rem;line-height:1.4}#azFinishedDrop .az-publish-choice{gap:10px}#azFinishedDrop .az-publish-choice span{min-width:0;overflow-wrap:break-word}}
+
+/* #4207 — transfer and downstream progress; scoped to Home finished-video. */
+#azFinishedDrop #azFinishedMessage:not(:empty){color:#172a46!important;background:#f1f6ff!important;text-shadow:none!important}
+#azFinishedDrop #azFinishedMessage.error-text:not(:empty){color:#7f1d1d!important;background:#fff0ee!important}
+#azFinishedDrop #azFinishedProgress:not([hidden]){display:grid;gap:8px;padding:12px;margin:8px 0;background:#08172f;color:#f8fbff!important;border:1px solid #a5bce2;border-radius:12px;text-transform:none;min-width:0;overflow-wrap:anywhere}
+#azFinishedDrop #azFinishedProgress[hidden]{display:none!important}
+#azFinishedDrop .az-upload-status-line{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
+#azFinishedDrop #azFinishedUploadPercent{font-weight:700;color:#a7f3d0;line-height:1.4}
+#azFinishedDrop #azFinishedUploadBar{display:block;width:100%;height:14px;accent-color:#22c55e}
+#azFinishedDrop #azFinishedUploadBytes,#azFinishedDrop #azFinishedUploadLast{color:#c7d9f2;line-height:1.4}
+#azFinishedDrop #azFinishedDestinations{margin:0;padding-left:1.2em;color:#f8fbff}
+#azFinishedDrop #azFinishedDestinations:empty{display:none}

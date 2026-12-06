@@ -27,7 +27,11 @@ test("finished-video quick publish uploads before workspace refreshes", () => {
   const upload = start.indexOf("await uploadItem4Files(nextFiles");
   const outputRefresh = start.indexOf("await loadProductionRequestOutputs(created.record)");
   assert.ok(upload > 0 && outputRefresh > upload);
-  assert.match(start, /visibleError[\s\S]*The video did not finish uploading/);
+  const dedicated = start.slice(start.indexOf("populateProductionRequestForm(created.record, { reveal: false })"), start.indexOf("// Vibe uploads are the priority operation"));
+  assert.match(dedicated, /rememberAzProgressRequest\(created.record\?\.id\)/);
+  assert.match(dedicated, /const uploadResult = await uploadItem4Files\(nextFiles/);
+  assert.match(dedicated, /if \(!uploadResult\?\.ok \|\| !azUploadProgress\?\.verified\)\s*\{\s*throw new Error/);
+  assert.ok(dedicated.indexOf("throw new Error") < dedicated.indexOf("startAzFinishedProgressPolling()"));
 });
 
 test("every finished video uses resumable multipart upload", () => {
