@@ -48,7 +48,12 @@ def assert_source_receipt(request, output):
 def current_render_identity(client, output):
     source = source_receipt(output)
     saved = render_receipt(output)
+    lineage = output.get("_selected_photo_lineage") or {}
+    if lineage.get("request_uuid") and lineage.get("canonical_authority_verified") is not True:
+        raise SelectedPhotoJobConflict("canonical render request authority unavailable")
     if source is None and saved is None:
+        if lineage.get("canonical_versioned"):
+            raise SelectedPhotoJobConflict("canonical selected-photo output receipt missing")
         return None
     if not isinstance(source, dict) or (saved is not None and saved != source):
         raise SelectedPhotoJobConflict("selected-photo render receipt changed")
@@ -57,7 +62,6 @@ def current_render_identity(client, output):
         raise SelectedPhotoJobConflict("selected-photo render request missing")
     request = load_request(client, request_id)
     identity = request_render_identity(request)
-    lineage = output.get("_selected_photo_lineage") or {}
     request_uuid = (request.get("_selected_photo_acceptance") or {}).get("request_uuid")
     if (identity is None or identity != source or not request_uuid
             or lineage.get("request_uuid") != request_uuid
