@@ -27,7 +27,7 @@ function RendererGate($action){
 try{
   $before=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
-  if($before.ok -ne $true -or $before.version -ne '2026-12-02-3498-private-housekeeping-v1' -or $manifest.deployed_commit -ne '5e0981b28aeef2f8e60f947a9daa027e42808d2d' -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
+  if($before.ok -ne $true -or $before.version -ne '2026-12-04-2853-render-retry-v2' -or $manifest.deployed_commit -ne 'bdcee89a4a93136e7addf0e35d98637b55304eb8' -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
   $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
   if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
   $entered=$true
@@ -39,7 +39,7 @@ try{
   do{
     $w=Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
     $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
-    if($w.ok -ne $true -or $w.enabled -ne $true -or $w.smv1_maintenance_active -ne $true -or $h.ok -ne $true -or $h.version -ne '2026-12-02-3498-private-housekeeping-v1' -or $h.admissionFence.version -ne 1){throw 'drain_unverified'}
+    if($w.ok -ne $true -or $w.enabled -ne $true -or $w.smv1_maintenance_active -ne $true -or $h.ok -ne $true -or $h.version -ne '2026-12-04-2853-render-retry-v2' -or $h.admissionFence.version -ne 1){throw 'drain_unverified'}
     if($h.admissionFence.admissionClosed -ne $true){throw 'unexpected_admission_state'}
     $counts=@($w.active_jobs,$w.active_resource_slots.worker_heavy,$w.active_resource_slots.smv1_drain,$w.active_resource_slots.photo_group,$w.active_resource_slots.transfer,$w.active_resource_slots.ratio,$h.remotionActiveRenders,$h.remotionInFlightJobs,$h.remotionPreparingJobs,$h.remotionQueuedRenders,$h.admissionFence.activeAcceptedOperations)
     foreach($n in $counts){if(($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0){throw 'drain_counter_unverified'}}
@@ -59,16 +59,18 @@ try{
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $p=Invoke-RestMethod -Uri 'https://render.chicagoshining.com/health' -TimeoutSec 15
   foreach($x in @($h,$p)){
-    if($x.ok -ne $true -or $x.version -ne '2026-12-04-2853-render-retry-v2' -or $x.cleanup.artifactLifecycleV1 -ne $true -or $x.cleanup.privateRenderTempV1 -ne $true -or $x.cleanup.privateRenderTempEnabled -ne $true -or $x.cleanup.cleanupAuthorizationConfigured -ne $true -or $x.admissionFence.version -ne 1 -or $x.admissionFence.admissionClosed -ne $true -or $x.admissionFence.activeAcceptedOperations -ne 0){throw 'new_runtime_unverified'}
+    if($x.ok -ne $true -or $x.version -ne '2026-12-06-4090-render-admission-v1' -or $x.selectedPhotoAdmissionV1 -ne $true -or $x.cleanup.artifactLifecycleV1 -ne $true -or $x.cleanup.privateRenderTempV1 -ne $true -or $x.cleanup.privateRenderTempEnabled -ne $true -or $x.cleanup.cleanupAuthorizationConfigured -ne $true -or $x.admissionFence.version -ne 1 -or $x.admissionFence.admissionClosed -ne $true -or $x.admissionFence.activeAcceptedOperations -ne 0){throw 'new_runtime_unverified'}
   }
   $rendererEntered=$true
+  & python $HandoffScript readback --renderer $rendererRoot --runner $root
+  if($LASTEXITCODE -ne 0){throw 'independent_terminal_handoff_readback_failed'}
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
   if($manifest.deployed_commit -ne $Commit){throw 'exact_deploy_commit_unverified'}
   $rg=RendererGate 'end'
   if($rg.ok -ne $true -or $rg.admissionClosed -ne $false){throw 'new_renderer_gate_release_unverified'}
   $rendererEntered=$false
   Write-Output 'REMOTION2846_LOCAL_AUTH_GATE_PASS'
-  Write-Output ('REMOTION2846_DEPLOY_PASS='+(@{commit=$Commit;local=$true;public=$true;artifact_lifecycle=$true;admission_fence=$true;private_temp_enabled=$true;cleanup_auth=$true;historical_deleted=0}|ConvertTo-Json -Compress))
+  Write-Output ('REMOTION2846_DEPLOY_PASS='+(@{commit=$Commit;local=$true;public=$true;artifact_lifecycle=$true;admission_fence=$true;selected_photo_admission=$true;private_temp_enabled=$true;cleanup_auth=$true;historical_deleted=0}|ConvertTo-Json -Compress))
 }finally{
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$priorOwnerEnv,'Process')
   try{
