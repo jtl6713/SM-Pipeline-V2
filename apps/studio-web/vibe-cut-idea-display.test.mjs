@@ -82,7 +82,7 @@ test("creation sends exact source aspect, profile, and video configuration", () 
   assert.match(app, /Vibe Cut requires one source video/);
   assert.match(app, /function ideaIsVideoWorkflow/);
   assert.match(app, /const listeningForPhotos = !candidateMediaUiAllowed\(r\) && !videoRow && String\(r\?\.photo_wait_status \|\| ""\)\.trim\(\) === "Waiting";/);
-  assert.match(app, /const findImages = \(candidateMediaUiAllowed\(r\) \|\| listeningForPhotos\)/);
+  assert.match(app, /const findImages = r\.selected_vo_pending\?\.status !== "queued" && \(candidateMediaUiAllowed\(r\) \|\| listeningForPhotos\)/);
   assert.match(app, /ideaIsVideoWorkflow\(idea\) \?/);
   assert.match(app, /location_change_confirmed: Boolean\(primaryLocationUserEdited\)/);
 });
