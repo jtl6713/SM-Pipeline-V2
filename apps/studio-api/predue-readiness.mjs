@@ -1,4 +1,5 @@
 // #3159 preventive structural inventory, never publication authorization.
+import { appendPreDueWeedReasons } from "./predue-weed.mjs";
 const HOUR=3600000, LIMIT=600;
 export const PRE_DUE_KEY="studio/state/predue-readiness-v1/latest.json";
 const ms=v=>v==null||v===""?NaN:Date.parse(String(v));
@@ -43,6 +44,8 @@ export function classifyPreDue(row,at){
   const manual=String(row.manual_status||"").toLowerCase();
   if(row.platform==="TikTok"&&(manual==="required"||row.tiktok_draft_status))
     reasons.push("tiktok_handoff_reconciliation");
+  // #4038 weed arms: wrong FB/YT stage + TikTok typed handoff (schedule-only repair).
+  appendPreDueWeedReasons(row,reasons);
   const hours=(due-at)/HOUR;
   return {id:row.airtable_record_id,output:row.output_number,profile:row.content_profile_id,
     platform:row.platform,due:row.scheduled_post_date,window:hours<=2?"2h":hours<=24?"24h":"48h",reasons};
@@ -54,8 +57,14 @@ export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>f
   const fields=["airtable_record_id","output_number","content_profile_id","platform","platform_output_type","review_status",
     "output_status","do_not_publish","auto_publish_enabled","test_run_id","published_at","platform_post_url","publish_status",
     "scheduled_post_date","studio_scheduled_at","publish_hold_reason","selected_assets","render_clip_list","final_file_url",
-    "publish_asset_url","output_caption","tiktok_draft_status","dispatch_at:error_messages->>Studio_Publish_Dispatch_At",
-    "attempt_count:error_messages->>Publish_Attempt_Count","manual_status:error_messages->>Manual_Completion_Status"];
+    "publish_asset_url","output_caption","tiktok_draft_status","youtube_stage",
+    "dispatch_at:error_messages->>Studio_Publish_Dispatch_At",
+    "attempt_count:error_messages->>Publish_Attempt_Count","manual_status:error_messages->>Manual_Completion_Status",
+    "fb_slideshow_status:error_messages->>FB_Slideshow_Status",
+    "youtube_video_id:error_messages->>YouTube_Video_ID",
+    "youtube_upload_job_id:error_messages->>YouTube_Upload_Job_ID",
+    "tiktok_email_sent_at:error_messages->>TikTok_Draft_Email_Sent_At",
+    "tiktok_draft_publish_id:error_messages->>TikTok_Draft_Publish_ID"];
   const query=new URLSearchParams({select:fields.join(","),review_status:"eq.Approved",output_status:"eq.Approved for Publishing",
     do_not_publish:"eq.false",auto_publish_enabled:"eq.true",test_run_id:"is.null",published_at:"is.null",
     publish_status:"not.in.(Published,Failed)",scheduled_post_date:"gt."+new Date(at).toISOString(),

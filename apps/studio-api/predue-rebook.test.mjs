@@ -223,7 +223,7 @@ test("ticket-only 2h risks post desk_incident and do not mutate schedules", asyn
     healthy: () => true,
     readiness: {
       status: "structural_scan_only",
-      items: [item({ reasons: ["missing_gallery_manifest"] })],
+      items: [item({ reasons: ["missing_video_pointer"] })],
     },
     rest: async () => { writes += 1; return []; },
     read: async () => null,

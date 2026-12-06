@@ -1,0 +1,242 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { classifyPreDue } from "./predue-readiness.mjs";
+import {
+  PRE_DUE_WEED_REASONS,
+  PREDUE_WEED_LIMIT,
+  PREDUE_WEED_RECEIPT,
+  appendPreDueWeedReasons,
+  predueClipUrlsFromBag,
+  preDueWeedEligible,
+  preDueWeedRepairable,
+  buildPreDueWeedPatch,
+  runPreDueWeedRepair,
+  preDueWeedCommittedIds,
+} from "./predue-weed.mjs";
+import { PRE_DUE_TICKET_REASONS } from "./predue-rebook.mjs";
+
+const NOW = Date.parse("2026-12-06T20:00:00.000Z");
+const DUE = new Date(NOW + 60 * 60 * 1000).toISOString();
+const DUE_24 = new Date(NOW + 12 * 60 * 60 * 1000).toISOString();
+const OUTPUT = "recWeedFbStage001"; // rec + 14
+const OUTPUT2 = "recWeedFbStage002";
+const ROW_UUID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const PROFILE = "recProfile0000001";
+
+function baseRow(overrides = {}) {
+  return {
+    airtable_record_id: OUTPUT,
+    output_number: 9101,
+    content_profile_id: PROFILE,
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    review_status: "Approved",
+    output_status: "Approved for Publishing",
+    do_not_publish: false,
+    auto_publish_enabled: true,
+    publish_status: "Ready to Publish",
+    scheduled_post_date: DUE,
+    studio_scheduled_at: DUE,
+    final_file_url: "https://cdn.example/video.mp4",
+    output_caption: "caption",
+    ...overrides,
+  };
+}
+
+function item(overrides = {}) {
+  return {
+    id: OUTPUT,
+    output: 9101,
+    profile: PROFILE,
+    platform: "Facebook",
+    due: DUE,
+    window: "2h",
+    reasons: ["wrong_fb_video_stage"],
+    ...overrides,
+  };
+}
+
+function entry({ platform = "Facebook", type = "Facebook Reel", bag = {}, row = {} } = {}) {
+  const factory = { request_id: "factory-1", approval_actor_record_id: "recActor000000001", scheduled_for: DUE };
+  return {
+    profileId: PROFILE,
+    profileTimeZone: "America/Chicago",
+    row: {
+      id: ROW_UUID,
+      airtable_record_id: OUTPUT,
+      updated_at: "2026-12-06T19:00:00.000Z",
+      platform,
+      platform_output_type: type,
+      scheduled_post_date: DUE,
+      studio_scheduled_at: DUE,
+      publish_method: "Automated",
+      review_status: "Approved",
+      output_status: "Approved for Publishing",
+      do_not_publish: false,
+      auto_publish_enabled: true,
+      published_at: null,
+      platform_post_url: null,
+      publish_hold_reason: null,
+      publish_status: "Ready to Publish",
+      final_file_url: "https://cdn.example/video.mp4",
+      publish_asset_url: "https://cdn.example/video.mp4",
+      selected_assets: null,
+      error_messages: { SM_Factory_Supabase_Approval_Receipt: factory, ...bag },
+      ...row,
+    },
+    record: { fields: { SM_Factory_Supabase_Approval_Receipt: factory } },
+  };
+}
+
+test("weed reason constants and ticket handoff", () => {
+  assert.deepEqual([...PRE_DUE_WEED_REASONS], [
+    "wrong_fb_video_stage", "wrong_yt_stage", "missing_gallery_manifest", "tiktok_handoff_typed_status",
+  ]);
+  assert.equal(PREDUE_WEED_LIMIT, 6);
+  assert.equal(PRE_DUE_TICKET_REASONS.includes("missing_gallery_manifest"), false);
+  assert.equal(PRE_DUE_TICKET_REASONS.includes("wrong_fb_video_stage"), false);
+});
+
+test("classifyPreDue flags wrong FB/YT stage and TikTok typed handoff", () => {
+  const fb = classifyPreDue(baseRow({
+    platform: "Facebook",
+    platform_output_type: "Facebook Reel",
+    fb_slideshow_status: "Ready to Render",
+  }), NOW);
+  assert.ok(fb.reasons.includes("wrong_fb_video_stage"));
+
+  const yt = classifyPreDue(baseRow({
+    platform: "YouTube",
+    platform_output_type: "YouTube Short",
+    youtube_stage: "YT2",
+    youtube_video_id: "",
+    youtube_upload_job_id: "",
+  }), NOW);
+  assert.ok(yt.reasons.includes("wrong_yt_stage"));
+
+  const ytOk = classifyPreDue(baseRow({
+    platform: "YouTube",
+    platform_output_type: "YouTube Short",
+    youtube_stage: "YT2",
+    youtube_video_id: "abc123",
+  }), NOW);
+  assert.equal(ytOk.reasons.includes("wrong_yt_stage"), false);
+
+  const tt = classifyPreDue(baseRow({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    tiktok_draft_status: "",
+    tiktok_email_sent_at: "2026-12-06T12:00:00Z",
+    tiktok_draft_publish_id: "v_inbox_url~1",
+  }), NOW);
+  assert.ok(tt.reasons.includes("tiktok_handoff_typed_status"));
+});
+
+test("appendPreDueWeedReasons is idempotent for gallery (classify owns missing_gallery_manifest)", () => {
+  const reasons = ["missing_gallery_manifest"];
+  appendPreDueWeedReasons(baseRow({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    selected_assets: null,
+    render_clip_list: null,
+    final_file_url: null,
+  }), reasons);
+  assert.deepEqual(reasons, ["missing_gallery_manifest"]);
+});
+
+test("clip URL bag rebuild helper", () => {
+  const clips = predueClipUrlsFromBag({
+    Selected_Clip_1_URL: "https://a/1.jpg",
+    Selected_Clip_2_URL: "https://a/2.jpg",
+    Selected_Clip_2_Media_Asset_ID: "recMedia000000001",
+  });
+  assert.equal(clips.length, 2);
+  assert.equal(clips[1].media_asset_record_id, "recMedia000000001");
+});
+
+test("weed eligible across 48h window; repair gates measured", () => {
+  assert.equal(preDueWeedEligible(item(), NOW), true);
+  assert.equal(preDueWeedEligible(item({ window: "48h", due: DUE_24 }), NOW), true);
+  assert.equal(preDueWeedEligible(item({ reasons: ["approved_caption_missing"] }), NOW), false);
+
+  const fbGate = preDueWeedRepairable(entry({ bag: { FB_Slideshow_Status: "" } }), item(), NOW);
+  assert.equal(fbGate.ok, true);
+  assert.deepEqual(fbGate.actions, ["stamp_fb_video_ready"]);
+
+  const ytItem = item({ reasons: ["wrong_yt_stage"], platform: "YouTube" });
+  const ytGate = preDueWeedRepairable(entry({
+    platform: "YouTube", type: "YouTube Short",
+    bag: {}, row: { youtube_stage: "YT1" },
+  }), ytItem, NOW);
+  assert.equal(ytGate.ok, true);
+  assert.deepEqual(ytGate.actions, ["clear_yt_wrong_stage"]);
+
+  const galItem = item({ reasons: ["missing_gallery_manifest"], platform: "Instagram" });
+  const galGate = preDueWeedRepairable(entry({
+    platform: "Instagram", type: "Instagram Carousel",
+    bag: { Selected_Clip_1_URL: "https://a/1.jpg", Selected_Clip_2_URL: "https://a/2.jpg" },
+  }), galItem, NOW);
+  assert.equal(galGate.ok, true);
+
+  const galFail = preDueWeedRepairable(entry({
+    platform: "Instagram", type: "Instagram Carousel", bag: {},
+  }), galItem, NOW);
+  assert.equal(galFail.ok, false);
+  assert.equal(galFail.reason, "gallery_clip_urls_insufficient");
+});
+
+test("weed patches are schedule-only with durable receipt", () => {
+  const built = buildPreDueWeedPatch(entry({ bag: { FB_Slideshow_Status: "Ready to Render" } }), item(), NOW);
+  assert.equal(built.body.error_messages.FB_Slideshow_Status, "Video Ready");
+  assert.equal(built.body.error_messages[PREDUE_WEED_RECEIPT].owner_directive, "issue_4038_predue_weed");
+  assert.equal(Object.hasOwn(built.body, "publish_status"), false);
+});
+
+test("runPreDueWeedRepair caps writes and never claims provider calls", async () => {
+  let patches = 0;
+  const readiness = {
+    status: "structural_scan_only",
+    items: [item(), item({ id: OUTPUT2, due: new Date(NOW + 90 * 60 * 1000).toISOString() })],
+  };
+  const env = { STUDIO_MEDIA: { get: async () => null, put: async () => true } };
+  const out = await runPreDueWeedRepair(env, {
+    readiness,
+    now: () => NOW,
+    healthy: () => true,
+    sourceOk: () => true,
+    loadDeskSent: async () => ({ fingerprints: {} }),
+    ticket: async () => ({ ok: true }),
+    ticketBlocked: async () => ({ ok: true }),
+    lock: async (_id, fn) => fn(),
+    read: async (id) => {
+      const e = entry({ bag: { FB_Slideshow_Status: "" } });
+      e.row.airtable_record_id = id;
+      return e;
+    },
+    rest: async (_q, options) => {
+      if (options?.method === "PATCH") {
+        patches += 1;
+        return [{ ...entry().row, error_messages: { FB_Slideshow_Status: "Video Ready" } }];
+      }
+      return [];
+    },
+  });
+  assert.equal(out.status, "repaired");
+  assert.equal(out.provider_calls, 0);
+  assert.ok(out.weeds >= 1);
+  assert.ok(patches >= 1);
+  assert.deepEqual(preDueWeedCommittedIds(out), out.repaired.map((r) => r.output_record_id));
+});
+
+test("worker lease wires weed before clock rebook and forbids provider owners", () => {
+  const w = readFileSync(new URL("worker.js", import.meta.url), "utf8");
+  const block = w.split("// #3159 preventive readiness inventory")[1].split("const qualityLanes")[0];
+  assert.match(block, /runPreDueWeedRepair/);
+  assert.match(block, /runPreDueClockRebook/);
+  const weedAt = block.indexOf("runPreDueWeedRepair");
+  const clockAt = block.indexOf("runPreDueClockRebook");
+  assert.ok(weedAt > 0 && clockAt > weedAt);
+  assert.doesNotMatch(block, /studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron/);
+  assert.match(w, /0\.10\.1154-predue-weed/);
+});
