@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  selectedVoCandidate, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches,
+  selectedVoCandidate, selectedVoAcceptedMarker, selectedVoReady, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches,
   selectedVoSceneIdsMatch, selectedVoManifestMatches,
 } from "./selected-voiceover-intake.mjs";
 
@@ -91,5 +91,20 @@ test("automatic claim requires exact canonical actor, request and media acceptan
   const producer = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
   assert.match(producer, /selectedVoAcceptedMarker\(idea.fields, notes, requestRecord.id\)/);
   assert.match(producer, /selected_vo_acceptance_unverified/);
-  assert.match(producer, /selectedVoAcceptedMarker\(canonical.fields, f\(current, "Production_Notes"\), current.id\)/);
+  assert.match(producer, /selectedVoReady\(canonical, current, timedScriptFromNotes/);
+});
+
+test("worker readiness rejects incomplete or changed prepared manifests", () => {
+  const requestId = "rec12345678901234";
+  const idea = {fields: {...fields, Candidate_Status: "Approved", Studio_Selected_VO_Receipt: {
+    schema: "studio.selected-vo.1", request_id: requestId, actor_id: "rec00000000000099",
+    selected_ids: ids, accepted_at: "2026-12-05T23:00:00Z",
+  }}};
+  const request = {id: requestId, fields: {Production_Notes: selectedVoMarker(ids)}};
+  const timeline = {segments: ids.map(asset_id => ({asset_id}))};
+  const manifest = ids.map(media_asset_record_id => ({media_asset_record_id, google_drive_file_id: "drive", media_kind: "photo"}));
+  assert.equal(selectedVoReady(idea, request, timeline, manifest), true);
+  assert.equal(selectedVoReady(idea, request, timeline, manifest.slice(1)), false);
+  assert.equal(selectedVoReady(idea, request, null, manifest), false);
+  assert.equal(selectedVoReady(idea, {...request, id: ids[0]}, timeline, manifest), false);
 });
