@@ -14684,6 +14684,9 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
           !selectedVoManifestMatches(item4AssetManifest(draft), timeline.segments.map(segment => segment.asset_id))))
         throw new HttpError(409, "Accepted voiceover media requires reconciliation. No duplicate was created.");
       if (!alreadyAccepted) {
+        if (orderedSelection && (!selectedVoIntentMatches(initial.row.payload[SELECTED_VO_PENDING],authorization,ids,recordId,profileId) ||
+            initial.row.payload[SELECTED_VO_PENDING]?.selection_revision !== selectionRevision))
+          throw new HttpError(409, "Selected-photo revision changed before narration.");
         const catalog = [];
         for (const id of ids) {
           const asset = await selectedVoCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, id);
@@ -14774,7 +14777,10 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         await assertLease();
         const latest = await readCurrent();
         if (!selectedVoCandidate(latest.current.fields)) throw new HttpError(409, "Idea state changed; automatic acceptance stopped.");
-        exactSelectedVoIds(latest.current.fields, ids);
+        const latestIds = exactSelectedVoIds(latest.current.fields, ids);
+        if (orderedSelection && (!selectedVoIntentMatches(latest.row.payload[SELECTED_VO_PENDING],authorization,latestIds,recordId,profileId) ||
+            latest.row.payload[SELECTED_VO_PENDING]?.selection_revision !== selectionRevision))
+          throw new HttpError(409, "Selected-photo revision changed before acceptance.");
         if (pendingIntentId && (latest.row.payload[SELECTED_VO_PENDING]?.id!==pendingIntentId ||
             !selectedVoIntentMatches(latest.row.payload[SELECTED_VO_PENDING],authorization,ids,recordId,profileId)))
           throw new HttpError(409,"The queued selected-photo request changed before acceptance.");
