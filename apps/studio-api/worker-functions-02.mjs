@@ -1,4 +1,5 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
+import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -14803,7 +14804,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
                 throw new HttpError(503,"Selected-photo checkpoint save was not confirmed.");
               }
             },
-            beforeCommit: async (latest,assets,existingAll) => {
+            commit: async (latest,assets,existingAll) => {
               const checked=await guard();
               if (latest.id!==requestId || firstLinkedRecordId(f(latest,"Idea_Candidate"))!==recordId ||
                   !["Draft","Ready"].includes(String(f(latest,"Request_Status")||"")) ||
@@ -14812,6 +14813,17 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
                   !selectedVoPreparationEqual(existingAll,snapshotManifest) ||
                   !selectedVoPreparationEqual(checked.assets,assets) || !selectedVoManifestMatches(assets,ids))
                 throw new HttpError(409,"Selected-photo draft or completed receipts changed before manifest commit.");
+              await commitSelectedPhotoManifest(env,selectedVoRest,{
+                requestId,ideaId:recordId,profileUuid,notes:snapshotNotes,
+                previousAssets:snapshotManifest,assets,checked,
+                refresh:guard,assertLease,
+              });
+              const saved=await loadAuthorizedProductionRequest(env,requestId,authorization);
+              if (!selectedVoPreparationEqual(item4AssetManifest(saved),assets) ||
+                  String(f(saved,"Production_Notes")||"")!==snapshotNotes ||
+                  f(saved,"Studio_Master_Asset_Status")!=="Ready")
+                throw new HttpError(409,"Selected-photo manifest readback could not be verified.");
+              return saved;
             }};
         })() : null;
         if (!selectedVoManifestMatches(item4AssetManifest(draft), sceneIds)) {
