@@ -361,3 +361,42 @@ def test_silent_scene_is_not_sent_to_loudness_normalizer(monkeypatch):
         normalize_segment=fake_normalize,
     )
     assert calls == [1, 3]
+
+
+
+def test_fractional_measured_scene_timeline_hash_survives_request_roundtrip():
+    """The P2 identity before writing must match the exact persisted directive."""
+    from p2.narration_provenance import timeline_hash
+    from studio_produce.timed_script import (
+        build_timeline, normalize_timeline, notes_with_timed_script, timed_script_from_request,
+    )
+
+    # Six measured scenes with sub-millisecond boundaries (Geneva failure shape).
+    # The original calculation independently rounded each raw duration; scene 2
+    # then had a different duration after its rounded boundaries were reread.
+    raw = build_timeline([
+        {
+            "start_seconds": i * 6,
+            "end_seconds": (i + 1) * 6,
+            "voiceover_text": f"Scene {i + 1}",
+            "asset_id": "rec" + str(i + 1).zfill(14),
+        }
+        for i in range(6)
+    ])
+    measured = apply_measured_durations(raw, [6.1304, 5.1074, 4.5514, 4.3184, 4.7374, 5.248])
+    assert measured["duration_seconds"] == 30.093
+    assert measured["segments"][1]["duration_seconds"] == 5.108
+    assert measured["segments"][1]["measured_voiceover_seconds"] == 5.107
+    marker = "[selected-vo-intake.1] " + ",".join(s["asset_id"] for s in raw["segments"])
+    notes = notes_with_timed_script("origin=prepare-to-review\n" + marker, measured)
+    assert marker in notes
+    readback = timed_script_from_request({"fields": {"Production_Notes": notes}})
+    assert readback == measured == normalize_timeline(measured)
+    assert timeline_hash(readback) == timeline_hash(measured)
+    # Exact identity still rejects real narration/asset changes.
+    changed = {**readback, "segments": [dict(s) for s in readback["segments"]]}
+    changed["segments"][0]["voiceover_text"] = "Different narration"
+    assert timeline_hash(changed) != timeline_hash(measured)
+    changed["segments"][0]["voiceover_text"] = readback["segments"][0]["voiceover_text"]
+    changed["segments"][0]["asset_id"] = "rec" + "9" * 14
+    assert timeline_hash(changed) != timeline_hash(measured)
