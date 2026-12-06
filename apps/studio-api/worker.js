@@ -108,6 +108,7 @@ import {
   studioAirtableEgressWindow,
 } from "./profile-summary-controller.mjs";
 import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-home-heal.mjs";
+import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 export { StudioProfileSummary } from "./profile-summary-do.mjs";
 /**
  * The handoff adapter shares the same output approval lease as Factory.
@@ -1489,7 +1490,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1146-pastdue-mae-lookback",
+          version: "0.10.1147-ap4c-parent-ready",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4943,7 +4944,9 @@ export default {
         // dispatched FB Reels stayed Past Due while fresh-video used the minute path.
         if (!windowsOutageState().active && !recoverySupabaseCircuitOpen()
             && studioWriteSource(env) === "supabase") {
-          ctx.waitUntil(studioReconcileInstagramCarousels(env, { limit: 2 })
+          // #4038 1147: bump limit 2→4 so due Assets Ready / Parent Ready tips
+          // (8926/1076) are not starved behind older Assets Ready desk rows.
+          ctx.waitUntil(studioReconcileInstagramCarousels(env, { limit: 4 })
             .then((results) => console.info("3159 guarded carousel reconcile", JSON.stringify({
               checked: results.length,
               by_stage: results.reduce((acc, row) => {
@@ -4954,6 +4957,11 @@ export default {
               results,
             })))
             .catch((error) => console.warn("3159 guarded carousel reconcile failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealIgCarouselParentReadyRestore(env, { limit: 4 })
+            .then((result) => console.info("3159 guarded IG parent-ready restore",
+              JSON.stringify(result)))
+            .catch((error) => console.warn("3159 guarded IG parent-ready restore failed",
               String(error?.message || error))));
           ctx.waitUntil(studioReconcileFacebookPhotos(env, { limit: 2 })
             .then((results) => console.info("3159 guarded facebook photo reconcile", JSON.stringify({

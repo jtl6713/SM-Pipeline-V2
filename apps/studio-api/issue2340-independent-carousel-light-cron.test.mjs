@@ -17,8 +17,10 @@ test("#2340 / #4038 carousel reconcile runs on guarded minute path (legacy light
   assert.ok(guardedCarousel > guardedReturn && guardedCarousel < worker.indexOf("\n      return;\n    }\n    // #2853"),
     "guarded carousel must run before the guarded scheduler return");
   const index = invocations[0].index;
-  assert.match(worker.slice(Math.max(0, index - 200), index + 160),
-    /studioWriteSource\(env\) === "supabase"[\s\S]*ctx\.waitUntil\(studioReconcileInstagramCarousels\(env, \{ limit: 2 \}\)/);
+  assert.match(worker.slice(Math.max(0, index - 280), index + 200),
+    /studioWriteSource\(env\) === "supabase"[\s\S]*ctx\.waitUntil\(studioReconcileInstagramCarousels\(env, \{ limit: 4 \}\)/);
+  assert.match(worker, /studioHealIgCarouselParentReadyRestore\(env, \{ limit: 4 \}\)/);
+  assert.match(worker, /3159 guarded IG parent-ready restore/);
   assert.match(worker, /3159 guarded facebook photo reconcile/);
   assert.match(worker, /3159 guarded youtube publish reconcile/);
   assert.match(worker, /3159 guarded FBS4 existing-video/);

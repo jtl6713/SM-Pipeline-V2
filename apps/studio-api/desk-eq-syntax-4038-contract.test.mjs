@@ -55,6 +55,7 @@ test("instagram_ap1c_ready and ap2c_ready use column=eq form", () => {
   assertColumnEqForm(ap1c, "instagram_ap1c_ready");
   assertColumnEqForm(ap2c, "instagram_ap2c_ready");
   assert.match(ap1c, /ig_carousel_status=eq\.Assets%20Ready/);
+  assert.match(ap1c, /scheduled_post_date=lte\.now\(\)/);
   assert.match(ap2c, /ig_carousel_status=eq\.Children%20Processing/);
 });
 

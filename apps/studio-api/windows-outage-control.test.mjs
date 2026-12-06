@@ -88,7 +88,8 @@ test("stage two restores staggered render and read-only Quality work without pub
   // #4038: bounded AP0C–AP5C / FB0–FB3 / FBS4 reconcile is required inside the
   // guarded minute path — the legacy light/heavy owner is unreachable while
   // guarded returns (carousels, FB photo sets, already-dispatched FB Reels).
-  assert.match(stage,/studioReconcileInstagramCarousels\(env, \{ limit: 2 \}\)/);
+  assert.match(stage,/studioReconcileInstagramCarousels\(env, \{ limit: 4 \}\)/);
+  assert.match(stage,/studioHealIgCarouselParentReadyRestore\(env, \{ limit: 4 \}\)/);
   assert.match(stage,/studioReconcileFacebookPhotos\(env, \{ limit: 2 \}\)/);
   assert.match(stage,/studioReconcileFacebookReelFinalizes\(env, \{ limit: 3 \}\)/);
   assert.match(stage,/studioHealIgCarouselChildPollFailure\(env, \{ limit: 4 \}\)/);

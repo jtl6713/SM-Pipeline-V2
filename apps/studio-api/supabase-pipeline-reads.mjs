@@ -4071,8 +4071,11 @@ export function deskHealOutputFilter(kind, options = {}) {
       + `&or=(ig_carousel_status.is.null,ig_carousel_status.eq.,${statuses},${retry})`;
   }
   if (kind === "instagram_ap1c_ready") {
+    // Due-only: future Assets Ready must not starve Past Due AP1C (NYC 8926)
+    // behind the guarded limit=2/4 oldest-first desk scan.
     return `${quiet}&platform=eq.Instagram&published_at=is.null&platform_post_url=is.null`
-      + `&ig_carousel_status=eq.${encodeDeskFilterValue("Assets Ready")}`;
+      + `&ig_carousel_status=eq.${encodeDeskFilterValue("Assets Ready")}`
+      + `&scheduled_post_date=lte.now()`;
   }
   if (kind === "instagram_ap2c_ready") {
     return `${quiet}&platform=eq.Instagram&published_at=is.null`
