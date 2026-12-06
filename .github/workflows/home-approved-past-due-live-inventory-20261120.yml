@@ -57,24 +57,37 @@ jobs:
                   return {http:0, data:{_fetch_error:String(error?.message||error)}};
                 }
               };
-              // Overview first. Tip dump uses triage max_pages=1 (Worker ≥1149).
+              // Overview first. Tip IDs from Pipeline drill-down (same Home
+              // classifier). Admin triage needs tenant_admin and 1101s here.
               const overview = await read("/api/profiles/overview");
               const health = await read("/api/health");
-              const triage = await read("/api/admin/approved-past-due/triage?limit=40&max_pages=1");
               const records = Array.isArray(overview.data.records)?overview.data.records:[];
               const r=records.map(x=>({
                 id:x.id,city:x.city_label||x.name,
                 past_due:x.approved_past_due,missing_date:x.approved_missing_date,
                 future:x.approved_future,read_source:x.read_source||null
               }));
-              const tips=Array.isArray(triage.data?.items)?triage.data.items.map(t=>({
-                record_id:t.record_id,output_id:t.output_id,platform:t.platform,
-                output_type:t.output_type,publish_status:t.publish_status,
-                scheduled_at:t.scheduled_at,attempts:t.attempts,
-                action_group:t.action_group,first_publish_gate_reason:t.first_publish_gate_reason,
-                evidence_state:t.evidence_state,hold_active:t.hold_active,
-                retry_eligible:t.retry_eligible,auto_publish_enabled:t.auto_publish_enabled,
-              })):[];
+              const tips=[];
+              const drill=[];
+              for (const row of r) {
+                if (!row.id) continue;
+                const page = await read("/api/outputs?mode=approved_past_due&profile="+encodeURIComponent(row.id));
+                drill.push({city:row.city,profile:row.id,http:page.http,ok:page.data?.ok===true,count:Array.isArray(page.data?.records)?page.data.records.length:0,err:page.data?._fetch_error||null});
+                for (const t of (Array.isArray(page.data?.records)?page.data.records:[])) {
+                  tips.push({
+                    record_id:t.id||t.record_id||null,
+                    output_id:t.output_id||t.output_number||null,
+                    city:row.city,
+                    platform:t.platform||null,
+                    output_type:t.platform_output_type||t.output_type||null,
+                    publish_status:t.publish_status||null,
+                    scheduled_at:t.scheduled_post_date||t.scheduled_at||null,
+                    attempts:t.publish_attempt_count||t.attempts||null,
+                    action_group:t.home_exception_kind||"approved_past_due",
+                    first_publish_gate_reason:t.first_publish_gate_reason||t.publish_error_stage||null,
+                  });
+                }
+              }
               return Response.json({
                 ok:overview.http===200&&overview.data.ok===true&&r.length===4,
                 overview_http:overview.http,overview_cached:overview.data.cached,
@@ -86,11 +99,11 @@ jobs:
                 health_http:health.http,
                 records:r,
                 home_total:r.reduce((n,x)=>n+Number(x.past_due||0),0),
-                triage_http:triage.http,
-                triage_ok:triage.data?.status==="ok"||triage.data?.ok===true,
-                triage_total:triage.data?.total??tips.length,
+                triage_http:drill.every(d=>d.http===200)?200:drill.find(d=>d.http!==200)?.http||0,
+                triage_ok:drill.length===4&&drill.every(d=>d.ok===true),
+                triage_total:tips.length,
                 tips,
-                triage_keys:Object.keys(triage.data||{}).slice(0,20),
+                triage_keys:drill,
                 strictly_readonly:true
               },{status:overview.http===200&&r.length===4?200:409});
             }
@@ -116,5 +129,5 @@ jobs:
           done
           jq -c '{ok,overview_http,overview_cached,overview_stale,overview_snapshot,overview_read_source,snapshot_at,snapshot_generation,worker_version,health_http,records,home_total,triage_http,triage_ok,triage_total,tips,triage_keys,strictly_readonly}' /tmp/result.json || true
           echo "PAST_DUE_TIP_LINES"
-          jq -r '.tips[]? | [.output_id,.record_id,.platform,.output_type,.publish_status,.scheduled_at,.action_group,.first_publish_gate_reason,.attempts] | @tsv' /tmp/result.json || true
+          jq -r '.tips[]? | [.output_id,.record_id,.city,.platform,.output_type,.publish_status,.scheduled_at,.action_group,.first_publish_gate_reason,.attempts] | @tsv' /tmp/result.json || true
           [[ "$http" == 200 ]] && jq -e '.ok==true and .strictly_readonly==true' /tmp/result.json >/dev/null
