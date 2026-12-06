@@ -46,9 +46,9 @@ function pastDueNeedsFixThenPublish(entry,nowMs){
   // scrubbed in the publish loop before soft-heal. Do not treat them as soft
   // identity that forces calendar MAE — that rebooked 2885 every tick and never
   // reached the clear/dispatch path under 1139.
-  const localEligibilityLeftover=/not_eligible_video_type/i.test(String(f.Publish_Error_Message||bag.Publish_Error_Message||""))
+  const localEligibilityLeftover=/not_eligible_video_type|heal-miss/i.test(String(f.Publish_Error_Message||bag.Publish_Error_Message||""))
     ||(/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||bag.Publish_Error_Stage||""))
-      &&/not_eligible_video_type/i.test(String(f.Publish_Error_Message||bag.Publish_Error_Message||"")));
+      &&/not_eligible_video_type|heal-miss/i.test(String(f.Publish_Error_Message||bag.Publish_Error_Message||"")));
   const softKeys=["Publish_Attempt_Count","Studio_Publish_Dispatch_Count","Studio_Publish_Dispatch_Note","Studio_Publish_Dispatch_At",
     "Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At",
     "Publish_Started_At","Last_Publish_Attempt_At",
@@ -203,14 +203,16 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // #4038 1140: scrub local AP0 eligibility leftovers BEFORE soft-heal.
         // Soft-heal saw Publish_Error_Stage=RESCUE_SKIP and returned
         // reservation_committed every tick, so the 1139 clear never ran (2885).
-        const eligibilityLeftover=/skipped:\s*not_eligible_video_type/i.test(String(f.Studio_Publish_Dispatch_Note||""))
+        const eligibilityLeftover=/skipped:\s*(?:not_eligible_video_type|heal-miss)/i.test(String(f.Studio_Publish_Dispatch_Note||""))
           ||(/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||""))
-            &&/not_eligible_video_type/i.test(String(f.Publish_Error_Message||"")));
-        if(eligibilityLeftover&&Number(f.Publish_Attempt_Count||0)===0){
+            &&/not_eligible_video_type|heal-miss/i.test(String(f.Publish_Error_Message||"")));
+        // heal-miss stamps attempt=1; still a local false-negative when CDN exists.
+        if(eligibilityLeftover&&Number(f.Publish_Attempt_Count||0)<=1){
           try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
           try{
             const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
             bag.Studio_Publish_Dispatch_Note="";bag.Studio_Publish_Dispatch_At="";bag.Studio_Publish_Dispatch_Count=0;
+            bag.Publish_Attempt_Count=0;
             bag.Publish_Error_Stage="";bag.Publish_Error_Message="";bag.Publish_Next_Retry_At="";bag.Publish_Retry_Eligible="";
             await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)+"&published_at=is.null",{
               method:"PATCH",body:{
@@ -243,7 +245,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // historical proof for non-TikTok video; exact ledger and immutable
         // operation fences below still apply before dispatch.
         let gate=freshVideoEntryGate(entry,now());
-        const localEligibilitySkip=/skipped:\s*not_eligible_video_type/i.test(String(f.Studio_Publish_Dispatch_Note||""));
+        const localEligibilitySkip=/skipped:\s*(?:not_eligible_video_type|heal-miss)/i.test(String(f.Studio_Publish_Dispatch_Note||""));
         // #4038 1138: AP0 Longform miss left note+dispatch_at with attempt=0. Soft-heal
         // often already_committed/writes=0, then prior_attempt returned forever (2885).
         // Clear local eligibility scratch and continue same tick to fence/dispatch.
@@ -252,15 +254,16 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           try{
             const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
             bag.Studio_Publish_Dispatch_Note="";bag.Studio_Publish_Dispatch_At="";bag.Studio_Publish_Dispatch_Count=0;
-            // RESCUE_SKIP / not_eligible left Publish_Error_* + Next_Retry_At which
-            // keep assess at retry_cooldown / gate at saved_attempt_or_error_evidence
-            // after the note alone is cleared (2885 after 1138).
-            if(/not_eligible_video_type|RESCUE_SKIP/i.test(String(bag.Publish_Error_Message||bag.Publish_Error_Stage||""))){
+            bag.Publish_Attempt_Count=0;
+            // RESCUE_SKIP / not_eligible / heal-miss left Publish_Error_* + Next_Retry_At
+            // which keep assess at retry_cooldown / gate at saved_attempt_or_error_evidence
+            // after the note alone is cleared (2885 after 1138/1140).
+            if(/not_eligible_video_type|heal-miss|RESCUE_SKIP/i.test(String(bag.Publish_Error_Message||bag.Publish_Error_Stage||""))){
               bag.Publish_Error_Stage="";bag.Publish_Error_Message="";
               bag.Publish_Next_Retry_At="";bag.Publish_Retry_Eligible="";
             }
             const patch={error_messages:bag,updated_at:new Date(now()).toISOString()};
-            if(/not_eligible_video_type|RESCUE_SKIP/i.test(String(entry?.row?.publish_error_message||entry?.record?.fields?.Publish_Error_Message||""))){
+            if(/not_eligible_video_type|heal-miss|RESCUE_SKIP/i.test(String(entry?.row?.publish_error_message||entry?.record?.fields?.Publish_Error_Message||""))){
               patch.publish_error_stage=null;patch.publish_error_message=null;
               patch.publish_next_retry_at=null;
             }
@@ -273,8 +276,8 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         }
         // 1138 cleared the note but left RESCUE_SKIP error columns — still retry.
         if(!localEligibilitySkip&&/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||""))
-          &&/not_eligible_video_type/i.test(String(f.Publish_Error_Message||""))
-          &&Number(f.Publish_Attempt_Count||0)===0){
+          &&/not_eligible_video_type|heal-miss/i.test(String(f.Publish_Error_Message||""))
+          &&Number(f.Publish_Attempt_Count||0)<=1){
           try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
           try{
             const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
