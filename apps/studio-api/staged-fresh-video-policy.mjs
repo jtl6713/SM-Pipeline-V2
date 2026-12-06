@@ -351,11 +351,14 @@ export function freshVideoReservationMatches(entry,lane,{existingTikTok=false}={
   }
   const matches=lane.recent_reservations.filter(x=>x.platform_output_record_id===r.airtable_record_id);
   if(matches.length===0)return originalLegacyScheduleAuthority(entry,lane,{existingTikTok});
-  return matches.length===1&&matches[0].output_type===r.platform_output_type&&
-    matches[0].content_item_id===r.content_item_airtable_id&&
-    ms(matches[0].scheduled_iso)===ms(r.scheduled_post_date)&&
-    has(matches[0].reservation_id)&&Number(matches[0].fencing_generation)>0&&
-    Number.isFinite(ms(matches[0].committed_timestamp));
+  // Chicago/calendar MAE can leave several ledger rows for one output. Admit when
+  // exactly one row matches the current due (3519/2885 chicago@01:23 + due@03:27).
+  const dueAligned=matches.filter(x=>x.output_type===r.platform_output_type&&
+    x.content_item_id===r.content_item_airtable_id&&
+    ms(x.scheduled_iso)===ms(r.scheduled_post_date)&&
+    has(x.reservation_id)&&Number(x.fencing_generation)>0&&
+    Number.isFinite(ms(x.committed_timestamp)));
+  return dueAligned.length===1;
 }
 export function freshVideoMarker(entry,gate,at,budgetIndex=0){
   return {version:"3159-fresh-video-v1",output_record_id:entry.row.airtable_record_id,profile_id:entry.profileId,

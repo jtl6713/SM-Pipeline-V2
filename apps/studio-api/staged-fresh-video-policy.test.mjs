@@ -564,3 +564,36 @@ test("#4038 virgin already_committed continues to dispatch instead of forever-sk
   assert.equal(result.output,9);
   assert.equal(h.calls(),1);
 });
+
+test("#4038 due-aligned reservation wins among multiple ledger rows",()=>{
+  // Chicago MAE @01:23 + later arm @03:27 left two recent_reservations; length!==1
+  // used to fail matches and force schedule-miss forever.
+  const e=fixture();
+  const l=lane();
+  l.recent_reservations=[
+    {...l.recent_reservations[0],scheduled_iso:"2026-11-29T01:23:00.000Z",reservation_id:"old"},
+    {...l.recent_reservations[0],scheduled_iso:due,reservation_id:"current"},
+  ];
+  assert.equal(freshVideoReservationMatches(e,l),true);
+  l.recent_reservations[1].scheduled_iso="2026-11-29T03:00:00.000Z";
+  assert.equal(freshVideoReservationMatches(e,l),false);
+});
+
+test("#4038 virgin schedule-miss ok:false still fences/dispatches",async()=>{
+  // Stale already_committed outside the rolling 90s window returned ok:false →
+  // virgin_past_due_schedule_unverified with attempt=0 (live 6783/3519/2885).
+  const late=Date.parse(due)+2*3600000;
+  const e=fixture();
+  e.row.id="11111111-1111-1111-1111-111111111111";
+  e.profileUuid="22222222-2222-2222-2222-222222222222";
+  e.record.fields.SM_Factory_Supabase_Approval_Receipt=null;
+  const h=harness();
+  h.deps.now=()=>late;
+  h.deps.rest=async()=>[{airtable_record_id:id}];
+  h.deps.read=async()=>e;
+  h.deps.atomic=async()=>({already_committed:true,reservation:{scheduled_iso:due}});
+  h.deps.reservation=async()=>({...lane(),recent_reservations:[]});
+  const result=await runStagedFreshVideoPublish(h.env,h.deps);
+  assert.equal(result.status,"dispatch_returned");
+  assert.equal(h.calls(),1);
+});
