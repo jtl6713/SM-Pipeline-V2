@@ -91,7 +91,7 @@ export function selectedVoRetryDecision(intent,{status=0,admissionReason=null,le
   const revisionBound=Boolean(intent?.selection_revision);
   const attempts=Number(intent?.attempts||0)+1;
   const known=TRANSIENT_ADMISSION.has(admissionReason)||TRANSIENT_STATUS.has(status)||leaseLost;
-  const terminalReview=!known&&status>=400&&status<500;
+  const terminalReview=status>=400&&status<500&&!(revisionBound&&known);
   const limit=revisionBound&&known?6:3;
   const blocked=terminalReview||attempts>=limit;
   const reason=terminalReview?"review_required":
@@ -110,8 +110,8 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
   if (!rows.length) return {examined:0};
   const row=rows[0], p=row.payload?.[SELECTED_VO_PENDING];
   // Defensive due check even if a storage adapter returns a stale result.
-  if (p?.next_attempt_at && (!Number.isFinite(Date.parse(p.next_attempt_at)) || Date.parse(p.next_attempt_at)>nowMs))
-    return {examined:0,status:"cooldown"};
+  if (p?.next_attempt_at && !Number.isFinite(Date.parse(p.next_attempt_at))) return {examined:1,status:"unverified",reason:"invalid_retry_receipt"};
+  if (p?.next_attempt_at && Date.parse(p.next_attempt_at)>nowMs) return {examined:0,status:"cooldown"};
   const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null,nextAttempt=null)=>{
     const fresh=await rest(env,scope(row)+"&select="+PENDING_SELECT+"&limit=2");
     if (!Array.isArray(fresh)||fresh.length!==1) return {examined:1,status:"unverified"};
