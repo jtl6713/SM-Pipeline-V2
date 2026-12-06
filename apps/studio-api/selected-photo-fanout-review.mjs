@@ -16,7 +16,9 @@ export function safeUnapprovedSeed(row) {
    && !row.production_approved_at && !row.published_at && !row.platform_post_url
    && row.auto_publish_enabled!==true && !row.publish_hold_reason && row.do_not_publish!==true
    && !row.final_file_url && !row.publish_asset_url && !row.studio_preview_url
-   && !row.remotion_job_id && !row.render_status && !row.test_run_id
+   && !row.remotion_job_id && !row.test_run_id
+   && (!row.render_status || (row.studio_output_type==="Story" && row.render_status==="Ready for Render"))
+   && !bag.Studio_Selected_Photo_Render_Claim && !bag.Studio_Selected_Photo_R5_Artifact_Reservation
    && ["Final_File_ID","Platform_Post_ID","Platform_Media_ID","Publish_Started_At",
        "Last_Publish_Attempt_At","Studio_Publish_Dispatch_At","Publish_Locked_At",
        "YouTube_Video_ID","TikTok_Draft_Publish_ID","Instagram_Reel_Container_ID",
