@@ -42,7 +42,7 @@ if(-not $row.published_at){
     $note=([string]$bag.Studio_Publish_Dispatch_Note+' | QA-AUTOVERIFY-RECOVERED:'+(Get-Date).ToUniversalTime().ToString('o')+' exact Meta media_id; no duplicate Graph send')
     if($note.Length -gt 900){$note=$note.Substring(0,900)}
     $bag.Studio_Publish_Dispatch_Note=$note
-    $patch=@{publish_status='Published';output_status='Published';fb_publish_status='Published';platform_post_id=$evidence.post_id;auto_publish_enabled=$false;publish_retry_eligible=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}
+    $patch=@{publish_status='Published';output_status='Published';fb_publish_status='Published';auto_publish_enabled=$false;publish_retry_eligible=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}
     if($evidence.url){$patch.platform_post_url=$evidence.url}
     if($evidence.published_at){$patch.published_at=$evidence.published_at}else{$patch.published_at=(Get-Date).ToUniversalTime().ToString('o')}
     PatchPo $id $patch
