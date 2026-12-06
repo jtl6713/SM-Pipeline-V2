@@ -18,6 +18,7 @@ import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapa
 import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
 import {runPreDueClockRebook,preDueCommittedIds} from "./predue-rebook.mjs";
 import {runPreDueWeedRepair,preDueWeedCommittedIds} from "./predue-weed.mjs";
+import {runPreDueStampHygiene,preDueHygieneCommittedIds} from "./predue-hygiene.mjs";
 import {runPreDueCrossingClassify} from "./predue-crossing-classify.mjs";
 import {recordPastDueZeroStreak} from "./past-due-zero-streak.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
@@ -1499,7 +1500,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1154-predue-weed",
+          version: "0.10.1155-predue-hygiene",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -5183,9 +5184,10 @@ export default {
           try{qualification=await runQualificationWatchdog(args);}catch{qualification={status:"unavailable",alert:true,reason:"watchdog_failed"};}
           if(qualification.alert)console.warn("3159_QUALIFICATION_HEARTBEAT",JSON.stringify(qualification));
           const readiness=await runPreDueReadiness(args);
-          // #4038: schedule-only weed (wrong FB/YT stage, gallery manifest, TikTok typed
-          // handoff) before clock repair — still no provider storm from this lease.
+          // #4038: schedule-only weed + live stamp hygiene before clock repair.
+          // Still no provider storm (no FBS3/yt0/TTD pulse) from this lease.
           let weed={status:"skipped"};
+          let hygiene={status:"skipped"};
           try{
             weed=await runPreDueWeedRepair(env,{readiness,healthy:capacityHealthy});
             const weedDirty=preDueWeedCommittedIds(weed);
@@ -5200,6 +5202,19 @@ export default {
               }));
             }
           }catch{weed={status:"unavailable",reason:"predue_weed_failed"};}
+          try{
+            hygiene=await runPreDueStampHygiene(env,{healthy:capacityHealthy});
+            const hygieneDirty=preDueHygieneCommittedIds(hygiene);
+            if(hygieneDirty.length){
+              await notifyStudioProfileSummary(env,env.AIRTABLE_OUTPUT_TABLE_ID,"PATCH",{
+                records:hygieneDirty.map((id)=>({id})),
+              });
+              console.info("4038 predue hygiene Home dirty",JSON.stringify({
+                dirtyIds:hygieneDirty,
+                repaired:Array.isArray(hygiene.repaired)?hygiene.repaired.length:hygieneDirty.length,
+              }));
+            }
+          }catch{hygiene={status:"unavailable",reason:"predue_hygiene_failed"};}
           // #4038: clock-only 2h risks sync/rebook (schedule-only); other risks desk-ticket.
           // Still forbids provider dispatch / fresh-video publish / outage MAE from this lease.
           let rebook={status:"skipped"};
@@ -5232,7 +5247,7 @@ export default {
               console.info("4038_PREDUE_CROSSING_CLASSIFY",JSON.stringify(crossingClassify));
             }
           }catch{crossingClassify={status:"unavailable",reason:"crossing_classify_failed"};}
-          return {...readiness,crossing,crossingClassify,qualification,weed,rebook};
+          return {...readiness,crossing,crossingClassify,qualification,weed,hygiene,rebook};
         },{healthy:capacityHealthy}).then(result=>{
           const {items: _items, ...loggable} = result || {};
           console.info("3159_PREDUE_READINESS",JSON.stringify({

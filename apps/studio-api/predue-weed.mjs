@@ -3,10 +3,12 @@
  * Never pulses providers / fresh-video / Graph / YouTube upload.
  *
  * Arms:
- * 1) wrong_fb_video_stage — FB Reel with media → stamp Video Ready
- * 2) wrong_yt_stage — YT Short/Longform virgin YT1/YT2 without video/job → clear stage
+ * 1) wrong_fb_video_stage — FB Reel → Video Ready + Ready to Publish (admits FBS3 at due)
+ * 2) wrong_yt_stage — virgin YT1/YT2 → clear stage + Ready to Publish (admits yt0 at due)
  * 3) missing_gallery_manifest — rebuild selected_assets from Selected_Clip_N_URL when present
  * 4) tiktok_handoff_typed_status — email + draft id without typed Delivered status → stamp
+ * 5) stale_graph_failed — clear hard graph_failed scratch + Ready to Publish (no pulse)
+ * 6) missing_video_pointer / approved_caption_missing — recover from bag only; else desk
  */
 import { TIKTOK_EMAILED_DRAFT_STATUSES } from "./tiktok-emailed-handoff.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
@@ -20,13 +22,23 @@ import {
   preDueRepairBlockedFingerprint,
   postPreDueRepairBlockedDeskIncident,
 } from "./predue-rebook.mjs";
+import {
+  predueRecoverableCaption,
+  predueRecoverableMediaUrl,
+} from "./predue-hygiene.mjs";
 
 export const PRE_DUE_WEED_REASONS = Object.freeze([
   "wrong_fb_video_stage",
   "wrong_yt_stage",
   "missing_gallery_manifest",
   "tiktok_handoff_typed_status",
+  "stale_graph_failed",
+  "missing_video_pointer",
+  "approved_caption_missing",
 ]);
+
+/** Hard Graph / FBS3 finish classes safe to clear when no live post evidence. */
+export const PREDUE_GRAPH_FAILED_RE = /graph_failed|FBS3_FINISH|FBS3_AMBIGUOUS|GRAPH_FAILED/i;
 
 export const PREDUE_WEED_RECEIPT = "Studio_4038_PreDue_Weed_Repair_Receipt";
 export const PREDUE_WEED_LIMIT = 6;
@@ -87,6 +99,12 @@ export function appendPreDueWeedReasons(row, reasons) {
   // Gallery: keep existing missing_gallery_manifest from classifyPreDue; weed repairs when clip URLs exist.
   if (platform === "TikTok" && ttEmail && ttDraft && !TIKTOK_EMAILED_DRAFT_STATUSES.includes(ttStatus)) {
     reasons.push("tiktok_handoff_typed_status");
+  }
+  const errStage = String(row.publish_error_stage || "").trim();
+  const livePost = present(row.platform_post_id) || present(row.published_at) || present(row.platform_post_url)
+    || present(ytVideo);
+  if (errStage && PREDUE_GRAPH_FAILED_RE.test(errStage) && !livePost && media) {
+    reasons.push("stale_graph_failed");
   }
   return reasons;
 }
@@ -149,6 +167,34 @@ export function preDueWeedRepairable(entry, item, nowMs = Date.now()) {
     if (TIKTOK_EMAILED_DRAFT_STATUSES.includes(status)) return { ok: false, reason: "tiktok_already_typed" };
     actions.push("stamp_tiktok_typed_status");
   }
+  if (reasons.includes("stale_graph_failed")) {
+    const stage = String(bag.Publish_Error_Stage || row.publish_error_stage || "").trim();
+    if (!PREDUE_GRAPH_FAILED_RE.test(stage)) return { ok: false, reason: "graph_stage_not_stale" };
+    if (present(bag.Platform_Post_ID) || present(bag.YouTube_Video_ID)
+        || row.published_at || row.platform_post_url) {
+      return { ok: false, reason: "graph_has_live_evidence" };
+    }
+    const media = predueRecoverableMediaUrl(row, bag);
+    if (!media) return { ok: false, reason: "graph_media_missing" };
+    actions.push("clear_stale_graph_failed");
+  }
+  if (reasons.includes("missing_video_pointer")) {
+    if (GALLERY.has(String(row.platform_output_type || ""))) {
+      return { ok: false, reason: "gallery_uses_manifest" };
+    }
+    if (present(row.final_file_url) || present(row.publish_asset_url)) {
+      return { ok: false, reason: "video_pointer_present" };
+    }
+    if (!predueRecoverableMediaUrl(row, bag)) return { ok: false, reason: "video_pointer_unrecoverable" };
+    actions.push("recover_video_pointer_from_bag");
+  }
+  if (reasons.includes("approved_caption_missing")) {
+    if (typeof row.output_caption === "string" && row.output_caption.trim()) {
+      return { ok: false, reason: "caption_present" };
+    }
+    if (!predueRecoverableCaption(row, bag)) return { ok: false, reason: "caption_unrecoverable" };
+    actions.push("recover_caption_from_bag");
+  }
 
   if (!actions.length) return { ok: false, reason: "no_weed_action" };
   return { ok: true, due, actions };
@@ -163,19 +209,28 @@ export function buildPreDueWeedPatch(entry, item, nowMs = Date.now()) {
   const body = { updated_at: new Date(nowMs).toISOString() };
   const nextBag = { ...bag };
 
-  if (actions.includes("stamp_fb_video_ready")) {
-    const media = String(row.publish_asset_url || row.final_file_url || bag.FB_Slideshow_Public_URL || "").trim();
-    nextBag.FB_Slideshow_Status = "Video Ready";
-    nextBag.FB_Slideshow_Public_URL = media;
+  if (actions.includes("stamp_fb_video_ready") || actions.includes("clear_stale_graph_failed")) {
+    const media = predueRecoverableMediaUrl(row, bag)
+      || String(row.publish_asset_url || row.final_file_url || bag.FB_Slideshow_Public_URL || "").trim();
+    if (String(row.platform || "") === "Facebook" || actions.includes("stamp_fb_video_ready")) {
+      nextBag.FB_Slideshow_Status = "Video Ready";
+      if (media) nextBag.FB_Slideshow_Public_URL = media;
+    }
     nextBag.Publish_Error_Stage = "";
     nextBag.Publish_Error_Message = "";
     nextBag.FB_Slideshow_Last_Error = "";
+    body.publish_status = "Ready to Publish";
+    body.publish_retry_eligible = true;
   }
   if (actions.includes("clear_yt_wrong_stage")) {
     body.youtube_stage = null;
     nextBag.YouTube_Stage = "";
     nextBag.YouTube_Upload_Job_ID = "";
     nextBag.YouTube_Video_ID = "";
+    nextBag.Publish_Error_Stage = "";
+    nextBag.Publish_Error_Message = "";
+    body.publish_status = "Ready to Publish";
+    body.publish_retry_eligible = true;
   }
   if (actions.includes("rebuild_gallery_manifest")) {
     const clips = predueClipUrlsFromBag(bag);
@@ -192,6 +247,21 @@ export function buildPreDueWeedPatch(entry, item, nowMs = Date.now()) {
     nextBag.TikTok_Draft_Delivered_At = bag.TikTok_Draft_Delivered_At
       || bag.TikTok_Draft_Email_Sent_At
       || new Date(nowMs).toISOString();
+  }
+  if (actions.includes("recover_video_pointer_from_bag")) {
+    const media = predueRecoverableMediaUrl(row, bag);
+    body.final_file_url = media;
+    body.publish_asset_url = media;
+    nextBag.Final_File_URL = media;
+    nextBag.Publish_Asset_URL = media;
+    body.publish_status = "Ready to Publish";
+    body.publish_retry_eligible = true;
+  }
+  if (actions.includes("recover_caption_from_bag")) {
+    const caption = predueRecoverableCaption(row, bag);
+    body.output_caption = caption;
+    nextBag.Output_Caption = caption;
+    nextBag.Caption = caption;
   }
 
   nextBag[PREDUE_WEED_RECEIPT] = {
@@ -300,7 +370,10 @@ export async function runPreDueWeedRepair(env, {
       // Unrepairable gallery/stage stay ticket-only in 2h via clock rebook path.
       if (["gallery_clip_urls_insufficient", "gallery_already_present", "fb_already_ready",
         "yt_stage_not_wrong", "tiktok_already_typed", "tiktok_handoff_incomplete",
+        "caption_unrecoverable", "video_pointer_unrecoverable", "caption_present",
+        "video_pointer_present", "graph_stage_not_stale", "graph_has_live_evidence",
         "not_pre_due", "no_weed_action"].includes(reason)) {
+        // Unrecoverable caption/media/graph still fall through to 2h desk below.
         continue;
       }
       const fingerprint = preDueRepairBlockedFingerprint(item, reason);

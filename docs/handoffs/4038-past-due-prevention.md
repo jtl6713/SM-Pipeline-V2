@@ -102,7 +102,8 @@ Constants (`mae-schedule.mjs`): `MAE_SUGGEST_HORIZON_DAYS=30`, `MAE_SUGGEST_LEAD
 | Signal | Cadence | What it does |
 |---|---|---|
 | Pre-due structural scan + clock repair + `predue_risk` desk | **Every minute** (healthy collector) | 48h inventory; **2h** risks sync/rebook or desk |
-| Pre-due **weed** (`predue-weed.mjs`, Worker `0.10.1154`) | **Every minute** (same lease, before clock) | Schedule-only: wrong FB Reel stage → Video Ready; virgin YT1/YT2 without video/job → clear stage; gallery missing manifest → rebuild from `Selected_Clip_N_URL` when ≥2 URLs; TikTok email+draft without typed Delivered → stamp. Cap **6**/min. No provider pulse. |
+| Pre-due **weed** (`predue-weed.mjs`, Worker `0.10.1155`) | **Every minute** (same lease, before clock) | Schedule-only: wrong FB → Video Ready + Ready to Publish (admits FBS3 at due); virgin YT1/YT2 → clear + Ready to Publish (admits yt0); gallery rebuild; TikTok typed Delivered; clear stale `graph_failed`; recover caption/media from bag only. Cap **6**/min. No provider pulse. |
+| Pre-due **stamp hygiene** (`predue-hygiene.mjs`) | **Every minute** (same lease) | Failed+live evidence → Published; YouTube Publishing/Failed with `YouTube_Video_ID` → Published. Cap **4**/min. No provider pulse. |
 | Crossing classify | **Every minute** (same lease) | Newly crossed dues → root class + desk |
 | Home Past Due health / sustained desk | **Every 5 min** (`minute % 5 === 0` light cron) | Alarm if Past Due > 0 for > ~5 min |
 | Past Due zero streak | Daily (with Home sample) | N=7 Chicago days at 0 |
