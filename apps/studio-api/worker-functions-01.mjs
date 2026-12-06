@@ -2139,8 +2139,13 @@ export async function studioPatchExistingNativeSlides(env, record, slideIds, cli
 /*__STUDIO_WORKER_END:studioPatchExistingNativeSlides__*/
 
 export async function studioEnsureNativePublishSlides(env, record) {
-  if (!studioOutputIsNativePhoto(record)) return record;
   const clips = selectedVisualClips(record);
+  const igCarousel = String(f(record, "Platform") || "").trim() === "Instagram"
+    && /carousel/i.test(String(f(record, "Platform_Output_Type") || f(record, "Studio_Output_Type") || ""));
+  // Native photo packages always materialize. Instagram carousels with selected
+  // clip URLs (even AI/lettered packages missing Selected_Assets_JSON) must too —
+  // otherwise AP0C parks Retry Pending on "no C9 final slides" forever (10906).
+  if (!studioOutputIsNativePhoto(record) && !(igCarousel && clips.length)) return record;
   if (!clips.length) return record;
   const existing = f(record, "Carousel Slides") || [];
   if (existing.length) {
@@ -2979,10 +2984,26 @@ export function cleanMusicDisplayName(name) {
 
 export function selectedVisualClips(record) {
   const parsed = phase6ParseJson(f(record, "Selected_Assets_JSON"), null);
-  if (!parsed || typeof parsed !== "object") return [];
-  if (Array.isArray(parsed.selected_clips) && parsed.selected_clips.length) return parsed.selected_clips;
-  if (Array.isArray(parsed.clips) && parsed.clips.length) return parsed.clips;
-  return [];
+  if (parsed && typeof parsed === "object") {
+    if (Array.isArray(parsed.selected_clips) && parsed.selected_clips.length) return parsed.selected_clips;
+    if (Array.isArray(parsed.clips) && parsed.clips.length) return parsed.clips;
+  }
+  // #4038: NYC 10906/10918 Past Due carousels stamp Selected_Clip_N_URL without
+  // Selected_Assets_JSON. AP0C "no C9 final slides" needs those URLs to seed
+  // Carousel Slides before the Graph package can build.
+  const clips = [];
+  for (let i = 1; i <= 20; i += 1) {
+    const url = String(f(record, `Selected_Clip_${i}_URL`) || f(record, `Clip_${i}_URL`) || "").trim();
+    if (!url) break;
+    const mediaId = String(f(record, `Selected_Clip_${i}_Media_Asset_ID`) || "").trim();
+    clips.push({
+      order: i,
+      url,
+      src: url,
+      ...(mediaId ? { media_asset_record_id: mediaId, id: mediaId } : {}),
+    });
+  }
+  return clips;
 }
 /*__STUDIO_WORKER_END:selectedVisualClips__*/
 
