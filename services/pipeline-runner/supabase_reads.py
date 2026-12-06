@@ -797,11 +797,11 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
 
         if needs_selected_photo_acceptance(record):
             idea_id = str(row.get("idea_candidate_id") or "")
-            profile_id = str(row.get("content_profile_id") or "")
-            record["_selected_photo_acceptance"] = {
-                "request_profile_id": profile_id, "idea": None,
-            }
-            if idea_id and profile_id:
+            # production_requests has no typed profile FK. The canonical
+            # Idea FK owns the profile; do not infer a second profile from
+            # the old publish_status compatibility bag.
+            record["_selected_photo_acceptance"] = {"idea": None}
+            if idea_id:
                 rows = _rest(
                     settings or {},
                     "idea_candidates?id=eq." + quote(idea_id, safe="") +
