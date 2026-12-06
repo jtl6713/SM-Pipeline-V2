@@ -502,6 +502,9 @@ def process_one_output(
             from studio_produce.selected_photo_finalization import commit_selected_photo_finalization
             from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
             try:
+                verify_reservation_readback(current, expected_selected_identity, reservation, **args)
+                if file_id != reservation["drive_id"]:
+                    raise SelectedPhotoJobConflict("selected-photo finalization Drive identity changed")
                 commit_selected_photo_finalization(
                     client, current, expected_selected_identity,
                     job_id=job_id, status_url=expected_status_url,
