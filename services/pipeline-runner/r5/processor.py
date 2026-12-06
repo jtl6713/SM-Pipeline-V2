@@ -294,7 +294,17 @@ def process_one_output(
     output = current
 
     remotion = RemotionClient(get_render_server_url(client))
-    status = remotion.get_status(status_url)
+    keyed_binding = None
+    if expected_selected_identity is not None:
+        from render.selected_photo_harvest import exact_binding, read_status, read_media
+        try:
+            keyed_binding = exact_binding(current, expected_selected_identity, expected_job_id, status_url)
+            status = read_status(keyed_binding)
+        except Exception as exc:
+            return {"processed": False, "reason": "selected_photo_renderer_outcome_unverified",
+                    "error": str(exc), "output_record_id": output["id"]}
+    else:
+        status = remotion.get_status(status_url)
     route = _classify_status(status)
     payload = _status_payload(status)
     if expected_selected_identity is not None and payload.get("jobId") not in (None, "", expected_job_id):
@@ -395,7 +405,23 @@ def process_one_output(
         )
 
     try:
-        mp4_bytes = remotion.download_render(render_url)
+        if keyed_binding is not None:
+            try:
+                # Recheck the canonical binding after the Uploading CAS.
+                current, stale_error = _current_or_stale(
+                    client, output["id"], expected_job_id=expected_job_id,
+                    expected_status_url=expected_status_url,
+                    expected_selected_identity=expected_selected_identity,
+                )
+                if stale_error or exact_binding(current, expected_selected_identity, expected_job_id,
+                                                expected_status_url) != keyed_binding:
+                    raise RuntimeError("Canonical keyed render binding changed")
+                mp4_bytes = read_media(keyed_binding)
+            except Exception as exc:
+                return {"processed": False, "reason": "selected_photo_render_artifact_unverified",
+                        "error": str(exc), **preview}
+        else:
+            mp4_bytes = remotion.download_render(render_url)
         from render.media_quality import MediaContractError, verify_rendered_media, RECEIPT_FIELD
 
         try:
