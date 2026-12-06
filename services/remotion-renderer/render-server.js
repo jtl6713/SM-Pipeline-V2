@@ -1,4 +1,5 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -49,7 +50,24 @@ const STUDIO_BRAND_WATERMARK_HOST_MARKERS = [
 
 app.set('trust proxy', true);
 
-app.use(express.json({ limit: '100mb' }));
+// A single bounded bucket for render admission, not req.ip (this server
+// trusts the tunnel proxy). Spoofed forwarding headers and arbitrary claim
+// identifiers cannot create additional buckets. Keep status/cleanup separate.
+const renderRateLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    keyGenerator: () => 'render-admission',
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    passOnStoreError: false,
+    message: {accepted:false,error:'render_admission_rate_limited'},
+});
+const parseJson = express.json({ limit: '100mb' });
+app.use((req,res,next) => {
+    // Let the render route apply its limiter BEFORE parsing the large body.
+    if (req.method === 'POST' && /^\/render\/?$/i.test(req.path)) return next();
+    return parseJson(req,res,next);
+});
 
 const jobs = require('./terminal-status-handoff').loadTerminalHandoff(PROJECT_DIR);
 const {CLAIM: SELECTED_PHOTO_CLAIM,createAdmissionLedger}=require('./selected-photo-render-admission');
@@ -1642,7 +1660,7 @@ app.post('/cancel/:jobId', (req, res) => {
     });
 });
 
-app.post('/render', async (req, res) => {
+app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
     // Acquire synchronously before the first await. Keep the operation counted
     // through actual background completion, even if status is cancelled/failed.
     const releaseAdmission=admissionFence.admit();
