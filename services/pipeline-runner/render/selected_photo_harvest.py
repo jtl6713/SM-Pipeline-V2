@@ -66,12 +66,23 @@ def validate_binding(binding):
         raise ValueError("Unverified local render identity")
 
 
+class KeyedRenderMissing(RuntimeError):
+    """Only an exact authenticated-local renderer absence may enter replay."""
+
+
 def read_status(binding):
     validate_binding(binding)
     with requests.Session() as session:
         session.trust_env = False
         response = session.get(BASE + "/status/" + binding["job_id"],
                                timeout=(5, 60), allow_redirects=False)
+        if response.status_code == 404:
+            try:
+                missing = response.json()
+            except (ValueError, TypeError):
+                missing = None
+            if missing == {"found": False, "error": "Job not found."}:
+                raise KeyedRenderMissing("Exact renderer job absent")
         if response.status_code != 200:
             raise RuntimeError("Keyed renderer outcome unavailable")
         data = response.json()

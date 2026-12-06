@@ -216,3 +216,89 @@ def test_r5_missing_terminal_proof_never_changes_output_or_uploads(monkeypatch,s
     download.assert_not_called()
     drive.assert_not_called()
     client.update_record.assert_not_called()
+
+
+def test_only_exact_absence_authorizes_recovery(monkeypatch):
+    session(monkeypatch,response(status=404,payload={"found":False,"error":"Job not found."}))
+    with pytest.raises(harvest.KeyedRenderMissing):
+        harvest.read_status(BINDING)
+    for status in (403,409,429,503):
+        session(monkeypatch,response(status=status,payload={"found":False,"error":"Job not found."}))
+        with pytest.raises(RuntimeError) as exc:
+            harvest.read_status(BINDING)
+        assert not isinstance(exc.value,harvest.KeyedRenderMissing)
+
+
+def test_attached_recovery_preserves_exact_identity_and_checks_authorization(monkeypatch):
+    from studio_produce import selected_photo_r4_launch as launch, selected_photo_render
+    from r4.processor import render_snapshot_identity
+    row=output()
+    row["fields"]={"Remotion_Job_ID":JOB,"Remotion_Status_URL":STATUS}
+    snapshot=row["_selected_photo_output_snapshot"]
+    snapshot.update(render_status="Rendering",output_status="In Production",publish_status="Not Ready")
+    snapshot["remotion_props"][launch.ADMISSION]["snapshot_sha256"]=launch.snapshot_digest(render_snapshot_identity(row))
+    monkeypatch.setattr(selected_photo_render,"render_identity_error",lambda *a,**k:None)
+    renderer=Mock()
+    renderer.post_selected_photo_render.return_value={"jobId":JOB,"statusUrl":STATUS,"renderUrl":URL}
+    assert launch.recover_attached_render(Mock(),renderer,row,IDENTITY,BINDING)["jobId"]==JOB
+    renderer.post_selected_photo_render.assert_called_once_with({},CLAIM,expected_job_id=JOB)
+    for field,value in [("review_status","Approved"),("auto_publish_enabled",True),("render_status","Rendered"),("final_file_url","existing")]:
+        changed=deepcopy(row)
+        changed["_selected_photo_output_snapshot"][field]=value
+        with pytest.raises(launch.SelectedPhotoJobConflict):
+            launch.recover_attached_render(Mock(),renderer,changed,IDENTITY,BINDING)
+    renderer.post_selected_photo_render.assert_called_once()
+
+
+def test_only_exact_absence_enters_same_job_replay(monkeypatch):
+    session(monkeypatch,response(status=404,payload={"found":False,"error":"Job not found."}))
+    with pytest.raises(harvest.KeyedRenderMissing):
+        harvest.read_status(BINDING)
+    session(monkeypatch,response(status=404,payload={"found":False,"error":"Not found"}))
+    with pytest.raises(RuntimeError) as exc:
+        harvest.read_status(BINDING)
+    assert not isinstance(exc.value,harvest.KeyedRenderMissing)
+
+
+def test_attached_recovery_uses_exact_saved_package_and_job(monkeypatch):
+    from r4.processor import render_snapshot_identity
+    from studio_produce.selected_photo_r4_launch import recover_attached_render, snapshot_digest
+    from studio_produce import selected_photo_render
+    row=output()
+    row["fields"]={"Remotion_Job_ID":JOB,"Remotion_Status_URL":STATUS}
+    snapshot=row["_selected_photo_output_snapshot"]
+    snapshot.update(render_status="Rendering",output_status="In Production",publish_status="Not Ready")
+    props=snapshot["remotion_props"]
+    props["fps"]=30
+    props["studio_selected_photo_admission_v1"]["snapshot_sha256"]=snapshot_digest(render_snapshot_identity(row))
+    monkeypatch.setattr(selected_photo_render,"render_identity_error",lambda *a,**k:None)
+    renderer=Mock()
+    renderer.post_selected_photo_render.return_value={"jobId":JOB,"statusUrl":STATUS,"renderUrl":URL}
+    assert recover_attached_render(Mock(),renderer,row,IDENTITY,BINDING)["jobId"]==JOB
+    renderer.post_selected_photo_render.assert_called_once_with({"fps":30},CLAIM,expected_job_id=JOB)
+    for changes in [{"review_status":"approved"},{"published_at":"now"},{"final_file_url":"file"},{"publish_hold_reason":"hold"}]:
+        altered=deepcopy(row)
+        altered["_selected_photo_output_snapshot"].update(changes)
+        with pytest.raises(RuntimeError):
+            recover_attached_render(Mock(),renderer,altered,IDENTITY,BINDING)
+    assert renderer.post_selected_photo_render.call_count==1
+
+
+@pytest.mark.parametrize("dry_run",[True,False])
+def test_r5_recovery_only_on_exact_missing_status(monkeypatch,dry_run):
+    from r5 import processor
+    from studio_produce import selected_photo_render,selected_photo_r4_launch
+    row=output()
+    row["fields"]={"Remotion_Job_ID":JOB,"Remotion_Status_URL":STATUS}
+    client=Mock()
+    monkeypatch.setattr(processor,"_current_or_stale",lambda *a,**k:(row,None))
+    monkeypatch.setattr(selected_photo_render,"source_receipt",lambda *a:IDENTITY)
+    monkeypatch.setattr(selected_photo_render,"render_receipt",lambda *a:IDENTITY)
+    monkeypatch.setattr(processor,"get_render_server_url",lambda *a:harvest.BASE)
+    monkeypatch.setattr(harvest,"read_status",Mock(side_effect=harvest.KeyedRenderMissing("missing")))
+    resume=Mock(return_value={"jobId":JOB})
+    monkeypatch.setattr(selected_photo_r4_launch,"recover_attached_render",resume)
+    result=processor.process_one_output(client,row,dry_run=dry_run)
+    assert not result["processed"]
+    assert resume.call_count==(0 if dry_run else 1)
+    client.update_record.assert_not_called()

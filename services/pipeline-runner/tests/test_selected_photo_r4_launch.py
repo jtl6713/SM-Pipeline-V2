@@ -167,3 +167,37 @@ def test_keyed_http_is_local_no_redirects_no_proxy(monkeypatch):
     monkeypatch.setattr(housekeeping_config, "selected_photo_admission_token", lambda: None)
     assert not mod.RemotionClient(base).selected_photo_admission_ready()
     assert calls == ["health", "post", "health", "post"]
+
+
+def test_attached_replay_requires_new_capability_and_exact_expected_job(monkeypatch):
+    from render import remotion_client as mod
+    from quality_agent import housekeeping_config
+    from unittest.mock import Mock
+    token="a"*64
+    claim="10000000-0000-4000-8000-000000000001"
+    job="job-20261206060000-12345678-"+"b"*32
+    base="http://127.0.0.1:3333"
+    monkeypatch.setattr(housekeeping_config,"selected_photo_admission_token",lambda:token)
+    session=Mock()
+    session.__enter__=Mock(return_value=session)
+    session.__exit__=Mock(return_value=False)
+    health=Mock(status_code=200)
+    health.json.return_value={"ok":True,"selectedPhotoAdmissionV1":True}
+    session.get.return_value=health
+    monkeypatch.setattr(mod.requests,"Session",Mock(return_value=session))
+    client=mod.RemotionClient(base)
+    with pytest.raises(RuntimeError,match="admission unavailable"):
+        client.post_selected_photo_render({"fps":30},claim,expected_job_id=job)
+    session.post.assert_not_called()
+    health.json.return_value={**health.json.return_value,"selectedPhotoInterruptedRecoveryV1":True}
+    accepted=Mock(status_code=200)
+    accepted.json.return_value={"accepted":True,"jobId":job,"statusUrl":base+"/status/"+job,
+        "renderUrl":base+"/out/managed-v1-"+job+"-"+"c"*32+".mp4"}
+    session.post.return_value=accepted
+    assert client.post_selected_photo_render({"fps":30},claim,expected_job_id=job)["jobId"]==job
+    assert session.post.call_args.kwargs["headers"]["X-Studio-Expected-Job"]==job
+    assert session.trust_env is False
+    assert session.post.call_args.kwargs["allow_redirects"] is False
+    accepted.json.return_value={**accepted.json.return_value,"jobId":"job-20261206060000-12345678-"+"d"*32}
+    with pytest.raises(RuntimeError,match="receipt unverified"):
+        client.post_selected_photo_render({"fps":30},claim,expected_job_id=job)

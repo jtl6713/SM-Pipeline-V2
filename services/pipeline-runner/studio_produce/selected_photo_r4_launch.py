@@ -148,3 +148,39 @@ def reconcile_versioned_render(client, remotion, current, identity, render_base)
         return {"processed": True, "output_record_id": current["id"], "job_id": response["jobId"]}
     except Exception:
         return result
+
+
+def recover_attached_render(client, remotion, current, identity, binding):
+    """Resume only the exact existing canonical job, never allocate another."""
+    from r4.processor import render_snapshot_identity
+    from render.selected_photo_harvest import exact_binding
+    from studio_produce.selected_photo_render import render_identity_error
+
+    row = current.get("_selected_photo_output_snapshot") or {}
+    bag = row.get("error_messages") or {}
+    props = row.get("remotion_props") or {}
+    marker = props.get(ADMISSION) or {}
+    if (exact_binding(current, identity, binding["job_id"], binding["status_url"]) != binding
+            or render_identity_error(client, current, identity, require_saved=True)
+            or marker.get("snapshot_sha256") != snapshot_digest(render_snapshot_identity(current))
+            or row.get("render_status") != "Rendering"
+            or row.get("output_status") != "In Production"
+            or str(row.get("review_status") or "").lower() in {"approved", "final approved"}
+            or str(row.get("publish_status") or "") not in {"", "Not Ready", "Not Scheduled", "Draft", "Pending"}
+            or any(row.get(k) for k in ("production_approved_at", "published_at", "scheduled_post_date",
+                "studio_scheduled_at", "youtube_scheduled_publish_at", "auto_publish_enabled",
+                "platform_post_url", "test_run_id", "publish_hold_reason", "final_file_url", "studio_preview_url"))
+            or any(bag.get(k) for k in ("Final_File_ID", "Platform_Post_ID", "Platform_Media_ID",
+                "Publish_Started_At", "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At", "Publish_Locked_At",
+                "Studio_Selected_Photo_R5_Artifact_Reservation"))
+            or any(str(bag.get(k) or "0") not in {"0", ""} for k in
+                ("Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))):
+        raise SelectedPhotoJobConflict("Attached render recovery authority changed")
+    payload = {k: v for k, v in props.items() if k not in {KEY, ADMISSION}}
+    response = remotion.post_selected_photo_render(payload, binding["claim_id"],
+                                                   expected_job_id=binding["job_id"])
+    if (response.get("jobId") != binding["job_id"]
+            or response.get("statusUrl") != binding["status_url"]
+            or response.get("renderUrl") != binding["render_url"]):
+        raise SelectedPhotoJobConflict("Attached render recovery receipt changed")
+    return response

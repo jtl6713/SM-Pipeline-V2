@@ -32,8 +32,8 @@ async function main(){
   REMOTION_CLEANUP_TOKEN:cleanup,REMOTION_MAX_CONCURRENT:'1',
  }});
  let child=startRenderer();
- const request=async(route,body,secret,claim)=>{
-  const r=await fetch(origin+route,{method:body===undefined?'GET':'POST',headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...(secret?{Authorization:'Bearer '+secret}:{}),...(claim?{'X-Studio-Render-Claim':claim}:{})},...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(10000)});
+ const request=async(route,body,secret,claim,expectedJob)=>{
+  const r=await fetch(origin+route,{method:body===undefined?'GET':'POST',headers:{...(body===undefined?{}:{'Content-Type':'application/json'}),...(secret?{Authorization:'Bearer '+secret}:{}),...(claim?{'X-Studio-Render-Claim':claim}:{}),...(expectedJob?{'X-Studio-Expected-Job':expectedJob}:{})},...(body===undefined?{}:{body:JSON.stringify(body)}),redirect:'error',signal:AbortSignal.timeout(10000)});
   return {status:r.status,data:await r.json()};
  };
  async function until(fn,ms){const end=Date.now()+ms;while(Date.now()<end){if(child.exitCode!==null)throw Error('renderer exited');const v=await fn();if(v)return v;await sleep(250);}throw Error('bounded wait expired');}
@@ -47,6 +47,7 @@ async function main(){
   assert.equal((await request('/admin/admission-fence',{action:'end',owner},token)).status,200);
   assert.equal(health.selectedPhotoTerminalJournalV1,true);
   assert.equal(health.selectedPhotoTerminalProofV1,true);
+  assert.equal(health.selectedPhotoInterruptedRecoveryV1,true);
   const claim=randomUUID();
   const body={compositionId:'ARM-SMOKE',artifactLifecycle:1,filename:'fixture.mp4'};
   const submitted=await request('/render',body,token,claim);
@@ -107,6 +108,7 @@ async function main(){
   console.log('REMOTION4090_RATE_LIMIT_PASS');
   // Restart the real isolated listener WITHOUT a controlled handoff archive.
   // The exact terminal journal, not an in-memory map, must recover the job.
+  const exitedPid=child.pid;
   await new Promise(resolve=>{child.once('exit',resolve);child.kill('SIGTERM');});
   child=startRenderer();
   await until(async()=>{try{const h=await request('/health');return h.status===200?h.data:null}catch{return null}},30000);
@@ -134,6 +136,35 @@ async function main(){
   const changed=await request('/render',{...body,fps:25},token,claim);
   assert.equal(changed.status,409);
   console.log('REMOTION4090_TERMINAL_RESTART_PASS');
+  // Seed an exact durable admission interrupted before subprocess entry,
+  // owned by the actual listener that was just stopped. Exercise recovery
+  // through the real restarted HTTP server and actual render process.
+  const recoveryClaim=randomUUID();
+  const recoveryJob='job-20261206060000-12345678-'+randomBytes(16).toString('hex');
+  const recoveryName='managed-v1-'+recoveryJob+'-'+randomBytes(16).toString('hex')+'.mp4';
+  const {createAdmissionLedger}=require('./selected-photo-render-admission');
+  const {createExecutionLedger}=require('./selected-photo-execution');
+  const receipt=createAdmissionLedger(root).reserve(recoveryClaim,body,{jobId:recoveryJob,filename:recoveryName},{recoveryProtocol:1}).receipt;
+  const first=createExecutionLedger(root,{pid:exitedPid,now:()=>Date.now()-60000}).begin(receipt);
+  assert.equal(first.attempt,1);
+  assert.equal((await request('/render',body,token,randomUUID(),recoveryJob)).status,409);
+  assert.equal((await request('/render',{...body,fps:25},token,recoveryClaim,recoveryJob)).status,409);
+  const resumed=await request('/render',body,token,recoveryClaim,recoveryJob);
+  assert.equal(resumed.status,200);
+  assert.equal(resumed.data.jobId,recoveryJob);
+  assert.equal(resumed.data.resumed,true);
+  assert.equal(resumed.data.renderUrl,origin+'/out/'+recoveryName);
+  const replayResumed=await request('/render',body,token,recoveryClaim,recoveryJob);
+  assert.equal(replayResumed.status,200);
+  assert.equal(replayResumed.data.jobId,recoveryJob);
+  await until(async()=>{
+    const s=await request('/status/'+recoveryJob);
+    assert.notEqual(s.data.status,'failed');
+    return s.data.status==='completed'?s.data:null;
+  },240000);
+  await until(async()=>callbacks===2,10000);
+  assert.equal((await request('/health')).data.remotionJobs.length,2);
+  console.log('REMOTION4090_INTERRUPTED_RECOVERY_PASS');
   console.log('REMOTION3498_CANARY_PASS='+JSON.stringify({synthetic_render:true,managed_filename:true,admission_verified:true,output_retained:true,local_callback_only:true,production_deployed:false}));
  }finally{
   child.kill('SIGTERM');

@@ -9,6 +9,10 @@ logger = logging.getLogger(__name__)
 import requests
 
 
+class SelectedPhotoRecoveryBlocked(RuntimeError):
+    pass
+
+
 class RemotionClient:
     def __init__(self, base_url: str) -> None:
         self._base_url = base_url.rstrip("/")
@@ -43,7 +47,7 @@ class RemotionClient:
             raise RuntimeError(f"Remotion /render did not return jobId/statusUrl: {data}")
         return data
 
-    def selected_photo_admission_ready(self) -> bool:
+    def selected_photo_admission_ready(self, *, require_recovery: bool = False) -> bool:
         # The canonical production setting names the public tunnel. Only this
         # exact known hostname or the explicit loopback renderer may resolve
         # to the fixed local admission endpoint; never send credentials to it
@@ -60,16 +64,21 @@ class RemotionClient:
                 if response.status_code != 200:
                     return False
                 health = response.json()
-            return health.get("ok") is True and health.get("selectedPhotoAdmissionV1") is True
+            return (health.get("ok") is True and health.get("selectedPhotoAdmissionV1") is True
+                    and (not require_recovery or health.get("selectedPhotoInterruptedRecoveryV1") is True))
         except Exception:
             return False
 
-    def post_selected_photo_render(self, payload: dict[str, Any], claim_id: str) -> dict[str, Any]:
-        if not self.selected_photo_admission_ready():
+    def post_selected_photo_render(self, payload: dict[str, Any], claim_id: str, *, expected_job_id: str | None = None) -> dict[str, Any]:
+        ready = (self.selected_photo_admission_ready(require_recovery=True)
+                 if expected_job_id is not None else self.selected_photo_admission_ready())
+        if not ready:
             raise RuntimeError("selected-photo durable renderer admission unavailable")
         import re
         if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", claim_id):
             raise RuntimeError("invalid selected-photo renderer claim")
+        if expected_job_id is not None and not re.fullmatch(r"job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}", expected_job_id):
+            raise RuntimeError("Invalid expected keyed render job")
         from quality_agent.housekeeping_config import selected_photo_admission_token
         token = selected_photo_admission_token()
         if not token:
@@ -83,15 +92,26 @@ class RemotionClient:
                 json={**payload, "artifactLifecycle": 1},
                 headers={"Content-Type": "application/json",
                          "Authorization": "Bearer " + token,
-                         "X-Studio-Render-Claim": claim_id},
+                         "X-Studio-Render-Claim": claim_id,
+                         **({"X-Studio-Expected-Job": expected_job_id} if expected_job_id is not None else {})},
                 timeout=300, allow_redirects=False,
             )
         if response.status_code != 200:
+            if response.status_code == 409:
+                try:
+                    error = response.json().get("error")
+                except (ValueError, AttributeError):
+                    error = None
+                if error in {"render_recovery_legacy_claim", "render_recovery_subprocess_unverified",
+                             "render_recovery_exhausted", "render_recovery_owner_unverified",
+                             "render_recovery_cooldown", "render_recovery_expected_job_conflict"}:
+                    raise SelectedPhotoRecoveryBlocked(error)
             raise RuntimeError("selected-photo renderer reconciliation unverified")
         data = response.json()
         job_id = data.get("jobId") if isinstance(data, dict) else None
         if (not isinstance(job_id, str)
                 or not re.fullmatch(r"job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}", job_id)
+                or (expected_job_id is not None and job_id != expected_job_id)
                 or data.get("accepted") is not True
                 or data.get("statusUrl") != "http://127.0.0.1:3333/status/" + job_id
                 or not re.fullmatch(r"http://127\.0\.0\.1:3333/out/managed-v1-" + re.escape(job_id) + r"-[a-f0-9]{32}\.mp4", str(data.get("renderUrl") or ""))):

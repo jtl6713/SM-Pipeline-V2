@@ -297,10 +297,55 @@ def process_one_output(
     keyed_binding = None
     terminal_proof = None
     if expected_selected_identity is not None:
-        from render.selected_photo_harvest import exact_binding, read_status, read_media, read_terminal_proof
+        from render.selected_photo_harvest import exact_binding, read_status, read_media, read_terminal_proof, KeyedRenderMissing
         try:
             keyed_binding = exact_binding(current, expected_selected_identity, expected_job_id, status_url)
             status = read_status(keyed_binding)
+        except KeyedRenderMissing:
+            if dry_run:
+                return {"processed": False, "dry_run": True, "reason": "selected_photo_renderer_missing",
+                        "output_record_id": output["id"]}
+            from studio_produce.selected_photo_r4_launch import recover_attached_render
+            from render.remotion_client import SelectedPhotoRecoveryBlocked
+            from studio_produce.selected_photo_r5_outcome import commit_r5_outcome
+            fresh, stale_error = _current_or_stale(
+                client, output["id"], expected_job_id=expected_job_id,
+                expected_status_url=expected_status_url,
+                expected_selected_identity=expected_selected_identity,
+            )
+            if stale_error:
+                return {"processed": False, "reason": "stale_render_completion", "error": stale_error,
+                        "output_record_id": output["id"]}
+            messages = {
+                "render_recovery_legacy_claim": "QA: historical render lacks restart ownership evidence.",
+                "render_recovery_subprocess_unverified": "QA: interrupted renderer subprocess outcome unverified; no duplicate launched.",
+                "render_recovery_exhausted": "QA: bounded pre-render recovery attempts exhausted.",
+                "render_recovery_expected_job_conflict": "QA: canonical renderer admission receipt conflicts or is missing.",
+            }
+            bag = (fresh.get("_selected_photo_output_snapshot") or {}).get("error_messages") or {}
+            if bag.get("Final_File_Error_Message") in messages.values():
+                # Continue polling for a verified terminal journal but do not
+                # repeatedly POST an immutable unsafe/exhausted recovery.
+                return {"processed": False, "reason": "selected_photo_recovery_requires_qa",
+                        "output_record_id": output["id"]}
+            try:
+                recovered = recover_attached_render(client, remotion, fresh, expected_selected_identity, keyed_binding)
+                return {"processed": False, "reason": "selected_photo_same_job_recovered",
+                        "job_id": recovered["jobId"], "output_record_id": output["id"]}
+            except SelectedPhotoRecoveryBlocked as exc:
+                detail = messages.get(str(exc))
+                if detail:
+                    try:
+                        commit_r5_outcome(client, fresh, expected_selected_identity,
+                                          job_id=expected_job_id, status_url=expected_status_url,
+                                          outcome="harvest_retry", message=detail)
+                    except Exception:
+                        return {"processed": False, "reason": "selected_photo_recovery_status_unverified",
+                                "output_record_id": output["id"]}
+                return {"processed": False, "reason": str(exc), "output_record_id": output["id"]}
+            except Exception:
+                return {"processed": False, "reason": "selected_photo_renderer_recovery_unverified",
+                        "output_record_id": output["id"]}
         except Exception as exc:
             return {"processed": False, "reason": "selected_photo_renderer_outcome_unverified",
                     "error": str(exc), "output_record_id": output["id"]}
