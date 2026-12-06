@@ -85,9 +85,12 @@ test("stage two restores staggered render and read-only Quality work without pub
   assert.match(stage,/collectorMinute % 5 === 4[\s\S]*?runQualityFactoryHandoffCron/);
   assert.match(stage,/QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true"/);
   assert.match(stage,/sweepSchedulingApprovalPreflight\(env, \{ limit: 2 \}\)/);
-  // #4038: bounded AP0C–AP5C reconcile is required inside the guarded minute
-  // path — the legacy light/heavy owner is unreachable while guarded returns.
-  assert.match(stage,/studioReconcileInstagramCarousels\(env, \{ limit: 1 \}\)/);
+  // #4038: bounded AP0C–AP5C / FB0–FB3 / FBS4 reconcile is required inside the
+  // guarded minute path — the legacy light/heavy owner is unreachable while
+  // guarded returns (carousels, FB photo sets, already-dispatched FB Reels).
+  assert.match(stage,/studioReconcileInstagramCarousels\(env, \{ limit: 2 \}\)/);
+  assert.match(stage,/studioReconcileFacebookPhotos\(env, \{ limit: 2 \}\)/);
+  assert.match(stage,/studioReconcileFacebookReelFinalizes\(env, \{ limit: 3 \}\)/);
   assert.doesNotMatch(stage,/repair:|canaryRecordId:|studioReconcileApprovedPublishes|studioDispatchApprovedPublish|studioReconcileTiktokDrafts\(env, \{(?! limit: 4, guardedEmailOnly: true \})/);
   assert.equal(windowsOutagePublishBlock(resumed+1,resumed,null),"windows_outage_paused");
   assert.equal(windowsOutageCronInventoryAllowed(["* * * * *"],resumed,null,true),true);
