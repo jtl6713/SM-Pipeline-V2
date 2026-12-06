@@ -743,3 +743,42 @@ def test_issue2464_ttd0_reads_four_ready_9x16_slides_without_airtable(monkeypatc
     assert client.list_records(
         CAROUSEL_SLIDES_TABLE, formula=slide_formula("9941"), max_records=10
     )[0]["fields"]["Asset_9x16_Public_Status"] == "Ready"
+
+
+
+def test_selected_photo_request_get_uses_exact_typed_idea_fk(monkeypatch):
+    from airtable.constants import PRODUCTION_REQUESTS_TABLE
+    from studio_produce.selected_photo_identity import verify_selected_photo_acceptance
+    request_id = "rec00000000000001"
+    revision = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ids = ["rec00000000000002", "rec00000000000003"]
+    idea_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab"
+    profile_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac"
+    seen = []
+
+    def fake_request(method, url, *, headers, json, timeout):
+        seen.append(url)
+        assert method == "GET"
+        if "production_requests?" in url:
+            return Response([{
+                "airtable_record_id": request_id, "request_status": "Promoted",
+                "idea_candidate_id": idea_id,
+                "production_notes": f"[selected-vo-intake.1] {','.join(ids)}\n[selected-vo-revision.1] {revision}",
+                "publish_status": {"Idea_Candidate": ["recWrong"]},
+            }])
+        assert f"idea_candidates?id=eq.{idea_id}" in url
+        return Response([{
+            "id": idea_id, "content_profile_id": profile_id, "status": "Promoted",
+            "production_mode": None, "production_source": "idea", "payload": {
+                "Studio_Selected_VO_Receipt": {
+                    "schema": "studio.selected-vo.1", "request_id": request_id,
+                    "selection_revision": revision, "selected_ids": ids,
+                    "actor_id": "rec00000000000004", "accepted_at": "2026-12-06T00:00:00Z",
+                },
+            },
+        }])
+
+    monkeypatch.setattr(requests, "request", fake_request)
+    item = _client().get_record(PRODUCTION_REQUESTS_TABLE, request_id)
+    verify_selected_photo_acceptance(item)
+    assert len(seen) == 2

@@ -66,3 +66,62 @@ def test_stale_attempt_does_not_stamp_replacement_progress():
     assert not same_selected_photo_attempt(request(), job, request(), {**job, "job_id": "replacement"})
     assert not same_selected_photo_attempt(request(), job, request(), with_step(job, "render"))
     assert not same_selected_photo_attempt(request(), job, request(), with_step(job, job["step"]))
+
+
+
+def accepted_request():
+    item = request()
+    item["fields"]["Request_Status"] = "Promoted"
+    item["_selected_photo_acceptance"] = {
+        "idea": {
+            "content_profile_id": "profile-a", "status": "Promoted",
+            "production_mode": None, "production_source": "idea",
+            "photo_wait_status": "Not Needed", "hold_at": None,
+            "receipt": {
+                "schema": "studio.selected-vo.1", "request_id": REQUEST,
+                "actor_id": "rec00000000000004", "accepted_at": "2026-12-06T00:00:00Z",
+                "selected_ids": list(IDS), "selection_revision": REV,
+            },
+        },
+    }
+    return item
+
+
+def test_canonical_acceptance_allows_exact_promoted_or_approved_idea():
+    from studio_produce.selected_photo_identity import verify_selected_photo_acceptance
+    item = accepted_request()
+    verify_selected_photo_acceptance(item)
+    item["_selected_photo_acceptance"]["idea"]["status"] = "Approved"
+    verify_selected_photo_acceptance(item)
+    verify_selected_photo_acceptance({"id": REQUEST, "fields": {}})
+
+
+@pytest.mark.parametrize("key,value", [
+    ("status", "On Hold"), ("hold_at", "2026-12-06T00:01:00Z"),
+    ("production_mode", "manual"), ("production_source", "other"),
+    ("photo_wait_status", "Waiting"), ("content_profile_id", None),
+])
+def test_canonical_acceptance_stops_changed_idea(key, value):
+    from studio_produce.selected_photo_identity import verify_selected_photo_acceptance
+    item = accepted_request()
+    item["_selected_photo_acceptance"]["idea"][key] = value
+    with pytest.raises(SelectedPhotoJobConflict):
+        verify_selected_photo_acceptance(item)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("request_id", "rec00000000000005"), ("selected_ids", list(reversed(IDS))),
+    ("selection_revision", OTHER), ("actor_id", ""), ("accepted_at", "invalid"),
+])
+def test_canonical_acceptance_stops_changed_receipt(key, value):
+    from studio_produce.selected_photo_identity import verify_selected_photo_acceptance
+    item = accepted_request()
+    item["_selected_photo_acceptance"]["idea"]["receipt"][key] = value
+    with pytest.raises(SelectedPhotoJobConflict):
+        verify_selected_photo_acceptance(item)
+
+
+def test_missing_canonical_context_is_not_authority():
+    from studio_produce.selected_photo_identity import verify_selected_photo_acceptance
+    with pytest.raises(SelectedPhotoJobConflict):
+        verify_selected_photo_acceptance(request())

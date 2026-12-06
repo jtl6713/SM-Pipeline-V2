@@ -2,13 +2,17 @@
 
 The canonical request's accepted revision and ordered source marker travel
 inside the existing production_job JSON. This does not create a queue, replace
-the governor, verify the Idea acceptance receipt, or fence individual renderer
-side effects. Unversioned jobs retain their existing behavior.
+the governor or fence individual renderer side effects. The separate canonical
+Idea receipt gate is required at Runner execution boundaries. Unversioned
+jobs retain their existing behavior.
 """
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
+
+from studio_produce.job import parse_job
 
 _REVISION = "[selected-vo-revision.1]"
 _SELECTION = "[selected-vo-intake.1]"
@@ -69,8 +73,50 @@ def same_selected_photo_attempt(request, job, fresh_request, fresh_job) -> bool:
     if identity is None:
         return True
     try:
+        original_idea = (request.get("_selected_photo_acceptance") or {}).get("idea") or {}
+        fresh_idea = (fresh_request.get("_selected_photo_acceptance") or {}).get("idea") or {}
         return (verify_selected_photo_job(fresh_request, fresh_job) == identity
+                and original_idea.get("content_profile_id") == fresh_idea.get("content_profile_id")
                 and all(fresh_job.get(key) == job.get(key)
                         for key in ("job_id", "step", "attempt")))
     except SelectedPhotoJobConflict:
         return False
+
+
+
+def needs_selected_photo_acceptance(request: dict[str, Any]) -> bool:
+    fields = request.get("fields") or {}
+    return (any(line.strip().startswith(_REVISION)
+                for line in str(fields.get("Production_Notes") or "").splitlines())
+            or _FIELD in parse_job(fields.get("Studio_Production_Job_JSON")))
+
+
+def verify_selected_photo_acceptance(request: dict[str, Any]) -> None:
+    if not needs_selected_photo_acceptance(request):
+        return
+    identity = selected_photo_identity(request)
+    context = request.get("_selected_photo_acceptance")
+    idea = context.get("idea") if isinstance(context, dict) else None
+    receipt = idea.get("receipt") if isinstance(idea, dict) else None
+    if not identity or not isinstance(receipt, dict):
+        raise SelectedPhotoJobConflict("canonical selected-photo acceptance missing")
+    accepted_at = receipt.get("accepted_at")
+    try:
+        valid_time = isinstance(accepted_at, str) and datetime.fromisoformat(
+            accepted_at.replace("Z", "+00:00")).tzinfo is not None
+    except ValueError:
+        valid_time = False
+    if (not idea.get("content_profile_id")
+            or idea.get("status") not in {"Approved", "Promoted"}
+            or idea.get("hold_at")
+            or idea.get("production_mode") == "manual"
+            or idea.get("production_source") not in {None, "", "idea"}
+            or idea.get("photo_wait_status") not in {None, "", "Not Needed"}
+            or (request.get("fields") or {}).get("Request_Status") == "Cancelled"
+            or receipt.get("schema") != "studio.selected-vo.1"
+            or receipt.get("request_id") != identity["production_request_id"]
+            or receipt.get("selection_revision") != identity["selection_revision"]
+            or receipt.get("selected_ids") != identity["selected_ids"]
+            or not _RECORD.fullmatch(str(receipt.get("actor_id") or ""))
+            or not valid_time):
+        raise SelectedPhotoJobConflict("canonical selected-photo acceptance changed")

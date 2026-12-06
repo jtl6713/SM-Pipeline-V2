@@ -14,7 +14,8 @@ from studio_produce.context import load_outputs, load_parent, load_request, load
 from studio_produce.job import derive_route, is_finished_route, job_is_terminal, new_job, next_step, utc_now, with_step
 from studio_produce.selected_photo_identity import (
     SelectedPhotoJobConflict, bind_selected_photo_job, verify_selected_photo_job,
-    same_selected_photo_attempt,
+    same_selected_photo_attempt, verify_selected_photo_acceptance,
+    needs_selected_photo_acceptance,
 )
 from studio_produce.steps import STEP_HANDLERS, StepBlocked, StepWait, pick_resume_step, render_progress_detail
 from vibe_cut import is_vibe_cut_notes
@@ -76,6 +77,7 @@ def start_job(
         }
     client = AirtableClient()
     request = load_request(client, request_id)
+    verify_selected_photo_acceptance(request)
     parent = load_parent(client, request)
     outputs = load_outputs(client, request_id, parent)
     job = read_job(request)
@@ -212,6 +214,11 @@ def _run_governed(request_id: str, token: str) -> None:
                     return
                 client = AirtableClient()
                 request = load_request(client, request_id)
+                if needs_selected_photo_acceptance(request):
+                    # Unknown crash ownership cannot authorize a selected-photo
+                    # status write. Keep the durable job for reconciliation.
+                    requeue = True
+                    return
                 write_job(client, request_id, with_step(read_job(request), "blocked", error="Studio production job crashed"))
             except Exception:
                 logger.exception("unable to persist governed producer failure; retaining job request=%s", request_id)
@@ -230,6 +237,8 @@ def _run_safe(request_id: str) -> None:
         try:
             client = AirtableClient()
             request = load_request(client, request_id)
+            if needs_selected_photo_acceptance(request):
+                return
             job = with_step(read_job(request), "blocked", error="Studio production job crashed")
             write_job(client, request_id, job)
         except Exception:
@@ -266,6 +275,7 @@ def _run(
             logger.info("studio produce yielding request=%s after wall clock", request_id)
             return "yielded_progressed" if advanced else "yielded"
         request = load_request(client, request_id)
+        verify_selected_photo_acceptance(request)
         parent = load_parent(client, request)
         outputs = load_outputs(client, request_id, parent)
         job = read_job(request)
@@ -318,6 +328,7 @@ def _run(
                     or (global_lease_stopped and global_lease_stopped.is_set())):
                 raise SelectedPhotoJobConflict("selected-photo producer lease lost")
             fresh = load_request(client, request_id)
+            verify_selected_photo_acceptance(fresh)
             if not same_selected_photo_attempt(request, job, fresh, read_job(fresh)):
                 raise SelectedPhotoJobConflict("selected-photo producer attempt changed")
 
