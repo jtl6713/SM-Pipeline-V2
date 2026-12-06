@@ -199,6 +199,9 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // Within a few hours, scrub + immediate rebook; next tick dispatches.
         if(!ordinaryOnly&&pastDueNeedsFixThenPublish(entry,now())){
           try{
+            // Local AP0 eligibility skips leave an initial fence that would
+            // forever-block after soft-heal (2885 not_eligible_video_type).
+            try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
             const holdLane=await reservation(entry);
             const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
             // already_committed / writes=0 must NOT end the tick — that burned
@@ -294,6 +297,11 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         }
         phase="fence_read";
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
+        // Release fences left by local eligibility rejects so code fixes can retry
+        // without owner arming (2885 after 1136 Longform AP0 miss).
+        if(/skipped:\s*not_eligible_video_type/i.test(String(f.Studio_Publish_Dispatch_Note||""))){
+          try{await bucket.delete(key);}catch{ /* best-effort */ }
+        }
         if(await bucket.get(key))return {status:"skipped",reason:"prior_fenced_dispatch_requires_provider_reconciliation"};
         phase="destination_read";
         if(!await owner(entry,gate))return {status:"skipped",reason:"provider_owner_unverified"};
@@ -320,6 +328,11 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         // Never erase the marker, even if the remote response or stamp is lost.
         phase="provider_dispatch";
         const result=await dispatch(latest,marker);
+        // Do not leave a permanent fence on local eligibility rejects — next
+        // Worker/Runner release must be able to retry the same tip.
+        if(String(result?.skipped||"")==="not_eligible_video_type"){
+          try{await bucket.delete(key);}catch{ /* best-effort */ }
+        }
         phase="dispatch_stamp";
         await stamp(latest,result);
         return {status:result?.ok===false?"dispatch_unconfirmed_no_replay":"dispatch_returned",

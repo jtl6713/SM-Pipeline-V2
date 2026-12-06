@@ -79,6 +79,7 @@ def test_ap0_already_prepared_mp4_still_runs_when_cover_is_drive():
 
 def test_ap0_youtube_short_and_facebook_reel():
     assert is_eligible(_eligible(Platform="YouTube", Platform_Output_Type="YouTube Short"))
+    assert is_eligible(_eligible(Platform="YouTube", Platform_Output_Type="YouTube Longform"))
     assert is_eligible(_eligible(Platform="Facebook", Platform_Output_Type="Facebook Reel"))
     assert is_eligible(_eligible(Platform_Output_Type="Instagram Story"))
 
