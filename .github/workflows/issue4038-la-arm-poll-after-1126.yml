@@ -1,0 +1,218 @@
+# One-shot: after Worker 0.10.1126 virgin-priority deploy, arm LA 6783+6543 and poll SoR.
+name: Issue 4038 LA arm+poll after 1126
+on:
+  workflow_run:
+    workflows: ["Deploy Studio API Worker Production"]
+    types: [completed]
+  # Self-fire when this file lands on main (covers the race if deploy already finished).
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4038-la-arm-poll-after-1126.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4038-la-arm-poll-after-1126
+  cancel-in-progress: false
+jobs:
+  arm-wait-poll:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       contains(github.event.workflow_run.head_commit.message, 'virgin-past-due-priority'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve Ops token
+        id: ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+      - name: Arm LA 6783+6543 (schedule only)
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          cmd = open('.github/workflows/issue4038-la-immediate-publish-retry.yml').read()
+          # Extract PowerShell from the existing arm workflow via a standalone copy:
+          ps = r'''
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $url=(E 'SUPABASE_URL').TrimEnd('/')
+          $key=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $h=@{ apikey=$key; Authorization=('Bearer '+$key); Accept='application/json'; Prefer='return=representation'; 'Content-Type'='application/json' }
+          $due=(Get-Date).ToUniversalTime().AddMinutes(-2).ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+          $targets=@(
+            @{ n=6783; rid='recSlcSX1t94sYX4t'; yt=$true },
+            @{ n=6543; rid='recRl8aQLgK9vqQ2S'; yt=$false }
+          )
+          $results=@()
+          foreach($t in $targets){
+            $before=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.rid+'&select=output_number,airtable_record_id,publish_status,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,error_messages&limit=2') -Headers $h -Method Get -TimeoutSec 30
+            if(@($before).Count -ne 1){ throw 'identity_'+$t.n }
+            $row=$before[0]
+            if($row.published_at -or $row.platform_post_url){
+              $results += @{ output_number=$t.n; airtable_record_id=$t.rid; already_published=$true; published_at=$row.published_at; platform_post_url=$row.platform_post_url; schedule_writes=0; provider_writes=0 }
+              continue
+            }
+            $bag=@{
+              Studio_Publish_Dispatch_Note=''
+              Studio_Publish_Dispatch_Count=0
+              Studio_Publish_Dispatch_At=''
+              Publish_Attempt_Count=0
+              Publish_Error_Stage=''
+              Publish_Error_Message=''
+            }
+            if($row.error_messages){
+              $raw=$row.error_messages | ConvertTo-Json -Compress -Depth 20
+              $obj=$raw | ConvertFrom-Json
+              foreach($p in $obj.PSObject.Properties){
+                if($p.Name -eq 'Studio_Calendar_Past_Due_MAE_Receipt_v1'){ continue }
+                if($bag.ContainsKey($p.Name)){ continue }
+                $bag[$p.Name]=$p.Value
+              }
+            }
+            $body=@{
+              scheduled_post_date=$due
+              studio_scheduled_at=$due
+              publish_status='Ready to Schedule'
+              updated_at=(Get-Date).ToUniversalTime().ToString('o')
+              error_messages=$bag
+            }
+            if($t.yt){ $body.youtube_scheduled_publish_at=$due }
+            $patched=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.rid+'&published_at=is.null') -Headers $h -Method Patch -Body ($body|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 45
+            if(@($patched).Count -ne 1){ throw 'patch_failed_'+$t.n }
+            $after=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.rid+'&select=output_number,airtable_record_id,publish_status,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url&limit=1') -Headers $h -Method Get -TimeoutSec 20
+            $results += @{
+              output_number=$t.n
+              airtable_record_id=$t.rid
+              scheduled_post_date=$after[0].scheduled_post_date
+              publish_status=$after[0].publish_status
+              published_at=$after[0].published_at
+              provider_writes=0
+              schedule_writes=1
+            }
+          }
+          Write-Output ('ISSUE4038_LA_IMMEDIATE_ARM='+(@{ok=$true;due=$due;provider_writes=0;schedule_writes=($results|Where-Object {$_.schedule_writes -eq 1}).Count;results=$results}|ConvertTo-Json -Compress -Depth 6))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 40 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          state=$(jq -r '.job.status' /tmp/status.json)
+          [[ "$state" == ok ]] || exit 3
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_LA_IMMEDIATE_ARM=' | tail -1 | sed 's/^ISSUE4038_LA_IMMEDIATE_ARM=//')
+          echo "$line" | jq -c '{ok,due,schedule_writes,results}'
+      - name: Wait for Worker fresh-video ticks
+        run: sleep 180
+      - name: Poll LA 6783+6543 SoR
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $url=(E 'SUPABASE_URL').TrimEnd('/')
+          $key=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $h=@{ apikey=$key; Authorization=('Bearer '+$key); Accept='application/json' }
+          $ids=@('recSlcSX1t94sYX4t','recRl8aQLgK9vqQ2S')
+          $out=@()
+          foreach($rid in $ids){
+            $rows=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$rid+'&select=output_number,airtable_record_id,platform,platform_output_type,publish_status,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,error_messages,updated_at&limit=1') -Headers $h -Method Get -TimeoutSec 30
+            if(@($rows).Count -ne 1){ throw 'identity_'+$rid }
+            $r=$rows[0]
+            $bag=$r.error_messages
+            $out += [ordered]@{
+              output_number=$r.output_number
+              airtable_record_id=$r.airtable_record_id
+              platform=$r.platform
+              type=$r.platform_output_type
+              publish_status=$r.publish_status
+              scheduled_post_date=$r.scheduled_post_date
+              studio_scheduled_at=$r.studio_scheduled_at
+              published_at=$r.published_at
+              platform_post_url=$r.platform_post_url
+              updated_at=$r.updated_at
+              dispatch_count=$(if($bag){$bag.Studio_Publish_Dispatch_Count}else{$null})
+              dispatch_note=$(if($bag){$bag.Studio_Publish_Dispatch_Note}else{$null})
+              attempt_count=$(if($bag){$bag.Publish_Attempt_Count}else{$null})
+              error_stage=$(if($bag){$bag.Publish_Error_Stage}else{$null})
+              error_message=$(if($bag){$bag.Publish_Error_Message}else{$null})
+            }
+          }
+          Write-Output ('ISSUE4038_LA_POLL='+($out|ConvertTo-Json -Compress -Depth 8))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 60 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          state=$(jq -r '.job.status' /tmp/status.json)
+          [[ "$state" == ok ]] || exit 3
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_LA_POLL=' | tail -1 | sed 's/^ISSUE4038_LA_POLL=//')
+          echo "$line" | jq .
+          # Soft assert: report published count (do not fail the job if skip is real)
+          echo "$line" | jq -c '[.[] | {n:.output_number, status:.publish_status, published_at, url:.platform_post_url, note:.dispatch_note, err:.error_stage}]'
