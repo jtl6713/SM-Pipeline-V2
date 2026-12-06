@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -48,7 +49,15 @@ def validate_job(row,p):
     return p
 def file_proof(root,p):
     if p["status"]!="completed": return None
-    out=root/"out"/p["filename"]
+    # Provider response selects a directory entry; it never constructs a path.
+    name=p.get("filename")
+    need(isinstance(name,str) and NAME.fullmatch(name) and ".." not in name,"completed_filename_unverified")
+    directory=root/"out"
+    need(directory.is_dir() and is_plain(directory),"completed_directory_unverified")
+    with os.scandir(directory) as entries:
+        matches=[Path(entry.path) for entry in entries if entry.name==name and entry.is_file(follow_symlinks=False)]
+    need(len(matches)==1,"completed_media_unverified")
+    out=matches[0]
     need(out.is_file() and is_plain(out) and out.stat().st_size>1000 and out.stat().st_size<=1024**3,"completed_media_unverified")
     d=hashlib.sha256()
     with out.open("rb") as handle:
@@ -99,6 +108,21 @@ def archive_path(root):
 def load(path):
     need(path.is_file() and is_plain(path) and 0<path.stat().st_size<=MAX,"archive_file_unverified")
     return json.loads(path.read_bytes())
+def write_archive_copy(directory,raw,*,backup):
+    # OS-generated exclusive paths in the verified local archive directory.
+    # Neither provider metadata nor archived bytes participate in naming.
+    need(directory.is_dir() and is_plain(directory),"archive_directory_unverified")
+    prefix="terminal-status-handoff-v1-backup-" if backup else "terminal-status-handoff-v1-stage-"
+    suffix=".json" if backup else ".pending"
+    with tempfile.NamedTemporaryFile(mode="wb",prefix=prefix,suffix=suffix,dir=directory,delete=False) as handle:
+        handle.write(raw)
+        handle.flush()
+        os.fsync(handle.fileno())
+        result=Path(handle.name)
+    need(result.is_file() and is_plain(result) and result.parent==directory
+         and result.stat().st_nlink==1 and result.read_bytes()==raw,"archive_copy_unverified")
+    return result
+
 def persist_snapshot(path,data,confirm):
     raw=json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
     need(len(raw)<=MAX,"archive_size")
@@ -116,17 +140,12 @@ def persist_snapshot(path,data,confirm):
                  and all(x["jobId"] in proofs and proofs[x["jobId"]]==x["artifact"]
                          for x in prior["evidence"]),"existing_archive_conflict")
             prior_raw=path.read_bytes()
-            backup=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(prior_raw).hexdigest()+".json")
-            if not backup.exists():
-                with backup.open("xb") as handle:
-                    handle.write(prior_raw); handle.flush(); os.fsync(handle.fileno())
-            need(backup.is_file() and is_plain(backup) and backup.read_bytes()==prior_raw
-                 and path.read_bytes()==prior_raw,"archive_backup_unverified")
-            stage=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(raw).hexdigest()+".pending")
-            with stage.open("xb") as handle:
-                handle.write(raw); handle.flush(); os.fsync(handle.fileno())
-            need(stage.read_bytes()==raw and confirm()==data
-                 and path.read_bytes()==prior_raw,"archive_rollover_unverified")
+            backup=write_archive_copy(path.parent,prior_raw,backup=True)
+            need(backup.read_bytes()==prior_raw and path.read_bytes()==prior_raw,"archive_backup_unverified")
+            stage=write_archive_copy(path.parent,raw,backup=False)
+            need(confirm()==data and path.read_bytes()==prior_raw
+                 and is_plain(stage) and stage.stat().st_nlink==1 and stage.read_bytes()==raw
+                 and is_plain(path) and path.stat().st_nlink==1,"archive_rollover_unverified")
             os.replace(stage,path)
     else:
         with path.open("xb") as handle:
@@ -146,7 +165,9 @@ def self_test():
         before=path.read_bytes()
         newer=fixture(["first","second"])
         persist_snapshot(path,newer,lambda:newer)
-        backup=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(before).hexdigest()+".json")
+        backups=list(path.parent.glob("terminal-status-handoff-v1-backup-*.json"))
+        assert len(backups)==1
+        backup=backups[0]
         assert backup.read_bytes()==before and load(path)==newer
         persist_snapshot(path,newer,lambda:newer)
         for bad in (fixture(["second"]),copy.deepcopy(newer)):
@@ -167,6 +188,19 @@ def self_test():
         else:
             raise AssertionError("changing snapshot accepted")
         assert load(path)==newer and backup.read_bytes()==before
+        assert all(x.parent==path.parent for x in path.parent.glob("terminal-status-handoff-v1-*"))
+        out=path.parent/"out"
+        out.mkdir()
+        sample=out/"valid.mp4"
+        sample.write_bytes(b"x"*2000)
+        assert file_proof(path.parent,{"status":"completed","filename":"valid.mp4"})["bytes"]==2000
+        for bad in ("../valid.mp4","valid.mp4:stream","missing.mp4"):
+            try:
+                file_proof(path.parent,{"status":"completed","filename":bad})
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("unverified file accepted")
     print("REMOTION4090_ARCHIVE_ROLLOVER_TEST_PASS")
 
 def main():
