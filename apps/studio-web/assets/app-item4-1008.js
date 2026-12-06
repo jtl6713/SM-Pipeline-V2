@@ -10819,11 +10819,10 @@ function timedScriptAssetLabel(asset, index) {
       setEzAdvancedOpen(false);
       populateProductionRequestForm(created.record, { reveal: false });
       if (ezIsAzFinishedPath()) {
-        await uploadItem4Files(nextFiles, { preserveOversizedNotice: true });
-        const uploadedVideo = (item4Workspace?.assets || []).some(item4AssetLooksLikeVideo);
-        if (!uploadedVideo) {
-          const visibleError = String($("azFinishedMessage")?.textContent || $("productionRequestMessage")?.textContent || "").trim();
-          throw new Error(visibleError || "The video did not finish uploading. Please choose it again.");
+        rememberAzProgressRequest(created.record?.id);
+        const uploadResult = await uploadItem4Files(nextFiles, { preserveOversizedNotice: true });
+        if (!uploadResult?.ok || !azUploadProgress?.verified) {
+          throw new Error(uploadResult?.error || "The saved video has not been confirmed. Reconcile this request before trying again.");
         }
         renderEzPhotoStrip();
         startAzFinishedProgressPolling();
