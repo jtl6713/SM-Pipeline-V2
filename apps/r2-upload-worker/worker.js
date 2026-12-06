@@ -224,7 +224,7 @@ async function readRenderPreview(bucket, url) {
   const key = url.searchParams.get("key") || "";
   const size = url.searchParams.get("size") || "";
   if (!/^studio\/previews\/(?:rec[A-Za-z0-9]{14}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/jobs\/job-[A-Za-z0-9_-]{1,116}\.mp4$/.test(key)
-      || !/^[1-9][0-9]{0,9}$/.test(size) || Number(size) > 2147483648
+      || /[\r\n]/.test(key) || !/^[1-9][0-9]{0,9}$/.test(size) || /[\r\n]/.test(size) || Number(size) > 2147483648
       || url.searchParams.getAll("key").length !== 1 || url.searchParams.getAll("size").length !== 1) {
     return json({ok:false,error:"Invalid render preview identity"},400);
   }
