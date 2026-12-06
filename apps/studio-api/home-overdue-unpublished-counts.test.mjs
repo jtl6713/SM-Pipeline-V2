@@ -265,6 +265,9 @@ test("Instagram saved Story continuation is fair, bounded, and never re-creates 
   assert.ok(stage.includes('Do_Not_Publish'));
   assert.ok(stage.includes('Review_Status'));
   assert.ok(stage.includes('IG_Story_Last_Attempt_At'));
+  assert.ok(stage.includes('OR({Publish_Method}="Automated",{Publish_Method}=BLANK())'));
+  assert.ok(stage.includes('["", "Automated"].includes(String(f(row, "Publish_Method")'));
+  assert.ok(stage.includes('Publish_Method: "Automated"'));
   assert.ok(stage.includes('studioPulseAp1IgsPoll(env, row)'));
   assert.doesNotMatch(stage, /studioPulseAp1Igs\(|studioDispatchApprovedPublishNow\(/);
   const scheduled = main.slice(main.indexOf("async scheduled(event, env, ctx)"), main.indexOf("class HttpError"));

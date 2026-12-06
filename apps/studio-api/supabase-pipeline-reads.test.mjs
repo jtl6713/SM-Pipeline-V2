@@ -5676,7 +5676,7 @@ test("YTS1 Upload_Job_ID and IG Story container/post blank leaves prefer Supabas
     'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Story",'
     + '{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Published_At}=BLANK(),'
     + '{Review_Status}="Approved",{Output_Status}="Approved for Publishing",'
-    + '{Publish_Method}="Automated",{IG_Story_Status}="Publishing",'
+    + 'OR({Publish_Method}="Automated",{Publish_Method}=BLANK()),{IG_Story_Status}="Publishing",'
     + '{IG_Story_Container_ID}!="",{IG_Story_Post_ID}=BLANK(),{Platform_Post_ID}=BLANK(),'
     + '{Publish_Error_Stage}!="AP1_IGS_PUBLISHED_UNVERIFIED",'
     + 'OR({IG_Story_Last_Attempt_At}=BLANK(),DATETIME_DIFF(NOW(),{IG_Story_Last_Attempt_At},"minutes")>=6))';

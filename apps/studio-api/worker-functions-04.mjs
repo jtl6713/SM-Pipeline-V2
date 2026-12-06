@@ -2685,10 +2685,13 @@ export async function studioReconcileFacebookVideoCovers(env, options = {}) {
 export async function studioReconcilePublishingInstagramStories(env, options = {}) {
   if (pipelineStageBackend(env, "AP1_IGS").mode !== "python") return [];
   const limit = Math.max(1, Math.min(2, Number(options.limit || 1)));
+  // #4038 / 6863: blank Publish_Method on auto-publish Stories stranded Past Due
+  // because this scan required Automated exactly. Treat blank as Automated when
+  // Auto_Publish_Enabled=1 — never invent Manual.
   const formula = 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Story",'
     + '{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Published_At}=BLANK(),'
     + '{Review_Status}="Approved",{Output_Status}="Approved for Publishing",'
-    + '{Publish_Method}="Automated",{IG_Story_Status}="Publishing",'
+    + 'OR({Publish_Method}="Automated",{Publish_Method}=BLANK()),{IG_Story_Status}="Publishing",'
     + '{IG_Story_Container_ID}!="",{IG_Story_Post_ID}=BLANK(),{Platform_Post_ID}=BLANK(),'
     + '{Publish_Error_Stage}!="AP1_IGS_PUBLISHED_UNVERIFIED",'
     + 'OR({IG_Story_Last_Attempt_At}=BLANK(),DATETIME_DIFF(NOW(),{IG_Story_Last_Attempt_At},"minutes")>=6))';
@@ -2722,7 +2725,7 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
           || Boolean(f(row, "Do_Not_Publish")) || !Boolean(f(row, "Auto_Publish_Enabled"))
           || String(f(row, "Review_Status") || "") !== "Approved"
           || String(f(row, "Output_Status") || "") !== "Approved for Publishing"
-          || String(f(row, "Publish_Method") || "") !== "Automated"
+          || !["", "Automated"].includes(String(f(row, "Publish_Method") || "").trim())
           || String(f(row, "Platform_Output_Type") || "") !== "Instagram Story"
           || String(f(row, "IG_Story_Status") || "") !== "Publishing"
           || String(f(row, "Publish_Error_Stage") || "") === "AP1_IGS_PUBLISHED_UNVERIFIED"
@@ -2733,6 +2736,16 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
         continue;
       }
       processed += 1;
+      if (!String(f(row, "Publish_Method") || "").trim()) {
+        try {
+          await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id, {
+            method: "PATCH",
+            body: JSON.stringify({ fields: { Publish_Method: "Automated" }, typecast: true }),
+          });
+        } catch (error) {
+          console.warn("igs reconcile Publish_Method Automated stamp failed", row.id, error);
+        }
+      }
       const pulsed = await studioPulseAp1IgsPoll(env, row);
       results.push({
         id: candidate.id, output_id: f(row, "Output_ID"),

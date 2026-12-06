@@ -2107,3 +2107,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1155: predue remainder — graph_failed clear, live-Failed/YT Publishing stamp hygiene, bag caption/media recover, Ready to Publish for FBS3/yt0 admit (still no provider pulse).
 
 2026-12-06 UTC — #4038 Worker 0.10.1156: predue gallery rebuild from Carousel Slides Final/4x5 URLs (10007 class) + Ops heal FB0.
+
+2026-12-06 UTC — #4038 Worker 0.10.1157: IGS reconcile treats blank Publish_Method as Automated when Auto_Publish_Enabled (6863 class); stamp Automated before AP1-IGS-POLL.
