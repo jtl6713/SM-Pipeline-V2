@@ -1,0 +1,19 @@
+name: Issue 4090 durable renderer admission contract
+on:
+  pull_request:
+    paths:
+      - 'services/remotion-renderer/**'
+      - 'deploy/local-services/Deploy-SMService.ps1'
+      - '.github/workflows/selected-photo-render-admission-4090.yml'
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check services/remotion-renderer/render-server.js
+      - run: node --test services/remotion-renderer/selected-photo-render-admission.test.js services/remotion-renderer/remotion-admission-fence.test.js services/remotion-renderer/terminal-status-handoff.test.js services/remotion-renderer/remotion-cleanup.test.js
