@@ -226,7 +226,8 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         if(ordinaryOnly&&await bucket.get(laneTick))return {status:"skipped",reason:"ordinary_lane_busy"};
         if(target(entry)!==gate.target||!gate.backends.every(backend))return {status:"skipped",reason:"native_python_route_unverified"};
         phase="reservation_read";
-        const laneState=await reservation(entry);
+        let laneState=await reservation(entry);
+        let virginAlreadyImmediate=false;
         if(!freshVideoReservationMatches(entry,laneState)){
           // Virgin Past Due tips already have a due stamp; ordinary missing-reservation
           // MAE would park them months out again. Use calendar/schedule-miss immediate.
@@ -238,18 +239,26 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
               ?"virgin_past_due_schedule_unverified"
               :"exact_committed_reservation_unverified"};
           }
-          // No-op already_committed would exit the whole tick without a provider
-          // call; skip so later candidates (and a later real move) can proceed.
-          if(!scheduleMissMoved(booked)){
-            return {status:"skipped",reason:gate.virginPastDue
-              ?"virgin_past_due_already_immediate"
-              :"reservation_already_committed_noop"};
+          if(scheduleMissMoved(booked)){
+            return {
+              status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
+              provider_calls:0,writes:booked.writes||0,kind:booked.kind||null,
+              ...(gate.virginPastDue?{virgin_past_due:true}:{}),
+            };
           }
-          return {
-            status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
-            provider_calls:0,writes:booked.writes||0,kind:booked.kind||null,
-            ...(gate.virginPastDue?{virgin_past_due:true}:{}),
-          };
+          // #4038: already_committed / writes=0 on a virgin Past Due tip whose due is
+          // already immediate used to SKIP forever (Chicago/LA five tips: attempt=0).
+          // Re-read and continue to fence/dispatch — do not require another schedule move.
+          if(!(gate.virginPastDue&&booked.already_committed===true)){
+            return {status:"skipped",reason:"reservation_already_committed_noop"};
+          }
+          entry=await read(id);f=entry?.record?.fields||{};
+          gate=freshVideoEntryGate(entry,now());
+          if(!gate.ok)return {status:"skipped",reason:gate.reason};
+          if(Boolean(gate.ordinaryTiktok)!==ordinaryOnly)return {status:"skipped",reason:"separate_ordinary_tiktok_lane"};
+          if(gate.due<=cutoff)return {status:"skipped",reason:"outage_overdue_requires_mae_reschedule"};
+          laneState=await reservation(entry);
+          virginAlreadyImmediate=true;
         }
         phase="fence_read";
         const key=FRESH_VIDEO_FENCE_PREFIX+id+".json";
@@ -258,10 +267,12 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         if(!await owner(entry,gate))return {status:"skipped",reason:"provider_owner_unverified"};
         phase="authority_reread";
         const latest=await read(id),latestGate=freshVideoEntryGate(latest,now());
+        const latestReservationOk=freshVideoReservationMatches(latest,await reservation(latest))
+          ||(virginAlreadyImmediate&&latestGate.ok&&latestGate.virginPastDue===true);
         if(!latestGate.ok||latestGate.due<=cutoff||!same(entry.row,latest.row)||entry.profileId!==latest.profileId||
           (historical&&(!latestGate.historicalRecovery||!same(entry.record.fields,latest.record.fields)))||
           (historical&&now()-latestGate.due>=300000&&env.STUDIO_3096_HISTORICAL_CATCHUP_DISABLED==="true")||
-          !freshVideoReservationMatches(latest,await reservation(latest))||target(latest)!==latestGate.target||
+          !latestReservationOk||target(latest)!==latestGate.target||
           !latestGate.backends.every(backend))return {status:"skipped",reason:"authority_changed_before_dispatch"};
         if(latestGate.photoCount&&((!latestGate.ordinaryPhoto&&!nativeEnabled)||!await photoReady(latest,latestGate)))return {status:"skipped",reason:"exact_native_photo_bytes_or_claim_unverified"};
         const enteredAt=now();
