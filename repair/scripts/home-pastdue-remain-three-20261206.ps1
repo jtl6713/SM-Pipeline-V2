@@ -131,9 +131,8 @@ if(-not $row.published_at){
   $sa=@{source='legacy_heal_strip_broken_v2';version=1}
   $rcl=@($slides|%{@{src=$_.u;url=$_.u;order=$_.o;slide_id=$_.sid}})
   PatchPo $id @{
-    selected_assets=$sa;selected_assets_text=($sa|ConvertTo-Json -Compress -Depth 5);
-    render_clip_list=$rcl;render_clip_list_text=($rcl|ConvertTo-Json -Compress -Depth 8);
-    selected_clip_count=4;ig_carousel_status='Ready for Asset Prep';ig_carousel_child_count=4;
+    selected_assets=$sa;render_clip_list=$rcl;selected_clip_count=4;
+    ig_carousel_status='Ready for Asset Prep';ig_carousel_child_count=4;
     ig_carousel_children_ready_count=0;publish_retry_eligible=$true;do_not_publish=$false;
     updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag
   }
