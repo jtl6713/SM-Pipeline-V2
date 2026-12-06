@@ -1,0 +1,110 @@
+# Capture AP1C/AP2C HTTP 422 response bodies for exact Past Due tips.
+name: Issue 4038 AP1C 422 body diagnostic
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4038-ap1c-422-body-diag.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4038-ap1c-422-body-diag
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Resolve Ops token
+        id: ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+      - name: Capture 422 bodies for 8128 AP1C + 1076 AP2C
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $secret=E 'PIPELINE_RUNNER_SHARED_SECRET'
+          $headers=@{ 'X-Pipeline-Secret'=$secret; 'Content-Type'='application/json' }
+          function Pulse([string]$stage,[string]$id,[int]$n){
+            $body=('{ "output_record_id":"'+$id+'", "extra":{} }')
+            try {
+              $resp=Invoke-WebRequest -Uri ('http://127.0.0.1:3350/stages/'+$stage) -Method POST -Headers $headers -Body $body -ContentType 'application/json' -TimeoutSec 240
+              return @{ n=$n; id=$id; stage=$stage; http=[int]$resp.StatusCode; body=[string]$resp.Content }
+            } catch {
+              $r=$_.Exception.Response
+              $code=0
+              $text=''
+              if($r){
+                $code=[int]$r.StatusCode
+                try {
+                  $stream=$r.GetResponseStream()
+                  $reader=New-Object System.IO.StreamReader($stream)
+                  $text=$reader.ReadToEnd()
+                  $reader.Close()
+                } catch { $text=[string]$_.ErrorDetails.Message }
+              } else { $text=[string]$_.Exception.Message }
+              return @{ n=$n; id=$id; stage=$stage; http=$code; body=$text }
+            }
+          }
+          $results=@()
+          $results += Pulse 'ap1c' 'recHQwaHW6hO38tct' 8128
+          $results += Pulse 'ap1c' 'recBf2tlvin7GV6n3' 8926
+          $results += Pulse 'ap2c' 'recsq0S1FeqDP0pZb' 1076
+          Write-Output ('ISSUE4038_AP1C_422_BODY='+(@{ok=$true;results=$results}|ConvertTo-Json -Compress -Depth 8))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 80 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          state=$(jq -r '.job.status' /tmp/status.json)
+          [[ "$state" == ok ]] || exit 3
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_AP1C_422_BODY=' | tail -1 | sed 's/^ISSUE4038_AP1C_422_BODY=//')
+          echo "$line" | jq .
