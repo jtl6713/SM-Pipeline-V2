@@ -262,17 +262,18 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
               ?"virgin_past_due_schedule_unverified"
               :"exact_committed_reservation_unverified"};
           }
-          if(scheduleMissMoved(booked)){
+          // #4038: virgin Past Due tips with no matching lane reservation used to
+          // MAE-rebook (writes=1, due=now-90s) and return reservation_committed
+          // every tick — forever tip Home Past Due without provider dispatch
+          // (6783/6543/3519/2885 after 1134). Continue same tip to fence/dispatch.
+          if(scheduleMissMoved(booked)&&!gate.virginPastDue){
             return {
               status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
               provider_calls:0,writes:booked.writes||0,kind:booked.kind||null,
-              ...(gate.virginPastDue?{virgin_past_due:true}:{}),
             };
           }
-          // #4038: already_committed / writes=0 on a virgin Past Due tip whose due is
-          // already immediate used to SKIP forever (Chicago/LA five tips: attempt=0).
-          // Re-read and continue to fence/dispatch — do not require another schedule move.
-          if(!(gate.virginPastDue&&booked.already_committed===true)){
+          // already_committed OR virgin schedule move: re-read and dispatch now.
+          if(!(gate.virginPastDue&&(booked.already_committed===true||scheduleMissMoved(booked)))){
             return {status:"skipped",reason:"reservation_already_committed_noop"};
           }
           entry=await read(id);f=entry?.record?.fields||{};
