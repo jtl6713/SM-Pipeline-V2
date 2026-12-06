@@ -242,11 +242,17 @@ def build_timeline(segments: list[dict[str, Any]]) -> dict[str, Any]:
             if hold <= 0:
                 hold = end - start if end > start else DEFAULT_SILENT_HOLD_SECONDS
             hold = min(MAX_SILENT_HOLD_SECONDS, max(MIN_SCENE_SECONDS, hold))
+        # The persisted directive stores millisecond-precision boundaries.
+        # Derive the window from those same boundaries, not the unrounded
+        # difference. Otherwise normalization of a measured timeline changes
+        # its exact hash on readback and P2 rejects its own narration claim.
+        rounded_start = _round_seconds(start)
+        rounded_end = _round_seconds(end)
         segment = {
             "index": index,
-            "start_seconds": _round_seconds(start),
-            "end_seconds": _round_seconds(end),
-            "duration_seconds": _round_seconds(end - start),
+            "start_seconds": rounded_start,
+            "end_seconds": rounded_end,
+            "duration_seconds": _round_seconds(rounded_end - rounded_start),
             "voiceover_text": voiceover_text,
             "suggested_visual": str(raw.get("suggested_visual") or "").strip(),
             "asset_id": asset_id,
