@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1139-selected-vo-queue-3334";
+  const BUILD_ID = "item4-0.6.1140-compact-ideas";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18565,6 +18565,17 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
+  const expandedIdeaDetails = new Set();
+  function ideaDetailsHtml(r, assetPlan) {
+    const summary = String(r.summary ?? "");
+    const chars = Array.from(summary.trim().replace(/\s+/g, " "));
+    const preview = chars.slice(0, 100).join("") + (chars.length > 100 ? "…" : "");
+    if (!preview && !r.created_at && !assetPlan) return "";
+    if (chars.length <= 100 && !r.created_at && !assetPlan) return `<div class="subtle idea-description-preview">${escapeHtml(preview)}</div>`;
+    const key = String(r.id);
+    return `<details class="idea-description-details" data-idea-details="${escapeHtml(key)}"${expandedIdeaDetails.has(key) ? " open" : ""}><summary><span class="subtle idea-description-preview">${escapeHtml(preview)}</span><span class="idea-description-more">Show details</span><span class="idea-description-less">Hide details</span></summary><div class="idea-description-full"><div class="subtle">${value(r.summary, "")}</div>${r.created_at ? `<div class="subtle">Created ${dateValue(r.created_at)}</div>` : ""}${assetPlan}</div></details>`;
+  }
+
   function ideaRowHtml(r) {
     const promote = ideaShowPromoteAction(r)
       ? `<button type="button" class="manage-button promote-row-button" data-idea-id="${escapeHtml(r.id)}" data-idea-action="promote">Promote</button>`
@@ -18589,7 +18600,7 @@ function timedScriptAssetLabel(asset, index) {
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div><div class="subtle">${value(r.summary, "")}${r.created_at ? `${r.summary ? " · " : ""}Created ${dateValue(r.created_at)}` : ""}</div>${assetPlan}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div>${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
@@ -18690,6 +18701,13 @@ function timedScriptAssetLabel(asset, index) {
 
   function bindIdeaRowButtons(scope) {
     if (!scope) return;
+    scope.querySelectorAll("[data-idea-details]").forEach(details => {
+      details.addEventListener("toggle", () => {
+        if (!details.isConnected) return;
+        if (details.open) expandedIdeaDetails.add(details.dataset.ideaDetails);
+        else expandedIdeaDetails.delete(details.dataset.ideaDetails);
+      });
+    });
     scope.querySelectorAll("[data-idea-mode]").forEach(input => {
       input.addEventListener("change", event => {
         event.stopPropagation();

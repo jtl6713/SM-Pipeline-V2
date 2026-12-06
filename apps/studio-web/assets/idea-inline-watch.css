@@ -82,3 +82,19 @@
 #ideasList .idea-inline-mode .idea-mode-note{font-size:.72rem;color:#4b5b6d;line-height:1.3;margin-top:5px}
 @media(max-width:900px){#ideasList .idea-mode-slider .idea-mode-choice{min-height:44px}}
 @media(prefers-reduced-motion:reduce){#ideasList .idea-mode-slider .idea-mode-thumb{transition:none}}
+
+/* Compact idea briefs: only the description and asset plan collapse. */
+#ideasList .idea-description-details{margin-top:4px;min-width:0;overflow-wrap:anywhere}
+#ideasList .idea-description-details > summary{display:block;list-style:none;cursor:pointer;white-space:normal}
+#ideasList .idea-description-details > summary::-webkit-details-marker{display:none}
+#ideasList .idea-description-preview{display:block;overflow-wrap:anywhere;white-space:normal}
+#ideasList .idea-description-more,#ideasList .idea-description-less{display:inline-block;margin-top:4px;color:#164d91;font-size:.78rem;font-weight:700;text-decoration:underline;text-underline-offset:2px}
+#ideasList .idea-description-more::before{content:"▸ "}
+#ideasList .idea-description-less::before{content:"▾ "}
+#ideasList .idea-description-details:not([open]) .idea-description-less,
+#ideasList .idea-description-details[open] .idea-description-more,
+#ideasList .idea-description-details[open] .idea-description-preview{display:none}
+#ideasList .idea-description-details > summary:focus-visible{outline:2px solid #125fa9;outline-offset:3px;border-radius:3px}
+#ideasList .idea-description-full{margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere}
+#ideasList .idea-description-full > div + div{margin-top:5px}
+@media(max-width:900px){#ideasList .idea-description-details > summary{min-height:44px}}
