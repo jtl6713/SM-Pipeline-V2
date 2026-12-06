@@ -1085,10 +1085,11 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     let media = await airtableFetch(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, mediaId);
     // Check the library policy BEFORE calling the provenance-aware watermark
     // runner. A disqualified image must never be fed to that service.
-    if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard }) &&
-        (!allowLowQuality || ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true }))) {
-      blockedAssetIds.push(mediaId);
-      continue;
+    if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard })) {
+      if (!allowLowQuality || ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true })) {
+        blockedAssetIds.push(mediaId);
+        continue;
+      }
     }
     // Story-first media has already passed the explicit storyboard selection and
     // third-party overlay exclusion preflight above. Missing ChicagoShining
