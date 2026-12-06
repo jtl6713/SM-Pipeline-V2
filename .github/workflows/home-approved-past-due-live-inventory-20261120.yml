@@ -131,3 +131,5 @@ jobs:
           echo "PAST_DUE_TIP_LINES"
           jq -r '.tips[]? | [.output_id,.record_id,.city,.platform,.output_type,.publish_status,.scheduled_at,.action_group,.first_publish_gate_reason,.attempts] | @tsv' /tmp/result.json || true
           [[ "$http" == 200 ]] && jq -e '.ok==true and .strictly_readonly==true' /tmp/result.json >/dev/null
+
+# 2026-12-06 UTC — re-inventory after Worker 0.10.1150 deploy (AP1C/virgin/music/YT2).
