@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -130,8 +131,67 @@ class GoogleDriveClient:
         response.raise_for_status()
         return response.json()
 
+    def ensure_reserved_video(self, folder_id: str, filename: str, content: bytes, *, reserved_id: str) -> dict[str, Any]:
+        """Reconcile only the durable caller-owned Drive ID; never allocate another.
+
+        The caller must commit the ID and exact byte identity before using this
+        method. A conflicting or ambiguous provider read is not an absence.
+        """
+        if not isinstance(reserved_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{10,200}", reserved_id):
+            raise ValueError("invalid reserved video ID")
+        if not folder_id or not filename or not content:
+            raise ValueError("reserved video identity incomplete")
+        checksum = hashlib.sha256(content).hexdigest()
+        md5 = hashlib.md5(content, usedforsecurity=False).hexdigest()
+        fields = "id,name,mimeType,size,parents,trashed,md5Checksum,sha256Checksum,webViewLink,webContentLink"
+
+        def read_exact():
+            try:
+                row = self.get_file(reserved_id, fields=fields)
+            except requests.HTTPError as exc:
+                if exc.response is not None and exc.response.status_code == 404:
+                    return None
+                raise
+            if (row.get("id") != reserved_id or row.get("name") != filename
+                    or row.get("parents") != [folder_id] or row.get("trashed") is not False
+                    or row.get("mimeType") != "video/mp4"
+                    or str(row.get("size")) != str(len(content))
+                    or row.get("md5Checksum") != md5):
+                raise RuntimeError("reserved Drive video identity or bytes conflict")
+            if row.get("sha256Checksum"):
+                if row["sha256Checksum"] != checksum:
+                    raise RuntimeError("reserved Drive video SHA256 conflict")
+            else:
+                # Drive may omit SHA256 on some binary objects. Read the exact
+                # file bytes rather than accepting a name/size-only match.
+                stored, _ = self.download_file(reserved_id)
+                if len(stored) != len(content) or hashlib.sha256(stored).hexdigest() != checksum:
+                    raise RuntimeError("reserved Drive video readback conflict")
+            return row
+
+        prior = read_exact()
+        if prior is not None:
+            return prior
+        try:
+            if len(content) > 20 * 1024 * 1024:
+                self._upload_file_resumable(folder_id, filename, content, "video/mp4", reserved_id=reserved_id)
+            else:
+                self.upload_file(folder_id, filename, content, "video/mp4", reserved_id=reserved_id)
+        except (requests.RequestException, RuntimeError):
+            # A timeout/409 can mean create succeeded. Never switch to an
+            # unreserved upload or a different ID to recover.
+            recovered = read_exact()
+            if recovered is not None:
+                return recovered
+            raise
+        actual = read_exact()
+        if actual is None:
+            raise RuntimeError("reserved Drive video creation not verified")
+        return actual
+
     def _upload_file_resumable(
         self, folder_id: str, filename: str, content: bytes, mime_type: str,
+        *, reserved_id: str | None = None,
     ) -> dict[str, Any]:
         """Upload large files using bounded 8 MiB HTTP chunks, not multipart."""
         import time
@@ -139,6 +199,8 @@ class GoogleDriveClient:
         token = self.access_token()
         total = len(content)
         metadata = {"name": filename, "parents": [folder_id]}
+        if reserved_id:
+            metadata["id"] = reserved_id
         session = requests.post(
             "https://www.googleapis.com/upload/drive/v3/files",
             params={"uploadType": "resumable", "supportsAllDrives": "true",
