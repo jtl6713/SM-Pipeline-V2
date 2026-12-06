@@ -1,4 +1,5 @@
 from copy import deepcopy
+import hashlib
 from unittest.mock import Mock
 
 import pytest
@@ -12,9 +13,14 @@ STATUS = harvest.BASE+"/status/"+JOB
 URL = harvest.BASE+"/out/"+FILENAME
 IDENTITY = {"selection_revision":"rev-a"}
 DATA = b"a"*2048
-BINDING = {"job_id":JOB,"status_url":STATUS,"render_url":URL,"filename":FILENAME}
+BINDING = {"job_id":JOB,"claim_id":CLAIM,"status_url":STATUS,"render_url":URL,"filename":FILENAME}
 PROVIDER = {"found":True,"accepted":True,"artifactLifecycle":1,"jobId":JOB,
             "statusUrl":STATUS,"renderUrl":URL,"filename":FILENAME,"status":"completed"}
+
+
+PROOF = {"ok":True,"schema":"studio.selected-photo-terminal.1","claim_id":CLAIM,
+         "job_id":JOB,"filename":FILENAME,"status":"completed",
+         "artifact":{"sha256":hashlib.sha256(DATA).hexdigest(),"size_bytes":len(DATA)}}
 
 
 def output():
@@ -71,7 +77,7 @@ def test_status_and_media_no_proxy_or_redirect(monkeypatch):
     assert s.trust_env is False
     s.get.assert_called_once_with(STATUS,timeout=(5,60),allow_redirects=False)
     s=session(monkeypatch,response())
-    assert harvest.read_media(BINDING)==DATA
+    assert harvest.read_media(BINDING,PROOF)==DATA
     assert s.trust_env is False
     assert s.get.call_args.args==(URL,)
     assert s.get.call_args.kwargs["allow_redirects"] is False
@@ -105,12 +111,76 @@ def test_status_requires_exact_provider_identity(monkeypatch,changed):
 def test_media_rejects_short_oversized_or_malformed_transport(monkeypatch,data,headers):
     session(monkeypatch,response(data=data,headers=headers))
     with pytest.raises(RuntimeError):
-        harvest.read_media(BINDING)
+        harvest.read_media(BINDING,PROOF)
 
 
 def test_invalid_binding_never_opens_session(monkeypatch):
     constructor=Mock()
     monkeypatch.setattr(harvest.requests,"Session",constructor)
     with pytest.raises(ValueError):
-        harvest.read_media({**BINDING,"render_url":"https://example.invalid/out"})
+        harvest.read_media({**BINDING,"render_url":"https://example.invalid/out"},PROOF)
+    constructor.assert_not_called()
+
+
+def test_authenticated_terminal_projection(monkeypatch):
+    from quality_agent import housekeeping_config
+    monkeypatch.setattr(housekeeping_config,"selected_photo_admission_token",lambda:"d"*64)
+    s=session(monkeypatch,response(payload=PROOF))
+    assert harvest.read_terminal_proof(BINDING,"completed")==PROOF
+    assert s.trust_env is False
+    s.get.assert_called_once_with(harvest.BASE+"/internal/terminal-proof/"+JOB,
+        headers={"Authorization":"Bearer "+"d"*64,"X-Studio-Render-Claim":CLAIM},
+        timeout=(5,30),allow_redirects=False)
+
+
+@pytest.mark.parametrize("status",[302,403,404,409,429,503])
+def test_terminal_proof_http_uncertainty(monkeypatch,status):
+    from quality_agent import housekeeping_config
+    monkeypatch.setattr(housekeeping_config,"selected_photo_admission_token",lambda:"d"*64)
+    session(monkeypatch,response(status=status,payload=PROOF))
+    with pytest.raises(RuntimeError,match="unavailable"):
+        harvest.read_terminal_proof(BINDING,"completed")
+
+
+@pytest.mark.parametrize("change",[
+    {"ok":False},{"schema":"wrong"},{"claim_id":"wrong"},{"job_id":"wrong"},
+    {"filename":"wrong.mp4"},{"status":"failed"},{"artifact":None},
+    {"artifact":{"sha256":"z"*64,"size_bytes":2048}},
+    {"artifact":{"sha256":"a"*64,"size_bytes":"2048"}},
+    {"artifact":{"sha256":"a"*64,"size_bytes":1073741825}},
+    {"unexpected":True},
+])
+def test_terminal_proof_rejects_conflicting_receipt(change):
+    with pytest.raises(RuntimeError):
+        harvest.validate_terminal_proof(BINDING,{**PROOF,**change},"completed")
+
+
+def test_failed_outcome_requires_exact_receipt_without_media():
+    failed={**PROOF,"status":"failed","artifact":None}
+    assert harvest.validate_terminal_proof(BINDING,failed,"failed")==failed
+    with pytest.raises(RuntimeError):
+        harvest.validate_terminal_proof(BINDING,{**failed,"artifact":PROOF["artifact"]},"failed")
+    with pytest.raises(RuntimeError):
+        harvest.validate_terminal_proof(BINDING,failed,"completed")
+
+
+def test_same_length_changed_video_rejected(monkeypatch):
+    session(monkeypatch,response(data=b"b"*len(DATA)))
+    with pytest.raises(RuntimeError,match="checksum differs"):
+        harvest.read_media(BINDING,PROOF)
+
+
+def test_proof_size_not_transport_size_is_authoritative(monkeypatch):
+    session(monkeypatch,response(headers={"Content-Type":"video/mp4","Content-Length":str(len(DATA)+1)}))
+    with pytest.raises(RuntimeError,match="size differs"):
+        harvest.read_media(BINDING,PROOF)
+
+
+def test_missing_credential_never_contacts_provider(monkeypatch):
+    from quality_agent import housekeeping_config
+    monkeypatch.setattr(housekeeping_config,"selected_photo_admission_token",lambda:None)
+    constructor=Mock()
+    monkeypatch.setattr(harvest.requests,"Session",constructor)
+    with pytest.raises(RuntimeError,match="credential"):
+        harvest.read_terminal_proof(BINDING,"completed")
     constructor.assert_not_called()
