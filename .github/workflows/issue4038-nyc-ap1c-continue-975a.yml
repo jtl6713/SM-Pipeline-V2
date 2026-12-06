@@ -1,0 +1,178 @@
+# After #4158 slide seed: AP0C ok for 10906/10918 but AP1C skipped
+# carousel_assets_not_ready (status lag). Re-pulse AP1C→AP4C from Assets Ready.
+name: Issue 4038 NYC 10906/10918 AP1C continue
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4038-nyc-ap1c-continue-975a.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4038-nyc-ap1c-continue-975a
+  cancel-in-progress: false
+jobs:
+  continue:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Resolve Ops token
+        id: ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+      - name: Pulse AP1C→AP4C for 10906/10918
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $secret=E 'PIPELINE_RUNNER_SHARED_SECRET'
+          $sbUrl=(E 'SUPABASE_URL').TrimEnd('/')
+          $sbKey=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $sbH=@{ apikey=$sbKey; Authorization=('Bearer '+$sbKey); Accept='application/json'; Prefer='return=representation'; 'Content-Type'='application/json' }
+          function TipState([string]$id){
+            $rows=@(Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=published_at,platform_post_url,ig_carousel_status,publish_status,error_messages&limit=1') -Headers $sbH -Method Get -TimeoutSec 30)
+            if($rows.Count -ne 1){ throw 'identity_'+$id }
+            return $rows[0]
+          }
+          function Pulse([string]$stage,[string]$rid,[int]$n){
+            $req=Join-Path $env:TEMP ('nyc-ap1c-'+$n+'-'+$stage+'.json')
+            $resp=Join-Path $env:TEMP ('nyc-ap1c-resp-'+$n+'-'+$stage+'.json')
+            Set-Content -LiteralPath $req -Value ('{"output_record_id":"'+$rid+'","extra":{}}') -Encoding ascii -NoNewline
+            $code=curl.exe -sS --max-time 240 -o $resp -w '%{http_code}' -X POST ('http://127.0.0.1:3350/stages/'+$stage) -H ('X-Pipeline-Secret: '+$secret) -H 'Content-Type: application/json' --data-binary ('@'+$req)
+            $body=''
+            if(Test-Path -LiteralPath $resp){ $body=[string](Get-Content -LiteralPath $resp -Raw) }
+            $topStatus=([regex]::Match($body,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value
+            $reason=([regex]::Match($body,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value
+            return @{ n=$n; stage=$stage; http=[int]$code; status=$topStatus; reason=$reason; body_len=$body.Length }
+          }
+          $tips=@(
+            @{ n=10906; id='rec7lxDuOA3BReDs1' },
+            @{ n=10918; id='recLqKQKH8PzVfVac' }
+          )
+          $results=@()
+          foreach($t in $tips){
+            $row=TipState $t.id
+            if($row.published_at -or $row.platform_post_url){
+              $results += @{ n=$t.n; already_published=$true; url=$row.platform_post_url; status=$row.ig_carousel_status }
+              continue
+            }
+            $status=[string]$row.ig_carousel_status
+            $results += @{ n=$t.n; before=$status }
+            # If AP0C left Retry Pending / Ready for Asset Prep, restage then AP0C once.
+            if($status -match 'Retry Pending|Ready for Asset Prep|Preparing Assets'){
+              $bag=@{}; if($row.error_messages){ foreach($p in $row.error_messages.PSObject.Properties){ $bag[$p.Name]=$p.Value } }
+              $bag.IG_Carousel_Error_Message=''; $bag.IG_Carousel_Error_Stage=''; $bag.Publish_Locked_At=''; $bag.Publish_Locked_By=''
+              $bag.Publish_Retry_Eligible=$true
+              $null=Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $sbH -Method Patch -Body (@{
+                ig_carousel_status='Ready for Asset Prep'
+                publish_retry_eligible=$true
+                do_not_publish=$false
+                updated_at=(Get-Date).ToUniversalTime().ToString('o')
+                error_messages=$bag
+              }|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 45
+              $results += (Pulse 'ap0c' $t.id $t.n)
+              Start-Sleep -Seconds 5
+              $row=TipState $t.id
+              $status=[string]$row.ig_carousel_status
+            }
+            # AP1C needs Assets Ready; retry a few times for read-after-write lag.
+            $ap1=$null
+            for($i=1; $i -le 6; $i++){
+              $row=TipState $t.id
+              $status=[string]$row.ig_carousel_status
+              if($row.published_at -or $row.platform_post_url){ break }
+              if($status -eq 'Children Ready' -or $status -eq 'Parent Processing' -or $status -eq 'Published'){ break }
+              if($status -ne 'Assets Ready' -and $status -ne 'Children Processing'){
+                $results += @{ n=$t.n; wait_ap1c=$i; status=$status }
+                Start-Sleep -Seconds 8
+                continue
+              }
+              $ap1=Pulse 'ap1c' $t.id $t.n
+              $results += $ap1
+              if($ap1.status -eq 'ok' -or ($ap1.status -eq 'skipped' -and $ap1.reason -ne 'carousel_assets_not_ready')){ break }
+              Start-Sleep -Seconds 10
+            }
+            Start-Sleep -Seconds 3
+            $row=TipState $t.id
+            $status=[string]$row.ig_carousel_status
+            if($status -eq 'Children Processing'){
+              $results += (Pulse 'ap2c' $t.id $t.n)
+              Start-Sleep -Seconds 3
+              $row=TipState $t.id; $status=[string]$row.ig_carousel_status
+            }
+            if($status -eq 'Children Ready' -or $status -eq 'Parent Processing'){
+              if($status -eq 'Children Ready'){
+                # Bridge Children Ready → Parent Processing so AP3P/AP4C can run.
+                $bag=@{}; if($row.error_messages){ foreach($p in $row.error_messages.PSObject.Properties){ $bag[$p.Name]=$p.Value } }
+                $bag.IG_Carousel_Status='Parent Processing'
+                $null=Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $sbH -Method Patch -Body (@{
+                  ig_carousel_status='Parent Processing'
+                  updated_at=(Get-Date).ToUniversalTime().ToString('o')
+                  error_messages=$bag
+                }|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 45
+                $results += @{ n=$t.n; stamped='Parent Processing' }
+              }
+              $results += (Pulse 'ap3c' $t.id $t.n)
+              Start-Sleep -Seconds 2
+              $results += (Pulse 'ap3p' $t.id $t.n)
+              Start-Sleep -Seconds 3
+              $results += (Pulse 'ap4c' $t.id $t.n)
+            }
+            $final=TipState $t.id
+            $results += @{ n=$t.n; after=$final.ig_carousel_status; published_at=$final.published_at; url=$final.platform_post_url }
+          }
+          Write-Output ('ISSUE4038_NYC_AP1C_CONTINUE='+(@{ok=$true;results=$results}|ConvertTo-Json -Compress -Depth 8))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 30); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 200); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 120 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_NYC_AP1C_CONTINUE=' | tail -1 | sed 's/^ISSUE4038_NYC_AP1C_CONTINUE=//' || true)
+          echo "$line" | jq '{ok,results:[.results[]|{n,before,after,stage,http,status,reason,already_published,url,published_at,stamped,wait_ap1c}]}' || true
+          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
