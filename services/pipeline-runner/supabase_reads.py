@@ -467,6 +467,18 @@ def try_list_supabase_records(
     return records[:limit]
 
 
+# PostgREST has two FKs between content_items and production_requests
+# (content_items.production_request_id and production_requests.promoted_content_item_id).
+# An unqualified production_requests(...) embed returns HTTP 300 PGRST201; requests
+# treats 300 as ok, try_get sees a dict payload, and every Platform Output GET
+# becomes a false SupabaseRecordMiss (AP1C/AP2C 422 for live tips).
+_CONTENT_ITEM_REQUEST_EMBED = (
+    "content_items(airtable_record_id,content_title,production_request_id,"
+    "content_profile_id,production_requests!content_items_production_request_id_fkey("
+    "id,production_notes,selected_photo_identity:production_job->selected_photo_identity))"
+)
+
+
 def _list_select(table_id: str) -> str:
     if table_id in _REVIEW_TABLES:
         return "airtable_record_id,fields,created_at"
@@ -476,7 +488,7 @@ def _list_select(table_id: str) -> str:
         blobs = ",".join(OUTPUT_JSON_COLUMNS.values())
         return (
             f"{base},content_profile_id,error_messages,{blobs},"
-            "content_items(airtable_record_id,content_title,production_request_id,content_profile_id,production_requests(id,production_notes,selected_photo_identity:production_job->selected_photo_identity)),content_profiles(airtable_record_id)"
+            f"{_CONTENT_ITEM_REQUEST_EMBED},content_profiles(airtable_record_id)"
         )
     if table_id == CONTENT_ITEMS_TABLE:
         return f"{base},extras,content_profiles(airtable_record_id)"
@@ -784,19 +796,29 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
     if not table:
         return None
     if table_id == PLATFORM_OUTPUTS_TABLE:
-        select = "*,content_items(airtable_record_id,content_title,production_request_id,content_profile_id,production_requests(id,production_notes,selected_photo_identity:production_job->selected_photo_identity)),content_profiles(airtable_record_id)"
+        select = f"*,{_CONTENT_ITEM_REQUEST_EMBED},content_profiles(airtable_record_id)"
     elif table_id == CONTENT_ITEMS_TABLE:
         select = "*,content_profiles(airtable_record_id)"
     else:
         select = "*"
     path = (
         f"{table}?airtable_record_id=eq.{quote(record_id, safe='')}"
-        f"&select={quote(select, safe='(),*')}&limit=1"
+        f"&select={quote(select, safe='(),*!')}&limit=1"
     )
     try:
         payload = _rest(settings or {}, path, "GET")
     except Exception as error:
         logger.warning("supabase runner get failed for %s %s; using Airtable: %s", table_id, record_id, error)
+        return None
+    # PGRST201 and friends can surface as a JSON object with requests.ok=True
+    # on HTTP 300; never treat that as an empty SoR miss.
+    if isinstance(payload, dict) and payload.get("code"):
+        logger.warning(
+            "supabase runner get returned PostgREST object for %s %s code=%s; not a record miss",
+            table_id,
+            record_id,
+            payload.get("code"),
+        )
         return None
     if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
         if table_id in FALLBACK_STOPPED_TABLES:
