@@ -31,6 +31,7 @@ def run():
     from supabase_pipeline import _rest, studio_write_source, supabase_configured
     from airtable.client import AirtableClient
     from airtable.constants import CONTENT_ITEMS_TABLE
+    from render.fields import field_str
     from integrations.google_drive import GoogleDriveClient
     from studio_produce import workload_governor as gov
     from studio_produce.timed_script import timed_script_from_request
@@ -117,6 +118,9 @@ def run():
         need(len(parts)==6 and len({x["history_item_id"] for x in receipts})==6 and [x["date_unix"] for x in receipts]==sorted(x["date_unix"] for x in receipts),"original_attempt_sequence_invalid")
         print("geneva_original_six_paid_scenes=PASS",flush=True)
         guard()
+        shaped=client.get_record(CONTENT_ITEMS_TABLE,PARENT_REC)
+        content_id=field_str(shaped,"Content_ID") or PARENT_REC
+        need(re.fullmatch(r"[A-Za-z0-9_-]+",content_id),"content_filename_invalid")
         normalizer=pipeline_settings(client).get(PIPELINE_SETTING_NORMALIZER_URL)
         need(bool(normalizer),"normalizer_unavailable")
         scene_metrics=[]
@@ -124,11 +128,11 @@ def run():
             need(voice_id==VOICE and speed==1.0 and text in parts,"unexpected_synthesis_request")
             return parts[text]
         def normalize_scene(raw,index,text):
-            payload,data=normalize_voiceover(raw,filename=f"{PARENT_REC}_voice_scene_{index:02d}.mp3",normalizer_base_url=normalizer)
+            payload,data=normalize_voiceover(raw,filename=f"{content_id}_voice_scene_{index:02d}.mp3",normalizer_base_url=normalizer)
             scene_metrics.append(float(payload["metrics"]["output_integrated_lufs"]))
             return data
         raw,_,seconds=synthesize_timed_script_voiceover(t,voice_id=VOICE,synthesize=original,normalize_segment=normalize_scene,quiet_tts_attempts=1)
-        payload,audio=normalize_voiceover(raw,filename=f"{PARENT_REC}_voice.mp3",normalizer_base_url=normalizer)
+        payload,audio=normalize_voiceover(raw,filename=f"{content_id}_voice.mp3",normalizer_base_url=normalizer)
         measured=probe_audio_duration_bytes(audio)
         need(math.isfinite(measured) and abs(measured-30.093)<0.15 and len(seconds)==6 and len(scene_metrics)==6 and all(math.isfinite(x) for x in scene_metrics) and max(scene_metrics)-min(scene_metrics)<=6,"audio_quality_or_duration_mismatch")
         scale=measured/sum(seconds)
@@ -137,7 +141,7 @@ def run():
         p=guard()
         drive=GoogleDriveClient()
         name=f"{PARENT_REC}_voice_recovered_2ebd9d9d5efc.mp3"
-        names=[name,f"{PARENT_REC}_voice_normalized.mp3","2348_voice_normalized.mp3"]
+        names=sorted({name,f"{content_id}_voice_normalized.mp3",f"{PARENT_REC}_voice_normalized.mp3","2348_voice_normalized.mp3"})
         q="'"+VOICEOVER_DRIVE_FOLDER_ID+"' in parents and trashed=false and ("+" or ".join("name='"+n+"'" for n in names)+")"
         files=drive.list_files(query=q,page_size=100)
         need(len(files)<=1,"multiple_existing_audio_files")
@@ -163,6 +167,10 @@ def run():
         check=one(parpath)
         need(check["voiceover_status"]=="Generated" and check["extras"]["Voiceover_URL"]==link and receipt_matches(read_receipt(check["extras"]["Voiceover_Normalization_Details"]),ident,file_id=fid,url=link,audio=verified),"canonical_audio_readback_failed")
         print("geneva_original_narration_restored=PASS",flush=True)
+        # Receipt is now canonical; queue the same request via the shared durable governor.
+        # Running jobs are not replaced and no publishing or scheduling is performed.
+        gov.enqueue("recR6L9zaB206JLnO",resume=True)
+        print("geneva_existing_producer_resume_enqueued=PASS",flush=True)
     finally:
         stop.set();thread.join(timeout=2);gov.release_worker_heavy(IDEA,token)
 if __name__=="__main__":
