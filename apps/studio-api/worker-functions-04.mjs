@@ -10854,14 +10854,18 @@ export async function getStudioApprovedPastDueTriage(request, env) {
   const url=new URL(request.url);
   const scanAt=new Date().toISOString();
   const pageSize=100;
+  // Bounded page budget for ephemeral inventory probes (Cloudflare 1101 on full 2k scan).
+  const maxPages=Math.max(1,Math.min(20,Number(url.searchParams.get("max_pages")||20)||20));
   const records=[];
   let offset=0;
-  while (offset<2000) {
+  let pages=0;
+  while (offset<2000 && pages<maxPages) {
     const page=await listSupabaseDeskHealPage(env,{
       kind:"approved_past_due_all",limit:pageSize,offset,cutoffIso:scanAt
     });
     if (!Array.isArray(page?.records)) throw new HttpError(503,"Supabase overdue census incomplete");
     records.push(...page.records);
+    pages+=1;
     if (!page.offset) break;
     const next=Number(page.offset);
     if (!Number.isInteger(next)||next<=offset||next>=2000)

@@ -30,5 +30,7 @@ test("protected admin triage does not dispatch provider writes",()=>{
  const snippet=impl.slice(start,end);
  assert.match(snippet,/listSupabaseDeskHealPage/);
  assert.match(snippet,/classifyApprovedPastDueOutput/);
+ assert.match(snippet,/max_pages/);
+ assert.match(snippet,/pages<maxPages/);
  assert.doesNotMatch(snippet,/studioDispatchApprovedPublishNow|studioPulse|airtableFetch|method:\s*["']PATCH|fetch\(/);
 });
