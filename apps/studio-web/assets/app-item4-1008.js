@@ -5857,6 +5857,7 @@
         setAzFinishedMessage(String(failed?.compression_error || "").trim() || "A destination needs attention. Check Pipeline for the exact output and recovery status.", "error-text");
       } else if (stage === "compressing") setAzFinishedMessage(item4CompressionProgressLabel(workspace));
       else if (stage === "approval") setAzFinishedMessage("Ready for normal Approval. Review in Pipeline; MAE schedules after approval. " + note, "success");
+      else if (stage === "group-release") setAzFinishedMessage("No output dispatches until the complete Publish Now group is released. " + note);
       else if (stage === "published") setAzFinishedMessage("All applicable destinations confirmed published.", "success");
       else if (stage === "draft-delivered") setAzFinishedMessage("TikTok draft delivered. Complete it in TikTok; other destinations are published.", "success");
       else setAzFinishedMessage(note);
