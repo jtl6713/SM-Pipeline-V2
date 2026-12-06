@@ -182,9 +182,11 @@ test("#4090 checkpoint route cannot expose a partial manifest as Ready",()=>{
  const section=worker.slice(worker.indexOf("export async function applyLibraryAssetsToProductionRequest("),worker.indexOf("/*__STUDIO_WORKER_END:applyLibraryAssetsToProductionRequest__*/"));
  const saved=section.indexOf("await selectedPhotoCheckpoint.save(preparedAsset, media)");
  const partial=section.indexOf("if (requireAll &&");
- const commit=section.indexOf("await selectedPhotoCheckpoint.beforeCommit");
+ const commit=section.indexOf("await selectedPhotoCheckpoint.commit");
  const write=section.indexOf("await item4UpdateRequestState");
  assert.ok(saved>=0&&saved<partial&&partial<commit&&commit<write);
+ assert.match(section,/selectedPhotoCheckpoint\s*\? await selectedPhotoCheckpoint\.commit\(latest, assets, existingAll\)\s*: await item4UpdateRequestState/);
+ assert.match(a,/await commitSelectedPhotoManifest\(env,selectedVoRest,/);
  assert.match(section,/if \(cached\) \{\s*appended\.push\(cached\);\s*already\.add\(mediaId\);\s*continue;/);
 });
 

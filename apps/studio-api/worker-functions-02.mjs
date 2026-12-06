@@ -1,4 +1,6 @@
+import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
+import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -3366,7 +3368,7 @@ export function productionRequestRecordIdFromPath(url) {
 
 export function makeProductionRequestId() {
   const stamp = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
-  const random = Math.random().toString(36).slice(2, 8).toUpperCase();
+  const random = secureProductionIdSuffix(6).toUpperCase();
   return `PR-${stamp}-${random}`;
 }
 /*__STUDIO_WORKER_END:makeProductionRequestId__*/
@@ -6607,7 +6609,7 @@ export async function generateItem4PreProductionAiMaster(request, env, url, auth
     });
   }
 
-  const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  const stamp = `${Date.now().toString(36)}${secureProductionIdSuffix(5)}`;
   const id = `aipre${stamp}`;
   const name = `${assetName}.png`;
   const key = `studio/master-assets/${recordId}/${id}-${item4SafeFileName(name)}`;
@@ -14803,7 +14805,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
                 throw new HttpError(503,"Selected-photo checkpoint save was not confirmed.");
               }
             },
-            beforeCommit: async (latest,assets,existingAll) => {
+            commit: async (latest,assets,existingAll) => {
               const checked=await guard();
               if (latest.id!==requestId || firstLinkedRecordId(f(latest,"Idea_Candidate"))!==recordId ||
                   !["Draft","Ready"].includes(String(f(latest,"Request_Status")||"")) ||
@@ -14812,6 +14814,17 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
                   !selectedVoPreparationEqual(existingAll,snapshotManifest) ||
                   !selectedVoPreparationEqual(checked.assets,assets) || !selectedVoManifestMatches(assets,ids))
                 throw new HttpError(409,"Selected-photo draft or completed receipts changed before manifest commit.");
+              await commitSelectedPhotoManifest(env,selectedVoRest,{
+                requestId,ideaId:recordId,profileUuid,notes:snapshotNotes,
+                previousAssets:snapshotManifest,assets,checked,
+                refresh:guard,assertLease,
+              });
+              const saved=await loadAuthorizedProductionRequest(env,requestId,authorization);
+              if (!selectedVoPreparationEqual(item4AssetManifest(saved),assets) ||
+                  String(f(saved,"Production_Notes")||"")!==snapshotNotes ||
+                  f(saved,"Studio_Master_Asset_Status")!=="Ready")
+                throw new HttpError(409,"Selected-photo manifest readback could not be verified.");
+              return saved;
             }};
         })() : null;
         if (!selectedVoManifestMatches(item4AssetManifest(draft), sceneIds)) {
