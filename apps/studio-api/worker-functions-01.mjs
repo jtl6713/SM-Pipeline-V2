@@ -2661,7 +2661,7 @@ export function mapIdea(record) {
     suggested_library_asset_ids: Array.isArray(f(record, "Suggested_Library_Asset_IDs")) ? f(record, "Suggested_Library_Asset_IDs") : [],
     candidate_media_editable: candidateMediaEligible(record.fields),
     selected_vo_pending: ["queued","blocked"].includes(f(record,"Studio_Selected_VO_Pending")?.status)
-      ? {status:f(record,"Studio_Selected_VO_Pending").status,reason:f(record,"Studio_Selected_VO_Pending").reason}
+      ? {status:f(record,"Studio_Selected_VO_Pending").status,reason:f(record,"Studio_Selected_VO_Pending").reason,queued_at:f(record,"Studio_Selected_VO_Pending").queued_at || null,last_attempt_at:f(record,"Studio_Selected_VO_Pending").last_attempt_at || null,admission_detail:f(record,"Studio_Selected_VO_Pending").admission_detail || null}
       : null,
     candidate_photo_watch_eligible: candidateMediaEligible(record.fields) && candidatePhotoWatchEligible(record.fields),
     candidate_media_requires_new: candidateRequiresNewMedia(record.fields),
