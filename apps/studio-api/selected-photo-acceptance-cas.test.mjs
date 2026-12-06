@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {commitSelectedPhotoAcceptance} from "./selected-photo-acceptance-cas.mjs";
+import {commitSelectedPhotoAcceptance,selectedPhotoReadyNotes} from "./selected-photo-acceptance-cas.mjs";
+import {selectedVoMarker,selectedVoRevisionMarker,selectedVoMarkerMatches,selectedVoRevisionMatches} from "./selected-voiceover-intake.mjs";
+import {timedScriptFromNotes} from "./idea-timed-script.mjs";
 
 function fixture(){
  const assets=[{id:"a"},{id:"b"}], intent={selection_revision:"revision",actor_id:"actor",selected_ids:["a","b"]};
@@ -62,4 +64,28 @@ test("route keeps legacy Ready and Idea writes exclusive from versioned path",()
  assert.ok(section.indexOf("await item4UpdateRequestState")>legacy);
  assert.ok(section.indexOf('method: "PATCH"')>legacy);
  assert.match(source,/Versioned acceptance is missing its atomic Ready handoff/);
+});
+
+
+test("#2470 live regression: Ready handoff preserves exact revision followed by blank line and creative prose",()=>{
+ const ids=["receQLGWaNYmw24YB","recBn8siaz6xJX7kb","recCHN06osLEfjNjY"];
+ const revision="fcefaddc-9097-4300-9bff-bbb709dcae04";
+ const timeline={duration_seconds:15.2,segments:ids.map((asset_id,i)=>({asset_id,voiceover_text:"Scene  "+i,suggested_visual:"Fountain "+i}))};
+ const directive="[timed-script] "+JSON.stringify(timeline);
+ const original=[directive,selectedVoMarker(ids),selectedVoRevisionMarker(revision),"","Idea creative direction (human-authored; never an asset authorization):","Preserve  this spacing.","Media to capture/upload before production: Day and dusk photos; map snippet"].join("\n");
+ const result=selectedPhotoReadyNotes(original);
+ assert.equal(result,"origin=prepare-to-review\n"+original+"\nez-photo-wait=off\nidea-vo-timeline=1");
+ assert.equal(selectedVoRevisionMatches(result,revision),true);
+ assert.equal(selectedVoMarkerMatches(result,ids),true);
+ assert.deepEqual(timedScriptFromNotes(result),timeline);
+ assert.equal(selectedPhotoReadyNotes(result),result);
+ const route=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+ assert.match(route,/orderedSelection \? selectedPhotoReadyNotes\(f\(draft,"Production_Notes"\)\)/);
+});
+
+test("prose resembling a directive is not mistaken for the required standalone directive",()=>{
+ const original="Creative prose references idea-vo-timeline=1 and ez-photo-wait=off.";
+ const result=selectedPhotoReadyNotes(original);
+ assert.equal(result,"origin=prepare-to-review\n"+original+"\nez-photo-wait=off\nidea-vo-timeline=1");
+ assert.equal(selectedPhotoReadyNotes(result),result);
 });
