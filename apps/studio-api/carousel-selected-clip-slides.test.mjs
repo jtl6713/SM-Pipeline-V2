@@ -18,6 +18,6 @@ test("#4038 ensure slides admits IG carousel with selected clip URLs", () => {
   assert.match(src01, /no C9 final slides/);
 });
 
-test("#4038 Worker version 0.10.1153 selected-clip slides", () => {
-  assert.match(worker, /version: "0\.10\.1153-carousel-selected-clip-slides"/);
+test("#4038 Worker version 0.10.1154 predue weed", () => {
+  assert.match(worker, /version: "0\.10\.1154-predue-weed"/);
 });
