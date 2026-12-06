@@ -373,3 +373,35 @@ test("#4038 healthy Past Due with soft scratch fix-then-publishes via calendar i
   assert.equal(writes[0].error_messages.Publish_Attempt_Count,0);
   assert.equal(writes[0].error_messages.IG_Story_Attempt_Count,0);
 });
+
+test("#4038 already_committed MAE no-op must not burn the fresh-video tick",async()=>{
+  // Tip A: soft-scratch Past Due → calendar MAE returns already_committed (writes=0).
+  // Tip B: virgin Past Due that can dispatch. Pre-fix, A's no-op ended the whole tick.
+  const late=Date.parse(due)+600000;
+  const idB="recEEEEEEEEEEEEEE";
+  const tipA=fixture();
+  tipA.row.output_number=1;
+  tipA.record.fields.SM_Factory_Supabase_Approval_Receipt=null;
+  tipA.record.fields.Publish_Attempt_Count=1;
+  tipA.row.error_messages={Publish_Attempt_Count:1};
+  const tipB=fixture();
+  tipB.row={...tipB.row,airtable_record_id:idB,output_number:2};
+  tipB.record={...tipB.record,id:idB,fields:{...tipB.record.fields,SM_Factory_Supabase_Approval_Receipt:null}};
+  const h=harness();
+  h.deps.now=()=>late;
+  h.deps.rest=async()=>[{airtable_record_id:id},{airtable_record_id:idB}];
+  h.deps.read=async rid=>rid===idB?tipB:tipA;
+  h.deps.atomic=async()=>({already_committed:true,reservation:{scheduled_iso:new Date(late-90000).toISOString()}});
+  h.deps.reservation=async entry=>{
+    const l=lane();
+    l.lane.content_profile_id=entry.profileId;
+    l.lane.platform=String(entry.row.platform).toLowerCase();
+    l.recent_reservations[0]={...l.recent_reservations[0],platform_output_record_id:entry.row.airtable_record_id,
+      output_type:entry.row.platform_output_type,scheduled_iso:due};
+    return l;
+  };
+  const result=await runStagedFreshVideoPublish(h.env,h.deps);
+  assert.equal(result.status,"dispatch_returned");
+  assert.equal(result.output,2);
+  assert.equal(h.calls(),1);
+});

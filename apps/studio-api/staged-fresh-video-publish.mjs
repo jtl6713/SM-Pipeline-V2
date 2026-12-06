@@ -18,6 +18,10 @@ import { studioPublishDispatchTarget,studioDispatchOutageFreshVideo,studioStampP
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const validId=id=>/^rec[A-Za-z0-9]{14}$/.test(String(id||""));
 const freshTypeIn=()=>FRESH_VIDEO_OUTPUT_TYPES.map(t=>encodeURIComponent(t)).join(",");
+/** True only when schedule-miss actually moved the due (next tick can publish). */
+function scheduleMissMoved(booked){
+  return !!booked?.ok && Number(booked.writes||0)>0 && booked.already_committed!==true;
+}
 /** Soft identity that blocks assessFresh but is not a confirmed remote. */
 function pastDueNeedsFixThenPublish(entry,nowMs){
   const calendar=calendarPastDueMaeEvidence(entry,nowMs);
@@ -167,7 +171,9 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           try{
             const holdLane=await reservation(entry);
             const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
-            if(booked?.ok)return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
+            // already_committed / writes=0 must NOT end the tick — that burned
+            // every %5==2 slot after calendar MAE re-armed LA/Chicago tips.
+            if(scheduleMissMoved(booked))return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
               provider_calls:0,writes:booked.writes||0,kind:booked.kind||"calendar_past_due_allowlist",fix_then_publish:true};
           }catch{ /* fall through to gate / prior handling */ }
         }
@@ -183,7 +189,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
           try {
             const holdLane=await reservation(entry);
             const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
-            if(booked?.ok)return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,provider_calls:0,writes:booked.writes||0};
+            if(scheduleMissMoved(booked))return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,provider_calls:0,writes:booked.writes||0};
           } catch { /* lane read stays a recorded prior attempt */ }
           return {status:"skipped",reason:"prior_attempt_or_dispatch_note"};
         }
@@ -195,7 +201,7 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
             try{
               const holdLane=await reservation(entry);
               const booked=await commitScheduleMiss(env,entry,holdLane,{nowMs:now(),rest,atomic,timeZone:entry.profileTimeZone});
-              if(booked?.ok)return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
+              if(scheduleMissMoved(booked))return {status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
                 provider_calls:0,writes:booked.writes||0,kind:booked.kind||"calendar_past_due_allowlist",fix_then_publish:true};
             }catch{ /* keep gate reason */ }
           }
@@ -224,6 +230,13 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
             return {status:"skipped",reason:gate.virginPastDue
               ?"virgin_past_due_schedule_unverified"
               :"exact_committed_reservation_unverified"};
+          }
+          // No-op already_committed would exit the whole tick without a provider
+          // call; skip so later candidates (and a later real move) can proceed.
+          if(!scheduleMissMoved(booked)){
+            return {status:"skipped",reason:gate.virginPastDue
+              ?"virgin_past_due_already_immediate"
+              :"reservation_already_committed_noop"};
           }
           return {
             status:"reservation_committed",output_record_id:id,scheduled_for:booked.scheduled_for,
