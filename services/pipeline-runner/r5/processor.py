@@ -117,13 +117,20 @@ def _upload_preview(
     )
     from integrations.r2_upload import DIRECT_PUT_MAX_BYTES, R2UploadClient
 
+    storage = R2UploadClient(upload_url=upload_url, upload_secret=upload_secret)
+    # Managed job-revision keys are create-only (412 when the object already
+    # exists). Reuse the exact verify-or-upload path so a concurrent R5 retry
+    # that races the first PUT treats matching bytes as success instead of
+    # parking produce on "Render preview already exists".
+    if token.startswith("job-") and prefix == "studio/previews":
+        storage.ensure_render_preview(key, content)
+        return key, f"{public_base}/{key}"
+
     # Long renders can exceed Cloudflare's request body limit. Use the
     # existing bounded multipart transport and preserve the exact R5
     # endpoint, credential, revision-specific key, and public preview URL.
     if len(content) > DIRECT_PUT_MAX_BYTES:
-        R2UploadClient(upload_url=upload_url, upload_secret=upload_secret).put_object(
-            key, content, "video/mp4"
-        )
+        storage.put_object(key, content, "video/mp4")
         return key, f"{public_base}/{key}"
 
     import requests
@@ -138,6 +145,11 @@ def _upload_preview(
         },
         timeout=600,
     )
+    if response.status_code == 412 and "Render preview already exists" in (response.text or ""):
+        # Legacy overwrite keys should not 412; if a managed fence still
+        # rejected the PUT, accept only after byte-identical readback.
+        storage.ensure_render_preview(key, content)
+        return key, f"{public_base}/{key}"
     if not response.ok:
         raise RuntimeError(f"R2 preview upload failed ({response.status_code}): {response.text[:300]}")
     return key, f"{public_base}/{key}"
@@ -579,12 +591,22 @@ def process_one_output(
                 return {"processed": False, "reason": "selected_photo_preview_unverified",
                         "error": str(exc), "drive_file_id": file_id, **preview}
         else:
-            preview_key, preview_url = _upload_preview(
-                client,
-                output_id=output["id"],
-                content=mp4_bytes,
-                revision_token=job_id or expected_job_id,
-            )
+            # Photo-sequence / non-selected-photo finals still use job-revision
+            # preview keys. Prefer the idempotent ensure path when a Remotion
+            # job id is present so R5 retries do not 412-block on an existing
+            # matching preview (Geneva Stories / FB Reel race).
+            revision = str(job_id or expected_job_id or "").strip()
+            if revision.startswith("job-"):
+                preview_key, preview_url, preview_proof = _ensure_versioned_preview(
+                    client, output_id=output["id"], content=mp4_bytes, job_id=revision,
+                )
+            else:
+                preview_key, preview_url = _upload_preview(
+                    client,
+                    output_id=output["id"],
+                    content=mp4_bytes,
+                    revision_token=revision or None,
+                )
 
         current, stale_error = _current_or_stale(
             client,

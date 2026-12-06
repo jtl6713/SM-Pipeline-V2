@@ -115,3 +115,31 @@ def test_versioned_r5_uses_exact_key_and_returns_proof(monkeypatch):
     output_id,job_id=KEY.split("/")[2],KEY.split("/")[-1][:-4]
     assert processor._ensure_versioned_preview(None,output_id=output_id,content=DATA,job_id=job_id)==(KEY,"https://media.example/"+KEY,PROOF)
     ensure.assert_called_once_with(KEY,DATA)
+
+
+def test_upload_preview_job_revision_uses_idempotent_ensure(monkeypatch):
+    monkeypatch.setattr(processor,"_preview_settings",lambda c:(ORIGIN,"fixture-secret","studio/previews","https://media.example"))
+    ensure=Mock(return_value=PROOF)
+    put=Mock(side_effect=AssertionError("raw put must not run for job revisions"))
+    monkeypatch.setattr(R2UploadClient,"ensure_render_preview",ensure)
+    monkeypatch.setattr(R2UploadClient,"put_object",put)
+    monkeypatch.setattr("integrations.r2_upload.requests.put",put)
+    output_id,job_id=KEY.split("/")[2],KEY.split("/")[-1][:-4]
+    assert processor._upload_preview(None,output_id=output_id,content=DATA,revision_token=job_id)==(
+        KEY,"https://media.example/"+KEY)
+    ensure.assert_called_once_with(KEY,DATA)
+    put.assert_not_called()
+
+
+def test_upload_preview_412_falls_back_to_ensure(monkeypatch):
+    monkeypatch.setattr(processor,"_preview_settings",lambda c:(ORIGIN,"fixture-secret","studio/previews","https://media.example"))
+    conflict=Mock(status_code=412,ok=False,text='{"ok":false,"error":"Render preview already exists","key":"%s"}'%KEY)
+    ensure=Mock(return_value=PROOF)
+    monkeypatch.setattr("integrations.r2_upload.requests.put",Mock(return_value=conflict))
+    monkeypatch.setattr("requests.put",Mock(return_value=conflict))
+    monkeypatch.setattr(R2UploadClient,"ensure_render_preview",ensure)
+    # Force the legacy PUT path by using a non-job token that still lands under jobs/.
+    key=f"studio/previews/recABCDEFGHIJKLMN/jobs/rev-token.mp4"
+    assert processor._upload_preview(None,output_id="recABCDEFGHIJKLMN",content=DATA,revision_token="rev-token")==(
+        key,"https://media.example/"+key)
+    ensure.assert_called_once_with(key,DATA)
