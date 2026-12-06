@@ -1,12 +1,6 @@
 # After Worker 0.10.1129 calendar-factory-align: arm LA 6783/6543 + Chicago 3519/2885/1076 and poll SoR.
 name: Issue 4038 five-tip arm+poll after 1129
 on:
-  workflow_run:
-    workflows: ["Deploy Studio API Worker Production"]
-    types: [completed]
-  push:
-    branches: [main]
-    paths: ['.github/workflows/issue4038-five-tip-arm-poll-1129.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,11 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   arm-wait-poll:
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'push' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       contains(github.event.workflow_run.head_commit.message, 'past-due-calendar-factory-align'))
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

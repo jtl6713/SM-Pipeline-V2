@@ -1,12 +1,6 @@
 # After Worker 0.10.1132: explicitly arm the five known Past Due tips + poll.
 name: Issue 4038 five-tip arm+poll after 1132
 on:
-  workflow_run:
-    workflows: ["Deploy Studio API Worker Production"]
-    types: [completed]
-  push:
-    branches: [main]
-    paths: ['.github/workflows/issue4038-five-tip-arm-poll-1132.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,11 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   arm-wait-poll:
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'push' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       contains(github.event.workflow_run.head_commit.message, 'past-due-guarded-carousel'))
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

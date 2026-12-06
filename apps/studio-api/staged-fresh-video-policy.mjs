@@ -115,7 +115,15 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const release=ms(f.Publish_Hold_Released_At);
   const reviewed=record.id===REVIEWED_REPAIR_ID||f[REVIEWED_REPAIR_KEY]!=null;
   if(f[HISTORICAL_RECEIPT]!=null){
-    if(!historicalRecordEvidence(record,nowMs).ok)return no("historical_mae_commit_unverified");
+    // Explicit arm / calendar rebook can move due past a committed historical
+    // booking (LA 6543). Virgin stamps + mismatched scheduled_for must not
+    // forever-fail historical_mae_commit_unverified — fall through to assess.
+    const histDue=ms(f[HISTORICAL_RECEIPT]?.scheduled_for);
+    const virginMisalignedHistorical=Number.isFinite(due)&&Number.isFinite(histDue)&&histDue!==due
+      && Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0
+      &&!has(f.Studio_Publish_Dispatch_Note)&&!has(f.Studio_Publish_Dispatch_At);
+    if(!virginMisalignedHistorical&&!historicalRecordEvidence(record,nowMs).ok)
+      return no("historical_mae_commit_unverified");
   }else if(reviewed){
     if(!reviewedRepairEvidence(record,{committed:true}).ok)return no("reviewed_repair_commit_unverified");
   }else if(a==null){

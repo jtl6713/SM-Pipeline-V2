@@ -1,12 +1,6 @@
 # After Worker 0.10.1130: arm ALL Approved Past Due (72h) + the five known tips, then poll.
 name: Issue 4038 Past Due fleet arm+poll after 1130
 on:
-  workflow_run:
-    workflows: ["Deploy Studio API Worker Production"]
-    types: [completed]
-  push:
-    branches: [main]
-    paths: ['.github/workflows/issue4038-past-due-fleet-arm-poll-1130.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,11 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   arm-wait-poll:
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'push' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       contains(github.event.workflow_run.head_commit.message, 'past-due-soft-carousel'))
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
