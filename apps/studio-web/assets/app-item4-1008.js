@@ -210,6 +210,8 @@
   let azFinishedGroupReleased = false;
   let ezPortalPath = null;
   let azProgressTimer = 0;
+  let azUploadProgress = null;
+  let azStatusPollGeneration = 0;
   let ezAutoPlanAfterUpload = false;
   let ezPlanInFlight = false;
   const ezCaptionDrafts = new Map();
@@ -356,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1143-selected-photo-recovery";
+  const BUILD_ID = "item4-0.6.1144-finished-upload-4207";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -764,6 +766,12 @@
     // Never swap or hide it when the operator switches to LA, Miami, or NYC.
     ensureGlobalStudioWatermark();
     selectedProfileId = profile.id;
+    if (azUploadProgress && azUploadProgress.profile !== profile.id) {
+      stopAzFinishedProgressPolling();
+      setAzFinishedProgress("");
+      setAzFinishedMessage();
+      $("azFinishedDestinations")?.replaceChildren();
+    }
     try { localStorage.setItem(PROFILE_STORAGE_KEY, profile.id); } catch {}
     document.documentElement.dataset.studioTheme = profile.theme || "chicago";
     applyStudioBackgroundColor(profile);
@@ -5128,6 +5136,7 @@
     if ($("ezPortalBackWizard")) $("ezPortalBackWizard").hidden = next === "completed";
     syncEzVibeCutLaunch();
     const start = () => {
+      if (next === "completed") restoreAzFinishedProgress();
       if (next === "vibe") {
         startEzVibeCutWizard();
       } else if (next === "wizard") {
@@ -5688,105 +5697,200 @@
     node.className = `form-message${type ? ` ${type}` : ""}`;
   }
 
+  function azProgressStorageKey(profile = selectedProfileId) {
+    return "studio:finished-video-progress:v1:" + profile;
+  }
+
+  function rememberAzProgressRequest(requestId) {
+    if (!azUploadProgress || azUploadProgress.profile !== selectedProfileId || !requestId) return;
+    azUploadProgress.requestId = requestId;
+    try {
+      localStorage.setItem(azProgressStorageKey(), JSON.stringify(azUploadProgress));
+    } catch {}
+  }
+
+  function azVerifiedUpload(workspace) {
+    return (Array.isArray(workspace?.assets) ? workspace.assets : []).find(asset => {
+      if (!item4AssetLooksLikeVideo(asset)) return false;
+      const state = String(asset.upload_status || "").trim().toLowerCase();
+      return !["multipart_pending", "pending", "uploading", "failed"].includes(state)
+        && (["complete", "completed", "uploaded", "ready"].includes(state) || Boolean(asset.uploaded_at));
+    }) || null;
+  }
+
+  function azUploadProgressView(state, stage) {
+    const verified = state?.verified === true;
+    const total = Math.max(0, Number(state?.size) || 0);
+    const sent = Math.max(0, Math.min(total, Number(state?.sent) || 0));
+    const pct = verified ? 100 : total ? Math.min(100, Math.floor(sent / total * 100)) : 0;
+    const labels = {
+      ingesting: "Uploading video", saving: "Verifying saved video",
+      compressing: "Compressing and validating video", "cover/caption": "Preparing covers, captions and outputs",
+      "group-release": "Validating all publishing destinations", queued: "Accepted for publishing — not yet confirmed published",
+      approval: "Awaiting normal approval", scheduled: "Scheduled — not yet published",
+      error: "Needs attention", reconnecting: "Reconnecting — last confirmed upload status retained",
+      published: "All destinations published", "draft-delivered": "Publishing complete; TikTok draft requires manual action",
+      publishing: "Publishing / awaiting destination confirmation",
+    };
+    return { pct, label: labels[stage] || "Preparing upload", verified,
+      bytes: total ? (sent / 1048576).toFixed(1) + " / " + (total / 1048576).toFixed(1) + " MB transferred" : "",
+      summary: verified ? "100% uploaded" : pct === 100 ? "100% transferred — awaiting saved-source confirmation" : pct + "% uploaded" };
+  }
+
   function setAzFinishedProgress(label = "") {
     const node = $("azFinishedProgress");
     if (!node) return;
-    if (!label) {
-      node.hidden = true;
-      node.textContent = "";
-      return;
-    }
-    node.hidden = false;
-    node.textContent = label;
+    node.hidden = !label;
+    if (!label) return;
+    const view = azUploadProgressView(azUploadProgress, label);
+    const bar = $("azFinishedUploadBar");
+    if (bar) bar.value = view.pct;
+    $("azFinishedUploadPercent").textContent = view.summary;
+    $("azFinishedUploadStage").textContent = view.label;
+    $("azFinishedUploadFile").textContent = azUploadProgress?.name || "";
+    $("azFinishedUploadBytes").textContent = view.bytes;
+    $("azFinishedUploadLast").textContent = azUploadProgress?.checkedAt
+      ? "Last confirmed: " + new Date(azUploadProgress.checkedAt).toLocaleTimeString() : "";
   }
 
   function stopAzFinishedProgressPolling() {
+    azStatusPollGeneration += 1;
     if (azProgressTimer) {
       window.clearTimeout(azProgressTimer);
       azProgressTimer = 0;
     }
   }
 
-  function azProgressStage(workspace = item4Workspace, outputs = productionRequestOutputs) {
+  function azProgressStage(workspace = item4Workspace, outputs = productionRequestOutputs, mode = azFinishedPublishMode(), released = azFinishedGroupReleased) {
     if (item4WorkspaceCompressionFailed(workspace)) return "error";
-    if (item4Uploading || ezStarting) return "ingesting";
+    if (!azVerifiedUpload(workspace)) return "ingesting";
     if (item4WorkspaceNeedsCompression(workspace)) return "compressing";
-    const assetsReady = String(workspace?.assets_status || "") === "Ready";
-    if (!assetsReady) return "ingesting";
-    const rows = Array.isArray(outputs) ? outputs : [];
+    if (String(workspace?.assets_status || "") !== "Ready") return "saving";
+    const rows = (Array.isArray(outputs) ? outputs : []).filter(row => row.enabled !== false && row.active !== false);
     if (!rows.length) return "cover/caption";
-    if (azFinishedPublishMode() === "immediate" && azFinishedGroupReleased) return "queued";
-    const story = (row) => /story/i.test(String(row?.studio_output_type || row?.output_type || row?.format || ""));
-    const mains = rows.filter((row) => !story(row));
-    const hasCover = mains.length && mains.every((row) => {
-      const url = String(row.thumbnail_url || "").trim();
-      if (!url) return false;
-      if (/drive\.google\.com|\/uc\?id=|googleusercontent\.com/i.test(url)) return false;
-      if (/\.(mp4|mov|m4v|webm)(\?|#|$)/i.test(url)) return false;
-      return true;
-    });
-    const hasCaption = rows.every((row) => String(row.output_caption || "").trim());
-    const queued = rows.length && rows.every((row) => {
-      const review = String(row.review_status || "").trim();
-      const publish = String(row.publish_status || "").trim();
-      const status = String(row.output_status || "").trim();
-      return review === "Approved"
-        || status === "Approved for Publishing"
-        || /ready to (schedule|publish)|publishing|published/i.test(publish);
-    });
-    const scheduled = rows.some((row) => String(row.scheduled_post_date || "").trim());
-    if (queued) return azFinishedPublishMode() === "immediate" ? "group-release" : "queued";
-    if (azFinishedPublishMode() === "approval" && hasCover && hasCaption
-      && rows.every((row) => /ready for review|approved for publishing/i.test(String(row.output_status || "")))) {
-      return "approval";
-    }
-    if (azFinishedPublishMode() === "immediate" && rows.every((row) =>
-      row.enabled !== false && Array.isArray(row.platform_output_links) && row.platform_output_links.length === 1
-    )) return "group-release";
-    if (scheduled && hasCover && hasCaption) return "scheduled";
-    return "cover/caption";
+    if (mode === "immediate" && released) return "queued";
+    const linked = rows.every(row => row.platform_output_exists === true
+      || (Array.isArray(row.platform_output_links) && row.platform_output_links.length === 1));
+    if (!linked) return "cover/caption";
+    return mode === "immediate" ? "group-release" : "cover/caption";
   }
 
-  async function pollAzFinishedProgress() {
-    if (!ezIsAzFinishedPath() || !activeProductionRequest?.id) return;
+  function azDestinationStatus(row) {
+    if (!row) return "Awaiting output confirmation";
+    const state = String(row.studio_state || "").trim();
+    const publish = String(row.publish_status || "").trim();
+    if (state === "Published" && publish === "Published" && (row.published_at || outputHasLivePostUrl(row))) return "Published";
+    if (state === "Failed" || publish === "Failed") return "Needs attention";
+    if (row.do_not_publish || state === "Skipped") return "Held / skipped";
+    if (String(row.platform || "").toLowerCase() === "tiktok" && /draft delivered|manual action/i.test(state + " " + String(row.tiktok_draft_status || ""))) return "TikTok draft / manual action";
+    if (state === "Scheduled") return "Scheduled";
+    if (state === "Ready for Review") return "Awaiting approval";
+    if (state === "Approved" || publish === "Ready to Schedule") return "Approved — awaiting scheduling";
+    if (/uploading|publishing|platform processing/i.test(state + " " + publish)) return "Publishing";
+    return "Preparing / awaiting confirmation";
+  }
+
+  async function pollAzFinishedProgress(generation = azStatusPollGeneration) {
+    const tracking = azUploadProgress;
+    if (!tracking?.requestId || tracking.profile !== selectedProfileId || generation !== azStatusPollGeneration) return;
+    const id = tracking.requestId;
+    const current = () => azUploadProgress === tracking && selectedProfileId === tracking.profile && generation === azStatusPollGeneration;
     try {
-      await loadItem4Workspace(activeProductionRequest);
-      try { await loadProductionRequestOutputs(activeProductionRequest); } catch {}
-      const stage = azProgressStage(item4Workspace, productionRequestOutputs);
+      const base = "/api/production-requests/" + encodeURIComponent(id);
+      const [workspace, result] = await Promise.all([
+        api(base + "/item4?snapshot=1", { timeoutMs: 12000, retries: 0 }),
+        api(base + "/outputs", { timeoutMs: 12000, retries: 0 }),
+      ]);
+      if (!current()) return;
+      const parent = result.production_request;
+      if (parent?.id !== id || !/origin=az-finished-video|az-auto-queue=1/i.test(String(parent.production_notes || ""))) throw new Error("Finished Video request identity not confirmed");
+      const source = azVerifiedUpload(workspace);
+      if (source) {
+        tracking.verified = true;
+        tracking.sent = tracking.size;
+      }
+      tracking.checkedAt = Date.now();
+      const mode = /az-publish-mode=immediate/i.test(String(parent.production_notes || "")) ? "immediate" : "approval";
+      const released = /az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(String(parent.production_notes || ""));
+      const rows = (Array.isArray(result.records) ? result.records : []).filter(row => row.enabled !== false && row.active !== false);
+      let stage = azProgressStage(workspace, rows, mode, released);
+      // Configuration rows are not publication receipts. Read each exact linked
+      // platform output through the existing authorized detail endpoint.
+      const statuses = [];
+      if (tracking.verified && !["error","compressing","saving"].includes(stage)) {
+        for (const row of rows) {
+          let detail = null;
+          const links = row.platform_output_links;
+          if (Array.isArray(links) && links.length === 1) {
+            try {
+              const data = await api("/api/outputs/" + encodeURIComponent(links[0]) + "/creative", { timeoutMs: 12000, retries: 0 });
+              if (!current()) return;
+              if (data?.record?.id === links[0]) detail = data.record;
+            } catch {}
+          }
+          statuses.push({ name: [row.platform, row.output_type].filter(Boolean).join(" · "), status: azDestinationStatus(detail) });
+        }
+      }
+      if (!current()) return;
+      const states = statuses.map(row => row.status);
+      if (states.length && states.every(s => s === "Published")) stage = "published";
+      else if (states.length && states.every(s => s === "Published" || s === "TikTok draft / manual action")) stage = "draft-delivered";
+      else if (states.includes("Needs attention")) stage = "error";
+      else if (states.length && states.every(s => s === "Scheduled" || s === "Published")) stage = "scheduled";
+      else if (states.includes("Publishing") || states.includes("Published") || states.includes("TikTok draft / manual action")) stage = "publishing";
+      else if (mode === "approval" && states.length && states.every(s => s === "Awaiting approval")) stage = "approval";
+      $("azFinishedDestinations").replaceChildren(...statuses.map(row => {
+        const line = document.createElement("li");
+        line.textContent = row.name + " — " + row.status;
+        return line;
+      }));
+      rememberAzProgressRequest(id);
       setAzFinishedProgress(stage);
-      const closeNote = "You can close this tab.";
+      const note = tracking.verified ? "You can close this tab." : "Keep this tab open until the saved video is confirmed.";
       if (stage === "error") {
-        const failed = (item4Workspace?.assets || []).find((asset) => String(asset?.compression_status || "").toLowerCase() === "failed");
-        setAzFinishedMessage(String(failed?.compression_error || "").trim() || "Studio could not compress this video automatically.", "error-text");
-        $("azFinishedDrop")?.classList.remove("is-busy");
-        stopAzFinishedProgressPolling();
-        return;
-      }
-      if (stage === "approval") {
-        setAzFinishedMessage("Ready for normal Approval. Review and approve the Platform Outputs in Pipeline; MAE schedules them after approval. " + closeNote, "success");
-        $("azFinishedDrop")?.classList.remove("is-busy");
-        stopAzFinishedProgressPolling();
-        return;
-      }
-      if (stage === "queued") {
-        setAzFinishedMessage(`All eligible outputs accepted for immediate publishing. Monitor Pipeline for per-platform results. ${closeNote}`, "success");
-        $("azFinishedDrop")?.classList.remove("is-busy");
-        stopAzFinishedProgressPolling();
-        return;
-      }
-      if (stage === "group-release") setAzFinishedMessage("Preparing and validating all destinations. No output dispatches until the complete Publish Now group is released.", "success");
-      else if (stage === "scheduled") setAzFinishedMessage(`Times are set. Studio is queueing publishes. ${closeNote}`, "success");
-      else if (stage === "compressing") setAzFinishedMessage(item4CompressionProgressLabel(), "success");
-      else if (stage === "cover/caption") setAzFinishedMessage(`Preparing covers, captions and outputs for ${azFinishedPublishMode() === "approval" ? "normal Approval" : "the all-destination Publish Now check"}. ${closeNote}`, "success");
-      else setAzFinishedMessage(`Ingesting the file. ${closeNote}`, "success");
-    } catch {}
-    azProgressTimer = window.setTimeout(pollAzFinishedProgress, 4000);
+        const failed = (workspace?.assets || []).find(asset => String(asset?.compression_status || "").toLowerCase() === "failed");
+        setAzFinishedMessage(String(failed?.compression_error || "").trim() || "A destination needs attention. Check Pipeline for the exact output and recovery status.", "error-text");
+      } else if (stage === "compressing") setAzFinishedMessage(item4CompressionProgressLabel(workspace));
+      else if (stage === "approval") setAzFinishedMessage("Ready for normal Approval. Review in Pipeline; MAE schedules after approval. " + note, "success");
+      else if (stage === "published") setAzFinishedMessage("All applicable destinations confirmed published.", "success");
+      else if (stage === "draft-delivered") setAzFinishedMessage("TikTok draft delivered. Complete it in TikTok; other destinations are published.", "success");
+      else setAzFinishedMessage(note);
+      if (["approval","published","draft-delivered","scheduled"].includes(stage) || released || stage === "error") $("azFinishedDrop")?.classList.remove("is-busy");
+      if (stage === "published") return;
+    } catch {
+      if (!current()) return;
+      setAzFinishedProgress("reconnecting");
+      setAzFinishedMessage("Status temporarily unavailable. Rechecking the same saved request; do not upload a duplicate.");
+    }
+    if (current()) azProgressTimer = window.setTimeout(() => pollAzFinishedProgress(generation), 20000);
   }
 
   function startAzFinishedProgressPolling() {
-    if (!ezIsAzFinishedPath()) return;
+    if (!azUploadProgress?.requestId || azUploadProgress.profile !== selectedProfileId) return;
     stopAzFinishedProgressPolling();
-    pollAzFinishedProgress();
+    void pollAzFinishedProgress(azStatusPollGeneration);
+  }
+
+  function restoreAzFinishedProgress() {
+    if (item4Uploading || ezStarting || azStartingTransport) return;
+    if (azUploadProgress?.profile === selectedProfileId && azUploadProgress.requestId) {
+      startAzFinishedProgressPolling();
+      return;
+    }
+    stopAzFinishedProgressPolling();
+    azUploadProgress = null;
+    $("azFinishedDestinations")?.replaceChildren();
+    setAzFinishedProgress("");
+    setAzFinishedMessage();
+    try {
+      const saved = JSON.parse(localStorage.getItem(azProgressStorageKey()) || "null");
+      if (saved?.profile === selectedProfileId && /^rec[A-Za-z0-9]{14}$/.test(String(saved.requestId || ""))) {
+        // The cache is a pointer only, never proof of a durable upload.
+        azUploadProgress = { ...saved, verified: false, checkedAt: null };
+        setAzFinishedProgress("reconnecting");
+        startAzFinishedProgressPolling();
+      }
+    } catch {}
   }
 
   function item4MediaCountPhrase(counts) {
@@ -10500,7 +10604,7 @@ function timedScriptAssetLabel(asset, index) {
   function failAzFinishedIngest(message) {
     if (!ezIsAzFinishedPath()) return;
     stopAzFinishedProgressPolling();
-    setAzFinishedProgress("");
+    setAzFinishedProgress(azUploadProgress ? "error" : "");
     setAzFinishedMessage(message || "Could not start this upload.", "error-text");
     $("azFinishedDrop")?.classList.remove("is-busy");
   }
@@ -10770,7 +10874,13 @@ function timedScriptAssetLabel(asset, index) {
         }
         const uploadResult = await uploadItem4Files(nextFiles, { preserveOversizedNotice: true });
         renderEzPhotoStrip();
-        if (ezIsAzFinishedPath()) startAzFinishedProgressPolling();
+        if (ezIsAzFinishedPath()) {
+          if (!uploadResult?.ok || !azUploadProgress?.verified) {
+            failAzFinishedIngest(uploadResult?.error || "Upload not yet confirmed. Check the saved request before trying again.");
+            return false;
+          }
+          startAzFinishedProgressPolling();
+        }
         if (ezIsVibeCut() || pending?.inputKind === "vibe-cut") {
           if (!uploadResult?.ok || !vibeCutPersistedSource()) {
             throw new Error("Vibe Cut video was not confirmed on this Production request. Upload again before continuing.");
@@ -10931,6 +11041,9 @@ function timedScriptAssetLabel(asset, index) {
     } finally {
       azStartingTransport = false;
     }
+    stopAzFinishedProgressPolling();
+    azUploadProgress = { profile: selectedProfileId, name: video.name, size: bytes, sent: 0, verified: false, requestId: null };
+    $("azFinishedDestinations")?.replaceChildren();
     azFinishedPath = true;
     azFinishedGroupReleased = false;
     $("azFinishedDrop")?.classList.add("is-busy");
@@ -14462,6 +14575,12 @@ function timedScriptAssetLabel(asset, index) {
           const result = await postItem4MasterFile(file, poster, {
             onProgress: ({ doneParts, totalParts, pct, stage, sentBytes = 0 }) => {
               const safePct = Math.max(0, Math.min(99, Number(pct) || 0));
+              if (azUploadProgress && ezIsAzFinishedPath() && azUploadProgress.profile === selectedProfileId && azUploadProgress.name === file.name) {
+                azUploadProgress.sent = Math.max(0, Math.min(file.size, Number(sentBytes) || 0));
+                rememberAzProgressRequest(activeProductionRequest?.id);
+                setAzFinishedProgress(stage === "saving" ? "saving" : "ingesting");
+                setAzFinishedMessage(stage === "saving" ? "All bytes transferred. Keep this tab open while Studio verifies the saved source." : "Keep this tab open until the upload is saved.");
+              }
               if (ezIsVibeCut()) {
                 if (stage === "saving") {
                   setVibeUploadUi("saving", {
@@ -14501,6 +14620,14 @@ function timedScriptAssetLabel(asset, index) {
             item4ApplyAssetsLocally(result.assets, { assetsStatus: result.authority_status });
           } else {
             await loadItem4Workspace(activeProductionRequest, { allowAssetChanges: true });
+          }
+          if (azUploadProgress && ezIsAzFinishedPath() && azUploadProgress.profile === selectedProfileId) {
+            if (!azVerifiedUpload({ assets: result?.assets || item4Workspace?.assets })) throw new Error("Saved video not yet confirmed. Reconcile this request before uploading again.");
+            azUploadProgress.verified = true;
+            azUploadProgress.sent = file.size;
+            azUploadProgress.checkedAt = Date.now();
+            rememberAzProgressRequest(activeProductionRequest?.id);
+            setAzFinishedProgress("saving");
           }
           if (ezIsVibeCut() && item4FileLooksLikeVideo(file) && !vibeCutPersistedSource()) {
             throw new Error("Upload returned without a saved source video attachment.");
@@ -14582,7 +14709,7 @@ function timedScriptAssetLabel(asset, index) {
             ? "Clip is loading into the system. Keep this tab open until it appears in the strip."
             : "Photos are loading into the system. You can keep working or leave this screen — Drive copies finish in the background."), "success");
         if (ezIsAzFinishedPath()) {
-          setAzFinishedMessage("Finished video is stored. Studio will thumbnail, schedule, and queue all four platforms. You can close this tab.", "success");
+          setAzFinishedMessage("Finished video is stored. Studio is preparing the selected destinations. You can close this tab.", "success");
         }
         startItem4MasterPolling();
       }
