@@ -1,5 +1,6 @@
 # Heal remaining Home Past Due: FB Story 6967 + IG carousels 8306/10222.
 # Ops Speakeasy hard-caps commands at 8000 chars — send two compact scripts.
+# 2026-12-06: Miami settings loader fallback (Active/True + scan500).
 name: Issue 4038 Past Due remain three
 on:
   push:
