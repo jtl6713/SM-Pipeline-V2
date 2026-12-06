@@ -3,6 +3,19 @@
 // is deployed; never fall back to two independent state writes.
 import {selectedVoPreparationEqual as equal} from "./selected-voiceover-pending.mjs";
 const fail=message=>Object.assign(new Error(message),{status:409});
+// Versioned drafts contain an immutable serialized timeline and exact
+// line-oriented selection receipts. Never pass them through the legacy
+// photo-wait prose whitespace normalizer.
+export function selectedPhotoReadyNotes(draftNotes) {
+ const original=String(draftNotes||"");
+ const lines=original.split(/\r?\n/);
+ const additions=[];
+ for(const directive of ["ez-photo-wait=off","idea-vo-timeline=1"])
+  if(!lines.some(line=>line.trim()===directive))additions.push(directive);
+ const ready=original+(additions.length?"\n"+additions.join("\n"):"");
+ return lines.some(line=>line.trim()==="origin=prepare-to-review")?ready:"origin=prepare-to-review\n"+ready;
+}
+
 export async function commitSelectedPhotoAcceptance(env,rest,{
  requestId,ideaId,profileUuid,notes,assets,script,readyNotes,refreshAcceptance,assertLease,
 }){

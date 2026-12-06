@@ -2123,3 +2123,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4208 Worker 0.10.1161 restore explicit finished-video continuation in guarded scheduler, preserve all current-main #3334/#4038 changes; six C2349 destination records already restored with exact same uploaded master. One canonical authorized request per tick, independent maintenance lease, no legacy replay or direct provider calls. Protected release and provider readback required.
 
 2026-12-06 UTC — #4208 reconcile verified published siblings without replay and resume missing-only finished-video metadata before group release; protected current-main source verification required.
+
+2026-12-06 UTC — #4090 #2470 selected-photo Ready handoff preserves exact immutable revision and narration directives; no publication or approval side effects.
