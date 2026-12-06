@@ -5197,7 +5197,7 @@ export default {
           }),{httpMetadata:{contentType:"application/json"}});
           return result;
         },{healthy:capacityHealthy}).then(result=>console.info("4056_SAVED_FINISH_CRON",JSON.stringify(result)))
-          .catch(()=>console.warn("4056_SAVED_FINISH_CRON unavailable; no replay"));
+          .catch(()=>console.warn("4056_SAVED_FINISH_CRON unavailable; no replay")));
       }
       // #4208: the guarded scheduler returns before the legacy AZ sweep.
       // Restore only the exact, explicit-mode upload continuation, never the
