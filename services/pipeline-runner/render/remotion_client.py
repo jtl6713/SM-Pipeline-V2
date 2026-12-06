@@ -43,6 +43,47 @@ class RemotionClient:
             raise RuntimeError(f"Remotion /render did not return jobId/statusUrl: {data}")
         return data
 
+    def selected_photo_admission_ready(self) -> bool:
+        # Never send the existing host-local admission credential to a remote
+        # configured renderer, reverse proxy or redirect target.
+        if self._base_url != "http://127.0.0.1:3333":
+            return False
+        import re
+        token = os.getenv("REMOTION_ADMISSION_TOKEN", "")
+        if not re.fullmatch(r"[a-f0-9]{64}", token):
+            return False
+        try:
+            health = self.get_health()
+            return health.get("ok") is True and health.get("selectedPhotoAdmissionV1") is True
+        except Exception:
+            return False
+
+    def post_selected_photo_render(self, payload: dict[str, Any], claim_id: str) -> dict[str, Any]:
+        if not self.selected_photo_admission_ready():
+            raise RuntimeError("selected-photo durable renderer admission unavailable")
+        import re
+        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", claim_id):
+            raise RuntimeError("invalid selected-photo renderer claim")
+        response = requests.post(
+            "http://127.0.0.1:3333/render",
+            json={**payload, "artifactLifecycle": 1},
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer " + os.environ["REMOTION_ADMISSION_TOKEN"],
+                     "X-Studio-Render-Claim": claim_id},
+            timeout=300, allow_redirects=False,
+        )
+        if response.status_code != 200:
+            raise RuntimeError("selected-photo renderer reconciliation unverified")
+        data = response.json()
+        job_id = data.get("jobId") if isinstance(data, dict) else None
+        if (not isinstance(job_id, str)
+                or not re.fullmatch(r"job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}", job_id)
+                or data.get("accepted") is not True
+                or data.get("statusUrl") != "http://127.0.0.1:3333/status/" + job_id
+                or not re.fullmatch(r"http://127\.0\.0\.1:3333/out/managed-v1-" + re.escape(job_id) + r"-[a-f0-9]{32}\.mp4", str(data.get("renderUrl") or ""))):
+            raise RuntimeError("selected-photo renderer receipt unverified")
+        return data
+
     def get_status(self, status_url: str) -> dict[str, Any]:
         response = requests.get(status_url, timeout=300)
         data = response.json() if response.content else {}
