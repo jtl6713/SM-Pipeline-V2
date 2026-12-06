@@ -66,6 +66,14 @@ def main():
  def put(cfg):
   code,d=req(endpoint,"PUT",cf,{"config":cfg})
   if code!=200 or d.get("success") is not True:raise RuntimeError("tunnel_update_unverified_"+str(code))
+ # Ops has a global single-job lock, shared by unrelated deployments.
+ # Wait before touching ingress; never unlock another owner's job.
+ for _ in range(36):
+  code,status=req(ops+"/api/status",token=token)
+  if code==200 and status.get("ok") is True and "activeJobId" in status:
+   if status["activeJobId"] is None:break
+  time.sleep(5)
+ else:raise RuntimeError("ops_idle_unverified")
  before=health()
  if before.get("version")!=LEGACY or before.get("cleanup",{}).get("privateRenderTempV1") is not True or before.get("cleanup",{}).get("cleanupAuthorizationConfigured") is not True:raise RuntimeError("prior_version_unverified")
  rows=before.get("remotionJobs")
@@ -103,9 +111,13 @@ def main():
    pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
    pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
   pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2 -Force -ErrorAction SilentlyContinue}}")
-  for _ in range(6):
+  # Retry only explicit lock refusals (no command accepted). Bound the
+  # interval with the public fence installed. Ambiguous responses stop.
+  for _ in range(12):
    code,d=req(ops+"/api/shell","POST",token,{"command":"".join(pieces),"confirm":True})
    if code!=409:break
+   if d.get("ok") is not False or d.get("error")!="Another Ops job is still running. Wait or Unlock actions first." or not isinstance(d.get("jobId"),str):
+    raise RuntimeError("ops_conflict_unverified")
    time.sleep(5)
   if code not in (200,202):raise RuntimeError("ops_submit_"+str(code))
   job=d.get("job",{}).get("id") or d.get("jobId")
