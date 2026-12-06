@@ -48,12 +48,16 @@ class RemotionClient:
         # configured renderer, reverse proxy or redirect target.
         if self._base_url != "http://127.0.0.1:3333":
             return False
-        import re
-        token = os.getenv("REMOTION_ADMISSION_TOKEN", "")
-        if not re.fullmatch(r"[a-f0-9]{64}", token):
+        from quality_agent.housekeeping_config import selected_photo_admission_token
+        if not selected_photo_admission_token():
             return False
         try:
-            health = self.get_health()
+            with requests.Session() as session:
+                session.trust_env = False
+                response = session.get("http://127.0.0.1:3333/health", timeout=10, allow_redirects=False)
+                if response.status_code != 200:
+                    return False
+                health = response.json()
             return health.get("ok") is True and health.get("selectedPhotoAdmissionV1") is True
         except Exception:
             return False
@@ -64,6 +68,10 @@ class RemotionClient:
         import re
         if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", claim_id):
             raise RuntimeError("invalid selected-photo renderer claim")
+        from quality_agent.housekeeping_config import selected_photo_admission_token
+        token = selected_photo_admission_token()
+        if not token:
+            raise RuntimeError("selected-photo renderer admission credential unavailable")
         # Disable environment proxy discovery as well as redirects: the
         # admission credential is valid only at the local renderer.
         with requests.Session() as session:
@@ -72,7 +80,7 @@ class RemotionClient:
                 "http://127.0.0.1:3333/render",
                 json={**payload, "artifactLifecycle": 1},
                 headers={"Content-Type": "application/json",
-                         "Authorization": "Bearer " + os.environ["REMOTION_ADMISSION_TOKEN"],
+                         "Authorization": "Bearer " + token,
                          "X-Studio-Render-Claim": claim_id},
                 timeout=300, allow_redirects=False,
             )
