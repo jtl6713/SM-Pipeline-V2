@@ -68,7 +68,7 @@ def is_video_route(record: dict[str, Any]) -> bool:
 def slide_formula(output_id: str) -> str:
     safe = str(output_id or "").replace("\\", "\\\\").replace('"', '\\"')
     return (
-        f'AND(FIND("{safe}",ARRAYJOIN({{PO_Output_ID}}))>0,'
+        f'AND(FIND(",{safe},", "," & ARRAYJOIN({{PO_Output_ID}}) & ",")>0,'
         '{Asset_9x16_Public_Status}="Ready",{Asset_9x16_Public_URL}!=BLANK())'
     )
 

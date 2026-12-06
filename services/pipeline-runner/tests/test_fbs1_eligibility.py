@@ -108,4 +108,4 @@ def test_fbs1_payload_and_slide_formula():
     assert payload["music"]["startFromSeconds"] == 0
     assert len(payload["clips"]) == 2
     assert slide_clip(slides[0])["url"] == "https://cdn/a.jpg"
-    assert 'FIND("233",ARRAYJOIN({PO_Output_ID}))>0' in slide_formula("233")
+    assert 'FIND(",233,", "," & ARRAYJOIN({PO_Output_ID}) & ",")>0' in slide_formula("233")

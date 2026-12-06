@@ -112,7 +112,9 @@ def test_carousel_po_output_find_and_retry_now():
         '{Asset_4x5_Public_URL}!=BLANK())',
     )
     assert slide is not None
-    assert "fields->>PO_Output_ID.like.*9172*" in slide
+    assert 'fields->>PO_Output_ID.eq."[9172]"' in slide
+    assert "fields->>PO_Output_ID.eq.9172" in slide
+    assert "fields->>PO_Output_ID.like.*9172*" not in slide
     assert "Shared_Asset_Approved" in slide
     assert "Asset_4x5_Public_Status.eq.Ready" in slide
     retry = formula_to_postgrest_filter(
@@ -136,7 +138,9 @@ def test_apc_carousel_supabase_ready_and_child_predicates():
         '{IG_Public_Asset_Status}="Ready")',
     )
     assert ready is not None
-    assert "fields->>PO_Output_ID.like.*10631*" in ready
+    assert 'fields->>PO_Output_ID.eq."[10631]"' in ready
+    assert "fields->>PO_Output_ID.eq.10631" in ready
+    assert "fields->>PO_Output_ID.like.*10631*" not in ready
     assert "fields->>IG_Public_Asset_Status.eq.Ready" in ready
     assert "IG_Public_Asset_Status.eq.Ready" in attach_formula_filter(
         "carousel_slides?select=*", ready,
@@ -347,7 +351,9 @@ def test_issue2464_ttd0_original_9x16_ready_formula_is_translatable():
         formula = slide_formula(output_id)
         translated = formula_to_postgrest_filter(CAROUSEL_SLIDES_TABLE, formula)
         assert translated is not None, (output_id, formula)
-        assert f"PO_Output_ID.like.*{output_id}*" in translated
+        assert f'PO_Output_ID.eq."[{output_id}]"' in translated
+        assert f"PO_Output_ID.eq.{output_id}" in translated
+        assert f"PO_Output_ID.like.*{output_id}*" not in translated
         assert "fields->>Asset_9x16_Public_Status.eq.Ready" in translated
         assert "fields->>Asset_9x16_Public_URL.not.is.null" in translated
         assert "fields->>Asset_9x16_Public_URL.neq." in translated

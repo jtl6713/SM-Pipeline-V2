@@ -49,7 +49,7 @@ def _slide_owner_clause(output_id: str, *, output_record_id: str | None = None) 
     number = str(output_id or "").strip()
     if not re.fullmatch(r"[0-9]+", number):
         raise ValueError("missing_facebook_output_identity")
-    return f'FIND("{number}",ARRAYJOIN({{PO_Output_ID}}))>0'
+    return f'FIND(",{number},", "," & ARRAYJOIN({{PO_Output_ID}}) & ",")>0'
 
 
 def slide_formula(output_id: str, *, output_record_id: str | None = None) -> str:

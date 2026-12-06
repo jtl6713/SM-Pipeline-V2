@@ -20,7 +20,8 @@ def _sort_key(record: dict[str, Any]) -> tuple[int, int]:
 
 def output_slide_formula(output_id: str, extra: str = "") -> str:
     safe = str(output_id or "").replace("\\", "\\\\").replace('"', '\\"')
-    clause = f'FIND("{safe}",ARRAYJOIN({{PO_Output_ID}}))>0'
+    # Token boundaries: Output 1076 must not match PO_Output_ID [10760].
+    clause = f'FIND(",{safe},", "," & ARRAYJOIN({{PO_Output_ID}}) & ",")>0'
     return f"AND({clause},{extra})" if extra else clause
 
 
