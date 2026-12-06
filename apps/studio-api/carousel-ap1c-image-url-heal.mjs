@@ -1,14 +1,19 @@
 /**
- * #4038 1150: AP1C Assets Ready tips stuck on Graph (#100) image_url is required
- * (NYC 10010) monopolized the oldest-first desk and starved Past Due NYC Home
- * tips. Exclude them from AP1C CREATE pulses, then refresh public CDN slide
- * URLs and clear the sticky error so a later tick can create children.
+ * #4038 1150/1151: AP1C Assets Ready tips stuck on Graph (#100) image_url is
+ * required (NYC 10010) monopolized the oldest-first desk and starved Past Due
+ * NYC Home tips. Exclude them from AP1C CREATE pulses, refresh public CDN
+ * slides, then clear the sticky error only after ensureSlides succeeds.
+ *
+ * 1151: never clear image_url without a successful slide refresh — clearing
+ * alone put 10010 back at the AP1C head and Home Past Due (13→14).
  *
  * Status-only / schedule-free. Never creates Meta objects. Never Approves.
  */
 import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 
 export const AP1C_IMAGE_URL_HEAL_RECEIPT = "Studio_Carousel_Ap1c_Image_Url_Heal_v1";
+/** Skip re-clear within 6h after a heal that still left image_url sticky. */
+export const AP1C_IMAGE_URL_HEAL_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
 function bagOf(row) {
   const bag = row?.error_messages;
@@ -24,8 +29,17 @@ export function carouselAp1cImageUrlSticky(row) {
   return /image_url is required/i.test(err);
 }
 
+/** True when a prior heal receipt is still inside the cooldown window. */
+export function carouselAp1cImageUrlHealCooling(row, nowMs = Date.now()) {
+  const receipt = bagOf(row)[AP1C_IMAGE_URL_HEAL_RECEIPT];
+  if (!receipt || typeof receipt !== "object") return false;
+  const at = Date.parse(String(receipt.at || ""));
+  return Number.isFinite(at) && nowMs - at < AP1C_IMAGE_URL_HEAL_COOLDOWN_MS;
+}
+
 export function carouselAp1cImageUrlHealPatch(row, nowMs = Date.now()) {
   if (!carouselAp1cImageUrlSticky(row)) return null;
+  if (carouselAp1cImageUrlHealCooling(row, nowMs)) return null;
   const bag = bagOf(row);
   return {
     body: {
@@ -50,16 +64,17 @@ export function carouselAp1cImageUrlHealPatch(row, nowMs = Date.now()) {
 }
 
 /**
- * Clear sticky image_url errors so AP1C desk can retry after CDN slide refresh
- * (refresh is best-effort via optional ensureSlides hook from Worker).
+ * Clear sticky image_url errors only after CDN slide refresh succeeds.
+ * Without ensureSlides, leave the sticky error so AP1C desk stays excluded.
  */
 export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
   if (studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
-    return { healed: [] };
+    return { healed: [], skipped: "source_unavailable" };
   }
   const limit = Math.max(1, Math.min(8, Number(options.limit || 4)));
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const ensureSlides = typeof options.ensureSlides === "function" ? options.ensureSlides : null;
+  if (!ensureSlides) return { healed: [], skipped: "ensure_slides_required" };
   const select = [
     "id", "airtable_record_id", "output_number", "platform", "platform_output_type",
     "test_run_id", "published_at", "platform_post_url", "ig_carousel_status",
@@ -77,16 +92,20 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       + `&select=${select}&order=scheduled_post_date.asc.nullslast&limit=${limit}`,
   ).catch(() => []);
   const healed = [];
+  const deferred = [];
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!carouselAp1cImageUrlSticky(row)) continue;
+    if (carouselAp1cImageUrlHealCooling(row, nowMs)) {
+      deferred.push({ airtable_record_id: row.airtable_record_id, reason: "cooldown" });
+      continue;
+    }
     const patch = carouselAp1cImageUrlHealPatch(row, nowMs);
     if (!patch) continue;
-    if (ensureSlides) {
-      try {
-        await ensureSlides(env, { id: row.airtable_record_id, fields: {} });
-      } catch {
-        /* clear error anyway so desk can retry; next AP0C/AP1C refreshes CDN */
-      }
+    try {
+      await ensureSlides(env, { id: row.airtable_record_id, fields: {} });
+    } catch {
+      deferred.push({ airtable_record_id: row.airtable_record_id, reason: "ensure_slides_failed" });
+      continue;
     }
     const updated = await supabaseRest(
       env,
@@ -101,5 +120,5 @@ export async function studioHealIgCarouselAp1cImageUrl(env, options = {}) {
       });
     }
   }
-  return { healed };
+  return { healed, deferred };
 }

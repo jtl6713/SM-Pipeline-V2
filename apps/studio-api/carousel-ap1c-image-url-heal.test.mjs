@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   carouselAp1cImageUrlSticky,
   carouselAp1cImageUrlHealPatch,
+  carouselAp1cImageUrlHealCooling,
   AP1C_IMAGE_URL_HEAL_RECEIPT,
 } from "./carousel-ap1c-image-url-heal.mjs";
 import { deskHealOutputFilter } from "./supabase-pipeline-reads.mjs";
@@ -42,6 +43,18 @@ test("carouselAp1cImageUrlHealPatch clears sticky error and stamps receipt", () 
   assert.equal(patch.body.error_messages.IG_Carousel_Error_Message, "");
   assert.equal(patch.body.error_messages.IG_Carousel_Error_Stage, "");
   assert.equal(patch.body.error_messages[AP1C_IMAGE_URL_HEAL_RECEIPT].output_number, 10010);
+});
+
+test("carouselAp1cImageUrlHealPatch skips tips still in heal cooldown", () => {
+  const cooling = {
+    ...sticky,
+    error_messages: {
+      ...sticky.error_messages,
+      [AP1C_IMAGE_URL_HEAL_RECEIPT]: { at: "2026-12-06T07:30:00.000Z" },
+    },
+  };
+  assert.equal(carouselAp1cImageUrlHealCooling(cooling, Date.parse("2026-12-06T08:00:00Z")), true);
+  assert.equal(carouselAp1cImageUrlHealPatch(cooling, Date.parse("2026-12-06T08:00:00Z")), null);
 });
 
 test("instagram_ap1c_ready desk excludes sticky image_url errors", () => {

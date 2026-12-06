@@ -110,6 +110,10 @@ import {
 import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-home-heal.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
+import {
+  scheduleMissAirtableSyncTargets,
+  scheduleMissAirtableSyncFields,
+} from "./schedule-miss-airtable-sync.mjs";
 import { studioHealStaleMusicDurationHold } from "./stale-music-duration-hold-heal.mjs";
 import { studioHealYouTubeStaleYt2Virgin } from "./youtube-stale-yt2-virgin-heal.mjs";
 export { StudioProfileSummary } from "./profile-summary-do.mjs";
@@ -780,6 +784,7 @@ import {
   studioHealIgCarouselChildVerificationRace,
   studioHealIgCarouselChildPollFailure,
   studioHealIgCarouselRateLimit,
+  studioEnsureNativePublishSlides,
   studioSupabaseWriteThroughAirtableMutation,
 } from "./worker-functions-01.mjs";
 import {
@@ -1493,7 +1498,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1150-ap1c-virgin-fence",
+          version: "0.10.1151-mae-airtable-sync",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4966,7 +4971,10 @@ export default {
               JSON.stringify(result)))
             .catch((error) => console.warn("3159 guarded IG parent-ready restore failed",
               String(error?.message || error))));
-          ctx.waitUntil(studioHealIgCarouselAp1cImageUrl(env, { limit: 4 })
+          ctx.waitUntil(studioHealIgCarouselAp1cImageUrl(env, {
+            limit: 4,
+            ensureSlides: studioEnsureNativePublishSlides,
+          })
             .then((result) => console.info("3159 guarded IG AP1C image_url heal",
               JSON.stringify(result)))
             .catch((error) => console.warn("3159 guarded IG AP1C image_url heal failed",
@@ -5045,6 +5053,39 @@ export default {
                 // must dirty Home V6 so Past Due / future stamps stay in sync.
                 const dirtyIds = scheduleMissCommittedIds(result);
                 if (dirtyIds.length) {
+                  // 1151: Make/Python still read Airtable due+status — mirror MAE
+                  // through the audited worker.js schedule-writer surface.
+                  const tipMap = new Map();
+                  try {
+                    const rows = await adminHoldSupabaseRest(
+                      env,
+                      "platform_outputs?airtable_record_id=in.("
+                        + dirtyIds.map((id) => encodeURIComponent(id)).join(",")
+                        + ")&select=airtable_record_id,platform_output_type,publish_status",
+                    );
+                    for (const row of Array.isArray(rows) ? rows : []) {
+                      tipMap.set(row.airtable_record_id, row);
+                    }
+                  } catch { /* tip shape optional for gallery vs video status */ }
+                  const synced = [];
+                  for (const target of scheduleMissAirtableSyncTargets(result)) {
+                    const tip = tipMap.get(target.id) || {};
+                    const fields = scheduleMissAirtableSyncFields({
+                      scheduled_for: target.scheduled_for,
+                      platform_output_type: tip.platform_output_type,
+                      publish_status: tip.publish_status,
+                    });
+                    try {
+                      await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, target.id, {
+                        method: "PATCH",
+                        body: JSON.stringify({ fields, typecast: true }),
+                      });
+                      synced.push(target.id);
+                    } catch {
+                      // Ghost Airtable ids must not roll back the Supabase reservation.
+                    }
+                  }
+                  console.info("schedule miss Airtable sync", JSON.stringify({ synced }));
                   await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
                     records: dirtyIds.map((id) => ({ id })),
                   });
