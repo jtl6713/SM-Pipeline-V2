@@ -97,7 +97,9 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
   if(!ordinaryOnly&&env.STUDIO_4038_VIRGIN_PAST_DUE_DISABLED!=="true"){
     try{
       const older=new Date(Math.max(cutoff,at-VIRGIN_PAST_DUE_LOOKBACK_MS)).toISOString();
-      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&platform_post_url=is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Studio_Publish_Dispatch_At.is.null,error_messages->>Studio_Publish_Dispatch_At.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
+      // Match ordinary-grace stamp filters (Count/Note/Attempt). Do not require
+      // Dispatch_At emptiness in SQL — empty-string vs null mismatch stranded LA tips.
+      const rows=await rest("platform_outputs?test_run_id=is.null&do_not_publish=eq.false&auto_publish_enabled=eq.true&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing&publish_method=eq.Automated&render_status=eq.Rendered&published_at=is.null&publish_hold_reason=is.null&platform_output_type=in.(Facebook%20Reel,Facebook%20Story,Instagram%20Reel,Instagram%20Story,YouTube%20Short)&scheduled_post_date=gt."+encodeURIComponent(older)+"&scheduled_post_date=lte."+encodeURIComponent(from)+"&studio_scheduled_at=not.is.null&platform_post_url=is.null&or=(error_messages->>Studio_Publish_Dispatch_Count.is.null,error_messages->>Studio_Publish_Dispatch_Count.eq.0,error_messages->>Studio_Publish_Dispatch_Count.eq.)&or=(error_messages->>Studio_Publish_Dispatch_Note.is.null,error_messages->>Studio_Publish_Dispatch_Note.eq.)&or=(error_messages->>Publish_Attempt_Count.is.null,error_messages->>Publish_Attempt_Count.eq.0,error_messages->>Publish_Attempt_Count.eq.)&select=airtable_record_id&order=scheduled_post_date.asc,airtable_record_id.asc&limit=20");
       if(Array.isArray(rows)&&rows.length<=20)virginPastDue=rows;
     }catch{console.warn("4038 virgin past-due discovery unavailable");}
   }
@@ -112,7 +114,9 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
       }
     }catch{console.warn("3096 committed historical catchup discovery unavailable");}
   }
-  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list,...committedLate,...grace,...virginPastDue];
+  // Virgin Past Due before grace/historical — one provider call per tick must not
+  // starve already-tipped Home Past Due behind ordinary grace backlog.
+  const candidates=[...catchupIds.map(id=>({airtable_record_id:id})),...list,...virginPastDue,...committedLate,...grace];
   const seen=new Set(),ordinaryResults=[],deferrals=[];
   for(const item of candidates){
     if(seen.has(item.airtable_record_id))continue;
