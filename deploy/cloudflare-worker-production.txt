@@ -2095,3 +2095,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1149: approved-past-due triage max_pages bound so inventory probes stop before Cloudflare 1101 (full 2k scan).
 
 2026-12-06 UTC — #4038 Worker 0.10.1150: AP1C image_url desk exclude+heal; virgin past-due fence retry; clear stale music holds; clear bogus YT2 without job (Home Past Due 13).
+
+2026-12-06 UTC — #4038 Worker 0.10.1151: dual-write calendar MAE schedule/status to Airtable; AP1C image_url heal requires ensureSlides + 6h cooldown (stop 10010 Home rebound).
