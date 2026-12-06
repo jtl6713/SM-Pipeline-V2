@@ -165,14 +165,17 @@ export function calendarPastDueMaeEvidence(entry, nowMs = Date.now()) {
   if (!Number.isFinite(due) || !Number.isFinite(nowMs) || due > nowMs) return null;
   if (nowMs - due > CALENDAR_PAST_DUE_LOOKBACK_MS) return null;
   if (hasConfirmedRemote(entry)) return null;
-  // Already committed on this path for the current due — do not thrash.
+  // Already committed on this path for the current due — do not thrash
+  // unless soft scratch remains (noop MAE left IG/FB stage keys that still
+  // block assessFresh / gallery AP0C readiness).
   const prior = bagOf(entry)[CALENDAR_PAST_DUE_RECEIPT];
+  const soft = hasSoftScratch(entry);
   if (prior?.state === "committed"
       && Date.parse(String(prior.scheduled_for || "")) === due
-      && prior.output_record_id === row.airtable_record_id) {
+      && prior.output_record_id === row.airtable_record_id
+      && !soft) {
     return null;
   }
-  const soft = hasSoftScratch(entry);
   const render = String(row.render_status || "");
   if (render && render !== "Rendered" && render !== "Native Photo Route") return null;
 

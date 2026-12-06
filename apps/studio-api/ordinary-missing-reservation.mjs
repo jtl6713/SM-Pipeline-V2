@@ -574,13 +574,18 @@ async function bookNextSlot(env, entry, lane, {
               } : {}),
           } : {}),
         };
+        // Galleries enter AP0C/FB0 on Ready to Publish. Resetting Past Due
+        // carousels to Ready to Schedule left Home tips forever unpulsed
+        // (Chicago 1076). Immediate calendar MAE arms the publish lane.
+        const galleryImmediate = immediatePublish && GALLERY_TYPES.has(String(row.platform_output_type || ""));
+        const resetStatusValue = galleryImmediate ? "Ready to Publish" : "Ready to Schedule";
         const body = {
           scheduled_post_date: plan.selectedIso,
           studio_scheduled_at: plan.selectedIso,
           updated_at: new Date().toISOString(),
           error_messages: bag,
           ...(row.platform === "YouTube" ? { youtube_scheduled_publish_at: plan.selectedIso } : {}),
-          ...(resetPublishStatus ? { publish_status: "Ready to Schedule" } : {}),
+          ...(resetPublishStatus ? { publish_status: resetStatusValue } : {}),
           ...(clearStaleHold ? { publish_hold_reason: null, publish_hold_set_at: null } : {}),
         };
         const holdCas = clearStaleHold
@@ -699,7 +704,9 @@ async function bookNextSlot(env, entry, lane, {
             if (!savedFactory || Date.parse(savedFactory.scheduled_for) !== Date.parse(plan.selectedIso))
               throw new Error("schedule_miss_readback_receipt");
           }
-          if (resetPublishStatus && source.publish_status !== "Ready to Schedule")
+          const expectStatus = (immediatePublish && GALLERY_TYPES.has(String(row.platform_output_type || "")))
+            ? "Ready to Publish" : "Ready to Schedule";
+          if (resetPublishStatus && source.publish_status !== expectStatus)
             throw new Error("schedule_miss_publish_status");
           if (clearStaleRemotes) {
             const cleared = source.error_messages || {};

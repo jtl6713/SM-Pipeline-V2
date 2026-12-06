@@ -45,12 +45,17 @@ test("never override retry prohibition, cooldown or active lock", () => {
 test("failed, held, unapproved and incomplete records cannot move to dispatch", () => {
   for (const [key, value] of [
     ["Publish_Status", "Failed"], ["Do_Not_Publish", true], ["Review_Status", "Changes Requested"],
-    ["FB_Publish_Status", "Manual Fallback Required"], ["Output_Caption", ""], ["Publish_Asset_URL", ""],
-    ["Published_At", "2026-11-20T18:00:00Z"]
+    ["Output_Caption", ""], ["Publish_Asset_URL", ""], ["Published_At", "2026-11-20T18:00:00Z"]
   ]) {
     const row = fresh(); row.fields[key] = value;
     assert.equal(check(row).eligible, false, key);
   }
+  const fb = fresh();
+  fb.fields.Platform = "Facebook";
+  fb.fields.Platform_Output_Type = "Facebook Reel";
+  fb.fields.FB_Publish_Status = "Manual Fallback Required";
+  fb.fields.FB_Slideshow_Status = "Ready to Render";
+  assert.equal(check(fb).eligible, false, "FB_Publish_Status");
 });
 test("TikTok's lead window is honored and only approved fresh media may enter", () => {
   let row = fresh();
@@ -61,10 +66,33 @@ test("TikTok's lead window is honored and only approved fresh media may enter", 
   assert.equal(check(row).reason, "future_schedule");
 });
 test("carousel children and TikTok drafts with existing stage work use continuation, not a fresh create", () => {
-  let row = fresh(); row.fields.IG_Carousel_Status = "Children Ready";
+  let row = fresh();
+  row.fields.Platform_Output_Type = "Instagram Carousel";
+  row.fields.IG_Carousel_Status = "Children Ready";
+  row.fields.Image_Count = 4;
+  row.fields.Assets_Ready_Count = 4;
   assert.equal(check(row).reason, "carousel_stage_requires_continuation");
-  row = fresh(); row.fields.TikTok_Draft_Status = "Processing";
+  row = fresh();
+  row.fields.Platform = "TikTok";
+  row.fields.Platform_Output_Type = "TikTok Video";
+  row.fields.TikTok_Draft_Status = "Processing";
   assert.equal(check(row).reason, "tiktok_stage_requires_continuation");
+});
+
+test("#4038 cross-platform soft stage keys do not block a healthy Reel/Short", () => {
+  const yt = fresh();
+  yt.fields.Platform = "YouTube";
+  yt.fields.Platform_Output_Type = "YouTube Short";
+  yt.fields.IG_Story_Status = "Publishing";
+  yt.fields.FB_Slideshow_Status = "Video Ready";
+  yt.fields.IG_Carousel_Status = "Children Ready";
+  assert.deepEqual(check(yt), { eligible: true, reason: "fresh_approved_due_unattempted" });
+  const reel = fresh();
+  reel.fields.Platform = "Facebook";
+  reel.fields.Platform_Output_Type = "Facebook Reel";
+  reel.fields.IG_Story_Status = "Publishing";
+  reel.fields.FB_Slideshow_Status = "Ready to Render";
+  assert.deepEqual(check(reel), { eligible: true, reason: "fresh_approved_due_unattempted" });
 });
 
 test("due Ready to Schedule records share the same fenced first-publish admission", () => {
