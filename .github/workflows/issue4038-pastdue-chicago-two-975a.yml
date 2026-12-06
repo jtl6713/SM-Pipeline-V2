@@ -1,5 +1,5 @@
 # Heal two new Chicago Home Past Due: FB Story 7752 + YouTube Short 8050.
-# 2026-12-06c: 7752 Graph Story publish (runner fb_story_graph is 501 stub).
+# 2026-12-06d: fix 8050 select (no youtube_video_id column → supabase 400).
 name: Issue 4038 Past Due Chicago two
 on:
   push:

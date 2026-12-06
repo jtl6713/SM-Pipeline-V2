@@ -25,14 +25,15 @@ function SettingVal($name){
  }
  return ''
 }
-# 8050 already Published — confirm only
+# 8050 already Published — confirm only (no youtube_video_id column)
 $id8050='recTFcLr1K7LP5M3r'
-$row8050=(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id8050+'&select=publish_status,published_at,platform_post_url,youtube_video_id&limit=1'))[0]
+$row8050=(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id8050+'&select=publish_status,published_at,platform_post_url,error_messages&limit=1'))[0]
+$yid8050=[string]$row8050.error_messages.Platform_Post_ID
 # Chicago FB Story 7752 — runner fb_story_graph is 501; publish via Graph like Worker
 $id='recg5QWjVBt5167aX';$n=7752
 $row=(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=publish_status,published_at,platform_post_url,publish_asset_url,studio_preview_url,final_file_url,error_messages&limit=1'))[0]
 if($row.published_at -or $row.platform_post_url -or $row.publish_status -eq 'Published'){
- Emit @{ok=$true;n=$n;already=$true;y8050=$row8050.publish_status;yid=$row8050.youtube_video_id};exit 0
+ Emit @{ok=$true;n=$n;already=$true;y8050=$row8050.publish_status;yid=$yid8050};exit 0
 }
 $bag=Bag $row
 $preview=[string]$row.publish_asset_url;if(-not $preview){$preview=[string]$row.studio_preview_url};if(-not $preview){$preview=[string]$bag.Publish_Asset_URL}
@@ -47,7 +48,7 @@ if($prevMedia){
  $bag.Publish_Error_Message='Exact Meta Story media ID requires remote verification; no duplicate create allowed.'
  $bag.Studio_Publish_Dispatch_Note='chi-7752-skip-existing-media'
  $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&published_at=is.null') -Headers $hp -Method Patch -Body (@{publish_status='Failed';publish_retry_eligible=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
- Emit @{ok=$true;n=$n;action='skip_existing_media';media=$prevMedia;y8050=$row8050.publish_status};exit 0
+ Emit @{ok=$true;n=$n;action='skip_existing_media';media=$prevMedia;y8050=$row8050.publish_status;yid=$yid8050};exit 0
 }
 $storiesUrl='https://graph.facebook.com/'+$ver+'/'+$page+'/video_stories'
 $start=Invoke-RestMethod $storiesUrl -Method Post -Body @{upload_phase='start';access_token=$token} -TimeoutSec 60
@@ -75,4 +76,4 @@ $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.Auto_Publish_Enab
 $bag.Studio_Publish_Dispatch_Note='chi-pastdue-7752-graph-published'
 $now=(Get-Date).ToUniversalTime().ToString('o')
 $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&published_at=is.null') -Headers $hp -Method Patch -Body (@{publish_status='Published';output_status='Published';fb_publish_status='Published';published_at=$now;auto_publish_enabled=$false;publish_retry_eligible=$false;updated_at=$now;error_messages=$bag}|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
-Emit @{ok=$true;n=$n;action='published';post=$postId;media=$videoId;y8050=$row8050.publish_status;yid=$row8050.youtube_video_id}
+Emit @{ok=$true;n=$n;action='published';post=$postId;media=$videoId;y8050=$row8050.publish_status;yid=$yid8050}
