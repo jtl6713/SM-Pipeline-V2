@@ -1063,7 +1063,7 @@ export async function unfinishedIntakeBatchIds(env, batchIds) {
 }
 /*__STUDIO_WORKER_END:unfinishedIntakeBatchIds__*/
 
-export async function applyLibraryAssetsToProductionRequest(env, requestRecord, mediaIds, { replaceWaitAssets = false, allowManagePaused = false, replaceAll = false, allowVideo = false, maxWaitAssets = null, minWaitAssets = 1, requireAll = false, approvedStoryboard = false } = {}) {
+export async function applyLibraryAssetsToProductionRequest(env, requestRecord, mediaIds, { replaceWaitAssets = false, allowManagePaused = false, replaceAll = false, allowVideo = false, maxWaitAssets = null, minWaitAssets = 1, requireAll = false, approvedStoryboard = false, allowLowQuality = false } = {}) {
   // Vibe Cut masters must come from the user's uploaded footage. Never
   // substitute photo-wait/library imagery (including replaceAll recovery).
   if (studioIsVibeCut(requestRecord)) {
@@ -1086,8 +1086,10 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     // Check the library policy BEFORE calling the provenance-aware watermark
     // runner. A disqualified image must never be fed to that service.
     if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard })) {
-      blockedAssetIds.push(mediaId);
-      continue;
+      if (!allowLowQuality || ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true })) {
+        blockedAssetIds.push(mediaId);
+        continue;
+      }
     }
     // Story-first media has already passed the explicit storyboard selection and
     // third-party overlay exclusion preflight above. Missing ChicagoShining
@@ -1108,7 +1110,9 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
       blockedAssetIds.push(mediaId);
       continue;
     }
-    const reject = ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard });
+    const reject = allowLowQuality
+      ? ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true })
+      : ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard });
     if (reject) {
       blockedAssetIds.push(mediaId);
       continue;

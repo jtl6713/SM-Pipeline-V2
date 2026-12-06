@@ -1,3 +1,4 @@
+import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
@@ -14009,9 +14010,7 @@ function readyProductionVerifiedVibeDraft(requestRecord) {
 }
 
 function readyProductionExistingDraftEligible(idea, requestRecord) {
-  // Some hourly autonomous Ideas deliberately disable photo-wait. Their
-  // reciprocal Production Request already contains verified master assets;
-  // requiring Studio_Photo_Wait_Status=Ready strands those Drafts forever.
+  // Reciprocal asset-ready drafts may have photo-wait disabled.
   if (!idea?.id || !requestRecord?.id) return false;
   if (!f(requestRecord, "Active")) return false;
   if (!linkedRecordIds(f(requestRecord, "Idea_Candidate")).includes(idea.id)) return false;
@@ -14020,16 +14019,12 @@ function readyProductionExistingDraftEligible(idea, requestRecord) {
   if (!(Number(f(requestRecord, "Studio_Master_Asset_Count") || 0) > 0)) return false;
   const notes = String(f(requestRecord, "Production_Notes") || "");
   if (productionNotesRevisionOpen(notes)) return false;
-  // Vibe Cut upload is an explicit user request to create an edit. Once its
-  // one original is saved and verified, proceed to Factory review without
-  // requiring the newly generated Idea to be Approved first.
+  // Require the canonical selected-VO acceptance before discovery.
+  if (hasSelectedVoMarker(notes)) return selectedVoAcceptedMarker(idea.fields, notes, requestRecord.id);
+  // Verified Vibe Cut upload is explicit acceptance.
   if (readyProductionVerifiedVibeDraft(requestRecord)) return true;
   if (/(?:^|\s)origin=(?:autonomous|prepare-to-review)(?:\s|$)/i.test(notes)) return true;
-  // Approved, ready-master requests also qualify even when an older
-  // timed-script/manual proposal omitted the autonomous origin stamp.
-  // ez-photo-wait=off protects the operator-selected image set from
-  // automatic re-matching. It does NOT forbid autonomous production of an
-  // explicitly Approved Idea whose masters are already Ready.
+  // Approved legacy drafts qualify; ez-photo-wait=off preserves selected masters.
   return String(f(idea, "Candidate_Status") || "").trim() === "Approved";
 }
 
@@ -14162,9 +14157,7 @@ async function readyProductionRequestForIdea(env, idea) {
 }
 
 function readyProductionIdeaPlan(idea, requestRecord = null) {
-  // Existing ready Ideas may still carry retired historical platform values
-  // (for example Threads). Do not let one unsupported suggestion block all
-  // of a photo-ready draft's valid platform output planning.
+  // Filter retired platform values while preserving supported destinations.
   const platforms = autonomousItem4Platforms(canonicalProductionPlatforms(
     (Array.isArray(f(idea, "Production_Target_Platforms")) && f(idea, "Production_Target_Platforms").length)
       ? f(idea, "Production_Target_Platforms")
@@ -14309,14 +14302,19 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     });
   }
 
-  // A stale R2 claim cannot bypass a saved Manual Production choice. Already
-  // promoted work was handled by the monitoring branch above.
+  // Stale R2 claims cannot bypass Manual Production.
   if (isExplicitManualIdea(idea)) {
     return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
       status: "blocked", stage: "manual_production",
       completed_reason: "manual_production", production_request_id: requestRecord?.id || null,
     });
   }
+  if (requestRecord && hasSelectedVoMarker(f(requestRecord, "Production_Notes")) &&
+      !selectedVoReady(idea, requestRecord, timedScriptFromNotes(f(requestRecord, "Production_Notes")), item4AssetManifest(requestRecord)))
+    return readyProductionFinishClaim(env.STUDIO_MEDIA, lease, {
+      status: "blocked", stage: "selected_vo_acceptance_unverified",
+      completed_reason: "selected_vo_acceptance_unverified", production_request_id: requestRecord.id,
+    });
   if (!readyProductionIdeaEligible(idea, requestRecord,env)) {
     const promoted = String(f(idea, "Promoted_Content_Record_ID") || "").trim()
       || linkedRecordIds(f(idea, "Content Items"))[0]
@@ -14329,11 +14327,10 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     });
   }
 
-  // Existing manual Approved candidates need the same autonomous profile gate
-  // as ordinary generated ideas. Never reactivate operator-disabled profiles.
+  // Respect disabled profiles for legacy Approved candidates.
   const requestNotesForGate = String(f(requestRecord, "Production_Notes") || "");
   const verifiedVibeDraft = Boolean(requestRecord && readyProductionVerifiedVibeDraft(requestRecord));
-  if (requestRecord && !verifiedVibeDraft
+  if (requestRecord && !verifiedVibeDraft && !hasSelectedVoMarker(requestNotesForGate)
       && String(f(idea, "Studio_Photo_Wait_Status") || "").trim() !== "Ready"
       && !/(?:^|\s)origin=(?:autonomous|prepare-to-review)(?:\s|$)/i.test(requestNotesForGate)) {
     const profileId = firstLinkedRecordId(f(idea, "Content_Profile"));
@@ -14359,9 +14356,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   const selectedMasterIds = requestRecord
     ? autonomousMasterMediaIds(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), []))
     : [];
-  // For explicitly photo-auto-off Approved requests the existing, verified
-  // master asset manifest is the ONLY media authority. Do not replace or
-  // augment operator selections with an old Idea-level match list.
+  // For approved photo-auto-off requests, only the verified manifest is authoritative.
   if (manualAssetSelection) {
     plan.libraryIds = selectedMasterIds;
   } else if (!plan.libraryIds.length && requestRecord) {
@@ -14398,7 +14393,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
       method: "PATCH",
       body: JSON.stringify({
-        fields: { Production_Notes: stampPrepareToReviewNotes(notes) },
+        fields: { Production_Notes: hasSelectedVoMarker(notes) ? "origin=prepare-to-review\n" + notes : stampPrepareToReviewNotes(notes) },
         typecast: true,
       }),
     });
@@ -14415,8 +14410,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
   }
   if(acceptedEz&&!automaticEzDestinationPlanMatches(requestRecord,acceptedEz.destination))
     throw new HttpError(409,"Saved automatic EZ destination plan does not match acceptance");
-  // Align only untouched auto-generated companion rows to the saved photo
-  // plan. Existing media, operator choices and QA holds remain authoritative.
+  // Align untouched auto companions only; preserve operator and QA authority.
   if(!acceptedEz)await reconcileAutonomousPlanOutputSpillover(env, requestRecord);
   const finished = await finishAutonomousProductionRequest(
     env,
@@ -15493,6 +15487,9 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
       const canonical = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, owner);
       if (!canonical?.id || canonical.id !== owner || isExplicitManualIdea(canonical))
         throw new HttpError(409, "Automatic Production not authorized for this Idea");
+      if (hasSelectedVoMarker(f(current, "Production_Notes")) &&
+          !selectedVoReady(canonical, current, timedScriptFromNotes(f(current, "Production_Notes")), item4AssetManifest(current)))
+        throw new HttpError(409, "Selected voiceover acceptance or exact source manifest changed");
       if(hasAutomaticEzIntakeMarker(canonical)&&(!automaticEzIntakeEnabled(env)||f(canonical,"Candidate_Status")!=="Approved"||!automaticEzAcceptedContext(current,canonical)))
         throw new HttpError(409,"Verified automatic EZ intake acceptance is required");
       if(storyFirstAutomaticHandoffEnabled(env)&&f(canonical,"Studio_Production_Source")==="script_a_short"&&
@@ -15537,10 +15534,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
     current = await alignAutonomousDraftContentType(env, current, pick.content_type);
   }
 
-  // #2574: do not start Frames Prepare with a phantom Ready plan. Repair an
-  // original autonomous Draft from its saved plan through the normal Item4
-  // destination writer, preserving ownership, output choices and MAE schedule.
-  // Never regenerate Ideas, overwrite edited rows or touch promoted outputs.
+  // #2574: repair phantom Ready plans only on untouched drafts; preserve ownership, outputs and MAE.
   const savedPlan = item4ParseJson(f(current, "Studio_Output_Plan_JSON"), null);
   if (String(f(current, "Studio_Output_Plan_Status") || "").trim() === "Ready"
       && Array.isArray(savedPlan?.items) && savedPlan.items.length) {

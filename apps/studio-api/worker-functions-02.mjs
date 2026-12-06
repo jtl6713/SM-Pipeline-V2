@@ -1,5 +1,8 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
-import { runnerWorkerLease } from "./worker-shared-admission.mjs";
+import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
+import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches } from "./selected-voiceover-intake.mjs";
+import { candidateAssetIsNew } from "./idea-candidate-media.mjs";
+import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
 import { verifiedVibeDraftInput, verifiedVibeDraftReceipt } from "./vibe-dedicated-intake.mjs";
 import { assertAutomaticPhotoWaitExisting } from "./automatic-photo-wait-create.mjs";
@@ -14539,6 +14542,198 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
   let body = {};
   try { body = await request.json(); } catch { body = {}; }
   if (!body || typeof body !== "object" || Array.isArray(body)) body = {};
+  // A distinct, explicit authoring action: selected photos -> narrated short ->
+  // durable automatic Production. Do not grant ordinary editor access.
+  if (body.automatic_selected_media === true) {
+    if (body.create_voiceover_timeline !== true || !productionModeRoutingEnabled(env) ||
+        !studioSupabaseConfigured(env) || studioWriteSource(env) !== "supabase" ||
+        studioPhase6WriteSource(env) !== "supabase" || !env.STUDIO_MEDIA)
+      throw new HttpError(409, "Automatic selected-photo voiceover is not available.");
+    const actorId = String(authorization?.user?.record_id || "");
+    if (!/^rec[A-Za-z0-9]{14}$/.test(actorId)) throw new HttpError(403, "Verified operator identity is required.");
+    const profileLinks = f(idea, "Content_Profile");
+    if (!Array.isArray(profileLinks) || profileLinks.length !== 1)
+      throw new HttpError(409, "Idea profile is not verified. Reopen Manage.");
+    const profileId = profileLinks[0];
+    const profileUuid = await selectedVoProfileUuid(env, profileId);
+    if (!profileUuid) throw new HttpError(409, "Idea profile is unavailable.");
+    const scope = "idea_candidates?airtable_record_id=eq." + encodeURIComponent(recordId)
+      + "&content_profile_id=eq." + encodeURIComponent(profileUuid);
+    const select = "&select=airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at,production_mode,production_source";
+    const readCurrent = async () => {
+      const rows = await selectedVoRest(env, scope + select + "&limit=2");
+      if (!Array.isArray(rows) || rows.length !== 1 || rows[0].airtable_record_id !== recordId ||
+          rows[0].content_profile_id !== profileUuid || !rows[0].updated_at || !rows[0].payload)
+        throw new HttpError(409, "Idea identity or revision is unverified.");
+      const row = rows[0], current = selectedVoIdeaShape(row);
+      if (firstLinkedRecordId(f(current, "Content_Profile")) !== profileId)
+        throw new HttpError(409, "Idea profile changed. Reopen Manage.");
+      return { row, current };
+    };
+    const token = crypto.randomUUID();
+    if (!(await runnerWorkerLease(env, "claim", recordId, token)).admitted)
+      throw new HttpError(409, "Production is busy. Your photos are saved; retry Create VO timeline.");
+    const heartbeat = startRunnerWorkerLeaseHeartbeat(env, recordId, token);
+    const assertLease = async () => {
+      heartbeat.assertOwned();
+      if (!(await runnerWorkerLease(env, "renew", recordId, token)).admitted)
+        throw new HttpError(409, "Production admission was lost. Reopen the Idea before retrying.");
+    };
+    try {
+      const initial = await readCurrent();
+      idea = initial.current;
+      const alreadyAccepted = selectedVoAccepted(idea.fields);
+      if (!selectedVoCandidate(idea.fields) && !alreadyAccepted)
+        throw new HttpError(409, "Release the lifecycle hold and use an unpromoted ordinary Idea with saved photos.");
+      let ids;
+      try { ids = exactSelectedVoIds(idea.fields, body.library_asset_ids); }
+      catch (error) { throw new HttpError(409, error.message); }
+      const open = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
+      const reciprocal = arrayOrEmpty(f(idea, "Production Requests"));
+      if (!Array.isArray(open) || open.length > 1 || reciprocal.some(id => !open.some(row => row.id === id)))
+        throw new HttpError(409, "Existing Production ownership requires reconciliation. No new draft was created.");
+      let draft = open.length ? await loadAuthorizedProductionRequest(env, open[0].id, authorization) : null;
+      if (draft && (firstLinkedRecordId(f(draft, "Idea_Candidate")) !== recordId ||
+          !selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
+          !["Draft", "Ready"].includes(String(f(draft, "Request_Status") || ""))))
+        throw new HttpError(409, "This Idea already has another Production request. Check its progress; no duplicate was created.");
+      if (alreadyAccepted && !draft)
+        throw new HttpError(409, "This Idea has already been accepted. Check its existing Production progress.");
+      const job = await readyProductionRead(env.STUDIO_MEDIA, recordId);
+      if (job && (job.profile_id && job.profile_id !== profileId ||
+          (!alreadyAccepted && ["queued", "running", "retry_wait", "awaiting_review"].includes(job.status))))
+        throw new HttpError(409, "Existing Production work must finish or reconcile before creating a timeline.");
+      let timeline = draft && timedScriptFromNotes(f(draft, "Production_Notes"));
+      if (alreadyAccepted && (!draft || !selectedVoAcceptedMarker(idea.fields, f(draft, "Production_Notes"), draft.id) || !selectedVoSceneIdsMatch(timeline, ids) ||
+          !selectedVoManifestMatches(item4AssetManifest(draft), timeline.segments.map(segment => segment.asset_id))))
+        throw new HttpError(409, "Accepted voiceover media requires reconciliation. No duplicate was created.");
+      if (!alreadyAccepted) {
+        const catalog = [];
+        for (const id of ids) {
+          const asset = await selectedVoCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, id);
+          const rights = String(f(asset, "Rights_Status") || "").trim().toLowerCase();
+          const links = f(asset, "Content_Profile");
+          if (!asset || asset.id !== id || !Array.isArray(links) || links.length !== 1 || links[0] !== profileId ||
+              !["owned", "licensed", "public domain", "cleared"].includes(rights) ||
+              !candidateAssetIsNew(idea.fields, asset) || ideaLibraryRejectReason(asset, {allowLowQuality: true}))
+            throw new HttpError(409, "Assigned photo " + id + " is not currently eligible. Review that photo in Asset Manager; no substitute was selected.");
+          catalog.push(ideaTimedScriptCatalogRow({id, record: asset, score: 100, confidence: "high"}));
+        }
+        if (!selectedVoSceneIdsMatch(timeline, ids)) {
+          const writer = await pulseIdeaTimedScriptWriter(env, idea, catalog, {requiredSceneCount: ids.length});
+          const scenes = assignScenesToStills(writer.scenes, catalog);
+          timeline = buildTimelineFromScenes(scenes);
+          if (!ideaTimedScriptReady(timeline) || !selectedVoSceneIdsMatch(timeline, ids))
+            throw new HttpError(409, "Studio could not write a valid narration for every assigned photo. Your selection is saved; retry Create VO timeline.");
+        }
+        await assertLease();
+        const beforeDraft = await readCurrent();
+        if (!selectedVoCandidate(beforeDraft.current.fields))
+          throw new HttpError(409, "Idea hold or routing changed. No automatic acceptance was committed.");
+        exactSelectedVoIds(beforeDraft.current.fields, ids);
+        const defaults = productionRequestDefaultsFromIdea(beforeDraft.current);
+        const platforms = defaults.platforms.length ? defaults.platforms : [...AUTONOMOUS_STANDARD_PLATFORMS];
+        const script = exactVoiceoverText(timeline);
+        const duration = Math.max(5, Math.round(Number(timeline.duration_seconds) || 0));
+        if (!draft) {
+          const input = await cleanProductionRequestPayload({...defaults,
+            content_type: "Vertical Short Video", platforms, voiceover_mode: "Yes",
+            background_music_mode: "Yes", thumbnail_mode: "Yes",
+            video_duration_seconds: duration, voiceover_duration_seconds: duration,
+            video_clip_count_mode: "Exact", video_clip_count_exact: timeline.segments.length,
+            carousel_image_mode: "Manual Upload", script_mode: "Force exact", requested_script: script,
+            production_notes: selectedVoMarker(ids),
+          }, env);
+          draft = await createDraftForIdea(env, beforeDraft.current, authorization, input, {preferredProfileId: profileId});
+          draft = await loadAuthorizedProductionRequest(env, draft.id, authorization);
+          if (!selectedVoMarkerMatches(f(draft, "Production_Notes"), ids))
+            throw new HttpError(409, "Saved draft receipt is unverified. Reopen before retrying.");
+        }
+        const sceneIds = timeline.segments.map(segment => segment.asset_id);
+        if (!selectedVoManifestMatches(item4AssetManifest(draft), sceneIds)) {
+          const applied = await applyLibraryAssetsToProductionRequest(env, draft, sceneIds, {
+            replaceWaitAssets: true, allowManagePaused: true, replaceAll: true,
+            requireAll: true, allowLowQuality: true,
+          });
+          if (applied.skipped || !selectedVoManifestMatches(item4AssetManifest(applied.record), sceneIds))
+            throw new HttpError(409, "One or more assigned photos could not be prepared. No replacement photos or automatic acceptance were committed.");
+          draft = applied.record;
+        }
+        await assertLease();
+        const notes = withProductionPhotoWaitManual(mergeTimedScriptNotes(
+          String(f(draft, "Production_Notes") || ""), timeline));
+        const stamped = /idea-vo-timeline=/i.test(notes) ? notes : notes + "\nidea-vo-timeline=1";
+        if (stamped.length > 9900) throw new HttpError(409, "Voiceover timeline is too long to save safely.");
+        draft = await item4UpdateRequestState(env, draft.id, {
+          Master_Content_Type: "Vertical Short Video", Voiceover_Mode: "Yes", Background_Music_Mode: "Yes",
+          Thumbnail_Mode: "Yes", Script_Mode: "Force exact", Requested_Script: script,
+          Video_Duration_Seconds: duration, Voiceover_Tail_Seconds: 0,
+          Video_Clip_Count_Mode: "Exact", Video_Clip_Count_Exact: sceneIds.length,
+          Carousel_Image_Mode: "Manual Upload", Production_Notes: stamped,
+          Request_Status: "Ready", Studio_Master_Asset_Status: "Ready",
+          Studio_Master_Asset_Count: sceneIds.length, Studio_Item4_State: "Assets Ready",
+        });
+        draft = await loadAuthorizedProductionRequest(env, draft.id, authorization);
+        if (!selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
+            !selectedVoSceneIdsMatch(timedScriptFromNotes(f(draft, "Production_Notes")), ids) ||
+            !selectedVoManifestMatches(item4AssetManifest(draft), sceneIds) ||
+            String(f(draft, "Requested_Script") || "") !== script ||
+            f(draft, "Studio_Master_Asset_Status") !== "Ready")
+          throw new HttpError(409, "Narration or selected-media receipt did not match. No acceptance was committed.");
+        // Re-read immediately before the canonical CAS. A new Hold, mode change,
+        // selection change or concurrent edit must win. Preserve the source brief.
+        await assertLease();
+        const latest = await readCurrent();
+        if (!selectedVoCandidate(latest.current.fields)) throw new HttpError(409, "Idea state changed; automatic acceptance stopped.");
+        exactSelectedVoIds(latest.current.fields, ids);
+        const payload = {...latest.row.payload,
+          Candidate_Status: "Approved", Approved_At: new Date().toISOString(),
+          Studio_Selected_VO_Receipt: {
+            schema: "studio.selected-vo.1", request_id: draft.id, actor_id: actorId,
+            accepted_at: new Date().toISOString(), selected_ids: ids,
+          },
+          Production_Content_Type: "Vertical Short Video", Production_Include_Voiceover: "Yes",
+          Production_Video_Clip_Count: sceneIds.length, Production_Carousel_Image_Mode: "Manual Upload",
+          Studio_Matched_Media_Assets: ids, Studio_Photo_Wait_Status: "Not Needed",
+          Production_Config_Notes: mergeIdeaProductionNotes(f(latest.current, "Production_Config_Notes"), undefined, ids),
+          ...(latest.row.payload.Studio_Candidate_Photo_Watch ? {
+            Studio_Candidate_Photo_Watch: {...latest.row.payload.Studio_Candidate_Photo_Watch, enabled: false, status: "stopped"},
+          } : {}),
+        };
+        const saved = await selectedVoRest(env, scope + "&updated_at=eq." + encodeURIComponent(latest.row.updated_at) + select, {
+          method: "PATCH", body: {payload, status: "Approved", updated_at: new Date().toISOString()},
+          headers: {Prefer: "return=representation"},
+        });
+        if (!Array.isArray(saved) || saved.length !== 1 || saved[0].status !== "Approved" ||
+            saved[0].airtable_record_id !== recordId || saved[0].content_profile_id !== profileUuid ||
+            saved[0].production_mode !== latest.row.production_mode || saved[0].production_source !== latest.row.production_source)
+          throw new HttpError(409, "Idea changed during acceptance. Reopen before retrying; no new draft is needed.");
+        idea = selectedVoIdeaShape(saved[0]);
+      }
+      // Mark the already-accepted draft as an explicit prepare-to-review
+      // handoff. Never stamp that origin on an unaccepted acquisition brief.
+      await assertLease();
+      const accepted = (await readCurrent()).current;
+      if (!selectedVoAcceptedMarker(accepted.fields, f(draft, "Production_Notes"), draft.id))
+        throw new HttpError(409, "Idea acceptance or hold changed. No new work was queued.");
+      exactSelectedVoIds(accepted.fields, ids);
+      const priorNotes = String(f(draft, "Production_Notes") || "");
+      if (!/(?:^|\n)origin=prepare-to-review(?:\n|$)/i.test(priorNotes)) {
+        draft = await item4UpdateRequestState(env, draft.id, {Production_Notes: "origin=prepare-to-review\n" + priorNotes});
+      }
+      const queued = await readyProductionEnqueue(env.STUDIO_MEDIA, {ideaId: recordId, profileId,
+        createdAt: f(accepted, "Create_Date") || accepted.createdTime || null});
+      if (!queued?.job || queued.job.idea_id !== recordId || queued.job.profile_id !== profileId ||
+          !["queued", "running", "retry_wait", "awaiting_review", "completed"].includes(queued.job.status))
+        throw new HttpError(409, "Voiceover saved; automatic queue requires reconciliation. Check progress before retrying.");
+      return respond(request, env, {ok: true, automatic_selected_media: true, queued: true,
+        record: mapIdea(accepted), production_request_id: draft.id, scene_count: ids.length,
+        message: "Voiceover timeline saved using all " + ids.length + " assigned photos. Automatic Production will prepare the outputs for Approval Factory. Nothing publishes."}, 202);
+    } finally {
+      await heartbeat.stop();
+      await runnerWorkerLease(env, "release", recordId, token);
+    }
+  }
   // Create VO timeline is distinct from silently accepting a Photo Set.
   const requireVoiceoverTimeline = body.create_voiceover_timeline === true;
   let convertPromotedSilent = null;

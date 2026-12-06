@@ -4155,6 +4155,9 @@ export default {
         if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
         assertWriteRequest(request, env);
         requirePermission(authorization, "production_configure");
+        // Explicit automatic acceptance additionally requires the existing Idea promotion authority.
+        const selectedVoBody = await request.clone().json().catch(() => null);
+        if (selectedVoBody?.automatic_selected_media === true) requirePermission(authorization, "ideas_promote");
         // Keep async rejections inside this fetch handler's JSON error boundary.
         // Returning the promise directly turns a recoverable HttpError into a
         // generic Cloudflare 500 after authoritative Airtable work may persist.
