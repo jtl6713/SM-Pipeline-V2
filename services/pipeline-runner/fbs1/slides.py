@@ -12,7 +12,7 @@ from render.fields import field, field_str
 def slide_formula(output_id: str) -> str:
     safe = str(output_id or "").replace("\\", "\\\\").replace('"', '\\"')
     return (
-        f'AND(FIND("{safe}",ARRAYJOIN({{PO_Output_ID}}))>0,'
+        f'AND(FIND(",{safe},", "," & ARRAYJOIN({{PO_Output_ID}}) & ",")>0,'
         '{Shared_Asset_Approved}=1,{Asset_4x5_Public_Status}="Ready",{Asset_4x5_Public_URL}!=BLANK())'
     )
 

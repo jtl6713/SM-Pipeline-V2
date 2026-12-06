@@ -109,6 +109,11 @@ _FIND_REQUEST_OUTPUT = re.compile(
 _FIND_PO_OUTPUT = re.compile(
     r'^FIND\("([^"]+)",\s*ARRAYJOIN\(\{PO_Output_ID\}\)\)(?:>0)?$'
 )
+# Token-boundary form: FIND(",1076,", "," & ARRAYJOIN({PO_Output_ID}) & ",")
+# so Output 1076 never matches 10760/10766/10767 (Past Due AP2C false empty set).
+_FIND_PO_OUTPUT_BOUNDED = re.compile(
+    r'^FIND\(",([^"]+),",\s*","\s*&\s*ARRAYJOIN\(\{PO_Output_ID\}\)\s*&\s*","\)(?:>0)?$'
+)
 _FIND_PLATFORM_OUTPUT = re.compile(
     r'^FIND\("(rec[A-Za-z0-9]{14})",\s*ARRAYJOIN\(\{Platform Output\}\)\)(?:>0)?$'
 )
@@ -384,14 +389,20 @@ def _slide_platform_output_filter(table_id: str, text: str) -> str | None:
 def _slide_po_output_filter(table_id: str, text: str) -> str | None:
     if table_id != CAROUSEL_SLIDES_TABLE:
         return None
-    match = _FIND_PO_OUTPUT.match(text)
+    match = _FIND_PO_OUTPUT_BOUNDED.match(text) or _FIND_PO_OUTPUT.match(text)
     if not match:
         return None
     token = match.group(1)
-    if not token or any(ch in token for ch in ',()*"'):
+    if not token or any(ch in token for ch in ',()*"') or not token.isdigit():
         return None
-    # Densified lookup is a JSON array of Output_ID numbers (or strings).
-    return f"fields->>PO_Output_ID.like.*{token}*"
+    # Densified PO_Output_ID is a JSON array string like "[1076]" (or bare
+    # "1076"). Substring LIKE *1076* also matches 10760/10766 and collapses
+    # instagram_first_ten to [] via duplicate Current Order → AP2C
+    # "Stored linked children: 0". Exact equality only.
+    return (
+        f'or(fields->>PO_Output_ID.eq."[{token}]",'
+        f"fields->>PO_Output_ID.eq.{token})"
+    )
 
 
 def _now_compare_filter(table_id: str, text: str) -> str | None:

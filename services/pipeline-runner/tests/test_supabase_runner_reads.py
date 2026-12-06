@@ -644,7 +644,11 @@ def test_carousel_po_output_list_reads_supabase(monkeypatch):
     )
     assert rows[0]["id"] == "recSlide1"
     assert rows[0]["fields"]["PO_Output_ID"] == [9172]
-    assert "fields->>PO_Output_ID.like.*9172*" in seen[0]
+    from urllib.parse import unquote
+    seen_url = unquote(seen[0])
+    assert 'fields->>PO_Output_ID.eq."[9172]"' in seen_url
+    assert "fields->>PO_Output_ID.eq.9172" in seen_url
+    assert "fields->>PO_Output_ID.like.*9172*" not in seen_url
     assert "carousel_slides?" in seen[0]
 
 
