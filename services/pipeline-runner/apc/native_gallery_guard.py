@@ -17,19 +17,26 @@ PUBLIC = re.compile(r"https://media\.chicagoshining\.com/studio/previews/.+\.(?:
 
 
 def native_instagram_v2_gallery(output: dict[str, Any]) -> bool:
-    """Guard typed V2 packages only when a selected assets payload is present.
+    """Guard only real V2 selected-clip packages.
 
-    A bare Selected_Clip_Count with blank Selected_Assets_JSON is not V2
-    authority (Miami 8128 / NYC 8926). Treating those as V2 made AP1C return
-    native_ig_gallery_manifest_incomplete forever while still sitting at the
-    oldest Assets Ready desk head and starving Past Due Home tips.
+    Not V2 (fall through to legacy AP1C):
+    - bare Selected_Clip_Count with blank assets (Miami 8128 / NYC 8926)
+    - Remotion/source JSON without selected_clips (NYC 10206/10201/…)
+
+    Those shapes used to enter preflight, return
+    native_ig_gallery_manifest_incomplete without mutating status, and park
+    forever at the oldest Assets Ready desk head.
     """
     if field_str(output, "Platform_Output_Type") != "Instagram Carousel":
         return False
     assets = field(output, "Selected_Assets_JSON")
     if assets is None or (isinstance(assets, str) and not str(assets).strip()):
         return False
-    return True
+    parsed = assets if isinstance(assets, dict) else parse_json_field(assets)
+    if not isinstance(parsed, dict):
+        return False
+    clips = parsed.get("selected_clips")
+    return isinstance(clips, list) and len(clips) >= 2
 
 
 def native_instagram_gallery_preflight_reason(
@@ -68,21 +75,41 @@ def native_instagram_gallery_preflight_reason(
         url = str(candidate.get("url") or candidate.get("src") or "").strip()
         final = str(fields.get("Asset_4x5_Public_URL") or "").strip()
         render_url = str(render.get("url") or render.get("src") or "").strip()
+        original = str(candidate.get("googleDriveFileId") or candidate.get("google_drive_file_id") or "").strip()
+        render_drive = str(
+            render.get("googleDriveFileId") or render.get("google_drive_file_id") or ""
+        ).strip()
+        # After lettering, Selected_Assets keeps lettered URLs while
+        # Render_Clip_List_JSON may still hold the pre-letter item4 URL for
+        # the same Drive file (NYC Past Due carousels). Accept that drift only
+        # when the slide final URL matches the selected lettered URL and the
+        # render entry points at the same Drive source.
+        render_url_ok = (
+            url == render_url
+            or (bool(original) and original == render_drive and PUBLIC.fullmatch(render_url or ""))
+        )
+        render_aspect = str(render.get("aspect_ratio") or "").strip()
+        render_aspect_ok = render_aspect in {"", "4:5"}
         if (parse_int(candidate.get("order"), None) != index
                 or parse_int(render.get("order"), None) != index
                 or candidate.get("aspect_ratio") != "4:5"
-                or render.get("aspect_ratio") != "4:5"
+                or not render_aspect_ok
                 or not PUBLIC.fullmatch(url) or url in used_urls
-                or url != final or url != render_url
+                or url != final or not render_url_ok
                 or str(fields.get("Asset_4x5_Public_Status") or "").casefold() != "ready"):
             return "native_ig_gallery_4x5_public_media_mismatch"
         used_urls.add(url)
-        original = str(candidate.get("googleDriveFileId") or candidate.get("google_drive_file_id") or "").strip()
         family = str(candidate.get("mediaAssetRecordId") or candidate.get("media_asset_record_id") or "").strip()
+        slide_family = str(fields.get("Asset_Family_Key") or "").strip()
+        # Some native packages stamp Drive id into Asset_Family_Key; accept
+        # either the media-asset record id or the Drive source id.
+        family_ok = (
+            (REC.fullmatch(family) and family == slide_family)
+            or (bool(original) and slide_family in {family, original})
+        )
         if (not original or original in used_files
                 or original != str(fields.get("Google Drive File ID") or "").strip()
-                or not REC.fullmatch(family)
-                or family != str(fields.get("Asset_Family_Key") or "").strip()):
+                or not family_ok):
             return "native_ig_gallery_original_source_mismatch"
         used_files.add(original)
         if (fields.get("Shared_Asset_Approved") is not True
