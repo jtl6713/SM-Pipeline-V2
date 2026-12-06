@@ -476,7 +476,7 @@ def _list_select(table_id: str) -> str:
         blobs = ",".join(OUTPUT_JSON_COLUMNS.values())
         return (
             f"{base},error_messages,{blobs},"
-            "content_items(airtable_record_id,content_title),content_profiles(airtable_record_id)"
+            "content_items(airtable_record_id,content_title,production_request_id,content_profile_id),content_profiles(airtable_record_id)"
         )
     if table_id == CONTENT_ITEMS_TABLE:
         return f"{base},extras,content_profiles(airtable_record_id)"
@@ -624,6 +624,15 @@ def _record_from_row(row: dict, table_id: str) -> dict | None:
             shaped["fields"]["Content_Item"] = [content_id]
         if profile_id:
             shaped["fields"]["Content_Profile"] = [profile_id]
+        # Attach typed lineage only to marked packages or render receipts.
+        from studio_produce.selected_photo_render import source_receipt, render_receipt
+        if source_receipt(shaped) is not None or render_receipt(shaped) is not None:
+            parent = row.get("content_items") or {}
+            shaped["_selected_photo_lineage"] = {
+                "request_uuid": parent.get("production_request_id"),
+                "parent_profile": parent.get("content_profile_id"),
+                "output_profile": row.get("content_profile_id"),
+            }
         from publish_queue import apply_publish_queue_fields
 
         apply_publish_queue_fields(shaped["fields"])
@@ -765,7 +774,7 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
     if not table:
         return None
     if table_id == PLATFORM_OUTPUTS_TABLE:
-        select = "*,content_items(airtable_record_id,content_title),content_profiles(airtable_record_id)"
+        select = "*,content_items(airtable_record_id,content_title,production_request_id,content_profile_id),content_profiles(airtable_record_id)"
     elif table_id == CONTENT_ITEMS_TABLE:
         select = "*,content_profiles(airtable_record_id)"
     else:
@@ -800,7 +809,7 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
             # production_requests has no typed profile FK. The canonical
             # Idea FK owns the profile; do not infer a second profile from
             # the old publish_status compatibility bag.
-            record["_selected_photo_acceptance"] = {"idea": None}
+            record["_selected_photo_acceptance"] = {"idea": None, "request_uuid": row.get("id")}
             if idea_id:
                 rows = _rest(
                     settings or {},
