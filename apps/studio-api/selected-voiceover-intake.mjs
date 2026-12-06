@@ -65,3 +65,12 @@ export function selectedVoManifestMatches(assets, ids) {
     Boolean(String(asset?.google_drive_file_id || "").trim()) &&
     asset?.media_kind !== "video");
 }
+
+/** Recheck the exact accepted request, narration scenes and ordered prepared masters. */
+export function selectedVoReady(idea, request, timeline, manifest) {
+  const fields = idea?.fields || {};
+  const ids = candidateMediaIds(fields);
+  return selectedVoAcceptedMarker(fields, request?.fields?.Production_Notes, request?.id)
+    && selectedVoSceneIdsMatch(timeline, ids)
+    && selectedVoManifestMatches(manifest, timeline.segments.map(segment => segment.asset_id));
+}
