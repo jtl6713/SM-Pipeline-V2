@@ -619,6 +619,7 @@ import {
 } from "./worker-functions-02.mjs";
 import {
   matchNewlyCreatedIdeaPhotos,
+  rankStillsForIdeaPhotoWait,
   respondStudioMappedList,
   libraryProfileScopeFormula,
   resolveLibraryScopeProfileId,
@@ -4530,6 +4531,13 @@ export async function createIdea(request, env, authorization, ctx = null) {
     : await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, "", {
         method: "POST", body: JSON.stringify({ fields, typecast: false }),
       });
+  // Start the suggestion-only watch immediately for a newly enabled Idea.
+  // Never convert a committed creation into a failure if discovery is unavailable.
+  if (ctx?.waitUntil && candidateWatchState(created.fields).enabled) {
+    ctx.waitUntil(setCandidateMediaWatch(env,{ideaId:created.id,profileId:profile.id,enabled:true},{
+      rank: idea => rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
+    }).catch(error=>console.warn("New Idea candidate watch initial scan deferred",created.id,error?.name||"Error")));
+  }
   // Never convert a successful Idea create into a 500 merely because image
   // matching fails. Cron's Waiting scan owns bounded retries.
   const modeVerified=requestedProductionMode!=="manual"||
@@ -4668,7 +4676,9 @@ export async function updateIdea(request, env, url, authorization) {
     const profileId = String(payload.content_profile_id || "");
     const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
     if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
-    const saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch});
+    const saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch}, {
+      rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}),
+    });
     return respond(request, env, {ok: true, candidate_media_only: true, record: mapIdea(saved)});
   }
   if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_selection")) {

@@ -4860,10 +4860,18 @@ export default {
       circuitOpen: recoverySupabaseCircuitOpen(),
       disabled: env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED === "true",
     })) {
-      ctx.waitUntil(scanCandidateMediaWatches(env, {
-        rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}), limit: 1,
-      }).then(result => console.info("CANDIDATE_MEDIA_WATCH_3334", JSON.stringify(result)))
-        .catch(() => console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
+      const candidateWatchHealthy = () => !windowsOutageState().active && !windowsOutageProductionPaused()
+        && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
+        && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen()
+        && env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED !== "true";
+      if (env.STUDIO_MEDIA && candidateWatchHealthy()) {
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",() =>
+          scanCandidateMediaWatches(env, {
+            rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}),
+          }), {healthy:candidateWatchHealthy})
+          .then(result => console.info("CANDIDATE_MEDIA_WATCH_3334", JSON.stringify(result)))
+          .catch(() => console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
+      }
     }
     // #3334: durable explicitly requested selected-photo VO intake. One
     // candidate per minute; the existing Runner lease gates all heavy work.

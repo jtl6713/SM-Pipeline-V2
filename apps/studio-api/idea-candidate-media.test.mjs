@@ -88,12 +88,12 @@ test("new upload requires actual canonical intake receipt and exact profile",()=
   assert.equal(candidateUploadEligible(fields,{...a,fields:{...a.fields,Studio_Transfer_ID:null}},"recChicago"),false);
 });
 
-test("candidate listener cron respects existing guarded assets cadence, canonical storage and safety gates",()=>{
-  const base={cron:"*/5 * * * *",minute:10,guarded:true,maintenance:"assets",paused:false,source:"supabase",phase6:"supabase",configured:true,circuitOpen:false,disabled:false};
-  assert.equal(shouldRunCandidateMediaWatchCron(base),true);
-  for(const overrides of [{maintenance:"receipts"},{maintenance:"hourly"},{maintenance:null},{paused:true},{source:"airtable"},{phase6:"airtable"},{configured:false},{circuitOpen:true},{disabled:true},{cron:"* * * * *"},{minute:11},{minute:60},{minute:-5}]) assert.equal(shouldRunCandidateMediaWatchCron({...base,...overrides}),false,JSON.stringify(overrides));
-  assert.equal(shouldRunCandidateMediaWatchCron({...base,guarded:false,maintenance:null,minute:5}),true);
-  assert.equal(shouldRunCandidateMediaWatchCron({...base,guarded:false,cron:"0 6 * * *",minute:0}),false);
+test("candidate listener uses every minute in guarded and normal modes; safety gates remain",()=>{
+  const base={cron:"* * * * *",minute:10,guarded:true,maintenance:"assets",paused:false,source:"supabase",phase6:"supabase",configured:true,circuitOpen:false,disabled:false};
+  for(let minute=0;minute<60;minute++) for(const guarded of [true,false])
+    assert.equal(shouldRunCandidateMediaWatchCron({...base,minute,guarded,maintenance:null}),true);
+  for(const overrides of [{paused:true},{source:"airtable"},{phase6:"airtable"},{configured:false},{circuitOpen:true},{disabled:true},{cron:"*/5 * * * *"},{minute:60},{minute:-1}])
+    assert.equal(shouldRunCandidateMediaWatchCron({...base,...overrides}),false,JSON.stringify(overrides));
 });
 
 test("listener enable and scan reject dedicated/nonphoto and active Production requests; opt-out stays available",async()=>{
@@ -136,4 +136,30 @@ test("listener enable and scan reject dedicated/nonphoto and active Production r
   assert.equal(writes,2);
   assert.equal(row.status,"On Hold");
   assert.equal(row.production_mode,"manual");
+});
+
+test("activation immediately searches the exact Idea and 43 due candidates scan in one cycle",async()=>{
+  const profile="rec"+"p".repeat(14), uuid="profile";
+  const rows=Array.from({length:43},(_,i)=>({airtable_record_id:"rec"+String(i+1).padStart(14,"0"),content_profile_id:uuid,status:"Generated",production_mode:"manual",production_source:"idea",updated_at:"2026-11-29T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:"Generated",Production_Content_Type:"Carousel",Studio_Candidate_Photo_Watch:{enabled:i!==0,started_at:"2026-11-29T00:00:00Z",last_scan_at:null,status:"waiting",match_ids:[]}}}));
+  const rankCalls=[];let concurrent=0,peak=0;
+  const rank=async idea=>{concurrent++;peak=Math.max(peak,concurrent);rankCalls.push(idea.id);await Promise.resolve();concurrent--;return [];};
+  const rest=async(_env,url,options={})=>{
+    const id=/airtable_record_id=eq\.([^&]+)/.exec(url)?.[1];
+    const row=rows.find(r=>r.airtable_record_id===id);
+    if(options.method==="PATCH"){assert.ok(row);Object.assign(row,structuredClone(options.body));return [structuredClone(row)];}
+    return structuredClone(id?(row?[row]:[]):rows);
+  };
+  const deps={rest,rank,resolveProfile:async()=>uuid,openRequests:async()=>[]};
+  const first=await setCandidateMediaWatch(env,{ideaId:rows[0].airtable_record_id,profileId:profile,enabled:true},deps);
+  assert.equal(candidateWatchState(first.fields).enabled,true);
+  assert.ok(candidateWatchState(first.fields).last_scan_at);
+  assert.deepEqual(rankCalls,[rows[0].airtable_record_id]);
+  const now=Date.now()+61_000;
+  const result=await scanCandidateMediaWatches(env,{rank,now},deps);
+  assert.equal(result.scanned,43);
+  assert.equal(result.errors,0);
+  assert.equal(rankCalls.length,44);
+  assert.ok(peak>1 && peak<=6);
+  assert.equal((await scanCandidateMediaWatches(env,{rank,now:now+30_000},deps)).scanned,0);
+  assert.equal((await scanCandidateMediaWatches(env,{rank,now:now+60_000},deps)).scanned,43);
 });

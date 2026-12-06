@@ -191,65 +191,88 @@ export async function setCandidateMediaWatch(env, {ideaId,profileId,enabled}, de
   } else if (!current.enabled) {
     return record;
   }
-  if (current.enabled === enabled) return record;
-  return writeCandidateWatchRow(env,row,{
-    enabled, started_at:enabled?new Date().toISOString():current.started_at,
-    last_scan_at:null,status:enabled?"waiting":"stopped",match_ids:[],
-  },rest);
+  let saved = record;
+  if (current.enabled !== enabled) {
+    saved = await writeCandidateWatchRow(env,row,{
+      enabled, started_at:enabled?new Date().toISOString():current.started_at,
+      last_scan_at:null,status:enabled?"waiting":"stopped",match_ids:[],
+    },rest);
+  }
+  // The exact Idea is searched on activation, not whichever row is next in the cron.
+  if (enabled && !candidateWatchState(saved.fields).last_scan_at && typeof deps.rank === "function") {
+    const fresh = await rest(env, "idea_candidates?airtable_record_id=eq." + encodeURIComponent(ideaId) +
+      "&content_profile_id=eq." + encodeURIComponent(profileUuid) + "&select=" + candidateSelect(env) + "&limit=2");
+    if (!Array.isArray(fresh) || fresh.length !== 1 || fresh[0].airtable_record_id !== ideaId ||
+        fresh[0].content_profile_id !== profileUuid) throw fail(409,"Idea watch activation could not be verified");
+    const outcome = await scanCandidateWatchRow(env,fresh[0],{rank:deps.rank,now:Date.now()},deps);
+    if (outcome.record) return outcome.record;
+  }
+  return saved;
 }
 
-/** Bounded, suggestion-only candidate listener, independent of production
- * photo-wait state. It never creates drafts, links assets, or enqueues work.
- * A changed/stopped watch wins over any earlier scan via the revision fence.
- */
-export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()}={},deps={}) {
-  if (!candidateStorageAvailable(env)) return {scanned:0};
+// Every minute, not one Idea per five-minute tick. Bounded parallelism
+// prevents a slow profile or large inventory from monopolizing the scanner.
+export const CANDIDATE_WATCH_INTERVAL_MS = 60_000;
+export const CANDIDATE_WATCH_BATCH_LIMIT = 64;
+export const CANDIDATE_WATCH_CONCURRENCY = 6;
+
+async function scanCandidateWatchRow(env,row,{rank,now},deps={}) {
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
-  const rows = await rest(env,"idea_candidates?payload->Studio_Candidate_Photo_Watch->>enabled=eq.true" +
-    "&status=in.(Generated,Sent%20for%20Review,Tune%20Requested,On%20Hold)" +
-    "&select=" + candidateSelect(env) + "&order=updated_at.asc&limit=100");
-  if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
-  const due = rows.filter(row=>{
-    const watch = candidateWatchState(row.payload);
-    return row.payload?.Studio_Selected_VO_Pending?.status !== "queued" && watch.enabled && (!watch.last_scan_at || now-Date.parse(watch.last_scan_at)>=300000);
-  }).slice(0,Math.min(2,Math.max(0,Number(limit)||0)));
-  let scanned=0, errors=0;
-  for(const row of due) {
-    const record=airtableShapedIdeaFromSupabase(row), fields=record.fields;
-    if(!candidateMediaEligible(fields) || !candidatePhotoWatchEligible(fields) || !row.updated_at) continue;
-    const profileId=arr(fields.Content_Profile)[0];
-    if (!profileId || await resolveProfile(env,profileId)!==row.content_profile_id) continue;
-    // The production request FK is authoritative even if its reciprocal JSON
-    // link has not yet been written. Never rank media for a producer's Idea.
-    let requests;
-    try {
-      requests = await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env,row.airtable_record_id);
-    } catch {errors++;continue;}
-    if (!Array.isArray(requests)) {errors++;continue;}
-    if (requests.length) continue;
-    const current=candidateWatchState(fields);
-    let matchIds=[],status="waiting";
-    try {
-      const matches=await rank(record);
-      matchIds=[...new Set(arr(matches).filter(m=>m?.confidence==="high" &&
-        arr(m.record?.fields?.Content_Profile)[0]===profileId &&
-        candidateAssetIsNew(fields,m.record)).map(m=>m.id).filter(id=>ID.test(id)))].slice(0,20);
-      if(matchIds.length) status="matches";
-    } catch {status="error";errors++;}
-    try {
-      await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest);
-      scanned++;
-    } catch {errors++;} // stale/ambiguous write: never retry the mutation
-  }
-  return {scanned,errors};
+  const record=airtableShapedIdeaFromSupabase(row), fields=record.fields;
+  const current=candidateWatchState(fields);
+  if(!current.enabled || !candidateMediaEligible(fields) || !candidatePhotoWatchEligible(fields) || !row.updated_at)
+    return {scanned:0,errors:0};
+  const profileId=arr(fields.Content_Profile)[0];
+  try {
+    if (!profileId || await resolveProfile(env,profileId)!==row.content_profile_id) return {scanned:0,errors:0};
+    const requests=await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env,row.airtable_record_id);
+    if (!Array.isArray(requests)) return {scanned:0,errors:1};
+    if (requests.length) return {scanned:0,errors:0};
+  } catch {return {scanned:0,errors:1};}
+  let matchIds=[],status="waiting",errors=0;
+  try {
+    const matches=await rank(record);
+    matchIds=[...new Set(arr(matches).filter(m=>m?.confidence==="high" &&
+      arr(m.record?.fields?.Content_Profile)[0]===profileId &&
+      candidateAssetIsNew(fields,m.record)).map(m=>m.id).filter(id=>ID.test(id)))].slice(0,20);
+    if(matchIds.length) status="matches";
+  } catch {status="error";errors++;}
+  try {
+    const saved=await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest);
+    return {scanned:1,errors,record:saved};
+  } catch {return {scanned:0,errors:errors+1};} // a stop/edit wins via CAS
 }
 
-/** The existing asset-maintenance cadence owns the guarded scanner; normal
- * scheduling uses only the existing five-minute trigger. No new cron or
- * publishing permissions. The two paths are mutually exclusive. */
-export function shouldRunCandidateMediaWatchCron({cron,minute,guarded,maintenance,paused,source,phase6,configured,circuitOpen,disabled}={}) {
+/** Candidate-only discovery: no selection, drafts, production or publishing. */
+export async function scanCandidateMediaWatches(env,{rank,limit=CANDIDATE_WATCH_BATCH_LIMIT,now=Date.now()}={},deps={}) {
+  if (!candidateStorageAvailable(env)) return {scanned:0};
+  const rest = deps.rest || supabaseRest;
+  const rows = await rest(env,"idea_candidates?payload->Studio_Candidate_Photo_Watch->>enabled=eq.true" +
+    "&status=in.(Generated,Sent%20for%20Review,Tune%20Requested,On%20Hold)" +
+    "&select=" + candidateSelect(env) + "&order=updated_at.asc&limit=1000");
+  if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
+  const last = row => Date.parse(candidateWatchState(row.payload).last_scan_at || "") || 0;
+  const due = rows.filter(row=>{
+    const watch = candidateWatchState(row.payload);
+    const fields=airtableShapedIdeaFromSupabase(row).fields;
+    return watch.enabled && candidateMediaEligible(fields) && candidatePhotoWatchEligible(fields) &&
+      (!last(row) || now-last(row)>=CANDIDATE_WATCH_INTERVAL_MS);
+  }).sort((a,b)=>last(a)-last(b) || String(a.airtable_record_id).localeCompare(String(b.airtable_record_id)))
+    .slice(0,Math.min(CANDIDATE_WATCH_BATCH_LIMIT,Math.max(0,Number(limit)||0)));
+  let scanned=0,errors=0;
+  for(let i=0;i<due.length;i+=CANDIDATE_WATCH_CONCURRENCY) {
+    const outcomes=await Promise.all(due.slice(i,i+CANDIDATE_WATCH_CONCURRENCY)
+      .map(row=>scanCandidateWatchRow(env,row,{rank,now},deps)));
+    for(const o of outcomes){scanned+=o.scanned;errors+=o.errors;}
+  }
+  return {scanned,errors,due:due.length};
+}
+
+/** Use the independent minute trigger even during guarded normal-capacity
+ * operation, preserving outage, pause, canonical-store and circuit gates. */
+export function shouldRunCandidateMediaWatchCron({cron,minute,guarded,paused,source,phase6,configured,circuitOpen,disabled}={}) {
   if (paused || circuitOpen || disabled || !configured || source!=="supabase" || phase6!=="supabase") return false;
-  if (cron!=="*/5 * * * *" || !Number.isInteger(minute) || minute<0 || minute>59 || minute%5!==0) return false;
-  return guarded===true ? maintenance==="assets" : guarded===false;
+  if (cron!=="* * * * *" || !Number.isInteger(minute) || minute<0 || minute>59) return false;
+  return guarded===true || guarded===false;
 }
