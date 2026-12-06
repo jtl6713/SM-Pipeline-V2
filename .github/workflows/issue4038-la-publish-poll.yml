@@ -1,0 +1,104 @@
+# Read-only poll of LA 6783 + 6543 after immediate arm / Worker 0.10.1125.
+name: Issue 4038 LA publish poll (6783+6543)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4038-la-publish-poll
+  cancel-in-progress: false
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Poll LA 6783+6543 via Ops Supabase (read only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          python3 - <<'PY'
+          import json, pathlib
+          cmd = r'''
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $url=(E 'SUPABASE_URL').TrimEnd('/')
+          $key=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $h=@{ apikey=$key; Authorization=('Bearer '+$key); Accept='application/json' }
+          $ids=@('recSlcSX1t94sYX4t','recRl8aQLgK9vqQ2S')
+          $out=@()
+          foreach($rid in $ids){
+            $rows=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$rid+'&select=output_number,airtable_record_id,platform,platform_output_type,publish_status,output_status,review_status,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,platform_post_id,youtube_video_id,error_messages,updated_at&limit=1') -Headers $h -Method Get -TimeoutSec 30
+            if(@($rows).Count -ne 1){ throw 'identity_'+$rid }
+            $r=$rows[0]
+            $bag=$r.error_messages
+            $out += [ordered]@{
+              output_number=$r.output_number
+              airtable_record_id=$r.airtable_record_id
+              platform=$r.platform
+              type=$r.platform_output_type
+              publish_status=$r.publish_status
+              output_status=$r.output_status
+              review_status=$r.review_status
+              scheduled_post_date=$r.scheduled_post_date
+              studio_scheduled_at=$r.studio_scheduled_at
+              youtube_scheduled_publish_at=$r.youtube_scheduled_publish_at
+              published_at=$r.published_at
+              platform_post_url=$r.platform_post_url
+              platform_post_id=$r.platform_post_id
+              youtube_video_id=$r.youtube_video_id
+              updated_at=$r.updated_at
+              dispatch_count=$(if($bag){$bag.Studio_Publish_Dispatch_Count}else{$null})
+              dispatch_note=$(if($bag){$bag.Studio_Publish_Dispatch_Note}else{$null})
+              dispatch_at=$(if($bag){$bag.Studio_Publish_Dispatch_At}else{$null})
+              attempt_count=$(if($bag){$bag.Publish_Attempt_Count}else{$null})
+              error_stage=$(if($bag){$bag.Publish_Error_Stage}else{$null})
+              error_message=$(if($bag){$bag.Publish_Error_Message}else{$null})
+              calendar_mae=$(if($bag -and $bag.PSObject.Properties.Name -contains 'Studio_Calendar_Past_Due_MAE_Receipt_v1'){$bag.Studio_Calendar_Past_Due_MAE_Receipt_v1}else{$null})
+            }
+          }
+          Write-Output ('ISSUE4038_LA_POLL='+($out|ConvertTo-Json -Compress -Depth 8))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': cmd, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 60 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          state=$(jq -r '.job.status' /tmp/status.json)
+          [[ "$state" == ok ]] || exit 3
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_LA_POLL=' | tail -1 | sed 's/^ISSUE4038_LA_POLL=//')
+          echo "$line" | jq .
