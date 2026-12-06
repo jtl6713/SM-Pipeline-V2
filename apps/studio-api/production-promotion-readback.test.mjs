@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import vm from "node:vm";
 import { verifyPromotionReadback } from "./production-promotion-readback.mjs";
+import { airtableShapedProOutputFromSupabase } from "./supabase-pipeline-reads.mjs";
 
 const good = () => ({
   request: { id: "request-uuid", promoted_content_item_id: null },
@@ -66,4 +68,47 @@ test("promotion gates Promoted mutation on full committed FK readback", () => {
   assert.ok(fanout >= 0 && readback > fanout && promoted > readback);
   assert.match(section, /if \(!committed\?\.ok\).*throw new HttpError\(409,/s);
   assert.doesNotMatch(section, /sendToMeta|publishNow|approveAll/);
+});
+
+test("partial handoff resumes five missing destinations without rejecting the existing one", () => {
+  const source = readFileSync(new URL("./worker-functions-02.mjs", import.meta.url), "utf8");
+  const start = source.indexOf("export function assertProductionRequestFanoutComplete(");
+  const end = source.indexOf("/*__STUDIO_WORKER_END:assertProductionRequestFanoutComplete__*/", start);
+  assert.ok(start >= 0 && end > start);
+  const check = vm.runInNewContext(source.slice(start, end).replace(/^export /, "") +
+    "\nassertProductionRequestFanoutComplete", {HttpError: class extends Error {
+      constructor(status, message) { super(message); this.status = status; }
+    }});
+  const base = {enabled_output_count:6, blocked_count:0, remaining:0};
+  assert.doesNotThrow(() => check({...base, routed_count:5, previously_linked_count:1}));
+  assert.doesNotThrow(() => check({...base, routed_count:4, previously_linked_count:2}));
+  assert.doesNotThrow(() => check({...base, routed_count:0, previously_linked_count:6, already:true}));
+  assert.doesNotThrow(() => check({...base, routed_count:6, previously_linked_count:0}));
+  assert.throws(() => check({...base, routed_count:4, previously_linked_count:1}), /incomplete/);
+  assert.throws(() => check({...base, routed_count:5, previously_linked_count:2}), /incomplete/);
+  assert.throws(() => check({...base, routed_count:5, previously_linked_count:1, blocked_count:1}), /incomplete/);
+  assert.throws(() => check({...base, routed_count:5, previously_linked_count:1, remaining:1}), /incomplete/);
+  assert.throws(() => check({...base, routed_count:6, previously_linked_count:-1}), /incomplete/);
+  // Attempt accounting is never sufficient: absent committed FKs still fail.
+  const unlinked = good(); unlinked.plans[0].platform_output_id = null;
+  assert.equal(verifyPromotionReadback(unlinked).ok, false);
+  assert.match(source, /const previously_linked_count = outputRows.length - candidates.length/);
+  assert.match(source, /routed_count:routed,previously_linked_count/);
+});
+
+test("finished Publish Now can read exact legacy IDs from typed PRO foreign keys", () => {
+  const row = {airtable_record_id:"rec00000000000001", enabled:true, platform:"Facebook",
+    output_type:"Reel", platform_output_id:"po-uuid", content_item_id:"ci-uuid",
+    platform_outputs:{id:"po-uuid",airtable_record_id:"rec00000000000002",
+      content_item_id:"ci-uuid",platform:"Facebook",studio_output_type:"Reel"},
+    content_items:{id:"ci-uuid",airtable_record_id:"rec00000000000003"}};
+  const f = airtableShapedProOutputFromSupabase(row).fields;
+  assert.equal(f.Platform_Output_Exists,true);
+  assert.deepEqual(f.Platform_Output,["rec00000000000002"]);
+  assert.deepEqual(f.Content_Item,["rec00000000000003"]);
+  for(const wrong of [{id:"wrong"},{content_item_id:"wrong"},{platform:"Instagram"},{studio_output_type:"Story"}]){
+    assert.deepEqual(airtableShapedProOutputFromSupabase({...row,platform_outputs:{...row.platform_outputs,...wrong}}).fields.Platform_Output,[]);
+  }
+  assert.deepEqual(airtableShapedProOutputFromSupabase({...row,platform_outputs:null}).fields.Platform_Output,[]);
+  assert.deepEqual(airtableShapedProOutputFromSupabase({...row,content_items:{...row.content_items,id:"wrong"}}).fields.Content_Item,[]);
 });

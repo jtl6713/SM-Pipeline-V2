@@ -3021,6 +3021,9 @@ const PRO_OUTPUT_SELECT = [
   "created_at",
   "platform_output_id",
   "content_item_id",
+  // Exact native FK joins, never infer a Platform Output from title/type.
+  "platform_outputs!production_request_outputs_platform_output_id_fkey(id,airtable_record_id,content_item_id,platform,studio_output_type)",
+  "content_items!production_request_outputs_content_item_id_fkey(id,airtable_record_id)",
   "production_request_airtable_id",
   "production_request_airtable_ids",
   "brand_airtable_id",
@@ -3055,6 +3058,19 @@ export function airtableShapedProOutputFromSupabase(row) {
       // are absent. Never treat a previously routed PRO as a fresh output.
       Platform_Output_Exists: Boolean(row.platform_output_id),
       Content_Item_Exists: Boolean(row.content_item_id),
+      // Immediate release must be able to read exact typed links as well as
+      // their existence. Do not expose a mismatched join as a usable link.
+      Platform_Output: row.platform_output_id &&
+        row.platform_outputs?.id === row.platform_output_id &&
+        row.content_item_id && row.platform_outputs?.content_item_id === row.content_item_id &&
+        row.platform_outputs?.platform === row.platform &&
+        row.platform_outputs?.studio_output_type === row.output_type &&
+        /^rec[A-Za-z0-9]{14}$/.test(String(row.platform_outputs?.airtable_record_id || ""))
+        ? [row.platform_outputs.airtable_record_id] : [],
+      Content_Item: row.content_item_id &&
+        row.content_items?.id === row.content_item_id &&
+        /^rec[A-Za-z0-9]{14}$/.test(String(row.content_items?.airtable_record_id || ""))
+        ? [row.content_items.airtable_record_id] : [],
       // Active is not a typed column; schedule densify uses Enabled as the gate.
       Active: enabled,
       Output_Order: 0,
