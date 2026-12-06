@@ -788,4 +788,37 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
             )
             raise SupabaseRecordMiss(table_id, record_id)
         return None
-    return _record_from_row(payload[0], table_id)
+    row = payload[0]
+    record = _record_from_row(row, table_id)
+    if record is not None and table_id == PRODUCTION_REQUESTS_TABLE:
+        # Only versioned selected-photo requests need the extra canonical
+        # Idea read. Never derive ownership from the compatibility notes bag.
+        from studio_produce.selected_photo_identity import needs_selected_photo_acceptance
+
+        if needs_selected_photo_acceptance(record):
+            idea_id = str(row.get("idea_candidate_id") or "")
+            profile_id = str(row.get("content_profile_id") or "")
+            record["_selected_photo_acceptance"] = {
+                "request_profile_id": profile_id, "idea": None,
+            }
+            if idea_id and profile_id:
+                rows = _rest(
+                    settings or {},
+                    "idea_candidates?id=eq." + quote(idea_id, safe="") +
+                    "&select=id,content_profile_id,status,production_mode,production_source,payload&limit=2",
+                    "GET",
+                )
+                if (isinstance(rows, list) and len(rows) == 1
+                        and isinstance(rows[0], dict) and str(rows[0].get("id")) == idea_id):
+                    idea = rows[0]
+                    bag = idea.get("payload") if isinstance(idea.get("payload"), dict) else {}
+                    record["_selected_photo_acceptance"]["idea"] = {
+                        "content_profile_id": idea.get("content_profile_id"),
+                        "status": idea.get("status"),
+                        "production_mode": idea.get("production_mode"),
+                        "production_source": idea.get("production_source"),
+                        "hold_at": bag.get("Studio_Hold_At"),
+                        "photo_wait_status": bag.get("Studio_Photo_Wait_Status"),
+                        "receipt": bag.get("Studio_Selected_VO_Receipt"),
+                    }
+    return record
