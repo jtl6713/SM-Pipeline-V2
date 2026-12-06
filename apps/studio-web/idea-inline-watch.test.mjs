@@ -32,7 +32,7 @@ for(const profile of ["recChicago","recLA","recMiami","recNYC"]) for(const held 
   assert.equal(f.idea.candidate_media_watch.enabled,false);
 });
 test("ineligible, malformed receipt and stale profile fail closed",async()=>{
-  const a=fixture({eligible:false});assert.equal(a.ctx.ideaInlineWatchHtml(a.idea),"");await a.ctx.toggleIdeaWatchFromRow("recIdea",a.button);assert.equal(a.calls.length,0);
+  const a=fixture({eligible:false});assert.match(a.ctx.ideaInlineWatchHtml(a.idea),/0 assigned photos/);assert.doesNotMatch(a.ctx.ideaInlineWatchHtml(a.idea),/role="switch"/);await a.ctx.toggleIdeaWatchFromRow("recIdea",a.button);assert.equal(a.calls.length,0);
   const b=fixture({reply:()=>({candidate_media_only:true,record:{id:"recWrong"}})});await b.ctx.toggleIdeaWatchFromRow("recIdea",b.button);assert.equal(b.idea.candidate_media_watch.enabled,false);assert.equal(b.messages[0].k,"error-text");
   const c=fixture({reply:(body,ctx,idea)=>{ctx.selectedProfileId="recOther";return {candidate_media_only:true,record:{...idea,candidate_media_watch:{enabled:true}}};}});await c.ctx.toggleIdeaWatchFromRow("recIdea",c.button);assert.equal(c.rows.length,0);assert.equal(c.messages.length,0);
 });
@@ -43,8 +43,19 @@ test("duplicate clicks issue one mutation",async()=>{
   assert.equal(f.calls.length,1);
   resolve({candidate_media_only:true,record:{...f.idea,candidate_media_watch:{enabled:true}}});await pending;
 });
-test("scan evidence and failure shown, with escaped dates",()=>{
-  const f=fixture();const html=f.ctx.ideaInlineWatchHtml({...f.idea,candidate_media_watch:{enabled:true,match_ids:["rec1","rec2"],last_scan_at:"2026-11-29",status:"matches"}});
-  assert.match(html,/2 matching photos/);assert.match(html,/Last scan 2026-11-29/);
-  assert.match(f.ctx.ideaInlineWatchHtml({...f.idea,candidate_media_watch:{status:"error"}}),/Last scan failed/);
+test("assigned photos alone, not discovery counts or scan timestamps, drive display",()=>{
+  const f=fixture();
+  const idea={...f.idea,library_asset_ids:["rec1","rec2","rec2"],candidate_media_watch:{enabled:true,match_ids:["rec3","rec4","rec5"],last_scan_at:"2026-11-29",status:"matches"}};
+  const html=f.ctx.ideaInlineWatchHtml(idea);
+  assert.match(html,/2 assigned photos/);
+  assert.doesNotMatch(html,/matching photos|Last scan|2026-11-29/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:["rec1"]}),/1 assigned photo</);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:[],candidate_media_watch:{status:"error"}}),/0 assigned photos/);
+});
+test("queued selected photos suspend the listening switch and reject direct toggle",async()=>{
+  const f=fixture({reply:(body,ctx,idea)=>({candidate_media_only:true,record:{...idea,library_asset_ids:["rec1","rec2"],selected_vo_pending:{status:"queued"},candidate_media_watch:{enabled:true}}})});
+  await f.ctx.toggleIdeaWatchFromRow("recIdea",f.button);
+  const html=f.ctx.ideaInlineWatchHtml(f.idea);
+  assert.match(html,/2 assigned photos/);assert.match(html,/Photo listening suspended/);assert.doesNotMatch(html,/role="switch"/);
+  await f.ctx.toggleIdeaWatchFromRow("recIdea",f.button);assert.equal(f.calls.length,1);
 });

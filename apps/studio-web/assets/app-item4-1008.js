@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1140-compact-ideas";
+  const BUILD_ID = "item4-0.6.1141-idea-queue-3334";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3479,6 +3479,8 @@
   function ideaStatusLabel(idea) {
     if (idea?.is_on_hold) return "On Hold";
     if (ideaIsPromoted(idea)) return "In production";
+    if (idea?.selected_vo_pending?.status === "queued") return "Queued for production";
+    if (idea?.selected_vo_pending?.status === "blocked") return "Production queue needs review";
     if (String(idea?.photo_wait_status || "") === "Waiting") return "Listening for photos";
     if (String(idea?.photo_wait_status || "") === "Ready") return "Photos ready";
     const status = String(idea?.status || "").trim();
@@ -3526,7 +3528,7 @@
 
   function ideaCanPromote(idea) {
     const wait = String(idea?.photo_wait_status || "").trim();
-    return !ideaIsPromoted(idea) && !idea?.is_on_hold && wait !== "Waiting" && wait !== "Ready";
+    return idea?.selected_vo_pending?.status !== "queued" && !ideaIsPromoted(idea) && !idea?.is_on_hold && wait !== "Waiting" && wait !== "Ready";
   }
 
   function ideaShowPromoteAction(idea) {
@@ -3776,7 +3778,7 @@
 
   function ideaAssignedAssetRows(idea) {
     const rows = new Map();
-    for (const id of ideaLibraryIdsFromIdea(idea)) {
+    for (const id of (candidateMediaUiAllowed(idea) ? (idea?.library_asset_ids || []) : ideaLibraryIdsFromIdea(idea))) {
       rows.set(id, { id, preview_path: `/api/media-assets/${encodeURIComponent(id)}/preview` });
     }
     for (const selected of Array.isArray(idea?.photo_match?.selected) ? idea.photo_match.selected : []) {
@@ -3905,6 +3907,18 @@
     if (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !/^rec[A-Za-z0-9]{14}$/.test(id)) || new Set(ids).size !== ids.length) return [];
     return ids.slice();
   }
+  function selectedVoQueueDescription(idea, now = Date.now()) {
+    const p = idea?.selected_vo_pending;
+    if (!p || !["queued","blocked"].includes(p.status)) return "";
+    const labels = {awaiting_capacity:"Shared workload governor: capacity or circuit restriction",production_paused:"Production is paused",admission_unavailable:"Admission service unavailable",admission_configuration_requires_review:"Admission configuration needs review",idea_changed:"Idea changed",authorization_changed:"Authorization changed",review_required:"Selection or request requires review",service_retry:"Production service retry"};
+    const details = {capacity_or_circuit:"Shared workload governor: capacity or circuit restriction",production_paused:"Production is paused",broker_timeout:"Admission broker timed out",broker_transport_unavailable:"Admission broker transport unavailable",broker_http_unavailable:"Admission broker service unavailable",broker_unavailable:"Admission broker unavailable",broker_auth_denied:"Admission broker authorization denied",broker_redirect_rejected:"Admission broker redirect rejected",broker_request_rejected:"Admission broker rejected request",broker_receipt_invalid:"Admission broker response invalid",invalid_lease_identity:"Admission identity invalid",shared_admission_not_configured:"Shared admission not configured"};
+    const stamp = Date.parse(p.queued_at || "");
+    const mins = Number.isFinite(stamp) ? Math.max(0,Math.floor((now-stamp)/60000)) : null;
+    const age = mins===null ? "" : mins<60 ? mins+" min queued" : Math.floor(mins/60)+"h "+mins%60+"m queued";
+    const last = Number.isFinite(Date.parse(p.last_attempt_at || "")) ? "Last attempt "+formatStudioDateTime(p.last_attempt_at) : "First admission attempt pending";
+    const reason = p.last_attempt_at ? (details[p.admission_detail] || labels[p.reason] || "Admission restriction not yet verified") : "Waiting for admission check";
+    return [reason,age,last].filter(Boolean).join(" · ");
+  }
   function automaticSelectedVoEligible(idea) {
     const count = automaticSelectedVoIds(idea).length;
     return automaticSelectedVoCandidate(idea) && idea?.selected_vo_pending?.status !== "queued" && count >= 2 && count <= 10;
@@ -3955,7 +3969,7 @@
     }
     if (hint && idea?.is_on_hold) hint.textContent += " Lifecycle hold is independent of Production mode; media curation does not release it.";
     if (hint && idea?.candidate_media_requires_new) hint.textContent += " This brief requires newly acquired media.";
-    if (hint && candidateMediaUiAllowed(idea) && idea.candidate_media_watch?.enabled) { const watch=idea.candidate_media_watch; hint.hidden=false; hint.textContent += watch.status==="error" ? " Photo listening could not complete its last scan. Find images now or reopen Manage to retry." : ` Photo listening is on (${watch.match_ids?.length || 0} strong matches). Use Find images now to review suggestions.`; }
+    if (hint && candidateMediaUiAllowed(idea) && idea.candidate_media_watch?.enabled) { const watch=idea.candidate_media_watch; hint.hidden=false; hint.textContent += watch.status==="error" ? " Photo listening could not complete its last scan. Find images now or reopen Manage to retry." : " Photo listening is on. Use Find images now to review suggestions."; }
     const selectedVo = automaticSelectedVoCandidate(idea);
     if (selectedVo) {
       const count = automaticSelectedVoIds(idea).length;
@@ -3969,9 +3983,9 @@
       if (hint) {
         hint.hidden = false;
         hint.textContent = idea?.selected_vo_pending?.status === "queued"
-          ? "Your selected photos are queued. Studio will start when capacity is available; you can close Manage."
+          ? "Automatic Production requested. "+selectedVoQueueDescription(idea)+". Photo listening is suspended; you can close Manage."
           : idea?.selected_vo_pending?.status === "blocked"
-          ? "The queued request needs review. Verify the selected photos and click Create VO timeline to try again."
+          ? "The queued request needs review. "+selectedVoQueueDescription(idea)+". Verify the selected photos and click Create VO timeline to try again."
           : count >= 2 && count <= 10
           ? `${count} assigned photos are saved. Select Create VO timeline to prepare a narrated video automatically for Approval Factory. No Production editor or publishing approval is required here.`
           : "Save 2–10 eligible assigned photos, then select Create VO timeline. Automatic Production stops at Approval Factory.";
@@ -4092,8 +4106,8 @@
     }
     if (candidateMediaUiAllowed(idea) && watchPhotosButton) {
       watchPhotosButton.hidden = false;
-      watchPhotosButton.disabled = candidateMediaBusy;
-      watchPhotosButton.textContent = idea.candidate_media_watch?.enabled ? "Stop listening for photos" : "Listen for photos";
+      watchPhotosButton.disabled = candidateMediaBusy || idea.selected_vo_pending?.status === "queued";
+      watchPhotosButton.textContent = idea.selected_vo_pending?.status === "queued" ? "Photo listening suspended" : idea.candidate_media_watch?.enabled ? "Stop listening for photos" : "Listen for photos";
     }
     restoreIdeaLibraryPickerAfterDrawerUpdate(idea, pickerWasOpen ? {
       selected: preservedSelected,
@@ -4465,7 +4479,7 @@
   });
 
   $("watchIdeaPhotosButton")?.addEventListener("click", async () => {
-    if (!activeIdea?.id) return;
+    if (!activeIdea?.id || activeIdea.selected_vo_pending?.status === "queued") return;
     const button = $("watchIdeaPhotosButton");
     if (candidateMediaUiAllowed(activeIdea)) {
       const idea=activeIdea, enabled=!idea.candidate_media_watch?.enabled;
@@ -16613,7 +16627,7 @@ function timedScriptAssetLabel(asset, index) {
     if (button) {
       const candidate = candidateMediaUiAllowed(activeIdea);
       button.textContent = candidate ? "Save selection to Idea" : "Continue to Production";
-      button.disabled = candidate ? candidateMediaBusy || ideaLibrarySelected.size > 50 || samePlatformList([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
+      button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || samePlatformList([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
     }
     const selectNone = $("ideaLibrarySelectNone");
     if (selectNone) selectNone.checked = ideaLibrarySelected.size === 0;
@@ -17526,7 +17540,7 @@ function timedScriptAssetLabel(asset, index) {
   });
 
   async function saveCandidateMediaChange(idea,fields,message) {
-    if (candidateMediaBusy || ideaRowWatchInFlight.has(idea?.id) || !candidateMediaUiAllowed(idea)) return;
+    if (candidateMediaBusy || idea?.selected_vo_pending?.status === "queued" || ideaRowWatchInFlight.has(idea?.id) || !candidateMediaUiAllowed(idea)) return;
     const profile=selectedProfileId, profileId=idea.content_profile_links?.[0];
     candidateMediaBusy=true;
     syncIdeaLibraryContinue();
@@ -17538,7 +17552,7 @@ function timedScriptAssetLabel(asset, index) {
       updateIdeaDrawer(result.record); refreshIdeaListRow(result.record);
       setManageMessage(message,"success");
     } catch(error) { if (selectedProfileId===profile && activeIdea?.id===idea.id) setManageMessage(error.message || "Candidate save failed; reopen Manage to verify.","error-text"); }
-    finally { candidateMediaBusy=false; syncIdeaLibraryContinue(); if (candidateMediaUiAllowed(activeIdea) && $("watchIdeaPhotosButton")) $("watchIdeaPhotosButton").disabled=false; }
+    finally { candidateMediaBusy=false; syncIdeaLibraryContinue(); if (candidateMediaUiAllowed(activeIdea) && $("watchIdeaPhotosButton")) $("watchIdeaPhotosButton").disabled=activeIdea?.selected_vo_pending?.status === "queued"; }
   }
   $("ideaLibraryContinueButton")?.addEventListener("click", async () => {
     if (candidateMediaUiAllowed(activeIdea)) { await saveCandidateMediaChange(activeIdea,{candidate_media_selection:[...ideaLibrarySelected],expected_media_ids:activeIdea.library_asset_ids||[]},"Selection saved to Idea. Production mode and lifecycle unchanged."); return; }
@@ -18461,17 +18475,18 @@ function timedScriptAssetLabel(asset, index) {
   const ideaRowDeletesInFlight = new Set();
 
   function ideaInlineDeleteAllowed(idea) {
-    return Boolean(idea?.id) && ideaCanModify(idea) && !ideaHasProductionRequest(idea);
+    return Boolean(idea?.id) && idea?.selected_vo_pending?.status !== "queued" && ideaCanModify(idea) && !ideaHasProductionRequest(idea);
   }
 
   let existingIdeaModeChoiceAvailable = false;
   const ideaModeInFlight = new Set();
   function ideaInlineModeAllowed(idea) {
-    return existingIdeaModeChoiceAvailable && ideaCanModify(idea) && !ideaHasProductionRequest(idea) &&
+    return idea?.selected_vo_pending?.status !== "queued" && existingIdeaModeChoiceAvailable && ideaCanModify(idea) && !ideaHasProductionRequest(idea) &&
       Boolean(idea?.production_mode_revision) && idea?.content_profile_links?.length===1 &&
       (idea.production_mode_manual_eligible===true || idea.production_mode_auto_eligible===true);
   }
   function ideaInlineModeHtml(idea) {
+    if (idea?.selected_vo_pending?.status === "queued" && !idea.is_on_hold) return '<div class="subtle">Automatic Production requested</div>';
     if(!ideaInlineModeAllowed(idea)) return "";
     const busy=ideaModeInFlight.has(idea.id), name="idea-mode-"+escapeHtml(idea.id);
     // A legacy lifecycle hold is effective even when the routing preference is unset.
@@ -18520,18 +18535,18 @@ function timedScriptAssetLabel(asset, index) {
 
   const ideaRowWatchInFlight = new Set();
   function ideaInlineWatchAllowed(idea) {
-    return candidateMediaUiAllowed(idea) && idea?.candidate_photo_watch_eligible === true &&
+    return idea?.selected_vo_pending?.status !== "queued" && candidateMediaUiAllowed(idea) && idea?.candidate_photo_watch_eligible === true &&
       Array.isArray(idea.content_profile_links) && idea.content_profile_links.length === 1;
   }
   function ideaInlineWatchHtml(idea) {
-    if (!ideaInlineWatchAllowed(idea)) return "";
-    const watch = idea.candidate_media_watch || {};
-    const enabled = watch.enabled === true;
+    const count = Array.isArray(idea?.library_asset_ids) ? new Set(idea.library_asset_ids.filter(id=>typeof id==="string"&&id.trim())).size : 0;
+    const assigned = `<div class="subtle">${count} assigned photo${count === 1 ? "" : "s"}</div>`;
+    if (idea?.selected_vo_pending?.status === "queued")
+      return `<div class="idea-inline-watch">${assigned}<div class="subtle">Photo listening suspended</div></div>`;
+    if (!ideaInlineWatchAllowed(idea)) return candidateMediaUiAllowed(idea) ? assigned : "";
+    const enabled = idea.candidate_media_watch?.enabled === true;
     const busy = ideaRowWatchInFlight.has(idea.id);
-    const count = Array.isArray(watch.match_ids) ? watch.match_ids.length : 0;
-    const status = watch.status === "error" ? "Last scan failed" : watch.last_scan_at
-      ? "Last scan " + dateValue(watch.last_scan_at) : "Not scanned yet";
-    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button><div class="subtle">${count} matching photo${count === 1 ? "" : "s"} · ${status}</div></div>`;
+    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button>${assigned}</div>`;
   }
   async function toggleIdeaWatchFromRow(ideaId, button) {
     const idea = ideaFromCache(ideaId);
@@ -18583,10 +18598,10 @@ function timedScriptAssetLabel(asset, index) {
     const videoRow = ["Vertical Short Video", "Longform Video"].includes(String(r?.content_type || "").trim())
       || /ez-input=vibe-cut/i.test(String(r?.summary || "") + "\n" + String(r?.production_notes_user || ""));
     const listeningForPhotos = !candidateMediaUiAllowed(r) && !videoRow && String(r?.photo_wait_status || "").trim() === "Waiting";
-    const findImages = (candidateMediaUiAllowed(r) || listeningForPhotos)
+    const findImages = r.selected_vo_pending?.status !== "queued" && (candidateMediaUiAllowed(r) || listeningForPhotos)
       ? `<button type="button" class="manage-button find-images-row-button" data-idea-find-images="${escapeHtml(r.id)}">Find images now</button>`
       : "";
-    const timeline = !r.is_on_hold && (!ideaIsPromoted(r) || ideaDraftNeedsTimeline(r))
+    const timeline = r.selected_vo_pending?.status !== "queued" && !r.is_on_hold && (!ideaIsPromoted(r) || ideaDraftNeedsTimeline(r))
       ? `<button type="button" class="manage-button find-images-row-button" data-idea-timeline="${escapeHtml(r.id)}">${r.asset_readiness === "Needs new media" ? "Add media / pre-production" : ideaTimelineRowButtonLabel(r)}</button>`
       : "";
     const deleteAction = ideaInlineDeleteAllowed(r)
@@ -18600,7 +18615,7 @@ function timedScriptAssetLabel(asset, index) {
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div>${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div>${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {

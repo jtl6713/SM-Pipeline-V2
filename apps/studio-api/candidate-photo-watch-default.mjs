@@ -5,6 +5,7 @@ const EDITABLE = new Set(["Generated","Sent for Review","Tune Requested","On Hol
 const str = v => String(v ?? "").trim();
 const arr = v => Array.isArray(v) ? v : [];
 export function candidatePhotoWatchEligible(fields = {}, source = fields.Studio_Production_Source) {
+  if (fields.Studio_Selected_VO_Pending?.status === "queued") return false;
   if (!EDITABLE.has(str(fields.Candidate_Status)) || fields.Promoted_Content_Record_ID ||
       arr(fields["Content Items"]).length || arr(fields["Production Requests"]).length ||
       arr(fields.Production_Request).length || (source && source !== "idea")) return false;

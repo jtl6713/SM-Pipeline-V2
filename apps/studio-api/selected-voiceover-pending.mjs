@@ -48,12 +48,12 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
   if (!Array.isArray(rows)) throw Error("selected_vo_pending_inventory_unavailable");
   if (!rows.length) return {examined:0};
   const row=rows[0], p=row.payload?.[SELECTED_VO_PENDING];
-  const finish=async (reason,blocked,attempts=p?.attempts||0)=>{
+  const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null)=>{
     const fresh=await rest(env,scope(row)+"&select="+PENDING_SELECT+"&limit=2");
     if (!Array.isArray(fresh)||fresh.length!==1) return {examined:1,status:"unverified"};
     const current=fresh[0].payload?.[SELECTED_VO_PENDING];
     if (!current || current.id!==p?.id || current.status!=="queued") return {examined:1,status:"changed"};
-    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,last_attempt_at:new Date().toISOString()});
+    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date().toISOString()});
     return {examined:1,status:blocked?"blocked":"queued",reason};
   };
   try {
@@ -74,11 +74,11 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
     if (response.status===202 && result?.pending_admission===true) {
       const reason=result.admission_reason;
       if (reason==="capacity_or_circuit"||reason==="production_paused")
-        return await finish(reason==="capacity_or_circuit"?"awaiting_capacity":"production_paused",false);
+        return await finish(reason==="capacity_or_circuit"?"awaiting_capacity":"production_paused",false,p.attempts||0,reason);
       if (["invalid_lease_identity","shared_admission_not_configured","broker_redirect_rejected","broker_auth_denied","broker_request_rejected","broker_receipt_invalid"].includes(reason))
-        return await finish("admission_configuration_requires_review",true);
+        return await finish("admission_configuration_requires_review",true,p.attempts||0,reason);
       const attempts=Number(p.attempts||0)+1;
-      return await finish("admission_unavailable",attempts>=3,attempts);
+      return await finish("admission_unavailable",attempts>=3,attempts,["broker_timeout","broker_transport_unavailable","broker_http_unavailable","broker_unavailable"].includes(reason)?reason:null);
     }
     if (response.status===202 && result?.automatic_selected_media===true && result?.queued===true)
       return {examined:1,status:"accepted"};
