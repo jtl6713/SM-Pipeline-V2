@@ -35,7 +35,7 @@ export async function writeSelectedVoIntent(env, rest, row, next) {
   if (!Array.isArray(saved) || saved.length!==1 || saved[0].airtable_record_id!==row.airtable_record_id ||
       saved[0].content_profile_id!==row.content_profile_id || saved[0].status!==row.status ||
       saved[0].production_mode!==row.production_mode || saved[0].production_source!==row.production_source ||
-      !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision"].some(key=>actual[key]!==next[key]) ||
+      !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision","queued_at"].some(key=>actual[key]!==next[key]) ||
       (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
       !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
       actual.selected_ids.some((id,i)=>id!==next.selected_ids[i]))
@@ -54,7 +54,9 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
     const fresh=await rest(env,scope(row)+"&select="+PENDING_SELECT+"&limit=2");
     if (!Array.isArray(fresh)||fresh.length!==1) return {examined:1,status:"unverified"};
     const current=fresh[0].payload?.[SELECTED_VO_PENDING];
-    if (!current || current.id!==p?.id || current.status!=="queued") return {examined:1,status:"changed"};
+    // A deliberate reauthorization can reuse the same revision UUID. An old
+    // cron attempt must not overwrite the new authorization attempt receipt.
+    if (!current || current.id!==p?.id || current.status!=="queued" || current.queued_at!==p?.queued_at) return {examined:1,status:"changed"};
     await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date().toISOString()});
     return {examined:1,status:blocked?"blocked":"queued",reason};
   };
