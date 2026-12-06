@@ -4029,6 +4029,44 @@ export function deskHealOutputFilter(kind, options = {}) {
     return `${quiet}&platform.eq.YouTube&publish_status.eq.${manual}`
       + `&publish_retry_eligible.eq.true&${blankVideo}&${retryDue}`;
   }
+  // #4038: YT1 Longform/Short upload continuation (2885). Guarded path must not
+  // depend on Airtable formulas while Supabase is SoR.
+  if (kind === "youtube_ytp1") {
+    const blankVideo = "or=(error_messages->>YouTube_Video_ID.is.null,error_messages->>YouTube_Video_ID.eq.)";
+    const blankJob = "or=(error_messages->>YouTube_Upload_Job_ID.is.null,error_messages->>YouTube_Upload_Job_ID.eq.)";
+    const retryDue = "or=(publish_next_retry_at.is.null,publish_next_retry_at.lte.now())";
+    const manualOk = `or=(publish_status.neq.${encodeDeskFilterValue("Manual Publish Required")},`
+      + "and(publish_retry_eligible.eq.true," + retryDue + "))";
+    return `${quiet}&platform.eq.YouTube&do_not_publish.eq.false&youtube_stage.eq.YT1`
+      + `&${blankVideo}&${blankJob}&${manualOk}&${retryDue}`;
+  }
+  // #4038: Facebook Photo Set FB0 start when Ready for Assets (Miami 10944 / NYC 11045).
+  if (kind === "facebook_fb0_ready") {
+    const due = "or=(scheduled_post_date.is.null,scheduled_post_date.lte.now())";
+    const blankPost = "or=(error_messages->>Platform_Post_ID.is.null,error_messages->>Platform_Post_ID.eq.,"
+      + "platform_post_url.is.null)";
+    const ready = `fb_publish_status.eq.${encodeDeskFilterValue("Ready for Assets")}`;
+    const retryFb0 = `and(fb_publish_status.eq.${encodeDeskFilterValue("Retry Pending")},`
+      + "error_messages->>Publish_Error_Stage.ilike.*FB0*)";
+    return `${quiet}&platform.eq.Facebook&do_not_publish.eq.false&auto_publish_enabled.eq.true`
+      + `&${blankPost}&${due}&or=(${ready},${retryFb0})`;
+  }
+  // #4038: blank / Not Selected carousel status never entered AP0C (NYC 10906).
+  if (kind === "instagram_ap0c_ready") {
+    const due = "scheduled_post_date.lte.now()";
+    const pub = ["Ready to Publish", "Ready to Schedule"].map(encodeDeskFilterValue).join(",");
+    const blankPost = "or=(error_messages->>Platform_Post_ID.is.null,error_messages->>Platform_Post_ID.eq.,"
+      + "platform_post_url.is.null)";
+    const status = "or=(ig_carousel_status.is.null,ig_carousel_status.eq.,"
+      + `ig_carousel_status.eq.${encodeDeskFilterValue("Not Selected")},`
+      + `ig_carousel_status.eq.${encodeDeskFilterValue("Ready for Asset Prep")},`
+      + `and(ig_carousel_status.eq.${encodeDeskFilterValue("Retry Pending")},publish_retry_eligible.eq.true))`;
+    return `${quiet}&platform.eq.Instagram`
+      + `&platform_output_type.eq.${encodeDeskFilterValue("Instagram Carousel")}`
+      + `&review_status.eq.Approved&output_status.eq.${encodeDeskFilterValue("Approved for Publishing")}`
+      + `&publish_status.in.(${pub})&do_not_publish.eq.false&auto_publish_enabled.eq.true`
+      + `&${blankPost}&${due}&${status}`;
+  }
   throw new Error("Unknown desk heal candidate list");
 }
 
@@ -4092,6 +4130,9 @@ export async function listSupabaseDeskHealOutputs(env, {
   // Publisher fairness: process the oldest due slot first. Descending date
   // allowed newer content to jump ahead and left older approved outputs stuck.
   const order = kind === "fresh_publish_ready"
+    || kind === "youtube_ytp1"
+    || kind === "facebook_fb0_ready"
+    || kind === "instagram_ap0c_ready"
     ? `order=scheduled_post_date.asc.nullslast,output_number.asc`
     : (kind === "ttd0_ready" || kind === "ttd1_ready")
     ? `order=scheduled_post_date.${direction}.nullslast`

@@ -1489,7 +1489,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1141-yt-public-skip-heal-miss",
+          version: "0.10.1142-guarded-youtube-yt1",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4937,10 +4937,10 @@ export default {
             .then(result=>console.info("3159 staged fresh video",JSON.stringify(result)))
             .catch(()=>console.warn("3159 staged fresh video unavailable; no replay")));
         }
-        // #4038: AP0C–AP5C / FB0–FB3 / FBS4 lived only on the legacy light/heavy
-        // branch, which the guarded scheduler return never reaches. Carousels,
-        // Facebook Photo Sets, and already-dispatched FB Reels stayed Past Due
-        // forever while fresh-video tips used the guarded minute path.
+        // #4038: AP0C–AP5C / FB0–FB3 / FBS4 / YT0–YTS3 lived only on the legacy
+        // light/heavy branch, which the guarded scheduler return never reaches.
+        // Carousels, Facebook Photo Sets, YT1 Longform (2885), and already-
+        // dispatched FB Reels stayed Past Due while fresh-video used the minute path.
         if (!windowsOutageState().active && !recoverySupabaseCircuitOpen()
             && studioWriteSource(env) === "supabase") {
           ctx.waitUntil(studioReconcileInstagramCarousels(env, { limit: 2 })
@@ -4966,6 +4966,19 @@ export default {
               results,
             })))
             .catch((error) => console.warn("3159 guarded facebook photo reconcile failed",
+              String(error?.message || error))));
+          // YT1 (upload) and later stages — never create a second YT0 when fenced.
+          ctx.waitUntil(studioReconcileYoutubePublishes(env, { limit: 2 })
+            .then((results) => console.info("3159 guarded youtube publish reconcile", JSON.stringify({
+              checked: results.length,
+              by_stage: results.reduce((acc, row) => {
+                const key = row.stage || "unknown";
+                acc[key] = (acc[key] || 0) + 1;
+                return acc;
+              }, {}),
+              results,
+            })))
+            .catch((error) => console.warn("3159 guarded youtube publish reconcile failed",
               String(error?.message || error))));
           // Poll existing Meta video IDs only — never create a new Reel here.
           ctx.waitUntil(studioReconcileFacebookReelFinalizes(env, { limit: 3 })
