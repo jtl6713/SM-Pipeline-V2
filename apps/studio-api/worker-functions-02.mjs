@@ -14632,7 +14632,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
     const assertLease = async () => {
       heartbeat.assertOwned();
       if (!(await runnerWorkerLease(env, "renew", recordId, token)).admitted)
-        throw new HttpError(409, "Production admission was lost. Reopen the Idea before retrying.");
+        throw new HttpError(pending?.selection_revision ? 503 : 409, "Production admission was lost. The saved selection has not changed.");
     };
     try {
       if (admission.recovery_probe === true) {
