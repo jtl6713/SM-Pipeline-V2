@@ -143,6 +143,19 @@ def _upload_preview(
     return key, f"{public_base}/{key}"
 
 
+def _ensure_versioned_preview(client, *, output_id: str, content: bytes, job_id: str):
+    from integrations.r2_upload import R2UploadClient
+
+    upload_url, upload_secret, prefix, public_base = _preview_settings(client)
+    if prefix != "studio/previews" or not upload_url or not upload_secret:
+        raise RuntimeError("Versioned render preview storage configuration unverified")
+    # Do not sanitize or truncate a versioned identity into another object's key.
+    key = f"{prefix}/{output_id}/jobs/{job_id}.mp4"
+    storage = R2UploadClient(upload_url=upload_url, upload_secret=upload_secret)
+    proof = storage.ensure_render_preview(key, content)
+    return key, f"{public_base}/{key}", proof
+
+
 def _stale_completion_error(
     current: dict[str, Any],
     *,
@@ -469,12 +482,30 @@ def process_one_output(
                 **preview,
             }
 
-        preview_key, preview_url = _upload_preview(
-            client,
-            output_id=output["id"],
-            content=mp4_bytes,
-            revision_token=job_id or expected_job_id,
-        )
+        preview_proof = None
+        if expected_selected_identity is not None:
+            try:
+                verify_reservation_readback(current, expected_selected_identity, reservation, **args)
+                preview_key, preview_url, preview_proof = _ensure_versioned_preview(
+                    client, output_id=output["id"], content=mp4_bytes, job_id=job_id,
+                )
+                if (preview_proof.get("schema") != "studio.r2-render-preview.1"
+                        or preview_proof.get("key") != preview_key
+                        or preview_proof.get("sha256") != reservation["sha256"]
+                        or preview_proof.get("size_bytes") != reservation["size_bytes"]):
+                    raise RuntimeError("Versioned render preview proof mismatch")
+            except Exception as exc:
+                # Never advance review on a missing, ambiguous, or conflicting
+                # preview. Preserve Drive and the reservation for exact retry.
+                return {"processed": False, "reason": "selected_photo_preview_unverified",
+                        "error": str(exc), "drive_file_id": file_id, **preview}
+        else:
+            preview_key, preview_url = _upload_preview(
+                client,
+                output_id=output["id"],
+                content=mp4_bytes,
+                revision_token=job_id or expected_job_id,
+            )
 
         current, stale_error = _current_or_stale(
             client,
@@ -497,6 +528,8 @@ def process_one_output(
         if media_receipt:
             proof = json.loads(media_receipt[RECEIPT_FIELD])
             proof.update(preview_url=preview_url, drive_file_id=file_id)
+            if preview_proof is not None:
+                proof["r2_preview_proof"] = preview_proof
             media_receipt[RECEIPT_FIELD] = json.dumps(proof, separators=(",", ":"))
         if expected_selected_identity is not None:
             from studio_produce.selected_photo_finalization import commit_selected_photo_finalization
