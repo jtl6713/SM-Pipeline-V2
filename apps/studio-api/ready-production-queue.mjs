@@ -221,7 +221,11 @@ export async function readyProductionEnqueue(bucket, options) {
   // etc.). Fresh Airtable eligibility revives it. Truly completed promoted work
   // never appears in the discovery query again.
   if (!ACTIVE.has(prior.value.status) && prior.value.completed_reason !== "awaiting_final_approval") {
-    const revived = await cas(bucket, key, (value) => ({
+    const revived = await cas(bucket, key, (value) => {
+      if (value.selected_photo_revision!==undefined &&
+          (!selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id) || ACTIVE.has(value.status) ||
+           value.completed_reason==="awaiting_final_approval" || (value.owner&&Number(value.lease_expires_ms||0)>Date.now()))) return null;
+      return {
       ...value,
       profile_id: job.profile_id || value.profile_id || null,
       status: "queued",
@@ -232,8 +236,8 @@ export async function readyProductionEnqueue(bucket, options) {
       updated_at: job.updated_at,
       last_error: null,
       completed_reason: null,
-    }));
-    return { job: revived, created: false, revived: true };
+    }; });
+    return { job: revived, created: false, revived: revived.status==="queued" && revived.stage==="rediscovered" };
   }
   return { job: prior.value, created: false };
 }
@@ -409,7 +413,7 @@ export async function readyProductionBindSelectedPhotoClaim(bucket,lease,identit
   if (!lease?.key || !lease?.owner || !validSelectedPhotoIdentity(identity) || !ID.test(String(profileId||"")))
     throw Error("Selected-photo claim identity is unverified");
   const bound=await cas(bucket,lease.key,value=>{
-    if (value.owner!==lease.owner || Number(value.lease_expires_ms||0)<=nowMs ||
+    if (value.owner!==lease.owner || value.status!=="running" || Number(value.lease_expires_ms||0)<=nowMs ||
         (value.profile_id&&value.profile_id!==profileId) ||
         (value.production_request_id&&value.production_request_id!==identity.production_request_id) ||
         (value.selected_photo_revision!==undefined&&value.selected_photo_revision!==identity.selection_revision)) return null;
@@ -417,7 +421,7 @@ export async function readyProductionBindSelectedPhotoClaim(bucket,lease,identit
     return {...value,profile_id:profileId,production_request_id:identity.production_request_id,
       selected_photo_revision:identity.selection_revision,updated_at:new Date(nowMs).toISOString()};
   });
-  if (bound.owner!==lease.owner || Number(bound.lease_expires_ms||0)<=nowMs || !selectedPhotoJobMatches(bound,identity,profileId))
+  if (bound.owner!==lease.owner || bound.status!=="running" || Number(bound.lease_expires_ms||0)<=nowMs || !selectedPhotoJobMatches(bound,identity,profileId))
     throw Error("Selected-photo claim owner or revision changed");
   return bound;
 }
@@ -443,7 +447,8 @@ export async function readyProductionFinishClaim(bucket, lease, outcome = {}, no
     if (value.owner !== lease.owner) return null;
     if (value.selected_photo_revision!==undefined &&
         ((outcome.production_request_id!==undefined && outcome.production_request_id!==value.production_request_id) ||
-         (outcome.selected_photo_revision!==undefined && outcome.selected_photo_revision!==value.selected_photo_revision)))
+         (outcome.selected_photo_revision!==undefined && outcome.selected_photo_revision!==value.selected_photo_revision) ||
+         (outcome.profile_id!==undefined && outcome.profile_id!==value.profile_id)))
       throw Error("Selected-photo claim cannot replace its bound delivery identity");
     const retryDelay = status === "retry_wait"
       ? Number(outcome.retry_delay_ms || readyProductionRetryDelayMs(value.attempts))
