@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { mergeTimedScriptNotes, timedScriptFromNotes, buildTimelineFromScenes, ideaTimedScriptReady } from "./idea-timed-script.mjs";
 import {
   selectedVoCandidate, selectedVoAcceptedMarker, selectedVoReady, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches,
-  selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches,
+  selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity, selectedVoDeliveryRequestMatches,
 } from "./selected-voiceover-intake.mjs";
 
 const ids = Array.from({length: 6}, (_, i) => "rec" + String(i + 1).padStart(14, "0"));
@@ -186,4 +186,24 @@ test("#4090 checkpoint route cannot expose a partial manifest as Ready",()=>{
  const write=section.indexOf("await item4UpdateRequestState");
  assert.ok(saved>=0&&saved<partial&&partial<commit&&commit<write);
  assert.match(section,/if \(cached\) \{\s*appended\.push\(cached\);\s*already\.add\(mediaId\);\s*continue;/);
+});
+
+
+test("#4090 delivery identity remains exact after internal promotion but does not imply new acceptance",()=>{
+ const revision="aabbccdd-1234-4abc-8abc-123456789012",requestId="rec12345678901234";
+ const receipt={schema:"studio.selected-vo.1",request_id:requestId,actor_id:"rec00000000000099",
+  accepted_at:"2026-12-06T00:00:00Z",selected_ids:ids,selection_revision:revision};
+ const promoted={...fields,Candidate_Status:"Promoted",Promoted_Content_Record_ID:"rec00000000000088",Studio_Selected_VO_Receipt:receipt};
+ const request={id:requestId,fields:{Production_Notes:selectedVoMarker(ids)+"\n"+selectedVoRevisionMarker(revision)}};
+ assert.deepEqual(selectedVoDeliveryIdentity(promoted),{selection_revision:revision,production_request_id:requestId});
+ assert.equal(selectedVoDeliveryRequestMatches(promoted,request),true);
+ assert.equal(selectedVoAcceptedMarker(promoted,request.fields.Production_Notes,requestId),false);
+ assert.equal(selectedVoDeliveryRequestMatches(promoted,{...request,id:ids[0]}),false);
+ assert.equal(selectedVoDeliveryRequestMatches(promoted,{...request,fields:{Production_Notes:selectedVoMarker(ids)}}),false);
+ assert.throws(()=>selectedVoDeliveryIdentity({...promoted,Studio_Selected_VO_Receipt:{...receipt,selected_ids:[ids[0],ids[0]]}}),/unverified/);
+ assert.equal(selectedVoDeliveryIdentity(fields),null);
+ const worker=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
+ const claim=worker.slice(worker.indexOf("async function processReadyProductionClaim("),worker.indexOf("async function studioReadyProductionCronResume("));
+ assert.ok(claim.indexOf("await readyProductionBindSelectedPhotoClaim")<claim.indexOf("await monitorReadyProductionRequest"));
+ assert.ok(claim.indexOf("await readyProductionBindSelectedPhotoClaim")<claim.indexOf("await createDraftForIdea"));
 });
