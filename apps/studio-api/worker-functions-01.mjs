@@ -5230,7 +5230,15 @@ export async function syncProductionRequestOutputs(request, env, url, authorizat
   const rowKey = (row) => finishedVideo
     ? canonicalFinishedDestinationKey(f(row, "Platform"), f(row, "Output_Type"))
     : `${String(f(row, "Platform") || "").trim()}::${String(f(row, "Output_Type") || "").trim()}`;
-  const byKey = new Map(existing.map(row => [rowKey(row), row]));
+  const byKey = new Map();
+  for (const row of existing) {
+    const key = rowKey(row);
+    const old = byKey.get(key);
+    if (!old || (item4RowHasPlatformOutput(row) && !item4RowHasPlatformOutput(old))
+        || (!item4RowHasPlatformOutput(old) && f(row, "Enabled") && !f(old, "Enabled"))) {
+      byKey.set(key, row);
+    }
+  }
 
   const now = new Date().toISOString();
   const occupancyProfile = await item4ProductionProfileRecord(env, parent).catch(() => null);
@@ -8687,7 +8695,7 @@ export function studioOutputTypeLabel(record) {
 
 export function studioIsFinishedVideoFilePassthrough(record) {
   if (studioFinishedOriginKind(record) !== "finished-video") return false;
-  return !studioAzIsStory(studioOutputTypeLabel(record));
+  return studioIsAzFinishedVideo(record) || !studioAzIsStory(studioOutputTypeLabel(record));
 }
 /*__STUDIO_WORKER_END:studioIsFinishedVideoFilePassthrough__*/
 
@@ -9614,6 +9622,7 @@ export async function item4CollapseDuplicatePlanOutputs(env, rows, { finishedVid
     platform: String(f(row, "Platform") || "").trim(),
     output_type: String(f(row, "Output_Type") || "").trim(),
     has_platform_output: item4RowHasPlatformOutput(row),
+    enabled: Boolean(f(row, "Enabled")),
     output_order: Number(f(row, "Output_Order") || 0),
     created_at: String(f(row, "Created_At") || ""),
   }));
@@ -9624,6 +9633,11 @@ export async function item4CollapseDuplicatePlanOutputs(env, rows, { finishedVid
   let collapsed = 0;
   for (const extra of extras) {
     const poIds = arrayOrEmpty(f(extra.row, "Platform_Output"));
+    // Historical disabled rows with no actual output have already been retired.
+    // Rewriting them on every resume consumes the subrequest budget before
+    // missing destinations can be created.
+    if (!f(extra.row, "Enabled") && !f(extra.row, "Active") && !poIds.length
+        && !f(extra.row, "Platform_Output_Exists")) continue;
     await airtableFetch(env, PRODUCTION_REQUEST_OUTPUT_TABLE, extra.id, {
       method: "PATCH",
       body: JSON.stringify({
@@ -9932,7 +9946,15 @@ export async function item4SyncPlanOutputs(env, requestRecord, items, { schedule
   const rowKey = (row) => finishedVideo
     ? canonicalFinishedDestinationKey(f(row, "Platform"), f(row, "Output_Type"))
     : `${String(f(row,"Platform")||"").trim()}::${String(f(row,"Output_Type")||"").trim()}`;
-  const byKey = new Map(existing.map(row => [rowKey(row), row]));
+  const byKey = new Map();
+  for (const row of existing) {
+    const key = rowKey(row);
+    const old = byKey.get(key);
+    if (!old || (item4RowHasPlatformOutput(row) && !item4RowHasPlatformOutput(old))
+        || (!item4RowHasPlatformOutput(old) && f(row, "Enabled") && !f(old, "Enabled"))) {
+      byKey.set(key, row);
+    }
+  }
   const wanted = new Set();
   const now = new Date().toISOString();
   const scheduleOverrides = studioScheduleOverridesFromPayload({ schedules });
@@ -11420,12 +11442,18 @@ export async function azEnsurePublicFinalFiles(env, requestId, options = {}) {
     return { waiting: "preview", reason: "finished_preview_not_public", current: publicUrl || null };
   }
   const outputs = await azPlatformOutputsForRequest(env, requestId);
-  const mains = outputs.filter((row) => studioIsFinishedVideoFilePassthrough(row) || (
+  const mains = outputs.filter((row) => studioIsAzFinishedVideo(requestRecord) || studioIsFinishedVideoFilePassthrough(row) || (
     !studioAzIsStory(studioOutputTypeLabel(row)) && studioFinishedOriginKind(requestRecord) === "finished-video"
   ));
   let stamped = 0;
   let remaining = 0;
   for (const row of mains) {
+    // Never rewrite a destination after an approval or provider attempt.
+    const review = String(f(row, "Review_Status") || "").trim();
+    const status = String(f(row, "Output_Status") || "").trim();
+    const publish = String(f(row, "Publish_Status") || "").trim();
+    if (review === "Approved" || /^(Approved for Publishing|Published)$/i.test(status)
+        || /^(Publishing|Published)$/i.test(publish) || item4PlatformOutputHasPublishedIdentity(row)) continue;
     const finalUrl = String(f(row, "Final_File_URL") || "").trim();
     const preview = String(f(row, "Studio_Preview_URL") || "").trim();
     const publish = String(f(row, "Publish_Asset_URL") || "").trim();
@@ -11433,7 +11461,7 @@ export async function azEnsurePublicFinalFiles(env, requestId, options = {}) {
       item4UrlIsPublicPublishCdn(finalUrl)
       && finalUrl === publicUrl
       && (!preview || preview === publicUrl)
-      && (!publish || publish === publicUrl)
+      && publish === publicUrl
     ) continue;
     if (stamped >= stampLimit) {
       remaining += 1;
@@ -11467,6 +11495,9 @@ export async function azRestampFinishedStories(env, requestId, options = {}) {
     return { skipped: "not_finished_video" };
   }
   const outputs = await azPlatformOutputsForRequest(env, requestId);
+  // Home finished-video is immutable: Story destinations also reference the
+  // original provider-compatible master; no trim/teaser/remotion operation.
+  if (studioIsAzFinishedVideo(requestRecord)) return { ok: true, restamped: 0, remaining: 0, ids: [] };
   const stories = outputs.filter((row) => studioAzIsStory(studioOutputTypeLabel(row)));
   let restamped = 0;
   let remaining = 0;
@@ -11592,6 +11623,15 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     if (armedCount > 0) return { waiting: "publish_now_preflight", reason: "partial_group_release",
       production_request_id: requestId, armed_count: armedCount, expected: outputs.length, cover, finals };
 
+    const source = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
+    const sharedMasterUrl = source && item4FinishedMasterPlayUrl(source, requestRecord);
+    if (!item4UrlIsPublicPublishCdn(sharedMasterUrl) || outputs.some(row =>
+      String(f(row, "Final_File_URL") || "").trim() !== sharedMasterUrl
+      || String(f(row, "Publish_Asset_URL") || "").trim() !== sharedMasterUrl
+      || String(f(row, "Composition_ID") || "").trim()
+      || String(f(row, "Remotion_Job_ID") || "").trim())) {
+      return { waiting: "publish_now_preflight", reason: "shared_original_master_not_verified", production_request_id: requestId };
+    }
     const family = finishedPublishPreflight(outputs.map((row) => {
       const review = String(f(row, "Review_Status") || "").trim();
       const status = String(f(row, "Output_Status") || "").trim();
