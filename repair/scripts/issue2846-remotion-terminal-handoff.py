@@ -11,8 +11,8 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 LOCAL="http://127.0.0.1:3333"
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
-PRIOR="2026-12-02-3498-private-housekeeping-v1"
-TARGET="2026-12-04-2853-render-retry-v2"
+PRIOR="2026-12-04-2853-render-retry-v2"
+TARGET="2026-12-06-4090-render-admission-v1"
 MAX=32*1024*1024
 ID=re.compile(r"job-[A-Za-z0-9_-]{8,150}\Z")
 NAME=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,240}\.mp4\Z",re.I)
@@ -116,7 +116,31 @@ def main():
         raw=json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
         need(len(raw)<=MAX,"archive_size")
         if path.exists():
-            need(load(path)==data,"existing_archive_conflict")
+            prior=load(path)
+            if prior!=data:
+                # The previous runtime restored this archive. Retain every old
+                # terminal status and physical byte proof before extending it.
+                # Changed canonical consumer references are checked by snapshot.
+                need(prior.get("schema")==1 and isinstance(prior.get("jobs"),list)
+                     and isinstance(prior.get("evidence"),list),"existing_archive_invalid")
+                jobs={x["jobId"]:x for x in data["jobs"]}
+                proofs={x["jobId"]:x["artifact"] for x in data["evidence"]}
+                need(all(jobs.get(x["jobId"])==x for x in prior["jobs"])
+                     and all(x["jobId"] in proofs and proofs[x["jobId"]]==x["artifact"]
+                             for x in prior["evidence"]),"existing_archive_conflict")
+                prior_raw=path.read_bytes()
+                backup=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(prior_raw).hexdigest()+".json")
+                if not backup.exists():
+                    with backup.open("xb") as handle:
+                        handle.write(prior_raw); handle.flush(); os.fsync(handle.fileno())
+                need(backup.is_file() and is_plain(backup) and backup.read_bytes()==prior_raw
+                     and path.read_bytes()==prior_raw,"archive_backup_unverified")
+                stage=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(raw).hexdigest()+".pending")
+                with stage.open("xb") as handle:
+                    handle.write(raw); handle.flush(); os.fsync(handle.fileno())
+                need(stage.read_bytes()==raw and snapshot(root,runner,version)==data
+                     and path.read_bytes()==prior_raw,"archive_rollover_unverified")
+                os.replace(stage,path)
         else:
             with path.open("xb") as handle:
                 handle.write(raw); handle.flush(); os.fsync(handle.fileno())
