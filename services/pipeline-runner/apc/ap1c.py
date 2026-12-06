@@ -175,9 +175,24 @@ def process_request(
     # Pure Supabase read; do not increment attempts, lock, or make Graph calls.
     preflight_reason = inspect_instagram_native_v2_package(client, output)
     if preflight_reason:
+        # Never leave Assets Ready silent: stamp the exact preflight class so
+        # Worker/QA can classify Past Due tips instead of forever-skipping
+        # native_gallery_preflight_only with attempt=0.
+        _reset_parent(
+            client,
+            output,
+            f"QA-IG-AP1C-NATIVE-PREFLIGHT: {preflight_reason}",
+            park_for_quality=preflight_reason in {
+                "native_ig_gallery_canonical_slides_missing_or_partial",
+                "native_ig_gallery_owner_order_invalid",
+                "native_ig_gallery_original_source_mismatch",
+                "native_ig_gallery_creative_approval_missing",
+            },
+        )
         return {
-            "processed": False, "reason": preflight_reason,
-            "native_gallery_preflight_only": True, **result,
+            "processed": True, "reason": preflight_reason,
+            "native_gallery_preflight_only": True,
+            "needs_assets": True, "retry_authorized": False, **result,
         }
 
     now = iso_utc()

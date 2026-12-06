@@ -121,8 +121,19 @@ def process_request(
     # Pure Supabase read; do not increment attempts, lock, or make Graph calls.
     preflight_reason = inspect_instagram_native_v2_package(client, output)
     if preflight_reason:
+        client.update_record(
+            PLATFORM_OUTPUTS_TABLE,
+            record_id,
+            {
+                "IG_Carousel_Error_Stage": ERROR_AP4C,
+                "IG_Carousel_Error_Message": (
+                    f"QA-IG-AP4C-NATIVE-PREFLIGHT: {preflight_reason}"
+                ),
+            },
+            typecast=True,
+        )
         return {
-            "processed": False, "reason": preflight_reason,
+            "processed": True, "reason": preflight_reason,
             "native_gallery_preflight_only": True, **result,
         }
 
