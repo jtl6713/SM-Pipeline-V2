@@ -1,10 +1,10 @@
 name: Geneva original paid narration history recovery 3334
 on:
   pull_request:
-    paths: ['repair/scripts/issue3334-geneva-history-recovery.py', '.github/workflows/issue3334-geneva-history-recovery.yml']
+    paths: ['repair/scripts/issue3334-geneva-history-recovery.py', 'repair/scripts/pack-issue3334-history-recovery.py', '.github/workflows/issue3334-geneva-history-recovery.yml']
   push:
     branches: [main]
-    paths: ['repair/scripts/issue3334-geneva-history-recovery.py', '.github/workflows/issue3334-geneva-history-recovery.yml']
+    paths: ['repair/scripts/issue3334-geneva-history-recovery.py', 'repair/scripts/pack-issue3334-history-recovery.py', '.github/workflows/issue3334-geneva-history-recovery.yml']
 permissions:
   contents: read
 concurrency:
@@ -21,14 +21,8 @@ jobs:
       - run: |
           python -m py_compile repair/scripts/issue3334-geneva-history-recovery.py
           python repair/scripts/issue3334-geneva-history-recovery.py --self-test
-          python - <<'PY'
-          import base64,lzma
-          from pathlib import Path
-          raw=Path('repair/scripts/issue3334-geneva-history-recovery.py').read_bytes()
-          packed=base64.b64encode(lzma.compress(raw,preset=9))
-          assert len(packed)+1000<8000, 'Ops command size budget'
-          assert lzma.decompress(base64.b64decode(packed))==raw
-          PY
+          python repair/scripts/pack-issue3334-history-recovery.py > /tmp/hermetic-ops-envelope.json
+          python -c 'import json; p=json.load(open("/tmp/hermetic-ops-envelope.json")); assert p["confirm"] is True and len(p["command"])<8000; print("geneva_exact_ops_envelope=PASS")'
   recovery:
     needs: contract
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -43,25 +37,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$OPS_TOKEN"
-          python - <<'PY' > /tmp/geneva-repair.json
-          import base64,lzma,json
-          from pathlib import Path
-          payload=base64.b64encode(lzma.compress(Path("repair/scripts/issue3334-geneva-history-recovery.py").read_bytes(),preset=9)).decode()
-          command=r"""$ErrorActionPreference='Stop'
-          $root='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
-          $exe=Join-Path $root '.venv\Scripts\python.exe'
-          if (!(Test-Path $exe)) { throw 'runner_python_missing' }
-          $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/health' -TimeoutSec 15
-          if (!$h.ok -or $h.recovery_read_only -or !$h.workload_governor_enabled -or $h.studio_write_source -ne 'supabase') { throw 'runner_health_gate_failed' }
-          $env:PYTHONPATH=$root
-          $env:PYTHONDONTWRITEBYTECODE='1'
-          Set-Location $root
-          & $exe -c "import base64,lzma;exec(compile(lzma.decompress(base64.b64decode('@@PACKED@@')),'geneva_history_recovery.py','exec'))"
-          if ($LASTEXITCODE -ne 0) { throw 'exact_repair_failed' }"""
-          command=command.replace("@@PACKED@@",payload)
-          assert len(command)<8000, "Ops command size"
-          print(json.dumps({"command":command,"confirm":True}))
-          PY
+          python repair/scripts/pack-issue3334-history-recovery.py > /tmp/geneva-repair.json
       - name: Execute once and capture sanitized repair evidence
         shell: bash
         run: |
