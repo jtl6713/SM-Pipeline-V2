@@ -417,11 +417,11 @@ def test_native_photo_detection():
     assert not is_native_photo("TikTok", "Video Draft")
 
 
-def test_finished_video_story_is_ten_second_teaser():
+def test_legacy_non_home_finished_video_story_is_ten_second_teaser():
     request = {
         "id": "recPRStoryTeaser",
         "fields": {
-            "Production_Notes": "origin=az-finished-video; ez-input=finished-video; az-auto-queue=1",
+            "Production_Notes": "origin=ez-wizard; ez-input=finished-video",
             "Studio_Variant_Status": "Not Needed",
             "Studio_Master_Assets_JSON": json.dumps([{
                 "id": "v1",
@@ -450,6 +450,29 @@ def test_finished_video_story_is_ten_second_teaser():
     assert fields.get("Final_File_URL") in (None, "")
     assert fields.get("Music_URL") in (None, "")
     assert fields.get("Music_Volume") in (None, 0)
+
+
+def test_home_finished_video_all_destinations_share_full_master():
+    url = "https://media.chicagoshining.com/studio/previews/finished-video/recPRStoryTeaser/v1.mp4"
+    request = {"id": "recPRStoryTeaser", "fields": {
+        "Production_Notes": "origin=az-finished-video; ez-input=finished-video; az-auto-queue=1; az-publish-mode=immediate",
+        "Studio_Variant_Status": "Not Needed",
+        "Studio_Master_Assets_JSON": json.dumps([{"id":"v1","name":"final.mp4","mime_type":"video/mp4","duration_seconds":20.266666666666666,"url":url,"preview_public_url":url}]),
+    }}
+    for platform, typ in [("Facebook","Reel"),("Facebook","Story"),("Instagram","Reel"),("Instagram","Story"),("TikTok","Video Draft"),("YouTube","Short")]:
+        output = {"id":"recOutput","fields":{"Platform":platform,"Studio_Output_Type":typ,"Aspect_Ratio":"9:16","Studio_Effective_Video_Duration_Seconds":10}}
+        package = finished_source_package(request, output, None)
+        assert package["finished"] is True
+        assert not package.get("story_teaser")
+        assert package["composition_id"] is None
+        assert package["clips"][0]["source_asset_id"] == "v1"
+        fields = stamp_fields(package, None)
+        assert fields["Final_File_URL"] == url == fields["Publish_Asset_URL"]
+        assert fields["Render_Status"] == "Rendered"
+        assert fields["Composition_ID"] is None
+        assert fields["Studio_Effective_Video_Duration_Seconds"] == 20.266666666666666
+        assert fields.get("Music_URL") in (None, "")
+        assert fields.get("Voiceover_URL") in (None, "")
 
 
 def test_finished_video_package_skips_crops():
