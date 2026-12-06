@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1139-selected-vo-queue-3334";
+  const BUILD_ID = "item4-0.6.1140-compact-ideas";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18567,7 +18567,7 @@ function timedScriptAssetLabel(asset, index) {
 
   const expandedIdeaDetails = new Set();
   function ideaDetailsHtml(r, assetPlan) {
-    const summary = normalizeDisplayText(r.summary ?? "");
+    const summary = String(r.summary ?? "");
     const chars = Array.from(summary.trim().replace(/\s+/g, " "));
     const preview = chars.slice(0, 100).join("") + (chars.length > 100 ? "…" : "");
     if (!preview && !r.created_at && !assetPlan) return "";
