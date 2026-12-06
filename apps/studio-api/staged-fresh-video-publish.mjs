@@ -42,13 +42,20 @@ function pastDueNeedsFixThenPublish(entry,nowMs){
     if(typeof v==="object")return !Array.isArray(v)&&Object.keys(v).length>0;
     return Boolean(v);
   };
+  // Local AP0 eligibility leftovers (RESCUE_SKIP / not_eligible_video_type) are
+  // scrubbed in the publish loop before soft-heal. Do not treat them as soft
+  // identity that forces calendar MAE — that rebooked 2885 every tick and never
+  // reached the clear/dispatch path under 1139.
+  const localEligibilityLeftover=/not_eligible_video_type/i.test(String(f.Publish_Error_Message||bag.Publish_Error_Message||""))
+    ||(/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||bag.Publish_Error_Stage||""))
+      &&/not_eligible_video_type/i.test(String(f.Publish_Error_Message||bag.Publish_Error_Message||"")));
   const softKeys=["Publish_Attempt_Count","Studio_Publish_Dispatch_Count","Studio_Publish_Dispatch_Note","Studio_Publish_Dispatch_At",
     "Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At",
     "Publish_Started_At","Last_Publish_Attempt_At",
     "IG_Story_Attempt_Count","IG_Story_Response_JSON","IG_Story_Locked_By","IG_Story_Locked_At",
     "IG_Story_Container_ID","IG_Story_Post_ID","Platform_Media_ID","FB_Slideshow_Attempt_Count","FB_Slideshow_Error_Message",
     "IG_Carousel_Error_Stage","IG_Carousel_Error_Message"];
-  if(softKeys.some(soft))return true;
+  if(!localEligibilityLeftover&&softKeys.some(soft))return true;
   const type=String(entry?.row?.platform_output_type||f.Platform_Output_Type||"");
   // Only the owning output type's stage can force a soft heal — cross-platform
   // bag leftovers must not keep thrashing calendar MAE after 1129.
@@ -193,6 +200,27 @@ async function runStagedFreshVideoPublishInternal(env,{ordinaryOnly=false,now=Da
         phase="canonical_read";
         let entry=await read(id);output=entry?.row?.output_number??null;
         let f=entry?.record?.fields||{};
+        // #4038 1140: scrub local AP0 eligibility leftovers BEFORE soft-heal.
+        // Soft-heal saw Publish_Error_Stage=RESCUE_SKIP and returned
+        // reservation_committed every tick, so the 1139 clear never ran (2885).
+        const eligibilityLeftover=/skipped:\s*not_eligible_video_type/i.test(String(f.Studio_Publish_Dispatch_Note||""))
+          ||(/RESCUE_SKIP/i.test(String(f.Publish_Error_Stage||""))
+            &&/not_eligible_video_type/i.test(String(f.Publish_Error_Message||"")));
+        if(eligibilityLeftover&&Number(f.Publish_Attempt_Count||0)===0){
+          try{await bucket.delete(FRESH_VIDEO_FENCE_PREFIX+id+".json");}catch{ /* best-effort */ }
+          try{
+            const bag={...(entry?.row?.error_messages&&typeof entry.row.error_messages==="object"?entry.row.error_messages:{})};
+            bag.Studio_Publish_Dispatch_Note="";bag.Studio_Publish_Dispatch_At="";bag.Studio_Publish_Dispatch_Count=0;
+            bag.Publish_Error_Stage="";bag.Publish_Error_Message="";bag.Publish_Next_Retry_At="";bag.Publish_Retry_Eligible="";
+            await rest("platform_outputs?airtable_record_id=eq."+encodeURIComponent(id)+"&published_at=is.null",{
+              method:"PATCH",body:{
+                error_messages:bag,updated_at:new Date(now()).toISOString(),
+                publish_error_stage:null,publish_error_message:null,publish_next_retry_at:null,
+              },headers:{Prefer:"return=minimal"},
+            });
+            entry=await read(id);f=entry?.record?.fields||{};
+          }catch{ /* fall through; gate may still skip */ }
+        }
         // #4038: healthy Past Due with soft scratch (attempt counters, cross-platform
         // IG/FB identity keys, slideshow stage) must be fixed then published now —
         // not skipped while a matching reservation leaves calendar MAE unrun.

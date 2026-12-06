@@ -1580,6 +1580,34 @@ export async function studioReconcileInstagramCarousels(env, options = {}) {
   // asset/child prep work for other carousels in the same cron budget.
   const scans = [
     {
+      // #4038: Parent Ready with a blank parent container cannot enter AP4C and
+      // never matches AP3C (Children Ready). Chicago 1076-class tips stayed Past
+      // Due. Roll back to Children Ready so AP3C can recreate the parent.
+      stage: "ap3c_parent_blank",
+      pulse: async (env, row) => {
+        const fields = row?.fields || {};
+        if (String(fields.IG_Carousel_Status || "").trim() !== "Parent Ready") {
+          return { ok: false, skipped: "not_parent_ready" };
+        }
+        if (String(fields.IG_Carousel_Parent_Container_ID || "").trim()) {
+          return { ok: false, skipped: "parent_present" };
+        }
+        await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id, {
+          method: "PATCH",
+          body: JSON.stringify({
+            fields: {
+              IG_Carousel_Status: "Children Ready",
+              IG_Carousel_Error_Stage: "",
+              IG_Carousel_Error_Message: "",
+            },
+            typecast: true,
+          }),
+        });
+        return studioPulseAp3c(env, { ...row, fields: { ...fields, IG_Carousel_Status: "Children Ready" } });
+      },
+      formula: 'AND({Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Platform}="Instagram",{Platform_Output_Type}="Instagram Carousel",{Platform_Post_ID}="",{IG_Carousel_Status}="Parent Ready",OR({IG_Carousel_Parent_Container_ID}=BLANK(),{IG_Carousel_Parent_Container_ID}=""),OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW())))',
+    },
+    {
       stage: "ap4c",
       pulse: studioPulseAp4c,
       formula: 'AND({Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Platform_Post_ID}="",{IG_Carousel_Status}="Parent Ready",{IG_Carousel_Parent_Container_ID}!="",OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW())))',

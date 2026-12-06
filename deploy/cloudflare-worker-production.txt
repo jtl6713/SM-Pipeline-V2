@@ -2068,3 +2068,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1138 also clears not_eligible_video_type dispatch scratch and continues same tick (2885 after AP0 Longform).
 
 2026-12-06 UTC — #4038 Worker 0.10.1139: virginMisalignedHistorical in assessFresh (6543) + clear RESCUE_SKIP error/cooldown leftovers (2885).
+
+2026-12-06 UTC — #4038 Worker 0.10.1140: clear RESCUE_SKIP/not_eligible BEFORE soft-heal (2885); wire FB photos + FBS4 finalize onto guarded minute path; Parent Ready blank-parent → AP3C repair (1076); carousel limit 2.
