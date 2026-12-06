@@ -72,6 +72,7 @@ $ServiceMap = @{
             'render-props',
             'artifact-release-receipts-v1',
             'selected-photo-render-admission-v1',
+            'selected-photo-terminal-journal-v1',
             'managed-render-temp-v1',
             'managed-render-temp-ledger-v1',
             'renders',
@@ -602,7 +603,7 @@ function Assert-RemotionDeploymentDrain {
     catch { if ($_.Exception.Response) { $gateCode=[int]$_.Exception.Response.StatusCode } }
     if ($gateCode -ne 503) { throw 'public renderer admission fence not verified' }
     $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
-    if ($h.ok -ne $true -or $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2') -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
+    if ($h.ok -ne $true -or $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1') -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
     if ($RemotionInitialCredentialBootstrap) {
         # One-time compatibility path for the exact previously controlled
         # pre-credential renderer. Never applies to a later release or rollback.
@@ -632,7 +633,7 @@ function Assert-RemotionDeploymentDrain {
         if (($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0) { throw 'legacy renderer not idle' }
     }
     if ($RemotionTerminalHandoffScript) {
-        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2') -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
+        if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1') -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
         $rendererRoot=Join-Path $PipelineRoot 'Services\Remotion_Renderer'
         $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
         & python $RemotionTerminalHandoffScript verify --renderer $rendererRoot --runner $handoffRunner

@@ -26,7 +26,7 @@ const DEFAULT_MUSIC_END_FADE_SECONDS = 0.5;
 const PIPELINE_RUNNER_INTERNAL_URL = String(
     process.env.PIPELINE_RUNNER_INTERNAL_URL || 'http://127.0.0.1:3350'
 ).replace(/\/$/, '');
-const SERVICE_VERSION = '2026-12-06-4090-render-admission-v1';
+const SERVICE_VERSION = '2026-12-06-4090-terminal-journal-v1';
 const PROJECT_DIR = __dirname;
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const OUT_DIR = path.join(PROJECT_DIR, 'out');
@@ -72,6 +72,18 @@ app.use((req,res,next) => {
 const jobs = require('./terminal-status-handoff').loadTerminalHandoff(PROJECT_DIR);
 const {CLAIM: SELECTED_PHOTO_CLAIM,createAdmissionLedger}=require('./selected-photo-render-admission');
 const renderAdmissionLedger=createAdmissionLedger(PROJECT_DIR);
+const terminalJournal=require('./selected-photo-terminal-journal').createTerminalJournal(PROJECT_DIR);
+const keyedTerminal=require('./keyed-terminal-lifecycle').createKeyedTerminalLifecycle(terminalJournal,jobs,PORT);
+function isLocalRendererRequest(req){
+    return req.get('host')===`127.0.0.1:${PORT}`
+        && ['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket.remoteAddress);
+}
+const terminalReadLimiter=rateLimit({
+    windowMs:60_000,limit:60,keyGenerator:()=> 'terminal-journal-read',
+    skip:req=>jobs.has(req.params.jobId)||!isLocalRendererRequest(req),
+    standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false,
+    message:{found:false,error:'terminal_journal_rate_limited'},
+});
 const admissionFence = createAdmissionFence();
 // Controlled cutover can start the new listener closed before it accepts work.
 // The owner value is ephemeral, not a credential; the normal authenticated
@@ -178,6 +190,7 @@ app.get('/health', (req, res) => {
         remotionMaxConcurrent: MAX_CONCURRENT_REMOTION_RENDERS,
         admissionFence: admissionFence.snapshot(),
         selectedPhotoAdmissionV1: true,
+        selectedPhotoTerminalJournalV1: true,
         remotionActiveRenders: activeRemotionRenders,
         // Slot holders only (rendering / holdsRemotionSlot) — not preparing.
         remotionInFlightJobs: slotSync.inFlight,
@@ -186,7 +199,7 @@ app.get('/health', (req, res) => {
         remotionQueuedRenders: remotionRenderWaiters.length,
         remotionJobs: [...jobs.values()].map((job) => ({
             jobId: job.jobId,
-            status: job.status,
+            status: keyedTerminal.publicStatus(job),
             holdsRemotionSlot: Boolean(job.holdsRemotionSlot),
             createdAt: job.createdAt || null,
             updatedAt: job.updatedAt || null,
@@ -282,6 +295,7 @@ const DEFAULT_R5_DONE_CALLBACK_URL = "https://studio.chicagoshining.com/api/hook
 const DEFAULT_R5_DONE_CALLBACK_TOKEN = "r5done_7kqp2nvm4w8x1c9h3z";
 
 function notifyStudioR5Done(job) {
+    if(keyedTerminal.isPending(job.jobId))return;
     const url = String(process.env.STUDIO_R5_CALLBACK_URL || DEFAULT_R5_DONE_CALLBACK_URL).trim();
     const secret = String(process.env.STUDIO_R5_CALLBACK_SECRET || DEFAULT_R5_DONE_CALLBACK_TOKEN).trim();
     const target = `${url}${url.includes("?") ? "&" : "?"}k=${encodeURIComponent(secret)}`;
@@ -1569,8 +1583,13 @@ async function runRemotionRender(args) {
     }
 }
 
-app.get('/status/:jobId', (req, res) => {
-    const job = jobs.get(req.params.jobId);
+app.get('/status/:jobId', terminalReadLimiter, async (req, res) => {
+    let job = jobs.get(req.params.jobId);
+    if(!job && isLocalRendererRequest(req) && /^job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}$/.test(req.params.jobId) && req.params.jobId.length===60){
+        // Unknown or corrupted durable state is never reported as failure.
+        try{job=await keyedTerminal.restore(req.params.jobId);}
+        catch{return res.status(409).json({found:false,error:'terminal_journal_unverified'});}
+    }
 
     if (!job) {
         res.status(404).json({
@@ -1581,11 +1600,7 @@ app.get('/status/:jobId', (req, res) => {
     }
 
     // Never expose private ownership nonce or absolute temp path.
-    const {privateTemp, ...publicJob} = job;
-    res.json({
-        found: true,
-        ...publicJob,
-    });
+    res.json({found:true,...keyedTerminal.publicJob(job)});
 });
 
 // Desk: clear a ghost slot after process crash / orphan holdsRemotionSlot so Worker
@@ -1677,12 +1692,16 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
         // Never expose existing admission credentials to public clients.
         if(!managed || typeof claim!=='string' || !SELECTED_PHOTO_CLAIM.test(claim)
             || !authorizeDrain(req.headers.authorization, process.env.REMOTION_ADMISSION_TOKEN)
-            || req.get('host')!==`127.0.0.1:${PORT}`
-            || !['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket.remoteAddress))
+            || !isLocalRendererRequest(req))
             return res.status(403).json({accepted:false,error:'render_claim_authorization_unavailable'});
         try{
+            const receipt=renderAdmissionLedger.read(claim);
+            if(receipt && !jobs.has(receipt.jobId))await keyedTerminal.restore(receipt.jobId);
             const prior=renderAdmissionLedger.replay(claim,body,jobs);
-            if(prior)return res.status(prior.conflict?409:200).json(prior);
+            if(prior){
+                if(!prior.conflict)prior.status=keyedTerminal.publicStatus(jobs.get(prior.jobId));
+                return res.status(prior.conflict?409:200).json(prior);
+            }
         }catch{return res.status(409).json({accepted:false,error:'render_claim_reconciliation_required'});}
     }
     // Managed jobs never reuse a caller's job ID or physical output filename.
@@ -1691,7 +1710,7 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
         return res.status(409).json({ accepted: false, error: 'Invalid or already owned render job ID.' });
     }
     const compositionId = body.compositionId || 'TEST-REMOTION-V4';
-    const baseUrl = getBaseUrl(req);
+    const baseUrl = claim!==undefined ? `http://127.0.0.1:${PORT}` : getBaseUrl(req);
 
     // Fail fast on clip-count mismatch before accepting — no Drive download needed.
     const expectedClipCount = Math.max(
@@ -1736,10 +1755,12 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
             const reservation=renderAdmissionLedger.reserve(claim,body,job);
             if(!reservation.created){
                 const prior=renderAdmissionLedger.replay(claim,body,jobs);
+                if(prior&&!prior.conflict)prior.status=keyedTerminal.publicStatus(jobs.get(prior.jobId));
                 return res.status(prior?.conflict||!prior?409:200).json(prior||{accepted:false,error:'render_claim_reconciliation_required'});
             }
         }catch{return res.status(409).json({accepted:false,error:'render_claim_reconciliation_required'});}
     }
+    if(claim!==undefined)keyedTerminal.begin(jobId,claim);
     jobs.set(jobId, job);
     appendLog(
         job,
@@ -1803,7 +1824,16 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
                 failedJob.error = error.message;
                 failedJob.updatedAt = nowIso();
             }
-        }).finally(releaseAdmission);
+        }).finally(async()=>{
+            try{
+                if(await keyedTerminal.settle(job))notifyStudioR5Done(job);
+            }catch{
+                // Preserve uncertain state and suppress terminal callback. The
+                // claim remains fenced; never turn a journal failure into a
+                // new render or fabricate a provider failure.
+                appendLog(job,'Durable terminal receipt unverified; reconciliation required.');
+            }finally{releaseAdmission();}
+        });
     });
     handedOff=true;
     } finally {
