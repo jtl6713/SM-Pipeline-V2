@@ -346,16 +346,29 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
         from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
         target_identity = current_render_identity(client, target)
         source_lineage = source.get("_selected_photo_lineage") or {}
-        if (source_receipt(source) is not None or source_lineage.get("canonical_versioned")
-                or source_lineage.get("request_uuid") and not source_lineage.get("canonical_authority_verified")
+        if (source_receipt(source) is not None or render_receipt(source) is not None
+                or source_lineage.get("canonical_versioned") or source_lineage.get("request_uuid")
                 or target_identity is not None):
             canonical = client.get_record(PLATFORM_OUTPUTS_TABLE, source["id"])
             identity = current_render_identity(client, canonical)
-            if (identity is None or render_receipt(canonical) != identity
-                    or target_identity != identity
+            if (identity != target_identity or source_receipt(source) != identity
                     or propagate_fields_from_source(canonical) != fields
                     or field_str(canonical, "Remotion_Job_ID") != field_str(source, "Remotion_Job_ID")):
                 raise SelectedPhotoJobConflict("shared render selected-photo identity changed")
+            if identity is not None:
+                if render_receipt(canonical) != identity:
+                    raise SelectedPhotoJobConflict("shared render canonical provider receipt missing")
+                # The earlier shared plan is not authority after a remix or
+                # other creative change. Recompute with both fresh outputs.
+                fresh_plan = build_shared_render_plan([canonical, target])
+                if (fresh_plan.get(canonical["id"], {}).get("canonical_id")
+                        != fresh_plan.get(target["id"], {}).get("canonical_id")
+                        or not fresh_plan.get(target["id"], {}).get("canonical_id")):
+                    raise SelectedPhotoJobConflict("shared render equivalence changed")
+                from studio_produce.selected_photo_shared_finalization import commit_shared_render
+                commit_shared_render(client, canonical, target, identity)
+                updated.append(sibling_id)
+                continue
         client.update_record(PLATFORM_OUTPUTS_TABLE, sibling_id, fields, typecast=True)
         updated.append(sibling_id)
     return updated
