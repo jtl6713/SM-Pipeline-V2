@@ -1,0 +1,107 @@
+# Pulse Parent Processing NYC 10906/10918 through AP3C/AP3P/AP4C.
+name: Issue 4038 NYC 10906/10918 parent AP4C
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4038-nyc-parent-ap4c-975a.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4038-nyc-parent-ap4c-975a
+  cancel-in-progress: false
+jobs:
+  continue:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Resolve Ops token
+        id: ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+      - name: Pulse AP3C/AP3P/AP4C until published
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
+          function E($n){$x=@(Get-Content -LiteralPath $ef|?{$_ -match ('^\s*'+[regex]::Escape($n)+'\s*=')}|Select -Last 1);if(-not $x){throw "missing_$n"};([string]$x -split '=',2)[1].Trim().Trim('"',[char]39)}
+          $secret=E 'PIPELINE_RUNNER_SHARED_SECRET';$sb=(E 'SUPABASE_URL').TrimEnd('/');$k=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $hr=@{apikey=$k;Authorization=('Bearer '+$k);Accept='application/json';Prefer='return=representation';'Content-Type'='application/json'}
+          function Pulse($s,$id,$n){$req=Join-Path $env:TEMP ("n-$n-$s.json");$resp=Join-Path $env:TEMP ("nr-$n-$s.json");Set-Content -LiteralPath $req -Value ('{"output_record_id":"'+$id+'","extra":{}}') -Encoding ascii -NoNewline;$c=curl.exe -sS --max-time 240 -o $resp -w '%{http_code}' -X POST ('http://127.0.0.1:3350/stages/'+$s) -H ('X-Pipeline-Secret: '+$secret) -H 'Content-Type: application/json' --data-binary ('@'+$req);$b=if(Test-Path $resp){[string](Get-Content $resp -Raw)}else{''};@{n=$n;stage=$s;http=[int]$c;status=([regex]::Match($b,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value;reason=([regex]::Match($b,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value}}
+          $tips=@(@{n=10906;id='rec7lxDuOA3BReDs1'},@{n=10918;id='recLqKQKH8PzVfVac'})
+          $out=New-Object System.Collections.Generic.List[object]
+          foreach($t in $tips){
+           $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select=published_at,platform_post_url,ig_carousel_status,error_messages&limit=1') -Headers $hr -TimeoutSec 30)[0]
+           if($row.published_at -or $row.platform_post_url){[void]$out.Add(@{n=$t.n;pub=$true;url=$row.platform_post_url});continue}
+           $st=[string]$row.ig_carousel_status
+           for($i=1;$i -le 8;$i++){
+            if($st -eq 'Children Processing'){[void]$out.Add((Pulse 'ap2c' $t.id $t.n));Start-Sleep -Seconds 8}
+            $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select=ig_carousel_status,error_messages,published_at,platform_post_url&limit=1') -Headers $hr -TimeoutSec 30)[0]
+            $st=[string]$row.ig_carousel_status
+            if($row.published_at -or $row.platform_post_url){break}
+            if($st -eq 'Children Ready'){$bag=@{};if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$bag[$p.Name]=$p.Value}};$bag.IG_Carousel_Status='Parent Processing';$null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $hr -Method Patch -Body (@{ig_carousel_status='Parent Processing';updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45;$st='Parent Processing'}
+            if($st -eq 'Parent Processing' -or $st -eq 'Parent Ready'){[void]$out.Add((Pulse 'ap3c' $t.id $t.n));Start-Sleep -Seconds 2;[void]$out.Add((Pulse 'ap3p' $t.id $t.n));Start-Sleep -Seconds 4;[void]$out.Add((Pulse 'ap4c' $t.id $t.n));Start-Sleep -Seconds 6}
+            $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select=ig_carousel_status,published_at,platform_post_url&limit=1') -Headers $hr -TimeoutSec 30)[0]
+            $st=[string]$row.ig_carousel_status
+            if($row.published_at -or $row.platform_post_url -or $st -eq 'Published'){break}
+            [void]$out.Add(@{n=$t.n;wait=$i;st=$st});Start-Sleep -Seconds 10
+           }
+           $f=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select=ig_carousel_status,published_at,platform_post_url&limit=1') -Headers $hr -TimeoutSec 30)[0]
+           [void]$out.Add(@{n=$t.n;after=$f.ig_carousel_status;pub=$f.published_at;url=$f.platform_post_url})
+          }
+          $j=((@{ok=$true;results=@($out.ToArray())}|ConvertTo-Json -Compress -Depth 8)|Out-String).Trim();Write-Output ('ISSUE4038_NYC_PARENT='+$j)
+          '''
+          payload = json.dumps({'command': ps, 'confirm': True})
+          assert len(payload) < 8000, len(payload)
+          pathlib.Path('/tmp/request.json').write_text(payload)
+          PY
+          job=''
+          for attempt in $(seq 1 30); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 200); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 120 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_NYC_PARENT=' | tail -1 | sed 's/^ISSUE4038_NYC_PARENT=//' || true)
+          echo "$line" | jq '{ok,results:[.results[]|{n,stage,http,status,reason,wait,st,after,pub,url}]}' || true
+          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
