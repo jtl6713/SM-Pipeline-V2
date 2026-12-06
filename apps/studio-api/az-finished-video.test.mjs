@@ -369,3 +369,50 @@ test("Completed Video Home progress does not confuse staged approval with publis
   assert.equal(context.azDestinationStatus({studio_state:"Published",publish_status:"Published",published_at:"2026-12-06"}), "Published");
   assert.match(browser, /No output dispatches until the complete Publish Now group is released/);
 });
+
+test("finished-video retry does not rewrite twelve retired unlinked plan rows", async () => {
+  const begin = worker.indexOf("async function item4CollapseDuplicatePlanOutputs(");
+  const end = worker.indexOf("/*__STUDIO_WORKER_END:item4CollapseDuplicatePlanOutputs__*/",begin);
+  assert.ok(begin >= 0 && end > begin);
+  const writes = [];
+  const context = {f:(row,key)=>row.fields[key], item4RowHasPlatformOutput:row=>Boolean(row.fields.Platform_Output?.length),
+    pickDuplicateOutputKeepers, canonicalFinishedDestinationKey, arrayOrEmpty:x=>Array.isArray(x)?x:[],
+    airtableFetch:async (...args)=>{writes.push(args);return {};}, PRODUCTION_REQUEST_OUTPUT_TABLE:"pro", STUDIO_PLATFORM_OUTPUT_TABLE:"po"};
+  vm.runInNewContext(worker.slice(begin,end),context);
+  const rows = FINISHED_DESTINATION_KEYS.flatMap((key,index)=>{
+    const [Platform,Output_Type]=key.split("::");
+    return [0,1,2].map(n=>({id:"rec"+index+n,fields:{Platform,Output_Type,Enabled:n===2,Active:n===2,Created_At:"2026-12-06T00:00:0"+n+"Z",Output_Order:index+1}}));
+  });
+  const result=await context.item4CollapseDuplicatePlanOutputs({},rows,{finishedVideo:true});
+  assert.equal(result.collapsed,0);
+  assert.equal(writes.length,0);
+  rows[0].fields.Enabled=true;
+  rows[0].fields.Active=true;
+  const next=await context.item4CollapseDuplicatePlanOutputs({},rows,{finishedVideo:true});
+  assert.equal(next.collapsed,1);
+  assert.equal(writes.length,1);
+});
+test("retired configuration cannot replace a live canonical destination",()=>{
+  const {keepers}=pickDuplicateOutputKeepers([
+    {id:"old",platform:"Facebook",output_type:"Story",enabled:false,created_at:"2026-01-01"},
+    {id:"live",platform:"Facebook",output_type:"Story",enabled:true,created_at:"2026-01-02"}
+  ]);
+  assert.equal(keepers[0].id,"live");
+});
+test("Home finished-video uses a single original master and bounded missing-only fanout",()=>{
+  const packageBegin=worker.indexOf("function item4FinishedSourcePackageForOutput(");
+  const packageEnd=worker.indexOf("/*__STUDIO_WORKER_END:item4FinishedSourcePackageForOutput__*/",packageBegin);
+  assert.ok(packageBegin>=0&&packageEnd>packageBegin);
+  const context={studioFinishedOriginKind:()=>"finished-video",item4AssetManifest:()=>[{id:"v1",name:"final.mp4",duration_seconds:20.266666666666666}],f:(row,k)=>row?.fields?.[k],item4ParseJson:()=>null,item4BridgePlanKey:(p,t)=>p+"::"+t,item4LooksLikeVideoAsset:()=>true,studioAzIsStory:t=>t==="Story",studioIsAzFinishedVideo:()=>true,item4FinishedMasterPlayUrl:()=>"https://media.chicagoshining.com/original.mp4"};
+  vm.runInNewContext(worker.slice(packageBegin,packageEnd),context);
+  for(const key of FINISHED_DESTINATION_KEYS){
+    const [Platform,Output_Type]=key.split("::");
+    const pack=context.item4FinishedSourcePackageForOutput({id:"request"},{fields:{Platform,Output_Type}},{});
+    assert.equal(pack.finished,true);
+    assert.equal(pack.composition_id,null);
+    assert.equal(pack.clips[0].source_asset_id,"v1");
+    assert.equal(pack.clips[0].url,"https://media.chicagoshining.com/original.mp4");
+  }
+  assert.match(worker,/onlyMissing: true, limit: Math\.min\(2, azExpectedOutputCount/);
+  assert.match(worker,/shared_original_master_not_verified/);
+});
