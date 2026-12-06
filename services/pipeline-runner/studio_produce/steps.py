@@ -1565,8 +1565,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         field_str(row, "Render_Status").lower() == "rendering" and field_str(row, "Remotion_Job_ID")
         for row in ctx["outputs"]
     )
+    from studio_produce.selected_photo_render import assert_source_receipt
     for output in ordered_outputs:
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+        assert_source_receipt(ctx["request"], fresh)
         # Native companion galleries must finish their real linked review
         # package before the shared producer can call this output complete.
         if pending_gallery(fresh):
