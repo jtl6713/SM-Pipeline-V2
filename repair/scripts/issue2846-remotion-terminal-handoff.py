@@ -12,8 +12,8 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 LOCAL="http://127.0.0.1:3333"
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
-PRIOR="2026-12-04-2853-render-retry-v2"
-TARGET="2026-12-06-4090-render-admission-v1"
+PRIOR="2026-12-06-4090-render-admission-v1"
+TARGET="2026-12-06-4090-terminal-journal-v1"
 MAX=32*1024*1024
 ID=re.compile(r"job-[A-Za-z0-9_-]{8,150}\Z")
 NAME=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,240}\.mp4\Z",re.I)
