@@ -12,6 +12,10 @@ from studio_produce import workload_governor as governor
 from studio_produce import global_coordinator
 from studio_produce.context import load_outputs, load_parent, load_request, load_slides, read_job, write_job, write_job_if_changed
 from studio_produce.job import derive_route, is_finished_route, job_is_terminal, new_job, next_step, utc_now, with_step
+from studio_produce.selected_photo_identity import (
+    SelectedPhotoJobConflict, bind_selected_photo_job, verify_selected_photo_job,
+    same_selected_photo_attempt,
+)
 from studio_produce.steps import STEP_HANDLERS, StepBlocked, StepWait, pick_resume_step, render_progress_detail
 from vibe_cut import is_vibe_cut_notes
 
@@ -85,9 +89,14 @@ def start_job(
         vibe_cut and is_finished_route(str((job or {}).get("route") or ""))
     ):
         return {"accepted": False, "reason": "terminal", "job": job, "production_request_record_id": request_id}
+    if job and (job.get("job_id") or "selected_photo_identity" in job):
+        bound = bind_selected_photo_job(request, job)
+        if bound != job:
+            write_job(client, request_id, bound)
+            job = bound
     if not job or not job.get("job_id"):
         route = derive_route(fields, outputs)
-        job = new_job(route=route, step="themes")
+        job = bind_selected_photo_job(request, new_job(route=route, step="themes"))
         write_job(client, request_id, job)
     elif vibe_cut and is_finished_route(str(job.get("route") or "")):
         # Older Workers mis-classified single-master Vibe Cuts as finished passthrough.
@@ -181,6 +190,10 @@ def _run_governed(request_id: str, token: str) -> None:
                     progressed = False
                 elif progressed:
                     global_guard.mark_progress()
+    except SelectedPhotoJobConflict:
+        # A stale or ambiguous revision is not permission to overwrite the
+        # current canonical job (including through generic crash handling).
+        logger.warning("selected-photo producer identity requires reconciliation request=%s", request_id)
     except Exception as error:
         if isinstance(error, (governor.AdmissionDeferred,
                               global_coordinator.GlobalAdmissionUnavailable)):
@@ -210,6 +223,8 @@ def _run_governed(request_id: str, token: str) -> None:
 def _run_safe(request_id: str) -> None:
     try:
         _run(request_id)
+    except SelectedPhotoJobConflict:
+        logger.warning("selected-photo producer identity requires reconciliation request=%s", request_id)
     except Exception:
         logger.exception("studio produce job crashed request=%s", request_id)
         try:
@@ -234,6 +249,7 @@ def _run(
     advanced = False
     wait_streak = 0
     last_step = None
+    selected_attempt = None
     for _ in range(MAX_LOOPS):
         if lease_token and (
             (heartbeat_stopped is not None and heartbeat_stopped.is_set())
@@ -253,6 +269,11 @@ def _run(
         parent = load_parent(client, request)
         outputs = load_outputs(client, request_id, parent)
         job = read_job(request)
+        identity = verify_selected_photo_job(request, job)
+        if selected_attempt is not None and (identity, job.get("job_id")) != selected_attempt:
+            raise SelectedPhotoJobConflict("selected-photo job identity changed during execution")
+        if identity is not None:
+            selected_attempt = (identity, job.get("job_id"))
         step = str(job.get("step") or "themes").strip()
         if step != last_step:
             wait_streak = 0
@@ -285,11 +306,27 @@ def _run(
                 and not (global_lease_stopped and global_lease_stopped.is_set())),
         }
         probe_epoch = governor.half_open_probe_epoch(request_id, lease_token) if lease_token else None
+
+        def assert_current_attempt():
+            # Readback is a pre-write fence, not a cross-row transaction.
+            # Legacy jobs incur no new reads. A fenced selected-photo owner
+            # must never stamp progress or failure on a replacement revision.
+            if identity is None:
+                return
+            if lease_token and (not governor.job_valid(request_id, lease_token)
+                    or (heartbeat_stopped and heartbeat_stopped.is_set())
+                    or (global_lease_stopped and global_lease_stopped.is_set())):
+                raise SelectedPhotoJobConflict("selected-photo producer lease lost")
+            fresh = load_request(client, request_id)
+            if not same_selected_photo_attempt(request, job, fresh, read_job(fresh)):
+                raise SelectedPhotoJobConflict("selected-photo producer attempt changed")
+
         try:
             nxt = handler(client, ctx)
         except StepWait as exc:
             if global_lease_stopped is not None and global_lease_stopped.is_set():
                 return "yielded_progressed" if advanced else "yielded"
+            assert_current_attempt()
             write_job_if_changed(client, request_id, read_job(request), with_step(job, step, detail=str(exc.detail), bump_attempt=False))
             wait_streak += 1
             # A render that is waiting on media cannot monopolize the sole
@@ -304,8 +341,11 @@ def _run(
         except StepBlocked as exc:
             if global_lease_stopped is not None and global_lease_stopped.is_set():
                 return "yielded_progressed" if advanced else "yielded"
+            assert_current_attempt()
             write_job(client, request_id, with_step(job, "blocked", error=str(exc)))
             return
+        except SelectedPhotoJobConflict:
+            raise
         except Exception as exc:
             if global_lease_stopped is not None and global_lease_stopped.is_set():
                 return "yielded_progressed" if advanced else "yielded"
@@ -323,6 +363,7 @@ def _run(
                     request_id,
                     exc,
                 )
+                assert_current_attempt()
                 write_job_if_changed(
                     client, request_id, read_job(request),
                     with_step(job, "render", detail=render_progress_detail(ctx.get("outputs") or outputs), bump_attempt=False),
@@ -334,12 +375,14 @@ def _run(
                 time.sleep(wait_interval(wait_streak))
                 continue
             logger.exception("studio produce step failed request=%s step=%s", request_id, step)
+            assert_current_attempt()
             write_job(client, request_id, with_step(job, "blocked", error=str(exc)))
             return
         # A remote lease can be fenced while a long handler runs. Before
         # persisting its next step, require that global ownership remains live.
         if global_lease_stopped is not None and global_lease_stopped.is_set():
             return "yielded_progressed" if advanced else "yielded"
+        assert_current_attempt()
         nxt = nxt or next_step(step)
         next_job = with_step(job, nxt)
         if nxt == "done" and isinstance(next_job.get("heal"), dict):
