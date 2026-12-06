@@ -1,5 +1,6 @@
 # Autonomous Home Past Due sweep — no Joseph poke required.
 # Discovers due Approved tips and publishes via runner pulses / Graph Stories.
+# 2026-12-06b: curl.exe patches (IRM PGRST102) + proven SettingVal for FB.
 name: Home Past Due autonomous sweep
 on:
   schedule:
