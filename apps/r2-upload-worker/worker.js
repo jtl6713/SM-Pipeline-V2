@@ -1,5 +1,5 @@
 const SERVICE = "chicagoshining-r2-upload";
-const VERSION = "1.3.4-conditional-render-preview-put";
+const VERSION = "1.3.5-atomic-managed-multipart";
 const LEGACY_SECRET_SHA256 = "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e";
 const ALLOWED_PREFIXES = ["publish/", "studio/previews/"];
 // Authenticated Studio post-publish release may delete pointed-at production keys.
@@ -42,6 +42,7 @@ export default {
           bucket_configured: Boolean(resolveBucket(env)),
           exact_render_preview_read_v1: true,
           managed_render_preview_conditional_put_v1: true,
+          managed_render_preview_atomic_multipart_v1: true,
           accepted_methods: ["GET", "PUT", "POST", "DELETE"],
           multipart_actions: ["mpu-create", "mpu-part", "mpu-complete", "mpu-abort"],
           cleanup_prefixes: CLEANUP_PREFIXES,
@@ -90,6 +91,10 @@ export default {
       if ((request.method === "PUT" || request.method === "POST") &&
           await historicalFence3498(normalizeKey(url.searchParams.get("key") || ""))) {
         return json({ok:false,error:"Historical object is fenced for owner-approved review"},409);
+      }
+      const normalizedKey = normalizeKey(url.searchParams.get("key") || "");
+      if (managedRenderPreviewKey(normalizedKey) && ["mpu-create","mpu-part","mpu-complete","mpu-abort"].includes(action)) {
+        return await managedMultipart(bucket,request,url,normalizedKey,action);
       }
       if (request.method === "POST" && action === "mpu-create") {
         return json(await mpuCreate(bucket, request, url));
@@ -333,6 +338,110 @@ function objectCustomMetadata(request, key) {
   const finalFileId = String(request.headers.get("x-final-file-id") || finalFileIdFromKey(key) || "");
   const retainClass = String(request.headers.get("x-retain-class") || (key.startsWith("studio/previews/") ? "preview" : "publish"));
   return { outputId, finalFileId, retainClass };
+}
+
+// Managed multipart uploads never complete directly at the final key.
+// Stage under a unique private-by-convention namespace, then use the same
+// provider atomic condition as direct PUT. FixedLengthStream supplies a
+// known length without buffering the whole video in Worker memory.
+const STAGE_PREFIX = "_studio-render-staging/v1/";
+const MAX_MANAGED_BYTES = 1024 * 1024 * 1024;
+function stageIdentity(key, uploadId) {
+  if (typeof uploadId !== "string" || uploadId.length > 4096) return null;
+  const match = /^stage-v1:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}):(.+)$/.exec(uploadId);
+  if (!match || /[\x00-\x1f\x7f]/.test(uploadId)) return null;
+  return {key: STAGE_PREFIX + key + "/" + match[1], uploadId: match[2]};
+}
+async function managedMultipart(bucket, request, url, key, action) {
+  if (action === "mpu-create" && request.method === "POST") {
+    if (await bucket.head(key)) return json({ok:false,error:"Render preview already exists",key},412);
+    const token = crypto.randomUUID();
+    const stageKey = STAGE_PREFIX + key + "/" + token;
+    const upload = await bucket.createMultipartUpload(stageKey, {
+      httpMetadata:{contentType:"video/mp4",cacheControl:"private, no-store"},
+      customMetadata:{managedRenderTarget:key, managedRenderStage:token},
+    });
+    return json({ok:true,key,uploadId:"stage-v1:"+token+":"+upload.uploadId,content_type:"video/mp4"});
+  }
+  const supplied = url.searchParams.get("uploadId") || "";
+  const stage = stageIdentity(key,supplied);
+  if (!stage) {
+    // Old uploads may be aborted, but can never complete on a final key.
+    if (action === "mpu-abort" && request.method === "POST" && supplied && supplied.length <= 4096) {
+      await bucket.resumeMultipartUpload(key,supplied).abort();
+      return json({ok:true,key,uploadId:supplied,aborted:true});
+    }
+    return json({ok:false,error:"Managed multipart staging identity required"},409);
+  }
+  const upload = bucket.resumeMultipartUpload(stage.key,stage.uploadId);
+  if (action === "mpu-abort" && request.method === "POST") {
+    // No final-object deletion authority; abort only the exact staging upload.
+    await upload.abort();
+    return json({ok:true,key,uploadId:supplied,aborted:true});
+  }
+  if (action === "mpu-part" && request.method === "PUT") {
+    const part = Number(url.searchParams.get("partNumber")||"0");
+    const length = Number(request.headers.get("content-length")||"0");
+    if (!Number.isInteger(part)||part<1||part>10000||length>MAX_UPLOAD_BYTES)
+      return json({ok:false,error:"Invalid managed multipart part"},400);
+    const result = await upload.uploadPart(part,request.body);
+    return json({ok:true,key,uploadId:supplied,partNumber:part,etag:result.etag});
+  }
+  if (action !== "mpu-complete" || request.method !== "POST")
+    return json({ok:false,error:"Method not allowed"},405);
+  const input = await readJson(request);
+  const parts = input.parts;
+  if (!Array.isArray(parts)||!parts.length||parts.length>10000||
+      parts.some((p,i)=>!p||p.partNumber!==i+1||typeof p.etag!=="string"||!p.etag||p.etag.length>256))
+    return json({ok:false,error:"Invalid managed multipart manifest"},400);
+  // A response lost after staging completion may be reconciled from that
+  // exact stage object; it still cannot overwrite the final object.
+  let staged = await bucket.head(stage.key);
+  if (!staged) {
+    await upload.complete(parts);
+    staged = await bucket.head(stage.key);
+  }
+  if (!staged||staged.key!==stage.key||!staged.etag||
+      !Number.isSafeInteger(staged.size)||staged.size<=0||staged.size>MAX_MANAGED_BYTES||
+      staged.customMetadata?.managedRenderTarget!==key||
+      staged.customMetadata?.managedRenderStage!==stage.key.slice(-36)||
+      staged.httpMetadata?.contentType!=="video/mp4")
+    return json({ok:false,error:"Managed staged object unverified"},409);
+  const object = await bucket.get(stage.key,{onlyIf:{etagMatches:staged.etag}});
+  if (!object||!object.body||object.key!==stage.key||object.etag!==staged.etag||object.size!==staged.size)
+    return json({ok:false,error:"Managed staged object changed"},409);
+  const stream = new FixedLengthStream(staged.size);
+  // Pipe and commit concurrently; on failure cancel the reader via the
+  // stream, preserving the final object's atomic create-only semantics.
+  const controller = new AbortController();
+  const piping = object.body.pipeTo(stream.writable,{signal:controller.signal});
+  // Attach a rejection handler immediately; the R2 operation may outlive the pipe.
+  piping.catch(()=>{});
+  let committed;
+  try {
+    committed = await bucket.put(key,stream.readable,{
+      onlyIf:new Headers({"If-None-Match":"*"}),
+      httpMetadata:objectHttpMetadata(key,"video/mp4"),
+      customMetadata:{uploadedBy:SERVICE,retainClass:"preview"},
+    });
+    if (!committed) {
+      controller.abort();
+      await stream.readable.cancel().catch(()=>{});
+      await piping.catch(()=>{});
+      await bucket.delete(stage.key);
+      return json({ok:false,error:"Render preview already exists",key},412);
+    }
+    await piping;
+  } catch (error) {
+    controller.abort();
+    await stream.readable.cancel().catch(()=>{});
+    await piping.catch(()=>{});
+    throw error;
+  }
+  // Delete only our unique staging object after final commit. A lost cleanup
+  // response cannot authorize a rewrite of the final object.
+  await bucket.delete(stage.key);
+  return json({ok:true,key,uploadId:supplied,public_url:"https://media.chicagoshining.com/"+key,parts:parts.length});
 }
 
 async function mpuCreate(bucket, request, url) {
