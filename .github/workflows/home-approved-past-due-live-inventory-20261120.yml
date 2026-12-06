@@ -54,13 +54,22 @@ jobs:
                 return {http:res.status, data};
               };
               const overview = await read("/api/profiles/overview");
-              const triage = await read("/api/admin/approved-past-due/triage");
+              const health = await read("/api/health");
+              const triage = await read("/api/admin/approved-past-due/triage?limit=100");
               const records = Array.isArray(overview.data.records)?overview.data.records:[];
               const r=records.map(x=>({
                 id:x.id,city:x.city_label||x.name,
                 past_due:x.approved_past_due,missing_date:x.approved_missing_date,
                 future:x.approved_future,read_source:x.read_source||null
               }));
+              const tips=Array.isArray(triage.data?.items)?triage.data.items.map(t=>({
+                record_id:t.record_id,output_id:t.output_id,platform:t.platform,
+                output_type:t.output_type,publish_status:t.publish_status,
+                scheduled_at:t.scheduled_at,attempts:t.attempts,
+                action_group:t.action_group,first_publish_gate_reason:t.first_publish_gate_reason,
+                evidence_state:t.evidence_state,hold_active:t.hold_active,
+                retry_eligible:t.retry_eligible,auto_publish_enabled:t.auto_publish_enabled,
+              })):[];
               return Response.json({
                 ok:overview.http===200&&overview.data.ok===true&&r.length===4,
                 overview_http:overview.http,overview_cached:overview.data.cached,
@@ -68,10 +77,14 @@ jobs:
                 overview_read_source:overview.data.read_source,
                 snapshot_at:overview.data.snapshot_at,
                 snapshot_generation:overview.data.snapshot_generation,
+                worker_version:health.data?.version||health.data?.worker_version||null,
+                health_http:health.http,
                 records:r,
                 home_total:r.reduce((n,x)=>n+Number(x.past_due||0),0),
                 triage_http:triage.http,
-                triage_ok:triage.data.ok===true,
+                triage_ok:triage.data?.status==="ok"||triage.data?.ok===true,
+                triage_total:triage.data?.total??null,
+                tips,
                 triage_keys:Object.keys(triage.data||{}).slice(0,20),
                 strictly_readonly:true
               },{status:overview.http===200&&r.length===4?200:409});
@@ -94,5 +107,7 @@ jobs:
             if [[ "$http" == 409 ]]; then break; fi
             sleep 4
           done
-          jq -c '{ok,overview_http,overview_cached,overview_stale,overview_snapshot,overview_read_source,snapshot_at,snapshot_generation,records,home_total,triage_http,triage_ok,triage_keys,strictly_readonly}' /tmp/result.json || true
+          jq -c '{ok,overview_http,overview_cached,overview_stale,overview_snapshot,overview_read_source,snapshot_at,snapshot_generation,worker_version,health_http,records,home_total,triage_http,triage_ok,triage_total,tips,triage_keys,strictly_readonly}' /tmp/result.json || true
+          echo "PAST_DUE_TIP_LINES"
+          jq -r '.tips[]? | [.output_id,.record_id,.platform,.output_type,.publish_status,.scheduled_at,.action_group,.first_publish_gate_reason,.attempts] | @tsv' /tmp/result.json || true
           [[ "$http" == 200 ]] && jq -e '.ok==true and .strictly_readonly==true' /tmp/result.json >/dev/null
