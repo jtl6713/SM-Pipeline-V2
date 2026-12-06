@@ -413,7 +413,10 @@ async function managedMultipart(bucket, request, url, key, action) {
   const stream = new FixedLengthStream(staged.size);
   // Pipe and commit concurrently; on failure cancel the reader via the
   // stream, preserving the final object's atomic create-only semantics.
-  const piping = object.body.pipeTo(stream.writable);
+  const controller = new AbortController();
+  const piping = object.body.pipeTo(stream.writable,{signal:controller.signal});
+  // Attach a rejection handler immediately; the R2 operation may outlive the pipe.
+  piping.catch(()=>{});
   let committed;
   try {
     committed = await bucket.put(key,stream.readable,{
@@ -422,6 +425,7 @@ async function managedMultipart(bucket, request, url, key, action) {
       customMetadata:{uploadedBy:SERVICE,retainClass:"preview"},
     });
     if (!committed) {
+      controller.abort();
       await stream.readable.cancel().catch(()=>{});
       await piping.catch(()=>{});
       await bucket.delete(stage.key);
@@ -429,6 +433,7 @@ async function managedMultipart(bucket, request, url, key, action) {
     }
     await piping;
   } catch (error) {
+    controller.abort();
     await stream.readable.cancel().catch(()=>{});
     await piping.catch(()=>{});
     throw error;
