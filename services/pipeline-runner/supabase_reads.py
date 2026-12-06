@@ -475,7 +475,7 @@ def _list_select(table_id: str) -> str:
     if table_id == PLATFORM_OUTPUTS_TABLE:
         blobs = ",".join(OUTPUT_JSON_COLUMNS.values())
         return (
-            f"{base},error_messages,{blobs},"
+            f"{base},content_profile_id,error_messages,{blobs},"
             "content_items(airtable_record_id,content_title,production_request_id,content_profile_id),content_profiles(airtable_record_id)"
         )
     if table_id == CONTENT_ITEMS_TABLE:
