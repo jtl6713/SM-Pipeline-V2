@@ -11610,19 +11610,18 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     outputs = await azPlatformOutputsForRequest(env, requestId);
   }
   if (!outputs.length) return { waiting: "outputs", cover, finals };
+  // A completed destination is evidence, not another publication candidate.
+  const verifiedPublished = row => String(f(row, "Output_Status") || "").trim() === "Published"
+    && String(f(row, "Publish_Status") || "").trim() === "Published"
+    && Number.isFinite(Date.parse(String(f(row, "Published_At") || "")))
+    && Boolean(String(f(row, "Platform_Post_URL") || "").trim());
+  let releasable = outputs;
   if (publishMode === "immediate") {
+    releasable = outputs.filter(row => !verifiedPublished(row));
     // Only the fully approved, batch-released group may reach the publisher.
     // A partial release is quarantined for review rather than releasing peers.
     const committed = (row) => String(f(row, "Review_Status") || "").trim() === "Approved"
       && ["Approved for Publishing", "Published"].includes(String(f(row, "Output_Status") || "").trim());
-    const armedCount = outputs.filter((row) => committed(row) && f(row, "Auto_Publish_Enabled") === true).length;
-    if (armedCount === outputs.length) {
-      await markGroupReleased();
-      return { skipped: "already_queued", count: outputs.length, cover, finals };
-    }
-    if (armedCount > 0) return { waiting: "publish_now_preflight", reason: "partial_group_release",
-      production_request_id: requestId, armed_count: armedCount, expected: outputs.length, cover, finals };
-
     const source = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
     const sharedMasterUrl = source && item4FinishedMasterPlayUrl(source, requestRecord);
     if (!item4UrlIsPublicPublishCdn(sharedMasterUrl) || outputs.some(row =>
@@ -11632,6 +11631,18 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       || String(f(row, "Remotion_Job_ID") || "").trim())) {
       return { waiting: "publish_now_preflight", reason: "shared_original_master_not_verified", production_request_id: requestId };
     }
+    // A provider identity without a verified terminal receipt is not safe to replay.
+    if (releasable.some(row => item4PlatformOutputHasPublishedIdentity(row)
+        || String(f(row, "Publish_Status") || "").trim() === "Publishing")) {
+      return { waiting: "publish_now_preflight", reason: "provider_identity_requires_reconciliation", production_request_id: requestId };
+    }
+    const armedCount = releasable.filter((row) => committed(row) && f(row, "Auto_Publish_Enabled") === true).length;
+    if (armedCount === releasable.length) {
+      await markGroupReleased();
+      return { skipped: "already_queued", count: outputs.length, verified_published: outputs.length - releasable.length, cover, finals };
+    }
+    if (armedCount > 0) return { waiting: "publish_now_preflight", reason: "partial_group_release",
+      production_request_id: requestId, armed_count: armedCount, expected: releasable.length, cover, finals };
     const family = finishedPublishPreflight(outputs.map((row) => {
       const review = String(f(row, "Review_Status") || "").trim();
       const status = String(f(row, "Output_Status") || "").trim();
@@ -11641,14 +11652,25 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       return {
         platform: f(row, "Platform"),
         output_type: studioOutputTypeLabel(row),
-        ready: !azOutputQueueBlockers(row).length && (alreadyCommitted || studioOutputReadyForPublishApproval(row)),
+        ready: verifiedPublished(row) || (!azOutputQueueBlockers(row).length && (alreadyCommitted || studioOutputReadyForPublishApproval(row))),
       };
     }), { notes: studioRequestNotesText(requestRecord) });
-    if (!family.ok) return { waiting: "publish_now_preflight", production_request_id: requestId,
-      missing: family.missing, blocked: family.blocked,
-      duplicates: family.duplicates, unsupported: family.unsupported, cover, finals };
+    if (!family.ok) {
+      // The complete, identity-checked group can request its existing producer
+      // to fill missing metadata. Never dispatch, force approval or replay a provider.
+      const metadataMissing = releasable.some(row => azOutputQueueBlockers(row).some(reason => ["caption", "cover"].includes(reason)));
+      let preparation = null;
+      if (metadataMissing && !family.missing.length && !family.duplicates.length && !family.unsupported.length
+          && !releasable.some(row => Boolean(f(row, "Do_Not_Publish")))) {
+        try { preparation = await enqueueStudioProductionJob(env, requestId, { resume: true }); }
+        catch (error) { preparation = { error: String(error?.message || error) }; }
+      }
+      return { waiting: "publish_now_preflight", production_request_id: requestId,
+        missing: family.missing, blocked: family.blocked, duplicates: family.duplicates,
+        unsupported: family.unsupported, preparation, cover, finals };
+    }
   }
-  const pending = outputs.filter((row) => {
+  const pending = releasable.filter((row) => {
     const review = String(f(row, "Review_Status") || "").trim();
     const status = String(f(row, "Output_Status") || "").trim();
     if (review === "Approved" || status === "Approved for Publishing") return false;
@@ -11662,16 +11684,16 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     // #4038 / 6863 — Auto_Publish_Enabled alone left Publish_Method blank on
     // some Stories; group release must stamp Automated with the arm.
     const released = await airtableBatchUpdate(env, env.AIRTABLE_OUTPUT_TABLE_ID,
-      outputs.map((row) => ({ id: row.id, fields: {
+      releasable.map((row) => ({ id: row.id, fields: {
         Auto_Publish_Enabled: true,
         Publish_Method: "Automated",
       } })));
-    if (released.length !== outputs.length
-      || outputs.some((row) => !released.some((saved) => saved.id === row.id
+    if (released.length !== releasable.length
+      || releasable.some((row) => !released.some((saved) => saved.id === row.id
         && f(saved, "Auto_Publish_Enabled") === true
         && String(f(saved, "Publish_Method") || "").trim() === "Automated"))) {
       return { waiting: "publish_now_preflight", reason: "group_release_readback_failed",
-        production_request_id: requestId, expected: outputs.length, actual: released.length };
+        production_request_id: requestId, expected: releasable.length, actual: released.length };
     }
     await markGroupReleased();
     return { ok: true, released_count: released.length, count: outputs.length,
