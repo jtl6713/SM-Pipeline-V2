@@ -11375,7 +11375,13 @@ export async function azEnsurePublicCovers(env, requestId, options = {}) {
   const contentId = studioFirstLinkedId(f(requestRecord, "Promoted_Content_Item"));
   if (!contentId) return { waiting: "content" };
   let parent = await airtableFetch(env, env.AIRTABLE_CONTENT_TABLE_ID, contentId);
-  const outputs = await azPlatformOutputsForRequest(env, requestId);
+  const outputs = (await azPlatformOutputsForRequest(env, requestId)).filter(row =>
+    !item4PlatformOutputHasPublishedIdentity(row)
+    && !/^(Publishing|Published)$/i.test(String(f(row, "Publish_Status") || "").trim())
+    && !/^(Approved for Publishing|Published)$/i.test(String(f(row, "Output_Status") || "").trim())
+    && String(f(row, "Review_Status") || "").trim() !== "Approved"
+    && !Boolean(f(row, "Do_Not_Publish")));
+  if (!outputs.length) return { ok: true, already: true, stamped: 0 };
   const parentAi = studioAiThumbnailUrl(f(parent, "Thumbnail_URL"));
   const mains = outputs.filter((row) => !studioAzIsStory(f(row, "Studio_Output_Type") || f(row, "Format")));
   const missing = mains.filter((row) => !studioAiThumbnailUrl(f(row, "Thumbnail_URL")));
