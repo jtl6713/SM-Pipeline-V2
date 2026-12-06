@@ -92,10 +92,13 @@ function entry({ platform = "Facebook", type = "Facebook Reel", bag = {}, row = 
 test("weed reason constants and ticket handoff", () => {
   assert.deepEqual([...PRE_DUE_WEED_REASONS], [
     "wrong_fb_video_stage", "wrong_yt_stage", "missing_gallery_manifest", "tiktok_handoff_typed_status",
+    "stale_graph_failed", "missing_video_pointer", "approved_caption_missing",
   ]);
   assert.equal(PREDUE_WEED_LIMIT, 6);
   assert.equal(PRE_DUE_TICKET_REASONS.includes("missing_gallery_manifest"), false);
   assert.equal(PRE_DUE_TICKET_REASONS.includes("wrong_fb_video_stage"), false);
+  assert.equal(PRE_DUE_TICKET_REASONS.includes("missing_video_pointer"), false);
+  assert.equal(PRE_DUE_TICKET_REASONS.includes("approved_caption_missing"), false);
 });
 
 test("classifyPreDue flags wrong FB/YT stage and TikTok typed handoff", () => {
@@ -131,6 +134,14 @@ test("classifyPreDue flags wrong FB/YT stage and TikTok typed handoff", () => {
     tiktok_draft_publish_id: "v_inbox_url~1",
   }), NOW);
   assert.ok(tt.reasons.includes("tiktok_handoff_typed_status"));
+
+  const graph = classifyPreDue(baseRow({
+    platform: "Facebook",
+    platform_output_type: "Facebook Reel",
+    fb_slideshow_status: "Video Ready",
+    publish_error_stage: "graph_failed",
+  }), NOW);
+  assert.ok(graph.reasons.includes("stale_graph_failed"));
 });
 
 test("appendPreDueWeedReasons is idempotent for gallery (classify owns missing_gallery_manifest)", () => {
@@ -158,7 +169,7 @@ test("clip URL bag rebuild helper", () => {
 test("weed eligible across 48h window; repair gates measured", () => {
   assert.equal(preDueWeedEligible(item(), NOW), true);
   assert.equal(preDueWeedEligible(item({ window: "48h", due: DUE_24 }), NOW), true);
-  assert.equal(preDueWeedEligible(item({ reasons: ["approved_caption_missing"] }), NOW), false);
+  assert.equal(preDueWeedEligible(item({ reasons: ["approved_caption_missing"] }), NOW), true);
 
   const fbGate = preDueWeedRepairable(entry({ bag: { FB_Slideshow_Status: "" } }), item(), NOW);
   assert.equal(fbGate.ok, true);
@@ -184,13 +195,35 @@ test("weed eligible across 48h window; repair gates measured", () => {
   }), galItem, NOW);
   assert.equal(galFail.ok, false);
   assert.equal(galFail.reason, "gallery_clip_urls_insufficient");
+
+  const graphItem = item({ reasons: ["stale_graph_failed"] });
+  const graphGate = preDueWeedRepairable(entry({
+    bag: { Publish_Error_Stage: "graph_failed", FB_Slideshow_Status: "Video Ready" },
+  }), graphItem, NOW);
+  assert.equal(graphGate.ok, true);
+
+  const capItem = item({ reasons: ["approved_caption_missing"] });
+  const capGate = preDueWeedRepairable(entry({
+    bag: { Approved_Caption: "from bag" },
+    row: { output_caption: "" },
+  }), capItem, NOW);
+  assert.deepEqual(capGate.actions, ["recover_caption_from_bag"]);
+
+  const mediaItem = item({ reasons: ["missing_video_pointer"], platform: "Instagram" });
+  const mediaGate = preDueWeedRepairable(entry({
+    platform: "Instagram", type: "Instagram Reel",
+    bag: { Final_File_URL: "https://cdn.example/from-bag.mp4" },
+    row: { final_file_url: null, publish_asset_url: null },
+  }), mediaItem, NOW);
+  assert.deepEqual(mediaGate.actions, ["recover_video_pointer_from_bag"]);
 });
 
 test("weed patches are schedule-only with durable receipt", () => {
   const built = buildPreDueWeedPatch(entry({ bag: { FB_Slideshow_Status: "Ready to Render" } }), item(), NOW);
   assert.equal(built.body.error_messages.FB_Slideshow_Status, "Video Ready");
+  assert.equal(built.body.publish_status, "Ready to Publish");
+  assert.equal(built.body.publish_retry_eligible, true);
   assert.equal(built.body.error_messages[PREDUE_WEED_RECEIPT].owner_directive, "issue_4038_predue_weed");
-  assert.equal(Object.hasOwn(built.body, "publish_status"), false);
 });
 
 test("runPreDueWeedRepair caps writes and never claims provider calls", async () => {
@@ -233,10 +266,11 @@ test("worker lease wires weed before clock rebook and forbids provider owners", 
   const w = readFileSync(new URL("worker.js", import.meta.url), "utf8");
   const block = w.split("// #3159 preventive readiness inventory")[1].split("const qualityLanes")[0];
   assert.match(block, /runPreDueWeedRepair/);
+  assert.match(block, /runPreDueStampHygiene/);
   assert.match(block, /runPreDueClockRebook/);
   const weedAt = block.indexOf("runPreDueWeedRepair");
   const clockAt = block.indexOf("runPreDueClockRebook");
   assert.ok(weedAt > 0 && clockAt > weedAt);
   assert.doesNotMatch(block, /studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron/);
-  assert.match(w, /0\.10\.1154-predue-weed/);
+  assert.match(w, /0\.10\.1155-predue-hygiene/);
 });

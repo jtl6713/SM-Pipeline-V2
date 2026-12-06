@@ -88,10 +88,11 @@ test("clock-only 2h items are repair-eligible; ticket reasons are not", () => {
   assert.equal(preDueClockRepairEligible(item({
     reasons: ["missing_studio_clock", "approved_caption_missing"],
   }), NOW), false);
-  assert.equal(preDueTicketOnlyEligible(item({ reasons: ["missing_video_pointer"] })), true);
+  assert.equal(preDueTicketOnlyEligible(item({ reasons: ["missing_video_pointer"] })), false);
+  assert.equal(preDueTicketOnlyEligible(item({ reasons: ["existing_hold"] })), true);
   assert.equal(preDueTicketOnlyEligible(item()), false);
-  assert.equal(preDueDeskFingerprint(item({ reasons: ["missing_video_pointer", "existing_hold"] })),
-    `predue_risk:recPredueClock001:existing_hold+missing_video_pointer:${DUE_SAFE.replace(/[^0-9TZ:.-]/g, "").slice(0, 32)}`);
+  assert.equal(preDueDeskFingerprint(item({ reasons: ["existing_hold", "tiktok_handoff_reconciliation"] })),
+    `predue_risk:recPredueClock001:existing_hold+tiktok_handoff_reconciliation:${DUE_SAFE.replace(/[^0-9TZ:.-]/g, "").slice(0, 32)}`);
   assert.match(preDueDeskPayload(item({ reasons: ["tiktok_handoff_reconciliation"] })).payload.diagnosis, /#4038/);
 });
 
@@ -204,7 +205,7 @@ test("ticket-only 2h risks post desk_incident and do not mutate schedules", asyn
   const calls = [];
   const desk = await postPreDueDeskIncident(
     { TASKS_ACTIVITY_URL: "https://tasks.example/agent-activity/log-event" },
-    item({ reasons: ["approved_caption_missing"] }),
+    item({ reasons: ["existing_hold"] }),
     { nowMs: NOW, fetchImpl: async (url, opts) => { calls.push({ url, opts }); return { ok: true, status: 200 }; } },
   );
   assert.equal(desk.ok, true);
@@ -223,7 +224,7 @@ test("ticket-only 2h risks post desk_incident and do not mutate schedules", asyn
     healthy: () => true,
     readiness: {
       status: "structural_scan_only",
-      items: [item({ reasons: ["missing_video_pointer"] })],
+      items: [item({ reasons: ["existing_hold"] })],
     },
     rest: async () => { writes += 1; return []; },
     read: async () => null,

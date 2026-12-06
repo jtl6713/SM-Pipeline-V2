@@ -64,7 +64,9 @@ export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>f
     "youtube_video_id:error_messages->>YouTube_Video_ID",
     "youtube_upload_job_id:error_messages->>YouTube_Upload_Job_ID",
     "tiktok_email_sent_at:error_messages->>TikTok_Draft_Email_Sent_At",
-    "tiktok_draft_publish_id:error_messages->>TikTok_Draft_Publish_ID"];
+    "tiktok_draft_publish_id:error_messages->>TikTok_Draft_Publish_ID",
+    "publish_error_stage:error_messages->>Publish_Error_Stage",
+    "platform_post_id:error_messages->>Platform_Post_ID"];
   const query=new URLSearchParams({select:fields.join(","),review_status:"eq.Approved",output_status:"eq.Approved for Publishing",
     do_not_publish:"eq.false",auto_publish_enabled:"eq.true",test_run_id:"is.null",published_at:"is.null",
     publish_status:"not.in.(Published,Failed)",scheduled_post_date:"gt."+new Date(at).toISOString(),
