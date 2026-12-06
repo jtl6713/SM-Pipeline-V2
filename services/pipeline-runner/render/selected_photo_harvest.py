@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import time
 import io
+import hashlib
 
 import requests
 
@@ -48,14 +49,16 @@ def exact_binding(current, identity, job_id, status_url):
             or not isinstance(render_url, str)
             or not re.fullmatch(re.escape(BASE + "/out/managed-v1-" + job_id) + r"-[a-f0-9]{32}\.mp4", render_url)):
         raise ValueError("Canonical keyed render binding conflicts")
-    return {"job_id": job_id, "status_url": status_url, "render_url": render_url,
+    return {"job_id": job_id, "claim_id": claim_id, "status_url": status_url, "render_url": render_url,
             "filename": render_url.rsplit("/", 1)[-1]}
 
 
 def validate_binding(binding):
     job_id = binding["job_id"]
     filename = binding["filename"]
-    if (not isinstance(job_id, str) or not re.fullmatch(JOB, job_id)
+    claim_id = binding.get("claim_id")
+    if (not isinstance(claim_id, str) or not re.fullmatch(CLAIM, claim_id)
+            or not isinstance(job_id, str) or not re.fullmatch(JOB, job_id)
             or not isinstance(filename, str)
             or not re.fullmatch(re.escape("managed-v1-" + job_id) + r"-[a-f0-9]{32}\.mp4", filename)
             or binding["status_url"] != BASE + "/status/" + job_id
@@ -83,8 +86,56 @@ def read_status(binding):
     return data
 
 
-def read_media(binding):
+def read_terminal_proof(binding, expected_status):
+    """Read the immutable journal projection for the exact canonical claim."""
     validate_binding(binding)
+    if expected_status not in ("completed", "failed"):
+        raise ValueError("Expected terminal renderer status required")
+    from quality_agent.housekeeping_config import selected_photo_admission_token
+    token = selected_photo_admission_token()
+    if not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise RuntimeError("Terminal proof credential unavailable")
+    with requests.Session() as session:
+        session.trust_env = False
+        response = session.get(
+            BASE + "/internal/terminal-proof/" + binding["job_id"],
+            headers={"Authorization": "Bearer " + token,
+                     "X-Studio-Render-Claim": binding["claim_id"]},
+            timeout=(5, 30), allow_redirects=False,
+        )
+        if response.status_code != 200:
+            raise RuntimeError("Durable terminal proof unavailable")
+        proof = response.json()
+    return validate_terminal_proof(binding, proof, expected_status)
+
+
+def validate_terminal_proof(binding, proof, expected_status):
+    validate_binding(binding)
+    if (expected_status not in ("completed", "failed")
+            or not isinstance(proof, dict)
+            or set(proof) != {"ok", "schema", "claim_id", "job_id", "filename", "status", "artifact"}
+            or proof.get("ok") is not True
+            or proof.get("schema") != "studio.selected-photo-terminal.1"
+            or proof.get("claim_id") != binding["claim_id"]
+            or proof.get("job_id") != binding["job_id"]
+            or proof.get("filename") != binding["filename"]
+            or proof.get("status") != expected_status):
+        raise RuntimeError("Durable terminal proof conflicts with canonical claim")
+    artifact = proof["artifact"]
+    if expected_status == "completed":
+        if (not isinstance(artifact, dict) or set(artifact) != {"sha256", "size_bytes"}
+                or not isinstance(artifact["sha256"], str)
+                or not re.fullmatch(r"[a-f0-9]{64}", artifact["sha256"])
+                or type(artifact["size_bytes"]) is not int
+                or not 1000 < artifact["size_bytes"] <= MAX_BYTES):
+            raise RuntimeError("Durable terminal artifact proof invalid")
+    elif artifact is not None:
+        raise RuntimeError("Failed terminal proof cannot contain a completed artifact")
+    return proof
+
+
+def read_media(binding, terminal_proof):
+    artifact = validate_terminal_proof(binding, terminal_proof, "completed")["artifact"]
     with requests.Session() as session:
         session.trust_env = False
         with session.get(BASE + "/out/" + binding["filename"], stream=True,
@@ -98,13 +149,19 @@ def read_media(binding):
                     or response.headers.get("Content-Type", "").lower() != "video/mp4"
                     or response.headers.get("Content-Encoding", "identity").lower() != "identity"):
                 raise RuntimeError("Keyed render artifact metadata conflicts")
-            expected = int(size)
+            expected = artifact["size_bytes"]
+            if int(size) != expected:
+                raise RuntimeError("Keyed render size differs from terminal proof")
+            digest = hashlib.sha256()
             deadline = time.monotonic() + 900
             data = io.BytesIO()
             for chunk in response.iter_content(chunk_size=1024 * 1024):
                 if data.tell() + len(chunk) > expected or time.monotonic() > deadline:
                     raise RuntimeError("Keyed render artifact exceeds bound")
+                digest.update(chunk)
                 data.write(chunk)
             if data.tell() != expected:
                 raise RuntimeError("Keyed render artifact incomplete")
+            if digest.hexdigest() != artifact["sha256"]:
+                raise RuntimeError("Keyed render checksum differs from terminal proof")
             return data.getvalue()
