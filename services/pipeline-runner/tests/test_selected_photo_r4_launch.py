@@ -115,3 +115,50 @@ def test_keyed_claim_replays_saved_payload_once(monkeypatch):
     output["fields"]["Render_Total_Frames"]=301
     assert not mod.reconcile_versioned_render(client,Renderer(),output,identity,"base")["processed"]
     assert len(attached)==1
+
+
+def test_keyed_http_is_local_no_redirects_no_proxy(monkeypatch):
+    from quality_agent import housekeeping_config
+    from render import remotion_client as mod
+    token = "a" * 64
+    claim = "10000000-0000-4000-8000-000000000001"
+    job = "job-20261206060000-12345678-" + "b" * 32
+    base = "http://127.0.0.1:3333"
+    receipt = {"accepted": True, "jobId": job,
+               "statusUrl": base + "/status/" + job,
+               "renderUrl": base + "/out/managed-v1-" + job + "-" + "c" * 32 + ".mp4"}
+    calls = []
+    monkeypatch.setattr(housekeeping_config, "selected_photo_admission_token", lambda: token)
+    class Response:
+        status_code = 200
+        def __init__(self, data):
+            self.data = data
+        def json(self):
+            return self.data
+    class Session:
+        trust_env = True
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def get(self, url, **kwargs):
+            assert not self.trust_env and kwargs["allow_redirects"] is False
+            assert url == base + "/health"
+            calls.append("health")
+            return Response({"ok": True, "selectedPhotoAdmissionV1": True})
+        def post(self, url, **kwargs):
+            assert not self.trust_env and kwargs["allow_redirects"] is False
+            assert url == base + "/render"
+            assert kwargs["headers"]["Authorization"] == "Bearer " + token
+            assert kwargs["headers"]["X-Studio-Render-Claim"] == claim
+            assert kwargs["json"] == {"fps": 30, "artifactLifecycle": 1}
+            calls.append("post")
+            return Response(receipt)
+    monkeypatch.setattr(mod.requests, "Session", Session)
+    assert not mod.RemotionClient("https://example.invalid").selected_photo_admission_ready()
+    assert calls == []
+    assert mod.RemotionClient(base).post_selected_photo_render({"fps": 30}, claim) == receipt
+    assert calls == ["health", "post"]
+    monkeypatch.setattr(housekeeping_config, "selected_photo_admission_token", lambda: None)
+    assert not mod.RemotionClient(base).selected_photo_admission_ready()
+    assert calls == ["health", "post"]
