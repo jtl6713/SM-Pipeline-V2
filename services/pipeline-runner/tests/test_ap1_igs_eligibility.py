@@ -191,3 +191,11 @@ def test_published_container_from_graph_does_not_issue_media_publish(monkeypatch
     assert client.writes[0]["Publish_Error_Stage"] == "AP1_IGS_PUBLISHED_UNVERIFIED"
     assert client.writes[0]["Publish_Retry_Eligible"] is False
     assert "Published_At" not in client.writes[0]
+
+
+def test_ap1_igs_create_lock_stamps_publish_method_automated():
+    # #4038 / 6863 — container create must stamp Automated (parity with AP1-IG).
+    from pathlib import Path
+    src = Path(__file__).resolve().parents[1].joinpath("ap1_igs", "processor.py").read_text()
+    assert '"Publish_Method": PUBLISH_METHOD' in src
+    assert "PUBLISH_METHOD," in src or "PUBLISH_METHOD" in src

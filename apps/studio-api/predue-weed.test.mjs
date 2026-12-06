@@ -286,7 +286,7 @@ test("worker lease wires weed before clock rebook and forbids provider owners", 
   const clockAt = block.indexOf("runPreDueClockRebook");
   assert.ok(weedAt > 0 && clockAt > weedAt);
   assert.doesNotMatch(block, /studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron/);
-  assert.match(w, /0\.10\.1156-predue-gallery-slides/);
+  assert.match(w, /0\.10\.1157-igs-blank-publish-method/);
 });
 
 test("carousel slide URL resolve rebuilds gallery without provider", async () => {

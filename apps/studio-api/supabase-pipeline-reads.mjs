@@ -9629,6 +9629,7 @@ const OUTPUT_SIDE_BLANK_FIELDS = {
   Asset_Selection_Next_Retry_At: "error_messages->>Asset_Selection_Next_Retry_At",
   Asset_Need_Status: "error_messages->>Asset_Need_Status",
   Publish_Status: "publish_status",
+  Publish_Method: "publish_method", // #4038/6863 blank IGS
   TikTok_Draft_Status: "tiktok_draft_status",
   FB_Publish_Status: "fb_publish_status",
   Publish_Error_Stage: "error_messages->>Publish_Error_Stage",

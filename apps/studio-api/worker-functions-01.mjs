@@ -2008,6 +2008,10 @@ export function studioPublishHandoffFields(record, options = {}) {
       fields.Publish_Asset_URL = preview;
       fields.Publish_Status = armedPublish;
     }
+    // #4038/6863 — handoff never leaves Story Publish_Method blank when auto-publishing.
+    if (!current("Publish_Method") || current("Publish_Method") === "Automated") {
+      fields.Publish_Method = "Automated";
+    }
   }
   if (platform === "Facebook" && (outputType === "Story" || mapping === "Facebook Story")) {
     if (preview.startsWith("https://media.chicagoshining.com/")) {
@@ -11615,11 +11619,17 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     // All six vertical destinations (or the one horizontal destination) are
     // preflighted and approved while Auto_Publish_Enabled=false. One Airtable
     // batch commits the release only after the entire group is staged.
+    // #4038 / 6863 — Auto_Publish_Enabled alone left Publish_Method blank on
+    // some Stories; group release must stamp Automated with the arm.
     const released = await airtableBatchUpdate(env, env.AIRTABLE_OUTPUT_TABLE_ID,
-      outputs.map((row) => ({ id: row.id, fields: { Auto_Publish_Enabled: true } })));
+      outputs.map((row) => ({ id: row.id, fields: {
+        Auto_Publish_Enabled: true,
+        Publish_Method: "Automated",
+      } })));
     if (released.length !== outputs.length
       || outputs.some((row) => !released.some((saved) => saved.id === row.id
-        && f(saved, "Auto_Publish_Enabled") === true))) {
+        && f(saved, "Auto_Publish_Enabled") === true
+        && String(f(saved, "Publish_Method") || "").trim() === "Automated"))) {
       return { waiting: "publish_now_preflight", reason: "group_release_readback_failed",
         production_request_id: requestId, expected: outputs.length, actual: released.length };
     }

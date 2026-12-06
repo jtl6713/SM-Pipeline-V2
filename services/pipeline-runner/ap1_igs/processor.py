@@ -12,6 +12,7 @@ from ap1_igs.constants import (
     MAKE_SCENARIO_ID,
     MAKE_SCENARIO_NAME,
     PUBLISH_LOCKED_BY,
+    PUBLISH_METHOD,
     PUBLISH_STATUS_FAILED,
     REPLACE_CLEANUP_STATE,
     STORY_STATUS_FAILED,
@@ -108,6 +109,7 @@ def process_request(
         PLATFORM_OUTPUTS_TABLE,
         output["id"],
         {
+            "Publish_Method": PUBLISH_METHOD,  # #4038/6863 never leave blank
             "IG_Story_Status": STORY_STATUS_PUBLISHING,
             "IG_Story_Asset_URL": story_asset_url(output),
             "IG_Story_Last_Attempt_At": now,
