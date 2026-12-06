@@ -57,7 +57,7 @@ jobs:
           $id='reclxMtQxJEyk0kyO'
           $slides=@(Invoke-RestMethod ($sb+'/rest/v1/carousel_slides?airtable_record_id=in.(recHZBmCAuiFR8MJH,rec1CMo7we2lNWZc2,recLkMYZUZ5M9VcLD)&select=airtable_record_id,current_order,fields&order=current_order.asc') -Headers $hr -TimeoutSec 30)
           $clips=@(); $i=1
-          foreach($s in ($slides|Sort-Object { [int]($_.fields.'Slide Number') })){
+          foreach($s in ($slides|Sort-Object {[int]$_.current_order})){
             $url=[string]($s.fields.'Asset_4x5_Public_URL'); if(-not $url){$url=[string]($s.fields.'Final Image URL')}
             if(-not $url){continue}
             $clips += @{order=$i; url=$url; src=$url; slide_id=$s.airtable_record_id}
