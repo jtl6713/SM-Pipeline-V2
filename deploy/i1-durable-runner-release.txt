@@ -204,3 +204,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-12-06: Redeploy pipeline-runner 2026-12-06-po-output-exact-find-v3 — stop concurrent stamp-wait shell during Deploy sync; log sync failures; APC continue after successful deploy only.
 
 2026-12-06: Deploy-only cutover pipeline-runner 2026-12-06-po-output-exact-find-v4 — no concurrent Ops shell workflows on this push; unblocks tip 1076 AP2C after PO_Output_ID exact match.
+
+2026-12-06: Deploy pipeline-runner Chicago TikTok fingerprint secret preference — prefer R2_UPLOAD_WORKER_SECRET when TIKTOK_PIPELINE_SECRET drifted from city PIPELINE_SECRET_SHA256 (pairs with chicagoshining-tiktok-auth v5.2). No provider publish during deploy.
