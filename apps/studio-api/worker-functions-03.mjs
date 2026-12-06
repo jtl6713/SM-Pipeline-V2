@@ -1085,7 +1085,8 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     let media = await airtableFetch(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, mediaId);
     // Check the library policy BEFORE calling the provenance-aware watermark
     // runner. A disqualified image must never be fed to that service.
-    if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality })) {
+    if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard }) &&
+        (!allowLowQuality || ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true }))) {
       blockedAssetIds.push(mediaId);
       continue;
     }
@@ -1108,7 +1109,9 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
       blockedAssetIds.push(mediaId);
       continue;
     }
-    const reject = ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality });
+    const reject = allowLowQuality
+      ? ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true })
+      : ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard });
     if (reject) {
       blockedAssetIds.push(mediaId);
       continue;
