@@ -189,25 +189,31 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   if (present(lockBy) && (lockAt === null || nowMs - lockAt < 15 * 60000)) return block("active_publish_lock");
 
   const platform = str(read("Platform", "platform"));
+  const outputType = str(read("Platform_Output_Type", "platform_output_type"));
   const dueAt = time(read("Scheduled_Post_Date", "scheduled_post_date"));
   if (dueAt === null) return block("schedule_required");
   if (dueAt > nowMs + (platform === "TikTok" ? 15 * 60000 : 0) && !(allowTikTokCatchup===true&&historicalRecovered&&historicalTikTokCatchupScope(row,nowMs))) return block("future_schedule");
-  // A manual fallback or a provider error is NOT an initial ready state.
+  // Stage checks are platform-scoped. Soft cross-contamination in the error_messages
+  // bag (IG_Story_* on a YouTube Short, FB_Slideshow on a Story, etc.) must not
+  // park healthy Past Due tips forever after calendar MAE / soft scrub arms.
   const fb = str(read("FB_Publish_Status", "fb_publish_status"));
-  if (fb && fb !== "Ready for Assets") return block("facebook_stage_not_fresh");
+  if (platform === "Facebook" && fb && fb !== "Ready for Assets") return block("facebook_stage_not_fresh");
   const story = str(read("IG_Story_Status", "ig_story_status"));
-  if (story && !["Not Needed", "Ready"].includes(story)) return block("instagram_story_stage_not_fresh");
+  if (outputType === "Instagram Story" && story && !["Not Needed", "Ready"].includes(story))
+    return block("instagram_story_stage_not_fresh");
   const carousel = str(read("IG_Carousel_Status", "ig_carousel_status"));
-  if (carousel && !["Not Selected", "Ready for Asset Prep"].includes(carousel)) return block("carousel_stage_requires_continuation");
+  if (outputType === "Instagram Carousel" && carousel && !["Not Selected", "Ready for Asset Prep"].includes(carousel))
+    return block("carousel_stage_requires_continuation");
   const tiktok = str(read("TikTok_Draft_Status", "tiktok_draft_status"));
-  if (tiktok && !["Not Selected", "Ready for Assets", "Waiting for Schedule"].includes(tiktok)) return block("tiktok_stage_requires_continuation");
+  if (platform === "TikTok" && tiktok && !["Not Selected", "Ready for Assets", "Waiting for Schedule"].includes(tiktok))
+    return block("tiktok_stage_requires_continuation");
   const fbSlide = str(read("FB_Slideshow_Status", "fb_slideshow_status"));
   // An archived Video Ready Reel is local preparation, not a provider attempt.
   // Require the exact restored, audited approved media and original hold proof.
   const archive=read("Studio_Archived_Hold_Evidence_3096","studio_archived_hold_evidence_3096");
   const asset=str(read("Publish_Asset_URL","publish_asset_url"));
   const archivedReelReady=fbSlide==="Video Ready" && platform==="Facebook" &&
-    str(read("Platform_Output_Type","platform_output_type"))==="Facebook Reel" &&
+    outputType==="Facebook Reel" &&
     originalProof && (planningOriginalHold || receiptValid) &&
     archive?.version==="issue-3096-archive-hold-v1" &&
     archive.output_record_id===row.id && archive.platform==="Facebook" && archive.output_type==="Facebook Reel" &&
@@ -217,11 +223,13 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
     archive.approved_caption===read("Output_Caption","output_caption") &&
     asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url")) &&
     /^https:\/\/media\.chicagoshining\.com\/studio\/previews\/rec[A-Za-z0-9]{14}\/(?:current\.mp4|jobs\/job-[A-Za-z0-9-]+\.mp4)$/.test(asset);
-  if (fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide) && !archivedReelReady && !(historicalRecovered&&fbSlide==="Video Ready"&&platform==="Facebook"&&asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url")))) return block("facebook_slideshow_stage_not_fresh");
+  if (outputType === "Facebook Reel" && fbSlide && !["Not Required", "Ready to Render"].includes(fbSlide)
+    && !archivedReelReady
+    && !(historicalRecovered&&fbSlide==="Video Ready"&&platform==="Facebook"&&asset===str(read("FB_Slideshow_Public_URL","fb_slideshow_public_url"))))
+    return block("facebook_slideshow_stage_not_fresh");
 
   // A fresh record can still be incomplete. Never start a provider upload
   // merely because it is marked Ready to Publish.
-  const outputType = str(read("Platform_Output_Type", "platform_output_type"));
   const final = present(read("Final_File_URL", "final_file_url")) || present(read("Publish_Asset_URL", "publish_asset_url"));
   const imageCount = Number(read("Image_Count", "image_count") || 0);
   const readyCount = Number(read("Assets_Ready_Count", "assets_ready_count") || 0);

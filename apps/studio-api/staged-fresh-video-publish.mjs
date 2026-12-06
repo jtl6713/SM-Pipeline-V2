@@ -41,10 +41,17 @@ function pastDueNeedsFixThenPublish(entry,nowMs){
     "IG_Story_Container_ID","IG_Story_Post_ID","Platform_Media_ID","FB_Slideshow_Attempt_Count","FB_Slideshow_Error_Message",
     "IG_Carousel_Error_Stage","IG_Carousel_Error_Message"];
   if(softKeys.some(soft))return true;
-  const story=String(f.IG_Story_Status||bag.IG_Story_Status||"").trim();
-  if(story&&!["Not Needed","Ready"].includes(story))return true;
-  const slide=String(f.FB_Slideshow_Status||bag.FB_Slideshow_Status||"").trim();
-  if(slide&&!["Not Required","Ready to Render"].includes(slide))return true;
+  const type=String(entry?.row?.platform_output_type||f.Platform_Output_Type||"");
+  // Only the owning output type's stage can force a soft heal — cross-platform
+  // bag leftovers must not keep thrashing calendar MAE after 1129.
+  if(type==="Instagram Story"){
+    const story=String(f.IG_Story_Status||bag.IG_Story_Status||"").trim();
+    if(story&&!["Not Needed","Ready"].includes(story))return true;
+  }
+  if(type==="Facebook Reel"){
+    const slide=String(f.FB_Slideshow_Status||bag.FB_Slideshow_Status||"").trim();
+    if(slide&&!["Not Required","Ready to Render"].includes(slide))return true;
+  }
   return false;
 }
 async function claim(bucket,key,receipt){

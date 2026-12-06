@@ -1596,7 +1596,10 @@ export async function studioReconcileInstagramCarousels(env, options = {}) {
     {
       stage: "ap0c",
       pulse: studioPulseAp0c,
-      formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Carousel",{Review_Status}="Approved",{Output_Status}="Approved for Publishing",{Publish_Status}="Ready to Publish",{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Platform_Post_ID}="",IS_BEFORE({Scheduled_Post_Date},NOW()),OR({IG_Carousel_Status}="Ready for Asset Prep",AND({IG_Carousel_Status}="Retry Pending",{Publish_Retry_Eligible}=1)))',
+      // Ready to Schedule Past Due tips must enter AP0C too — calendar MAE used to
+      // reset galleries to Ready to Schedule while this formula required Ready to
+      // Publish, permanently stranding Chicago 1076-class Home Past Due carousels.
+      formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Carousel",{Review_Status}="Approved",{Output_Status}="Approved for Publishing",OR({Publish_Status}="Ready to Publish",{Publish_Status}="Ready to Schedule"),{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Platform_Post_ID}="",IS_BEFORE({Scheduled_Post_Date},NOW()),OR({IG_Carousel_Status}="Ready for Asset Prep",AND({IG_Carousel_Status}="Retry Pending",{Publish_Retry_Eligible}=1)))',
     },
     {
       stage: "ap1c",
