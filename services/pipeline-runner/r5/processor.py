@@ -434,26 +434,46 @@ def process_one_output(
             proof = json.loads(media_receipt[RECEIPT_FIELD])
             proof.update(preview_url=preview_url, drive_file_id=file_id)
             media_receipt[RECEIPT_FIELD] = json.dumps(proof, separators=(",", ":"))
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            output["id"],
-            {
-                "Final_File_Error_Message": "",
-                "Remotion_Error_Message": "",
-                "Final_File_ID": file_id,
-                "Output_Status": output_status_after_successful_render(current),
-                "Final_File_Storage_Status": "Uploaded",
-                "Output_URL": drive_link,
-                "Final_File_URL": drive_link,
-                "Studio_Preview_URL": preview_url,
-                "Studio_Preview_R2_Key": preview_key,
-                "Studio_Preview_Updated_At": completed_at,
-                "Render_Status": "Rendered",
-                **media_receipt,
-                **review_fields_after_successful_render(current),
-            },
-        )
+        if expected_selected_identity is not None:
+            from studio_produce.selected_photo_finalization import commit_selected_photo_finalization
+            from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+            try:
+                commit_selected_photo_finalization(
+                    client, current, expected_selected_identity,
+                    job_id=job_id, status_url=expected_status_url,
+                    file_id=file_id, preview_url=preview_url, preview_key=preview_key,
+                    media_proof=json.loads(media_receipt.get(RECEIPT_FIELD) or "{}"),
+                )
+            except Exception as exc:
+                # An ambiguous RPC may have committed. Preserve the remote
+                # artifact and let the next exact read reconcile it. No
+                # unfenced error write or destructive compensation.
+                return {"processed": False, "reason": "selected_photo_finalization_unverified",
+                        "error": str(exc), "drive_file_id": file_id,
+                        "orphan_preview_key": preview_key, **preview}
+        else:
+            client.update_record(
+                PLATFORM_OUTPUTS_TABLE,
+                output["id"],
+                {
+                    "Final_File_Error_Message": "",
+                    "Remotion_Error_Message": "",
+                    "Final_File_ID": file_id,
+                    "Output_Status": output_status_after_successful_render(current),
+                    "Final_File_Storage_Status": "Uploaded",
+                    "Output_URL": drive_link,
+                    "Final_File_URL": drive_link,
+                    "Studio_Preview_URL": preview_url,
+                    "Studio_Preview_R2_Key": preview_key,
+                    "Studio_Preview_Updated_At": completed_at,
+                    "Render_Status": "Rendered",
+                    **media_receipt,
+                    **review_fields_after_successful_render(current),
+                },
+            )
+    
 
+        # Read back both finalization paths. Legacy compensation is retained.
         # Airtable does not expose compare-and-swap updates. Re-read after the
         # final artifact write so a creative edit/new R4 job that won the tiny
         # check/write race cannot be left pointing at this stale render. The
@@ -466,6 +486,10 @@ def process_one_output(
             expected_selected_identity=expected_selected_identity,
         )
         if post_write_stale:
+            if expected_selected_identity is not None:
+                return {"processed": False, "reason": "selected_photo_finalization_readback_changed",
+                        "error": post_write_stale, "drive_file_id": file_id,
+                        "orphan_preview_key": preview_key, **preview}
             cleanup = stale_finalization_cleanup_fields(
                 committed,
                 expected_job_id=expected_job_id,
@@ -545,6 +569,16 @@ def process_one_output(
         same_job = field_str(current, "Remotion_Job_ID") == job_id
         if existing_url and "404" in message.lower() and same_job:
             from render.media_quality import committed_render_receipt_matches
+            if expected_selected_identity is not None:
+                # A saved URL is not a new authorization to advance review.
+                # Only an already committed, exact artifact is a success.
+                if (field_str(current,"Render_Status") == "Rendered"
+                        and committed_render_receipt_matches(current,job_id=job_id)):
+                    return {"processed": True,"route":"complete",
+                            "drive_file_id":field_str(current,"Final_File_ID"),
+                            "studio_preview_url":field_str(current,"Studio_Preview_URL"),**preview}
+                return {"processed":False,"reason":"selected_photo_finalization_requires_reconciliation",
+                        "error":message,**preview}
             if not committed_render_receipt_matches(current, job_id=job_id):
                 # An old URL is not evidence that the current render passed QA.
                 # Do not turn an unavailable new render into a reviewable item.
