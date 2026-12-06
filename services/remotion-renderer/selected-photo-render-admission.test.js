@@ -4,6 +4,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
+const crypto=require('node:crypto');
+const receiptFile=(dir,claim)=>path.join(dir,'selected-photo-render-admission-v1',crypto.createHash('sha256').update(claim,'utf8').digest('hex')+'.json');
 const {createAdmissionLedger}=require('./selected-photo-render-admission');
 const claim='10000000-0000-4000-8000-000000000001';
 const jobId='job-20261206060000-12345678-'+ 'a'.repeat(32);
@@ -27,7 +29,7 @@ test('restart retains claim; absent job is uncertain, never new admission',t=>{
 test('corrupted receipt and invalid claim fail closed',t=>{
  const dir=root(t),ledger=createAdmissionLedger(dir);
  ledger.reserve(claim,{},job);
- fs.writeFileSync(path.join(dir,'selected-photo-render-admission-v1',claim+'.json'),'{');
+ fs.writeFileSync(receiptFile(dir,claim),'{');
  assert.throws(()=>ledger.replay(claim,{},new Map()));
  assert.throws(()=>ledger.reserve('../escape',{},job),/invalid_render_claim/);
 });
@@ -38,4 +40,27 @@ test('server reserves before acceptance and retains protected deployment data',(
  assert.ok(route.indexOf('renderAdmissionLedger.reserve')<route.indexOf('jobs.set(jobId, job)'));
  assert.match(route,/authorizeDrain\(req.headers.authorization, process.env.REMOTION_ADMISSION_TOKEN\)/);
  assert.match(source,/selectedPhotoAdmissionV1: true/);
+});
+
+test('claims are identities, not caller-chosen paths',t=>{
+ const dir=root(t),ledger=createAdmissionLedger(dir);
+ for(const bad of ['../escape','..\\escape','C:\\temp\\file',claim+'\n',claim+':stream',claim+'/other',null,{},[claim]]){
+  assert.throws(()=>ledger.read(bad),/invalid_render_claim/);
+  assert.throws(()=>ledger.reserve(bad,{},job),/invalid_render_claim/);
+ }
+ assert.equal(ledger.reserve(claim,{},job).created,true);
+ const files=fs.readdirSync(path.join(dir,'selected-photo-render-admission-v1'));
+ assert.deepEqual(files,[path.basename(receiptFile(dir,claim))]);
+ assert.match(files[0],/^[a-f0-9]{64}\.json$/);
+});
+test('existing hardlinked receipt is rejected, never overwritten',t=>{
+ const dir=root(t),ledger=createAdmissionLedger(dir);
+ ledger.reserve(claim,{},job);
+ const file=receiptFile(dir,claim);
+ const alias=path.join(dir,'other.json');
+ fs.linkSync(file,alias);
+ const before=fs.readFileSync(alias);
+ assert.throws(()=>ledger.read(claim),/render_claim_receipt_unverified/);
+ assert.throws(()=>ledger.reserve(claim,{},job),/render_claim_receipt_unverified/);
+ assert.deepEqual(fs.readFileSync(alias),before);
 });
