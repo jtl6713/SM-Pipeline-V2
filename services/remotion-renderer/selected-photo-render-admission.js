@@ -40,15 +40,15 @@ function createAdmissionLedger(root) {
         try { stat=fs.lstatSync(file); } catch(e) { if(e.code==='ENOENT') return null; throw e; }
         if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink!==1 || stat.size<1 || stat.size>4096 || !equalPath(fs.realpathSync(file),path.resolve(file))) throw Error('render_claim_receipt_unverified');
         const receipt=JSON.parse(fs.readFileSync(file,'utf8'));
-        if(receipt.schema!==1 || receipt.claim!==claim || !/^[a-f0-9]{64}$/.test(receipt.digest||'')
+        if(receipt.schema!==1 || (receipt.recoveryProtocol!==undefined&&receipt.recoveryProtocol!==1) || receipt.claim!==claim || !/^[a-f0-9]{64}$/.test(receipt.digest||'')
             || !JOB.test(receipt.jobId||'') || !FILE.test(receipt.filename||'')
             || !receipt.filename.startsWith('managed-v1-'+receipt.jobId+'-')) throw Error('render_claim_receipt_invalid');
         return receipt;
     }
-    function reserve(claim,body,job) {
+    function reserve(claim,body,job,{recoveryProtocol}={}) {
         const hash=digest(body);
         if(!JOB.test(job.jobId)||!FILE.test(job.filename)||!job.filename.startsWith('managed-v1-'+job.jobId+'-')) throw Error('invalid_managed_render_receipt');
-        const receipt={schema:1,claim,digest:hash,jobId:job.jobId,filename:job.filename};
+        const receipt={schema:1,claim,digest:hash,jobId:job.jobId,filename:job.filename,...(recoveryProtocol===1?{recoveryProtocol:1}:{})};
         const file=filename(claim);
         if (!file.startsWith(prefix)) throw Error('render_claim_path_unverified');
         let fd;
