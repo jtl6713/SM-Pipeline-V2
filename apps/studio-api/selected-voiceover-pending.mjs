@@ -11,11 +11,12 @@ const email = a => String(a?.email || "").trim().toLowerCase();
 const scope = row => "idea_candidates?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id) + "&content_profile_id=eq." + encodeURIComponent(row.content_profile_id);
 export function selectedVoIntentMatches(p, authorization, ids, ideaId, profileId) {
   return p?.schema === "studio.selected-vo.pending.1" && p.status === "queued" && UUID.test(String(p.id || "")) &&
+    (p.selection_revision === undefined || p.selection_revision === p.id) &&
     ID.test(actor(authorization)) && ID.test(org(authorization)) && p.actor_id === actor(authorization) && p.organization_id === org(authorization) &&
     p.actor_email === email(authorization) && p.idea_id === ideaId && p.profile_id === profileId &&
     Array.isArray(p.selected_ids) && p.selected_ids.length === ids.length && p.selected_ids.every((id,i)=>id===ids[i]);
 }
-export function buildSelectedVoIntent({idea, authorization, ids, profileId, id, now}) {
+export function buildSelectedVoIntent({idea, authorization, ids, profileId, id, now, orderedSelection = true}) {
   if (!selectedVoCandidate(idea.fields) || !ID.test(idea.id) || !ID.test(profileId) || !UUID.test(id) ||
       !authorization.authorized || !authorization.permissions?.ideas_promote || !authorization.permissions?.production_configure ||
       !ID.test(actor(authorization)) || !ID.test(org(authorization)) || !email(authorization))
@@ -23,7 +24,7 @@ export function buildSelectedVoIntent({idea, authorization, ids, profileId, id, 
   const exact = exactSelectedVoIds(idea.fields, ids);
   return {schema:"studio.selected-vo.pending.1",id,status:"queued",idea_id:idea.id,profile_id:profileId,
     actor_id:actor(authorization),organization_id:org(authorization),actor_email:email(authorization),
-    selected_ids:exact,queued_at:now,attempts:0,reason:"awaiting_capacity"};
+    selected_ids:exact, ...(orderedSelection ? {selection_revision:id} : {}), queued_at:now,attempts:0,reason:"awaiting_capacity"};
 }
 export async function writeSelectedVoIntent(env, rest, row, next) {
   if (!row.updated_at || !row.payload) throw fail("Idea revision is unavailable; reopen Manage.");
@@ -34,7 +35,7 @@ export async function writeSelectedVoIntent(env, rest, row, next) {
   if (!Array.isArray(saved) || saved.length!==1 || saved[0].airtable_record_id!==row.airtable_record_id ||
       saved[0].content_profile_id!==row.content_profile_id || saved[0].status!==row.status ||
       saved[0].production_mode!==row.production_mode || saved[0].production_source!==row.production_source ||
-      !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts"].some(key=>actual[key]!==next[key]) ||
+      !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision"].some(key=>actual[key]!==next[key]) ||
       (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
       !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
       actual.selected_ids.some((id,i)=>id!==next.selected_ids[i]))
