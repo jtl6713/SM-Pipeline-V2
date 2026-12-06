@@ -1055,6 +1055,14 @@ def finished_source_package(
     # Preserve the legacy non-Home Story teaser behavior.
     notes = str(field(request, "Production_Notes") or "").lower()
     az = "origin=az-finished-video" in notes or ("az-auto-queue=1" in notes and "ez-input=finished-video" in notes)
+    if kind == "finished-video" and az:
+        measured = source_duration_seconds(masters[0], default_duration=0)
+        if measured and measured > 0:
+            effective["video_duration_seconds"] = measured
+        effective["voiceover_mode"] = "No"
+        effective["background_music_mode"] = "No"
+        effective["voiceover_duration_seconds"] = 0
+        effective["voiceover_tail_seconds"] = 0
     if kind == "finished-video" and story and not az:
         master = masters[0]
         url = _public_master_url(master)
