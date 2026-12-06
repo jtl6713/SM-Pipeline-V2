@@ -26,10 +26,15 @@ test("an ambiguous prior dispatch is verification work, never another upload", (
     const row = fresh(); row.fields[key] = 1;
     assert.equal(check(row).reason, "previous_attempt_requires_provider_reconciliation");
   }
-  for (const key of ["Last_Publish_Attempt_At", "Publish_Started_At", "Studio_Publish_Dispatch_At",
-    "Platform_Media_ID", "Platform_Post_ID", "Instagram_Reel_Container_ID"]) {
+  // Soft leftover timestamps with zero counters no longer park Past Due (NYC 7851).
+  for (const key of ["Last_Publish_Attempt_At", "Publish_Started_At"]) {
     const row = fresh(); row.fields[key] = "prior-identity-or-time";
-    assert.equal(check(row).reason, "prior_provider_or_dispatch_identity");
+    assert.deepEqual(check(row), { eligible: true, reason: "fresh_approved_due_unattempted" }, key);
+  }
+  for (const key of ["Studio_Publish_Dispatch_At", "Platform_Media_ID", "Platform_Post_ID",
+    "Instagram_Reel_Container_ID"]) {
+    const row = fresh(); row.fields[key] = "prior-identity-or-time";
+    assert.equal(check(row).reason, "prior_provider_or_dispatch_identity", key);
   }
   // Owning-type remotes still block; cross-platform leftovers do not.
   const story = fresh();
@@ -114,6 +119,27 @@ test("#4038 cross-platform soft stage keys do not block a healthy Reel/Short", (
   reel.fields.IG_Story_Attempt_Count = 1;
   reel.fields.YouTube_Response_JSON = { error: "stale" };
   assert.deepEqual(check(reel), { eligible: true, reason: "fresh_approved_due_unattempted" });
+  // Chicago 3519: Slideshow Video Ready column with Ready to Render is local prep.
+  reel.fields.FB_Publish_Status = "Slideshow Video Ready";
+  assert.deepEqual(check(reel), { eligible: true, reason: "fresh_approved_due_unattempted" });
+  // Chicago 2885: YT0 prep-only JSON is not a provider create.
+  const longform = fresh();
+  longform.fields.Platform = "YouTube";
+  longform.fields.Platform_Output_Type = "YouTube Longform";
+  longform.fields.YouTube_Upload_Status = "Ready";
+  longform.fields.YouTube_Response_JSON = JSON.stringify({
+    prepared_by: "YT0", prepared_at: "2026-10-13T14:02:52Z",
+    source_url: "https://drive.google.com/file/d/x/view",
+  });
+  assert.deepEqual(check(longform), { eligible: true, reason: "fresh_approved_due_unattempted" });
+  // NYC 7851: stale attempt timestamps with zero counters are soft scratch.
+  const nyc = fresh();
+  nyc.fields.Platform = "YouTube";
+  nyc.fields.Platform_Output_Type = "YouTube Short";
+  nyc.fields.YouTube_Upload_Status = "Ready";
+  nyc.fields.Last_Publish_Attempt_At = "2026-10-20T17:19:55.000Z";
+  nyc.fields.Publish_Started_At = "2026-10-20T17:19:55.000Z";
+  assert.deepEqual(check(nyc), { eligible: true, reason: "fresh_approved_due_unattempted" });
 });
 
 test("due Ready to Schedule records share the same fenced first-publish admission", () => {

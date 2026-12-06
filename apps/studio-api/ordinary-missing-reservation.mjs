@@ -668,11 +668,16 @@ async function bookNextSlot(env, entry, lane, {
             Publish_Error_Stage: "",
             Publish_Error_Message: "",
             Publish_Attempt_Count: 0,
+            Publish_Started_At: "",
+            Last_Publish_Attempt_At: "",
+            FB_Publish_Status: "Ready for Assets",
             FB_Photo_IDs_JSON: "",
             FB_Photo_Count: 0,
             FB_Last_Checked_At: "",
             FB_Slideshow_Attempt_Count: 0,
             FB_Slideshow_Error_Message: "",
+            // YT0 prep-only JSON is not a provider create — clear so Longform admits.
+            YouTube_Response_JSON: "",
             // Fresh FBS3 admission requires Ready to Render / Not Required — not a stale Video Ready without Meta id.
             ...(row.platform_output_type === "Facebook Reel" && !present(bagOf(entry).FB_Slideshow_Meta_Video_ID)
               && !present(entry?.record?.fields?.FB_Slideshow_Meta_Video_ID)
@@ -714,6 +719,9 @@ async function bookNextSlot(env, entry, lane, {
           ...(row.platform === "YouTube" ? { youtube_scheduled_publish_at: plan.selectedIso } : {}),
           ...(resetPublishStatus ? { publish_status: resetStatusValue } : {}),
           ...(clearStaleHold ? { publish_hold_reason: null, publish_hold_set_at: null } : {}),
+          // Column-level FB stage (not just bag) blocked Chicago 3519 assessFresh.
+          ...(clearStaleRemotes && row.platform === "Facebook"
+            ? { fb_publish_status: "Ready for Assets" } : {}),
         };
         const holdCas = clearStaleHold
           ? "&publish_hold_released_at=not.is.null&publish_hold_reason=eq." + encodeURIComponent(String(row.publish_hold_reason || ""))

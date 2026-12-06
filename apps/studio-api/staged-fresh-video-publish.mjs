@@ -37,6 +37,7 @@ function pastDueNeedsFixThenPublish(entry,nowMs){
   };
   const softKeys=["Publish_Attempt_Count","Studio_Publish_Dispatch_Count","Studio_Publish_Dispatch_Note","Studio_Publish_Dispatch_At",
     "Publish_Error_Stage","Publish_Error_Message","Publish_Locked_By","Publish_Locked_At",
+    "Publish_Started_At","Last_Publish_Attempt_At",
     "IG_Story_Attempt_Count","IG_Story_Response_JSON","IG_Story_Locked_By","IG_Story_Locked_At",
     "IG_Story_Container_ID","IG_Story_Post_ID","Platform_Media_ID","FB_Slideshow_Attempt_Count","FB_Slideshow_Error_Message",
     "IG_Carousel_Error_Stage","IG_Carousel_Error_Message"];
@@ -51,6 +52,12 @@ function pastDueNeedsFixThenPublish(entry,nowMs){
   if(type==="Facebook Reel"){
     const slide=String(f.FB_Slideshow_Status||bag.FB_Slideshow_Status||"").trim();
     if(slide&&!["Not Required","Ready to Render"].includes(slide))return true;
+    const fbPub=String(f.FB_Publish_Status||bag.FB_Publish_Status||entry?.row?.fb_publish_status||"").trim();
+    if(fbPub&&fbPub!=="Ready for Assets")return true;
+  }
+  if(type==="YouTube Longform"||type==="YouTube Short"){
+    const yt=f.YouTube_Response_JSON??bag.YouTube_Response_JSON;
+    if(yt!=null&&String(yt).trim()!==""&&String(yt).trim()!=="{}")return true;
   }
   return false;
 }

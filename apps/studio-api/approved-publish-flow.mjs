@@ -176,7 +176,20 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
     responseNames.push("IG_Carousel_Parent_Response_JSON", "IG_Carousel_Publish_Response_JSON");
   }
   if (platform === "TikTok") responseNames.push("TikTok_Draft_Response_JSON");
-  if (platform === "YouTube" && !(auditedYt0)) responseNames.push("YouTube_Response_JSON");
+  // YT0 prep-only JSON ({prepared_by,prepared_at,source_url}) is local packaging,
+  // not a provider create — Chicago 2885 sat attempt=0 forever on this alone.
+  const yt0PrepOnly = (raw) => {
+    let v = raw;
+    if (typeof v === "string") {
+      try { v = JSON.parse(v); } catch { return false; }
+    }
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    return v.prepared_by === "YT0"
+      && Object.keys(v).every((k) => ["prepared_by", "prepared_at", "source_url"].includes(k));
+  };
+  if (platform === "YouTube" && !(auditedYt0) && !yt0PrepOnly(read("YouTube_Response_JSON", "youtube_response_json"))) {
+    responseNames.push("YouTube_Response_JSON");
+  }
   if (responseNames.some(name => responsePresent(read(name, name.toLowerCase()))))
     return block("prior_provider_or_dispatch_identity");
   const identityNames = [
@@ -193,10 +206,14 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   }
   if (outputType === "Facebook Reel") identityNames.push("FB_Slideshow_Meta_Video_ID");
   if (platform === "TikTok") identityNames.push("TikTok_Draft_Publish_ID");
+  // Zero general counters + no remotes: leftover attempt timestamps are soft
+  // scratch (NYC 7851), not permission to forbid the first create.
+  const virginCounters = providerAttempts === 0 && dispatchCount === 0;
   for (const name of identityNames) {
     if(historicalRecovered&&["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"].includes(name))continue;
     if (name === "Studio_Publish_Dispatch_At" && auditedEarlyHold) continue;
     if (auditedYt0 && ["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At"].includes(name)) continue;
+    if (virginCounters && ["Publish_Started_At", "Last_Publish_Attempt_At"].includes(name)) continue;
     if (present(read(name, name.toLowerCase()))) return block("prior_provider_or_dispatch_identity");
   }
   // Publish_Retry_Eligible=false forbids another attempt, not the first-ever
@@ -214,8 +231,16 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   // Stage checks are platform-scoped. Soft cross-contamination in the error_messages
   // bag (IG_Story_* on a YouTube Short, FB_Slideshow on a Story, etc.) must not
   // park healthy Past Due tips forever after calendar MAE / soft scrub arms.
+  const fbSlide = str(read("FB_Slideshow_Status", "fb_slideshow_status"));
   const fb = str(read("FB_Publish_Status", "fb_publish_status"));
-  if (platform === "Facebook" && fb && fb !== "Ready for Assets") return block("facebook_stage_not_fresh");
+  // Slideshow Video Ready is local Remotion/FBS prep, not a Graph publish.
+  // Chicago 3519 was parked at attempt=0 solely on this column while
+  // FB_Slideshow_Status stayed Ready to Render with zero remotes.
+  const fbSlideshowPrepOnly = outputType === "Facebook Reel" && fb === "Slideshow Video Ready"
+    && (!fbSlide || ["Not Required", "Ready to Render"].includes(fbSlide));
+  if (platform === "Facebook" && fb && fb !== "Ready for Assets" && !fbSlideshowPrepOnly) {
+    return block("facebook_stage_not_fresh");
+  }
   const story = str(read("IG_Story_Status", "ig_story_status"));
   if (outputType === "Instagram Story" && story && !["Not Needed", "Ready"].includes(story))
     return block("instagram_story_stage_not_fresh");
@@ -225,7 +250,6 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   const tiktok = str(read("TikTok_Draft_Status", "tiktok_draft_status"));
   if (platform === "TikTok" && tiktok && !["Not Selected", "Ready for Assets", "Waiting for Schedule"].includes(tiktok))
     return block("tiktok_stage_requires_continuation");
-  const fbSlide = str(read("FB_Slideshow_Status", "fb_slideshow_status"));
   // An archived Video Ready Reel is local preparation, not a provider attempt.
   // Require the exact restored, audited approved media and original hold proof.
   const archive=read("Studio_Archived_Hold_Evidence_3096","studio_archived_hold_evidence_3096");
