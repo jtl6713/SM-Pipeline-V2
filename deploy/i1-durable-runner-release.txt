@@ -200,3 +200,5 @@ Deploy 2026-11-15 runner 2026-11-15-zcloseout-slides-patch: Carousel Slides PATC
 2026-12-06: Deploy pipeline-runner 2026-12-06-ap1c-v2-selected-clips-stamp-v1 — V2 gallery requires selected_clips; stamp QA-IG-AP1C-NATIVE-PREFLIGHT instead of silent Assets Ready skip; accept lettered vs item4 render URL when Drive ids match; Asset_Family_Key may be Drive id.
 
 2026-12-06: Redeploy pipeline-runner 2026-12-06-po-output-exact-find-v2 — exact PO_Output_ID match (1076 vs 10760). Prior main deploy exit 1 on Ops sync; restage wait timed out on v1 stamp.
+
+2026-12-06: Redeploy pipeline-runner 2026-12-06-po-output-exact-find-v3 — stop concurrent stamp-wait shell during Deploy sync; log sync failures; APC continue after successful deploy only.
