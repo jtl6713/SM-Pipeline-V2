@@ -1,0 +1,117 @@
+# After Worker 0.10.1152: pulse exact Assets Ready tips that sat idle while the
+# AP1C desk filter returned PGRST100 (not.column.ilike inside or=()).
+name: Issue 4038 AP1C desk not-ilike tip pulse (1152)
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4038-ap1c-desk-not-ilike-pulse-1152.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4038-ap1c-desk-not-ilike-pulse-1152
+  cancel-in-progress: false
+jobs:
+  pulse-tips:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Resolve Ops token
+        id: ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+      - name: Pulse AP1C (Assets Ready) + AP2C (1076)
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $secret=E 'PIPELINE_RUNNER_SHARED_SECRET'
+          $headers=@{ 'X-Pipeline-Secret'=$secret; 'Content-Type'='application/json' }
+          $ap1c=@(
+            @{n=8128;id='recHQwaHW6hO38tct'},
+            @{n=8926;id='recBf2tlvin7GV6n3'},
+            @{n=10206;id='reccufVKM4b1JnkzR'},
+            @{n=10201;id='recdpHw8PReiOahCn'},
+            @{n=10250;id='recF9wayz8BT0uH2H'},
+            @{n=10476;id='recpU21rKHVJ6vlrH'},
+            @{n=10443;id='reclVG2udKm7v77Ip'},
+            @{n=10429;id='recTVJt0UALIwjpf2'},
+            @{n=10431;id='recUluiTOrNz0GPDX'}
+          )
+          $results=@()
+          foreach($tip in $ap1c){
+            $body=@{ output_record_id=$tip.id; extra=@{} } | ConvertTo-Json -Compress -Depth 4
+            try {
+              $r=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/stages/ap1c' -Method POST -Headers $headers -Body $body -TimeoutSec 240
+              $run=$r.details.run
+              $results += @{ n=$tip.n; id=$tip.id; stage='ap1c'; status=[string]$r.status; reason=[string]$run.reason; needs_children=[bool]$run.needs_children; children_ready=[bool]$run.children_ready; message=[string]$r.message }
+            } catch {
+              $results += @{ n=$tip.n; id=$tip.id; stage='ap1c'; status='error'; reason=[string]$_.Exception.Message }
+            }
+            Start-Sleep -Seconds 2
+          }
+          $body1076=@{ output_record_id='recsq0S1FeqDP0pZb'; extra=@{} } | ConvertTo-Json -Compress -Depth 4
+          try {
+            $r2=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/stages/ap2c' -Method POST -Headers $headers -Body $body1076 -TimeoutSec 180
+            $run2=$r2.details.run
+            $results += @{ n=1076; id='recsq0S1FeqDP0pZb'; stage='ap2c'; status=[string]$r2.status; reason=[string]$run2.reason; message=[string]$r2.message }
+          } catch {
+            $results += @{ n=1076; id='recsq0S1FeqDP0pZb'; stage='ap2c'; status='error'; reason=[string]$_.Exception.Message }
+          }
+          Write-Output ('ISSUE4038_AP1C_PULSE_1152='+(@{ok=$true;count=$results.Count;results=$results}|ConvertTo-Json -Compress -Depth 6))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 180); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 120 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          state=$(jq -r '.job.status' /tmp/status.json)
+          [[ "$state" == ok ]] || exit 3
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_AP1C_PULSE_1152=' | tail -1 | sed 's/^ISSUE4038_AP1C_PULSE_1152=//')
+          echo "$line" | jq '{ok,count,results}'

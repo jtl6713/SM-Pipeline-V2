@@ -4076,11 +4076,14 @@ export function deskHealOutputFilter(kind, options = {}) {
     // #4038 1150: sticky Graph "image_url is required" (NYC 10010) sits at the
     // oldest head and burns every AP1C pulse while NYC Home tips never move.
     // Exclude them from CREATE pulses; a separate heal refreshes slide CDNs.
-    const imageUrlSticky = `error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskLogicValue("*image_url is required*")}`;
+    // #4038 1152: PostgREST rejects `not.column.ilike` inside or=() (PGRST100
+    // "unexpected e expecting logic operator"). Use `column.not.ilike` instead.
+    // Broken form emptied the entire AP1C desk after 1150 → Home Past Due stuck.
+    const imageUrlStickyExclude = `error_messages->>IG_Carousel_Error_Message.not.ilike.${encodeDeskLogicValue("*image_url is required*")}`;
     return `${quiet}&platform=eq.Instagram&published_at=is.null&platform_post_url=is.null`
       + `&ig_carousel_status=eq.${encodeDeskFilterValue("Assets Ready")}`
       + `&scheduled_post_date=lte.now()`
-      + `&or=(error_messages->>IG_Carousel_Error_Message.is.null,error_messages->>IG_Carousel_Error_Message.eq.,not.${imageUrlSticky})`;
+      + `&or=(error_messages->>IG_Carousel_Error_Message.is.null,error_messages->>IG_Carousel_Error_Message.eq.,${imageUrlStickyExclude})`;
   }
   if (kind === "instagram_ap2c_ready") {
     return `${quiet}&platform=eq.Instagram&published_at=is.null`

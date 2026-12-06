@@ -2097,3 +2097,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1150: AP1C image_url desk exclude+heal; virgin past-due fence retry; clear stale music holds; clear bogus YT2 without job (Home Past Due 13).
 
 2026-12-06 UTC — #4038 Worker 0.10.1151: dual-write calendar MAE schedule/status to Airtable; AP1C image_url heal requires ensureSlides + 6h cooldown (stop 10010 Home rebound).
+
+2026-12-06 UTC — #4038 Worker 0.10.1152: fix AP1C desk sticky image_url exclude to column.not.ilike (PGRST100 emptied desk after 1150; Assets Ready tips never pulsed).

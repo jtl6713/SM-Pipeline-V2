@@ -61,5 +61,7 @@ test("instagram_ap1c_ready desk excludes sticky image_url errors", () => {
   const filter = deskHealOutputFilter("instagram_ap1c_ready");
   assert.match(filter, /ig_carousel_status=eq\.Assets%20Ready/);
   assert.match(filter, /image_url%20is%20required/);
-  assert.match(filter, /not\.error_messages->>IG_Carousel_Error_Message\.ilike/);
+  // PostgREST or=() requires column.not.ilike — not.column.ilike → PGRST100.
+  assert.match(filter, /error_messages->>IG_Carousel_Error_Message\.not\.ilike/);
+  assert.doesNotMatch(filter, /not\.error_messages->>IG_Carousel_Error_Message\.ilike/);
 });
