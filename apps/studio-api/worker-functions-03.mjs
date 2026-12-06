@@ -1091,6 +1091,7 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard })) {
       if (!allowLowQuality || ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true })) {
         blockedAssetIds.push(mediaId);
+        if (selectedPhotoCheckpoint) break;
         continue;
       }
     }
@@ -1122,6 +1123,7 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
       // every other watermark, Drive, or transport error.
       if (!photoMatchSkippableOverlayReview(error)) throw error;
       blockedAssetIds.push(mediaId);
+      if (selectedPhotoCheckpoint) break;
       continue;
     }
     const reject = allowLowQuality
@@ -1129,6 +1131,7 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
       : ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard });
     if (reject) {
       blockedAssetIds.push(mediaId);
+      if (selectedPhotoCheckpoint) break;
       continue;
     }
     const driveId = googleDriveFileId(media);
