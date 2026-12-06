@@ -48,6 +48,8 @@ jobs:
           echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
       - name: Speakeasy FB 6967 verify
+        id: fb6967
+        continue-on-error: true
         shell: bash
         env:
           OPS_TOKEN: ${{ steps.ops.outputs.token }}
@@ -81,6 +83,7 @@ jobs:
           echo "$line" | jq '.' || echo "$line"
           [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
       - name: Speakeasy carousel AP0C-AP4C pulse
+        id: carpulse
         shell: bash
         env:
           OPS_TOKEN: ${{ steps.ops.outputs.token }}
@@ -113,3 +116,11 @@ jobs:
           line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_CAR_PULSE=' | tail -1 | sed 's/^HOME_CAR_PULSE=//' || true)
           echo "$line" | jq '{ok,results:[.results[]|{n,stage,http,status,reason,wait,st,already,before,after}]}' || echo "$line"
           [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
+      - name: Fail if Speakeasy steps failed
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "fb6967=${{ steps.fb6967.outcome }} carousel=${{ steps.carpulse.outcome }}"
+          [[ "${{ steps.fb6967.outcome }}" == success ]]
+          [[ "${{ steps.carpulse.outcome }}" == success ]]
