@@ -12,8 +12,8 @@ opener=build_opener(NoRedirect)
 HOST="render.chicagoshining.com"
 BASE="https://"+HOST
 RULE={"hostname":HOST,"path":"(?i)^/render/?$","service":"http_status:503"}
-LEGACY="2026-12-02-3498-private-housekeeping-v1"
-NEW="2026-12-04-2853-render-retry-v2"
+LEGACY="2026-12-04-2853-render-retry-v2"
+NEW="2026-12-06-4090-render-admission-v1"
 def req(url,method="GET",token=None,body=None):
  # Match the proven Ops audit transport (curl, no redirects). Never log
  # token values, bodies, raw response or stderr.
@@ -121,7 +121,7 @@ def main():
      if j.get("status")!="ok" or not any(x.startswith("REMOTION2846_DEPLOY_PASS=") for x in lines) or "REMOTION2846_RUNNER_RELEASE_PASS" not in lines or "REMOTION2846_LOCAL_AUTH_GATE_PASS" not in lines or not any(x.startswith("REMOTION2846_HANDOFF_READBACK=") for x in lines):raise RuntimeError("local_cutover_not_verified")
      h=health()
      c=h.get("cleanup",{})
-     if h.get("version")!=NEW or c.get("privateRenderTempV1") is not True or c.get("privateRenderTempEnabled") is not True or c.get("cleanupAuthorizationConfigured") is not True or h.get("admissionFence",{}).get("admissionClosed") is not False:raise RuntimeError("public_new_version_unverified")
+     if h.get("version")!=NEW or h.get("selectedPhotoAdmissionV1") is not True or c.get("privateRenderTempV1") is not True or c.get("privateRenderTempEnabled") is not True or c.get("cleanupAuthorizationConfigured") is not True or h.get("admissionFence",{}).get("admissionClosed") is not False:raise RuntimeError("public_new_version_unverified")
      break
    time.sleep(4)
   else:raise RuntimeError("ops_terminal_unverified")

@@ -5,14 +5,15 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 LOCAL="http://127.0.0.1:3333"
 PROJECT="https://vkwvscgisqsbuwagdvtb.supabase.co"
-PRIOR="2026-12-02-3498-private-housekeeping-v1"
-TARGET="2026-12-04-2853-render-retry-v2"
+PRIOR="2026-12-04-2853-render-retry-v2"
+TARGET="2026-12-06-4090-render-admission-v1"
 MAX=32*1024*1024
 ID=re.compile(r"job-[A-Za-z0-9_-]{8,150}\Z")
 NAME=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,240}\.mp4\Z",re.I)
@@ -48,7 +49,15 @@ def validate_job(row,p):
     return p
 def file_proof(root,p):
     if p["status"]!="completed": return None
-    out=root/"out"/p["filename"]
+    # Provider response selects a directory entry; it never constructs a path.
+    name=p.get("filename")
+    need(isinstance(name,str) and NAME.fullmatch(name) and ".." not in name,"completed_filename_unverified")
+    directory=root/"out"
+    need(directory.is_dir() and is_plain(directory),"completed_directory_unverified")
+    with os.scandir(directory) as entries:
+        matches=[Path(entry.path) for entry in entries if entry.name==name and entry.is_file(follow_symlinks=False)]
+    need(len(matches)==1,"completed_media_unverified")
+    out=matches[0]
     need(out.is_file() and is_plain(out) and out.stat().st_size>1000 and out.stat().st_size<=1024**3,"completed_media_unverified")
     d=hashlib.sha256()
     with out.open("rb") as handle:
@@ -99,6 +108,101 @@ def archive_path(root):
 def load(path):
     need(path.is_file() and is_plain(path) and 0<path.stat().st_size<=MAX,"archive_file_unverified")
     return json.loads(path.read_bytes())
+def write_archive_copy(directory,raw,*,backup):
+    # OS-generated exclusive paths in the verified local archive directory.
+    # Neither provider metadata nor archived bytes participate in naming.
+    need(directory.is_dir() and is_plain(directory),"archive_directory_unverified")
+    prefix="terminal-status-handoff-v1-backup-" if backup else "terminal-status-handoff-v1-stage-"
+    suffix=".json" if backup else ".pending"
+    with tempfile.NamedTemporaryFile(mode="wb",prefix=prefix,suffix=suffix,dir=directory,delete=False) as handle:
+        handle.write(raw)
+        handle.flush()
+        os.fsync(handle.fileno())
+        result=Path(handle.name)
+    need(result.is_file() and is_plain(result) and result.parent==directory
+         and result.stat().st_nlink==1 and result.read_bytes()==raw,"archive_copy_unverified")
+    return result
+
+def persist_snapshot(path,data,confirm):
+    raw=json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
+    need(len(raw)<=MAX,"archive_size")
+    if path.exists():
+        prior=load(path)
+        if prior!=data:
+            # The previous runtime restored this archive. Retain every old
+            # terminal status and physical byte proof before extending it.
+            # Changed canonical consumer references are checked by snapshot.
+            need(prior.get("schema")==1 and isinstance(prior.get("jobs"),list)
+                 and isinstance(prior.get("evidence"),list),"existing_archive_invalid")
+            jobs={x["jobId"]:x for x in data["jobs"]}
+            proofs={x["jobId"]:x["artifact"] for x in data["evidence"]}
+            need(all(jobs.get(x["jobId"])==x for x in prior["jobs"])
+                 and all(x["jobId"] in proofs and proofs[x["jobId"]]==x["artifact"]
+                         for x in prior["evidence"]),"existing_archive_conflict")
+            prior_raw=path.read_bytes()
+            backup=write_archive_copy(path.parent,prior_raw,backup=True)
+            need(backup.read_bytes()==prior_raw and path.read_bytes()==prior_raw,"archive_backup_unverified")
+            stage=write_archive_copy(path.parent,raw,backup=False)
+            need(confirm()==data and path.read_bytes()==prior_raw
+                 and is_plain(stage) and stage.stat().st_nlink==1 and stage.read_bytes()==raw
+                 and is_plain(path) and path.stat().st_nlink==1,"archive_rollover_unverified")
+            os.replace(stage,path)
+    else:
+        with path.open("xb") as handle:
+            handle.write(raw); handle.flush(); os.fsync(handle.fileno())
+    need(load(path)==data,"archive_readback_mismatch")
+
+def self_test():
+    import tempfile
+    import copy
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp).resolve()/"terminal-status-handoff-v1.json"
+        def fixture(ids):
+            return {"schema":1,"jobs":[{"jobId":i,"status":"completed"} for i in ids],
+                    "evidence":[{"jobId":i,"artifact":{"sha256":"a"*64,"bytes":2000},"canonical_ids":[]} for i in ids]}
+        prior=fixture(["first"])
+        persist_snapshot(path,prior,lambda:prior)
+        before=path.read_bytes()
+        newer=fixture(["first","second"])
+        persist_snapshot(path,newer,lambda:newer)
+        backups=list(path.parent.glob("terminal-status-handoff-v1-backup-*.json"))
+        assert len(backups)==1
+        backup=backups[0]
+        assert backup.read_bytes()==before and load(path)==newer
+        persist_snapshot(path,newer,lambda:newer)
+        for bad in (fixture(["second"]),copy.deepcopy(newer)):
+            if len(bad["jobs"])==2:
+                bad["evidence"][0]["artifact"]["bytes"]=3000
+            try:
+                persist_snapshot(path,bad,lambda:bad)
+            except RuntimeError as exc:
+                assert str(exc)=="existing_archive_conflict"
+            else:
+                raise AssertionError("unsafe rollover accepted")
+            assert load(path)==newer
+        latest=fixture(["first","second","third"])
+        try:
+            persist_snapshot(path,latest,lambda:newer)
+        except RuntimeError as exc:
+            assert str(exc)=="archive_rollover_unverified"
+        else:
+            raise AssertionError("changing snapshot accepted")
+        assert load(path)==newer and backup.read_bytes()==before
+        assert all(x.parent==path.parent for x in path.parent.glob("terminal-status-handoff-v1-*"))
+        out=path.parent/"out"
+        out.mkdir()
+        sample=out/"valid.mp4"
+        sample.write_bytes(b"x"*2000)
+        assert file_proof(path.parent,{"status":"completed","filename":"valid.mp4"})["bytes"]==2000
+        for bad in ("../valid.mp4","valid.mp4:stream","missing.mp4"):
+            try:
+                file_proof(path.parent,{"status":"completed","filename":bad})
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("unverified file accepted")
+    print("REMOTION4090_ARCHIVE_ROLLOVER_TEST_PASS")
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("action",choices=("prepare","verify","readback"))
@@ -113,20 +217,15 @@ def main():
     version=TARGET if args.action=="readback" else PRIOR
     if args.action=="prepare":
         data=snapshot(root,runner,version)
-        raw=json.dumps(data,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
-        need(len(raw)<=MAX,"archive_size")
-        if path.exists():
-            need(load(path)==data,"existing_archive_conflict")
-        else:
-            with path.open("xb") as handle:
-                handle.write(raw); handle.flush(); os.fsync(handle.fileno())
-        need(load(path)==data,"archive_readback_mismatch")
+        persist_snapshot(path,data,lambda: snapshot(root,runner,version))
     else:
         data=load(path)
         need(snapshot(root,runner,version)==data,"archive_snapshot_mismatch")
     print("REMOTION2846_HANDOFF_"+args.action.upper()+"="+json.dumps({"jobs":len(data["jobs"]),"completed":sum(x["status"]=="completed" for x in data["jobs"]),"failed":sum(x["status"]=="failed" for x in data["jobs"]),"canonical_refs":sum(len(x["canonical_ids"]) for x in data["evidence"]),"archive_sha256":hashlib.sha256(path.read_bytes()).hexdigest()}),flush=True)
 if __name__=="__main__":
-    try: main()
+    try:
+        if sys.argv[1:]==["--self-test"]: self_test()
+        else: main()
     except Exception as exc:
         # Do not emit raw response/props, credential, or absolute local paths.
         msg=str(exc)

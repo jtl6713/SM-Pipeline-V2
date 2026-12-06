@@ -1,4 +1,5 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -25,7 +26,7 @@ const DEFAULT_MUSIC_END_FADE_SECONDS = 0.5;
 const PIPELINE_RUNNER_INTERNAL_URL = String(
     process.env.PIPELINE_RUNNER_INTERNAL_URL || 'http://127.0.0.1:3350'
 ).replace(/\/$/, '');
-const SERVICE_VERSION = '2026-12-04-2853-render-retry-v2';
+const SERVICE_VERSION = '2026-12-06-4090-render-admission-v1';
 const PROJECT_DIR = __dirname;
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const OUT_DIR = path.join(PROJECT_DIR, 'out');
@@ -49,9 +50,28 @@ const STUDIO_BRAND_WATERMARK_HOST_MARKERS = [
 
 app.set('trust proxy', true);
 
-app.use(express.json({ limit: '100mb' }));
+// A single bounded bucket for render admission, not req.ip (this server
+// trusts the tunnel proxy). Spoofed forwarding headers and arbitrary claim
+// identifiers cannot create additional buckets. Keep status/cleanup separate.
+const renderRateLimiter = rateLimit({
+    windowMs: 60_000,
+    limit: 60,
+    keyGenerator: () => 'render-admission',
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    passOnStoreError: false,
+    message: {accepted:false,error:'render_admission_rate_limited'},
+});
+const parseJson = express.json({ limit: '100mb' });
+app.use((req,res,next) => {
+    // Let the render route apply its limiter BEFORE parsing the large body.
+    if (req.method === 'POST' && /^\/render\/?$/i.test(req.path)) return next();
+    return parseJson(req,res,next);
+});
 
 const jobs = require('./terminal-status-handoff').loadTerminalHandoff(PROJECT_DIR);
+const {CLAIM: SELECTED_PHOTO_CLAIM,createAdmissionLedger}=require('./selected-photo-render-admission');
+const renderAdmissionLedger=createAdmissionLedger(PROJECT_DIR);
 const admissionFence = createAdmissionFence();
 // Controlled cutover can start the new listener closed before it accepts work.
 // The owner value is ephemeral, not a credential; the normal authenticated
@@ -157,6 +177,7 @@ app.get('/health', (req, res) => {
         jobAssetsOutsidePublic: true,
         remotionMaxConcurrent: MAX_CONCURRENT_REMOTION_RENDERS,
         admissionFence: admissionFence.snapshot(),
+        selectedPhotoAdmissionV1: true,
         remotionActiveRenders: activeRemotionRenders,
         // Slot holders only (rendering / holdsRemotionSlot) — not preparing.
         remotionInFlightJobs: slotSync.inFlight,
@@ -1639,7 +1660,7 @@ app.post('/cancel/:jobId', (req, res) => {
     });
 });
 
-app.post('/render', async (req, res) => {
+app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
     // Acquire synchronously before the first await. Keep the operation counted
     // through actual background completion, even if status is cancelled/failed.
     const releaseAdmission=admissionFence.admit();
@@ -1650,6 +1671,20 @@ app.post('/render', async (req, res) => {
 
     const body = req.body || {};
     const managed = body.artifactLifecycle === 1;
+    const claim=req.headers['x-studio-render-claim'];
+    if(claim!==undefined){
+        // This extension is for the host-local authenticated Runner only.
+        // Never expose existing admission credentials to public clients.
+        if(!managed || typeof claim!=='string' || !SELECTED_PHOTO_CLAIM.test(claim)
+            || !authorizeDrain(req.headers.authorization, process.env.REMOTION_ADMISSION_TOKEN)
+            || req.get('host')!==`127.0.0.1:${PORT}`
+            || !['127.0.0.1','::ffff:127.0.0.1','::1'].includes(req.socket.remoteAddress))
+            return res.status(403).json({accepted:false,error:'render_claim_authorization_unavailable'});
+        try{
+            const prior=renderAdmissionLedger.replay(claim,body,jobs);
+            if(prior)return res.status(prior.conflict?409:200).json(prior);
+        }catch{return res.status(409).json({accepted:false,error:'render_claim_reconciliation_required'});}
+    }
     // Managed jobs never reuse a caller's job ID or physical output filename.
     const jobId = managed ? makeJobId() + '-' + crypto.randomBytes(16).toString('hex') : (body.jobId || makeJobId());
     if (typeof jobId !== 'string' || !/^job-[A-Za-z0-9_-]+$/.test(jobId) || jobs.has(jobId)) {
@@ -1696,6 +1731,15 @@ app.post('/render', async (req, res) => {
         logs: [],
     };
 
+    if(claim!==undefined){
+        try{
+            const reservation=renderAdmissionLedger.reserve(claim,body,job);
+            if(!reservation.created){
+                const prior=renderAdmissionLedger.replay(claim,body,jobs);
+                return res.status(prior?.conflict||!prior?409:200).json(prior||{accepted:false,error:'render_claim_reconciliation_required'});
+            }
+        }catch{return res.status(409).json({accepted:false,error:'render_claim_reconciliation_required'});}
+    }
     jobs.set(jobId, job);
     appendLog(
         job,
