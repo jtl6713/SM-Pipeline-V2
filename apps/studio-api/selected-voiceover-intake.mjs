@@ -1,6 +1,7 @@
 import { candidateMediaEligible, candidateMediaIds } from "./idea-candidate-media.mjs";
 
 const recordId = /^rec[A-Za-z0-9]{14}$/;
+const revisionId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const fail = message => Object.assign(new Error(message), { status: 409 });
 const list = value => Array.isArray(value) ? value : [];
 export const SELECTED_VO_MARKER = "[selected-vo-intake.1]";
@@ -36,7 +37,7 @@ export function selectedVoAcceptedMarker(fields, notes, requestId) {
   if (receipt.request_id !== requestId || !Array.isArray(receipt.selected_ids) ||
       receipt.selected_ids.join(",") !== ids.join(",")) return false;
   try { exactSelectedVoIds(fields, ids); } catch { return false; }
-  return selectedVoMarkerMatches(notes, ids);
+  return selectedVoMarkerMatches(notes, ids) && selectedVoRevisionMatches(notes, receipt.selection_revision);
 }
 export function exactSelectedVoIds(fields, requested) {
   const saved = candidateMediaIds(fields);
@@ -53,10 +54,22 @@ export function selectedVoMarker(ids) {
 export function selectedVoMarkerMatches(notes, ids) {
   return String(notes || "").split(/\r?\n/).some(line => line.trim() === selectedVoMarker(ids));
 }
-export function selectedVoSceneIdsMatch(timeline, ids) {
+// The existing intent UUID becomes the immutable selected-photo revision for
+// new jobs; legacy requests have no revision and retain their existing contract.
+export function selectedVoRevisionMarker(revision) {
+  if (!revisionId.test(String(revision || ""))) throw fail("Invalid selected-photo revision.");
+  return "[selected-vo-revision.1] " + revision;
+}
+export function selectedVoRevisionMatches(notes, revision) {
+  const markers = String(notes || "").split(/\r?\n/).filter(line => line.trim().startsWith("[selected-vo-revision.1]"));
+  if (revision === undefined) return markers.length === 0; // only genuinely legacy drafts
+  if (!revisionId.test(String(revision || ""))) return false;
+  return markers.length === 1 && markers[0].trim() === selectedVoRevisionMarker(revision);
+}
+export function selectedVoSceneIdsMatch(timeline, ids, ordered = false) {
   const actual = list(timeline?.segments).map(segment => String(segment?.asset_id || ""));
   return actual.length === ids.length && new Set(actual).size === actual.length &&
-    actual.every(id => ids.includes(id));
+    actual.every((id,i) => ordered ? id === ids[i] : ids.includes(id));
 }
 export function selectedVoManifestMatches(assets, ids) {
   const actual = list(assets);
@@ -71,6 +84,6 @@ export function selectedVoReady(idea, request, timeline, manifest) {
   const fields = idea?.fields || {};
   const ids = candidateMediaIds(fields);
   return selectedVoAcceptedMarker(fields, request?.fields?.Production_Notes, request?.id)
-    && selectedVoSceneIdsMatch(timeline, ids)
+    && selectedVoSceneIdsMatch(timeline, ids, fields.Studio_Selected_VO_Receipt?.selection_revision !== undefined)
     && selectedVoManifestMatches(manifest, timeline.segments.map(segment => segment.asset_id));
 }

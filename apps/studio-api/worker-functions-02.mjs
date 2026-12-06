@@ -1,7 +1,7 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
-import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches } from "./selected-voiceover-intake.mjs";
+import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches } from "./selected-voiceover-intake.mjs";
 import { candidateAssetIsNew } from "./idea-candidate-media.mjs";
 import { supabaseRest as selectedVoRest, resolveSupabaseProfileId as selectedVoProfileUuid, airtableShapedIdeaFromSupabase as selectedVoIdeaShape, studioSideTableRead as selectedVoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { newIdeaProductionCapture, isExplicitManualIdea, scopedIdeaModeTransitionEnabled } from "./production-mode-capture.mjs";
@@ -13703,7 +13703,7 @@ export function ideaTimedScriptCatalogRow(row) {
 }
 /*__STUDIO_WORKER_END:ideaTimedScriptCatalogRow__*/
 
-export async function pulseIdeaTimedScriptWriter(env, idea, catalog, { creativeFirst = false, requiredSceneCount = null } = {}) {
+export async function pulseIdeaTimedScriptWriter(env, idea, catalog, { creativeFirst = false, requiredSceneCount = null, orderedSelection = false } = {}) {
   const title = String(f(idea, "Candidate_Title") || "").trim();
   const summary = String(f(idea, "Idea_Summary") || "").trim();
   const location = String(f(idea, "Primary_Location") || f(idea, "Neighborhood_or_Area") || "").trim();
@@ -13743,7 +13743,7 @@ export async function pulseIdeaTimedScriptWriter(env, idea, catalog, { creativeF
     const { response, payload } = await item4PulsePipelineStage(env, "its1", {
       source: creativeFirst ? "studio-story-first-creative" : "studio-idea-timed-script",
       title,
-      summary,
+      summary: orderedSelection ? summary + "\nUse each confirmed photo in exactly this scene order (one scene per ID): " + compact.map(row => row.id).join(", ") + ". Do not reorder or substitute photos." : summary,
       location,
       market,
       catalog: creativeFirst ? [] : compact,
@@ -14590,7 +14590,19 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
           throw new HttpError(409,"Another selected-photo request is queued. Reopen Manage after its state is reconciled.");
         return pendingResponse(intake.current);
       }
-      const intent=buildSelectedVoIntent({idea:intake.current,authorization,ids:intakeIds,profileId,id:crypto.randomUUID(),now:new Date().toISOString()});
+      // Never give an existing draft a second revision/owner. Legacy drafts
+      // retain their old contract until reconciled; new work is revision-bound.
+      const existing = await listSupabaseOpenProductionRequestsForIdea(env, recordId);
+      if (!Array.isArray(existing) || existing.length > 1)
+        throw new HttpError(409, "Existing Production ownership requires reconciliation.");
+      const hasDraft = existing.length === 1 || arrayOrEmpty(f(intake.current, "Production Requests")).length > 0;
+      const priorRevision = pending?.selection_revision;
+      if (hasDraft && priorRevision !== undefined &&
+          !selectedVoIntentMatches({...pending,status:"queued"},authorization,intakeIds,recordId,profileId))
+        throw new HttpError(409, "Existing selected-photo revision changed; reconcile the existing draft.");
+      const intent=buildSelectedVoIntent({idea:intake.current,authorization,ids:intakeIds,profileId,
+        id:hasDraft && priorRevision !== undefined ? priorRevision : crypto.randomUUID(),
+        orderedSelection:!hasDraft || priorRevision !== undefined,now:new Date().toISOString()});
       const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent);
       return pendingResponse(selectedVoIdeaShape(saved));
     }
@@ -14641,6 +14653,8 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       const initial = await readCurrent();
       idea = initial.current;
       const alreadyAccepted = selectedVoAccepted(idea.fields);
+      const selectionRevision = alreadyAccepted ? f(idea, "Studio_Selected_VO_Receipt")?.selection_revision : initial.row.payload[SELECTED_VO_PENDING]?.selection_revision;
+      const orderedSelection = selectionRevision !== undefined;
       if (pendingIntentId && (initial.row.payload[SELECTED_VO_PENDING]?.id!==pendingIntentId ||
           !selectedVoIntentMatches(initial.row.payload[SELECTED_VO_PENDING],authorization,intakeIds,recordId,profileId)))
         throw new HttpError(409,"The queued selected-photo request changed before admission.");
@@ -14656,6 +14670,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       let draft = open.length ? await loadAuthorizedProductionRequest(env, open[0].id, authorization) : null;
       if (draft && (firstLinkedRecordId(f(draft, "Idea_Candidate")) !== recordId ||
           !selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
+          !selectedVoRevisionMatches(f(draft, "Production_Notes"), selectionRevision) ||
           !["Draft", "Ready"].includes(String(f(draft, "Request_Status") || ""))))
         throw new HttpError(409, "This Idea already has another Production request. Check its progress; no duplicate was created.");
       if (alreadyAccepted && !draft)
@@ -14665,10 +14680,13 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
           (!alreadyAccepted && ["queued", "running", "retry_wait", "awaiting_review"].includes(job.status))))
         throw new HttpError(409, "Existing Production work must finish or reconcile before creating a timeline.");
       let timeline = draft && timedScriptFromNotes(f(draft, "Production_Notes"));
-      if (alreadyAccepted && (!draft || !selectedVoAcceptedMarker(idea.fields, f(draft, "Production_Notes"), draft.id) || !selectedVoSceneIdsMatch(timeline, ids) ||
+      if (alreadyAccepted && (!draft || !selectedVoAcceptedMarker(idea.fields, f(draft, "Production_Notes"), draft.id) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection) ||
           !selectedVoManifestMatches(item4AssetManifest(draft), timeline.segments.map(segment => segment.asset_id))))
         throw new HttpError(409, "Accepted voiceover media requires reconciliation. No duplicate was created.");
       if (!alreadyAccepted) {
+        if (orderedSelection && (!selectedVoIntentMatches(initial.row.payload[SELECTED_VO_PENDING],authorization,ids,recordId,profileId) ||
+            initial.row.payload[SELECTED_VO_PENDING]?.selection_revision !== selectionRevision))
+          throw new HttpError(409, "Selected-photo revision changed before narration.");
         const catalog = [];
         for (const id of ids) {
           const asset = await selectedVoCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID || ITEM4_MEDIA_ASSET_TABLE, id);
@@ -14680,18 +14698,21 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
             throw new HttpError(409, "Assigned photo " + id + " is not currently eligible. Review that photo in Asset Manager; no substitute was selected.");
           catalog.push(ideaTimedScriptCatalogRow({id, record: asset, score: 100, confidence: "high"}));
         }
-        if (!ideaTimedScriptReady(timeline) || !selectedVoSceneIdsMatch(timeline, ids)) {
-          const writer = await pulseIdeaTimedScriptWriter(env, idea, catalog, {requiredSceneCount: ids.length});
+        if (!ideaTimedScriptReady(timeline) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection)) {
+          const writer = await pulseIdeaTimedScriptWriter(env, idea, catalog, {requiredSceneCount: ids.length, orderedSelection});
           const scenes = assignScenesToStills(writer.scenes, catalog);
           timeline = buildTimelineFromScenes(scenes);
-          if (!ideaTimedScriptReady(timeline) || !selectedVoSceneIdsMatch(timeline, ids))
-            throw new HttpError(409, "Studio could not write a valid narration for every assigned photo. Your selection is saved; retry Create VO timeline.");
+          if (!ideaTimedScriptReady(timeline) || !selectedVoSceneIdsMatch(timeline, ids, orderedSelection))
+            throw new HttpError(orderedSelection ? 503 : 409, "Studio could not write a valid narration in the confirmed photo order. Your selection is saved.");
         }
         await assertLease();
         const beforeDraft = await readCurrent();
         if (!selectedVoCandidate(beforeDraft.current.fields))
           throw new HttpError(409, "Idea hold or routing changed. No automatic acceptance was committed.");
-        exactSelectedVoIds(beforeDraft.current.fields, ids);
+        const confirmedIds = exactSelectedVoIds(beforeDraft.current.fields, ids);
+        if (orderedSelection && (!selectedVoIntentMatches(beforeDraft.row.payload[SELECTED_VO_PENDING],authorization,confirmedIds,recordId,profileId) ||
+            beforeDraft.row.payload[SELECTED_VO_PENDING]?.selection_revision !== selectionRevision))
+          throw new HttpError(409, "Selected-photo revision changed before draft creation.");
         const defaults = productionRequestDefaultsFromIdea(beforeDraft.current);
         const platforms = defaults.platforms.length ? defaults.platforms : [...AUTONOMOUS_STANDARD_PLATFORMS];
         const script = exactVoiceoverText(timeline);
@@ -14706,13 +14727,15 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
             // #4090: save completed narration with the first durable draft.
             // Asset preparation may fail later; the same draft can resume
             // without calling the script writer again or adding another queue.
-            production_notes: mergeTimedScriptNotes(selectedVoMarker(ids), timeline),
+            production_notes: mergeTimedScriptNotes(selectedVoMarker(ids), timeline) +
+              (orderedSelection ? "\n" + selectedVoRevisionMarker(selectionRevision) : ""),
           }, env);
           draft = await createDraftForIdea(env, beforeDraft.current, authorization, input, {preferredProfileId: profileId});
           draft = await loadAuthorizedProductionRequest(env, draft.id, authorization);
           const savedTimeline = timedScriptFromNotes(f(draft, "Production_Notes"));
           if (!selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
-              !ideaTimedScriptReady(savedTimeline) || !selectedVoSceneIdsMatch(savedTimeline, ids) ||
+              !selectedVoRevisionMatches(f(draft, "Production_Notes"), selectionRevision) ||
+              !ideaTimedScriptReady(savedTimeline) || !selectedVoSceneIdsMatch(savedTimeline, ids, orderedSelection) ||
               JSON.stringify(savedTimeline) !== JSON.stringify(timeline) ||
               String(f(draft, "Requested_Script") || "") !== script)
             throw new HttpError(409, "Saved draft narration receipt is unverified. No asset preparation was started.");
@@ -14743,7 +14766,8 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         });
         draft = await loadAuthorizedProductionRequest(env, draft.id, authorization);
         if (!selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
-            !selectedVoSceneIdsMatch(timedScriptFromNotes(f(draft, "Production_Notes")), ids) ||
+            !selectedVoRevisionMatches(f(draft, "Production_Notes"), selectionRevision) ||
+            !selectedVoSceneIdsMatch(timedScriptFromNotes(f(draft, "Production_Notes")), ids, orderedSelection) ||
             !selectedVoManifestMatches(item4AssetManifest(draft), sceneIds) ||
             String(f(draft, "Requested_Script") || "") !== script ||
             f(draft, "Studio_Master_Asset_Status") !== "Ready")
@@ -14753,7 +14777,10 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         await assertLease();
         const latest = await readCurrent();
         if (!selectedVoCandidate(latest.current.fields)) throw new HttpError(409, "Idea state changed; automatic acceptance stopped.");
-        exactSelectedVoIds(latest.current.fields, ids);
+        const latestIds = exactSelectedVoIds(latest.current.fields, ids);
+        if (orderedSelection && (!selectedVoIntentMatches(latest.row.payload[SELECTED_VO_PENDING],authorization,latestIds,recordId,profileId) ||
+            latest.row.payload[SELECTED_VO_PENDING]?.selection_revision !== selectionRevision))
+          throw new HttpError(409, "Selected-photo revision changed before acceptance.");
         if (pendingIntentId && (latest.row.payload[SELECTED_VO_PENDING]?.id!==pendingIntentId ||
             !selectedVoIntentMatches(latest.row.payload[SELECTED_VO_PENDING],authorization,ids,recordId,profileId)))
           throw new HttpError(409,"The queued selected-photo request changed before acceptance.");
@@ -14762,6 +14789,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
           Studio_Selected_VO_Receipt: {
             schema: "studio.selected-vo.1", request_id: draft.id, actor_id: actorId,
             accepted_at: new Date().toISOString(), selected_ids: ids,
+            ...(orderedSelection ? {selection_revision:selectionRevision} : {}),
           },
           Production_Content_Type: "Vertical Short Video", Production_Include_Voiceover: "Yes",
           Production_Video_Clip_Count: sceneIds.length, Production_Carousel_Image_Mode: "Manual Upload",
