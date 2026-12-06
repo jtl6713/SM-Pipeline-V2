@@ -6,7 +6,7 @@ from pathlib import Path
 
 TOKEN = re.compile(r"[a-f0-9]{64}")
 
-def read_credentials(path):
+def read_credentials(path, *, purpose="cleanup"):
     """Return only well-formed independent credentials, never log values."""
     try:
         with Path(path).open("rb") as handle:
@@ -21,7 +21,7 @@ def read_credentials(path):
         a, c = data["admission"], data["cleanup"]
         if not isinstance(a, str) or not isinstance(c, str) or not TOKEN.fullmatch(a) or not TOKEN.fullmatch(c) or a == c:
             return None
-        return c
+        return {"cleanup": c, "admission": a}.get(purpose)
     except (OSError, ValueError, TypeError):
         return None
 
@@ -40,6 +40,13 @@ def configure_runner(root, environ=None):
     old = env.get("REMOTION_CLEANUP_TOKEN", "")
     if token is None or (old and old != token):
         env.pop("REMOTION_CLEANUP_TOKEN", None)
+        env.pop("REMOTION_ADMISSION_TOKEN", None)
         return False
     env["REMOTION_CLEANUP_TOKEN"] = token
+    admission = read_credentials(path, purpose="admission")
+    old_admission = env.get("REMOTION_ADMISSION_TOKEN", "")
+    if admission is None or (old_admission and old_admission != admission):
+        env.pop("REMOTION_ADMISSION_TOKEN", None)
+    else:
+        env["REMOTION_ADMISSION_TOKEN"] = admission
     return True
