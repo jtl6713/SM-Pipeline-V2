@@ -254,6 +254,11 @@ def process_one(
     except SelectedPhotoJobConflict as exc:
         return {"processed": False, "reason": "selected_photo_identity_conflict",
                 "error": str(exc), "output_record_id": output["id"]}
+    if selected_identity is not None:
+        from studio_produce.selected_photo_r4_launch import launch_claim
+        if launch_claim(output) is not None:
+            return {"processed": False, "reason": "selected_photo_launch_requires_reconciliation",
+                    "output_record_id": output["id"]}
     repaired_sources, unresolved_sources = repair_studio_stream_render_sources(client, output)
     if unresolved_sources:
         message = (
@@ -445,18 +450,19 @@ def process_one(
     # Single Remotion slot: if Chrome is already busy, park this row in the
     # waiting queue instead of accepting another job that only looks like Rendering.
     if remotion.slot_busy():
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            output["id"],
-            {
-                "Render_Status": "Waiting in Render Queue",
-                "Remotion_Job_ID": "",
-                "Remotion_Status_URL": "",
-                "Remotion_Error_Message": "",
-                "Final_File_Error_Message": "",
-            },
-            typecast=True,
-        )
+        if selected_identity is None:
+            client.update_record(
+                PLATFORM_OUTPUTS_TABLE,
+                output["id"],
+                {
+                    "Render_Status": "Waiting in Render Queue",
+                    "Remotion_Job_ID": "",
+                    "Remotion_Status_URL": "",
+                    "Remotion_Error_Message": "",
+                    "Final_File_Error_Message": "",
+                },
+                typecast=True,
+            )
         return {
             "processed": False,
             "reason": "waiting_for_remotion_slot",
@@ -489,6 +495,14 @@ def process_one(
             "error": snapshot_error,
             **preview,
         }
+
+    if selected_identity is not None:
+        from studio_produce.selected_photo_r4_launch import launch_versioned_render
+        return launch_versioned_render(
+            client, remotion, current, selected_identity, payload, render_base,
+            expected_snapshot=expected_snapshot, expected_revision=expected_revision,
+            preview=preview,
+        )
 
     client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], dict(R4_CLEAR_FIELDS))
 
