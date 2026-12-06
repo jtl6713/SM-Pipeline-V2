@@ -179,7 +179,18 @@ test("light ticks run bounded existing-ID continuation; heavy owns mutating plat
   // maintenance. This is read-only against providers and does not publish.
   assert.match(beforeHeavy, /if \(cadence\.insights && studioWriteSource\(env\) === "supabase"\)/);
   assert.match(beforeHeavy, /ctx\.waitUntil\(\(async \(\) => \{[\s\S]*studioSweepPublishedInsights\(env, \{ limit: 8 \}\)/);
-  assert.doesNotMatch(beforeHeavy, /item4PulsePipelineStage/);
+  // #4056: exactly one dedicated saved-session-only runner call is permitted
+  // in the guarded minute branch. It cannot fall through to generic FBS3
+  // even with an older runner; preserve the prohibition everywhere else.
+  const savedStart = beforeHeavy.indexOf("// #4056: existing finish retries");
+  const savedEnd = beforeHeavy.indexOf("// #4208:", savedStart);
+  assert.ok(savedStart >= 0 && savedEnd > savedStart && guardedReturn > savedEnd);
+  const saved = beforeHeavy.slice(savedStart, savedEnd);
+  assert.match(saved, /savedFinishTick\(/);
+  assert.match(saved, /runNormalCapacityMaintenance\(env\.STUDIO_MEDIA,"facebook-saved-finish"/);
+  assert.match(saved, /item4PulsePipelineStage\(env,"fbs3_saved_finish",/);
+  assert.equal((saved.match(/item4PulsePipelineStage/g) || []).length, 1);
+  assert.doesNotMatch(beforeHeavy.slice(0, savedStart) + beforeHeavy.slice(savedEnd), /item4PulsePipelineStage/);
 });
 
 test("scheduled gates insights and ingest to heavy cadence", () => {
