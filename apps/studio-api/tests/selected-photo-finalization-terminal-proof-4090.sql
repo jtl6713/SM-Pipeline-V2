@@ -94,6 +94,20 @@ BEGIN
  SELECT count(*) INTO n FROM public.studio_4090_selected_photo_render_finalize(o.id,to_jsonb(o),to_jsonb(r),i.payload,ident,'job-20261206060000-12345678-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','http://127.0.0.1:3333/status/job-20261206060000-12345678-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',d,u,k||'x',jsonb_set(proof,'{r2_preview_proof,key}',to_jsonb(k||'x')));
  IF n<>0 THEN RAISE EXCEPTION 'wrong R2 key admitted'; END IF;
  IF EXISTS(SELECT 1 FROM public.platform_outputs x WHERE to_jsonb(x) IS DISTINCT FROM to_jsonb(o)) THEN RAISE EXCEPTION 'rejection mutated output'; END IF;
+ -- A matching caller-supplied proof is not enough if the canonical claim
+ -- or admission marker changed, even with a fresh output snapshot.
+ UPDATE public.platform_outputs SET error_messages=jsonb_set(error_messages,'{Studio_Selected_Photo_Render_Claim,state}','"claimed"'::jsonb);
+ SELECT * INTO STRICT o FROM public.platform_outputs;
+ SELECT count(*) INTO n FROM public.studio_4090_selected_photo_render_finalize(o.id,to_jsonb(o),to_jsonb(r),i.payload,ident,o.remotion_job_id,o.error_messages->>'Remotion_Status_URL',d,u,k,proof);
+ IF n<>0 THEN RAISE EXCEPTION 'unattached claim admitted'; END IF;
+ UPDATE public.platform_outputs SET error_messages=jsonb_set(error_messages,'{Studio_Selected_Photo_Render_Claim,state}','"attached"'::jsonb),
+ remotion_props=remotion_props-'studio_selected_photo_admission_v1';
+ SELECT * INTO STRICT o FROM public.platform_outputs;
+ SELECT count(*) INTO n FROM public.studio_4090_selected_photo_render_finalize(o.id,to_jsonb(o),to_jsonb(r),i.payload,ident,o.remotion_job_id,o.error_messages->>'Remotion_Status_URL',d,u,k,proof);
+ IF n<>0 THEN RAISE EXCEPTION 'missing admission marker admitted'; END IF;
+ UPDATE public.platform_outputs SET remotion_props=remotion_props||jsonb_build_object('studio_selected_photo_admission_v1',
+ jsonb_build_object('claim_id',error_messages->'Studio_Selected_Photo_Render_Claim'->>'claim_id','snapshot_sha256',repeat('c',64)));
+ SELECT * INTO STRICT o FROM public.platform_outputs;
  UPDATE public.platform_outputs SET review_status='approved';
  SELECT count(*) INTO n FROM public.studio_4090_selected_photo_render_finalize(o.id,to_jsonb(o),to_jsonb(r),i.payload,ident,'job-20261206060000-12345678-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','http://127.0.0.1:3333/status/job-20261206060000-12345678-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',d,u,k,proof);
  IF n<>0 THEN RAISE EXCEPTION 'stale snapshot admitted'; END IF;
