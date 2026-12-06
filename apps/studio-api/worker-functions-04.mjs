@@ -9,7 +9,7 @@ import { storyFirstAutomaticHandoffEnabled, hasStoryHandoffApproval } from "./st
 import { automaticEzIdeaKind, automaticEzAcceptanceMarked, automaticEzAcceptedContext, automaticEzIntakeEnabled, hasAutomaticEzIntakeMarker, automaticEzDestinationPlanMatches } from "./automatic-ez-intake.mjs";
 import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./manual-production-list.mjs";
 import { carouselCronCandidateAdmission } from "./carousel-cron-legacy-admission.mjs";
-import { pulseBlankParentCarouselRepair, BLANK_PARENT_CAROUSEL_FORMULA } from "./carousel-blank-parent-repair.mjs";
+import { pulseBlankParentCarouselRepair } from "./carousel-blank-parent-repair.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { globalWorkloadEnabled, globalWorkloadAdmission, globalWorkloadRpc, startGlobalWorkloadHeartbeat } from "./global-workload-coordinator.mjs";
 import { protectedMediaReworkSummary } from "./factory-protected-media-rework.mjs";
@@ -1584,7 +1584,7 @@ export async function studioReconcileInstagramCarousels(env, options = {}) {
       pulse: (env, row) => pulseBlankParentCarouselRepair(env, row, {
         airtableFetch, studioPulseAp3c, outputTableId: env.AIRTABLE_OUTPUT_TABLE_ID,
       }),
-      formula: BLANK_PARENT_CAROUSEL_FORMULA,
+      formula: 'AND({Test_Run_ID}=BLANK(),{Do_Not_Publish}=0,{Platform}="Instagram",{Platform_Output_Type}="Instagram Carousel",{Platform_Post_ID}="",{IG_Carousel_Status}="Parent Ready",OR({IG_Carousel_Parent_Container_ID}=BLANK(),{IG_Carousel_Parent_Container_ID}=""),OR({Scheduled_Post_Date}=BLANK(),IS_BEFORE({Scheduled_Post_Date},NOW())))',
     },
     {
       stage: "ap4c",
