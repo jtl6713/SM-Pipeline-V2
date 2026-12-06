@@ -423,6 +423,53 @@ test("#4038 already_committed MAE no-op must not burn the fresh-video tick",asyn
   assert.equal(h.calls(),1);
 });
 
+test("#4038 schedule commit continues so a later tip can still dispatch same tick",async()=>{
+  // Tip A: soft-scratch → calendar MAE writes=1 (reservation_committed).
+  // Tip B: virgin ready to dispatch. Pre-1132, A's commit returned and burned the tick.
+  const late=Date.parse(due)+600000;
+  const idB="recFFFFFFFFFFFFFF";
+  const tipA=fixture();
+  tipA.row.output_number=1;
+  tipA.row.id="33333333-3333-4333-8333-333333333333";
+  tipA.profileUuid="11111111-1111-4111-8111-111111111111";
+  tipA.record.fields.SM_Factory_Supabase_Approval_Receipt=null;
+  tipA.record.fields.Publish_Attempt_Count=1;
+  tipA.row.error_messages={Publish_Attempt_Count:1};
+  const tipB=fixture();
+  tipB.row={...tipB.row,airtable_record_id:idB,output_number:2};
+  tipB.record={...tipB.record,id:idB,fields:{...tipB.record.fields,SM_Factory_Supabase_Approval_Receipt:null}};
+  const h=harness();
+  h.deps.now=()=>late;
+  h.deps.rest=async()=>[{airtable_record_id:id},{airtable_record_id:idB}];
+  h.deps.read=async rid=>rid===idB?tipB:tipA;
+  let writes=0;
+  h.deps.atomic=async(_env,_lane,callbacks)=>{
+    const plan=await callbacks.plan({occupied_reservations:[]});
+    await callbacks.write(plan,{});
+    writes+=1;
+    await callbacks.verify({
+      scheduled_post_date:plan.selectedIso,studio_scheduled_at:plan.selectedIso,
+      publish_status:"Ready to Schedule",error_messages:{
+        Studio_Calendar_Past_Due_MAE_Receipt_v1:{state:"committed",scheduled_for:plan.selectedIso,output_record_id:id},
+        Publish_Attempt_Count:0,Studio_Publish_Dispatch_Count:0,Studio_Publish_Dispatch_Note:"",
+      },
+    },plan);
+    return {atomic_schedule:true};
+  };
+  h.deps.reservation=async entry=>{
+    const l=lane();
+    l.lane.content_profile_id=entry.profileId;
+    l.lane.platform=String(entry.row.platform).toLowerCase();
+    l.recent_reservations[0]={...l.recent_reservations[0],platform_output_record_id:entry.row.airtable_record_id,
+      output_type:entry.row.platform_output_type,scheduled_iso:due};
+    return l;
+  };
+  const result=await runStagedFreshVideoPublish(h.env,h.deps);
+  assert.equal(result.status,"dispatch_returned");
+  assert.equal(result.output,2);
+  assert.equal(h.calls(),1);
+});
+
 test("#4038 virgin already_committed continues to dispatch instead of forever-skip",async()=>{
   // Due already immediate + MAE already_committed + reservation type mismatch used to
   // return virgin_past_due_already_immediate forever (attempt=0 on live tips).

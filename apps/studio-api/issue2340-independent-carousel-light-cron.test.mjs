@@ -6,21 +6,21 @@ import { carouselCronCandidateAdmission } from "./carousel-cron-legacy-admission
 const worker = fs.readFileSync(new URL("./worker.js", import.meta.url), "utf8");
 const reconciler = fs.readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
 
-test("#2340 every-five-minute Supabase carousel has exactly one independent owner", () => {
+test("#2340 / #4038 carousel reconcile runs on guarded minute path (legacy light kept)", () => {
   const invocations = [...worker.matchAll(/studioReconcileInstagramCarousels\(env/g)];
-  assert.equal(invocations.length, 1, "never run the old heavy owner and the independent owner together");
+  // Guarded scheduler returns before the legacy light/heavy branch; keep both
+  // call sites so carousel still runs if the outage fence is later lifted.
+  assert.ok(invocations.length >= 1 && invocations.length <= 2,
+    "carousel reconcile must stay bounded (guarded and/or legacy light owner only)");
+  const guardedReturn = worker.indexOf("GUARDED_SCHEDULER_ACTIVE");
+  const guardedCarousel = worker.indexOf("3159 guarded carousel reconcile");
+  assert.ok(guardedCarousel > guardedReturn && guardedCarousel < worker.indexOf("\n      return;\n    }\n    // #2853"),
+    "guarded carousel must run before the guarded scheduler return");
   const index = invocations[0].index;
-  assert.match(worker.slice(index - 130, index + 90),
+  assert.match(worker.slice(Math.max(0, index - 200), index + 120),
     /studioWriteSource\(env\) === "supabase"[\s\S]*ctx\.waitUntil\(studioReconcileInstagramCarousels\(env, \{ limit: 1 \}\)/);
-  assert.ok(index < worker.indexOf("const coolMs = airtableCooldownWaitMs();", index),
-    "independent carousel work must run before the shared Airtable cooldown return");
-  assert.ok(index < worker.indexOf("await factoryBatchCronResume(env, ctx)", index),
-    "independent carousel work must not wait behind Factory recovery");
-  const region = worker.slice(index - 210, index + 420);
-  assert.doesNotMatch(region, /if \(cadence\.heavy\)/,
-    "the new independent stage must run on every five-minute tick, not only half-hour maintenance");
-  assert.doesNotMatch(region, /fetch\(|graph\.facebook\.com|publishNow|media_publish/,
-    "independent owner only invokes existing Python stage preflights; never direct Graph create");
+  assert.doesNotMatch(worker.slice(Math.max(0, index - 210), index + 420), /fetch\(|graph\.facebook\.com|publishNow|media_publish/,
+    "carousel owner only invokes existing Python stage preflights; never direct Graph create");
 });
 
 test("#2340 historical AP0C and later provider stages remain behind original audit", () => {
