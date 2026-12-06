@@ -246,6 +246,14 @@ def process_one(
             "make_scenario_id": MAKE_SCENARIO_ID,
         }
 
+    from studio_produce.selected_photo_render import KEY, current_render_identity, render_identity_error
+    from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+
+    try:
+        selected_identity = current_render_identity(client, output)
+    except SelectedPhotoJobConflict as exc:
+        return {"processed": False, "reason": "selected_photo_identity_conflict",
+                "error": str(exc), "output_record_id": output["id"]}
     repaired_sources, unresolved_sources = repair_studio_stream_render_sources(client, output)
     if unresolved_sources:
         message = (
@@ -473,7 +481,7 @@ def process_one(
             "output_id": field_str(output, "Output_ID"),
             "make_scenario_id": MAKE_SCENARIO_ID,
         }
-    snapshot_error = render_snapshot_error(expected_snapshot, expected_revision, current)
+    snapshot_error = render_snapshot_error(expected_snapshot, expected_revision, current) or render_identity_error(client, current, selected_identity)
     if snapshot_error:
         return {
             "processed": False,
@@ -485,7 +493,7 @@ def process_one(
     client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], dict(R4_CLEAR_FIELDS))
 
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
-    snapshot_error = render_snapshot_error(expected_snapshot, expected_revision, current)
+    snapshot_error = render_snapshot_error(expected_snapshot, expected_revision, current) or render_identity_error(client, current, selected_identity)
     if snapshot_error:
         return {
             "processed": False,
@@ -500,7 +508,7 @@ def process_one(
     # A creative edit or a competing R4 launch may win while Remotion is
     # accepting the request. Never stamp this stale job onto the output.
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
-    snapshot_error = render_snapshot_error(expected_snapshot, expected_revision, current)
+    snapshot_error = render_snapshot_error(expected_snapshot, expected_revision, current) or render_identity_error(client, current, selected_identity)
     current_job_id = field_str(current, "Remotion_Job_ID")
     if snapshot_error or current_job_id:
         error = snapshot_error or (
@@ -518,7 +526,7 @@ def process_one(
         "Remotion_Job_ID": response.get("jobId"),
         "Remotion_Status_URL": response.get("statusUrl"),
         "Render_Server_URL": response.get("renderUrl") or render_base,
-        "Remotion_Props_JSON": json.dumps(payload, separators=(",", ":")),
+        "Remotion_Props_JSON": json.dumps({**payload, **({KEY: selected_identity} if selected_identity is not None else {})}, separators=(",", ":")),
         "Render_Status": "Rendering",
         "Remotion_Error_Message": "",
         "Final_File_Error_Message": "",
@@ -540,7 +548,7 @@ def process_one(
     # re-read, discard only the job identity written by this launch. If a newer
     # R4 job already replaced it, leave that newer job untouched.
     committed = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
-    post_write_error = render_snapshot_error(expected_snapshot, expected_revision, committed)
+    post_write_error = render_snapshot_error(expected_snapshot, expected_revision, committed) or render_identity_error(client, committed, selected_identity, require_saved=True)
     if post_write_error:
         cleanup = stale_r4_launch_cleanup_fields(
             committed,
