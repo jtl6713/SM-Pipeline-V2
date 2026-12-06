@@ -16,7 +16,13 @@ const attach = body(library, "export async function applyLibraryAssetsToProducti
 test("story-first handoff requests atomic library attachment", () => {
   assert.match(ensure, /replaceAll:true,allowVideo:true,requireAll:true,approvedStoryboard:true/);
   assert.match(attach, /if \(requireAll && \(blockedAssetIds\.length \|\| appended\.length !== \[\.\.\.new Set\(mediaIds\)\]\.length\)\)/);
-  assert.ok(attach.indexOf("if (requireAll &&") < attach.indexOf("const updated = await item4UpdateRequestState"), "partial manifest must be rejected before write");
+  const guard = attach.indexOf("if (requireAll &&");
+  const atomicWrite = attach.indexOf("await selectedPhotoCheckpoint.commit(latest, assets, existingAll)");
+  const ordinaryWrite = attach.indexOf("await item4UpdateRequestState(env, requestRecord.id,");
+  assert.ok(guard >= 0 && atomicWrite > guard && ordinaryWrite > guard,
+    "partial manifest must be rejected before either writer");
+  assert.match(attach, /const updated = selectedPhotoCheckpoint\s*\? await selectedPhotoCheckpoint\.commit\(latest, assets, existingAll\)\s*: await item4UpdateRequestState/);
+  assert.match(attach, /selectedPhotoCheckpoint && \([^\n]*approvedStoryboard/);
 });
 
 test("scene handoff checks exact IDs rather than just asset count", () => {
