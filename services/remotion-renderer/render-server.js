@@ -26,7 +26,7 @@ const DEFAULT_MUSIC_END_FADE_SECONDS = 0.5;
 const PIPELINE_RUNNER_INTERNAL_URL = String(
     process.env.PIPELINE_RUNNER_INTERNAL_URL || 'http://127.0.0.1:3350'
 ).replace(/\/$/, '');
-const SERVICE_VERSION = '2026-12-06-4090-terminal-journal-v1';
+const SERVICE_VERSION = '2026-12-06-4090-terminal-proof-v1';
 const PROJECT_DIR = __dirname;
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const OUT_DIR = path.join(PROJECT_DIR, 'out');
@@ -83,6 +83,19 @@ const terminalReadLimiter=rateLimit({
     skip:req=>jobs.has(req.params.jobId)||!isLocalRendererRequest(req),
     standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false,
     message:{found:false,error:'terminal_journal_rate_limited'},
+});
+const {terminalProof}=require('./selected-photo-terminal-proof');
+const terminalProofLimiter=rateLimit({
+    windowMs:60_000,limit:60,keyGenerator:()=> 'terminal-proof-read',
+    standardHeaders:'draft-8',legacyHeaders:false,passOnStoreError:false,
+    message:{ok:false,error:'terminal_proof_rate_limited'},
+});
+app.get('/internal/terminal-proof/:jobId',terminalProofLimiter,(req,res)=>{
+    res.set('Cache-Control','private, no-store');
+    if(!isLocalRendererRequest(req)||!authorizeDrain(req.headers.authorization,process.env.REMOTION_ADMISSION_TOKEN))
+        return res.status(403).json({ok:false,error:'terminal_proof_authorization_unavailable'});
+    const proof=terminalProof(terminalJournal,keyedTerminal,req.params.jobId,req.headers['x-studio-render-claim']);
+    return res.status(proof.status).json(proof.body);
 });
 const admissionFence = createAdmissionFence();
 // Controlled cutover can start the new listener closed before it accepts work.
@@ -191,6 +204,7 @@ app.get('/health', (req, res) => {
         admissionFence: admissionFence.snapshot(),
         selectedPhotoAdmissionV1: true,
         selectedPhotoTerminalJournalV1: true,
+        selectedPhotoTerminalProofV1: true,
         remotionActiveRenders: activeRemotionRenders,
         // Slot holders only (rendering / holdsRemotionSlot) — not preparing.
         remotionInFlightJobs: slotSync.inFlight,
