@@ -13,14 +13,11 @@ function SupaGet($path){
  $txt=[string](Get-Content -LiteralPath $tmp -Raw);Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
  if(-not $txt){return @()};$d=$txt|ConvertFrom-Json;if($null -eq $d){return @()};if($d -is [System.Array]){return @($d)};return @($d)
 }
-function SV($name){
- foreach($row in (SupaGet ('/rest/v1/engagement_settings?select=payload&payload->>Setting_Name=eq.'+[uri]::EscapeDataString($name)+'&payload->>source=eq.pipeline&limit=5'))){
-  $f=$row.payload;if($f -is [string]){try{$f=$f|ConvertFrom-Json}catch{continue}}
-  if($f -is [System.Array]){foreach($i in $f){if([string]$i.Setting_Name -eq $name){$f=$i;break}};if($f -is [System.Array]){continue}}
-  if(-not $f){continue};$a=$f.Active;if($null -eq $a){$a=$f.active}
-  if(-not($a -eq $true -or [string]$a -in @('True','true','1'))){continue}
-  $v=[string]$f.Setting_Value;if(-not $v){$v=[string]$f.setting_value};if($v){return $v.Trim()}
- };return ''
+# Scalar Setting_Value select — same filter that worked for Chicago FACEBOOK_PAGE_*
+function SettingVal($name){
+ $rows=SupaGet ('/rest/v1/engagement_settings?select=v:payload->>Setting_Value&payload->>Setting_Name=eq.'+[uri]::EscapeDataString($name)+'&payload->>source=eq.pipeline&payload->Active=eq.true&limit=3')
+ foreach($row in $rows){$v=[string]$row.v;if($v){return $v.Trim()}}
+ return ''
 }
 $id='recGfkBzE2eLXdSnn'
 $row=(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=publish_status,published_at,platform_post_url,publish_asset_url,studio_preview_url,error_messages&limit=1'))[0]
@@ -28,9 +25,9 @@ if($row.published_at -or $row.platform_post_url -or $row.publish_status -eq 'Pub
 $bag=Bag $row
 $preview=[string]$row.publish_asset_url;if(-not $preview){$preview=[string]$row.studio_preview_url};if(-not $preview){$preview=[string]$bag.Publish_Asset_URL}
 if($preview -notmatch '^https://media\.chicagoshining\.com/'){throw 'no_cdn'}
-$page=SV 'MIAMI_FACEBOOK_PAGE_ID';$token=SV 'MIAMI_FACEBOOK_PAGE_ACCESS_TOKEN'
-$ver=SV 'FACEBOOK_GRAPH_API_VERSION';if(-not $ver){$ver=SV 'META_GRAPH_API_VERSION'};if(-not $ver){$ver='v25.0'}
-if(-not $page -or -not $token){throw 'no_miami_settings'}
+$page=SettingVal 'MIAMI_FACEBOOK_PAGE_ID';$token=SettingVal 'MIAMI_FACEBOOK_PAGE_ACCESS_TOKEN'
+$ver=SettingVal 'FACEBOOK_GRAPH_API_VERSION';if(-not $ver){$ver=SettingVal 'META_GRAPH_API_VERSION'};if(-not $ver){$ver='v25.0'}
+if(-not $page -or -not $token){Emit @{ok=$false;err='no_miami_settings';page_len=$page.Length;token_len=$token.Length;ver=$ver};throw 'no_miami_settings'}
 $prev=[string]$bag.Platform_Media_ID;$cleared=$false
 if($prev){
  $after='';$matched=$false

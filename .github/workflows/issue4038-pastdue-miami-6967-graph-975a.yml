@@ -1,4 +1,5 @@
 # Miami FB Story 6967: clear orphan media_id after proven Graph absence, then publish.
+# 2026-12-06b: scalar Setting_Value select (payload Active parse returned empty).
 name: Issue 4038 Past Due Miami 6967 Graph
 on:
   push:
