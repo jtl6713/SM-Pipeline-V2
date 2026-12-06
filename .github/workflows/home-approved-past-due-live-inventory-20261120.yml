@@ -101,11 +101,13 @@ jobs:
           jq -e '.success==true' /tmp/sub.json >/dev/null
           SUBDOMAIN=$(curl -fsS --max-time 20 -H "$AUTH" "$ROOT/workers/subdomain" | jq -er '.result.subdomain')
           http=000
-          for i in $(seq 1 12); do
+          # workers.dev often returns Cloudflare 1042 HTML for a minute after upload.
+          for i in $(seq 1 30); do
             http=$(curl -sS --max-time 70 -o /tmp/result.json -w '%{http_code}' "https://$WORKER.$SUBDOMAIN.workers.dev/inventory" -H "Authorization: Bearer $TOKEN" || true)
-            if [[ "$http" == 200 ]] && jq -e '.ok==true' /tmp/result.json >/dev/null; then break; fi
-            if [[ "$http" == 409 ]]; then break; fi
-            sleep 4
+            if [[ "$http" == 200 ]] && jq -e '.ok==true' /tmp/result.json >/dev/null 2>/dev/null; then break; fi
+            if [[ "$http" == 409 ]] && jq -e 'type=="object"' /tmp/result.json >/dev/null 2>/dev/null; then break; fi
+            echo "inventory_attempt=$i http=$http body_prefix=$(head -c 120 /tmp/result.json | tr '\n' ' ')"
+            sleep 6
           done
           jq -c '{ok,overview_http,overview_cached,overview_stale,overview_snapshot,overview_read_source,snapshot_at,snapshot_generation,worker_version,health_http,records,home_total,triage_http,triage_ok,triage_total,tips,triage_keys,strictly_readonly}' /tmp/result.json || true
           echo "PAST_DUE_TIP_LINES"

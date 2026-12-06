@@ -20,7 +20,15 @@ export const CALENDAR_PAST_DUE_LEAD_MS = 2 * 60 * 60 * 1000;
 export const CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS = 90 * 1000;
 /** Home Past Due has no age cap; keep recovery aligned so Oct/Nov tips (5378/2485/8926) are not stranded past a 72h window. */
 export const CALENDAR_PAST_DUE_LOOKBACK_MS = 90 * 24 * 60 * 60 * 1000;
+/** Discover a wider Past Due window, but never commit the whole scan in one tick. */
 export const CALENDAR_PAST_DUE_BATCH_LIMIT = 20;
+/**
+ * #4038 1148: schedule-miss used to commit every healthy calendar hit (up to 20)
+ * to due≈now each :00/:05 tick. Publish can clear only a few tips per window, so
+ * Home Approved · Past Due spiked (6→8→12) while tips waited on fresh-video /
+ * carousel. Cap real schedule moves to match publish capacity.
+ */
+export const CALENDAR_PAST_DUE_COMMIT_LIMIT = 2;
 
 const TYPES = Object.freeze([
   "Facebook Reel", "Facebook Story", "Facebook Photo Set",
