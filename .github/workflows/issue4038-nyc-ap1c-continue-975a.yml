@@ -1,4 +1,5 @@
 # ArrayList upsert + AP0C→AP4C for NYC 10906/10918 (Ops <8k).
+# Seed from selected_assets.selected_clips (full V2 package).
 name: Issue 4038 NYC 10906/10918 AP1C continue
 on:
   push:
@@ -64,17 +65,25 @@ jobs:
           $tips=@(@{n=10906;id='rec7lxDuOA3BReDs1';c='recgJpGwfE5iYJJ9D'},@{n=10918;id='recLqKQKH8PzVfVac';c='recB25pioC0NYBKme'})
           $out=New-Object System.Collections.Generic.List[object]
           foreach($t in $tips){
-           $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select=published_at,platform_post_url,ig_carousel_status,error_messages&limit=1') -Headers $hr -TimeoutSec 30)[0]
+           $sel='published_at,platform_post_url,ig_carousel_status,error_messages,selected_assets,selected_clip_count'
+           $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select='+$sel+'&limit=1') -Headers $hr -TimeoutSec 30)[0]
            if($row.published_at -or $row.platform_post_url){[void]$out.Add(@{n=$t.n;pub=$true;url=$row.platform_post_url});continue}
            $bag=@{};if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$bag[$p.Name]=$p.Value}}
-           $clips=New-Object System.Collections.Generic.List[object]
-           for($i=1;$i -le 20;$i++){$u=[string]$bag.('Selected_Clip_'+$i+'_URL');if(-not $u){$u=[string]$bag.('Clip_'+$i+'_URL')};if(-not $u){break};[void]$clips.Add(@{o=$i;u=$u;m=[string]$bag.('Selected_Clip_'+$i+'_Media_Asset_ID')})}
-           if($clips.Count -lt 2){throw 'need_clips_'+$t.n}
+           $clips=@($row.selected_assets.selected_clips);if($clips.Count -lt 2){throw 'need_clips_'+$t.n}
            $slides=New-Object System.Collections.Generic.List[object];$ids=New-Object System.Collections.Generic.List[string]
-           foreach($c in $clips){$sid=('sb-native:2294:'+$t.n+':'+$c.o.ToString('00'));$f=@{('Slide Name')=('IG '+$t.n+' s'+$c.o);('Slide Number')=$c.o;('Current Order')=$c.o;('Is Cover')=($c.o -eq 1);('Current Image URL')=$c.u;('Final Image URL')=$c.u;('Watermarked Image URL')=$c.u;('Asset_4x5_Public_URL')=$c.u;('Asset_4x5_Public_Status')='Ready';('Platform Output')=@($t.id);('PO_Output_ID')=@($t.n);Platform='Instagram';('Approved For Final')=$true;('Review Status')='Final Approved';('Shared_Asset_Approved')=$true;('Content Item')=@($t.c);('Deleted From Carousel')=$false};if($c.m){$f['Asset_Family_Key']=$c.m};[void]$slides.Add(@{airtable_record_id=$sid;current_order=[int]$c.o;deleted_from_carousel=$false;fields=$f;updated_at=(Get-Date).ToUniversalTime().ToString('o')});[void]$ids.Add($sid)}
+           foreach($c in $clips){
+            $o=[int]($c.order);$u=[string]($c.url);if(-not $u){$u=[string]$c.src}
+            $d=[string]($c.google_drive_file_id);if(-not $d){$d=[string]$c.googleDriveFileId}
+            $m=[string]($c.media_asset_record_id);if(-not $m){$m=[string]$c.mediaAssetRecordId}
+            if(-not $u -or -not $d){throw 'clip_incomplete_'+$t.n+'_'+$o}
+            $sid=('sb-native:2294:'+$t.n+':'+$o.ToString('00'))
+            $f=@{('Slide Name')=('IG '+$t.n+' s'+$o);('Slide Number')=$o;('Current Order')=$o;('Is Cover')=($o -eq 1);('Current Image URL')=$u;('Final Image URL')=$u;('Watermarked Image URL')=$u;('Asset_4x5_Public_URL')=$u;('Asset_4x5_Public_Status')='Ready';('IG_Public_Asset_URL')=$u;('IG_Public_Asset_Status')='Ready';('Google Drive File ID')=$d;('Asset_Family_Key')=$(if($m){$m}else{$d});('Platform Output')=@($t.id);('PO_Output_ID')=@($t.n);Platform='Instagram';('Approved For Final')=$true;('Review Status')='Final Approved';('Shared_Asset_Approved')=$true;('Content Item')=@($t.c);('Deleted From Carousel')=$false}
+            [void]$slides.Add(@{airtable_record_id=$sid;current_order=$o;deleted_from_carousel=$false;fields=$f;updated_at=(Get-Date).ToUniversalTime().ToString('o')});[void]$ids.Add($sid)
+           }
            $body=('['+((@($slides.ToArray())|%{$_|ConvertTo-Json -Compress -Depth 20}) -join ',')+']')
            $null=Invoke-RestMethod ($sb+'/rest/v1/carousel_slides?on_conflict=airtable_record_id') -Headers $hu -Method Post -Body $body -TimeoutSec 60
-           $raw=Invoke-RestMethod ($sb+'/rest/v1/carousel_slides?airtable_record_id=like.sb-native%3A2294%3A'+$t.n+'%3A*&select=airtable_record_id') -Headers $hr -TimeoutSec 30;$v=@($raw|?{$_ -and $_.airtable_record_id});if($v.Count -lt $clips.Count){throw ('verify_'+$t.n+'_'+$v.Count+'_s'+$slides.Count)}
+           $raw=Invoke-RestMethod ($sb+'/rest/v1/carousel_slides?airtable_record_id=like.sb-native%3A2294%3A'+$t.n+'%3A*&select=airtable_record_id') -Headers $hr -TimeoutSec 30
+           $v=@($raw|?{$_ -and $_.airtable_record_id});if($v.Count -lt $clips.Count){throw ('verify_'+$t.n+'_'+$v.Count+'_s'+$slides.Count)}
            $bag.'Carousel Slides'=@($ids);$bag.IG_Carousel_Status='Ready for Asset Prep';$bag.IG_Carousel_Error_Stage='';$bag.IG_Carousel_Error_Message='';$bag.IG_Carousel_Child_Count=$clips.Count;$bag.Image_Count=$clips.Count;$bag.Publish_Locked_At='';$bag.Publish_Locked_By='';$bag.Publish_Retry_Eligible=$true
            $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $hr -Method Patch -Body (@{ig_carousel_status='Ready for Asset Prep';ig_carousel_child_count=$clips.Count;ig_carousel_children_ready_count=0;publish_retry_eligible=$true;do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 45
            [void]$out.Add(@{n=$t.n;seeded=$clips.Count;verified=$v.Count})
@@ -85,7 +94,7 @@ jobs:
            if($st -eq 'Children Ready' -or $st -eq 'Parent Processing'){if($st -eq 'Children Ready'){$bag=@{};if($r.error_messages){foreach($p in $r.error_messages.PSObject.Properties){$bag[$p.Name]=$p.Value}};$bag.IG_Carousel_Status='Parent Processing';$null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $hr -Method Patch -Body (@{ig_carousel_status='Parent Processing';updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 45};[void]$out.Add((Pulse 'ap3c' $t.id $t.n));Start-Sleep -Seconds 2;[void]$out.Add((Pulse 'ap3p' $t.id $t.n));Start-Sleep -Seconds 3;[void]$out.Add((Pulse 'ap4c' $t.id $t.n))}
            $f=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select=ig_carousel_status,published_at,platform_post_url&limit=1') -Headers $hr -TimeoutSec 30)[0];[void]$out.Add(@{n=$t.n;after=$f.ig_carousel_status;pub=$f.published_at;url=$f.platform_post_url})
           }
-          Write-Output ('ISSUE4038_NYC_SEED8K='+(@{ok=$true;results=@($out)}|ConvertTo-Json -Compress -Depth 8))
+          $j=((@{ok=$true;results=@($out.ToArray())}|ConvertTo-Json -Compress -Depth 8)|Out-String).Trim();Write-Output ('ISSUE4038_NYC_SEED8K='+$j)
           '''
           payload = json.dumps({'command': ps, 'confirm': True})
           assert len(payload) < 8000, len(payload)
