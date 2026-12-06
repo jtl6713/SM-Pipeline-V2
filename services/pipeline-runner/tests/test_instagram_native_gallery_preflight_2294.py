@@ -88,11 +88,14 @@ def test_human_approval_and_actual_stage_ready_are_required():
     assert check(o, slides) == "native_ig_gallery_instagram_public_asset_not_staged"
 
 
-def test_v2_missing_manifest_never_falls_back_to_legacy():
+def test_count_only_without_assets_uses_legacy_route():
+    # Bare Selected_Clip_Count with blank assets is not V2 authority
+    # (Miami 8128 / NYC 8926). Fall through to legacy AP1C instead of
+    # parking forever on native_ig_gallery_manifest_incomplete.
     o, slides = fixture()
     o["fields"]["Selected_Assets_JSON"] = ""
-    assert native_instagram_v2_gallery(o)
-    assert check(o, slides) == "native_ig_gallery_manifest_incomplete"
+    assert not native_instagram_v2_gallery(o)
+    assert check(o, slides) is None
 
 
 def test_legacy_route_unaffected_without_v2_selected_package():

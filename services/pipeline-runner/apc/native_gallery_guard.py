@@ -17,12 +17,19 @@ PUBLIC = re.compile(r"https://media\.chicagoshining\.com/studio/previews/.+\.(?:
 
 
 def native_instagram_v2_gallery(output: dict[str, Any]) -> bool:
-    """Guard all V2 outputs with a typed selected count or package, even if corrupt."""
-    return (
-        field_str(output, "Platform_Output_Type") == "Instagram Carousel"
-        and (field(output, "Selected_Clip_Count") is not None
-             or field(output, "Selected_Assets_JSON") is not None)
-    )
+    """Guard typed V2 packages only when a selected assets payload is present.
+
+    A bare Selected_Clip_Count with blank Selected_Assets_JSON is not V2
+    authority (Miami 8128 / NYC 8926). Treating those as V2 made AP1C return
+    native_ig_gallery_manifest_incomplete forever while still sitting at the
+    oldest Assets Ready desk head and starving Past Due Home tips.
+    """
+    if field_str(output, "Platform_Output_Type") != "Instagram Carousel":
+        return False
+    assets = field(output, "Selected_Assets_JSON")
+    if assets is None or (isinstance(assets, str) and not str(assets).strip()):
+        return False
+    return True
 
 
 def native_instagram_gallery_preflight_reason(
