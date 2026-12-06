@@ -17,6 +17,7 @@ import {
   CALENDAR_PAST_DUE_RECEIPT,
   CALENDAR_PAST_DUE_HORIZON_DAYS,
   CALENDAR_PAST_DUE_LEAD_MS,
+  CALENDAR_PAST_DUE_LOOKBACK_MS,
   CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS,
   calendarPastDueMaeEvidence,
 } from "./calendar-past-due-mae.mjs";
@@ -111,8 +112,8 @@ export function softScratchTipEvidence(entry, nowMs = Date.now()) {
   if (!row || !VIDEO_TYPES.has(row.platform_output_type)) return false;
   const due = Date.parse(String(row.scheduled_post_date || ""));
   if (!Number.isFinite(due) || !Number.isFinite(nowMs) || due > nowMs) return false;
-  // Bound recovery to the Home Past Due lookback (72h) — older rows stay ticket/allowlist.
-  if (nowMs - due > 72 * 3600000) return false;
+  // Bound recovery to the calendar Past Due lookback (matches Home MAE query).
+  if (nowMs - due > CALENDAR_PAST_DUE_LOOKBACK_MS) return false;
   if (hardRemoteEvidence(entry)) return false;
   const note = noteOf(entry);
   if (PROVIDER_NOTE.test(note)) return false;

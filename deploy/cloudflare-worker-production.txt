@@ -2084,3 +2084,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4090 protected Worker release of #4120 f542b9988159221d1237c897320e2e7c367fc06e (15/15 exact-head CI workflows successful). Atomic checkpoint RPC #4118 installed and grants verified; activate the versioned producer delivery-only path and existing watchdog technical escalation. Require verified protected Runner #4120 activation first; preserve existing #4038 changes and all production controls. No live fixture acceptance or publication claim.
 
 2026-12-06 UTC — #4038 Worker 0.10.1145: virgin Past Due clears stale initial fence (5378); quote IG poll-failure desk or=(); guarded AP2C child-poll heal; AP0C Retry Pending + ensure native slides before pulse (10906/8128/1076).
+
+2026-12-06 UTC — #4038 Worker 0.10.1146: extend calendar/soft-scratch Past Due MAE lookback to 90d so Home tips older than 72h (5378/2485/8926/8128) can rebook immediate and publish.

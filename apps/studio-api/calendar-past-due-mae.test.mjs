@@ -121,7 +121,7 @@ function entry(tip, overrides = {}) {
   };
 }
 
-test("calendar query covers the 72h Home Past Due window", () => {
+test("calendar query covers the Home Past Due lookback window", () => {
   const q = calendarPastDueMaeQuery(NOW);
   assert.match(q, /scheduled_post_date=lte\./);
   assert.match(q, /scheduled_post_date=gt\./);
@@ -129,7 +129,8 @@ test("calendar query covers the 72h Home Past Due window", () => {
   assert.match(q, /limit=20/);
   assert.equal(CALENDAR_PAST_DUE_HORIZON_DAYS, 90);
   assert.equal(CALENDAR_PAST_DUE_LEAD_MS, 2 * 3600000);
-  assert.ok(CALENDAR_PAST_DUE_LOOKBACK_MS >= 72 * 3600000);
+  // Home Past Due has no age cap; lookback must reach Oct/Nov tips (5378/2485/8926).
+  assert.ok(CALENDAR_PAST_DUE_LOOKBACK_MS >= 90 * 24 * 3600000);
   assert.ok(CALENDAR_PAST_DUE_HORIZON_DAYS > MAE_SUGGEST_HORIZON_DAYS);
   assert.ok(CALENDAR_PAST_DUE_LEAD_MS > MAE_SUGGEST_LEAD_MS);
 });
@@ -151,6 +152,30 @@ test("live Home Past Due wave matches calendar evidence (not soft-scratch)", () 
     assert.equal(miss.ok, true, String(tip.n));
     assert.equal(miss.kind, "calendar_past_due_allowlist", String(tip.n));
   }
+});
+
+test("#4038 1146: tips older than 72h still match calendar MAE (Home Past Due has no age cap)", () => {
+  const oldDue = "2026-11-16T13:30:00.000Z"; // ~19d before NOW — stranded under the old 72h window
+  const tip = {
+    n: 5378, rid: "rec4jRwGPN5nI4ZYc", pid: "recF7UAn0LkMZZrWZ",
+    puuid: "aa4b857d-e588-46aa-97ba-77cdd3c25dff",
+    plat: "Instagram", type: "Instagram Reel", status: "Ready to Schedule",
+    render: "Rendered", due: oldDue,
+    bag: {
+      Studio_Publish_Dispatch_Count: 1,
+      Studio_Publish_Dispatch_Note: "held until 2026-11-16T13:30:00.000Z",
+    },
+  };
+  const e = entry(tip);
+  const proof = calendarPastDueMaeEvidence(e, NOW);
+  assert.ok(proof, "5378 must rebook after lookback expand");
+  assert.equal(proof.kind, "calendar_allowlisted");
+  assert.equal(proof.immediate_publish, true);
+  assert.ok(NOW - Date.parse(oldDue) > 72 * 3600000);
+  assert.ok(NOW - Date.parse(oldDue) < CALENDAR_PAST_DUE_LOOKBACK_MS);
+  const miss = scheduleMissClass(e, NOW);
+  assert.equal(miss.ok, true);
+  assert.equal(miss.kind, "calendar_past_due_allowlist");
 });
 
 test("confirmed remotes and already-committed same-due receipts refuse calendar MAE", () => {
