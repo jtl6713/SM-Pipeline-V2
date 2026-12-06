@@ -10854,14 +10854,15 @@ export async function getStudioApprovedPastDueTriage(request, env) {
   const url=new URL(request.url);
   const scanAt=new Date().toISOString();
   const pageSize=100;
+  const maxPages=Math.max(1,Math.min(20,Number(url.searchParams.get("max_pages")||20)||20));
   const records=[];
-  let offset=0;
-  while (offset<2000) {
+  let offset=0,pages=0;
+  while (offset<2000&&pages<maxPages) {
     const page=await listSupabaseDeskHealPage(env,{
       kind:"approved_past_due_all",limit:pageSize,offset,cutoffIso:scanAt
     });
     if (!Array.isArray(page?.records)) throw new HttpError(503,"Supabase overdue census incomplete");
-    records.push(...page.records);
+    records.push(...page.records);pages+=1;
     if (!page.offset) break;
     const next=Number(page.offset);
     if (!Number.isInteger(next)||next<=offset||next>=2000)
@@ -10895,7 +10896,7 @@ export async function getStudioApprovedPastDueTriage(request, env) {
     scanned_at:scanAt,total:items.length,groups:[...counts.values()].sort((a,b)=>a.group.localeCompare(b.group)),
     visible_count:visible.length,truncated:visible.length>limit,
     items:visible.slice(0,limit),
-    safety_note:"No saved external ID is not evidence that a post never published. Categories never authorize a provider POST.",
+    safety_note:"No external ID is not proof unpublished; categories never authorize provider POST.",
   });
 }
 /*__STUDIO_WORKER_END:getStudioApprovedPastDueTriage__*/
@@ -10903,8 +10904,7 @@ export async function getStudioApprovedPastDueTriage(request, env) {
 export async function getStudioExceptionRecoveryCenter(request, env) {
   try {
     const url = new URL(request.url);
-    // Production Stage 3 ID parity must bypass the normal 60-second QA cache.
-    // Ordinary Center polling remains coalesced and read-only.
+    // Stage 3 ID parity bypasses 60s QA cache; ordinary polls stay read-only.
     const observationId=url.searchParams.get("observation_id");
     const observation=observationId?await readSupabaseExceptionObservation(env,observationId):null;
     if(observation&&!observation.home_snapshot)throw new HttpError(409,"Frozen Home generation not bound");
