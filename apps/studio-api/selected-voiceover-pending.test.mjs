@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, SELECTED_VO_PENDING} from "./selected-voiceover-pending.mjs";
+import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -39,4 +39,20 @@ test("unknown service failure has bounded retries; a successful handoff is not r
  assert.equal((await runSelectedVoPending({},f.deps)).status,"blocked");assert.equal(f.get().attempts,3);
  const ok=fixture({execute:()=>new Response(JSON.stringify({automatic_selected_media:true,queued:true}),{status:202})});
  assert.equal((await runSelectedVoPending({},ok.deps)).status,"accepted");
+});
+
+test("misconfigured or unauthorized broker is not mislabeled as a capacity wait",async()=>{
+ const f=fixture({execute:()=>new Response(JSON.stringify({pending_admission:true,admission_reason:"broker_auth_denied"}),{status:202})});
+ assert.equal((await runSelectedVoPending({},f.deps)).status,"blocked");
+ assert.equal(f.get().reason,"admission_configuration_requires_review");
+ const transient=fixture({execute:()=>new Response(JSON.stringify({pending_admission:true,admission_reason:"broker_timeout"}),{status:202})});
+ for(let i=0;i<2;i++)assert.equal((await runSelectedVoPending({},transient.deps)).status,"queued");
+ assert.equal((await runSelectedVoPending({},transient.deps)).status,"blocked");
+});
+test("queue acceptance requires exact persisted actor and photo receipt",async()=>{
+ const row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",status:"Generated",payload:{},updated_at:intent.queued_at,production_mode:null,production_source:null};
+ for(const wrong of [{actor_id:rec(99)},{selected_ids:ids.slice(1)}]){
+  const rest=async()=>[{...row,payload:{[SELECTED_VO_PENDING]:{...intent,...wrong}}}];
+  await assert.rejects(()=>writeSelectedVoIntent({},rest,row,intent),/changed while saving/);
+ }
 });

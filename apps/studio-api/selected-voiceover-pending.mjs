@@ -30,10 +30,13 @@ export async function writeSelectedVoIntent(env, rest, row, next) {
   const saved = await rest(env, scope(row) + "&updated_at=eq." + encodeURIComponent(row.updated_at) + "&select=" + PENDING_SELECT, {
     method:"PATCH",body:{payload:{...row.payload,[SELECTED_VO_PENDING]:next},updated_at:new Date().toISOString()},headers:{Prefer:"return=representation"},
   });
+  const actual=saved?.[0]?.payload?.[SELECTED_VO_PENDING];
   if (!Array.isArray(saved) || saved.length!==1 || saved[0].airtable_record_id!==row.airtable_record_id ||
       saved[0].content_profile_id!==row.content_profile_id || saved[0].status!==row.status ||
       saved[0].production_mode!==row.production_mode || saved[0].production_source!==row.production_source ||
-      saved[0].payload?.[SELECTED_VO_PENDING]?.id!==next.id || saved[0].payload?.[SELECTED_VO_PENDING]?.status!==next.status)
+      !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts"].some(key=>actual[key]!==next[key]) ||
+      !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
+      actual.selected_ids.some((id,i)=>id!==next.selected_ids[i]))
     throw fail("Idea changed while saving the selected-photo request; reopen Manage.");
   return saved[0];
 }
@@ -68,8 +71,15 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
       return await finish("authorization_changed",true);
     const response=await execute(p,authorization);
     const result=await response.json();
-    if (response.status===202 && result?.pending_admission===true)
-      return await finish(result.admission_reason==="capacity_or_circuit"?"awaiting_capacity":"admission_unavailable",false);
+    if (response.status===202 && result?.pending_admission===true) {
+      const reason=result.admission_reason;
+      if (reason==="capacity_or_circuit"||reason==="production_paused")
+        return await finish(reason==="capacity_or_circuit"?"awaiting_capacity":"production_paused",false);
+      if (["invalid_lease_identity","shared_admission_not_configured","broker_redirect_rejected","broker_auth_denied","broker_request_rejected","broker_receipt_invalid"].includes(reason))
+        return await finish("admission_configuration_requires_review",true);
+      const attempts=Number(p.attempts||0)+1;
+      return await finish("admission_unavailable",attempts>=3,attempts);
+    }
     if (response.status===202 && result?.automatic_selected_media===true && result?.queued===true)
       return {examined:1,status:"accepted"};
     throw Object.assign(Error("selected_vo_handoff_unconfirmed"),{status:response.status});
