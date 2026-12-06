@@ -22,14 +22,11 @@
  #ideasList .idea-table tr[data-idea-row]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 12px;border:1px solid var(--line);border-radius:12px;background:#fff;margin:0 0 12px;padding:12px;min-width:0}
  #ideasList .idea-table tr.idea-row-held{background:#fffdf4}
  #ideasList .idea-table tr[data-idea-row] > td{display:block;min-width:0;max-width:100%;padding:6px 0;border:0;background:transparent;border-radius:0;overflow-wrap:anywhere;white-space:normal}
- #ideasList .idea-table tr[data-idea-row] > td:first-child,#ideasList .idea-table tr[data-idea-row] > td:last-child{grid-column:1/-1;border:0;border-radius:0}
- #ideasList .idea-table tr[data-idea-row] > td:last-child{border-top:1px solid var(--line);margin-top:8px;padding-top:10px}
+ #ideasList .idea-table tr[data-idea-row] > td:first-child{grid-column:1/-1;border:0;border-radius:0}
+ #ideasList .idea-table tr[data-idea-row] > td:last-child{border:0;border-radius:0}
  #ideasList .idea-table tr[data-idea-row] > td:nth-child(2)::before{content:"Status"}
- #ideasList .idea-table tr[data-idea-row] > td:nth-child(3)::before{content:"Type"}
- #ideasList .idea-table tr[data-idea-row] > td:nth-child(4)::before{content:"Platforms"}
- #ideasList .idea-table tr[data-idea-row] > td:nth-child(5)::before{content:"Structure"}
- #ideasList .idea-table tr[data-idea-row] > td:nth-child(6)::before{content:"Production"}
- #ideasList .idea-table tr[data-idea-row] > td:nth-child(n+2):nth-child(-n+6)::before{display:block;font-size:.72rem;font-weight:700;color:var(--muted);margin-bottom:4px}
+ #ideasList .idea-table tr[data-idea-row] > td:nth-child(3)::before{content:"Actions"}
+ #ideasList .idea-table tr[data-idea-row] > td:nth-child(n+2):nth-child(-n+3)::before{display:block;font-size:.72rem;font-weight:700;color:var(--muted);margin-bottom:4px}
  #ideasList .idea-row-actions,#ideasList .idea-row-action-stack{width:100%;min-width:0}
  .idea-inline-mode .idea-mode-choice{min-height:44px}
 }
@@ -98,3 +95,18 @@
 #ideasList .idea-description-full{margin-top:6px;white-space:pre-wrap;overflow-wrap:anywhere}
 #ideasList .idea-description-full > div + div{margin-top:5px}
 @media(max-width:900px){#ideasList .idea-description-details > summary{min-height:44px}}
+
+/* Three-column Ideas list: reserve width for the brief, not empty production placeholders. */
+@media(min-width:901px){
+ #ideasList .idea-table{table-layout:fixed}
+ #ideasList .idea-col-title{width:46%}
+ #ideasList .idea-col-status{width:27%}
+ #ideasList .idea-col-actions{width:27%}
+ #ideasList .idea-table tr[data-idea-row] > td{white-space:normal;overflow-wrap:anywhere}
+ #ideasList .idea-row-action-stack.idea-action-grid{min-width:0}
+}
+@media(max-width:900px){#ideasList .idea-table colgroup{display:none}}
+@media(max-width:540px){
+ #ideasList .idea-table tr[data-idea-row]{grid-template-columns:minmax(0,1fr)}
+ #ideasList .idea-table tr[data-idea-row] > td:last-child{border-top:1px solid var(--line);padding-top:10px;margin-top:4px}
+}

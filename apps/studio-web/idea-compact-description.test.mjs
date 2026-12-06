@@ -49,3 +49,30 @@ test("short and absent descriptions do not create misleading expansion controls"
   assert.match(css, /\.idea-description-details\[open\] \.idea-description-preview/);
   assert.match(css, /summary:focus-visible/);
 });
+
+test("Ideas rows show exactly three columns; populated type and platforms appear only in details", () => {
+  const c = fixture();
+  const html = c.ideaRowHtml({id:"one",title:"Geneva",content_type:"Carousel",platforms:["Instagram","<Facebook>"],include_voiceover:"Yes"});
+  assert.equal((html.match(/<td(?:\s|>)/g)||[]).length,3);
+  assert.match(html,/Content type: Carousel/);
+  assert.match(html,/Platforms: Instagram, &lt;Facebook&gt;/);
+  const after = html.split("</details>")[1];
+  assert.doesNotMatch(after,/Carousel|Facebook|AI \/ default|VO \/ Music/);
+  assert.match(after,/Manage/);
+  assert.doesNotMatch(c.ideaDetailsHtml({id:"empty",title:"Empty",platforms:[]},""),/Content type:|Platforms:/);
+});
+test("Idea section headers and empty rows match three columns; production fields remain in Manage", () => {
+  const a=app.indexOf("  function renderIdeaSection("),b=app.indexOf("  function renderIdeasTable(",a);
+  const ctx=vm.createContext({escapeHtml:String,ideaRowHtml:()=>"<tr><td>Idea</td><td>Status</td><td>Actions</td></tr>",ideaSortHeader:(k,v)=>"<th>"+v+"</th>"});
+  vm.runInContext(app.slice(a,b),ctx);
+  const html=ctx.renderIdeaSection({key:"current",title:"Current ideas",records:[],open:true,meta:"0 ideas"});
+  assert.equal((html.match(/<th(?:\s|>)/g)||[]).length,3);
+  assert.match(html,/colspan="3"/);
+  assert.match(html,/<th scope="col">Actions<\/th>/);
+  assert.doesNotMatch(html,/<th>(Type|Platforms|Structure|Production)<\/th>/);
+  assert.match(app,/\["Voiceover", idea\?\.include_voiceover\]/);
+  assert.match(app,/\["Music", idea\?\.include_background_music\]/);
+  assert.match(app,/\["Thumbnail", idea\?\.include_thumbnail\]/);
+  assert.match(css,/\.idea-col-title\{width:46%\}/);
+  assert.doesNotMatch(css,/nth-child\([3-6]\)::before\{content:"(Type|Platforms|Structure|Production)"/);
+});

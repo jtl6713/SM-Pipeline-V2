@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1141-idea-queue-3334";
+  const BUILD_ID = "item4-0.6.1142-three-column-ideas";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18585,10 +18585,13 @@ function timedScriptAssetLabel(asset, index) {
     const summary = String(r.summary ?? "");
     const chars = Array.from(summary.trim().replace(/\s+/g, " "));
     const preview = chars.slice(0, 100).join("") + (chars.length > 100 ? "…" : "");
-    if (!preview && !r.created_at && !assetPlan) return "";
-    if (chars.length <= 100 && !r.created_at && !assetPlan) return `<div class="subtle idea-description-preview">${escapeHtml(preview)}</div>`;
+    const contentType = String(r.content_type ?? "").trim();
+    const platforms = Array.isArray(r.platforms) ? r.platforms.map(p => String(p ?? "").trim()).filter(Boolean).join(", ") : "";
+    const contentDetails = [contentType ? `<div class="subtle">Content type: ${escapeHtml(contentType)}</div>` : "", platforms ? `<div class="subtle">Platforms: ${escapeHtml(platforms)}</div>` : ""].join("");
+    if (!preview && !r.created_at && !assetPlan && !contentDetails) return "";
+    if (chars.length <= 100 && !r.created_at && !assetPlan && !contentDetails) return `<div class="subtle idea-description-preview">${escapeHtml(preview)}</div>`;
     const key = String(r.id);
-    return `<details class="idea-description-details" data-idea-details="${escapeHtml(key)}"${expandedIdeaDetails.has(key) ? " open" : ""}><summary><span class="subtle idea-description-preview">${escapeHtml(preview)}</span><span class="idea-description-more">Show details</span><span class="idea-description-less">Hide details</span></summary><div class="idea-description-full"><div class="subtle">${value(r.summary, "")}</div>${r.created_at ? `<div class="subtle">Created ${dateValue(r.created_at)}</div>` : ""}${assetPlan}</div></details>`;
+    return `<details class="idea-description-details" data-idea-details="${escapeHtml(key)}"${expandedIdeaDetails.has(key) ? " open" : ""}><summary><span class="subtle idea-description-preview">${escapeHtml(preview)}</span><span class="idea-description-more">Show details</span><span class="idea-description-less">Hide details</span></summary><div class="idea-description-full"><div class="subtle">${value(r.summary, "")}</div>${r.created_at ? `<div class="subtle">Created ${dateValue(r.created_at)}</div>` : ""}${assetPlan}${contentDetails}</div></details>`;
   }
 
   function ideaRowHtml(r) {
@@ -18615,7 +18618,7 @@ function timedScriptAssetLabel(asset, index) {
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div>${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td>${value(r.content_type)}</td><td>${join(r.platforms)}</td><td>${ideaStructureLabel(r)}</td><td><div class="subtle">${escapeHtml(ideaProductionLabel(r))}</div></td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div>${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
@@ -18814,9 +18817,9 @@ function timedScriptAssetLabel(asset, index) {
   function renderIdeaSection({ key, title, records, open, meta }) {
     const rows = records.length
       ? records.map(ideaRowHtml).join("")
-      : '<tr><td colspan="7"><div class="empty">No ideas in this section.</div></td></tr>';
+      : '<tr><td colspan="3"><div class="empty">No ideas in this section.</div></td></tr>';
     const table = open
-      ? `<div class="idea-window-body"><table class="data-table idea-table"><thead><tr>${ideaSortHeader("idea", "Idea")}${ideaSortHeader("status", "Status")}${ideaSortHeader("type", "Type")}${ideaSortHeader("platforms", "Platforms")}${ideaSortHeader("structure", "Structure")}${ideaSortHeader("production", "Production")}<th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+      ? `<div class="idea-window-body"><table class="data-table idea-table"><colgroup><col class="idea-col-title"><col class="idea-col-status"><col class="idea-col-actions"></colgroup><thead><tr>${ideaSortHeader("idea", "Idea")}${ideaSortHeader("status", "Status")}<th scope="col">Actions</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : "";
     return `<section class="panel idea-window${open ? "" : " is-collapsed"}" data-idea-section="${escapeHtml(key)}"><button type="button" class="idea-window-toggle" data-idea-section-toggle="${escapeHtml(key)}" aria-expanded="${open ? "true" : "false"}"><span class="idea-window-chevron" aria-hidden="true">${open ? "▾" : "▸"}</span><span class="idea-window-title">${escapeHtml(title)}</span><span class="idea-window-meta">${escapeHtml(meta)}</span></button>${table}</section>`;
   }
