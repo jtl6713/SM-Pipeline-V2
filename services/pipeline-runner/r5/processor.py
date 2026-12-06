@@ -295,8 +295,9 @@ def process_one_output(
 
     remotion = RemotionClient(get_render_server_url(client))
     keyed_binding = None
+    terminal_proof = None
     if expected_selected_identity is not None:
-        from render.selected_photo_harvest import exact_binding, read_status, read_media
+        from render.selected_photo_harvest import exact_binding, read_status, read_media, read_terminal_proof
         try:
             keyed_binding = exact_binding(current, expected_selected_identity, expected_job_id, status_url)
             status = read_status(keyed_binding)
@@ -324,6 +325,13 @@ def process_one_output(
 
     if route == "processing":
         return {"processed": False, "reason": "still_rendering", **preview}
+
+    if keyed_binding is not None:
+        try:
+            terminal_proof = read_terminal_proof(keyed_binding, "completed" if route == "complete" else "failed")
+        except Exception as exc:
+            return {"processed": False, "reason": "selected_photo_terminal_proof_unverified",
+                    "error": str(exc), **preview}
 
     def selected_outcome(current, outcome, message=""):
         from studio_produce.selected_photo_r5_outcome import commit_r5_outcome
@@ -416,7 +424,7 @@ def process_one_output(
                 if stale_error or exact_binding(current, expected_selected_identity, expected_job_id,
                                                 expected_status_url) != keyed_binding:
                     raise RuntimeError("Canonical keyed render binding changed")
-                mp4_bytes = read_media(keyed_binding)
+                mp4_bytes = read_media(keyed_binding, terminal_proof)
             except Exception as exc:
                 return {"processed": False, "reason": "selected_photo_render_artifact_unverified",
                         "error": str(exc), **preview}
@@ -556,6 +564,8 @@ def process_one_output(
             proof.update(preview_url=preview_url, drive_file_id=file_id)
             if preview_proof is not None:
                 proof["r2_preview_proof"] = preview_proof
+            if terminal_proof is not None:
+                proof["renderer_terminal_proof"] = terminal_proof
             media_receipt[RECEIPT_FIELD] = json.dumps(proof, separators=(",", ":"))
         if expected_selected_identity is not None:
             from studio_produce.selected_photo_finalization import commit_selected_photo_finalization
