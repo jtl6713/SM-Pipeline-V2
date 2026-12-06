@@ -67,13 +67,13 @@ jobs:
           foreach($t in $tips){
            $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select='+$sel+'&limit=1') -Headers $hr -TimeoutSec 30)[0]
            $bag=@{};if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$bag[$p.Name]=[string]$p.Value}}
-           $pid=[string]($bag['Platform_Post_ID']);$ytid=[string]($bag['YouTube_Video_ID']);if(-not $ytid){$ytid=$pid}
-           $live=($row.published_at -or $row.platform_post_url -or ($t.k -eq 'yt' -and $ytid) -or ($t.k -eq 'fb' -and $pid))
+           $postId=[string]($bag['Platform_Post_ID']);$ytid=[string]($bag['YouTube_Video_ID']);if(-not $ytid){$ytid=$postId}
+           $live=($row.published_at -or $row.platform_post_url -or ($t.k -eq 'yt' -and $ytid) -or ($t.k -eq 'fb' -and $postId))
            if($live -and $row.publish_status -ne 'Published'){
             $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.FB_Slideshow_Last_Error=''
             if($ytid){$bag.YouTube_Video_ID=$ytid}
             $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id) -Headers $hr -Method Patch -Body (@{publish_status='Published';updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
-            [void]$out.Add(@{n=$t.n;act='live_heal';ps='Published';url=$row.platform_post_url;pid=$pid;yt=$ytid});continue
+            [void]$out.Add(@{n=$t.n;act='live_heal';ps='Published';url=$row.platform_post_url;pid=$postId;yt=$ytid});continue
            }
            if($row.publish_status -eq 'Published'){[void]$out.Add(@{n=$t.n;act='already';ps='Published';url=$row.platform_post_url});continue}
            if($t.k -eq 'fb'){
