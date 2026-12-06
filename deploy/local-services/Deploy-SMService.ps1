@@ -71,6 +71,7 @@ $ServiceMap = @{
             'render-assets',
             'render-props',
             'artifact-release-receipts-v1',
+            'selected-photo-render-admission-v1',
             'managed-render-temp-v1',
             'managed-render-temp-ledger-v1',
             'renders',
