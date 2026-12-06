@@ -809,6 +809,15 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
         return None
     row = payload[0]
     record = _record_from_row(row, table_id)
+    if record is not None and table_id == PLATFORM_OUTPUTS_TABLE:
+        from studio_produce.selected_photo_render import source_receipt, render_receipt
+        if source_receipt(record) is not None or render_receipt(record) is not None:
+            # Full single-record GET only. Retain the exact typed snapshot
+            # (not the joined projections) for the atomic R5 finalizer.
+            record["_selected_photo_output_snapshot"] = {
+                key: value for key, value in row.items()
+                if key not in {"content_items", "content_profiles"}
+            }
     if record is not None and table_id == PRODUCTION_REQUESTS_TABLE:
         # Only versioned selected-photo requests need the extra canonical
         # Idea read. Never derive ownership from the compatibility notes bag.
@@ -822,6 +831,7 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
             record["_selected_photo_acceptance"] = {
                 "idea": None, "request_uuid": row.get("id"), "idea_uuid": idea_id,
                 "request_job": row.get("production_job"), "request_notes": row.get("production_notes"),
+                "request_snapshot": row,
             }
             if idea_id:
                 rows = _rest(
@@ -834,6 +844,7 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
                         and isinstance(rows[0], dict) and str(rows[0].get("id")) == idea_id):
                     idea = rows[0]
                     bag = idea.get("payload") if isinstance(idea.get("payload"), dict) else {}
+                    record["_selected_photo_acceptance"]["idea_payload"] = bag
                     record["_selected_photo_acceptance"]["idea"] = {
                         "content_profile_id": idea.get("content_profile_id"),
                         "status": idea.get("status"),
