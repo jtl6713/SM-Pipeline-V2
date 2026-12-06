@@ -770,6 +770,7 @@
       stopAzFinishedProgressPolling();
       setAzFinishedProgress("");
       setAzFinishedMessage();
+      $("azFinishedDrop")?.classList.remove("is-busy");
       $("azFinishedDestinations")?.replaceChildren();
     }
     try { localStorage.setItem(PROFILE_STORAGE_KEY, profile.id); } catch {}
@@ -5793,10 +5794,14 @@
   async function pollAzFinishedProgress(generation = azStatusPollGeneration) {
     const tracking = azUploadProgress;
     if (!tracking?.requestId || tracking.profile !== selectedProfileId || generation !== azStatusPollGeneration) return;
+    if ($("azFinishedDrop")?.hidden || document.hidden || !document.querySelector("#page-home.active")) {
+      azProgressTimer = window.setTimeout(() => pollAzFinishedProgress(generation), 30000);
+      return;
+    }
     const id = tracking.requestId;
     const current = () => azUploadProgress === tracking && selectedProfileId === tracking.profile && generation === azStatusPollGeneration;
     try {
-      const base = "/api/production-requests/" + encodeURIComponent(id);
+      const base = (tracking.dedicated ? "/api/finished-video/production-requests/" : "/api/production-requests/") + encodeURIComponent(id);
       const [workspace, result] = await Promise.all([
         api(base + "/item4?snapshot=1", { timeoutMs: 12000, retries: 0 }),
         api(base + "/outputs", { timeoutMs: 12000, retries: 0 }),
@@ -5805,7 +5810,7 @@
       const parent = result.production_request;
       if (parent?.id !== id || !/origin=az-finished-video|az-auto-queue=1/i.test(String(parent.production_notes || ""))) throw new Error("Finished Video request identity not confirmed");
       const source = azVerifiedUpload(workspace);
-      if (source) {
+      if (source && source.name === tracking.name && (!source.size_bytes || Number(source.size_bytes) === tracking.size)) {
         tracking.verified = true;
         tracking.sent = tracking.size;
       }
@@ -5825,7 +5830,7 @@
             try {
               const data = await api("/api/outputs/" + encodeURIComponent(links[0]) + "/creative", { timeoutMs: 12000, retries: 0 });
               if (!current()) return;
-              if (data?.record?.id === links[0]) detail = data.record;
+              if (data?.output?.id === links[0]) detail = data.output;
             } catch {}
           }
           statuses.push({ name: [row.platform, row.output_type].filter(Boolean).join(" · "), status: azDestinationStatus(detail) });
@@ -5855,14 +5860,14 @@
       else if (stage === "published") setAzFinishedMessage("All applicable destinations confirmed published.", "success");
       else if (stage === "draft-delivered") setAzFinishedMessage("TikTok draft delivered. Complete it in TikTok; other destinations are published.", "success");
       else setAzFinishedMessage(note);
-      if (["approval","published","draft-delivered","scheduled"].includes(stage) || released || stage === "error") $("azFinishedDrop")?.classList.remove("is-busy");
+      if (tracking.verified && (["approval","published","draft-delivered","scheduled"].includes(stage) || released || stage === "error")) $("azFinishedDrop")?.classList.remove("is-busy");
       if (stage === "published") return;
     } catch {
       if (!current()) return;
       setAzFinishedProgress("reconnecting");
       setAzFinishedMessage("Status temporarily unavailable. Rechecking the same saved request; do not upload a duplicate.");
     }
-    if (current()) azProgressTimer = window.setTimeout(() => pollAzFinishedProgress(generation), 20000);
+    if (current()) azProgressTimer = window.setTimeout(() => pollAzFinishedProgress(generation), 30000);
   }
 
   function startAzFinishedProgressPolling() {
@@ -5887,6 +5892,7 @@
       if (saved?.profile === selectedProfileId && /^rec[A-Za-z0-9]{14}$/.test(String(saved.requestId || ""))) {
         // The cache is a pointer only, never proof of a durable upload.
         azUploadProgress = { ...saved, verified: false, checkedAt: null };
+        $("azFinishedDrop")?.classList.add("is-busy");
         setAzFinishedProgress("reconnecting");
         startAzFinishedProgressPolling();
       }
@@ -11003,8 +11009,8 @@ function timedScriptAssetLabel(asset, index) {
       setAzFinishedMessage("Drop one MP4 (or MOV).", "error-text");
       return;
     }
-    if (item4Uploading || ezStarting || azStartingTransport) {
-      setAzFinishedMessage("This video is already uploading.", "error-text");
+    if (item4Uploading || ezStarting || azStartingTransport || $("azFinishedDrop")?.classList.contains("is-busy")) {
+      setAzFinishedMessage("A finished video is already being processed.", "error-text");
       return;
     }
     const video = videos[0];
@@ -11042,7 +11048,7 @@ function timedScriptAssetLabel(asset, index) {
       azStartingTransport = false;
     }
     stopAzFinishedProgressPolling();
-    azUploadProgress = { profile: selectedProfileId, name: video.name, size: bytes, sent: 0, verified: false, requestId: null };
+    azUploadProgress = { profile: selectedProfileId, name: video.name, size: bytes, sent: 0, verified: false, requestId: null, dedicated: azDedicatedTransport };
     $("azFinishedDestinations")?.replaceChildren();
     azFinishedPath = true;
     azFinishedGroupReleased = false;
