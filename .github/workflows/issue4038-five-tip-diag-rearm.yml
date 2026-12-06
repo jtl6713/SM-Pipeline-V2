@@ -1,0 +1,266 @@
+# #4038: dump gate/SoR fields for the five Past Due tips, re-arm due≈now-90s, wait for Worker ticks, poll.
+name: Issue 4038 five-tip diag+rearm
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4038-five-tip-diag-rearm.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4038-five-tip-diag-rearm
+  cancel-in-progress: false
+jobs:
+  diag-arm-poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve Ops token
+        id: ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+      - name: Diag five tips SoR (pre-arm)
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $url=(E 'SUPABASE_URL').TrimEnd('/')
+          $key=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $h=@{ apikey=$key; Authorization=('Bearer '+$key); Accept='application/json' }
+          $ids=@('recSlcSX1t94sYX4t','recRl8aQLgK9vqQ2S','recKVaCmYRozKBrx9','recn2yRe9jK2pc3w9','recsq0S1FeqDP0pZb')
+          $sel='output_number,airtable_record_id,platform,platform_output_type,publish_status,output_status,review_status,render_status,publish_method,auto_publish_enabled,do_not_publish,publish_hold_reason,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,final_file_url,publish_asset_url,studio_preview_url,content_profile_airtable_id,error_messages,updated_at'
+          $out=@()
+          foreach($rid in $ids){
+            $rows=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$rid+'&select='+$sel+'&limit=1') -Headers $h -Method Get -TimeoutSec 30
+            $r=$rows[0]; $bag=$r.error_messages
+            $keys=@(); if($bag){ $keys=@($bag.PSObject.Properties.Name | Sort-Object) }
+            $remotes=@('Platform_Post_ID','Platform_Media_ID','YouTube_Video_ID','YouTube_Upload_Job_ID','IG_Story_Post_ID','IG_Story_Container_ID','Instagram_Reel_Container_ID','IG_Carousel_Published_Media_ID','IG_Carousel_Parent_Container_ID','TikTok_Draft_Publish_ID','FB_Slideshow_Meta_Video_ID')
+            $remoteHits=@{}
+            foreach($k in $remotes){
+              $v=$null; if($bag -and $bag.PSObject.Properties.Name -contains $k){ $v=$bag.$k }
+              if($v -ne $null -and ([string]$v).Trim() -ne ''){ $remoteHits[$k]=([string]$v).Substring(0,[Math]::Min(48,([string]$v).Length)) }
+            }
+            $out += @{
+              n=$r.output_number; rid=$r.airtable_record_id; platform=$r.platform; type=$r.platform_output_type
+              publish_status=$r.publish_status; output_status=$r.output_status; review_status=$r.review_status
+              render_status=$r.render_status; publish_method=$r.publish_method
+              auto_publish=$r.auto_publish_enabled; dnp=$r.do_not_publish; hold=$r.publish_hold_reason
+              due=$r.scheduled_post_date; studio_at=$r.studio_scheduled_at; yt_at=$r.youtube_scheduled_publish_at
+              published_at=$r.published_at; url=$r.platform_post_url
+              final=[bool]$r.final_file_url; asset=[bool]$r.publish_asset_url; preview=[bool]$r.studio_preview_url
+              profile=$r.content_profile_airtable_id
+              attempt=$(if($bag){$bag.Publish_Attempt_Count}else{$null})
+              dispatch_count=$(if($bag){$bag.Studio_Publish_Dispatch_Count}else{$null})
+              dispatch_note=$(if($bag){$bag.Studio_Publish_Dispatch_Note}else{$null})
+              err_stage=$(if($bag){$bag.Publish_Error_Stage}else{$null})
+              calendar_mae=$(if($bag){$bag.Studio_Calendar_Past_Due_MAE_Receipt_v1}else{$null})
+              factory=$(if($bag -and $bag.SM_Factory_Supabase_Approval_Receipt){'present'}else{'absent'})
+              bag_keys=$keys
+              remotes=$remoteHits
+              updated_at=$r.updated_at
+            }
+          }
+          Write-Output ('ISSUE4038_FIVE_TIP_DIAG='+($out|ConvertTo-Json -Compress -Depth 8))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 120 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          state=$(jq -r '.job.status' /tmp/status.json)
+          [[ "$state" == ok ]] || exit 3
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_FIVE_TIP_DIAG=' | tail -1 | sed 's/^ISSUE4038_FIVE_TIP_DIAG=//')
+          echo "$line" | jq -c '.[] | {n,type,publish_status,output_status,review_status,render_status,auto_publish,dnp,hold,due,final,asset,preview,profile,attempt,dispatch_count,dispatch_note,err_stage,factory,remotes,bag_key_count:(.bag_keys|length)}'
+      - name: Arm five tips (due now-90s + soft scrub)
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $url=(E 'SUPABASE_URL').TrimEnd('/')
+          $key=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $h=@{ apikey=$key; Authorization=('Bearer '+$key); Accept='application/json'; Prefer='return=representation'; 'Content-Type'='application/json' }
+          $due=(Get-Date).ToUniversalTime().AddSeconds(-90).ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+          $targets=@(
+            @{ n=6783; rid='recSlcSX1t94sYX4t'; yt=$true },
+            @{ n=6543; rid='recRl8aQLgK9vqQ2S'; yt=$false },
+            @{ n=3519; rid='recKVaCmYRozKBrx9'; yt=$false },
+            @{ n=2885; rid='recn2yRe9jK2pc3w9'; yt=$true },
+            @{ n=1076; rid='recsq0S1FeqDP0pZb'; yt=$false }
+          )
+          $drop=@('Studio_Calendar_Past_Due_MAE_Receipt_v1','Studio_Publish_Dispatch_Note','Studio_Publish_Dispatch_Count','Studio_Publish_Dispatch_At','Publish_Attempt_Count','Publish_Error_Stage','Publish_Error_Message','Last_Publish_Attempt_At','Publish_Started_At','Publish_Locked_By','Publish_Locked_At','IG_Story_Attempt_Count','IG_Story_Last_Attempt_At','IG_Story_Response_JSON','IG_Story_Locked_By','IG_Story_Locked_At','IG_Story_Container_ID','IG_Story_Post_ID','Platform_Media_ID','FB_Slideshow_Attempt_Count','FB_Slideshow_Error_Message','IG_Carousel_Error_Stage','IG_Carousel_Error_Message')
+          $results=@()
+          foreach($t in $targets){
+            $before=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.rid+'&select=output_number,airtable_record_id,publish_status,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,do_not_publish,error_messages&limit=2') -Headers $h -Method Get -TimeoutSec 30
+            if(@($before).Count -ne 1){ throw 'identity_'+$t.n }
+            $row=$before[0]
+            if($row.published_at -or $row.platform_post_url){
+              $results += @{ output_number=$t.n; airtable_record_id=$t.rid; already_published=$true; published_at=$row.published_at; platform_post_url=$row.platform_post_url; schedule_writes=0 }
+              continue
+            }
+            $bag=@{}
+            if($row.error_messages){
+              $obj=($row.error_messages | ConvertTo-Json -Compress -Depth 20) | ConvertFrom-Json
+              foreach($p in $obj.PSObject.Properties){ if($drop -contains $p.Name){ continue }; $bag[$p.Name]=$p.Value }
+            }
+            $bag.Publish_Attempt_Count=0
+            $bag.Studio_Publish_Dispatch_Count=0
+            $bag.Studio_Publish_Dispatch_Note=''
+            $bag.Studio_Publish_Dispatch_At=''
+            $bag.IG_Story_Attempt_Count=0
+            if($t.n -eq 1076){
+              $bag.IG_Carousel_Status='Ready for Asset Prep'
+              $bag.IG_Carousel_Parent_Container_ID=''
+              $bag.IG_Carousel_Parent_Status='Not Created'
+              $bag.IG_Carousel_Error_Stage=''
+              $bag.IG_Carousel_Error_Message=''
+            }
+            if($t.n -eq 3519){ $bag.FB_Slideshow_Status='Ready to Render' }
+            $body=@{
+              scheduled_post_date=$due
+              studio_scheduled_at=$due
+              publish_status='Ready to Schedule'
+              do_not_publish=$false
+              updated_at=(Get-Date).ToUniversalTime().ToString('o')
+              error_messages=$bag
+            }
+            if($t.yt){ $body.youtube_scheduled_publish_at=$due }
+            $patched=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.rid+'&published_at=is.null') -Headers $h -Method Patch -Body ($body|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 45
+            if(@($patched).Count -ne 1){ throw 'patch_failed_'+$t.n }
+            $results += @{ output_number=$t.n; airtable_record_id=$t.rid; scheduled_post_date=$due; publish_status='Ready to Schedule'; schedule_writes=1; published_at=$null }
+          }
+          Write-Output ('ISSUE4038_FIVE_TIP_ARM='+(@{ok=$true;due=$due;schedule_writes=($results|Where-Object {$_.schedule_writes -eq 1}).Count;results=$results}|ConvertTo-Json -Compress -Depth 6))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 80 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          state=$(jq -r '.job.status' /tmp/status.json)
+          [[ "$state" == ok ]] || exit 3
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_FIVE_TIP_ARM=' | tail -1 | sed 's/^ISSUE4038_FIVE_TIP_ARM=//')
+          echo "$line" | jq .
+      - name: Wait for Worker ticks (10m covers two %5==0 and two %5==2)
+        shell: bash
+        run: sleep 600
+      - name: Poll five tips SoR
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ErrorActionPreference='Stop'
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $url=(E 'SUPABASE_URL').TrimEnd('/')
+          $key=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $h=@{ apikey=$key; Authorization=('Bearer '+$key); Accept='application/json' }
+          $ids=@('recSlcSX1t94sYX4t','recRl8aQLgK9vqQ2S','recKVaCmYRozKBrx9','recn2yRe9jK2pc3w9','recsq0S1FeqDP0pZb')
+          $out=@()
+          foreach($rid in $ids){
+            $rows=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$rid+'&select=output_number,airtable_record_id,platform,platform_output_type,publish_status,scheduled_post_date,published_at,platform_post_url,do_not_publish,error_messages,updated_at&limit=1') -Headers $h -Method Get -TimeoutSec 30
+            $r=$rows[0]; $bag=$r.error_messages
+            $out += @{
+              output_number=$r.output_number; airtable_record_id=$r.airtable_record_id
+              platform=$r.platform; type=$r.platform_output_type
+              publish_status=$r.publish_status; scheduled_post_date=$r.scheduled_post_date
+              published_at=$r.published_at; platform_post_url=$r.platform_post_url
+              do_not_publish=$r.do_not_publish; updated_at=$r.updated_at
+              attempt_count=$(if($bag){$bag.Publish_Attempt_Count}else{$null})
+              dispatch_note=$(if($bag){$bag.Studio_Publish_Dispatch_Note}else{$null})
+              error_stage=$(if($bag){$bag.Publish_Error_Stage}else{$null})
+              calendar_mae=$(if($bag -and $bag.Studio_Calendar_Past_Due_MAE_Receipt_v1){$true}else{$false})
+            }
+          }
+          Write-Output ('ISSUE4038_FIVE_TIP_POLL='+($out|ConvertTo-Json -Compress -Depth 8))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 20); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 3
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 80 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          state=$(jq -r '.job.status' /tmp/status.json)
+          [[ "$state" == ok ]] || exit 3
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_FIVE_TIP_POLL=' | tail -1 | sed 's/^ISSUE4038_FIVE_TIP_POLL=//')
+          echo "$line" | jq -c '[.[] | {n:.output_number, status:.publish_status, published_at, url:.platform_post_url, note:.dispatch_note, err:.error_stage, mae:.calendar_mae, due:.scheduled_post_date, updated:.updated_at}]'
