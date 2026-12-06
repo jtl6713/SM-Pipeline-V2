@@ -13708,9 +13708,27 @@ export async function studioPulseAp1IgReel(env, record) {
 }
 /*__STUDIO_WORKER_END:studioPulseAp1IgReel__*/
 
+async function studioStampAutomatedPublishMethodIfBlank(env, record) {
+  // #4038/6863 — root stamp so auto-publish Stories never keep blank Publish_Method.
+  const recordId = String(record?.id || "").trim();
+  if (!STUDIO_AP0_RECORD_ID.test(recordId)) return;
+  if (String(f(record, "Publish_Method") || "").trim()) return;
+  if (!Boolean(f(record, "Auto_Publish_Enabled"))) return;
+  if (Boolean(f(record, "Do_Not_Publish"))) return;
+  try {
+    await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, recordId, {
+      method: "PATCH",
+      body: JSON.stringify({ fields: { Publish_Method: "Automated" }, typecast: true }),
+    });
+  } catch (error) {
+    console.warn("Publish_Method Automated stamp failed", recordId, error);
+  }
+}
+
 export async function studioPulseAp1Igs(env, record) {
   const recordId = String(record?.id || "").trim();
   if (!STUDIO_AP0_RECORD_ID.test(recordId)) return { ok: false, skipped: "bad-id", target: "AP1-IGS" };
+  await studioStampAutomatedPublishMethodIfBlank(env, record);
   const { response, payload } = await item4PulsePipelineStage(env, "ap1_igs", {
     output_record_id: recordId,
   }, "AP1_IGS");
@@ -14580,6 +14598,7 @@ export async function studioTiktokComplete(request, env) {
 export async function studioPulseAp1IgsPoll(env, record) {
   const recordId = String(record?.id || "").trim();
   if (!STUDIO_AP0_RECORD_ID.test(recordId)) return { ok: false, skipped: "bad-id", target: "AP1-IGS-POLL" };
+  await studioStampAutomatedPublishMethodIfBlank(env, record);
   const { response, payload } = await item4PulsePipelineStage(env, "ap1_igs_poll", {
     output_record_id: recordId,
   }, "AP1_IGS");

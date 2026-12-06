@@ -298,6 +298,7 @@ test("Publish Now uses staged approvals and releases the complete group together
   assert.match(approval, /armedCount === outputs\.length/);
   assert.match(approval, /partial_group_release/);
   assert.match(approval, /airtableBatchUpdate\(env, env\.AIRTABLE_OUTPUT_TABLE_ID/);
+  assert.match(approval, /Publish_Method: "Automated"/);
   assert.match(approval, /released\.length !== outputs\.length/);
   assert.match(approval, /group_release_readback_failed/);
   // Both the atomic reservation and legacy approval write path must defer.

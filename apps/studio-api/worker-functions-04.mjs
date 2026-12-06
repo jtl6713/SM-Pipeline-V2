@@ -2685,9 +2685,6 @@ export async function studioReconcileFacebookVideoCovers(env, options = {}) {
 export async function studioReconcilePublishingInstagramStories(env, options = {}) {
   if (pipelineStageBackend(env, "AP1_IGS").mode !== "python") return [];
   const limit = Math.max(1, Math.min(2, Number(options.limit || 1)));
-  // #4038 / 6863: blank Publish_Method on auto-publish Stories stranded Past Due
-  // because this scan required Automated exactly. Treat blank as Automated when
-  // Auto_Publish_Enabled=1 — never invent Manual.
   const formula = 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Story",'
     + '{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Published_At}=BLANK(),'
     + '{Review_Status}="Approved",{Output_Status}="Approved for Publishing",'
@@ -2736,16 +2733,6 @@ export async function studioReconcilePublishingInstagramStories(env, options = {
         continue;
       }
       processed += 1;
-      if (!String(f(row, "Publish_Method") || "").trim()) {
-        try {
-          await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id, {
-            method: "PATCH",
-            body: JSON.stringify({ fields: { Publish_Method: "Automated" }, typecast: true }),
-          });
-        } catch (error) {
-          console.warn("igs reconcile Publish_Method Automated stamp failed", row.id, error);
-        }
-      }
       const pulsed = await studioPulseAp1IgsPoll(env, row);
       results.push({
         id: candidate.id, output_id: f(row, "Output_ID"),
@@ -7434,9 +7421,7 @@ export async function repairPulseItem7ExactStage(env, lease, input, action) {
     for (let cycle = 1; cycle <= maxCycles; cycle += 1) {
       cyclesRun = cycle;
       await phase6SetScenarioActive(env, scenarioId, true);
-      // ITEM7_EXACT_STAGE_EXPLICIT_RUN_V2: activation alone does not prove a scheduled scenario executed.
-      // ITEM7_EXACT_EXECUTION_STOP_V3: retain the exact execution id so shutdown can only force-stop
-      // the execution created by this lease/cycle; never select or stop an unrelated execution.
+      // ITEM7: activation≠executed; stop only this lease's execution id.
       const exactRun = await phase6RunScenario(env, scenarioId, null);
       const exactExecutionId = exactRun.executionId;
       observed = await repairWaitItem7Checkpoint(env, scenarioId, recordId, lease.test_run_id, config.wait_ms_per_cycle);

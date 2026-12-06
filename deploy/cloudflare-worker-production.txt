@@ -2109,3 +2109,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1156: predue gallery rebuild from Carousel Slides Final/4x5 URLs (10007 class) + Ops heal FB0.
 
 2026-12-06 UTC — #4038 Worker 0.10.1157: IGS reconcile treats blank Publish_Method as Automated when Auto_Publish_Enabled (6863 class); stamp Automated before AP1-IGS-POLL.
+
+2026-12-06 UTC — #4038 Worker 0.10.1157: root-stamp Publish_Method=Automated on AZ group release, AP1-IGS create, and IGS pulse/poll when blank; reconcile still admits blank as Automated.
