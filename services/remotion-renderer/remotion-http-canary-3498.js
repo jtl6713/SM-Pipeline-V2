@@ -74,6 +74,32 @@ async function main(){
   assert.equal(completed.filename,name);
   assert.equal((await request('/admin/admission-fence',{action:'end',owner},token)).status,200);
   await until(async()=>callbacks===1,10000);
+  // Exercise the actual listener, not a mock limiter. Every rejected claim
+  // consumes the fixed budget despite varying spoofed proxy/claim headers.
+  const priorJobs=(await request('/health')).data.remotionJobs.length;
+  let throttled=false;
+  for(let i=0;i<65;i++){
+    const r=await fetch(origin+'/render',{method:'POST',headers:{
+      'Content-Type':'application/json','X-Studio-Render-Claim':'bad-'+i,
+      'X-Forwarded-For':'192.0.2.'+(i+1)
+    },body:JSON.stringify({artifactLifecycle:1}),redirect:'error',signal:AbortSignal.timeout(10000)});
+    const data=await r.json();
+    if(r.status===429){
+      assert.equal(data.error,'render_admission_rate_limited');
+      assert.ok(Number(r.headers.get('retry-after'))>0);
+      throttled=true;break;
+    }
+    assert.equal(r.status,403);
+  }
+  assert.equal(throttled,true);
+  // A throttled malformed body must not be parsed or launch work.
+  const blocked=await fetch(origin+'/render',{method:'POST',headers:{
+    'Content-Type':'application/json','X-Forwarded-For':'198.51.100.1'
+  },body:'{',signal:AbortSignal.timeout(10000)});
+  assert.equal(blocked.status,429);
+  assert.equal((await request('/health')).data.remotionJobs.length,priorJobs);
+  assert.equal((await request('/status/'+id)).status,200);
+  console.log('REMOTION4090_RATE_LIMIT_PASS');
   console.log('REMOTION3498_CANARY_PASS='+JSON.stringify({synthetic_render:true,managed_filename:true,admission_verified:true,output_retained:true,local_callback_only:true,production_deployed:false}));
  }finally{
   child.kill('SIGTERM');
