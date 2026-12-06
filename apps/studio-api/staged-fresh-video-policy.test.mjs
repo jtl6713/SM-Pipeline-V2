@@ -355,6 +355,32 @@ test("#4038 YouTube Longform is a fresh-video route and virgin Past Due admits i
   assert.equal(g.virginPastDue,true);
 });
 
+test("#4038 assess-eligible soft leftovers must dispatch, not rebook forever",async()=>{
+  // YT0 prep JSON is admitted by assessFresh after 1133. Soft-heal must not keep
+  // returning reservation_committed instead of provider dispatch (2885 class).
+  const late=Date.parse(due)+2*3600000;
+  const e=fixture();
+  e.row.id="22222222-2222-4222-8222-222222222222";
+  e.profileUuid="11111111-1111-4111-8111-111111111111";
+  e.profileTimeZone="America/Los_Angeles";
+  e.record.fields.SM_Factory_Supabase_Approval_Receipt=null;
+  e.record.fields.YouTube_Upload_Status="Ready";
+  e.record.fields.YouTube_Scheduled_Publish_At=due;
+  e.record.fields.YouTube_Response_JSON=JSON.stringify({
+    prepared_by:"YT0", prepared_at:"2026-10-13T14:02:52Z",
+    source_url:"https://drive.google.com/file/d/x/view",
+  });
+  e.row.error_messages={YouTube_Response_JSON:e.record.fields.YouTube_Response_JSON};
+  const h=harness();
+  h.deps.now=()=>late;
+  h.deps.read=async()=>e;
+  h.deps.rest=async()=>[{airtable_record_id:id}];
+  h.deps.reservation=async()=>({...lane(),recent_reservations:[{...lane().recent_reservations[0],scheduled_iso:due}]});
+  const result=await runStagedFreshVideoPublish(h.env,h.deps);
+  assert.equal(result.status,"dispatch_returned");
+  assert.equal(h.calls(),1);
+});
+
 test("#4038 healthy Past Due with soft scratch fix-then-publishes via calendar immediate",async()=>{
   const late=Date.parse(due)+2*3600000;
   const e=fixture();
