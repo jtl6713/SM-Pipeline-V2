@@ -1,12 +1,13 @@
 # Heal remaining Home Past Due: FB Story 6967 + IG carousels 8306/10222.
-# Ops Speakeasy rejects commands over 8k chars — pull main and run the script by path.
+# Ops Speakeasy hard-caps commands at 8000 chars — send two compact scripts.
 name: Issue 4038 Past Due remain three
 on:
   push:
     branches: [main]
     paths:
       - '.github/workflows/issue4038-pastdue-remain-three-975a.yml'
-      - 'repair/scripts/home-pastdue-remain-three-20261206.ps1'
+      - 'repair/scripts/home-pastdue-fb6967-verify-20261206.ps1'
+      - 'repair/scripts/home-pastdue-carousel-pulse-20261206.ps1'
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,12 +18,13 @@ jobs:
   heal:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
     env:
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
+      - uses: actions/checkout@v4
       - name: Resolve Ops token
         id: ops
         shell: bash
@@ -45,7 +47,7 @@ jobs:
           [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
           echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-      - name: Speakeasy remain-three heal (path runner)
+      - name: Speakeasy FB 6967 verify
         shell: bash
         env:
           OPS_TOKEN: ${{ steps.ops.outputs.token }}
@@ -54,17 +56,40 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import json, pathlib
-          ps = r'''$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
-          $root='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2'
-          if(-not(Test-Path -LiteralPath $root)){$root=(Get-Location).Path}
-          Set-Location -LiteralPath $root
-          git fetch origin main
-          git checkout main
-          git pull --ff-only origin main
-          $script=Join-Path $root 'repair\scripts\home-pastdue-remain-three-20261206.ps1'
-          if(-not(Test-Path -LiteralPath $script)){throw "missing_script_$script"}
-          & $script
-          '''
+          ps = pathlib.Path('repair/scripts/home-pastdue-fb6967-verify-20261206.ps1').read_text()
+          payload = json.dumps({'command': ps, 'confirm': True})
+          assert len(payload) < 8000, len(payload)
+          pathlib.Path('/tmp/request.json').write_text(payload)
+          print('payload_bytes', len(payload))
+          PY
+          job=''
+          for attempt in $(seq 1 30); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 80 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_FB6967=' | tail -1 | sed 's/^HOME_FB6967=//' || true)
+          echo "$line" | jq '.' || echo "$line"
+          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
+      - name: Speakeasy carousel AP0C-AP4C pulse
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = pathlib.Path('repair/scripts/home-pastdue-carousel-pulse-20261206.ps1').read_text()
           payload = json.dumps({'command': ps, 'confirm': True})
           assert len(payload) < 8000, len(payload)
           pathlib.Path('/tmp/request.json').write_text(payload)
@@ -84,7 +109,7 @@ jobs:
             [[ "$state" == ok || "$state" == failed ]] && break
             sleep 5
           done
-          jq -r '.job.log // ""' /tmp/status.json | tail -n 220 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
-          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_PASTDUE_REMAIN_THREE=' | tail -1 | sed 's/^HOME_PASTDUE_REMAIN_THREE=//' || true)
-          echo "$line" | jq '{ok,results:[.results[]|{n,phase,action,post,media,has_token,has_page,stage,http,status,reason,wait,st,snap}]}' || echo "$line"
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 160 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_CAR_PULSE=' | tail -1 | sed 's/^HOME_CAR_PULSE=//' || true)
+          echo "$line" | jq '{ok,results:[.results[]|{n,stage,http,status,reason,wait,st,already,before,after}]}' || echo "$line"
           [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
