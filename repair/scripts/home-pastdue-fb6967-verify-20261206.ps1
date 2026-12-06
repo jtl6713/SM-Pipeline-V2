@@ -8,7 +8,7 @@ $hr=@{apikey=$k;Authorization=('Bearer '+$k);Accept='application/json';Prefer='r
 function Bag($row){$b=@{};if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$b[$p.Name]=$p.Value}};$b}
 $id='recGfkBzE2eLXdSnn'
 $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=error_messages,published_at&limit=1') -Headers $hr -TimeoutSec 30)[0]
-if($row.published_at){Write-Output ('HOME_FB6967='+((@{ok=$true;already=$true}|ConvertTo-Json -Compress)));exit 0}
+if($row.published_at){$j=((@{ok=$true;already=$true}|ConvertTo-Json -Compress)|Out-String).Trim();Write-Output ('HOME_FB6967='+$j);exit 0}
 $bag=Bag $row;$media=[string]$bag.Platform_Media_ID
 $page=EOpt 'FACEBOOK_PAGE_ID';if(-not $page){$page=EOpt 'MIAMI_FACEBOOK_PAGE_ID'}
 $token=EOpt 'FACEBOOK_PAGE_ACCESS_TOKEN';if(-not $token){$token=EOpt 'MIAMI_FACEBOOK_PAGE_ACCESS_TOKEN'}
@@ -32,11 +32,11 @@ if($verified){
  if($evidence.url){$patch.platform_post_url=$evidence.url}
  if($evidence.published_at){$patch.published_at=$evidence.published_at}else{$patch.published_at=(Get-Date).ToUniversalTime().ToString('o')}
  $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&published_at=is.null') -Headers $hr -Method Patch -Body ($patch|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
- Write-Output ('HOME_FB6967='+((@{ok=$true;action='verified';post=$evidence.post_id}|ConvertTo-Json -Compress))
+ $j=((@{ok=$true;action='verified';post=$evidence.post_id}|ConvertTo-Json -Compress)|Out-String).Trim();Write-Output ('HOME_FB6967='+$j)
 }else{
  $bag.Publish_Error_Stage='FACEBOOK_STORY_REMOTE_VERIFICATION_PENDING'
  $bag.Publish_Error_Message='Exact Meta Story media ID requires remote verification; no duplicate create allowed.'
  $bag.Studio_Publish_Dispatch_Note='fb-story-arm-remote-verify'
  $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&published_at=is.null') -Headers $hr -Method Patch -Body (@{publish_status='Failed';publish_retry_eligible=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
- Write-Output ('HOME_FB6967='+((@{ok=$true;action='armed';media=$media;has_token=[bool]$token;has_page=[bool]$page}|ConvertTo-Json -Compress))
+ $j=((@{ok=$true;action='armed';media=$media;has_token=[bool]$token;has_page=[bool]$page}|ConvertTo-Json -Compress)|Out-String).Trim();Write-Output ('HOME_FB6967='+$j)
 }
