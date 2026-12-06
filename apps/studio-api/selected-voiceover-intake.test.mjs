@@ -204,6 +204,10 @@ test("#4090 delivery identity remains exact after internal promotion but does no
  assert.equal(selectedVoDeliveryIdentity(fields),null);
  const worker=readFileSync(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
  const claim=worker.slice(worker.indexOf("async function processReadyProductionClaim("),worker.indexOf("async function studioReadyProductionCronResume("));
- assert.ok(claim.indexOf("await readyProductionBindSelectedPhotoClaim")<claim.indexOf("await monitorReadyProductionRequest"));
- assert.ok(claim.indexOf("await readyProductionBindSelectedPhotoClaim")<claim.indexOf("await createDraftForIdea"));
+ const gate=claim.indexOf("await verifyReadyProductionDelivery");
+ assert.ok(gate>=0&&gate<claim.indexOf("await monitorReadyProductionRequest"));
+ assert.ok(gate<claim.indexOf("await createDraftForIdea"));
+ const delivery=readFileSync(new URL("./ready-production-delivery.mjs",import.meta.url),"utf8");
+ assert.match(delivery,/await readyProductionBindSelectedPhotoClaim/);
+ assert.match(delivery,/selectedVoReady\(idea,requestRecord/);
 });
