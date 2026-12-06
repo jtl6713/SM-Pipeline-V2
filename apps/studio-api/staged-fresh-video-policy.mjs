@@ -20,7 +20,11 @@ export function freshVideoTickKey(slot,index=0){
   if(!Number.isInteger(slot)||!Number.isInteger(index)||index<0||index>=FRESH_VIDEO_MAX_PER_TICK)throw Error("invalid_fresh_video_budget");
   return FRESH_VIDEO_TICK_PREFIX+slot+(index===0?"":"-video-"+index)+".json";
 }
-const routes=new Map([["Facebook Reel",["Facebook","FBS3",["AP0","FBS1","FBS3"]]],["Facebook Story",["Facebook","FB-STORY-GRAPH",[]]],["Instagram Reel",["Instagram","AP1-IG",["AP0","AP1_IG"]]],["Instagram Story",["Instagram","AP1-IGS",["AP0","AP1_IGS"]]],["YouTube Short",["YouTube","YT0",["AP0","YT0"]]],["TikTok Video",["TikTok","TTD0",["AP0","TTD0"]]],["TikTok Slideshow",["TikTok","TTD0",["TTD0","TTD1","TTD2","TTD3"]]]]);
+const routes=new Map([["Facebook Reel",["Facebook","FBS3",["AP0","FBS1","FBS3"]]],["Facebook Story",["Facebook","FB-STORY-GRAPH",[]]],["Instagram Reel",["Instagram","AP1-IG",["AP0","AP1_IG"]]],["Instagram Story",["Instagram","AP1-IGS",["AP0","AP1_IGS"]]],["YouTube Short",["YouTube","YT0",["AP0","YT0"]]],["YouTube Longform",["YouTube","YT0",["AP0","YT0"]]],["TikTok Video",["TikTok","TTD0",["AP0","TTD0"]]],["TikTok Slideshow",["TikTok","TTD0",["TTD0","TTD1","TTD2","TTD3"]]]]);
+/** Fresh-video discovery + virgin Past Due lookback (not galleries — those use Make APCAR after calendar immediate). */
+export const FRESH_VIDEO_OUTPUT_TYPES=Object.freeze([
+  "Facebook Reel","Facebook Story","Instagram Reel","Instagram Story","YouTube Short","YouTube Longform",
+]);
 // Original canonical receipts created before actor provenance was recorded.
 // The last observed such scheduled approval was Nov 22 21:11 UTC. Never
 // synthesize an actor or ignore an invalid receipt on a modern approval.

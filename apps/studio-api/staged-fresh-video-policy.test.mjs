@@ -327,3 +327,49 @@ test("#3096 never enter fresh video dispatch with any recorded dispatch note or 
   const result=await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(result.status,"no_eligible_fresh_video");assert.equal(result.deferrals[0].reason,"prior_attempt_or_dispatch_note");assert.equal(h.calls(),0);assert.equal(h.storage.size,0);
  }
 });
+
+test("#4038 YouTube Longform is a fresh-video route and virgin Past Due admits it",()=>{
+  const e=fixture();
+  e.row.platform_output_type="YouTube Longform";
+  e.record.fields.Platform_Output_Type="YouTube Longform";
+  const g=freshVideoEntryGate(e,at+600000);
+  assert.equal(g.ok,true);
+  assert.equal(g.target,"YT0");
+  assert.equal(g.virginPastDue,true);
+});
+
+test("#4038 healthy Past Due with soft scratch fix-then-publishes via calendar immediate",async()=>{
+  const late=Date.parse(due)+2*3600000;
+  const e=fixture();
+  e.row.id="22222222-2222-4222-8222-222222222222";
+  e.profileUuid="11111111-1111-4111-8111-111111111111";
+  e.profileTimeZone="America/Los_Angeles";
+  e.record.fields.SM_Factory_Supabase_Approval_Receipt=null;
+  e.record.fields.Publish_Attempt_Count=2;
+  e.record.fields.IG_Story_Attempt_Count=1;
+  e.row.error_messages={Publish_Attempt_Count:2,IG_Story_Attempt_Count:1};
+  const writes=[];
+  const h=harness();
+  h.deps.now=()=>late;
+  h.deps.read=async()=>({...e,row:{...e.row,...(writes.at(-1)||{})},record:{...e.record,fields:{...e.record.fields}}});
+  h.deps.reservation=async()=>({...lane(),recent_reservations:[{...lane().recent_reservations[0],scheduled_iso:due}]});
+  h.deps.rest=async(query,options)=>{
+    if(options?.method==="PATCH"){writes.push(options.body);return[{...e.row,...options.body,id:e.row.id}];}
+    if(String(query).includes("id=eq."))return[{...e.row,...(writes.at(-1)||{}),id:e.row.id}];
+    return [{airtable_record_id:id}];
+  };
+  h.deps.atomic=async(_env,_args,callbacks)=>{
+    const plan=await callbacks.plan({occupied_reservations:[]});
+    const written=await callbacks.write(plan,{});
+    await callbacks.verify(written,plan);
+    return {atomic_schedule:true};
+  };
+  const booked=await runStagedFreshVideoPublish(h.env,h.deps);
+  assert.equal(booked.status,"reservation_committed");
+  assert.equal(booked.fix_then_publish,true);
+  assert.equal(booked.kind,"calendar_past_due_allowlist");
+  assert.equal(h.calls(),0);
+  assert.ok(writes.length>=1);
+  assert.equal(writes[0].error_messages.Publish_Attempt_Count,0);
+  assert.equal(writes[0].error_messages.IG_Story_Attempt_Count,0);
+});
