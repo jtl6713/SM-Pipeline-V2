@@ -1,4 +1,5 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
+import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches } from "./selected-voiceover-intake.mjs";
 import { candidateAssetIsNew } from "./idea-candidate-media.mjs";
@@ -14533,7 +14534,7 @@ export async function anotherVibeCutRoute(request, env, authorization) {
 }
 /*__STUDIO_WORKER_END:anotherVibeCutRoute__*/
 
-export async function createIdeaTimedScriptRoute(request, env, url, authorization, ctx = null) {
+export async function createIdeaTimedScriptRoute(request, env, url, authorization, ctx = null, pendingIntentId = null) {
   const recordId = ideaRecordIdFromPath(url);
   let idea = await loadAuthorizedIdea(env, recordId, authorization);
   if (parseStoryFirstNotes(f(idea, "Production_Config_Notes"))) {
@@ -14570,9 +14571,43 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         throw new HttpError(409, "Idea profile changed. Reopen Manage.");
       return { row, current };
     };
+    // Accept the user's exact selection durably BEFORE requesting heavy capacity.
+    // The interactive request never has to wait for a Producer slot.
+    const intake = await readCurrent();
+    const accepted = selectedVoAccepted(intake.current.fields);
+    const pending = intake.row.payload[SELECTED_VO_PENDING];
+    const intakeIds = exactSelectedVoIds(intake.current.fields, body.library_asset_ids);
+    const pendingResponse = (record, reason = "awaiting_capacity") => respond(request, env, {
+      ok:true, automatic_selected_media:true, queued:true, pending_admission:true,
+      admission_reason:reason, record:mapIdea(record), selected_count:intakeIds.length,
+      message:"Your selected photos are saved and queued for Automatic Production. Studio will start when capacity is available. Nothing publishes.",
+    },202);
+    if (!pendingIntentId && !accepted) {
+      if (!selectedVoCandidate(intake.current.fields))
+        throw new HttpError(409,"Release the lifecycle hold and use an unpromoted ordinary Idea with saved photos.");
+      if (pending?.status==="queued") {
+        if (!selectedVoIntentMatches(pending,authorization,intakeIds,recordId,profileId))
+          throw new HttpError(409,"Another selected-photo request is queued. Reopen Manage after its state is reconciled.");
+        return pendingResponse(intake.current);
+      }
+      const intent=buildSelectedVoIntent({idea:intake.current,authorization,ids:intakeIds,profileId,id:crypto.randomUUID(),now:new Date().toISOString()});
+      const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent);
+      return pendingResponse(selectedVoIdeaShape(saved));
+    }
+    if (pendingIntentId && (pending?.id!==pendingIntentId || !selectedVoIntentMatches(pending,authorization,intakeIds,recordId,profileId) || !selectedVoCandidate(intake.current.fields)))
+      throw new HttpError(409,"The queued selected-photo request changed. Reopen Manage.");
+    if (windowsOutageProductionPaused()) {
+      if (pendingIntentId) return pendingResponse(intake.current,"production_paused");
+      throw new HttpError(503,"Production is paused. Your photos are saved.");
+    }
     const token = crypto.randomUUID();
-    if (!(await runnerWorkerLease(env, "claim", recordId, token)).admitted)
-      throw new HttpError(409, "Production is busy. Your photos are saved; retry Create VO timeline.");
+    const admission = await runnerWorkerLease(env, "claim", recordId, token);
+    if (!admission.admitted) {
+      // Release only this token on uncertain claims; never start heavy work.
+      if (admission.reason!=="capacity_or_circuit") await runnerWorkerLease(env,"release",recordId,token);
+      if (pendingIntentId) return pendingResponse(intake.current,admission.reason);
+      throw new HttpError(409, "Production admission is unavailable. Your photos are saved; reopen Manage.");
+    }
     const heartbeat = startRunnerWorkerLeaseHeartbeat(env, recordId, token);
     const assertLease = async () => {
       heartbeat.assertOwned();
@@ -14583,6 +14618,9 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       const initial = await readCurrent();
       idea = initial.current;
       const alreadyAccepted = selectedVoAccepted(idea.fields);
+      if (pendingIntentId && (initial.row.payload[SELECTED_VO_PENDING]?.id!==pendingIntentId ||
+          !selectedVoIntentMatches(initial.row.payload[SELECTED_VO_PENDING],authorization,intakeIds,recordId,profileId)))
+        throw new HttpError(409,"The queued selected-photo request changed before admission.");
       if (!selectedVoCandidate(idea.fields) && !alreadyAccepted)
         throw new HttpError(409, "Release the lifecycle hold and use an unpromoted ordinary Idea with saved photos.");
       let ids;
@@ -14686,7 +14724,10 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         const latest = await readCurrent();
         if (!selectedVoCandidate(latest.current.fields)) throw new HttpError(409, "Idea state changed; automatic acceptance stopped.");
         exactSelectedVoIds(latest.current.fields, ids);
-        const payload = {...latest.row.payload,
+        if (pendingIntentId && (latest.row.payload[SELECTED_VO_PENDING]?.id!==pendingIntentId ||
+            !selectedVoIntentMatches(latest.row.payload[SELECTED_VO_PENDING],authorization,ids,recordId,profileId)))
+          throw new HttpError(409,"The queued selected-photo request changed before acceptance.");
+        const payload = {...latest.row.payload, [SELECTED_VO_PENDING]:null,
           Candidate_Status: "Approved", Approved_At: new Date().toISOString(),
           Studio_Selected_VO_Receipt: {
             schema: "studio.selected-vo.1", request_id: draft.id, actor_id: actorId,

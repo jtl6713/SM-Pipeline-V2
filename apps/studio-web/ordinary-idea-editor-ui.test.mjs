@@ -111,3 +111,17 @@ test("selected VO submits only persisted Geneva associations, ignoring stale mat
   assert.equal(ctx.automaticSelectedVoEligible({...idea,library_asset_ids:[ids[0],ids[0]]}),false);
   assert.equal(ctx.automaticSelectedVoEligible({...idea,library_asset_ids:[ids[0],"invalid"]}),false);
 });
+
+
+test("queued selected-photo request remains visible and cannot be double-submitted after reload",()=>{
+ const controls=new Map(),ids=Array.from({length:6},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
+ const ctx={ordinaryEditorGuardActive:true,ideaHasProductionRequest:()=>false,ideaIsPromoted:()=>false,$:id=>{if(!controls.has(id))controls.set(id,{hidden:false,disabled:false});return controls.get(id);}};
+ vm.createContext(ctx);vm.runInContext(code,ctx);
+ const idea={status:"Generated",candidate_media_editable:true,library_asset_ids:ids,selected_vo_pending:{status:"queued"}};
+ ctx.syncOrdinaryIdeaModeControls(idea);
+ assert.equal(ctx.$("createIdeaTimelineButton").hidden,false);
+ assert.equal(ctx.$("createIdeaTimelineButton").disabled,true);
+ assert.match(ctx.$("ideaProductionModeHint").textContent,/close Manage/);
+ ctx.syncOrdinaryIdeaModeControls({...idea,selected_vo_pending:{status:"blocked"}});
+ assert.equal(ctx.$("createIdeaTimelineButton").disabled,false);
+});

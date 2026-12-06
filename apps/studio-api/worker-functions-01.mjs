@@ -2660,6 +2660,9 @@ export function mapIdea(record) {
     required_asset_checklist: Array.isArray(f(record, "Required_Asset_Checklist")) ? f(record, "Required_Asset_Checklist") : [],
     suggested_library_asset_ids: Array.isArray(f(record, "Suggested_Library_Asset_IDs")) ? f(record, "Suggested_Library_Asset_IDs") : [],
     candidate_media_editable: candidateMediaEligible(record.fields),
+    selected_vo_pending: ["queued","blocked"].includes(f(record,"Studio_Selected_VO_Pending")?.status)
+      ? {status:f(record,"Studio_Selected_VO_Pending").status,reason:f(record,"Studio_Selected_VO_Pending").reason}
+      : null,
     candidate_photo_watch_eligible: candidateMediaEligible(record.fields) && candidatePhotoWatchEligible(record.fields),
     candidate_media_requires_new: candidateRequiresNewMedia(record.fields),
     candidate_media_watch: candidateWatchState(record.fields),
