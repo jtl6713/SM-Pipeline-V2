@@ -7093,8 +7093,8 @@ export function item4FinishedSourcePackageForOutput(requestRecord, outputRow, ef
     const photos = masters.filter((asset) => !item4LooksLikeVideoAsset(asset));
     chosen = photos.length ? photos : masters;
   }
-  // Finished-video Stories: first ~10s of the master with original audio, not a remixed Remotion cut.
-  if (kind === "finished-video" && studioAzIsStory(outputType)) {
+  // Legacy non-Home Stories retain their existing teaser contract. Home AZ uses the original for every destination.
+  if (kind === "finished-video" && studioAzIsStory(outputType) && !studioIsAzFinishedVideo(requestRecord)) {
     const master = chosen[0];
     const url = item4FinishedMasterPlayUrl(master, requestRecord);
     if (!url) return null;
@@ -7828,6 +7828,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       : null,
     ...(sourcePackage?.story_teaser ? {} : studioFinishedSeedOverlay(requestRecord, clips, nativeReady)),
     ...(function scheduledStamp() {
+      if (studioIsAzFinishedVideo(requestRecord) && finishedPublishMode(studioRequestNotesText(requestRecord)) === "immediate") return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
       return { Scheduled_Post_Date: new Date(raw).toISOString() };
@@ -11550,7 +11551,7 @@ export async function completeProductionRequestPromotionSideEffects(env, request
         current,
         contentItemId,
         studioFinishedOriginKind(current) === "finished-video"
-          ? { onlyMissing: true, limit: azExpectedOutputCount(studioRequestNotesText(current)) }
+          ? { onlyMissing: true, limit: Math.min(2, azExpectedOutputCount(studioRequestNotesText(current))) }
           : { onlyMissing: !productionRequestRevisionOpen(current), recoveryHold: options.recoveryHold === true,
               recoveryReviewOnly: options.recoveryReviewOnly === true }
       );
