@@ -21,3 +21,8 @@ test("ordinary photo short eligible, dedicated/nonphoto ineligible",()=>{
 test("explicit opt-out, existing identity, edit and QA test do not initialize",()=>{
   for(const [f,options] of [[{...fields,Studio_Candidate_Photo_Watch:{enabled:false}},{creating:true}],[fields,{creating:true,existing:true}],[fields,{creating:false}],[{...fields,Test_Run_ID:"test"},{creating:true}]]) assert.equal(newCandidatePhotoWatch(f,options),null);
 });
+
+test("queued confirmed selection suspends discovery even for a previously enabled watch",()=>{
+  assert.equal(candidatePhotoWatchEligible({...fields,Studio_Selected_VO_Pending:{status:"queued"},Studio_Candidate_Photo_Watch:{enabled:true}}),false);
+  assert.equal(candidatePhotoWatchEligible({...fields,Studio_Selected_VO_Pending:{status:"blocked"}}),true);
+});
