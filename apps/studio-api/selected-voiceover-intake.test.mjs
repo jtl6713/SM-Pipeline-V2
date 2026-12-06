@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { mergeTimedScriptNotes, timedScriptFromNotes, buildTimelineFromScenes, ideaTimedScriptReady } from "./idea-timed-script.mjs";
 import {
   selectedVoCandidate, selectedVoAcceptedMarker, selectedVoReady, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches,
-  selectedVoSceneIdsMatch, selectedVoManifestMatches,
+  selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches,
 } from "./selected-voiceover-intake.mjs";
 
 const ids = Array.from({length: 6}, (_, i) => "rec" + String(i + 1).padStart(14, "0"));
@@ -137,7 +137,33 @@ test("#4090 completed narration survives initial draft save and asset preparatio
   const verify = automatic.indexOf("JSON.stringify(savedTimeline) !== JSON.stringify(timeline)", create);
   const prepare = automatic.indexOf("await applyLibraryAssetsToProductionRequest", verify);
   assert.ok(checkpoint >= 0 && checkpoint < create && create < verify && verify < prepare);
-  assert.match(automatic, /if \(!ideaTimedScriptReady\(timeline\) \|\| !selectedVoSceneIdsMatch\(timeline, ids\)\)/);
+  assert.match(automatic, /if \(!ideaTimedScriptReady\(timeline\) \|\| !selectedVoSceneIdsMatch\(timeline, ids, orderedSelection\)\)/);
   assert.match(automatic, /let timeline = draft && timedScriptFromNotes/);
   assert.ok(automatic.indexOf('status: "Approved", updated_at:') > prepare);
+});
+
+
+test("#4090 revision-bound acceptance rejects reordered scenes, missing or foreign revision and substituted masters", () => {
+  const requestId = "rec12345678901234";
+  const revision = "aabbccdd-1234-4abc-8abc-123456789012";
+  const foreign = "aabbccdd-1234-4abc-8abc-123456789013";
+  const receipt = {schema:"studio.selected-vo.1", request_id:requestId,
+    actor_id:"rec00000000000099", accepted_at:"2026-12-06T00:00:00Z", selected_ids:ids,
+    selection_revision:revision};
+  const idea = {fields:{...fields, Candidate_Status:"Approved", Studio_Selected_VO_Receipt:receipt}};
+  const notes = selectedVoMarker(ids) + "\n" + selectedVoRevisionMarker(revision);
+  const request = {id:requestId, fields:{Production_Notes:notes}};
+  const timeline = order => ({segments:order.map(asset_id=>({asset_id}))});
+  const manifest = order => order.map(media_asset_record_id=>({media_asset_record_id, google_drive_file_id:"drive", media_kind:"photo"}));
+  const reverse = [...ids].reverse();
+  assert.equal(selectedVoReady(idea,request,timeline(ids),manifest(ids)),true);
+  assert.equal(selectedVoReady(idea,request,timeline(reverse),manifest(reverse)),false);
+  assert.equal(selectedVoReady(idea,request,timeline(ids),manifest(reverse)),false);
+  assert.equal(selectedVoRevisionMatches(notes,foreign),false);
+  assert.equal(selectedVoRevisionMatches(notes,undefined),false);
+  assert.equal(selectedVoRevisionMatches(selectedVoMarker(ids),revision),false);
+  assert.equal(selectedVoRevisionMatches(notes+"\n"+selectedVoRevisionMarker(revision),revision),false);
+  assert.equal(selectedVoAcceptedMarker({...idea.fields,Studio_Selected_VO_Receipt:{...receipt,selection_revision:undefined}},notes,requestId),false);
+  assert.equal(selectedVoAcceptedMarker({...idea.fields,Studio_Matched_Media_Assets:reverse},notes,requestId),false);
+  assert.equal(selectedVoRevisionMatches(selectedVoMarker(ids),undefined),true);
 });
