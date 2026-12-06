@@ -26,6 +26,13 @@ def need(value, code):
 def select_history(rows,texts,voice):
     need(len(texts)==6 and len(set(texts))==6,"scene_identity_changed")
     chosen=[]
+    # Aggregate evidence only: no text, voice IDs, credentials or history IDs.
+    print("geneva_history_rows="+str(len(rows)),flush=True)
+    print("geneva_history_exact_text_counts="+"_".join(str(sum(x.get("text")==t for x in rows)) for t in texts),flush=True)
+    print("geneva_history_model_count="+str(sum(x.get("model_id")==MODEL for x in rows)),flush=True)
+    print("geneva_history_tts_count="+str(sum(x.get("source")=="TTS" for x in rows)),flush=True)
+    print("geneva_history_mpeg_count="+str(sum(x.get("content_type")=="audio/mpeg" for x in rows)),flush=True)
+    print("geneva_history_receipt_count="+str(sum(bool(x.get("request_id")) for x in rows)),flush=True)
     for text in texts:
         matches=[x for x in rows if x.get("text")==text and x.get("voice_id")==voice
                  and x.get("model_id")==MODEL and x.get("source")=="TTS"
@@ -143,7 +150,9 @@ def main():
         need(key,"provider_history_unavailable")
         headers={"xi-api-key":key}
         texts=[str(x["voiceover_text"]).strip() for x in timeline["segments"]]
-        params={"page_size":100,"voice_id":voice,"model_id":MODEL,"source":"TTS",
+        # Avoid server-side model/source filtering hiding legitimate evidence.
+        # Acceptance still requires exact model/source/voice/text/time and receipts.
+        params={"page_size":100,"voice_id":voice,
                 "date_after_unix":BEGIN,"date_before_unix":END,"sort_direction":"asc"}
         rows=[]; cursor=None
         for _ in range(4):
