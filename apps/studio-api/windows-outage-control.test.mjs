@@ -91,6 +91,7 @@ test("stage two restores staggered render and read-only Quality work without pub
   assert.match(stage,/studioReconcileInstagramCarousels\(env, \{ limit: 2 \}\)/);
   assert.match(stage,/studioReconcileFacebookPhotos\(env, \{ limit: 2 \}\)/);
   assert.match(stage,/studioReconcileFacebookReelFinalizes\(env, \{ limit: 3 \}\)/);
+  assert.match(stage,/studioHealIgCarouselChildPollFailure\(env, \{ limit: 4 \}\)/);
   assert.doesNotMatch(stage,/repair:|canaryRecordId:|studioReconcileApprovedPublishes|studioDispatchApprovedPublish|studioReconcileTiktokDrafts\(env, \{(?! limit: 4, guardedEmailOnly: true \})/);
   assert.equal(windowsOutagePublishBlock(resumed+1,resumed,null),"windows_outage_paused");
   assert.equal(windowsOutageCronInventoryAllowed(["* * * * *"],resumed,null,true),true);
@@ -149,6 +150,9 @@ test("exact retired incident requests cannot reenter producer enqueue", () => {
   assert.match(provider,/await claim\(bucket,claimKey,/);
   assert.match(provider,/await claim\(bucket,key,marker\)/);
   assert.match(provider,/Math\.floor\(enteredAt\/300000\)!==slot/);
+  // #4038 1145: virgin Past Due must clear a stale initial fence before skip.
+  assert.match(provider,/staleVirginFence=gate\.virginPastDue===true/);
+  assert.match(provider,/await bucket\.delete\(key\)/);
 });
 
  test("operational recovery ends emergency pause but keeps a single guarded scheduler and immutable missed-slot cutoff", () => {

@@ -44,6 +44,9 @@ test("instagram_ap0c_ready uses column=op.value and quoted carousel statuses", (
   assert.match(f, /publish_status=in\.\(/);
   assert.match(f, /ig_carousel_status\.eq\.%22Not%20Selected%22/);
   assert.match(f, /ig_carousel_status\.eq\.%22Ready%20for%20Asset%20Prep%22/);
+  // #4038 1145: Retry Pending + eligible must match Airtable carousel formula.
+  assert.match(f, /ig_carousel_status\.eq\.%22Retry%20Pending%22/);
+  assert.match(f, /publish_retry_eligible\.eq\.true/);
 });
 
 test("instagram_ap1c_ready and ap2c_ready use column=eq form", () => {
@@ -53,4 +56,12 @@ test("instagram_ap1c_ready and ap2c_ready use column=eq form", () => {
   assertColumnEqForm(ap2c, "instagram_ap2c_ready");
   assert.match(ap1c, /ig_carousel_status=eq\.Assets%20Ready/);
   assert.match(ap2c, /ig_carousel_status=eq\.Children%20Processing/);
+});
+
+test("ig_poll_failure quotes spaced AP2C messages inside or=()", () => {
+  const f = deskHealOutputFilter("ig_poll_failure");
+  assert.match(f, /platform=eq\.Instagram/);
+  assert.match(f, /or=\(error_messages->>IG_Carousel_Error_Message\.ilike\.%22\*AP2C%20verified%20terminal/);
+  assert.match(f, /error_messages->>IG_Carousel_Error_Message\.ilike\.%22\*AP2C%20verified%20child-count/);
+  assert.doesNotMatch(f, /ilike\.\*AP2C%20verified%20terminal(?!%22)/);
 });

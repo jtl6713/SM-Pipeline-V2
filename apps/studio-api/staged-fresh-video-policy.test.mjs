@@ -33,7 +33,8 @@ test("fresh exact approved video and committed reservation only",()=>{
 function harness(){
   const storage=new Map();let calls=0;
   const bucket={get:async k=>storage.has(k)?{text:async()=>storage.get(k)}:null,
-    put:async(k,v)=>{if(storage.has(k))return null;storage.set(k,v);return {key:k};}};
+    put:async(k,v)=>{if(storage.has(k))return null;storage.set(k,v);return {key:k};},
+    delete:async k=>{storage.delete(k);}};
   const env={STUDIO_MEDIA:bucket};
   const deps={now:()=>at,rest:async()=>[{airtable_record_id:id}],read:async()=>fixture(),reservation:async()=>lane(),lock:async(_id,fn)=>fn(),target:()=>"YT0",backend:()=>true,dispatch:async()=>{calls++;return {ok:true}},stamp:async()=>{},sourceOk:()=>true};
   return {env,deps,storage,calls:()=>calls};
@@ -58,6 +59,25 @@ test("ambiguous remote call preserves fence, no retry; gallery and backend gates
   const g=harness();g.storage.set(FRESH_VIDEO_TICK_PREFIX+Math.floor(at/300000)+".json","{}");
   assert.equal((await runStagedFreshVideoPublish(g.env,g.deps)).status,"budget_used");
   assert.equal(g.calls(),0);
+});
+test("#4038 1145 virgin Past Due clears stale initial fence and dispatches",async()=>{
+  // LA 5378: Pilot_Recovery archived Publish_Error_*, attempt=0, but a stale
+  // fence from the ambiguous Meta attempt forever-skipped prior_fenced.
+  const late=at+600000;
+  const h=harness();
+  h.deps.now=()=>late;
+  h.storage.set(FRESH_VIDEO_FENCE_PREFIX+id+".json",JSON.stringify({id,stale:true}));
+  assert.equal(freshVideoEntryGate(fixture(),late).virginPastDue,true);
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"dispatch_returned");
+  assert.equal(h.calls(),1);
+  assert.ok(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"));
+});
+test("#4038 1145 same-window virgin fence stays durable without soft_scratch",async()=>{
+  const h=harness();
+  h.storage.set(FRESH_VIDEO_FENCE_PREFIX+id+".json",JSON.stringify({id,stale:true}));
+  assert.equal(freshVideoEntryGate(fixture(),at).virginPastDue,true);
+  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).status,"no_eligible_fresh_video");
+  assert.equal(h.calls(),0);
 });
 
 test("legacy canonical approval receipt remains valid without invented actor; corrupt receipts stay blocked",()=>{

@@ -1606,7 +1606,44 @@ export async function studioReconcileInstagramCarousels(env, options = {}) {
     },
     {
       stage: "ap0c",
-      pulse: studioPulseAp0c,
+      // #4038 1145: AP0C "no C9 final slides" (NYC 10906) has lettered Clip_* /
+      // selected_assets but zero Carousel Slides. Materialize native slides from
+      // the approved package, then re-arm Ready for Asset Prep before AP0C.
+      pulse: async (env, row) => {
+        let current = row;
+        const igErr = String(f(row, "IG_Carousel_Error_Message") || "");
+        const linked = Array.isArray(f(row, "Carousel Slides")) ? f(row, "Carousel Slides") : [];
+        if (!linked.length || /no C9 final slides/i.test(igErr)) {
+          try {
+            current = await studioEnsureNativePublishSlides(env, row);
+          } catch (error) {
+            console.warn("ap0c native slide ensure failed", row.id, error);
+          }
+          const after = Array.isArray(f(current, "Carousel Slides")) ? f(current, "Carousel Slides") : [];
+          if (after.length) {
+            await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, current.id, {
+              method: "PATCH",
+              body: JSON.stringify({
+                fields: {
+                  IG_Carousel_Status: "Ready for Asset Prep",
+                  Publish_Retry_Eligible: true,
+                  Publish_Next_Retry_At: null,
+                  IG_Carousel_Error_Stage: "",
+                  IG_Carousel_Error_Message: "",
+                  IG_Carousel_Next_Retry_At: null,
+                  IG_Carousel_Child_Count: after.length,
+                  Image_Count: after.length,
+                  Publish_Locked_By: "",
+                  Publish_Locked_At: null,
+                },
+                typecast: true,
+              }),
+            });
+            current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, current.id).catch(() => current);
+          }
+        }
+        return studioPulseAp0c(env, current);
+      },
       deskKind: "instagram_ap0c_ready",
       formula: 'AND({Test_Run_ID}=BLANK(),{Platform}="Instagram",{Platform_Output_Type}="Instagram Carousel",{Review_Status}="Approved",{Output_Status}="Approved for Publishing",OR({Publish_Status}="Ready to Publish",{Publish_Status}="Ready to Schedule"),{Do_Not_Publish}=0,{Auto_Publish_Enabled}=1,{Platform_Post_ID}="",IS_BEFORE({Scheduled_Post_Date},NOW()),OR({IG_Carousel_Status}=BLANK(),{IG_Carousel_Status}="Not Selected",{IG_Carousel_Status}="Ready for Asset Prep",AND({IG_Carousel_Status}="Retry Pending",{Publish_Retry_Eligible}=1)))',
     },

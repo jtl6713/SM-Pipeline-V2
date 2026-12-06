@@ -14708,10 +14708,22 @@ export async function studioHealIgCarouselChildPollFailure(env, options = {}) {
         });
       }
       for (const slide of required) {
+        const terminalSlide = /^(ERROR|EXPIRED)$/i.test(String(f(slide, "IG_Child_Container_Status") || "").trim());
+        // #4038 1145: EXPIRED/ERROR children must be wiped before AP1C recreate
+        // (Miami 8128). Leaving the dead Meta child id makes AP1C no-op / re-fail.
         await airtableFetch(env, PHASE6_CAROUSEL_SLIDES_TABLE, slide.id, {
           method: "PATCH",
           body: JSON.stringify({
-            fields: {
+            fields: terminalSlide || !String(f(slide, "IG_Child_Container_ID") || "").trim() ? {
+              IG_Child_Container_ID: "",
+              IG_Child_Container_Status: "Not Created",
+              IG_Child_Container_Attempt_Count: 0,
+              IG_Child_Container_Error: "",
+              IG_Carousel_Item_Ready: false,
+              IG_Child_Container_Response_JSON: "",
+              IG_Child_Container_Created_At: null,
+              IG_Child_Container_Last_Checked_At: null,
+            } : {
               IG_Child_Container_Attempt_Count: 0,
             },
             typecast: true,

@@ -3704,21 +3704,24 @@ export function deskHealOutputFilter(kind, options = {}) {
       + `&output_status=in.(${statuses})`;
   }
   if (kind === "ig_too_many") {
-    const error = `error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskFilterValue("*too little or too many attachments*")}`;
-    const overflow = `and(error_messages->>IG_Carousel_Status.eq.${encodeDeskFilterValue("Children Ready")},error_messages->IG_Carousel_Child_Count.gt.10)`;
+    // Spaced ilike values inside or=() must be double-quoted (PGRST100).
+    const error = `error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskLogicValue("*too little or too many attachments*")}`;
+    const overflow = `and(error_messages->>IG_Carousel_Status.eq.${encodeDeskLogicValue("Children Ready")},error_messages->IG_Carousel_Child_Count.gt.10)`;
     const parentBlank = "or=(error_messages->>IG_Carousel_Parent_Container_ID.is.null,error_messages->>IG_Carousel_Parent_Container_ID.eq.)";
     return `${igOpenCarouselFilter()}&${parentBlank}&or=(${error},${overflow})`;
   }
   if (kind === "ig_verify_race") {
-    return `${igOpenCarouselFilter()}&error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskFilterValue("*AP1C child-ID verification mismatch*")}`;
+    return `${igOpenCarouselFilter()}&error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskLogicValue("*AP1C child-ID verification mismatch*")}`;
   }
   if (kind === "ig_poll_failure") {
-    const terminal = `error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskFilterValue("*AP2C verified terminal child failure or poll timeout*")}`;
-    const mismatch = `error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskFilterValue("*AP2C verified child-count mismatch*")}`;
+    // #4038 1145: spaced AP2C messages inside or=() were unquoted → empty scan
+    // → 8128/1076 never reached recreate_required_children_once_ap1c.
+    const terminal = `error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskLogicValue("*AP2C verified terminal child failure or poll timeout*")}`;
+    const mismatch = `error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskLogicValue("*AP2C verified child-count mismatch*")}`;
     return `${igOpenCarouselFilter()}&or=(${terminal},${mismatch})`;
   }
   if (kind === "ig_rate_limit") {
-    return `${igOpenCarouselFilter()}&error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskFilterValue("*User is performing too many actions*")}`;
+    return `${igOpenCarouselFilter()}&error_messages->>IG_Carousel_Error_Message.ilike.${encodeDeskLogicValue("*User is performing too many actions*")}`;
   }
   if (kind === "stale_rfr") {
     const armed = ["Ready to Schedule", "Ready to Publish", "Scheduled", "Publishing"]
@@ -4053,16 +4056,19 @@ export function deskHealOutputFilter(kind, options = {}) {
       + `&or=(fb_publish_status.eq.${ready},fb_publish_status.eq.${retry})`;
   }
   // #4038: blank / Not Selected / Ready for Asset Prep → AP0C (NYC 10906).
+  // Retry Pending + Publish_Retry_Eligible matches the Airtable carousel formula
+  // so AP0C "no C9 final slides" tips are re-pulsed after slide materialization.
   if (kind === "instagram_ap0c_ready") {
     const pub = ["Ready to Publish", "Ready to Schedule"].map(encodeDeskFilterValue).join(",");
     const statuses = ["Not Selected", "Ready for Asset Prep"]
       .map((s) => `ig_carousel_status.eq.${encodeDeskLogicValue(s)}`).join(",");
+    const retry = `and(ig_carousel_status.eq.${encodeDeskLogicValue("Retry Pending")},publish_retry_eligible.eq.true)`;
     return `${quiet}&platform=eq.Instagram`
       + `&platform_output_type=eq.${encodeDeskFilterValue("Instagram Carousel")}`
       + `&review_status=eq.Approved&output_status=eq.${encodeDeskFilterValue("Approved for Publishing")}`
       + `&publish_status=in.(${pub})&auto_publish_enabled=eq.true&published_at=is.null`
       + `&platform_post_url=is.null&scheduled_post_date=lte.now()`
-      + `&or=(ig_carousel_status.is.null,ig_carousel_status.eq.,${statuses})`;
+      + `&or=(ig_carousel_status.is.null,ig_carousel_status.eq.,${statuses},${retry})`;
   }
   if (kind === "instagram_ap1c_ready") {
     return `${quiet}&platform=eq.Instagram&published_at=is.null&platform_post_url=is.null`
