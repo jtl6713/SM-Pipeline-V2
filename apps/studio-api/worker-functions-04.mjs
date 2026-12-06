@@ -14497,7 +14497,9 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       });
       enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
     } catch (error) {
-      // A conflicting delivery for one Idea must not stall other profiles.
+      // A conflicting selected-photo delivery must not stall other profiles.
+      // Preserve the existing fail-closed behavior for unrelated discovery.
+      if (idea.fields?.Studio_Selected_VO_Receipt?.selection_revision===undefined) throw error;
       console.warn("Ready-production discovery enqueue unverified",idea.id,String(error?.message||error).slice(0,160));
     }
   }
