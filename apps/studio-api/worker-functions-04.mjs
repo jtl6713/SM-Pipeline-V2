@@ -1,4 +1,4 @@
-import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady } from "./selected-voiceover-intake.mjs";
+import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity, selectedVoDeliveryRequestMatches } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
 import { windowsOutageGuardedScheduler, windowsOutagePublishBlock, guardedTiktokEmailEligible } from "./windows-outage-control.mjs";
@@ -110,6 +110,7 @@ import {
 import {
   READY_PRODUCTION_MAX_CONCURRENCY,
   readyProductionClaim,
+  readyProductionBindSelectedPhotoClaim,
   readyProductionRead,
   readyProductionEnqueue,
   readyProductionRecoverVerifiedVibeBridge,
@@ -14126,7 +14127,14 @@ async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
 
 async function readyProductionRequestForIdea(env, idea) {
   let ids = linkedRecordIds(f(idea, "Production Requests"));
-  if(automaticEzIdeaKind(idea)) {
+  const selectedPhotoIdentity=selectedVoDeliveryIdentity(idea.fields);
+  if(selectedPhotoIdentity) {
+    const canonical=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
+    if(!Array.isArray(canonical)) throw new HttpError(503,"Selected-photo request ownership unavailable");
+    if(canonical.length!==1 || canonical[0].id!==selectedPhotoIdentity.production_request_id || ids.some(id=>id!==canonical[0].id))
+      throw new HttpError(409,"Selected-photo request ownership requires reconciliation");
+    ids=[canonical[0].id];
+  } else if(automaticEzIdeaKind(idea)) {
     const canonical=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
     if(!Array.isArray(canonical)||canonical.length>1||ids.some(id=>id!==canonical[0]?.id))
       throw new HttpError(409,"Automatic EZ request ownership requires reconciliation");
@@ -14276,7 +14284,26 @@ async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
 async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false } = {}) {
   if (productionModeRoutingEnabled(env)) assertManualListSchemaReady(env);
   const idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, lease.job.idea_id);
+  const selectedPhotoIdentity=selectedVoDeliveryIdentity(idea.fields);
+  const blockSelectedPhoto = () => readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{
+    status:"blocked",stage:"selected_vo_delivery_identity_unverified",completed_reason:"selected_vo_delivery_identity_unverified",
+  });
+  if (lease.job.selected_photo_revision!==undefined && (!selectedPhotoIdentity ||
+      lease.job.selected_photo_revision!==selectedPhotoIdentity.selection_revision ||
+      lease.job.production_request_id!==selectedPhotoIdentity.production_request_id))
+    return blockSelectedPhoto();
   let requestRecord = await readyProductionRequestForIdea(env, idea);
+  if (selectedPhotoIdentity) {
+    const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+    if (!profileId || !selectedVoDeliveryRequestMatches(idea.fields,requestRecord) ||
+        (lease.job.profile_id && lease.job.profile_id!==profileId) ||
+        (lease.job.production_request_id && lease.job.production_request_id!==requestRecord.id))
+      return blockSelectedPhoto();
+    if (String(f(requestRecord,"Request_Status")||"").trim()!=="Promoted" &&
+        !selectedVoReady(idea,requestRecord,timedScriptFromNotes(f(requestRecord,"Production_Notes")),item4AssetManifest(requestRecord)))
+      return blockSelectedPhoto();
+    await readyProductionBindSelectedPhotoClaim(env.STUDIO_MEDIA,lease,selectedPhotoIdentity,profileId);
+  }
   if (requestRecord && String(f(requestRecord, "Request_Status") || "").trim() === "Promoted") {
     const monitored = await monitorReadyProductionRequest(env, requestRecord);
     if (monitored.complete) {
@@ -14461,12 +14488,18 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   stage = "enqueue";
   const enqueued = [];
   for (const idea of discovered) {
-    const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
-      ideaId: idea.id,
-      profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
-      createdAt: f(idea, "Create_Date") || idea.createdTime || null,
-    });
-    enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
+    try {
+      const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
+        ideaId: idea.id,
+        profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
+        selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
+        createdAt: f(idea, "Create_Date") || idea.createdTime || null,
+      });
+      enqueued.push({ idea_id: idea.id, created: result.created, revived: Boolean(result.revived), job: result.job });
+    } catch (error) {
+      // A conflicting delivery for one Idea must not stall other profiles.
+      console.warn("Ready-production discovery enqueue unverified",idea.id,String(error?.message||error).slice(0,160));
+    }
   }
   stage = "list";
   // Rotate the bounded R2 scan across minutes. Otherwise only the first 500
@@ -14576,6 +14609,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
       const result = await readyProductionEnqueue(env.STUDIO_MEDIA, {
         ideaId,
         profileId: firstLinkedRecordId(f(idea, "Content_Profile")) || null,
+        selectedPhotoIdentity: selectedVoDeliveryIdentity(idea.fields),
         createdAt: f(idea, "Create_Date") || idea.createdTime || f(draft, "Created_At") || null,
       });
       if (result.created || result.revived) {
