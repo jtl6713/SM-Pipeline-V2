@@ -169,6 +169,17 @@ def _current_or_stale(
     expected_status_url: str,
 ) -> tuple[dict[str, Any], str | None]:
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output_record_id)
+    from studio_produce.selected_photo_render import current_render_identity, render_receipt, source_receipt
+    from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+    if source_receipt(current) is not None or render_receipt(current) is not None:
+        try:
+            identity = current_render_identity(client, current)
+            if (identity is None or render_receipt(current) != identity
+                    or field_str(current, "Remotion_Job_ID") != expected_job_id
+                    or field_str(current, "Remotion_Status_URL") != expected_status_url):
+                return current, "Selected-photo render completion identity changed"
+        except SelectedPhotoJobConflict as exc:
+            return current, str(exc)
     return current, _stale_completion_error(
         current,
         expected_job_id=expected_job_id,
@@ -254,6 +265,10 @@ def process_one_output(
             "output_record_id": output["id"],
             "make_scenario_id": MAKE_SCENARIO_ID,
         }
+    from studio_produce.selected_photo_render import render_receipt, source_receipt
+    if ((source_receipt(output) is not None or render_receipt(output) is not None)
+            and (source_receipt(current) != source_receipt(output) or render_receipt(current) != render_receipt(output))):
+        return {"processed": False, "reason": "stale_render_completion", "output_record_id": output["id"]}
     output = current
 
     remotion = RemotionClient(get_render_server_url(client))
@@ -304,6 +319,8 @@ def process_one_output(
 
     render_url = str(payload.get("renderUrl") or field_str(output, "Render_Server_URL"))
     job_id = str(payload.get("jobId") or field_str(output, "Remotion_Job_ID"))
+    if source_receipt(output) is not None and job_id != expected_job_id:
+        return {"processed": False, "reason": "selected_photo_render_job_mismatch", **preview}
 
     client.update_record(
         PLATFORM_OUTPUTS_TABLE,
