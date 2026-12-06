@@ -44,9 +44,11 @@ class RemotionClient:
         return data
 
     def selected_photo_admission_ready(self) -> bool:
-        # Never send the existing host-local admission credential to a remote
-        # configured renderer, reverse proxy or redirect target.
-        if self._base_url != "http://127.0.0.1:3333":
+        # The canonical production setting names the public tunnel. Only this
+        # exact known hostname or the explicit loopback renderer may resolve
+        # to the fixed local admission endpoint; never send credentials to it
+        # over the public tunnel or to arbitrary configured renderers.
+        if self._base_url not in {"http://127.0.0.1:3333", "https://render.chicagoshining.com"}:
             return False
         from quality_agent.housekeeping_config import selected_photo_admission_token
         if not selected_photo_admission_token():
