@@ -7,10 +7,13 @@ import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, review
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
+import { CALENDAR_PAST_DUE_LOOKBACK_MS } from "./calendar-past-due-mae.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
 export const FRESH_VIDEO_TICK_PREFIX = "studio/state/3159-gallery-v1/tick/";
 export const FRESH_VIDEO_MAX_PER_TICK=4;
+/** #4038: virgin Past Due tips stay publishable past the 5-minute due window. */
+export const VIRGIN_PAST_DUE_LOOKBACK_MS = CALENDAR_PAST_DUE_LOOKBACK_MS;
 // Bounded capacity trial; keep old durable tick keys and provider fences.
 export function freshVideoTickBudget(env={}){return env.STUDIO_3159_VIDEO_FOURTH_SLOT_DISABLED==="true"?3:FRESH_VIDEO_MAX_PER_TICK;}
 export function freshVideoTickKey(slot,index=0){
@@ -86,10 +89,17 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const tikTokCatchup=historicalTikTokCatchupScope(record,nowMs),ordinaryTiktok=ordinaryTikTokSchedule(record,nowMs);
   const ordinaryVideo=ordinaryFreshVideoSchedule(record);
   const committedCatchup=committedHistoricalSameDay(record,due,nowMs);
+  // Untouched approved tips that already missed the 5-minute due window must
+  // still publish (LA 6783/6543). Do not require another far MAE rebook first.
+  const virginPastDue=Number.isFinite(due)&&Number.isFinite(nowMs)&&due<=nowMs
+    && nowMs-due<VIRGIN_PAST_DUE_LOOKBACK_MS&&due>FRESH_VIDEO_CUTOFF
+    && Number(f.Studio_Publish_Dispatch_Count||0)===0&&Number(f.Publish_Attempt_Count||0)===0
+    &&!has(f.Studio_Publish_Dispatch_Note)&&!has(f.Studio_Publish_Dispatch_At)
+    &&["Facebook","Instagram","YouTube"].includes(f.Platform);
   if(route[1]==="FB-STORY-GRAPH"&&!/^https:\/\/media\.chicagoshining\.com\//.test(String(f.Publish_Asset_URL||f.Studio_Preview_URL||"")))
     return no("facebook_story_public_preview_required");
   if(!Number.isFinite(nowMs)||!Number.isFinite(due)||due<=FRESH_VIDEO_CUTOFF||
-    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!committedCatchup&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
+    (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!committedCatchup&&!virginPastDue&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;
@@ -127,7 +137,7 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
   const auditedRebook=historical?.state==="committed"&&(gate.reason==="audited_pre_schedule_hold_first_publish"||auditedYt0);
   if(!gate.eligible||!(["fresh_approved_due_unattempted","original_scheduled_hold_first_publish"].includes(gate.reason)||auditedRebook||generalized))return no(gate.reason);
   if(historical!=null&&!auditedRebook)return no("historical_mae_commit_unverified");
-  return {ok:true,due,target:route[1],backends:route[2],profile,...(tikTokCatchup?{tikTokCatchup:true}:{}),...(photoCount?{photoCount}:{}),...(ordinaryPhoto?{ordinaryPhoto:true}:{}),...(ordinaryTiktok?{ordinaryTiktok:true}:{}),...(ordinaryVideo?{ordinaryVideo:true}:{}),originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{}),...(generalized?{historicalRecovery:true}:{})};
+  return {ok:true,due,target:route[1],backends:route[2],profile,...(tikTokCatchup?{tikTokCatchup:true}:{}),...(photoCount?{photoCount}:{}),...(ordinaryPhoto?{ordinaryPhoto:true}:{}),...(ordinaryTiktok?{ordinaryTiktok:true}:{}),...(ordinaryVideo?{ordinaryVideo:true}:{}),...(virginPastDue?{virginPastDue:true}:{}),originalHold:gate.reason==="original_scheduled_hold_first_publish",...(auditedRebook?{auditedRebook:true}:{}),...(auditedYt0?{auditedYt0:true}:{}),...(generalized?{historicalRecovery:true}:{})};
 }
 export function freshVideoEntryGate(entry,nowMs=Date.now()){
   const r=entry?.row,record=entry?.record,g=freshVideoRecordGate(record,nowMs);
