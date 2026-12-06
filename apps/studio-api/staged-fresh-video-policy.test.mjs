@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey,freshVideoTickBudget,originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
+import { CALENDAR_PAST_DUE_RECEIPT } from "./calendar-past-due-mae.mjs";
 const at=Date.parse("2026-11-29T08:33:00Z"),due="2026-11-29T08:31:00Z",id="recAAAAAAAAAAAAAA",profile="recBBBBBBBBBBBBBB",parent="recDDDDDDDDDDDDDD";
 function fixture(){
   const approval={authority:"supabase",scheduled:true,published:false,output_record_id:id,profile_record_id:profile,output_number:9,request_id:"original",approved_at:"2026-11-28T14:00:00Z",scheduled_for:due,actor_provenance:"authenticated_factory_submission",approval_actor_record_id:"recCCCCCCCCCCCCCC"};
@@ -328,6 +329,22 @@ test("#3096 never enter fresh video dispatch with any recorded dispatch note or 
  }
 });
 
+test("#4038 calendar MAE receipt aligns stale Factory scheduled_for for gate",()=>{
+  const e=fixture();
+  const newDue="2026-11-29T08:40:00Z";
+  const now=Date.parse(newDue)+120000;
+  e.row.scheduled_post_date=newDue;e.row.studio_scheduled_at=newDue;e.row.youtube_scheduled_publish_at=newDue;
+  e.record.fields.Scheduled_Post_Date=newDue;e.record.fields.Studio_Scheduled_At=newDue;
+  // Factory still points at the pre-MAE due → gate must fail without calendar rebook.
+  assert.equal(freshVideoEntryGate(e,now).ok,false);
+  e.record.fields[CALENDAR_PAST_DUE_RECEIPT]={
+    state:"committed",scheduled_for:newDue,output_record_id:id,
+  };
+  const g=freshVideoEntryGate(e,now);
+  assert.equal(g.ok,true);
+  assert.equal(g.virginPastDue,true);
+});
+
 test("#4038 YouTube Longform is a fresh-video route and virgin Past Due admits it",()=>{
   const e=fixture();
   e.row.platform_output_type="YouTube Longform";
@@ -372,4 +389,36 @@ test("#4038 healthy Past Due with soft scratch fix-then-publishes via calendar i
   assert.ok(writes.length>=1);
   assert.equal(writes[0].error_messages.Publish_Attempt_Count,0);
   assert.equal(writes[0].error_messages.IG_Story_Attempt_Count,0);
+});
+
+test("#4038 already_committed MAE no-op must not burn the fresh-video tick",async()=>{
+  // Tip A: soft-scratch Past Due → calendar MAE returns already_committed (writes=0).
+  // Tip B: virgin Past Due that can dispatch. Pre-fix, A's no-op ended the whole tick.
+  const late=Date.parse(due)+600000;
+  const idB="recEEEEEEEEEEEEEE";
+  const tipA=fixture();
+  tipA.row.output_number=1;
+  tipA.record.fields.SM_Factory_Supabase_Approval_Receipt=null;
+  tipA.record.fields.Publish_Attempt_Count=1;
+  tipA.row.error_messages={Publish_Attempt_Count:1};
+  const tipB=fixture();
+  tipB.row={...tipB.row,airtable_record_id:idB,output_number:2};
+  tipB.record={...tipB.record,id:idB,fields:{...tipB.record.fields,SM_Factory_Supabase_Approval_Receipt:null}};
+  const h=harness();
+  h.deps.now=()=>late;
+  h.deps.rest=async()=>[{airtable_record_id:id},{airtable_record_id:idB}];
+  h.deps.read=async rid=>rid===idB?tipB:tipA;
+  h.deps.atomic=async()=>({already_committed:true,reservation:{scheduled_iso:new Date(late-90000).toISOString()}});
+  h.deps.reservation=async entry=>{
+    const l=lane();
+    l.lane.content_profile_id=entry.profileId;
+    l.lane.platform=String(entry.row.platform).toLowerCase();
+    l.recent_reservations[0]={...l.recent_reservations[0],platform_output_record_id:entry.row.airtable_record_id,
+      output_type:entry.row.platform_output_type,scheduled_iso:due};
+    return l;
+  };
+  const result=await runStagedFreshVideoPublish(h.env,h.deps);
+  assert.equal(result.status,"dispatch_returned");
+  assert.equal(result.output,2);
+  assert.equal(h.calls(),1);
 });

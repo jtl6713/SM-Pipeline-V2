@@ -435,7 +435,8 @@ async function bookNextSlot(env, entry, lane, {
         return { action: "move", previousIso: String(row.scheduled_post_date), selectedIso: selected };
       },
       async write(plan, { signal } = {}) {
-        const priorFactory = bagOf(entry).SM_Factory_Supabase_Approval_Receipt;
+        const priorFactory = bagOf(entry).SM_Factory_Supabase_Approval_Receipt
+          || entry?.record?.fields?.SM_Factory_Supabase_Approval_Receipt;
         const bag = {
           ...bagOf(entry),
           ...(proof.kind === "factory"
@@ -511,6 +512,19 @@ async function bookNextSlot(env, entry, lane, {
                       horizon_days: planHorizonDays,
                       lead_ms: planLeadMs,
                     },
+                    // Keep Factory scheduled_for aligned with the new due so
+                    // fresh-video gate does not fail exact_factory_approval_required
+                    // after calendar MAE (Chicago/Miami already did this).
+                    ...(priorFactory && typeof priorFactory === "object"
+                      ? {
+                        SM_Factory_Supabase_Approval_Receipt: {
+                          ...priorFactory,
+                          scheduled_for: plan.selectedIso,
+                          scheduled_timezone: zone,
+                          scheduled: true,
+                        },
+                      }
+                      : {}),
                   }
                 : {
                   [NYC_AMBIGUOUS_DISPATCH_RECEIPT]: {
@@ -677,6 +691,14 @@ async function bookNextSlot(env, entry, lane, {
           if (Date.parse(savedAllow?.scheduled_for) !== Date.parse(plan.selectedIso)) throw new Error("schedule_miss_readback_receipt");
           if (savedAllow.output_record_id !== receipt.output_record_id) throw new Error("schedule_miss_actor_changed");
           if (savedAllow.owner_directive !== receipt.owner_directive) throw new Error("schedule_miss_actor_changed");
+          // Only require Factory readback when write stamped a rewrite (same priorFactory source).
+          const priorFactoryReadback = bagOf(entry).SM_Factory_Supabase_Approval_Receipt
+            || entry?.record?.fields?.SM_Factory_Supabase_Approval_Receipt;
+          if (priorFactoryReadback && typeof priorFactoryReadback === "object") {
+            const savedFactory = source.error_messages?.SM_Factory_Supabase_Approval_Receipt;
+            if (!savedFactory || Date.parse(savedFactory.scheduled_for) !== Date.parse(plan.selectedIso))
+              throw new Error("schedule_miss_readback_receipt");
+          }
           if (resetPublishStatus && source.publish_status !== "Ready to Schedule")
             throw new Error("schedule_miss_publish_status");
           if (clearStaleRemotes) {
