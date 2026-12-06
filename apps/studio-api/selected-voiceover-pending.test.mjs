@@ -78,3 +78,14 @@ test("#4090 exact existing intent identity becomes the new ordered-selection rev
  const rest=async()=>[{...row,payload:{[SELECTED_VO_PENDING]:{...intent,selection_revision:undefined}}}];
  await assert.rejects(()=>writeSelectedVoIntent({},rest,row,intent),/changed while saving/);
 });
+
+
+test("#4090 stale attempt cannot overwrite a reauthorized same-revision intent",async()=>{
+ const row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",status:"Generated",payload:{[SELECTED_VO_PENDING]:intent},updated_at:intent.queued_at,production_mode:null,production_source:null};
+ const newer={...row,payload:{[SELECTED_VO_PENDING]:{...intent,queued_at:"2026-12-06T00:10:00Z"}},updated_at:"2026-12-06T00:10:00Z"};
+ let reads=0,writes=0;
+ const rest=async(env,path,opts)=>{if(opts?.method==="PATCH"){writes++;throw Error("stale write");}return [reads++===0?row:newer];};
+ const result=await runSelectedVoPending({}, {rest,shape:()=>idea,authorize:async()=>authorization,execute:async()=>{throw Error("service unavailable");}});
+ assert.equal(result.status,"changed");
+ assert.equal(writes,0);
+});
