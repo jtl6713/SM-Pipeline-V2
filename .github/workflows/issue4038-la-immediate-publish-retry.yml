@@ -60,21 +60,15 @@ jobs:
             if(@($before).Count -ne 1){ throw 'identity_'+$t.n }
             $row=$before[0]
             if($row.published_at -or $row.platform_post_url){ throw 'already_published_'+$t.n }
-            $bag=@{
-              Studio_Publish_Dispatch_Note=''
-              Studio_Publish_Dispatch_Count=0
-              Studio_Publish_Dispatch_At=''
-              Publish_Attempt_Count=0
-              Publish_Error_Stage=''
-              Publish_Error_Message=''
-            }
-            # Drop calendar receipt so schedule-miss re-admits under immediate-retry Worker.
+            $bag=@{}
+            # Drop calendar receipt + dispatch stamps entirely (null, not "").
+            # Empty-string stamps are invisible to PostgREST jsonb is.null/eq. filters.
+            $drop=@('Studio_Calendar_Past_Due_MAE_Receipt_v1','Studio_Publish_Dispatch_Note','Studio_Publish_Dispatch_Count','Studio_Publish_Dispatch_At','Publish_Attempt_Count','Publish_Error_Stage','Publish_Error_Message','Last_Publish_Attempt_At','Publish_Started_At')
             if($row.error_messages){
               $raw=$row.error_messages | ConvertTo-Json -Compress -Depth 20
               $obj=$raw | ConvertFrom-Json
               foreach($p in $obj.PSObject.Properties){
-                if($p.Name -eq 'Studio_Calendar_Past_Due_MAE_Receipt_v1'){ continue }
-                if($bag.ContainsKey($p.Name)){ continue }
+                if($drop -contains $p.Name){ continue }
                 $bag[$p.Name]=$p.Value
               }
             }

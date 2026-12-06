@@ -20,7 +20,8 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'push' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       contains(github.event.workflow_run.head_commit.message, 'virgin-past-due-priority'))
+       (contains(github.event.workflow_run.head_commit.message, 'virgin-past-due-priority')
+        || contains(github.event.workflow_run.head_commit.message, 'virgin-empty-stamp')))
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -85,20 +86,13 @@ jobs:
               $results += @{ output_number=$t.n; airtable_record_id=$t.rid; already_published=$true; published_at=$row.published_at; platform_post_url=$row.platform_post_url; schedule_writes=0; provider_writes=0 }
               continue
             }
-            $bag=@{
-              Studio_Publish_Dispatch_Note=''
-              Studio_Publish_Dispatch_Count=0
-              Studio_Publish_Dispatch_At=''
-              Publish_Attempt_Count=0
-              Publish_Error_Stage=''
-              Publish_Error_Message=''
-            }
+            $bag=@{}
+            $drop=@('Studio_Calendar_Past_Due_MAE_Receipt_v1','Studio_Publish_Dispatch_Note','Studio_Publish_Dispatch_Count','Studio_Publish_Dispatch_At','Publish_Attempt_Count','Publish_Error_Stage','Publish_Error_Message','Last_Publish_Attempt_At','Publish_Started_At')
             if($row.error_messages){
               $raw=$row.error_messages | ConvertTo-Json -Compress -Depth 20
               $obj=$raw | ConvertFrom-Json
               foreach($p in $obj.PSObject.Properties){
-                if($p.Name -eq 'Studio_Calendar_Past_Due_MAE_Receipt_v1'){ continue }
-                if($bag.ContainsKey($p.Name)){ continue }
+                if($drop -contains $p.Name){ continue }
                 $bag[$p.Name]=$p.Value
               }
             }
