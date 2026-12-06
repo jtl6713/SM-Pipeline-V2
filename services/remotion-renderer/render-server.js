@@ -26,7 +26,7 @@ const DEFAULT_MUSIC_END_FADE_SECONDS = 0.5;
 const PIPELINE_RUNNER_INTERNAL_URL = String(
     process.env.PIPELINE_RUNNER_INTERNAL_URL || 'http://127.0.0.1:3350'
 ).replace(/\/$/, '');
-const SERVICE_VERSION = '2026-12-06-4090-render-admission-v1';
+const SERVICE_VERSION = '2026-12-06-4090-terminal-journal-v1';
 const PROJECT_DIR = __dirname;
 const PUBLIC_DIR = path.join(PROJECT_DIR, 'public');
 const OUT_DIR = path.join(PROJECT_DIR, 'out');
@@ -1585,7 +1585,7 @@ async function runRemotionRender(args) {
 
 app.get('/status/:jobId', terminalReadLimiter, async (req, res) => {
     let job = jobs.get(req.params.jobId);
-    if(!job && isLocalRendererRequest(req)){
+    if(!job && isLocalRendererRequest(req) && /^job-\d{14}-[a-f0-9]{8}-[a-f0-9]{32}$/.test(req.params.jobId) && req.params.jobId.length===60){
         // Unknown or corrupted durable state is never reported as failure.
         try{job=await keyedTerminal.restore(req.params.jobId);}
         catch{return res.status(409).json({found:false,error:'terminal_journal_unverified'});}
