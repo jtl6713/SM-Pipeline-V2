@@ -1,2 +1,4 @@
 
 2026-12-06 America/Chicago — Deploy Chicago TikTok auth v5.2 pipeline-secret fingerprint. Unblocks C2349 TTD1 401 when runner secret drifted from TIKTOK_MAKE_SHARED_SECRET but matches city PIPELINE_SECRET_SHA256 (R2_UPLOAD_WORKER_SECRET).
+
+2026-12-06 America/Chicago — Redeploy Chicago TikTok auth v5.2 after verify rolled back: Actions lacks R2_UPLOAD_WORKER_SECRET so fingerprint probe is optional; health version gate remains required.
