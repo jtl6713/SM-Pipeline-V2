@@ -7,7 +7,7 @@ import { REVIEWED_REPAIR_ID, REVIEWED_REPAIR_KEY, reviewedRepairEvidence, review
 import { assessFreshSupabasePublish, exactOriginalScheduledHold } from "./approved-publish-flow.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { maeZonedDateTimeParts, maeZonedWallToUtcMs } from "./mae-schedule.mjs";
-import { CALENDAR_PAST_DUE_LOOKBACK_MS } from "./calendar-past-due-mae.mjs";
+import { CALENDAR_PAST_DUE_LOOKBACK_MS, CALENDAR_PAST_DUE_RECEIPT } from "./calendar-past-due-mae.mjs";
 export const FRESH_VIDEO_CUTOFF = Date.parse("2026-11-29T01:15:00Z");
 export const FRESH_VIDEO_FENCE_PREFIX = "studio/state/initial-publish-fence/v1/";
 export const FRESH_VIDEO_TICK_PREFIX = "studio/state/3159-gallery-v1/tick/";
@@ -106,8 +106,10 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     (!tikTokCatchup&&(due>nowMs+(f.Platform==="TikTok"?TIKTOK_INBOX_LEAD_MS:0)||(!ordinaryTiktok&&!ordinaryVideo&&!committedCatchup&&!virginPastDue&&nowMs-due>=300000)))||(due!==ms(f.Studio_Scheduled_At)&&!(originalHold&&!has(f.Studio_Scheduled_At))))
     return no("outside_fresh_due_window");
   const a=f.SM_Factory_Supabase_Approval_Receipt, rebook=f.SM_3159_Outage_MAE_Receipt;
+  const calendarRebook=f[CALENDAR_PAST_DUE_RECEIPT];
   const historical=f.Studio_Overdue_MAE_Recovery_Receipt;
   const profile=Array.isArray(f.Content_Profile)&&f.Content_Profile.length===1?f.Content_Profile[0]:null;
+  const scheduleRebookAligned=(receipt)=>receipt?.state==="committed"&&ms(receipt.scheduled_for)===due;
 
   if(!id(profile))return no("exact_factory_approval_required");
   const release=ms(f.Publish_Hold_Released_At);
@@ -120,16 +122,19 @@ export function freshVideoRecordGate(record,nowMs=Date.now()){
     // Canonical approved row + exact committed reservation (checked under
     // output lease by the caller) is sufficient for an untouched legacy row.
     // No fallback from an existing malformed receipt, rebook or released hold.
+    // Calendar MAE receipt alone is OK (virgin Past Due tips).
     if(rebook!=null||has(f.Publish_Hold_Released_At)||has(f.Publish_Hold_Set_At)||
       (historical!=null&&historical.state!=="committed"))return no("exact_factory_approval_required");
   }else{
     const approved=ms(a.approved_at);
     const actorVerified=a.actor_provenance==="authenticated_factory_submission"&&id(a.approval_actor_record_id);
     const legacy=a.actor_provenance==null&&a.approval_actor_record_id==null&&approved<LEGACY_APPROVAL_CUTOFF;
+    // Calendar MAE rebook aligns due without rewriting Factory until 1129; accept
+    // committed calendar receipt scheduled_for===due like outage MAE rebook.
     if(a.authority!=="supabase"||a.scheduled!==true||a.published!==false||
       a.output_record_id!==record.id||a.profile_record_id!==profile||
       (!actorVerified&&!legacy)||!has(a.request_id)||!Number.isFinite(approved)||approved>due||
-      (ms(a.scheduled_for)!==due&&!(rebook?.state==="committed"&&ms(rebook.scheduled_for)===due)))
+      (ms(a.scheduled_for)!==due&&!scheduleRebookAligned(rebook)&&!scheduleRebookAligned(calendarRebook)))
       return no("exact_factory_approval_required");
     if(Number.isFinite(release)&&approved<release)return no("approval_predates_hold_release");
   }

@@ -1,4 +1,4 @@
-# After Worker 0.10.1129 no-op MAE burn fix: arm LA 6783/6543 + Chicago 3519/2885/1076 and poll SoR.
+# After Worker 0.10.1129 calendar-factory-align: arm LA 6783/6543 + Chicago 3519/2885/1076 and poll SoR.
 name: Issue 4038 five-tip arm+poll after 1129
 on:
   workflow_run:
@@ -19,7 +19,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'push' ||
       (github.event.workflow_run.conclusion == 'success' &&
-       contains(github.event.workflow_run.head_commit.message, 'past-due-noop-mae-burn'))
+       contains(github.event.workflow_run.head_commit.message, 'past-due-calendar-factory-align'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

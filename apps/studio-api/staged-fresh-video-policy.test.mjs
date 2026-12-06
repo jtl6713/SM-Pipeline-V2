@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { freshVideoEntryGate,freshVideoRecordGate,freshVideoReservationMatches,FRESH_VIDEO_FENCE_PREFIX,FRESH_VIDEO_TICK_PREFIX,freshVideoTickKey,freshVideoTickBudget,originalLegacyScheduleAuthority } from "./staged-fresh-video-policy.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
+import { CALENDAR_PAST_DUE_RECEIPT } from "./calendar-past-due-mae.mjs";
 const at=Date.parse("2026-11-29T08:33:00Z"),due="2026-11-29T08:31:00Z",id="recAAAAAAAAAAAAAA",profile="recBBBBBBBBBBBBBB",parent="recDDDDDDDDDDDDDD";
 function fixture(){
   const approval={authority:"supabase",scheduled:true,published:false,output_record_id:id,profile_record_id:profile,output_number:9,request_id:"original",approved_at:"2026-11-28T14:00:00Z",scheduled_for:due,actor_provenance:"authenticated_factory_submission",approval_actor_record_id:"recCCCCCCCCCCCCCC"};
@@ -326,6 +327,22 @@ test("#3096 never enter fresh video dispatch with any recorded dispatch note or 
   const h=harness();h.deps.read=async()=>{const e=fixture();Object.assign(e.record.fields,fields);return e;};
   const result=await runStagedFreshVideoPublish(h.env,h.deps);assert.equal(result.status,"no_eligible_fresh_video");assert.equal(result.deferrals[0].reason,"prior_attempt_or_dispatch_note");assert.equal(h.calls(),0);assert.equal(h.storage.size,0);
  }
+});
+
+test("#4038 calendar MAE receipt aligns stale Factory scheduled_for for gate",()=>{
+  const e=fixture();
+  const newDue="2026-11-29T08:40:00Z";
+  const now=Date.parse(newDue)+120000;
+  e.row.scheduled_post_date=newDue;e.row.studio_scheduled_at=newDue;e.row.youtube_scheduled_publish_at=newDue;
+  e.record.fields.Scheduled_Post_Date=newDue;e.record.fields.Studio_Scheduled_At=newDue;
+  // Factory still points at the pre-MAE due → gate must fail without calendar rebook.
+  assert.equal(freshVideoEntryGate(e,now).ok,false);
+  e.record.fields[CALENDAR_PAST_DUE_RECEIPT]={
+    state:"committed",scheduled_for:newDue,output_record_id:id,
+  };
+  const g=freshVideoEntryGate(e,now);
+  assert.equal(g.ok,true);
+  assert.equal(g.virginPastDue,true);
 });
 
 test("#4038 YouTube Longform is a fresh-video route and virgin Past Due admits it",()=>{
