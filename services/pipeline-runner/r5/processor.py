@@ -413,12 +413,43 @@ def process_one_output(
                     "error": str(exc), **preview}
         drive = GoogleDriveClient()
         folder_id = get_google_drive_folder_id(client)
-        drive_file = drive.upload_file(
-            folder_id,
-            field_str(output, "Output_Filename") or f"{output['id']}.mp4",
-            mp4_bytes,
-            "video/mp4",
-        )
+        filename = field_str(output, "Output_Filename") or f"{output['id']}.mp4"
+        if expected_selected_identity is not None:
+            from studio_produce.selected_photo_artifact_reservation import reserve_artifact, verify_reservation_readback
+            current, stale_error = _current_or_stale(
+                client, output["id"], expected_job_id=expected_job_id,
+                expected_status_url=expected_status_url, expected_selected_identity=expected_selected_identity,
+            )
+            if stale_error:
+                return {"processed": False, "reason": "stale_render_completion", "error": stale_error, **preview}
+            try:
+                proof = json.loads(media_receipt[RECEIPT_FIELD])
+                import hashlib
+                if (proof.get("job_id") != job_id or proof.get("sha256") != hashlib.sha256(mp4_bytes).hexdigest()
+                        or proof.get("size_bytes") != len(mp4_bytes)):
+                    raise RuntimeError("selected-photo media proof mismatch")
+                args = dict(job_id=job_id, status_url=expected_status_url,
+                            folder_id=folder_id, filename=filename, content=mp4_bytes)
+                reservation = reserve_artifact(client, current, expected_selected_identity,
+                                               allocate_id=drive.generate_file_id, **args)
+                current, stale_error = _current_or_stale(
+                    client, output["id"], expected_job_id=expected_job_id,
+                    expected_status_url=expected_status_url, expected_selected_identity=expected_selected_identity,
+                )
+                if stale_error:
+                    return {"processed": False, "reason": "stale_render_completion", "error": stale_error, **preview}
+                verify_reservation_readback(current, expected_selected_identity, reservation, **args)
+            except Exception as exc:
+                # The reservation may already exist. Never create media until
+                # its canonical identity has been independently read back.
+                return {"processed": False, "reason": "selected_photo_artifact_reservation_unverified",
+                        "error": str(exc), **preview}
+            drive_file = drive.ensure_reserved_video(folder_id, filename, mp4_bytes,
+                                                     reserved_id=reservation["drive_id"])
+            if drive_file.get("id") != reservation["drive_id"]:
+                return {"processed": False, "reason": "selected_photo_drive_receipt_unverified", **preview}
+        else:
+            drive_file = drive.upload_file(folder_id, filename, mp4_bytes, "video/mp4")
         file_id = str(drive_file.get("id") or "")
         drive_link = f"https://drive.google.com/file/d/{file_id}/view" if file_id else ""
 
