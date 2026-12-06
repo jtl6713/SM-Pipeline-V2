@@ -168,3 +168,8 @@ jobs:
           python -m pip install --disable-pip-version-check pytest -r services/pipeline-runner/requirements.txt
           python -m compileall -q services/pipeline-runner/airtable/client.py services/pipeline-runner/settings_store.py
           python -m pytest -q services/pipeline-runner/tests/test_airtable_atomic_upsert.py services/pipeline-runner/tests/test_supabase_only_crud_contract.py
+      - name: Run versioned R5 artifact reservation and provider regressions
+        env:
+          PYTHONPATH: services/pipeline-runner
+        run: |
+          python -m pytest -q services/pipeline-runner/tests/test_selected_photo_artifact_reservation.py services/pipeline-runner/tests/test_selected_photo_reserved_drive.py services/pipeline-runner/tests/test_selected_photo_finalization.py services/pipeline-runner/tests/test_selected_photo_r5_outcome.py services/pipeline-runner/tests/test_selected_photo_render.py services/pipeline-runner/tests/test_r5_studio_revision.py services/pipeline-runner/tests/test_r5_large_preview_multipart.py
