@@ -18,7 +18,7 @@ test("#4038 ensure slides admits IG carousel with selected clip URLs", () => {
   assert.match(src01, /no C9 final slides/);
 });
 
-test("#4038 Worker version 0.10.1157 igs blank publish method", () => {
+test("#4038 Worker version 0.10.1160 pastdue igs/fbs3 harden", () => {
   const release = worker.match(/version: "0\.10\.(\d+)-[^"]+"/);
-  assert.ok(release && Number(release[1]) >= 1157, "Worker must retain or exceed the #4038 release baseline");
+  assert.ok(release && Number(release[1]) >= 1160, "Worker must retain or exceed the #4038 release baseline");
 });

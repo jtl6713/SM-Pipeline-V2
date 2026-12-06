@@ -183,6 +183,16 @@ def _mark_story_poll_rate_limited(client: AirtableClient, output: dict[str, Any]
         f"container {container_id}; no evidence that the container failed. "
         f"Poll existing container no earlier than {retry_at}. Do not create a new Story."
     )
+    # Keep the reconcile fingerprint ("container still processing") so Worker
+    # light-cron continuation can resume this exact container after cooldown.
+    # A rate-limit-only reply previously stranded reconcile forever.
+    response_text = (
+        "IG Story container still processing.\n"
+        f"Container ID: {container_id}\n"
+        "AP1-IGS-POLL Graph GET rate-limited; no media_publish called.\n"
+        f"Poll existing container no earlier than {retry_at}.\n"
+        f"Checked at: {stamp_minutes()}"
+    )
     client.update_record(
         PLATFORM_OUTPUTS_TABLE,
         output["id"],
@@ -190,7 +200,7 @@ def _mark_story_poll_rate_limited(client: AirtableClient, output: dict[str, Any]
             "IG_Story_Status": "Publishing",
             "IG_Story_Error_Message": message[:1500],
             "IG_Story_Last_Attempt_At": iso_utc(),
-            "IG_Story_Response_JSON": "AP1-IGS-POLL Graph GET rate-limited; no media_publish called.",
+            "IG_Story_Response_JSON": response_text,
             "Publish_Error_Stage": RATE_LIMIT_STAGE,
             "Publish_Error_Message": message[:900],
             "Publish_Next_Retry_At": retry_at,

@@ -259,7 +259,8 @@ test("Instagram saved Story continuation is fair, bounded, and never re-creates 
   assert.ok(stage.includes('sortField: "IG_Story_Last_Attempt_At"'));
   assert.ok(stage.includes('limit = Math.max(1, Math.min(2,'));
   assert.ok(stage.includes('container !== expected'));
-  assert.ok(stage.includes('container created and queued|container still processing'));
+  assert.ok(stage.includes('instagramStoryReplyAllowsContinuation(reply)'));
+  assert.ok(stage.includes('instagramStoryRateLimitScratch(errStage, errMsg, dispatchNote)'));
   assert.ok(stage.includes('IG_Story_Post_ID'));
   assert.ok(stage.includes('Platform_Post_ID'));
   assert.ok(stage.includes('Do_Not_Publish'));
@@ -269,6 +270,10 @@ test("Instagram saved Story continuation is fair, bounded, and never re-creates 
   assert.ok(stage.includes('["", "Automated"].includes(String(f(row, "Publish_Method")'));
   assert.ok(stage.includes('studioPulseAp1IgsPoll(env, row)'));
   assert.doesNotMatch(stage, /studioPulseAp1Igs\(|studioDispatchApprovedPublishNow\(/);
+  const replyHelper = fs.readFileSync(path.join(root, "apps/studio-api/instagram-story-reconcile-reply.mjs"), "utf8");
+  assert.ok(replyHelper.includes("AP1-IGS-POLL Graph GET rate-limited"));
+  assert.ok(fs.readFileSync(path.join(root, "apps/studio-api/worker.js"), "utf8")
+    .includes("studioHealStaleMissingSlideshowSkip"));
   const pulseSrc = fs.readFileSync(path.join(root, "apps/studio-api/worker-functions-03.mjs"), "utf8");
   assert.ok(pulseSrc.includes("studioStampAutomatedPublishMethodIfBlank"));
   assert.ok(pulseSrc.includes('fields: { Publish_Method: "Automated" }'));

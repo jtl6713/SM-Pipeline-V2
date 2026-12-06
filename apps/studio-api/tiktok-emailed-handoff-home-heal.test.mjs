@@ -81,3 +81,18 @@ test("future or unpublished-without-email rows are not healed", () => {
 test("studio heal no-ops when Supabase is unavailable", async () => {
   assert.deepEqual(await studioHealTikTokEmailedHandoffPastDue({}), { healed: [], dirtyIds: [] });
 });
+
+test("already-typed emailed draft still dirties Home Past Due", () => {
+  const typed = row({
+    airtable_record_id: "recPbQG4ljTvMl4qE",
+    output_number: 7629,
+    tiktok_draft_status: "Draft Delivered — Manual Action Required",
+  });
+  assert.equal(tiktokHandoffHomeHealCandidate(typed, NOW), true);
+  assert.equal(isTikTokEmailedManualHandoff({
+    ...typed,
+    tiktok_draft_email_sent_at: "2026-12-05T19:18:07Z",
+  }), true);
+  const patch = tiktokHandoffHomeHealPatch(typed, NOW);
+  assert.equal(patch.needsStamp, false);
+});

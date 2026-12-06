@@ -10,6 +10,12 @@ export function overdueSkipReceiptFields({ note, retryEligible, retryAt, errorSt
   // A native FBS3/FBS4 stage is an actionable recovery/poll selector, not a generic skip.
   // Preserve its original error and retry clock; the dispatch note records the skip.
   const stage = String(errorStage || "").trim();
+  // Graph GET throttle while polling an EXISTING IG Story container is a timed
+  // cooldown, not a terminal RESCUE_SKIP. Stamping RESCUE_SKIP hid rows from Home
+  // and stranded light-cron reconcile after the reply fingerprint was overwritten.
+  if (/graph_container_rate_limited/i.test(message)) {
+    return {};
+  }
   if (!/skipped:/i.test(message) || /RATE_LIMIT|FACEBOOK_STORY_RATE_LIMIT_368/i.test(stage)
       || /^FBS[34](?:_|$)/i.test(stage)) {
     return {};
