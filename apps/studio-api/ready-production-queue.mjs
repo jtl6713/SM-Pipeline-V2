@@ -146,7 +146,7 @@ export async function readyProductionEnqueue(bucket, options) {
   // All other retry delays and human gates remain untouched.
   if (prior.value.status === "retry_wait" && prior.value.last_error === "PR_PLATFORMS is not defined") {
     const recovered = await cas(bucket, key, (value) => {
-      if (value.status !== "retry_wait" || value.last_error !== "PR_PLATFORMS is not defined"
+      if ((value.selected_photo_revision!==undefined && !selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id)) || value.status !== "retry_wait" || value.last_error !== "PR_PLATFORMS is not defined"
           || (value.owner && Number(value.lease_expires_ms || 0) > Date.now())) return null;
       return {
         ...value,
@@ -170,7 +170,7 @@ export async function readyProductionEnqueue(bucket, options) {
       && prior.value.last_error === obsoleteEmptyPlanError
       && !prior.value.empty_plan_recovered_at) {
     const recovered = await cas(bucket, key, (value) => {
-      if (value.status !== "retry_wait"
+      if ((value.selected_photo_revision!==undefined && !selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id)) || value.status !== "retry_wait"
           || value.last_error !== obsoleteEmptyPlanError
           || value.empty_plan_recovered_at
           || (value.owner && Number(value.lease_expires_ms || 0) > Date.now())) return null;
@@ -200,7 +200,7 @@ export async function readyProductionEnqueue(bucket, options) {
       && String(prior.value.last_error || "").trim() === missingDestinationError
       && !prior.value.missing_destinations_recovered_at) {
     const recovered = await cas(bucket, key, (value) => {
-      if (value.status !== "retry_wait"
+      if ((value.selected_photo_revision!==undefined && !selectedPhotoJobMatches(value,options.selectedPhotoIdentity,job.profile_id)) || value.status !== "retry_wait"
           || String(value.last_error || "").trim() !== missingDestinationError
           || value.missing_destinations_recovered_at
           || (value.owner && Number(value.lease_expires_ms || 0) > Date.now())) return null;
@@ -255,14 +255,14 @@ export async function readyProductionRecoverVerifiedVibeBridge(bucket, ideaId) {
   const initial = await read(bucket, key);
   if (!initial) return { job: null, revived: false };
   const obsolete = "Autonomous bridge not ready: Master media must be Ready before source-to-production handoff.";
-  if (initial.value.status !== "retry_wait"
+  if (initial.value.selected_photo_revision!==undefined || initial.value.status !== "retry_wait"
       || !String(initial.value.last_error || "").startsWith(obsolete)
       || initial.value.vibe_bridge_snapshot_recovered_at
       || (initial.value.owner && Number(initial.value.lease_expires_ms || 0) > Date.now())) {
     return { job: initial.value, revived: false };
   }
   const recovered = await cas(bucket, key, (value) => {
-    if (value.status !== "retry_wait"
+    if (value.selected_photo_revision!==undefined || value.status !== "retry_wait"
         || !String(value.last_error || "").startsWith(obsolete)
         || value.vibe_bridge_snapshot_recovered_at
         || (value.owner && Number(value.lease_expires_ms || 0) > Date.now())) return null;
