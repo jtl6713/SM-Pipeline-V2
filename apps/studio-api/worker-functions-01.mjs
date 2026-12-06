@@ -5,7 +5,7 @@ import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
-import { supabaseRest } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest, listSupabaseContentPlatformOutputs } from "./supabase-pipeline-reads.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
 import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
@@ -11500,10 +11500,10 @@ export async function azRestampFinishedStories(env, requestId, options = {}) {
   if (!studioIsAzFinishedVideo(requestRecord) && studioFinishedOriginKind(requestRecord) !== "finished-video") {
     return { skipped: "not_finished_video" };
   }
-  const outputs = await azPlatformOutputsForRequest(env, requestId);
   // Home finished-video is immutable: Story destinations also reference the
   // original provider-compatible master; no trim/teaser/remotion operation.
   if (studioIsAzFinishedVideo(requestRecord)) return { ok: true, restamped: 0, remaining: 0, ids: [] };
+  const outputs = await azPlatformOutputsForRequest(env, requestId);
   const stories = outputs.filter((row) => studioAzIsStory(studioOutputTypeLabel(row)));
   let restamped = 0;
   let remaining = 0;
@@ -11593,6 +11593,23 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       waiting: "publish_now_preflight", production_request_id: requestId,
       reason: "expected_enabled_output_count", expected: expectedCount, actual: proRows.length,
     };
+    // The guarded recovery tick has a shared subrequest budget. Read the
+    // exact canonical parent inventory once instead of six serial GETs.
+    // This is not the broad content fallback: every enabled PRO must still
+    // own a distinct output with a reciprocal link and matching destination.
+    let canonicalRows = null;
+    if (options.canonicalGroupRead === true) {
+      const contentId = studioFirstLinkedId(f(requestRecord, "Promoted_Content_Item"));
+      if (!contentId) return { waiting: "publish_now_preflight", reason: "missing_promoted_parent" };
+      try {
+        const group = await listSupabaseContentPlatformOutputs(env, contentId, { limit: 30 });
+        if (!Array.isArray(group)) throw new Error("canonical_group_unavailable");
+        canonicalRows = new Map(group.map(row => [row.id, row]));
+        if (canonicalRows.size !== group.length) throw new Error("duplicate_canonical_output");
+      } catch (error) {
+        return { waiting: "publish_now_preflight", reason: "canonical_group_unavailable", production_request_id: requestId };
+      }
+    }
     for (const pro of proRows) {
       const ids = arrayOrEmpty(f(pro, "Platform_Output"))
         .filter((id) => /^rec[A-Za-z0-9]+$/.test(String(id || "")));
@@ -11601,7 +11618,11 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
         reason: "missing_or_duplicate_platform_output_link", pro_record_id: pro.id,
       };
       seen.add(ids[0]);
-      const output = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, ids[0]);
+      const output = canonicalRows
+        ? canonicalRows.get(ids[0])
+        : await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, ids[0]);
+      if (!output) return { waiting: "publish_now_preflight", reason: "canonical_linked_output_missing",
+        production_request_id: requestId, pro_record_id: pro.id };
       const proKey = canonicalFinishedDestinationKey(f(pro, "Platform"), f(pro, "Output_Type"), { horizontal });
       const poKey = canonicalFinishedDestinationKey(f(output, "Platform"), studioOutputTypeLabel(output), { horizontal });
       if (!proKey || proKey !== poKey
@@ -11673,7 +11694,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       }
       return { waiting: "publish_now_preflight", production_request_id: requestId,
         missing: family.missing, blocked: family.blocked, duplicates: family.duplicates,
-        unsupported: family.unsupported, preparation, cover, finals };
+        unsupported: family.unsupported, preparation, metadata_missing: metadataMissing, cover, finals };
     }
   }
   const pending = releasable.filter((row) => {
@@ -12113,6 +12134,27 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
       approveLimit: 1,
     });
     return { ...approve, phase };
+  }
+
+  // #4208: the guarded immediate path should not read every output three
+  // times (cover, finals, approval) before it can stage one approval.
+  // The complete group preflight already verifies the exact original master,
+  // all destination identities, metadata, review readiness and provider state.
+  // Do not repeat media preparation unless that preflight actually needs it.
+  if (phase === "auto" && options.guarded === true && status === "Promoted"
+      && finishedPublishMode(studioRequestNotesText(record)) === "immediate") {
+    const approval = await azAutoApproveIfReady(env, requestId, {
+      skipCover: true, skipFinals: true, approveLimit: 1, canonicalGroupRead: true,
+    });
+    if (approval?.reason === "shared_original_master_not_verified") {
+      const finals = await azEnsurePublicFinalFiles(env, requestId, { stampLimit: 2 });
+      return { ...approval, finals, ensure_outputs: ensureOutputs, phase };
+    }
+    if (approval?.metadata_missing === true) {
+      const cover = await azEnsurePublicCovers(env, requestId, { stampLimit: 2 });
+      return { ...approval, cover, ensure_outputs: ensureOutputs, phase };
+    }
+    return { ...approval, ensure_outputs: ensureOutputs, phase };
   }
 
   // auto: one light step per invoke — never cover+final+approve+continuation together.

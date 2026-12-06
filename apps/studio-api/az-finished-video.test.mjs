@@ -498,3 +498,52 @@ test("4208 exact published sibling is reconciled without replay; missing metadat
   assert.equal(releases.length,1);
   assert.equal(resumes.length,1);
 });
+
+test("4208 guarded promoted immediate request prioritizes exact preflight, not repeated media scans", async()=>{
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export async function advanceAzFinishedVideo(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:advanceAzFinishedVideo__*/",start);
+  assert.ok(start>=0&&end>start);
+  const record={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=immediate",Request_Status:"Promoted",Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Not Needed"}};
+  const plans=FINISHED_DESTINATION_KEYS.map((key,i)=>({id:"recPro"+i,fields:{Enabled:true,Platform_Output:["recOut"+i]}}));
+  let response={ok:true,approved_count:1}, approvals=0, covers=0, finals=0;
+  const context={PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],
+    airtableFetch:async()=>record,studioIsAzFinishedVideo:()=>true,
+    studioRequestNotesText:r=>r.fields.Production_Notes,finishedPublishMode:()=> "immediate",
+    item4AssetManifest:()=>[{}],item4AssetsNeedStudioCompress:()=>false,item4FinishedVideoMastersReady:()=>true,
+    outputRowsForProductionRequest:async()=>plans,finishedEnabledKeysFromRows:()=>new Set(FINISHED_DESTINATION_KEYS),
+    azExpectedOutputCount:()=>6,studioIsFinishedPassthrough:()=>true,arrayOrEmpty:x=>Array.isArray(x)?x:[],
+    azAutoApproveIfReady:async(_env,id,opts)=>{approvals++;assert.equal(id,record.id);assert.equal(opts.canonicalGroupRead,true);assert.equal(opts.skipCover,true);assert.equal(opts.skipFinals,true);return response;},
+    azEnsurePublicCovers:async()=>{covers++;return {ok:true};},
+    azEnsurePublicFinalFiles:async()=>{finals++;return {ok:true};},
+    azRestampFinishedStories:async()=>assert.fail("Home never needs Story rerender")};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),context);
+  const run=()=>context.advanceAzFinishedVideo({},record.id,{organization:{record_id:"org"}},null,{guarded:true});
+  assert.equal((await run()).approved_count,1);
+  assert.equal(approvals,1);assert.equal(covers,0);assert.equal(finals,0);
+  response={waiting:"publish_now_preflight",reason:"shared_original_master_not_verified"};
+  await run();assert.equal(finals,1);assert.equal(covers,0);
+  response={waiting:"publish_now_preflight",metadata_missing:true};
+  await run();assert.equal(covers,1);assert.equal(finals,1);
+  response={waiting:"publish_now_preflight",reason:"provider_identity_requires_reconciliation"};
+  await run();assert.equal(covers,1);assert.equal(finals,1);
+});
+
+test("4208 exact guarded inventory fails closed on missing linked output; no serial fallback", async()=>{
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export async function azAutoApproveIfReady(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
+  const req={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=immediate",Promoted_Content_Item:["recParent"]}};
+  const plans=FINISHED_DESTINATION_KEYS.map((key,i)=>{const [Platform,Output_Type]=key.split("::");return {id:"recPro"+i,fields:{Enabled:true,Platform,Output_Type,Platform_Output:["recOut"+i]}};});
+  let groupReads=0;
+  const context={PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
+    airtableFetch:async(_env,table)=>{assert.equal(table,"req");return req;},
+    studioIsAzFinishedVideo:()=>true,studioRequestNotesText:r=>r.fields.Production_Notes,
+    finishedPublishMode:()=> "immediate",outputRowsForProductionRequest:async()=>plans,
+    isHorizontalFinishedAspect,azExpectedOutputCount,studioFirstLinkedId:x=>x?.[0],
+    listSupabaseContentPlatformOutputs:async(_env,id,opts)=>{groupReads++;assert.equal(id,"recParent");assert.equal(opts.limit,30);return [];},
+    canonicalFinishedDestinationKey,studioOutputTypeLabel:r=>r.fields.Studio_Output_Type};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),context);
+  const result=await context.azAutoApproveIfReady({AIRTABLE_OUTPUT_TABLE_ID:"out"},req.id,{skipCover:true,skipFinals:true,canonicalGroupRead:true});
+  assert.equal(result.reason,"canonical_linked_output_missing");assert.equal(groupReads,1);
+});
