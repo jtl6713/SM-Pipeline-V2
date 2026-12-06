@@ -48,48 +48,48 @@ jobs:
           python3 - <<'PY'
           import json, pathlib
           ps = r'''
-$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
-$ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
-if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
-function E($n){$x=@(Get-Content -LiteralPath $ef|?{$_ -match ('^\s*'+[regex]::Escape($n)+'\s*=')}|Select -Last 1);if(-not $x){throw "missing_$n"};([string]$x -split '=',2)[1].Trim().Trim('"',[char]39)}
-$secret=E 'PIPELINE_RUNNER_SHARED_SECRET';$sb=(E 'SUPABASE_URL').TrimEnd('/');$k=E 'SUPABASE_SERVICE_ROLE_KEY'
-$hr=@{apikey=$k;Authorization=('Bearer '+$k);Accept='application/json';Prefer='return=representation';'Content-Type'='application/json'}
-function Pulse($s,$id,$n){$req=Join-Path $env:TEMP ("r-$n-$s.json");$resp=Join-Path $env:TEMP ("rr-$n-$s.json");Set-Content -LiteralPath $req -Value ('{"output_record_id":"'+$id+'","extra":{}}') -Encoding ascii -NoNewline;$c=curl.exe -sS --max-time 200 -o $resp -w '%{http_code}' -X POST ('http://127.0.0.1:3350/stages/'+$s) -H ('X-Pipeline-Secret: '+$secret) -H 'Content-Type: application/json' --data-binary ('@'+$req);$b=if(Test-Path $resp){[string](Get-Content $resp -Raw)}else{''};@{n=$n;stage=$s;http=[int]$c;status=([regex]::Match($b,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value;reason=([regex]::Match($b,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value}}
-$tips=@(
- @{n=11278;id='recP2KfMb8lylqRGi';k='yt'},
- @{n=10981;id='recR39vd8ab1hlk1D';k='tt'},
- @{n=5138;id='rechPCJDNc9i4bE3v';k='fb'},
- @{n=5691;id='reca2UdPOFH8PMbII';k='fb'},
- @{n=4975;id='recn9Nj0t4MvaYAi1';k='fb'}
-)
-$sel='published_at,platform_post_url,platform_post_id,publish_status,final_file_url,publish_asset_url,error_messages,tiktok_draft_status,youtube_stage'
-$out=New-Object System.Collections.Generic.List[object]
-foreach($t in $tips){
- $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select='+$sel+'&limit=1') -Headers $hr -TimeoutSec 30)[0]
- $bag=@{};if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$bag[$p.Name]=[string]$p.Value}}
- $ytid=[string]($bag['YouTube_Video_ID']);if(-not $ytid){$ytid=[string]$row.platform_post_id}
- $live=($row.published_at -or $row.platform_post_url -or ($t.k -eq 'yt' -and $ytid) -or ($t.k -eq 'fb' -and $row.platform_post_id))
- if($live -and $row.publish_status -ne 'Published'){
-  $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.FB_Slideshow_Last_Error=''
-  if($ytid){$bag.YouTube_Video_ID=$ytid}
-  $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id) -Headers $hr -Method Patch -Body (@{publish_status='Published';updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
-  [void]$out.Add(@{n=$t.n;act='live_heal';ps='Published';url=$row.platform_post_url;pid=$row.platform_post_id;yt=$ytid});continue
- }
- if($row.publish_status -eq 'Published'){[void]$out.Add(@{n=$t.n;act='already';ps='Published';url=$row.platform_post_url});continue}
- if($t.k -eq 'fb'){
-  $media=[string]$row.publish_asset_url;if(-not $media){$media=[string]$row.final_file_url}
-  $bag.FB_Slideshow_Status='Video Ready';if($media){$bag.FB_Slideshow_Public_URL=$media}
-  $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.FB_Slideshow_Last_Error=''
-  $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $hr -Method Patch -Body (@{publish_status='Ready to Publish';publish_retry_eligible=$true;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
-  [void]$out.Add((Pulse 'fbs3' $t.id $t.n))
- } elseif($t.k -eq 'yt'){[void]$out.Add((Pulse 'yt2' $t.id $t.n))}
- elseif($t.k -eq 'tt'){[void]$out.Add((Pulse 'ttd3' $t.id $t.n))}
- $f=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select=publish_status,published_at,platform_post_url,platform_post_id,tiktok_draft_status,error_messages&limit=1') -Headers $hr -TimeoutSec 30)[0]
- $eb=@{};if($f.error_messages){foreach($p in $f.error_messages.PSObject.Properties){if($p.Name -match 'Error|Stage|YouTube_Video|TikTok_Draft|FB_Slideshow'){$s=[string]$p.Value;if($s.Length -gt 120){$s=$s.Substring(0,120)};$eb[$p.Name]=$s}}}
- [void]$out.Add(@{n=$t.n;after=$f.publish_status;pub=$f.published_at;url=$f.platform_post_url;pid=$f.platform_post_id;tt=$f.tiktok_draft_status;err=$eb})
-}
-$j=((@{ok=$true;results=@($out.ToArray())}|ConvertTo-Json -Compress -Depth 8)|Out-String).Trim();Write-Output ('ISSUE4038_REMAIN='+$j)
-'''
+          $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not(Test-Path -LiteralPath $ef)){$ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env'}
+          function E($n){$x=@(Get-Content -LiteralPath $ef|?{$_ -match ('^\s*'+[regex]::Escape($n)+'\s*=')}|Select -Last 1);if(-not $x){throw "missing_$n"};([string]$x -split '=',2)[1].Trim().Trim('"',[char]39)}
+          $secret=E 'PIPELINE_RUNNER_SHARED_SECRET';$sb=(E 'SUPABASE_URL').TrimEnd('/');$k=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $hr=@{apikey=$k;Authorization=('Bearer '+$k);Accept='application/json';Prefer='return=representation';'Content-Type'='application/json'}
+          function Pulse($s,$id,$n){$req=Join-Path $env:TEMP ("r-$n-$s.json");$resp=Join-Path $env:TEMP ("rr-$n-$s.json");Set-Content -LiteralPath $req -Value ('{"output_record_id":"'+$id+'","extra":{}}') -Encoding ascii -NoNewline;$c=curl.exe -sS --max-time 200 -o $resp -w '%{http_code}' -X POST ('http://127.0.0.1:3350/stages/'+$s) -H ('X-Pipeline-Secret: '+$secret) -H 'Content-Type: application/json' --data-binary ('@'+$req);$b=if(Test-Path $resp){[string](Get-Content $resp -Raw)}else{''};@{n=$n;stage=$s;http=[int]$c;status=([regex]::Match($b,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value;reason=([regex]::Match($b,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value}}
+          $tips=@(
+           @{n=11278;id='recP2KfMb8lylqRGi';k='yt'},
+           @{n=10981;id='recR39vd8ab1hlk1D';k='tt'},
+           @{n=5138;id='rechPCJDNc9i4bE3v';k='fb'},
+           @{n=5691;id='reca2UdPOFH8PMbII';k='fb'},
+           @{n=4975;id='recn9Nj0t4MvaYAi1';k='fb'}
+          )
+          $sel='published_at,platform_post_url,platform_post_id,publish_status,final_file_url,publish_asset_url,error_messages,tiktok_draft_status,youtube_stage'
+          $out=New-Object System.Collections.Generic.List[object]
+          foreach($t in $tips){
+           $row=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select='+$sel+'&limit=1') -Headers $hr -TimeoutSec 30)[0]
+           $bag=@{};if($row.error_messages){foreach($p in $row.error_messages.PSObject.Properties){$bag[$p.Name]=[string]$p.Value}}
+           $ytid=[string]($bag['YouTube_Video_ID']);if(-not $ytid){$ytid=[string]$row.platform_post_id}
+           $live=($row.published_at -or $row.platform_post_url -or ($t.k -eq 'yt' -and $ytid) -or ($t.k -eq 'fb' -and $row.platform_post_id))
+           if($live -and $row.publish_status -ne 'Published'){
+            $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.FB_Slideshow_Last_Error=''
+            if($ytid){$bag.YouTube_Video_ID=$ytid}
+            $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id) -Headers $hr -Method Patch -Body (@{publish_status='Published';updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
+            [void]$out.Add(@{n=$t.n;act='live_heal';ps='Published';url=$row.platform_post_url;pid=$row.platform_post_id;yt=$ytid});continue
+           }
+           if($row.publish_status -eq 'Published'){[void]$out.Add(@{n=$t.n;act='already';ps='Published';url=$row.platform_post_url});continue}
+           if($t.k -eq 'fb'){
+            $media=[string]$row.publish_asset_url;if(-not $media){$media=[string]$row.final_file_url}
+            $bag.FB_Slideshow_Status='Video Ready';if($media){$bag.FB_Slideshow_Public_URL=$media}
+            $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.FB_Slideshow_Last_Error=''
+            $null=Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $hr -Method Patch -Body (@{publish_status='Ready to Publish';publish_retry_eligible=$true;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}|ConvertTo-Json -Compress -Depth 12) -TimeoutSec 45
+            [void]$out.Add((Pulse 'fbs3' $t.id $t.n))
+           } elseif($t.k -eq 'yt'){[void]$out.Add((Pulse 'yt2' $t.id $t.n))}
+           elseif($t.k -eq 'tt'){[void]$out.Add((Pulse 'ttd3' $t.id $t.n))}
+           $f=@(Invoke-RestMethod ($sb+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select=publish_status,published_at,platform_post_url,platform_post_id,tiktok_draft_status,error_messages&limit=1') -Headers $hr -TimeoutSec 30)[0]
+           $eb=@{};if($f.error_messages){foreach($p in $f.error_messages.PSObject.Properties){if($p.Name -match 'Error|Stage|YouTube_Video|TikTok_Draft|FB_Slideshow'){$s=[string]$p.Value;if($s.Length -gt 120){$s=$s.Substring(0,120)};$eb[$p.Name]=$s}}}
+           [void]$out.Add(@{n=$t.n;after=$f.publish_status;pub=$f.published_at;url=$f.platform_post_url;pid=$f.platform_post_id;tt=$f.tiktok_draft_status;err=$eb})
+          }
+          $j=((@{ok=$true;results=@($out.ToArray())}|ConvertTo-Json -Compress -Depth 8)|Out-String).Trim();Write-Output ('ISSUE4038_REMAIN='+$j)
+          '''
           payload = json.dumps({'command': ps, 'confirm': True})
           assert len(payload) < 8000, len(payload)
           pathlib.Path('/tmp/request.json').write_text(payload)
