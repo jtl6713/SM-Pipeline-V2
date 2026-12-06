@@ -8,6 +8,8 @@ import {
   PREDUE_WEED_RECEIPT,
   appendPreDueWeedReasons,
   predueClipUrlsFromBag,
+  predueCarouselSlideIds,
+  predueClipsFromCarouselSlideIds,
   preDueWeedEligible,
   preDueWeedRepairable,
   buildPreDueWeedPatch,
@@ -196,6 +198,18 @@ test("weed eligible across 48h window; repair gates measured", () => {
   assert.equal(galFail.ok, false);
   assert.equal(galFail.reason, "gallery_clip_urls_insufficient");
 
+  const slideGate = preDueWeedRepairable(entry({
+    platform: "Facebook", type: "Facebook Photo Set",
+    bag: {
+      "Carousel Slides": ["recSlide000000001", "recSlide000000002", "recSlide000000003"],
+      Selected_Clip_1_URL: "https://cdn.example/cover-only.jpg",
+    },
+  }), item({ reasons: ["missing_gallery_manifest"], platform: "Facebook" }), NOW);
+  assert.deepEqual(slideGate.actions, ["rebuild_gallery_from_carousel_slides"]);
+  assert.deepEqual(predueCarouselSlideIds({
+    "Carousel Slides": ["recSlide000000001", "recSlide000000002"],
+  }), ["recSlide000000001", "recSlide000000002"]);
+
   const graphItem = item({ reasons: ["stale_graph_failed"] });
   const graphGate = preDueWeedRepairable(entry({
     bag: { Publish_Error_Stage: "graph_failed", FB_Slideshow_Status: "Video Ready" },
@@ -272,5 +286,38 @@ test("worker lease wires weed before clock rebook and forbids provider owners", 
   const clockAt = block.indexOf("runPreDueClockRebook");
   assert.ok(weedAt > 0 && clockAt > weedAt);
   assert.doesNotMatch(block, /studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron/);
-  assert.match(w, /0\.10\.1155-predue-hygiene/);
+  assert.match(w, /0\.10\.1156-predue-gallery-slides/);
+});
+
+test("carousel slide URL resolve rebuilds gallery without provider", async () => {
+  const clips = await predueClipsFromCarouselSlideIds(
+    ["recSlide000000001", "recSlide000000002", "recSlide000000001"],
+    {
+      rest: async () => ([
+        {
+          airtable_record_id: "recSlide000000001",
+          current_order: 1,
+          fields: { "Slide Number": 1, Asset_4x5_Public_URL: "https://cdn.example/a.jpg" },
+        },
+        {
+          airtable_record_id: "recSlide000000002",
+          current_order: 2,
+          fields: { "Slide Number": 2, "Final Image URL": "https://cdn.example/b.jpg" },
+        },
+      ]),
+    },
+  );
+  assert.equal(clips.length, 2);
+  assert.equal(clips[0].url, "https://cdn.example/a.jpg");
+  const e = entry({
+    platform: "Facebook", type: "Facebook Photo Set",
+    bag: { "Carousel Slides": ["recSlide000000001", "recSlide000000002"] },
+  });
+  e._predueCarouselClips = clips;
+  const built = buildPreDueWeedPatch(e, item({
+    reasons: ["missing_gallery_manifest"], platform: "Facebook",
+  }), NOW);
+  assert.equal(built.body.selected_assets.source, "predue_weed_carousel_slides");
+  assert.equal(built.body.publish_status, "Ready to Publish");
+  assert.equal(built.body.error_messages.FB_Publish_Status, "Ready for Assets");
 });
