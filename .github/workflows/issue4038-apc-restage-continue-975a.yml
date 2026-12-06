@@ -1,12 +1,11 @@
-# After PO_Output_ID exact-find + PGRST201: restage AP0C UNSTAGED tips,
-# continue Children Ready via AP3C+, and re-verify 1076 AP2C children.
-# Redeploy bump: wait for po-output-exact-find-v2 (v1 Ops sync failed).
+# Runs AFTER a successful Pipeline Runner deploy so Ops is not held by a
+# stamp-wait shell while Deploy tries to sync (that race failed v1/v2 cutovers).
+# Tip 1076 needs exact-find live; UNSTAGED/Children Ready are also pulsed here.
 name: Issue 4038 APC restage + continue after exact PO find
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/issue4038-apc-restage-continue-975a.yml'
+  workflow_run:
+    workflows: ['Deploy Pipeline Runner via Ops Dashboard']
+    types: [completed]
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,9 +14,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   continue:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     env:
       OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
@@ -45,44 +48,50 @@ jobs:
           [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
           echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-      - name: Wait for runner exact-find stamp
+      - name: Confirm exact-find stamp (short Ops polls)
         shell: bash
         env:
           OPS_TOKEN: ${{ steps.ops.outputs.token }}
           BASE: ${{ steps.ops.outputs.base }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
+          # Prefer v2; accept v1 if that cutover somehow landed.
+          for attempt in $(seq 1 40); do
+            python3 - <<'PY'
           import json, pathlib
           ps = r'''
           $ProgressPreference='SilentlyContinue'
-          $want='2026-12-06-po-output-exact-find-v2'
-          for($i=0;$i -lt 60;$i++){
-            $h=curl.exe -sS --max-time 20 http://127.0.0.1:3350/health
-            if($h -match $want){ Write-Output ('ISSUE4038_RUNNER_LIVE='+$h); exit 0 }
-            Start-Sleep -Seconds 15
-          }
-          Write-Output ('ISSUE4038_RUNNER_LIVE_TIMEOUT='+$h)
-          exit 1
+          $h=curl.exe -sS --max-time 20 http://127.0.0.1:3350/health
+          Write-Output ('ISSUE4038_RUNNER_HEALTH='+$h)
+          if($h -match 'po-output-exact-find-v'){ exit 0 }
+          exit 2
           '''
           pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
           PY
-          job=''
-          for attempt in $(seq 1 20); do
+            job=''
             code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
-            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
-            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
-            sleep 10
+            if [[ "$code" == 200 || "$code" == 202 ]]; then
+              job=$(jq -er '.job.id // .jobId' /tmp/start.json)
+              for poll in $(seq 1 40); do
+                curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+                state=$(jq -r '.job.status' /tmp/status.json)
+                [[ "$state" == ok || "$state" == failed ]] && break
+                sleep 2
+              done
+              jq -r '.job.log // ""' /tmp/status.json | grep -E '^ISSUE4038_RUNNER_HEALTH=' || true
+              if [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]; then
+                echo "exact-find stamp confirmed"
+                exit 0
+              fi
+            elif [[ "$code" == 409 ]]; then
+              echo "ops busy attempt=$attempt"
+            else
+              echo "shell http=$code attempt=$attempt"
+            fi
+            sleep 15
           done
-          test -n "$job"
-          for attempt in $(seq 1 180); do
-            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
-            state=$(jq -r '.job.status' /tmp/status.json)
-            [[ "$state" == ok || "$state" == failed ]] && break
-            sleep 5
-          done
-          jq -r '.job.log // ""' /tmp/status.json | grep -E '^ISSUE4038_RUNNER_' || true
-          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
+          echo "exact-find stamp not live after deploy-success trigger"
+          exit 1
       - name: Restage UNSTAGED + continue Children Ready + AP2C 1076
         shell: bash
         env:
@@ -134,7 +143,6 @@ jobs:
             return @{ n=$n; id=$id; stage=$stage; http=[int]$code; body_len=$body.Length; status=([regex]::Match($body,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value; reason=([regex]::Match($body,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value }
           }
           $results=@()
-          # UNSTAGED → Ready for Asset Prep + AP0C + AP1C
           foreach($tip in @(
             @{n=8128;id='recHQwaHW6hO38tct'},
             @{n=10206;id='reccufVKM4b1JnkzR'},
@@ -146,7 +154,6 @@ jobs:
             $results += Pulse 'ap1c' $tip.id $tip.n
             Start-Sleep -Seconds 2
           }
-          # Children Ready → AP3C / AP3P / AP4C
           foreach($tip in @(
             @{n=8926;id='recBf2tlvin7GV6n3'},
             @{n=10201;id='recdpHw8PReiOahCn'}
@@ -158,8 +165,6 @@ jobs:
             $results += Pulse 'ap4c' $tip.id $tip.n
             Start-Sleep -Seconds 2
           }
-          # 1076: children FINISHED on slides; AP2C false-empty from substring FIND.
-          # Re-arm Children Processing so exact-find AP2C can promote Children Ready.
           PatchTip 'recsq0S1FeqDP0pZb' 'Children Processing' $true
           $results += Pulse 'ap2c' 'recsq0S1FeqDP0pZb' 1076
           Start-Sleep -Seconds 2
@@ -173,7 +178,7 @@ jobs:
           pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
           PY
           job=''
-          for attempt in $(seq 1 20); do
+          for attempt in $(seq 1 30); do
             code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
             if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
             [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }

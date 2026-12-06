@@ -236,27 +236,46 @@ jobs:
           # Sync the guarded deploy script before launching the allowlisted
           # deployment. A dirty/diverged local checkout fails closed.
           SYNC=''
-          for attempt in $(seq 1 20); do
+          for attempt in $(seq 1 40); do
             code=$(curl -sS --max-time 30 -o /tmp/sync.json -w '%{http_code}' \
               -X POST "$BASE/api/run" -H "Authorization: Bearer $selected" \
               -H 'Content-Type: application/json' \
               --data '{"action":"sync","confirm":true}' || true)
             if [[ "$code" == 202 ]] && jq -e '.ok==true and .job.action=="sync"' /tmp/sync.json >/dev/null; then
-              SYNC=$(jq -r '.job.id // empty' /tmp/sync.json); break
+              SYNC=$(jq -r '.job.id // empty' /tmp/sync.json)
+              echo "ops_runner_sync_job=$SYNC"
+              break
             fi
-            [[ "$code" == 409 ]] || { echo "runner_guard_sync_http=$code"; exit 1; }
-            sleep 3
+            if [[ "$code" == 409 ]]; then
+              ACTIVE=$(jq -r '.jobId // .job.id // "unknown"' /tmp/sync.json 2>/dev/null || echo unknown)
+              ACTIVE_ACTION=$(jq -r '.job.action // "unknown"' /tmp/sync.json 2>/dev/null || echo unknown)
+              echo "ops_sync_busy attempt=$attempt active_job=$ACTIVE action=$ACTIVE_ACTION"
+              sleep 5
+              continue
+            fi
+            echo "runner_guard_sync_http=$code" >&2
+            cat /tmp/sync.json >&2 || true
+            exit 1
           done
           test -n "$SYNC"
           SYNC_OK=false
-          for attempt in $(seq 1 40); do
+          for attempt in $(seq 1 60); do
             curl -fsS --max-time 20 -H "Authorization: Bearer $selected" "$BASE/api/jobs/$SYNC" -o /tmp/sync-status.json
             state=$(jq -r '.job.status // empty' /tmp/sync-status.json)
+            echo "ops_sync_status=$state attempt=$attempt"
             if [[ "$state" == ok ]]; then SYNC_OK=true; break; fi
-            [[ "$state" != failed ]] || exit 1
+            if [[ "$state" == failed ]]; then
+              echo "ops_runner_sync_failed" >&2
+              jq -c '{id:.job.id,status:.job.status,exitCode:.job.exitCode,log:(.job.log // "" | .[0:4000])}' /tmp/sync-status.json >&2 || cat /tmp/sync-status.json >&2
+              exit 1
+            fi
             sleep 3
           done
-          test "$SYNC_OK" = true
+          if [[ "$SYNC_OK" != true ]]; then
+            echo "ops_runner_sync_timeout job=$SYNC" >&2
+            cat /tmp/sync-status.json >&2 || true
+            exit 1
+          fi
 
           # Recheck main after sync and tests, before starting any new cutover.
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
