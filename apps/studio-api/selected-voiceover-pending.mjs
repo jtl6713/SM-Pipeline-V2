@@ -73,7 +73,7 @@ export async function writeSelectedVoIntent(env, rest, row, next) {
   if (!Array.isArray(saved) || saved.length!==1 || saved[0].airtable_record_id!==row.airtable_record_id ||
       saved[0].content_profile_id!==row.content_profile_id || saved[0].status!==row.status ||
       saved[0].production_mode!==row.production_mode || saved[0].production_source!==row.production_source ||
-      !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision","queued_at"].some(key=>actual[key]!==next[key]) ||
+      !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision","queued_at","next_attempt_at","last_attempt_at","admission_detail"].some(key=>actual[key]!==next[key]) ||
       (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
       !selectedVoPreparationEqual(actual.preparation,next.preparation) ||
       !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
@@ -81,55 +81,80 @@ export async function writeSelectedVoIntent(env, rest, row, next) {
     throw fail("Idea changed while saving the selected-photo request; reopen Manage.");
   return saved[0];
 }
-// One bounded candidate per minute. The existing shared Runner lease remains
-// the only heavy-work admission authority. Only a server-persisted intent and
-// a freshly resolved matching actor can enter the existing timed-script route.
-export async function runSelectedVoPending(env, {rest, shape, authorize, execute}) {
-  const rows = await rest(env,"idea_candidates?payload->Studio_Selected_VO_Pending->>status=eq.queued&select="+PENDING_SELECT+"&order=updated_at.asc&limit=1");
+// The pending intent remains the sole pre-acceptance owner. Cooldowns live
+// in the same receipt, not a second queue. Known temporary dependencies get
+// six attempts; unknown failures retain the existing bounded three attempts.
+const TRANSIENT_ADMISSION = new Set(["broker_timeout","broker_transport_unavailable","broker_http_unavailable","broker_unavailable"]);
+const TRANSIENT_STATUS = new Set([408,425,429,502,503,504]);
+const REVIEW_ADMISSION = new Set(["invalid_lease_identity","shared_admission_not_configured","broker_redirect_rejected","broker_auth_denied","broker_request_rejected","broker_receipt_invalid"]);
+export function selectedVoRetryDecision(intent,{status=0,admissionReason=null,leaseLost=false,nowMs=Date.now()}={}) {
+  const revisionBound=Boolean(intent?.selection_revision);
+  const attempts=Number(intent?.attempts||0)+1;
+  const known=TRANSIENT_ADMISSION.has(admissionReason)||TRANSIENT_STATUS.has(status)||leaseLost;
+  const terminalReview=status>=400&&status<500&&!(revisionBound&&known);
+  const limit=revisionBound&&known?6:3;
+  const blocked=terminalReview||attempts>=limit;
+  const reason=terminalReview?"review_required":
+    revisionBound&&blocked?"service_recovery_exhausted":admissionReason?"admission_unavailable":"service_retry";
+  const nextAttempt=revisionBound&&!blocked?new Date(nowMs+Math.min(30,2**Math.min(5,attempts-1))*60000).toISOString():null;
+  return {reason,blocked,attempts,admissionDetail:TRANSIENT_ADMISSION.has(admissionReason)?admissionReason:null,nextAttempt};
+}
+// One bounded, due candidate per minute. Never let a cooling-down row at the
+// head prevent unrelated due work. The shared Runner lease remains the only
+// heavy-work admission authority.
+export async function runSelectedVoPending(env, {rest, shape, authorize, execute, now=Date.now}) {
+  const nowMs=now(), dueAt=new Date(nowMs).toISOString();
+  const dueFilter="&or=(payload->Studio_Selected_VO_Pending->>next_attempt_at.is.null,payload->Studio_Selected_VO_Pending->>next_attempt_at.lte."+encodeURIComponent(dueAt)+")";
+  const rows = await rest(env,"idea_candidates?payload->Studio_Selected_VO_Pending->>status=eq.queued"+dueFilter+"&select="+PENDING_SELECT+"&order=updated_at.asc&limit=1");
   if (!Array.isArray(rows)) throw Error("selected_vo_pending_inventory_unavailable");
   if (!rows.length) return {examined:0};
   const row=rows[0], p=row.payload?.[SELECTED_VO_PENDING];
-  const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null)=>{
+  // Defensive due check even if a storage adapter returns a stale result.
+  if (p?.next_attempt_at && !Number.isFinite(Date.parse(p.next_attempt_at))) return {examined:1,status:"unverified",reason:"invalid_retry_receipt"};
+  if (p?.next_attempt_at && Date.parse(p.next_attempt_at)>nowMs) return {examined:0,status:"cooldown"};
+  const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null,nextAttempt=null)=>{
     const fresh=await rest(env,scope(row)+"&select="+PENDING_SELECT+"&limit=2");
     if (!Array.isArray(fresh)||fresh.length!==1) return {examined:1,status:"unverified"};
     const current=fresh[0].payload?.[SELECTED_VO_PENDING];
-    // A deliberate reauthorization can reuse the same revision UUID. An old
-    // cron attempt must not overwrite the new authorization attempt receipt.
-    if (!current || current.id!==p?.id || current.status!=="queued" || current.queued_at!==p?.queued_at) return {examined:1,status:"changed"};
-    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date().toISOString()});
-    return {examined:1,status:blocked?"blocked":"queued",reason};
+    // Stale cron completion must not replace a new authorization or a newer
+    // retry outcome, but a checkpoint added by the same attempt survives.
+    if (!current || current.id!==p?.id || current.status!=="queued" || current.queued_at!==p?.queued_at ||
+        current.attempts!==p?.attempts || current.last_attempt_at!==p?.last_attempt_at || current.next_attempt_at!==p?.next_attempt_at)
+      return {examined:1,status:"changed"};
+    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date(now()).toISOString(),next_attempt_at:nextAttempt});
+    return {examined:1,status:blocked?"blocked":"queued",reason,next_attempt_at:nextAttempt};
+  };
+  const retry=options=>{
+    const decision=selectedVoRetryDecision(p,{...options,nowMs:now()});
+    return finish(decision.reason,decision.blocked,decision.attempts,decision.admissionDetail,decision.nextAttempt);
   };
   try {
     const idea=shape(row);
     if (!p || !ID.test(String(p.idea_id||"")) || !ID.test(String(p.actor_id||"")) ||
         typeof p.actor_email!=="string" || !p.actor_email || p.idea_id!==idea.id || !selectedVoCandidate(idea.fields))
-      return await finish("idea_changed",true);
+      return finish("idea_changed",true);
     const ids=exactSelectedVoIds(idea.fields,p.selected_ids);
     const profile=idea.fields.Content_Profile;
     if (!Array.isArray(profile)||profile.length!==1||profile[0]!==p.profile_id)
-      return await finish("idea_changed",true);
+      return finish("idea_changed",true);
     const authorization=await authorize(p.actor_email);
     if (!authorization?.authorized || !authorization.permissions?.production_configure || !authorization.permissions?.ideas_promote ||
         !selectedVoIntentMatches(p,authorization,ids,idea.id,profile[0]))
-      return await finish("authorization_changed",true);
+      return finish("authorization_changed",true);
     const response=await execute(p,authorization);
     const result=await response.json();
     if (response.status===202 && result?.pending_admission===true) {
       const reason=result.admission_reason;
       if (reason==="capacity_or_circuit"||reason==="production_paused"||reason==="recovery_probe_unconfirmed")
-        return await finish(reason==="production_paused"?"production_paused":"awaiting_capacity",false,p.attempts||0,reason);
-      if (["invalid_lease_identity","shared_admission_not_configured","broker_redirect_rejected","broker_auth_denied","broker_request_rejected","broker_receipt_invalid"].includes(reason))
-        return await finish("admission_configuration_requires_review",true,p.attempts||0,reason);
-      const attempts=Number(p.attempts||0)+1;
-      return await finish("admission_unavailable",attempts>=3,attempts,["broker_timeout","broker_transport_unavailable","broker_http_unavailable","broker_unavailable"].includes(reason)?reason:null);
+        return finish(reason==="production_paused"?"production_paused":"awaiting_capacity",false,p.attempts||0,reason);
+      if (REVIEW_ADMISSION.has(reason))
+        return finish("admission_configuration_requires_review",true,p.attempts||0,reason);
+      return retry({admissionReason:reason||"unknown"});
     }
     if (response.status===202 && result?.automatic_selected_media===true && result?.queued===true)
       return {examined:1,status:"accepted"};
-    throw Object.assign(Error("selected_vo_handoff_unconfirmed"),{status:response.status});
+    return retry({status:response.status});
   } catch(error) {
-    const status=Number(error?.status||0), attempts=Number(p?.attempts||0)+1;
-    // Ordinary conflicts (changed selection, rights, hold, existing ownership)
-    // require review. Unconfirmed service errors retry a bounded three times.
-    return await finish(status>=400&&status<500?"review_required":"service_retry",status>=400&&status<500||attempts>=3,attempts);
+    return retry({status:Number(error?.status||0),leaseLost:error?.message==="shared_workload_lease_lost"});
   }
 }

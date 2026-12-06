@@ -121,3 +121,21 @@ test("ineligible candidates never issue a mutation",async()=>{
   await f.ctx.saveCandidateMediaChange(f.idea,{candidate_media_watch:true},"Listening");
   assert.equal(f.calls.length,0);
 });
+
+
+test("#4090 actual queued description shows next automatic retry and persisted prepared photo count",()=>{
+ const start=app.indexOf("function selectedVoQueueDescription("),end=app.indexOf("function automaticSelectedVoEligible(",start);
+ assert.ok(start>=0&&end>start);
+ const ctx={formatStudioDateTime:stamp=>stamp};
+ vm.createContext(ctx);vm.runInContext(app.slice(start,end),ctx);
+ const now=Date.parse("2026-12-06T00:00:00Z");
+ const pending={status:"queued",reason:"service_retry",queued_at:"2026-12-05T23:58:00Z",last_attempt_at:"2026-12-05T23:59:00Z",next_attempt_at:"2026-12-06T00:01:00Z",prepared_count:5};
+ const queued=ctx.selectedVoQueueDescription({selected_vo_pending:pending},now);
+ assert.match(queued,/Automatic production service retry/);
+ assert.match(queued,/5 prepared photos saved/);
+ assert.match(queued,/Next automatic retry 2026-12-06T00:01:00Z/);
+ const blocked=ctx.selectedVoQueueDescription({selected_vo_pending:{...pending,status:"blocked",reason:"service_recovery_exhausted",admission_detail:"broker_timeout"}},now);
+ assert.match(blocked,/technical attention needed/);
+ assert.doesNotMatch(blocked,/Next automatic retry/);
+ assert.match(app,/Technical recovery is needed; changing your photos is not required/);
+});

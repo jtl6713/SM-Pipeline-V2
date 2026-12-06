@@ -356,7 +356,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1142-three-column-ideas";
+  const BUILD_ID = "item4-0.6.1143-selected-photo-recovery";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3480,7 +3480,7 @@
     if (idea?.is_on_hold) return "On Hold";
     if (ideaIsPromoted(idea)) return "In production";
     if (idea?.selected_vo_pending?.status === "queued") return "Queued for production";
-    if (idea?.selected_vo_pending?.status === "blocked") return "Production queue needs review";
+    if (idea?.selected_vo_pending?.status === "blocked") return idea.selected_vo_pending.reason === "service_recovery_exhausted" ? "Production recovery needs technical attention" : "Production queue needs review";
     if (String(idea?.photo_wait_status || "") === "Waiting") return "Listening for photos";
     if (String(idea?.photo_wait_status || "") === "Ready") return "Photos ready";
     const status = String(idea?.status || "").trim();
@@ -3910,14 +3910,16 @@
   function selectedVoQueueDescription(idea, now = Date.now()) {
     const p = idea?.selected_vo_pending;
     if (!p || !["queued","blocked"].includes(p.status)) return "";
-    const labels = {awaiting_capacity:"Shared workload governor: capacity or circuit restriction",production_paused:"Production is paused",admission_unavailable:"Admission service unavailable",admission_configuration_requires_review:"Admission configuration needs review",idea_changed:"Idea changed",authorization_changed:"Authorization changed",review_required:"Selection or request requires review",service_retry:"Production service retry"};
+    const labels = {awaiting_capacity:"Shared workload governor: capacity or circuit restriction",production_paused:"Production is paused",admission_unavailable:"Admission service unavailable",admission_configuration_requires_review:"Admission configuration needs review",idea_changed:"Idea changed",authorization_changed:"Authorization changed",review_required:"Selection or request requires review",service_retry:"Automatic production service retry",service_recovery_exhausted:"Automatic service recovery exhausted; technical attention needed"};
     const details = {capacity_or_circuit:"Shared workload governor: capacity or circuit restriction",production_paused:"Production is paused",broker_timeout:"Admission broker timed out",broker_transport_unavailable:"Admission broker transport unavailable",broker_http_unavailable:"Admission broker service unavailable",broker_unavailable:"Admission broker unavailable",broker_auth_denied:"Admission broker authorization denied",broker_redirect_rejected:"Admission broker redirect rejected",broker_request_rejected:"Admission broker rejected request",broker_receipt_invalid:"Admission broker response invalid",invalid_lease_identity:"Admission identity invalid",shared_admission_not_configured:"Shared admission not configured"};
     const stamp = Date.parse(p.queued_at || "");
     const mins = Number.isFinite(stamp) ? Math.max(0,Math.floor((now-stamp)/60000)) : null;
     const age = mins===null ? "" : mins<60 ? mins+" min queued" : Math.floor(mins/60)+"h "+mins%60+"m queued";
     const last = Number.isFinite(Date.parse(p.last_attempt_at || "")) ? "Last attempt "+formatStudioDateTime(p.last_attempt_at) : "First admission attempt pending";
-    const reason = p.last_attempt_at ? (details[p.admission_detail] || labels[p.reason] || "Admission restriction not yet verified") : "Waiting for admission check";
-    return [reason,age,last].filter(Boolean).join(" · ");
+    const reason = p.last_attempt_at ? (labels[p.reason] && p.reason === "service_recovery_exhausted" ? labels[p.reason] : details[p.admission_detail] || labels[p.reason] || "Admission restriction not yet verified") : "Waiting for admission check";
+    const next = p.status === "queued" && Number.isFinite(Date.parse(p.next_attempt_at || "")) ? "Next automatic retry " + formatStudioDateTime(p.next_attempt_at) : "";
+    const progress = Number(p.prepared_count)>0 ? Number(p.prepared_count)+" prepared photos saved" : "";
+    return [reason,progress,age,last,next].filter(Boolean).join(" · ");
   }
   function automaticSelectedVoEligible(idea) {
     const count = automaticSelectedVoIds(idea).length;
@@ -3985,7 +3987,9 @@
         hint.textContent = idea?.selected_vo_pending?.status === "queued"
           ? "Automatic Production requested. "+selectedVoQueueDescription(idea)+". Photo listening is suspended; you can close Manage."
           : idea?.selected_vo_pending?.status === "blocked"
-          ? "The queued request needs review. "+selectedVoQueueDescription(idea)+". Verify the selected photos and click Create VO timeline to try again."
+          ? idea.selected_vo_pending.reason === "service_recovery_exhausted"
+            ? selectedVoQueueDescription(idea)+". Your selection and saved preparation are retained. Technical recovery is needed; changing your photos is not required."
+            : "The queued request needs review. "+selectedVoQueueDescription(idea)+". Verify the selected photos and click Create VO timeline to try again."
           : count >= 2 && count <= 10
           ? `${count} assigned photos are saved. Select Create VO timeline to prepare a narrated video automatically for Approval Factory. No Production editor or publishing approval is required here.`
           : "Save 2–10 eligible assigned photos, then select Create VO timeline. Automatic Production stops at Approval Factory.";

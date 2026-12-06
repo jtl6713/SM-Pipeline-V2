@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual} from "./selected-voiceover-pending.mjs";
+import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -15,10 +15,10 @@ test("durable intent is exact and bound to the verified operator",()=>{
 });
 function fixture({auth=authorization,shape=()=>idea,execute}={}){
  let row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",status:"Generated",payload:{[SELECTED_VO_PENDING]:{...intent}},updated_at:"2026-12-06T00:00:00Z",production_mode:null,production_source:null};
- let calls=0;
+ let calls=0,nowMs=Date.parse(intent.queued_at);
  const rest=async(env,path,opts)=>{if(opts?.method==="PATCH"){assert.match(path,/updated_at=eq/);row={...row,...opts.body};return [row];}return [row];};
- const deps={rest,shape,authorize:async()=>auth,execute:async(...args)=>{calls++;return execute?.(...args)??new Response(JSON.stringify({pending_admission:true,admission_reason:"capacity_or_circuit"}),{status:202});}};
- return {deps,get:()=>row.payload[SELECTED_VO_PENDING],calls:()=>calls};
+ const deps={rest,shape,now:()=>nowMs,authorize:async()=>auth,execute:async(...args)=>{calls++;return execute?.(...args)??new Response(JSON.stringify({pending_admission:true,admission_reason:"capacity_or_circuit"}),{status:202});}};
+ return {deps,get:()=>row.payload[SELECTED_VO_PENDING],calls:()=>calls,advance:ms=>{nowMs+=ms;}};
 }
 test("capacity denial retains queued receipt; subsequent minute can resume same exact request",async()=>{
  const f=fixture();
@@ -37,8 +37,9 @@ test("changed hold, selected assets or operator permission prevents heavy work",
 });
 test("unknown service failure has bounded retries; a successful handoff is not reported as waiting",async()=>{
  const f=fixture({execute:()=>{throw Error("service unavailable");}});
- for(let i=0;i<2;i++)assert.equal((await runSelectedVoPending({},f.deps)).status,"queued");
+ for(let i=0;i<2;i++){assert.equal((await runSelectedVoPending({},f.deps)).status,"queued");f.advance(30*60000);}
  assert.equal((await runSelectedVoPending({},f.deps)).status,"blocked");assert.equal(f.get().attempts,3);
+ assert.equal(f.get().reason,"service_recovery_exhausted");
  const ok=fixture({execute:()=>new Response(JSON.stringify({automatic_selected_media:true,queued:true}),{status:202})});
  assert.equal((await runSelectedVoPending({},ok.deps)).status,"accepted");
 });
@@ -48,8 +49,9 @@ test("misconfigured or unauthorized broker is not mislabeled as a capacity wait"
  assert.equal((await runSelectedVoPending({},f.deps)).status,"blocked");
  assert.equal(f.get().reason,"admission_configuration_requires_review");
  const transient=fixture({execute:()=>new Response(JSON.stringify({pending_admission:true,admission_reason:"broker_timeout"}),{status:202})});
- for(let i=0;i<2;i++)assert.equal((await runSelectedVoPending({},transient.deps)).status,"queued");
+ for(let i=0;i<5;i++){assert.equal((await runSelectedVoPending({},transient.deps)).status,"queued");transient.advance(30*60000);}
  assert.equal((await runSelectedVoPending({},transient.deps)).status,"blocked");
+ assert.equal(transient.get().attempts,6);assert.equal(transient.get().reason,"service_recovery_exhausted");
 });
 test("queue acceptance requires exact persisted actor and photo receipt",async()=>{
  const row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",status:"Generated",payload:{},updated_at:intent.queued_at,production_mode:null,production_source:null};
@@ -134,4 +136,50 @@ test("#4090 ambiguous checkpoint write cannot be credited without exact readback
  for(const wrong of [intent,{...next,preparation:{...next.preparation,assets:[{...asset,google_drive_file_id:"wrong"}]}}]){
   await assert.rejects(()=>writeSelectedVoIntent({},async()=>[{...row,payload:{[SELECTED_VO_PENDING]:wrong}}],row,next),/changed while saving/);
  }
+});
+
+
+test("#4090 transient cooldown defers the same intent and resumes after dependency recovers",async()=>{
+ let unavailable=true;
+ const f=fixture({execute:()=>unavailable?new Response(JSON.stringify({error:"service unavailable"}),{status:503}):new Response(JSON.stringify({automatic_selected_media:true,queued:true}),{status:202})});
+ assert.equal((await runSelectedVoPending({},f.deps)).reason,"service_retry");
+ assert.equal(f.get().attempts,1);
+ assert.equal(f.get().next_attempt_at,"2026-12-06T00:01:00.000Z");
+ assert.equal(f.get().id,intent.id);
+ assert.equal((await runSelectedVoPending({},f.deps)).status,"cooldown");
+ assert.equal(f.calls(),1);
+ unavailable=false;
+ f.advance(60000);
+ assert.equal((await runSelectedVoPending({},f.deps)).status,"accepted");
+ assert.equal(f.calls(),2);
+});
+test("#4090 due discovery excludes sleeping rows at the database boundary",async()=>{
+ let queried=false;
+ const result=await runSelectedVoPending({},{
+   now:()=>Date.parse("2026-12-06T00:00:00Z"),
+   rest:async(env,path)=>{queried=true;assert.match(path,/next_attempt_at\.is\.null/);assert.match(decodeURIComponent(path),/next_attempt_at\.lte\.2026-12-06T00:00:00\.000Z/);assert.match(path,/order=updated_at.asc&limit=1/);return [];},
+   shape:()=>{throw Error("no row");},authorize:()=>{throw Error("no row");},execute:()=>{throw Error("no row");},
+ });
+ assert.equal(queried,true);assert.deepEqual(result,{examined:0});
+});
+test("#4090 known dependency failures stay technical; true conflicts still stop immediately",()=>{
+ for(const status of [408,425,429,502,503,504]){
+   const decision=selectedVoRetryDecision(intent,{status,nowMs:Date.parse(intent.queued_at)});
+   assert.equal(decision.blocked,false);assert.equal(decision.reason,"service_retry");assert.ok(decision.nextAttempt);
+   const exhausted=selectedVoRetryDecision({...intent,attempts:5},{status,nowMs:0});
+   assert.equal(exhausted.blocked,true);assert.equal(exhausted.reason,"service_recovery_exhausted");
+ }
+ for(const status of [400,401,403,409,422]){
+   const decision=selectedVoRetryDecision(intent,{status,nowMs:0});
+   assert.equal(decision.blocked,true);assert.equal(decision.reason,"review_required");assert.equal(decision.nextAttempt,null);
+ }
+ assert.equal(selectedVoRetryDecision(intent,{leaseLost:true,nowMs:0}).blocked,false);
+});
+test("#4090 stale retry outcome cannot overwrite another cron result",async()=>{
+ const row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",status:"Generated",payload:{[SELECTED_VO_PENDING]:intent},updated_at:intent.queued_at,production_mode:null,production_source:null};
+ const newer={...row,payload:{[SELECTED_VO_PENDING]:{...intent,attempts:1,last_attempt_at:"2026-12-06T00:01:00Z",next_attempt_at:"2026-12-06T00:02:00Z"}}};
+ let reads=0,writes=0;
+ const rest=async(env,path,opts)=>{if(opts?.method==="PATCH"){writes++;throw Error("stale write");}return [reads++===0?row:newer];};
+ const result=await runSelectedVoPending({}, {rest,shape:()=>idea,authorize:async()=>authorization,execute:async()=>{throw Object.assign(Error("unavailable"),{status:503});}});
+ assert.equal(result.status,"changed");assert.equal(writes,0);
 });
