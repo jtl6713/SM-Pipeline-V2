@@ -4991,6 +4991,7 @@ export default {
               String(error?.message || error))));
           // #4038 1145: AP2C EXPIRED/child-count heals lived only on the legacy
           // light/heavy branch the guarded scheduler never reaches (8128/1076).
+          // Keep too-many-children heavy-gated (post-publish-release contract).
           ctx.waitUntil(studioHealIgCarouselChildPollFailure(env, { limit: 4 })
             .then((pulses) => console.info("3159 guarded IG AP2C child-poll heal",
               JSON.stringify({ count: Array.isArray(pulses) ? pulses.length : 0, pulses })))
@@ -5000,11 +5001,6 @@ export default {
             .then((pulses) => console.info("3159 guarded IG AP1C verify-race heal",
               JSON.stringify({ count: Array.isArray(pulses) ? pulses.length : 0 })))
             .catch((error) => console.warn("3159 guarded IG AP1C verify-race heal failed",
-              String(error?.message || error))));
-          ctx.waitUntil(studioHealIgCarouselTooManyChildren(env, { limit: 4 })
-            .then((pulses) => console.info("3159 guarded IG too-many-children heal",
-              JSON.stringify({ count: Array.isArray(pulses) ? pulses.length : 0 })))
-            .catch((error) => console.warn("3159 guarded IG too-many-children heal failed",
               String(error?.message || error))));
         }
         ctx.waitUntil(factoryBatchCronResume(env, ctx).catch(error => console.warn("3159 staged Factory recovery deferred", String(error?.message || error))));
@@ -6753,6 +6749,7 @@ const AIRTABLE_BATCH_LIMIT = 10;
 /*__STUDIO_WORKER_EXTRACT:studioPublishHandoffFields__*/
 /*__STUDIO_WORKER_EXTRACT:studioPatchExistingNativeSlides__*/
 /*__STUDIO_WORKER_EXTRACT:studioEnsureNativePublishSlides__*/
+/*__STUDIO_WORKER_EXTRACT:pulseAp0cSlides__*/
 /*__STUDIO_WORKER_EXTRACT:studioMixRerenderInProgress__*/
 /*__STUDIO_WORKER_EXTRACT:normalizedOutputState__*/
 const CONTENT_OUTPUT_TERMINAL_STATES = new Set([
