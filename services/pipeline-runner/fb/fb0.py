@@ -73,6 +73,11 @@ def process_request(
     # asset manifest. The legacy pre-V2 photo route has neither and keeps its
     # historical approved-slide count reconciliation; never infer V2 approval
     # from legacy source metadata. V2 with an incomplete manifest fails closed.
+    #
+    # #4038: when the V2 package is present but linked slides were never
+    # materialised (Past Due 10944/11045), attempt the exact approved-manifest
+    # recover BEFORE fail-closed. recover_missing_photo_slides only creates
+    # rows from HTTP-verified lettered 4:5 URLs; it never invents media.
     if (field_str(output, "Platform_Output_Type") == "Facebook Photo Set"
             and (field(output, "Selected_Clip_Count") is not None
                  or field(output, "Selected_Assets_JSON") is not None)):
@@ -81,6 +86,17 @@ def process_request(
             output_record_id=record_id, max_photos=11,
         )
         preflight_reason = native_photo_preflight_reason(output, ready)
+        if preflight_reason == "native_gallery_canonical_slide_count_mismatch" and not ready:
+            expected = parse_int(field(output, "Selected_Clip_Count"), None)
+            if expected and expected > 0:
+                recovery = recover_missing_photo_slides(client, output, expected)
+                result["missing_slide_recovery"] = recovery
+                if recovery.get("created"):
+                    ready = list_ready_slides(
+                        client, field_str(output, "Output_ID"),
+                        output_record_id=record_id, max_photos=11,
+                    )
+                    preflight_reason = native_photo_preflight_reason(output, ready)
         if preflight_reason:
             return {
                 "processed": False, "reason": preflight_reason,
