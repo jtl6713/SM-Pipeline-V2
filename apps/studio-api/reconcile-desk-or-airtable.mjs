@@ -37,12 +37,11 @@ export async function clearFreshYoutubeRetryCooldown(env, row, {
   airtableFetch,
   f,
   publicUrl,
+  dueMs,
 }) {
-  if (!publicUrl) return;
-  const dueMs = Date.parse(String(f(row, "Scheduled_Post_Date") || ""));
+  if (!publicUrl || !Number.isFinite(dueMs) || dueMs > Date.now()) return;
   const retryMs = Date.parse(String(f(row, "Publish_Next_Retry_At") || ""));
-  if (!(Number.isFinite(dueMs) && dueMs <= Date.now()
-      && Number.isFinite(retryMs) && retryMs > Date.now() - 15 * 60000)) return;
+  if (!(Number.isFinite(retryMs) && retryMs > Date.now() - 15 * 60000)) return;
   try {
     await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id, {
       method: "PATCH",

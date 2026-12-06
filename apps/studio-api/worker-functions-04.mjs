@@ -1191,7 +1191,7 @@ export async function studioReconcileYoutubePublishes(env, options = {}) {
           });
           continue;
         }
-        if (scan.stage === "ytp1") await clearFreshYoutubeRetryCooldown(env,row,{airtableFetch,f,publicUrl:studioYoutubePublicSourceUrl(row)});
+        if (scan.stage === "ytp1") await clearFreshYoutubeRetryCooldown(env,row,{airtableFetch,f,publicUrl:studioYoutubePublicSourceUrl(row),dueMs:Date.parse(String(f(row,"Scheduled_Post_Date")||""))});
         const pulsed = await studioPulseYtRecord(env, scan.stage, scan.target, row);
         results.push({
           id: row.id,
@@ -1521,7 +1521,7 @@ export async function studioReconcileFacebookPhotos(env, options = {}) {
   if (pipelineStageBackend(env, "FB0").mode !== "python") return [];
   const limit = Number(options.limit || 3);
   const results = [];
-  // Finalize first so FB0/FB1/FB2 cannot starve already-public posts.
+  // Finalize before FB0/FB1/FB2 creation stages.
   const scans = [
     {
       stage: "fb3",
@@ -1554,7 +1554,7 @@ export async function studioReconcileFacebookPhotos(env, options = {}) {
     if (graphPublishHeld && scan.stage !== "fb3") continue;
     let rows = [];
     try {
-      rows = await listReconcileDeskOrAirtable(env,{deskKind:scan.deskKind,limit,formula:scan.formula,sortField:"Scheduled_Post_Date",sortDirection:"asc",listRecords,listSupabaseDeskHealOutputs,studioWriteSource,studioSupabaseConfigured});
+      rows = await listReconcileDeskOrAirtable(env,{deskKind:scan.deskKind,limit,formula:scan.formula,sortField: "Scheduled_Post_Date", sortDirection: "asc",listRecords,listSupabaseDeskHealOutputs,studioWriteSource,studioSupabaseConfigured});
     } catch (error) {
       console.warn(`facebook photo ${scan.stage} reconcile scan failed`, error);
       continue;
