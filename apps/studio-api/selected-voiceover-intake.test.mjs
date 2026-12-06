@@ -167,3 +167,23 @@ test("#4090 revision-bound acceptance rejects reordered scenes, missing or forei
   assert.equal(selectedVoAcceptedMarker({...idea.fields,Studio_Matched_Media_Assets:reverse},notes,requestId),false);
   assert.equal(selectedVoRevisionMatches(selectedVoMarker(ids),undefined),true);
 });
+
+
+test("#4090 checkpoint route cannot expose a partial manifest as Ready",()=>{
+ const route=readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
+ const a=route.slice(route.indexOf("if (body.automatic_selected_media === true)"),route.indexOf("// Create VO timeline is distinct"));
+ assert.match(a,/selectedPhotoCheckpoint: checkpoint/);
+ assert.match(a,/current\.queued_at !== attempt/);
+ assert.match(a,/selectedVoPreparedAssetMatches\(cached,currentIdentity\)/);
+ assert.match(a,/appendSelectedVoPreparation\(current,requestId,asset\)/);
+ assert.match(a,/!selectedVoPreparationEqual\(checked\.assets,assets\)/);
+ assert.match(a,/intent\.preparation = pending\.preparation/);
+ const worker=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+ const section=worker.slice(worker.indexOf("export async function applyLibraryAssetsToProductionRequest("),worker.indexOf("/*__STUDIO_WORKER_END:applyLibraryAssetsToProductionRequest__*/"));
+ const saved=section.indexOf("await selectedPhotoCheckpoint.save(preparedAsset, media)");
+ const partial=section.indexOf("if (requireAll &&");
+ const commit=section.indexOf("await selectedPhotoCheckpoint.beforeCommit");
+ const write=section.indexOf("await item4UpdateRequestState");
+ assert.ok(saved>=0&&saved<partial&&partial<commit&&commit<write);
+ assert.match(section,/if \(cached\) \{\s*appended\.push\(cached\);\s*already\.add\(mediaId\);\s*continue;/);
+});

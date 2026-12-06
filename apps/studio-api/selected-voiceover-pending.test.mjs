@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING} from "./selected-voiceover-pending.mjs";
+import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -88,4 +88,50 @@ test("#4090 stale attempt cannot overwrite a reauthorized same-revision intent",
  const result=await runSelectedVoPending({}, {rest,shape:()=>idea,authorize:async()=>authorization,execute:async()=>{throw Error("service unavailable");}});
  assert.equal(result.status,"changed");
  assert.equal(writes,0);
+});
+
+
+test("#4090 prepared photos survive failed sixth photo and exact same draft resumes only missing work", async()=>{
+ const requestId=rec(77);
+ const asset=(id,i)=>({id:"prepared-"+i,media_asset_record_id:id,order:i+1,google_drive_file_id:"drive-"+i,
+   source_google_drive_file_id:"source-"+i,media_kind:"photo",authoritative_storage:"google_drive",
+   mime_type:"image/jpeg",size_bytes:1000+i,description:"watermarked"});
+ let row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",status:"Generated",payload:{[SELECTED_VO_PENDING]:intent},updated_at:intent.queued_at,production_mode:null,production_source:null};
+ let saves=0;
+ const rest=async(env,path,opts)=>{assert.match(path,/updated_at=eq/);saves++;row={...row,...opts.body};return [JSON.parse(JSON.stringify(row))];};
+ for(let i=0;i<5;i++) await writeSelectedVoIntent({},rest,row,appendSelectedVoPreparation(row.payload[SELECTED_VO_PENDING],requestId,asset(ids[i],i)));
+ const resumed=JSON.parse(JSON.stringify(row.payload[SELECTED_VO_PENDING]));
+ const cached=selectedVoPreparationReceipts(resumed,requestId);
+ assert.equal(cached.length,5);
+ assert.deepEqual(cached.map(a=>a.media_asset_record_id),ids.slice(0,5));
+ assert.equal(row.status,"Generated");
+ assert.equal(row.payload.Studio_Selected_VO_Receipt,undefined);
+ assert.equal(saves,5);
+ let prepared=0;
+ for(let i=0;i<ids.length;i++){
+  const actual=asset(ids[i],i);
+  if(cached[i]) {assert.equal(selectedVoPreparedAssetMatches(cached[i],actual),true);continue;}
+  prepared++;
+  await writeSelectedVoIntent({},rest,row,appendSelectedVoPreparation(row.payload[SELECTED_VO_PENDING],requestId,actual));
+ }
+ assert.equal(prepared,1);assert.equal(saves,6);
+ assert.deepEqual(selectedVoPreparationReceipts(row.payload[SELECTED_VO_PENDING],requestId).map(a=>a.media_asset_record_id),ids);
+ assert.equal(row.status,"Generated");
+ assert.throws(()=>selectedVoPreparationReceipts(resumed,rec(78)),/draft/);
+ assert.throws(()=>selectedVoPreparationReceipts({...resumed,selected_ids:[...ids].reverse()},requestId),/ordered/);
+ assert.throws(()=>appendSelectedVoPreparation(resumed,requestId,asset(ids[0],0)),/order/);
+ assert.equal(selectedVoPreparedAssetMatches(cached[0],{...cached[0],google_drive_file_id:"changed"}),false);
+ assert.equal(selectedVoPreparedAssetMatches(cached[0],{...cached[0],source_google_drive_file_id:"changed"}),false);
+ assert.equal(selectedVoPreparedAssetMatches(cached[0],{...cached[0],description:"changed"}),false);
+ assert.equal(selectedVoPreparationEqual({a:1,b:2},{b:2,a:1}),true);
+});
+
+test("#4090 ambiguous checkpoint write cannot be credited without exact readback",async()=>{
+ const requestId=rec(77);
+ const asset={id:"prepared",media_asset_record_id:ids[0],order:1,google_drive_file_id:"drive",media_kind:"photo",authoritative_storage:"google_drive"};
+ const row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",status:"Generated",payload:{[SELECTED_VO_PENDING]:intent},updated_at:intent.queued_at,production_mode:null,production_source:null};
+ const next=appendSelectedVoPreparation(intent,requestId,asset);
+ for(const wrong of [intent,{...next,preparation:{...next.preparation,assets:[{...asset,google_drive_file_id:"wrong"}]}}]){
+  await assert.rejects(()=>writeSelectedVoIntent({},async()=>[{...row,payload:{[SELECTED_VO_PENDING]:wrong}}],row,next),/changed while saving/);
+ }
 });

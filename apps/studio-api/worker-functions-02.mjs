@@ -1,5 +1,5 @@
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
-import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent } from "./selected-voiceover-pending.mjs";
+import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches } from "./selected-voiceover-intake.mjs";
 import { candidateAssetIsNew } from "./idea-candidate-media.mjs";
@@ -614,6 +614,8 @@ import {
   item4UpdateRequestState,
   ideaLibraryIsEligibleVideo,
   ideaLibraryRejectReason,
+  ideaLibraryFileBytes,
+  studioAssetSourceDriveId,
   item4ProductionProfileRecord,
   item4ParseEzOrigin,
   studioFinishedOriginKind,
@@ -14603,6 +14605,12 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       const intent=buildSelectedVoIntent({idea:intake.current,authorization,ids:intakeIds,profileId,
         id:hasDraft && priorRevision !== undefined ? priorRevision : crypto.randomUUID(),
         orderedSelection:!hasDraft || priorRevision !== undefined,now:new Date().toISOString()});
+      if (hasDraft && pending?.preparation !== undefined) {
+        if (existing.length !== 1 || intent.selection_revision !== priorRevision)
+          throw new HttpError(409, "Prepared photos have a different Production owner.");
+        selectedVoPreparationReceipts(pending,existing[0].id);
+        intent.preparation = pending.preparation;
+      }
       const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent);
       return pendingResponse(selectedVoIdeaShape(saved));
     }
@@ -14741,10 +14749,75 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
             throw new HttpError(409, "Saved draft narration receipt is unverified. No asset preparation was started.");
         }
         const sceneIds = timeline.segments.map(segment => segment.asset_id);
+        // Only the existing revision-bound intent owns provisional receipts.
+        // They are not masters and cannot satisfy Ready or Factory admission.
+        const checkpoint = orderedSelection ? (() => {
+          const requestId = draft.id;
+          const attempt = initial.row.payload[SELECTED_VO_PENDING]?.queued_at;
+          const snapshotNotes = String(f(draft,"Production_Notes") || "");
+          const snapshotManifest = item4AssetManifest(draft);
+          const guard = async () => {
+            await assertLease();
+            const fresh = await readCurrent();
+            const current = fresh.row.payload[SELECTED_VO_PENDING];
+            if (!selectedVoCandidate(fresh.current.fields) ||
+                !selectedVoIntentMatches(current,authorization,exactSelectedVoIds(fresh.current.fields,ids),recordId,profileId) ||
+                current.selection_revision !== selectionRevision || current.queued_at !== attempt)
+              throw new HttpError(409, "Selected-photo authorization or selection changed during preparation.");
+            return {fresh,current,assets:selectedVoPreparationReceipts(current,requestId)};
+          };
+          const identity = (media,id,order,ideaFields) => {
+            const links=f(media,"Content_Profile");
+            const rights=String(f(media,"Rights_Status")||"").trim().toLowerCase();
+            if (!media || media.id!==id || !Array.isArray(links) || links.length!==1 || links[0]!==profileId ||
+                !["owned","licensed","public domain","cleared"].includes(rights) ||
+                !candidateAssetIsNew(ideaFields,media) || ideaLibraryRejectReason(media,{allowLowQuality:true}))
+              throw new HttpError(409, "Assigned photo " + id + " is no longer eligible.");
+            return {media_asset_record_id:id,order,google_drive_file_id:googleDriveFileId(media),
+              source_google_drive_file_id:studioAssetSourceDriveId(media)||null,
+              mime_type:String(f(media,"MIME_Type")||"image/jpeg").trim()||"image/jpeg",
+              size_bytes:ideaLibraryFileBytes(media)||null,
+              description:String(f(media,"Asset_Description")||"").trim().slice(0,500)||null};
+          };
+          return {guard,
+            reuse: async (media,id,order) => {
+              const {fresh,assets}=await guard();
+              const currentIdentity=identity(media,id,order,fresh.current.fields);
+              const cached=assets[order-1];
+              if (!cached) return null;
+              if (!selectedVoPreparedAssetMatches(cached,currentIdentity))
+                throw new HttpError(409,"Previously prepared photo "+id+" has changed; no replacement was used.");
+              return cached;
+            },
+            save: async (asset) => {
+              const media=await selectedVoCanonicalRead(env,env.AIRTABLE_MEDIA_TABLE_ID||ITEM4_MEDIA_ASSET_TABLE,asset.media_asset_record_id);
+              const {fresh,current}=await guard();
+              if (!selectedVoPreparedAssetMatches(asset,identity(media,asset.media_asset_record_id,asset.order,fresh.current.fields)))
+                throw new HttpError(409,"Prepared photo provenance could not be confirmed.");
+              const next=appendSelectedVoPreparation(current,requestId,asset);
+              try {
+                await writeSelectedVoIntent(env,selectedVoRest,fresh.row,next);
+              } catch (error) {
+                // Ambiguous CAS does not authorize another write; next bounded
+                // service retry must independently read the canonical receipt.
+                throw new HttpError(503,"Selected-photo checkpoint save was not confirmed.");
+              }
+            },
+            beforeCommit: async (latest,assets,existingAll) => {
+              const checked=await guard();
+              if (latest.id!==requestId || firstLinkedRecordId(f(latest,"Idea_Candidate"))!==recordId ||
+                  !["Draft","Ready"].includes(String(f(latest,"Request_Status")||"")) ||
+                  String(f(latest,"Production_Notes")||"")!==snapshotNotes ||
+                  !selectedVoPreparationEqual(item4AssetManifest(latest),snapshotManifest) ||
+                  !selectedVoPreparationEqual(existingAll,snapshotManifest) ||
+                  !selectedVoPreparationEqual(checked.assets,assets) || !selectedVoManifestMatches(assets,ids))
+                throw new HttpError(409,"Selected-photo draft or completed receipts changed before manifest commit.");
+            }};
+        })() : null;
         if (!selectedVoManifestMatches(item4AssetManifest(draft), sceneIds)) {
           const applied = await applyLibraryAssetsToProductionRequest(env, draft, sceneIds, {
             replaceWaitAssets: true, allowManagePaused: true, replaceAll: true,
-            requireAll: true, allowLowQuality: true,
+            requireAll: true, allowLowQuality: true, selectedPhotoCheckpoint: checkpoint,
           });
           if (applied.skipped || !selectedVoManifestMatches(item4AssetManifest(applied.record), sceneIds))
             throw new HttpError(409, "One or more assigned photos could not be prepared. No replacement photos or automatic acceptance were committed.");

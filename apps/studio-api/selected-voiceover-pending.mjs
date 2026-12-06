@@ -26,6 +26,44 @@ export function buildSelectedVoIntent({idea, authorization, ids, profileId, id, 
     actor_id:actor(authorization),organization_id:org(authorization),actor_email:email(authorization),
     selected_ids:exact, ...(orderedSelection ? {selection_revision:id} : {}), queued_at:now,attempts:0,reason:"awaiting_capacity"};
 }
+// Receipts are subordinate to the existing pending intent, never a queue or
+// a partial Production manifest. Compare JSON semantically (jsonb key order).
+function canonicalJson(value) {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (value && typeof value === "object")
+    return Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonicalJson(value[key])]));
+  return value;
+}
+export function selectedVoPreparationEqual(a,b) {
+  return JSON.stringify(canonicalJson(a))===JSON.stringify(canonicalJson(b));
+}
+export function selectedVoPreparationReceipts(intent, requestId) {
+  if (!intent?.selection_revision || intent.selection_revision!==intent.id || !ID.test(requestId))
+    throw fail("Selected-photo preparation revision is not verified.");
+  const p=intent.preparation;
+  if (p===undefined) return [];
+  if (p?.schema!=="studio.selected-vo.preparation.1" || p.revision!==intent.selection_revision ||
+      p.request_id!==requestId || !Array.isArray(p.assets) || p.assets.length>intent.selected_ids.length ||
+      p.assets.some((a,i)=>a?.media_asset_record_id!==intent.selected_ids[i] || a.order!==i+1 ||
+        !a.id || !a.google_drive_file_id || a.media_kind!=="photo" || a.authoritative_storage!=="google_drive"))
+    throw fail("Selected-photo preparation receipt does not match the draft and ordered selection.");
+  return p.assets;
+}
+export function appendSelectedVoPreparation(intent,requestId,asset) {
+  const assets=selectedVoPreparationReceipts(intent,requestId);
+  if (asset?.media_asset_record_id!==intent.selected_ids[assets.length] || asset.order!==assets.length+1 ||
+      !asset.id || !asset.google_drive_file_id || asset.media_kind!=="photo" || asset.authoritative_storage!=="google_drive")
+    throw fail("Selected-photo preparation receipt is out of order or unverified.");
+  return {...intent, preparation:{schema:"studio.selected-vo.preparation.1",revision:intent.selection_revision,
+    request_id:requestId,assets:[...assets,asset]}};
+}
+export function selectedVoPreparedAssetMatches(asset, identity) {
+  return Boolean(asset && identity && asset.media_asset_record_id===identity.media_asset_record_id &&
+    asset.order===identity.order && asset.google_drive_file_id===identity.google_drive_file_id &&
+    (asset.source_google_drive_file_id||null)===(identity.source_google_drive_file_id||null) &&
+    asset.mime_type===identity.mime_type && (asset.size_bytes||null)===(identity.size_bytes||null) &&
+    (asset.description||null)===(identity.description||null));
+}
 export async function writeSelectedVoIntent(env, rest, row, next) {
   if (!row.updated_at || !row.payload) throw fail("Idea revision is unavailable; reopen Manage.");
   const saved = await rest(env, scope(row) + "&updated_at=eq." + encodeURIComponent(row.updated_at) + "&select=" + PENDING_SELECT, {
@@ -37,6 +75,7 @@ export async function writeSelectedVoIntent(env, rest, row, next) {
       saved[0].production_mode!==row.production_mode || saved[0].production_source!==row.production_source ||
       !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision","queued_at"].some(key=>actual[key]!==next[key]) ||
       (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
+      !selectedVoPreparationEqual(actual.preparation,next.preparation) ||
       !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
       actual.selected_ids.some((id,i)=>id!==next.selected_ids[i]))
     throw fail("Idea changed while saving the selected-photo request; reopen Manage.");
