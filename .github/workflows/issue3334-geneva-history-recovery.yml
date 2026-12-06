@@ -21,6 +21,14 @@ jobs:
       - run: |
           python -m py_compile repair/scripts/issue3334-geneva-history-recovery.py
           python repair/scripts/issue3334-geneva-history-recovery.py --self-test
+          python - <<'PY'
+          import base64,lzma
+          from pathlib import Path
+          raw=Path('repair/scripts/issue3334-geneva-history-recovery.py').read_bytes()
+          packed=base64.b64encode(lzma.compress(raw,preset=9))
+          assert len(packed)+1000<8000, 'Ops command size budget'
+          assert lzma.decompress(base64.b64decode(packed))==raw
+          PY
   recovery:
     needs: contract
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -36,34 +44,20 @@ jobs:
           set -euo pipefail
           test -n "$OPS_TOKEN"
           python - <<'PY' > /tmp/geneva-repair.json
-          import base64,gzip,json
+          import base64,lzma,json
           from pathlib import Path
-          payload=base64.b64encode(gzip.compress(Path("repair/scripts/issue3334-geneva-history-recovery.py").read_bytes(),compresslevel=9)).decode()
+          payload=base64.b64encode(lzma.compress(Path("repair/scripts/issue3334-geneva-history-recovery.py").read_bytes(),preset=9)).decode()
           command=r"""$ErrorActionPreference='Stop'
           $root='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
           $exe=Join-Path $root '.venv\Scripts\python.exe'
           if (!(Test-Path $exe)) { throw 'runner_python_missing' }
           $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/health' -TimeoutSec 15
           if (!$h.ok -or $h.recovery_read_only -or !$h.workload_governor_enabled -or $h.studio_write_source -ne 'supabase') { throw 'runner_health_gate_failed' }
-          $tmp=Join-Path $env:TEMP ('geneva3334history-'+[guid]::NewGuid().ToString('N')+'.py')
-          $old=$env:PYTHONPATH
-          $cwd=Get-Location
-          try {
-            $b=[Convert]::FromBase64String('@@PACKED@@')
-            $m=[IO.MemoryStream]::new($b)
-            $z=[IO.Compression.GzipStream]::new($m,[IO.Compression.CompressionMode]::Decompress)
-            $f=[IO.File]::Create($tmp)
-            try { $z.CopyTo($f) } finally { $f.Dispose(); $z.Dispose(); $m.Dispose() }
-            $env:PYTHONPATH=$root
-            $env:PYTHONDONTWRITEBYTECODE='1'
-            Set-Location $root
-            & $exe $tmp
-            if ($LASTEXITCODE -ne 0) { throw 'exact_repair_failed' }
-          } finally {
-            Set-Location $cwd
-            $env:PYTHONPATH=$old
-            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-          }"""
+          $env:PYTHONPATH=$root
+          $env:PYTHONDONTWRITEBYTECODE='1'
+          Set-Location $root
+          & $exe -c "import base64,lzma;exec(compile(lzma.decompress(base64.b64decode('@@PACKED@@')),'geneva_history_recovery.py','exec'))"
+          if ($LASTEXITCODE -ne 0) { throw 'exact_repair_failed' }"""
           command=command.replace("@@PACKED@@",payload)
           assert len(command)<8000, "Ops command size"
           print(json.dumps({"command":command,"confirm":True}))
@@ -72,7 +66,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST 'https://ops.chicagoshining.com/api/shell' -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/geneva-repair.json || true)
+          # Retry only a definite busy rejection, never an accepted or ambiguous request.
+          for attempt in $(seq 1 60); do
+            code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST 'https://ops.chicagoshining.com/api/shell' -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/geneva-repair.json || true)
+            [[ "$code" == 409 ]] || break
+            jq -e '.ok==false and (.jobId|type=="string") and (.error|contains("Another Ops job is still running"))' /tmp/start.json >/dev/null || break
+            echo "ops_admission_conflict_attempt=$attempt"
+            sleep 5
+          done
           [[ "$code" == 200 || "$code" == 202 ]] || { echo "ops_start_http=$code"; exit 1; }
           job=$(jq -r '.job.id // .jobId // empty' /tmp/start.json)
           test -n "$job"
