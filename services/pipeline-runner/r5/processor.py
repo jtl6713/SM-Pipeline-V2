@@ -302,6 +302,17 @@ def process_one_output(
     if route == "processing":
         return {"processed": False, "reason": "still_rendering", **preview}
 
+    def selected_outcome(current, outcome, message=""):
+        from studio_produce.selected_photo_r5_outcome import commit_r5_outcome
+        try:
+            commit_r5_outcome(client, current, expected_selected_identity,
+                              job_id=expected_job_id, status_url=expected_status_url,
+                              outcome=outcome, message=message)
+        except Exception as exc:
+            return {"processed": False, "reason": "selected_photo_r5_outcome_unverified",
+                    "error": str(exc), **preview}
+        return None
+
     if route == "failed":
         current, stale_error = _current_or_stale(
             client,
@@ -318,15 +329,20 @@ def process_one_output(
                 **preview,
             }
         error = str(payload.get("error") or payload.get("message") or "Renderer reported failed status.")
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            output["id"],
-            {
-                "Render_Status": "Failed",
-                "Remotion_Error_Message": error,
-                "Final_File_Error_Message": f"Render failed before Google Drive upload: {error}",
-            },
-        )
+        if expected_selected_identity is not None:
+            uncertain = selected_outcome(current, "provider_failed", error)
+            if uncertain is not None:
+                return uncertain
+        else:
+            client.update_record(
+                PLATFORM_OUTPUTS_TABLE,
+                output["id"],
+                {
+                    "Render_Status": "Failed",
+                    "Remotion_Error_Message": error,
+                    "Final_File_Error_Message": f"Render failed before Google Drive upload: {error}",
+                },
+            )
         return {"processed": True, "route": "failed", **preview}
 
     render_url = str(payload.get("renderUrl") or field_str(output, "Render_Server_URL"))
@@ -334,24 +350,36 @@ def process_one_output(
     if source_receipt(output) is not None and job_id != expected_job_id:
         return {"processed": False, "reason": "selected_photo_render_job_mismatch", **preview}
 
-    client.update_record(
-        PLATFORM_OUTPUTS_TABLE,
-        output["id"],
-        {
-            "Render_Status": "Rendering",
-            "Final_File_Storage_Status": "Uploading",
-            "Final_File_Error_Message": "",
-            "Remotion_Error_Message": "",
-            "Output_Status": "In Production",
-            "Output_Filename": field_str(output, "Output_Filename"),
-            "Remotion_Props_JSON": (json.dumps(field(output, "Remotion_Props_JSON"))
-                if expected_selected_identity is not None and isinstance(field(output, "Remotion_Props_JSON"), dict)
-                else field_str(output, "Remotion_Props_JSON")),
-            "Render_Server_URL": render_url,
-            "Remotion_Job_ID": job_id,
-            "Remotion_Status_URL": status_url,
-        },
-    )
+    if expected_selected_identity is not None:
+        current, stale_error = _current_or_stale(
+            client, output["id"], expected_job_id=expected_job_id,
+            expected_status_url=expected_status_url,
+            expected_selected_identity=expected_selected_identity,
+        )
+        if stale_error:
+            return {"processed":False,"reason":"stale_render_completion","error":stale_error,**preview}
+        uncertain = selected_outcome(current, "uploading")
+        if uncertain is not None:
+            return uncertain
+    else:
+        client.update_record(
+            PLATFORM_OUTPUTS_TABLE,
+            output["id"],
+            {
+                "Render_Status": "Rendering",
+                "Final_File_Storage_Status": "Uploading",
+                "Final_File_Error_Message": "",
+                "Remotion_Error_Message": "",
+                "Output_Status": "In Production",
+                "Output_Filename": field_str(output, "Output_Filename"),
+                "Remotion_Props_JSON": (json.dumps(field(output, "Remotion_Props_JSON"))
+                    if expected_selected_identity is not None and isinstance(field(output, "Remotion_Props_JSON"), dict)
+                    else field_str(output, "Remotion_Props_JSON")),
+                "Render_Server_URL": render_url,
+                "Remotion_Job_ID": job_id,
+                "Remotion_Status_URL": status_url,
+            },
+        )
 
     try:
         mp4_bytes = remotion.download_render(render_url)
@@ -368,14 +396,19 @@ def process_one_output(
             if stale_error:
                 return {"processed": False, "reason": "stale_render_completion", "error": stale_error, **preview}
             # Keep the exact failed job for diagnosis; do not upload or admit it.
-            client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], {
-                "Render_Status": "Blocked",
-                "Output_Status": "In Production",
-                "Final_File_Storage_Status": "",
-                "Final_File_Error_Message": str(exc),
-                "Remotion_Error_Message": str(exc),
-                RECEIPT_FIELD: "",
-            }, typecast=True)
+            if expected_selected_identity is not None:
+                uncertain = selected_outcome(current, "media_blocked", str(exc))
+                if uncertain is not None:
+                    return uncertain
+            else:
+                client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], {
+                    "Render_Status": "Blocked",
+                    "Output_Status": "In Production",
+                    "Final_File_Storage_Status": "",
+                    "Final_File_Error_Message": str(exc),
+                    "Remotion_Error_Message": str(exc),
+                    RECEIPT_FIELD: "",
+                }, typecast=True)
             return {"processed": False, "reason": "encoded_media_integrity_blocked",
                     "error": str(exc), **preview}
         drive = GoogleDriveClient()
@@ -555,6 +588,8 @@ def process_one_output(
             expected_selected_identity=expected_selected_identity,
         )
         if stale_error:
+            if expected_selected_identity is not None:
+                return {"processed":False,"reason":"stale_render_completion","error":stale_error,**preview}
             try:
                 remotion.cleanup_job(job_id, filename=field_str(output, "Output_Filename") or None)
             except Exception:
@@ -643,15 +678,20 @@ def process_one_output(
                 "error": stale_error,
                 **preview,
             }
-        client.update_record(
-            PLATFORM_OUTPUTS_TABLE,
-            output["id"],
-            {
-                "Render_Status": "Rendering" if transient else "Failed",
-                "Final_File_Error_Message": message,
-                "Output_Status": "In Production",
-            },
-        )
+        if expected_selected_identity is not None:
+            uncertain = selected_outcome(current, "harvest_retry" if transient else "harvest_failed", message)
+            if uncertain is not None:
+                return uncertain
+        else:
+            client.update_record(
+                PLATFORM_OUTPUTS_TABLE,
+                output["id"],
+                {
+                    "Render_Status": "Rendering" if transient else "Failed",
+                    "Final_File_Error_Message": message,
+                    "Output_Status": "In Production",
+                },
+            )
         raise
 
     return {
