@@ -67,3 +67,28 @@ test("candidate media remains visible under the automatic editor boundary and li
     assert.equal(ctx.$(id).hidden,false);
   assert.match(controls.get("ideaProductionModeHint").textContent,/independent of Production mode/);
 });
+
+test("released Geneva candidate with six saved photos enables Create VO only, not ordinary Production",()=>{
+  const controls=new Map();
+  const ids=Array.from({length:6},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
+  const ctx={ordinaryEditorGuardActive:true,ideaHasProductionRequest:()=>false,
+    ideaIsPromoted:idea=>idea.status==="Promoted",ideaLibraryIdsFromIdea:idea=>idea.library_asset_ids||[],
+    $:id=>{if(!controls.has(id))controls.set(id,{hidden:false,disabled:false});return controls.get(id);}};
+  vm.createContext(ctx);vm.runInContext(code,ctx);
+  const idea={title:"Geneva: Chicago's Charming Escape",status:"Generated",candidate_media_editable:true,
+    candidate_media_requires_new:true,required_assets:"Required new images (8)",library_asset_ids:ids,
+    is_on_hold:false,photo_wait_status:"Not Needed"};
+  for(const mode of [null,"automatic"]){
+    ctx.syncOrdinaryIdeaModeControls({...idea,production_mode:mode,production_source:mode?"idea":null});
+    assert.equal(ctx.$("createIdeaTimelineButton").hidden,false);
+    assert.equal(ctx.$("createIdeaTimelineButton").disabled,false);
+    assert.equal(ctx.$("configureProductionButton").hidden,true);
+    assert.equal(ctx.$("openIdeaProductionButton").hidden,true);
+    assert.equal(ctx.$("useExistingLibraryButton").hidden,false);
+    assert.match(ctx.$("ideaProductionModeHint").textContent,/6 assigned photos/);
+  }
+  ctx.syncOrdinaryIdeaModeControls({...idea,library_asset_ids:ids.slice(0,1)});
+  assert.equal(ctx.$("createIdeaTimelineButton").disabled,true);
+  ctx.syncOrdinaryIdeaModeControls({...idea,is_on_hold:true});
+  assert.equal(ctx.$("createIdeaTimelineButton").hidden,true);
+});
