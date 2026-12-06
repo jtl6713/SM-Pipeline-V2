@@ -186,6 +186,9 @@ export function pickDuplicateOutputKeepers(rows, { keyOf } = {}) {
       const aPo = a?.has_platform_output ? 0 : 1;
       const bPo = b?.has_platform_output ? 0 : 1;
       if (aPo !== bPo) return aPo - bPo;
+      const aEnabled = a?.enabled === false ? 1 : 0;
+      const bEnabled = b?.enabled === false ? 1 : 0;
+      if (aEnabled !== bEnabled) return aEnabled - bEnabled;
       const orderA = Number(a?.output_order);
       const orderB = Number(b?.output_order);
       const ao = Number.isFinite(orderA) && orderA > 0 ? orderA : 9999;

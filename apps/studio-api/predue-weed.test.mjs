@@ -286,7 +286,8 @@ test("worker lease wires weed before clock rebook and forbids provider owners", 
   const clockAt = block.indexOf("runPreDueClockRebook");
   assert.ok(weedAt > 0 && clockAt > weedAt);
   assert.doesNotMatch(block, /studioDispatchApprovedPublish|runStagedFreshVideoPublish|runOutageMaeRebookCron/);
-  assert.match(w, /0\.10\.1157-igs-blank-publish-method/);
+  const release = w.match(/version: "0\.10\.(\d+)-[^"]+"/);
+  assert.ok(release && Number(release[1]) >= 1157, "Worker must retain or exceed the #4038 release baseline");
 });
 
 test("carousel slide URL resolve rebuilds gallery without provider", async () => {

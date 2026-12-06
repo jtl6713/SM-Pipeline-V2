@@ -6095,6 +6095,16 @@ export async function buildOutputWorkItemEffective(env, outputRow, requestRecord
       effective.video_duration_seconds = Math.max(effective.video_duration_seconds, speechCoverage);
     }
   }
+  if (studioIsAzFinishedVideo(requestRecord) && studioFinishedOriginKind(requestRecord) === "finished-video") {
+    const master = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
+    const measured = Number(master?.duration_seconds || master?.source_duration_seconds || 0);
+    if (Number.isFinite(measured) && measured > 0) effective.video_duration_seconds = measured;
+    // The uploaded audio is already in the original file; no external music or narration.
+    effective.voiceover_mode = "No";
+    effective.background_music_mode = "No";
+    effective.voiceover_duration_seconds = 0;
+    effective.voiceover_tail_seconds = 0;
+  }
   try {
     effective.music = await resolveStudioRenderMusic(env, outputRow, requestRecord, effective);
   } catch (error) {
@@ -7093,8 +7103,8 @@ export function item4FinishedSourcePackageForOutput(requestRecord, outputRow, ef
     const photos = masters.filter((asset) => !item4LooksLikeVideoAsset(asset));
     chosen = photos.length ? photos : masters;
   }
-  // Finished-video Stories: first ~10s of the master with original audio, not a remixed Remotion cut.
-  if (kind === "finished-video" && studioAzIsStory(outputType)) {
+  // Legacy non-Home Stories retain their existing teaser contract. Home AZ uses the original for every destination.
+  if (kind === "finished-video" && studioAzIsStory(outputType) && !studioIsAzFinishedVideo(requestRecord)) {
     const master = chosen[0];
     const url = item4FinishedMasterPlayUrl(master, requestRecord);
     if (!url) return null;
@@ -7828,6 +7838,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       : null,
     ...(sourcePackage?.story_teaser ? {} : studioFinishedSeedOverlay(requestRecord, clips, nativeReady)),
     ...(function scheduledStamp() {
+      if (studioIsAzFinishedVideo(requestRecord) && finishedPublishMode(studioRequestNotesText(requestRecord)) === "immediate") return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
       return { Scheduled_Post_Date: new Date(raw).toISOString() };
@@ -11550,7 +11561,7 @@ export async function completeProductionRequestPromotionSideEffects(env, request
         current,
         contentItemId,
         studioFinishedOriginKind(current) === "finished-video"
-          ? { onlyMissing: true, limit: azExpectedOutputCount(studioRequestNotesText(current)) }
+          ? { onlyMissing: true, limit: Math.min(2, azExpectedOutputCount(studioRequestNotesText(current))) }
           : { onlyMissing: !productionRequestRevisionOpen(current), recoveryHold: options.recoveryHold === true,
               recoveryReviewOnly: options.recoveryReviewOnly === true }
       );

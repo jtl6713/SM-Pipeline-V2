@@ -85,6 +85,7 @@ test("execute real seed: ordinary recovery cannot arm publication; legacy and te
    item4ThumbnailSource:()=> "none",
    studioWritableTextMode:x=>x,
    studioIsFinishedPassthrough:()=>false,
+   studioIsAzFinishedVideo:()=>false,
    studioFinishedSeedOverlay:()=>({}),
    item4StudioDirectiveYes:x=>x==="Yes",
  });
