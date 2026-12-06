@@ -12,6 +12,9 @@ test("skip receipt must not lift an explicit retry prohibition", () => {
 });
 test("rate-limited status is not overwritten by ordinary skip receipt", () => {
   assert.deepEqual(overdueSkipReceiptFields({note:"skipped: container_in_progress",errorStage:"FACEBOOK_STORY_RATE_LIMIT_368",nowMs}),{});
+  assert.deepEqual(overdueSkipReceiptFields({
+    note: "skipped: graph_container_rate_limited", errorStage: "", nowMs,
+  }), {}, "IG Story Graph GET throttle must not become RESCUE_SKIP");
 });
 test("preserve longer platform cooldown", () => {
   const retryAt="2026-11-21T07:00:00Z";

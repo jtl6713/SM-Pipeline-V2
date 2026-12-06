@@ -84,6 +84,9 @@ def test_rate_limit_recovery_only_stamps_existing_container_and_preserves_identi
     assert fields["Publish_Error_Stage"] == RATE_LIMIT_STAGE
     assert fields["Publish_Next_Retry_At"] == "2099-01-01T00:00:00Z"
     assert "18115349108139610" in fields["IG_Story_Error_Message"]
+    # Keep reconcile fingerprint so Worker light-cron can resume after cooldown.
+    assert "container still processing" in fields["IG_Story_Response_JSON"].lower()
+    assert "rate-limited" in fields["IG_Story_Response_JSON"].lower()
     for denied in ("IG_Story_Container_ID", "IG_Story_Post_ID", "Platform_Post_ID",
                    "Published_At", "Publish_Status", "Output_Status", "Publish_Retry_Eligible",
                    "Studio_Publish_Dispatch_Count", "Do_Not_Publish"):

@@ -110,6 +110,7 @@ import {
   studioAirtableEgressWindow,
 } from "./profile-summary-controller.mjs";
 import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-home-heal.mjs";
+import { studioHealStaleMissingSlideshowSkip } from "./stale-missing-slideshow-heal.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
@@ -1500,7 +1501,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1159-geneva-paid-recovery",
+          version: "0.10.1160-pastdue-igs-fbs3-harden",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -5764,6 +5765,17 @@ export default {
         console.info("TikTok handoff Home Past Due light heal", JSON.stringify(handoff));
       })
       .catch((error) => console.warn("TikTok handoff Home Past Due light heal unavailable", error)));
+    // Stale overdue-rescue missing_slideshow_public_url after CDN URL lands
+    // must clear so FBS3 reconcile can admit the Reel (5403 class).
+    ctx.waitUntil(studioHealStaleMissingSlideshowSkip(env, { limit: 4 })
+      .then(async (healed) => {
+        if (!healed?.dirtyIds?.length) return;
+        await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+          records: healed.dirtyIds.map((id) => ({ id })),
+        });
+        console.info("Stale missing_slideshow Home Past Due heal", JSON.stringify(healed));
+      })
+      .catch((error) => console.warn("Stale missing_slideshow heal unavailable", error)));
     // Existing YouTube upload-job YTS1 GET polls were stranded late behind
     // heavy maintenance. Confirm the EXACT saved job ID; never upload again.
     // Light-only, bounded and independent of the heavy YTS1 pipeline sweep.
