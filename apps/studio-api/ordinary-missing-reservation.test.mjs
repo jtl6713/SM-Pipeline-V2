@@ -138,23 +138,37 @@ test("unsafe rows and an unreadable occupancy never book", async () => {
   assert.equal(atomicCalls, 1);
 });
 
-test("the publisher commits the reservation and does not dispatch", async () => {
+test("the publisher commits virgin reservation then dispatches same tick", async () => {
+  // #4038 1135: virgin Past Due schedule-move must not stop at reservation_committed.
   const current = entry();
   const writes = [];
   let dispatches = 0;
   const storage = new Map();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const bucket = {
     get: async key => storage.has(key) ? { text: async () => storage.get(key) } : null,
-    put: async () => { throw new Error("tick claim is not part of a schedule commit"); },
+    put: async (key, value, options) => {
+      if (options?.onlyIf && storage.has(key)) return null;
+      storage.set(key, value);
+      return { key };
+    },
   };
   const rest = async (query, options) => {
     if (options?.method === "PATCH") {
       writes.push(options.body);
+      const iso = options.body.scheduled_post_date;
+      current.row.scheduled_post_date = iso;
+      current.row.studio_scheduled_at = iso;
+      current.row.youtube_scheduled_publish_at = iso;
+      current.record.fields.Scheduled_Post_Date = iso;
+      current.record.fields.Studio_Scheduled_At = iso;
+      current.row.error_messages = { ...(current.row.error_messages || {}), ...(options.body.error_messages || {}) };
+      current.record.fields = { ...current.record.fields, ...(options.body.error_messages || {}) };
       return [{ ...current.row, ...options.body }];
     }
     if (String(query).includes("actor_provenance=eq.authenticated_factory_submission"))
       return [{ airtable_record_id: id }];
-    if (String(query).includes("id=eq.")) return [{ ...current.row, ...(writes.at(-1) || {}) }];
+    if (String(query).includes("id=eq.")) return [{ ...current.row }];
     return [];
   };
   const atomic = async (_env, _args, callbacks) => {
@@ -167,17 +181,15 @@ test("the publisher commits the reservation and does not dispatch", async () => 
     now: () => late, rest, read: async () => current, reservation: async () => openLane(),
     lock: async (_id, fn) => fn(), target: () => "YT0", backend: () => true,
     dispatch: async () => { dispatches += 1; return { ok: true }; },
-    stamp: async () => { throw new Error("no stamp"); }, sourceOk: () => true, atomic,
+    stamp: async () => {}, sourceOk: () => true, atomic,
   });
-  assert.equal(result.status, "reservation_committed");
-  assert.equal(result.provider_calls, 0);
-  assert.equal(dispatches, 0);
+  assert.equal(result.status, "dispatch_returned");
+  assert.equal(dispatches, 1);
   assert.equal(writes.length, 1);
-  // #4038 virgin Past Due + healthy calendar MAE books due≈now (not far MAE).
-  assert.equal(result.virgin_past_due, true);
-  assert.equal(result.kind, "calendar_past_due_allowlist");
-  assert.ok(Math.abs(Date.parse(result.scheduled_for) - late) < 180000);
-  assert.equal(storage.size, 0);
+  assert.ok(Math.abs(Date.parse(writes[0].scheduled_post_date) - late) < 180000);
+  assert.ok(storage.size >= 1);
+  assert.ok(same(writes[0].error_messages?.Studio_Calendar_Past_Due_MAE_Receipt_v1?.state, "committed")
+    || writes[0].error_messages?.Studio_Calendar_Past_Due_MAE_Receipt_v1?.state === "committed");
 });
 
 test("ordinary gallery writer yields both Chicago legacy alias recoveries to exact owner",()=>{
