@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "source": "QA Test Center comprehensive Studio regression plan expanded from 2026-10-31 baseline",
-  "catalogVersion": "2026-12-04.1",
+  "catalogVersion": "2026-12-06.1",
   "tests": [
     {
       "id": "QA-AUTH-001",
@@ -2957,6 +2957,266 @@
         "public_publish",
         "production_delete",
         "unbounded_mutation"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-PROD-4090-CHI",
+      "title": "Chicago selected-photo durable lifecycle to Factory",
+      "category": "PROD",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator; approved isolated nonpublishing fixture on Chicago; record exact Idea ID, profile ID, six eligible original asset IDs, expected order, build and deployment IDs before execution.",
+        "Approved fixture-scoped interruption controls; do not fault-inject shared production services, mutate Geneva #2523, or use an existing customer job."
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "In Ideas select Chicago, Refresh, locate only the recorded fixture Idea ID, click Manage, select the six recorded photos in order and confirm automatic selected-photo production. Capture the authorized revision, actor and canonical request ID."
+        },
+        {
+          "order": 2,
+          "instruction": "After narration and five prepared receipts are durably stored, interrupt the fixture attempt before the sixth asset. Record the five exact receipt identities, draft ID, script and timeline; resume through the normal recovery path."
+        },
+        {
+          "order": 3,
+          "instruction": "Observe only the missing photo being prepared; compare all six ordered master IDs, source provenance, narration, selected count, prepared count and accepted request. Submit concurrent duplicate discovery for the same fixture and verify one logical delivery."
+        },
+        {
+          "order": 4,
+          "instruction": "Interrupt and resume the fixture Runner/Remotion execution after admission, capture lease and render identity, attempt and artifact receipts, then verify all expected outputs have correct profile, audio, timing, media and working preview in Approval Factory. Stop before approval."
+        },
+        {
+          "order": 5,
+          "instruction": "Record time to admission and Factory, preparation reuse, retry counts, manual interventions, duplicate requests/jobs and exact evidence links in QA Test Center. If any required fixture control or receipt is unavailable record Blocked, not Pass."
+        }
+      ],
+      "expectedResults": [
+        "Exact selected order, authorization and request identity survive interruption; already verified narration and masters are not regenerated.",
+        "Same logical job and render revision converge to actual playable Factory outputs; no cross-profile media, duplicate side effects, approval, schedule commitment or provider send."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-PROD-4090-LA",
+      "title": "Los Angeles selected-photo durable lifecycle to Factory",
+      "category": "PROD",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator; approved isolated nonpublishing fixture on Los Angeles; record exact Idea ID, profile ID, six eligible original asset IDs, expected order, build and deployment IDs before execution.",
+        "Approved fixture-scoped interruption controls; do not fault-inject shared production services, mutate Geneva #2523, or use an existing customer job."
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "In Ideas select Los Angeles, Refresh, locate only the recorded fixture Idea ID, click Manage, select the six recorded photos in order and confirm automatic selected-photo production. Capture the authorized revision, actor and canonical request ID."
+        },
+        {
+          "order": 2,
+          "instruction": "After narration and five prepared receipts are durably stored, interrupt the fixture attempt before the sixth asset. Record the five exact receipt identities, draft ID, script and timeline; resume through the normal recovery path."
+        },
+        {
+          "order": 3,
+          "instruction": "Observe only the missing photo being prepared; compare all six ordered master IDs, source provenance, narration, selected count, prepared count and accepted request. Submit concurrent duplicate discovery for the same fixture and verify one logical delivery."
+        },
+        {
+          "order": 4,
+          "instruction": "Interrupt and resume the fixture Runner/Remotion execution after admission, capture lease and render identity, attempt and artifact receipts, then verify all expected outputs have correct profile, audio, timing, media and working preview in Approval Factory. Stop before approval."
+        },
+        {
+          "order": 5,
+          "instruction": "Record time to admission and Factory, preparation reuse, retry counts, manual interventions, duplicate requests/jobs and exact evidence links in QA Test Center. If any required fixture control or receipt is unavailable record Blocked, not Pass."
+        }
+      ],
+      "expectedResults": [
+        "Exact selected order, authorization and request identity survive interruption; already verified narration and masters are not regenerated.",
+        "Same logical job and render revision converge to actual playable Factory outputs; no cross-profile media, duplicate side effects, approval, schedule commitment or provider send."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-PROD-4090-MIA",
+      "title": "Miami selected-photo durable lifecycle to Factory",
+      "category": "PROD",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator; approved isolated nonpublishing fixture on Miami; record exact Idea ID, profile ID, six eligible original asset IDs, expected order, build and deployment IDs before execution.",
+        "Approved fixture-scoped interruption controls; do not fault-inject shared production services, mutate Geneva #2523, or use an existing customer job."
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "In Ideas select Miami, Refresh, locate only the recorded fixture Idea ID, click Manage, select the six recorded photos in order and confirm automatic selected-photo production. Capture the authorized revision, actor and canonical request ID."
+        },
+        {
+          "order": 2,
+          "instruction": "After narration and five prepared receipts are durably stored, interrupt the fixture attempt before the sixth asset. Record the five exact receipt identities, draft ID, script and timeline; resume through the normal recovery path."
+        },
+        {
+          "order": 3,
+          "instruction": "Observe only the missing photo being prepared; compare all six ordered master IDs, source provenance, narration, selected count, prepared count and accepted request. Submit concurrent duplicate discovery for the same fixture and verify one logical delivery."
+        },
+        {
+          "order": 4,
+          "instruction": "Interrupt and resume the fixture Runner/Remotion execution after admission, capture lease and render identity, attempt and artifact receipts, then verify all expected outputs have correct profile, audio, timing, media and working preview in Approval Factory. Stop before approval."
+        },
+        {
+          "order": 5,
+          "instruction": "Record time to admission and Factory, preparation reuse, retry counts, manual interventions, duplicate requests/jobs and exact evidence links in QA Test Center. If any required fixture control or receipt is unavailable record Blocked, not Pass."
+        }
+      ],
+      "expectedResults": [
+        "Exact selected order, authorization and request identity survive interruption; already verified narration and masters are not regenerated.",
+        "Same logical job and render revision converge to actual playable Factory outputs; no cross-profile media, duplicate side effects, approval, schedule commitment or provider send."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-PROD-4090-NYC",
+      "title": "New York selected-photo durable lifecycle to Factory",
+      "category": "PROD",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator; approved isolated nonpublishing fixture on New York; record exact Idea ID, profile ID, six eligible original asset IDs, expected order, build and deployment IDs before execution.",
+        "Approved fixture-scoped interruption controls; do not fault-inject shared production services, mutate Geneva #2523, or use an existing customer job."
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "In Ideas select New York, Refresh, locate only the recorded fixture Idea ID, click Manage, select the six recorded photos in order and confirm automatic selected-photo production. Capture the authorized revision, actor and canonical request ID."
+        },
+        {
+          "order": 2,
+          "instruction": "After narration and five prepared receipts are durably stored, interrupt the fixture attempt before the sixth asset. Record the five exact receipt identities, draft ID, script and timeline; resume through the normal recovery path."
+        },
+        {
+          "order": 3,
+          "instruction": "Observe only the missing photo being prepared; compare all six ordered master IDs, source provenance, narration, selected count, prepared count and accepted request. Submit concurrent duplicate discovery for the same fixture and verify one logical delivery."
+        },
+        {
+          "order": 4,
+          "instruction": "Interrupt and resume the fixture Runner/Remotion execution after admission, capture lease and render identity, attempt and artifact receipts, then verify all expected outputs have correct profile, audio, timing, media and working preview in Approval Factory. Stop before approval."
+        },
+        {
+          "order": 5,
+          "instruction": "Record time to admission and Factory, preparation reuse, retry counts, manual interventions, duplicate requests/jobs and exact evidence links in QA Test Center. If any required fixture control or receipt is unavailable record Blocked, not Pass."
+        }
+      ],
+      "expectedResults": [
+        "Exact selected order, authorization and request identity survive interruption; already verified narration and masters are not regenerated.",
+        "Same logical job and render revision converge to actual playable Factory outputs; no cross-profile media, duplicate side effects, approval, schedule commitment or provider send."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-PROD-4090-COOLDOWN",
+      "title": "Selected-photo due discovery and technical recovery escalation",
+      "category": "PROD",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Approved isolated nonpublishing fixtures A and B with recorded exact IDs and authorized revisions; controlled dependency responses and real QA PostgREST boundary."
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Return a transient 503 for fixture A; confirm persisted first retry timestamp, attempt count and saved preparation receipts. Keep fixture B due; run the actual due discovery and verify B is not obstructed by A."
+        },
+        {
+          "order": 2,
+          "instruction": "Restore dependency before A becomes due; observe no early execution, then automatic resume at or after next retry. Repeat with fixture-scoped capacity and paused responses; verify attempts are unchanged."
+        },
+        {
+          "order": 3,
+          "instruction": "Use a separate fixture to exhaust known transient retry budget; verify 1/2/4/8/16-minute cooldowns, technical exhaustion, no creative review request, and durable escalation owned by Becky or Quality Agent through the existing recovery mechanism."
+        },
+        {
+          "order": 4,
+          "instruction": "Capture actual PostgREST query/result, canonical receipts and escalation evidence. If the owner-specific escalation is not implemented, mark failure or blocked, not Pass."
+        }
+      ],
+      "expectedResults": [
+        "Due-only discovery works at actual data boundary; retry schedule preserves authorization and receipts; healthy work continues; capacity is not a failure.",
+        "Technical exhaustion has actionable owner and no unbounded retries or human creative approval bypass."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-PROD-4090-FENCE",
+      "title": "Selected-photo stale revision, hold and transactional fencing",
+      "category": "PROD",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Isolated nonpublishing fixtures and approved concurrency controls; recorded exact request, selection revision, actor, lease and asset IDs."
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "While a fixture is preparing, change selection order through the supported UI or revoke its fixture authorization; release the old attempt and capture the rejected stale write and new canonical revision or hold."
+        },
+        {
+          "order": 2,
+          "instruction": "Repeat for a fixture hold and concurrent completion; verify no old manifest, Ready transition, delivery or render can overwrite newer state. Verify one canonical request per authorized revision."
+        },
+        {
+          "order": 3,
+          "instruction": "Simulate ambiguous final manifest persistence in the fixture; verify authoritative readback and recovery before any retry, with no duplicate prepared derivatives or contradictory accepted status."
+        },
+        {
+          "order": 4,
+          "instruction": "Inspect Factory and scheduler read-only for absence of stale outputs, approvals or schedule commitments; record exact receipts and failure if transaction or fence is not yet implemented."
+        }
+      ],
+      "expectedResults": [
+        "Stale attempts fail closed, preserve valid receipts and cannot claim completion under changed authorization or hold.",
+        "Manifest and acceptance are transactionally consistent; no partial Ready, duplicate request or stale render approval."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation",
+        "release_publication_hold",
+        "auto_approve"
       ],
       "version": 1
     }
