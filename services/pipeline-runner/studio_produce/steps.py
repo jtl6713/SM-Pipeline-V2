@@ -321,6 +321,64 @@ def thumbnail_required(request: dict[str, Any], outputs: list[dict[str, Any]] | 
     return mode not in {"No", "Use Photo Frame", "Photo Frame", "Use photo frame"}
 
 
+def _home_finished_request(request: dict[str, Any]) -> bool:
+    return ("origin=az-finished-video" in _request_notes_text(request).lower()
+            and finished_origin_kind((request or {}).get("fields") or request or {}) == "finished-video")
+
+
+def _finished_metadata_writable(output: dict[str, Any]) -> bool:
+    # Never modify a destination after approval, provider dispatch or a receipt.
+    return (
+        field_str(output, "Review_Status") != "Approved"
+        and field_str(output, "Output_Status") not in {"Approved for Publishing", "Published"}
+        and field_str(output, "Publish_Status") not in {"Publishing", "Published"}
+        and field_str(output, "Do_Not_Publish").lower() not in {"true", "yes", "1"}
+        and not any(field_str(output, name) for name in (
+            "Published_At", "Platform_Post_URL", "Platform_Post_ID", "Instagram_Media_ID",
+            "Facebook_Post_ID", "TikTok_Post_ID", "TikTok_Video_ID", "YouTube_Video_ID",
+            "Publish_Started_At", "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At",
+            "IG_Story_Container_ID", "IG_Story_Post_ID"))
+        and all(field_str(output, name) in {"", "0"} for name in (
+            "Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))
+    )
+
+
+def _finished_caption_pending(request: dict[str, Any], outputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not _home_finished_request(request):
+        return []
+    return [row for row in outputs if _finished_metadata_writable(row)
+            and not field_str(row, "Output_Caption").strip()]
+
+
+def _prepare_finished_captions(client: AirtableClient, request: dict[str, Any],
+                               parent: dict[str, Any], outputs: list[dict[str, Any]]) -> None:
+    targets = _finished_caption_pending(request, outputs)
+    if not targets:
+        return
+    themes = {}
+    if not field_str(parent, "Caption").strip():
+        if caption_locked(request):
+            caption = field_str(request, "Requested_Caption").strip()
+            if not caption:
+                raise StepWait("Waiting for exact finished-video caption")
+            themes = {"post_caption": caption}
+        else:
+            title = theme_title(request, parent).strip()
+            market = studio_market_for_request(client, request, parent)
+            # An opaque camera filename is not a subject. Keep the fallback
+            # profile-specific, and never invent an event or landmark.
+            if not title or re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?:\\.[A-Za-z0-9]+)?", title):
+                themes = {"post_caption": f"A moment from our {market} collection. Follow along for more."}
+            else:
+                from sai1.processor import process_request
+                themes = (process_request(title=title, covered_text="(none)", needed=0,
+                                          total=1, market=market).get("themes") or {})
+    apply_caption(client, parent, targets, themes)
+    if any(not field_str(client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]), "Output_Caption").strip()
+           for row in targets):
+        raise StepWait("Waiting for finished-video caption preparation")
+
+
 def pick_resume_step(
     request: dict[str, Any],
     outputs: list[dict[str, Any]] | None = None,
@@ -328,6 +386,8 @@ def pick_resume_step(
     route: str | None = None,
 ) -> str:
     rows = outputs or []
+    if _finished_caption_pending(request, rows):
+        return "stamp"
     # A terminal legacy producer may still have missing native associations.
     if any(pending_gallery(row) for row in rows):
         return "render"
@@ -1077,6 +1137,13 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     _require_committed_destinations(client, ctx)
     if not ctx.get("outputs"):
         raise StepBlocked("No Platform Outputs found for this Production Request")
+    if _finished_caption_pending(ctx["request"], ctx["outputs"]):
+        if not ctx.get("parent") or (not requires_committed_fanout(ctx["request"]) and not read_committed_fanout(
+                client, ctx["request"], ctx.get("parent"), ctx["outputs"])):
+            raise StepWait("Waiting for complete committed platform destination handoff")
+        _prepare_finished_captions(client, ctx["request"], ctx["parent"], ctx["outputs"])
+        ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE, ctx["parent"]["id"])
+        ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
     if is_finished(ctx) and finished_origin_kind((ctx.get("request") or {}).get("fields") or ctx.get("request") or {}) == "finished-video":
         from studio_produce.public_preview import ensure_finished_preview_masters
 
@@ -1089,7 +1156,11 @@ def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
     ):
         from studio_produce.thumbnail import ensure_platform_thumbnails
 
-        ensure_platform_thumbnails(client, ctx["request"], ctx["parent"], ctx.get("outputs") or [])
+        cover_rows = ctx.get("outputs") or []
+        if _home_finished_request(ctx["request"]):
+            cover_rows = [row for row in cover_rows if _finished_metadata_writable(row)]
+        if cover_rows:
+            ensure_platform_thumbnails(client, ctx["request"], ctx["parent"], cover_rows)
         ctx["parent"] = client.get_record(CONTENT_ITEMS_TABLE, ctx["parent"]["id"])
         ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
     if cover_only:
