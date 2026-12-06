@@ -43,8 +43,11 @@ const SOFT_SCRATCH = Object.freeze([
   "Publish_Error_Stage", "Publish_Error_Message",
   "IG_Story_Status", "IG_Story_Response_JSON",
   "IG_Story_Locked_By", "IG_Story_Locked_At",
+  "IG_Story_Attempt_Count", "IG_Story_Last_Attempt_At", "IG_Story_Container_ID", "IG_Story_Post_ID",
+  "IG_Carousel_Error_Stage", "IG_Carousel_Error_Message",
   "Publish_Locked_By", "Publish_Locked_At",
-  "FB_Last_Checked_At",
+  "FB_Last_Checked_At", "FB_Slideshow_Attempt_Count", "FB_Slideshow_Error_Message",
+  "Platform_Media_ID",
 ]);
 
 const STATUSES = Object.freeze(["Ready to Schedule", "Ready to Publish", "Publishing"]);
