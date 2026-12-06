@@ -1,0 +1,107 @@
+name: Geneva original paid narration recovery 3334
+on:
+  pull_request:
+    paths: ['repair/scripts/issue3334-geneva-original-narration.py', '.github/workflows/issue3334-geneva-original-narration.yml']
+  push:
+    branches: [main]
+    paths: ['repair/scripts/issue3334-geneva-original-narration.py', '.github/workflows/issue3334-geneva-original-narration.yml']
+permissions:
+  contents: read
+concurrency:
+  group: geneva-original-narration-3334
+  cancel-in-progress: false
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m py_compile repair/scripts/issue3334-geneva-original-narration.py
+          python - <<'PY'
+          import ast, runpy
+          from pathlib import Path
+          p=Path("repair/scripts/issue3334-geneva-original-narration.py")
+          s=p.read_text()
+          ast.parse(s)
+          m=runpy.run_path(str(p))
+          entry={"history_item_id":"original-123","text":"exact words","voice_id":m["VOICE"],"model_id":"eleven_multilingual_v2","source":"TTS","date_unix":m["START"]}
+          assert m["choose"]([entry],"exact words")==entry
+          for entries in ([],[{**entry,"voice_id":"wrong"}],[{**entry,"date_unix":m["START"]-1}],[entry,{**entry,"history_item_id":"original-456"}]):
+              try: m["choose"](entries,"exact words")
+              except RuntimeError: pass
+              else: raise AssertionError("unsafe history selection")
+          assert "requests.post" not in s and "synthesize_voiceover_by_id" not in s
+          assert "gov.claim_worker_heavy(IDEA,token)" in s
+          assert '"&updated_at=eq."' in s
+          assert "geneva_original_narration_restored=PASS" in s
+          PY
+  recovery:
+    needs: contract
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      OPS_TOKEN: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Prepare exact scoped recovery on production runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$OPS_TOKEN"
+          python - <<'PY' > /tmp/geneva-repair.json
+          import base64,gzip,json
+          from pathlib import Path
+          payload=base64.b64encode(gzip.compress(Path("repair/scripts/issue3334-geneva-original-narration.py").read_bytes(),compresslevel=9)).decode()
+          command=r"""$ErrorActionPreference='Stop'
+          $root='D:\Content Creation\ChicagoShining Pipeline\Services\pipeline-runner\service'
+          $exe=Join-Path $root '.venv\Scripts\python.exe'
+          if (!(Test-Path $exe)) { throw 'runner_python_missing' }
+          $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3350/health' -TimeoutSec 15
+          if (!$h.ok -or $h.recovery_read_only -or !$h.workload_governor_enabled -or $h.studio_write_source -ne 'supabase') { throw 'runner_health_gate_failed' }
+          $tmp=Join-Path $env:TEMP ('geneva3334-'+[guid]::NewGuid().ToString('N')+'.py')
+          $old=$env:PYTHONPATH
+          $cwd=Get-Location
+          try {
+            $b=[Convert]::FromBase64String('@@PACKED@@')
+            $m=[IO.MemoryStream]::new($b)
+            $z=[IO.Compression.GzipStream]::new($m,[IO.Compression.CompressionMode]::Decompress)
+            $f=[IO.File]::Create($tmp)
+            try { $z.CopyTo($f) } finally { $f.Dispose(); $z.Dispose(); $m.Dispose() }
+            $env:PYTHONPATH=$root
+            $env:PYTHONDONTWRITEBYTECODE='1'
+            Set-Location $root
+            & $exe $tmp
+            if ($LASTEXITCODE -ne 0) { throw 'exact_repair_failed' }
+          } finally {
+            Set-Location $cwd
+            $env:PYTHONPATH=$old
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+          }"""
+          command=command.replace("@@PACKED@@",payload)
+          assert len(command)<8000, "Ops command size"
+          print(json.dumps({"command":command,"confirm":True}))
+          PY
+      - name: Execute once and capture sanitized repair evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST 'https://ops.chicagoshining.com/api/shell' -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/geneva-repair.json || true)
+          [[ "$code" == 200 || "$code" == 202 ]] || { echo "ops_start_http=$code"; exit 1; }
+          job=$(jq -r '.job.id // .jobId // empty' /tmp/start.json)
+          test -n "$job"
+          for i in $(seq 1 130); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status // empty' /tmp/status.json)
+            if [[ "$state" == ok || "$state" == failed ]]; then
+              jq -r '.job.log // ""' /tmp/status.json | grep -E '^geneva_[a-zA-Z0-9_]+=[a-zA-Z0-9_]+$' || true
+              [[ "$state" == ok ]] && jq -e '.job.log|contains("geneva_original_narration_restored=PASS")' /tmp/status.json >/dev/null
+              exit $?
+            fi
+            sleep 4
+          done
+          echo 'geneva_repair_outcome=UNCONFIRMED'
+          exit 1
