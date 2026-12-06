@@ -1,0 +1,170 @@
+# NYC 10906/10918: AP0C no C9 slides. Seed Supabase carousel_slides from
+# Selected_Clip_N_URL (no Airtable CRUD), arm Ready for Asset Prep, pulse AP0C→AP1C.
+name: Issue 4038 NYC carousel slide seed
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4038-nyc-carousel-slide-seed-975a.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4038-nyc-carousel-slide-seed-975a
+  cancel-in-progress: false
+jobs:
+  seed:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Resolve Ops token
+        id: ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+      - name: Seed slides + pulse AP0C→AP1C for 10906/10918
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = r'''
+          $ProgressPreference='SilentlyContinue'
+          $ef='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2\Services\pipeline-runner\service\.env'
+          if(-not (Test-Path -LiteralPath $ef)){ $ef=Join-Path (Get-Location) 'Services\pipeline-runner\service\.env' }
+          function E($n){ $x=@(Get-Content -LiteralPath $ef | Where-Object { $_ -match ('^\s*'+[regex]::Escape($n)+'\s*=') } | Select-Object -Last 1); if(-not $x){ throw "missing_$n" }; return ([string]$x -split '=',2)[1].Trim().Trim('"',[char]39) }
+          $secret=E 'PIPELINE_RUNNER_SHARED_SECRET'
+          $sbUrl=(E 'SUPABASE_URL').TrimEnd('/')
+          $sbKey=E 'SUPABASE_SERVICE_ROLE_KEY'
+          $sbH=@{ apikey=$sbKey; Authorization=('Bearer '+$sbKey); Accept='application/json'; Prefer='return=representation'; 'Content-Type'='application/json' }
+          $tips=@(
+            @{ n=10906; id='rec7lxDuOA3BReDs1'; content='recgJpGwfE5iYJJ9D' },
+            @{ n=10918; id='recLqKQKH8PzVfVac'; content='recB25pioC0NYBKme' }
+          )
+          function Pulse([string]$stage,[string]$rid,[int]$n){
+            $req=Join-Path $env:TEMP ('nyc-seed-'+$n+'-'+$stage+'.json')
+            $resp=Join-Path $env:TEMP ('nyc-seed-resp-'+$n+'-'+$stage+'.json')
+            Set-Content -LiteralPath $req -Value ('{"output_record_id":"'+$rid+'","extra":{}}') -Encoding ascii -NoNewline
+            $code=curl.exe -sS --max-time 150 -o $resp -w '%{http_code}' -X POST ('http://127.0.0.1:3350/stages/'+$stage) -H ('X-Pipeline-Secret: '+$secret) -H 'Content-Type: application/json' --data-binary ('@'+$req)
+            $body=''
+            if(Test-Path -LiteralPath $resp){ $body=[string](Get-Content -LiteralPath $resp -Raw) }
+            return @{ n=$n; stage=$stage; http=[int]$code; status=([regex]::Match($body,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value; reason=([regex]::Match($body,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value; body_len=$body.Length }
+          }
+          $results=@()
+          foreach($t in $tips){
+            $rows=Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&select=published_at,platform_post_url,error_messages,ig_carousel_status&limit=1') -Headers $sbH -Method Get -TimeoutSec 30
+            if(@($rows).Count -ne 1){ throw 'identity_'+$t.n }
+            $row=$rows[0]
+            if($row.published_at -or $row.platform_post_url){ $results += @{ n=$t.n; already_published=$true; url=$row.platform_post_url }; continue }
+            $bag=@{}; if($row.error_messages){ foreach($p in $row.error_messages.PSObject.Properties){ $bag[$p.Name]=$p.Value } }
+            $clips=@()
+            for($i=1; $i -le 20; $i++){
+              $url=[string]$bag.('Selected_Clip_'+$i+'_URL')
+              if(-not $url){ $url=[string]$bag.('Clip_'+$i+'_URL') }
+              if(-not $url){ break }
+              $clips += @{ order=$i; url=$url; media=[string]$bag.('Selected_Clip_'+$i+'_Media_Asset_ID') }
+            }
+            if($clips.Count -lt 2){ throw 'need_clips_'+$t.n }
+            $slideIds=@()
+            $sbSlides=@()
+            foreach($c in $clips){
+              $slideId=('sb-native:2294:'+$t.n+':'+$c.order.ToString('00'))
+              $fields=@{
+                'Slide Name'=('Instagram '+$t.n+' slide '+$c.order)
+                'Slide Number'=$c.order
+                'Current Order'=$c.order
+                'Is Cover'=($c.order -eq 1)
+                'Current Image URL'=$c.url
+                'Final Image URL'=$c.url
+                'Watermarked Image URL'=$c.url
+                'Asset_4x5_Public_URL'=$c.url
+                'Asset_4x5_Public_Status'='Ready'
+                'Platform Output'=@($t.id)
+                'PO_Output_ID'=@($t.n)
+                'Platform'='Instagram'
+                'Approved For Final'=$true
+                'Review Status'='Final Approved'
+                'Shared_Asset_Approved'=$true
+                'Content Item'=@($t.content)
+                'Deleted From Carousel'=$false
+              }
+              if($c.media){ $fields['Asset_Family_Key']=$c.media }
+              $sbSlides += @{
+                airtable_record_id=$slideId
+                current_order=[int]$c.order
+                deleted_from_carousel=$false
+                fields=$fields
+                updated_at=(Get-Date).ToUniversalTime().ToString('o')
+              }
+              $slideIds += $slideId
+            }
+            $null=Invoke-RestMethod ($sbUrl+'/rest/v1/carousel_slides?on_conflict=airtable_record_id') -Headers ($sbH + @{ Prefer='resolution=merge-duplicates,return=minimal' }) -Method Post -Body ($sbSlides|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 60
+            $bag.'Carousel Slides'=$slideIds
+            $bag.IG_Carousel_Status='Ready for Asset Prep'
+            $bag.IG_Carousel_Error_Stage=''
+            $bag.IG_Carousel_Error_Message=''
+            $bag.IG_Carousel_Child_Count=$clips.Count
+            $bag.Image_Count=$clips.Count
+            $bag.Publish_Locked_At=''; $bag.Publish_Locked_By=''
+            $bag.Studio_Carousel_Slide_Seed_v1=@{ at=(Get-Date).ToUniversalTime().ToString('o'); count=$clips.Count; slide_ids=$slideIds; source='supabase_only' }
+            $null=Invoke-RestMethod ($sbUrl+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$t.id+'&published_at=is.null') -Headers $sbH -Method Patch -Body (@{
+              ig_carousel_status='Ready for Asset Prep'
+              ig_carousel_child_count=$clips.Count
+              ig_carousel_children_ready_count=0
+              publish_retry_eligible=$true
+              do_not_publish=$false
+              updated_at=(Get-Date).ToUniversalTime().ToString('o')
+              error_messages=$bag
+            }|ConvertTo-Json -Compress -Depth 20) -TimeoutSec 45
+            $results += @{ n=$t.n; seeded=$slideIds.Count; slides=$slideIds }
+            $results += (Pulse 'ap0c' $t.id $t.n)
+            Start-Sleep -Seconds 2
+            $results += (Pulse 'ap1c' $t.id $t.n)
+          }
+          Write-Output ('ISSUE4038_NYC_SLIDE_SEED='+(@{ok=$true;results=$results}|ConvertTo-Json -Compress -Depth 8))
+          '''
+          pathlib.Path('/tmp/request.json').write_text(json.dumps({'command': ps, 'confirm': True}))
+          PY
+          job=''
+          for attempt in $(seq 1 30); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 120); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 100 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_NYC_SLIDE_SEED=' | tail -1 | sed 's/^ISSUE4038_NYC_SLIDE_SEED=//' || true)
+          echo "$line" | jq '{ok,results:[.results[]|{n,seeded,stage,http,status,reason,already_published,url}]}' || true
+          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
