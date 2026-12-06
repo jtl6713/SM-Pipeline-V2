@@ -503,7 +503,8 @@ function explicitStoryFixture(){
 }
 test("#3096 exact explicit Story hold, never inferred archive provenance",()=>{
   assert.equal(explicitStoryHoldMaeEvidence(explicitStoryFixture(),nowMs).ok,true);
-  for(const mutate of [e=>e.row.output_number=1954,e=>e.row.error_messages.Studio_Publish_Dispatch_Note="",e=>e.row.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE].initial_fence_observation="present",e=>e.row.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE].owner_verified=false,e=>e.row.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE].cdn_mp4_header_and_size_verified=false,e=>e.row.publish_asset_url="changed",e=>e.row.publish_hold_reason="repair",e=>e.record.fields.Publish_Attempt_Count=1,e=>e.record.fields.IG_Story_Container_ID="prior",e=>e.row.platform_publish_response_text='{"id":"prior"}']){
+  // FB Story fixture: owning remotes block; cross-platform IG_Story_* leftovers do not (#4038).
+  for(const mutate of [e=>e.row.output_number=1954,e=>e.row.error_messages.Studio_Publish_Dispatch_Note="",e=>e.row.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE].initial_fence_observation="present",e=>e.row.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE].owner_verified=false,e=>e.row.error_messages[EXPLICIT_STORY_HOLD_EVIDENCE].cdn_mp4_header_and_size_verified=false,e=>e.row.publish_asset_url="changed",e=>e.row.publish_hold_reason="repair",e=>e.record.fields.Publish_Attempt_Count=1,e=>e.record.fields.Platform_Post_ID="prior",e=>e.row.platform_publish_response_text='{"id":"prior"}']){
     const e=explicitStoryFixture();mutate(e);assert.equal(explicitStoryHoldMaeEvidence(e,nowMs).ok,false);
   }
 });
