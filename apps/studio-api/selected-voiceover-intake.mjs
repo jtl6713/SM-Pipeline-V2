@@ -61,9 +61,9 @@ export function selectedVoRevisionMarker(revision) {
   return "[selected-vo-revision.1] " + revision;
 }
 export function selectedVoRevisionMatches(notes, revision) {
-  if (revision === undefined) return true; // in-flight legacy compatibility
-  if (!revisionId.test(String(revision || ""))) return false;
   const markers = String(notes || "").split(/\r?\n/).filter(line => line.trim().startsWith("[selected-vo-revision.1]"));
+  if (revision === undefined) return markers.length === 0; // only genuinely legacy drafts
+  if (!revisionId.test(String(revision || ""))) return false;
   return markers.length === 1 && markers[0].trim() === selectedVoRevisionMarker(revision);
 }
 export function selectedVoSceneIdsMatch(timeline, ids, ordered = false) {
