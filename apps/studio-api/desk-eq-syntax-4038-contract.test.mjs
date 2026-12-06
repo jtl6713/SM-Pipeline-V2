@@ -1,0 +1,56 @@
+/**
+ * #4038: guarded YT1/FB0/AP0C desk filters must use PostgREST column=op.value.
+ * column.op.value is ignored by PostgREST, so scans returned unrelated rows and
+ * Past Due tips (2885 / 10944 / 11045 / 10906) never pulsed under 0.10.1143.
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+import { deskHealOutputFilter } from "./supabase-pipeline-reads.mjs";
+
+function assertColumnEqForm(filter, label) {
+  assert.doesNotMatch(filter, /(?:^|&)[a-z_]+\.(?:eq|neq|in|is|lte|gte|lt|gt)\./i,
+    `${label} must not use column.op.value (PostgREST ignores it)`);
+  assert.match(filter, /(?:^|&)[a-z_]+=(?:eq|neq|in|is|lte)\./i,
+    `${label} must use column=op.value`);
+}
+
+test("youtube_ytp1 uses column=op.value and past-due YT1 gates", () => {
+  const f = deskHealOutputFilter("youtube_ytp1");
+  assertColumnEqForm(f, "youtube_ytp1");
+  assert.match(f, /platform=eq\.YouTube/);
+  assert.match(f, /youtube_stage=eq\.YT1/);
+  assert.match(f, /published_at=is\.null/);
+  assert.match(f, /publish_status=in\.\(/);
+  assert.match(f, /scheduled_post_date=lte\.now\(\)/);
+  assert.match(f, /Ready%20to%20Publish/);
+});
+
+test("facebook_fb0_ready uses column=op.value and quoted or= statuses", () => {
+  const f = deskHealOutputFilter("facebook_fb0_ready");
+  assertColumnEqForm(f, "facebook_fb0_ready");
+  assert.match(f, /platform=eq\.Facebook/);
+  assert.match(f, /auto_publish_enabled=eq\.true/);
+  assert.match(f, /scheduled_post_date=lte\.now\(\)/);
+  assert.match(f, /or=\(fb_publish_status\.eq\.%22Ready%20for%20Assets%22/);
+  assert.match(f, /fb_publish_status\.eq\.%22Retry%20Pending%22/);
+});
+
+test("instagram_ap0c_ready uses column=op.value and quoted carousel statuses", () => {
+  const f = deskHealOutputFilter("instagram_ap0c_ready");
+  assertColumnEqForm(f, "instagram_ap0c_ready");
+  assert.match(f, /platform=eq\.Instagram/);
+  assert.match(f, /platform_output_type=eq\.Instagram%20Carousel/);
+  assert.match(f, /output_status=eq\.Approved%20for%20Publishing/);
+  assert.match(f, /publish_status=in\.\(/);
+  assert.match(f, /ig_carousel_status\.eq\.%22Not%20Selected%22/);
+  assert.match(f, /ig_carousel_status\.eq\.%22Ready%20for%20Asset%20Prep%22/);
+});
+
+test("instagram_ap1c_ready and ap2c_ready use column=eq form", () => {
+  const ap1c = deskHealOutputFilter("instagram_ap1c_ready");
+  const ap2c = deskHealOutputFilter("instagram_ap2c_ready");
+  assertColumnEqForm(ap1c, "instagram_ap1c_ready");
+  assertColumnEqForm(ap2c, "instagram_ap2c_ready");
+  assert.match(ap1c, /ig_carousel_status=eq\.Assets%20Ready/);
+  assert.match(ap2c, /ig_carousel_status=eq\.Children%20Processing/);
+});

@@ -4029,8 +4029,9 @@ export function deskHealOutputFilter(kind, options = {}) {
     return `${quiet}&platform.eq.YouTube&publish_status.eq.${manual}`
       + `&publish_retry_eligible.eq.true&${blankVideo}&${retryDue}`;
   }
-  // #4038: YT1 upload continuation (2885). Keep filters flat — nested or=/and()
-  // inside PostgREST params failed closed and fell back to empty Airtable.
+  // #4038: YT1 upload continuation (2885). Flat filters only. PostgREST needs
+  // column=op.value (not column.op.value) or the clause is ignored and the
+  // scan returns unrelated rows — guarded YT1 never saw 2885 under 1143.
   // Past-due only so future YT1 prep rows cannot steal the guarded limit.
   if (kind === "youtube_ytp1") {
     const blankVideo = "or=(error_messages->>YouTube_Video_ID.is.null,error_messages->>YouTube_Video_ID.eq.)";
@@ -4038,37 +4039,38 @@ export function deskHealOutputFilter(kind, options = {}) {
     const retryDue = "or=(publish_next_retry_at.is.null,publish_next_retry_at.lte.now())";
     const pub = ["Ready to Publish", "Publishing", "Ready to Schedule"]
       .map(encodeDeskFilterValue).join(",");
-    return `${quiet}&platform.eq.YouTube&youtube_stage.eq.YT1&published_at.is.null`
-      + `&publish_status.in.(${pub})&publish_status.neq.${encodeDeskFilterValue("Manual Publish Required")}`
-      + `&scheduled_post_date.lte.now()&${blankVideo}&${blankJob}&${retryDue}`;
+    return `${quiet}&platform=eq.YouTube&youtube_stage=eq.YT1&published_at=is.null`
+      + `&publish_status=in.(${pub})&publish_status=neq.${encodeDeskFilterValue("Manual Publish Required")}`
+      + `&scheduled_post_date=lte.now()&${blankVideo}&${blankJob}&${retryDue}`;
   }
   // #4038: Facebook Photo Set FB0 (Miami 10944 / NYC 11045). Flat filters only.
+  // Spaced values inside or=(...) must use encodeDeskLogicValue (PGRST100).
   if (kind === "facebook_fb0_ready") {
-    const ready = encodeDeskFilterValue("Ready for Assets");
-    const retry = encodeDeskFilterValue("Retry Pending");
-    return `${quiet}&platform.eq.Facebook&auto_publish_enabled.eq.true&published_at.is.null`
-      + `&platform_post_url.is.null&scheduled_post_date.lte.now()`
+    const ready = encodeDeskLogicValue("Ready for Assets");
+    const retry = encodeDeskLogicValue("Retry Pending");
+    return `${quiet}&platform=eq.Facebook&auto_publish_enabled=eq.true&published_at=is.null`
+      + `&platform_post_url=is.null&scheduled_post_date=lte.now()`
       + `&or=(fb_publish_status.eq.${ready},fb_publish_status.eq.${retry})`;
   }
   // #4038: blank / Not Selected / Ready for Asset Prep → AP0C (NYC 10906).
   if (kind === "instagram_ap0c_ready") {
     const pub = ["Ready to Publish", "Ready to Schedule"].map(encodeDeskFilterValue).join(",");
     const statuses = ["Not Selected", "Ready for Asset Prep"]
-      .map((s) => `ig_carousel_status.eq.${encodeDeskFilterValue(s)}`).join(",");
-    return `${quiet}&platform.eq.Instagram`
-      + `&platform_output_type.eq.${encodeDeskFilterValue("Instagram Carousel")}`
-      + `&review_status.eq.Approved&output_status.eq.${encodeDeskFilterValue("Approved for Publishing")}`
-      + `&publish_status.in.(${pub})&auto_publish_enabled.eq.true&published_at.is.null`
-      + `&platform_post_url.is.null&scheduled_post_date.lte.now()`
+      .map((s) => `ig_carousel_status.eq.${encodeDeskLogicValue(s)}`).join(",");
+    return `${quiet}&platform=eq.Instagram`
+      + `&platform_output_type=eq.${encodeDeskFilterValue("Instagram Carousel")}`
+      + `&review_status=eq.Approved&output_status=eq.${encodeDeskFilterValue("Approved for Publishing")}`
+      + `&publish_status=in.(${pub})&auto_publish_enabled=eq.true&published_at=is.null`
+      + `&platform_post_url=is.null&scheduled_post_date=lte.now()`
       + `&or=(ig_carousel_status.is.null,ig_carousel_status.eq.,${statuses})`;
   }
   if (kind === "instagram_ap1c_ready") {
-    return `${quiet}&platform.eq.Instagram&published_at.is.null&platform_post_url.is.null`
-      + `&ig_carousel_status.eq.${encodeDeskFilterValue("Assets Ready")}`;
+    return `${quiet}&platform=eq.Instagram&published_at=is.null&platform_post_url=is.null`
+      + `&ig_carousel_status=eq.${encodeDeskFilterValue("Assets Ready")}`;
   }
   if (kind === "instagram_ap2c_ready") {
-    return `${quiet}&platform.eq.Instagram&published_at.is.null`
-      + `&ig_carousel_status.eq.${encodeDeskFilterValue("Children Processing")}`;
+    return `${quiet}&platform=eq.Instagram&published_at=is.null`
+      + `&ig_carousel_status=eq.${encodeDeskFilterValue("Children Processing")}`;
   }
   throw new Error("Unknown desk heal candidate list");
 }
