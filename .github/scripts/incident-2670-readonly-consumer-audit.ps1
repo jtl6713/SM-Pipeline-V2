@@ -61,6 +61,13 @@ $summary=[ordered]@{
   max_jobs=[int]$g.max_jobs; active_jobs=[int]$g.active_jobs
   queued_jobs=[int]$g.queued_jobs; paused_jobs=[int]$g.paused_jobs
   database_circuit_open=[bool]$g.database_circuit_open
+  database_circuit_phase=[string]$g.database_circuit_phase
+  database_circuit_until_epoch=$g.database_circuit_until_epoch
+  admission_paused=[bool]$g.admission_paused
+  active_worker_heavy=[int]$g.active_worker_heavy
+  combined_heavy_active=[int]$g.combined_heavy_active
+  worker_heavy_limit=[int]$g.worker_heavy_limit
+  smv1_maintenance_active=[bool]$g.smv1_maintenance_active
   max_db_reads=[int]$g.max_db_reads; max_db_writes=[int]$g.max_db_writes
   supabase_request_metrics=$g.supabase_request_metrics
   review_enabled=[bool]$r.enabled; review_started=[bool]$r.started

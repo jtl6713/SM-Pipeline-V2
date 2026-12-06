@@ -87,7 +87,9 @@ jobs:
                   .max_jobs>=1 and .max_jobs<=8 and
                   .optional_outbox_enabled==false) |
                 {scope,max_jobs,active_jobs,queued_jobs,paused_jobs,
-                 database_circuit_open,max_db_reads,max_db_writes,
+                 database_circuit_open,database_circuit_phase,database_circuit_until_epoch,
+                 admission_paused,active_worker_heavy,combined_heavy_active,worker_heavy_limit,
+                 smv1_maintenance_active,max_db_reads,max_db_writes,
                  review_enabled,review_started,review_last_result,
                  review_auto_flag,review_exact_flag,
                  gallery_enabled,gallery_started,gallery_blocked,

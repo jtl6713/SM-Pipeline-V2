@@ -26,3 +26,13 @@ def test_audit_reads_only_loopback_diagnostics():
     for forbidden in ("restart-one", "STUDIO_MAX_PRODUCER_JOBS=", "PIPELINE_RUNNER_RECOVERY_READ_ONLY=", 
                       "media_publish", "create_parent(", "/jobs/i1-durable", "Do_Not_Publish=false"):
         assert forbidden not in body
+
+
+def test_admission_diagnostics_are_in_sanitized_audit():
+    script = SCRIPT.read_text(encoding="utf-8")
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    for key in ("database_circuit_phase", "database_circuit_until_epoch", "admission_paused",
+                "active_worker_heavy", "combined_heavy_active", "worker_heavy_limit",
+                "smv1_maintenance_active"):
+        assert f"$g.{key}" in script
+        assert key in workflow
