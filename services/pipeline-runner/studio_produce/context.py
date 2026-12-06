@@ -143,8 +143,14 @@ def read_job(request: dict[str, Any]) -> dict[str, Any]:
     return parse_job(field(request, JOB_FIELD))
 
 
-def write_job(client: AirtableClient, request_id: str, job: dict[str, Any]) -> dict[str, Any]:
+def write_job(client: AirtableClient, request_id: str, job: dict[str, Any], *,
+              expected_request: dict[str, Any] | None = None) -> dict[str, Any]:
     import json
+    from studio_produce.selected_photo_identity import needs_selected_photo_acceptance
+    if ("selected_photo_identity" in job or
+            (expected_request is not None and needs_selected_photo_acceptance(expected_request))):
+        from studio_produce.selected_photo_checkpoint import commit_selected_photo_checkpoint
+        return commit_selected_photo_checkpoint(client, request_id, expected_request, job)
 
     return client.update_record(
         PRODUCTION_REQUESTS_TABLE,
@@ -169,8 +175,12 @@ def job_write_required(previous: dict[str, Any], desired: dict[str, Any], *, hea
 
 def write_job_if_changed(
     client: AirtableClient, request_id: str, previous: dict[str, Any], desired: dict[str, Any],
+    *, expected_request: dict[str, Any] | None = None,
 ) -> bool:
     if not job_write_required(previous, desired):
         return False
-    write_job(client, request_id, desired)
+    if expected_request is not None:
+        write_job(client, request_id, desired, expected_request=expected_request)
+    else:
+        write_job(client, request_id, desired)
     return True
