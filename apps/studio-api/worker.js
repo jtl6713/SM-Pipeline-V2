@@ -109,6 +109,9 @@ import {
 } from "./profile-summary-controller.mjs";
 import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-home-heal.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
+import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
+import { studioHealStaleMusicDurationHold } from "./stale-music-duration-hold-heal.mjs";
+import { studioHealYouTubeStaleYt2Virgin } from "./youtube-stale-yt2-virgin-heal.mjs";
 export { StudioProfileSummary } from "./profile-summary-do.mjs";
 /**
  * The handoff adapter shares the same output approval lease as Factory.
@@ -1490,7 +1493,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1149-triage-max-pages",
+          version: "0.10.1150-ap1c-virgin-fence",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4962,6 +4965,21 @@ export default {
             .then((result) => console.info("3159 guarded IG parent-ready restore",
               JSON.stringify(result)))
             .catch((error) => console.warn("3159 guarded IG parent-ready restore failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealIgCarouselAp1cImageUrl(env, { limit: 4 })
+            .then((result) => console.info("3159 guarded IG AP1C image_url heal",
+              JSON.stringify(result)))
+            .catch((error) => console.warn("3159 guarded IG AP1C image_url heal failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealStaleMusicDurationHold(env, { limit: 4 })
+            .then((result) => console.info("3159 guarded stale music-duration hold heal",
+              JSON.stringify(result)))
+            .catch((error) => console.warn("3159 guarded stale music-duration hold heal failed",
+              String(error?.message || error))));
+          ctx.waitUntil(studioHealYouTubeStaleYt2Virgin(env, { limit: 4 })
+            .then((result) => console.info("3159 guarded YouTube stale YT2 virgin heal",
+              JSON.stringify(result)))
+            .catch((error) => console.warn("3159 guarded YouTube stale YT2 virgin heal failed",
               String(error?.message || error))));
           ctx.waitUntil(studioReconcileFacebookPhotos(env, { limit: 2 })
             .then((results) => console.info("3159 guarded facebook photo reconcile", JSON.stringify({
