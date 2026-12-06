@@ -305,13 +305,12 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
   await callbacks.verify(written,plan);
   return {atomic_schedule:true};
  };
- // Virgin Past Due books calendar immediate instead of far MAE / dispatch.
+ // Virgin Past Due books calendar immediate then continues to provider same tick
+ // (#4038 1135) — rebook-only forever-tipped Home Past Due without publish.
  const booked=await runStagedFreshVideoPublish(j.env,j.deps);
- assert.equal(booked.status,"reservation_committed");
- assert.equal(booked.virgin_past_due,true);
- assert.equal(booked.kind,"calendar_past_due_allowlist");
- assert.ok(Math.abs(Date.parse(booked.scheduled_for)-late)<180000);
- assert.equal(j.calls(),0);assert.equal(writes.length,1);
+ assert.equal(booked.status,"dispatch_returned");
+ assert.equal(j.calls(),1);assert.equal(writes.length,1);
+ assert.ok(Math.abs(Date.parse(writes[0].scheduled_post_date)-late)<180000);
 });
 
 test("#3096 lease contention and failed candidate reads do not starve untouched video",async()=>{
@@ -493,6 +492,44 @@ test("#4038 schedule commit continues so a later tip can still dispatch same tic
   const result=await runStagedFreshVideoPublish(h.env,h.deps);
   assert.equal(result.status,"dispatch_returned");
   assert.equal(result.output,2);
+  assert.equal(h.calls(),1);
+});
+
+test("#4038 virgin schedule-move continues to dispatch same tick",async()=>{
+  // Reservation mismatch + calendar MAE writes=1 used to return reservation_committed
+  // and never fence/dispatch (LA/Chicago originals stuck attempt=0 after 1134).
+  const late=Date.parse(due)+2*3600000;
+  const e=fixture();
+  e.row.id="11111111-1111-1111-1111-111111111111";
+  e.profileUuid="22222222-2222-2222-2222-222222222222";
+  e.record.fields.SM_Factory_Supabase_Approval_Receipt=null;
+  const h=harness();
+  h.deps.now=()=>late;
+  h.deps.read=async()=>e;
+  h.deps.rest=async(query,options)=>{
+    if(options?.method==="PATCH"){
+      const iso=options.body.scheduled_post_date;
+      e.row.scheduled_post_date=iso;e.row.studio_scheduled_at=iso;e.row.youtube_scheduled_publish_at=iso;
+      e.record.fields.Scheduled_Post_Date=iso;e.record.fields.Studio_Scheduled_At=iso;
+      e.record.fields.YouTube_Scheduled_Publish_At=iso;
+      e.row.error_messages={...(e.row.error_messages||{}),...(options.body.error_messages||{})};
+      e.record.fields={...e.record.fields,...(options.body.error_messages||{})};
+      return [{...e.row}];
+    }
+    if(String(query).includes("id=eq."))return [{...e.row}];
+    return [{airtable_record_id:id}];
+  };
+  h.deps.atomic=async(_env,_lane,callbacks)=>{
+    const plan=await callbacks.plan({occupied_reservations:[]});
+    const written=await callbacks.write(plan,{});
+    await callbacks.verify(written,plan);
+    return {atomic_schedule:true};
+  };
+  // Lane has a different output type → reservation mismatch → schedule-miss path.
+  h.deps.reservation=async()=>({...lane(),recent_reservations:[{...lane().recent_reservations[0],
+    platform_output_record_id:"recZZZZZZZZZZZZZZ",output_type:"Instagram Reel",scheduled_iso:due}]});
+  const result=await runStagedFreshVideoPublish(h.env,h.deps);
+  assert.equal(result.status,"dispatch_returned");
   assert.equal(h.calls(),1);
 });
 
