@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: python3 -m py_compile repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-terminal-handoff.py
+      - run: python3 repair/scripts/issue2846-remotion-terminal-handoff.py --self-test
       - shell: pwsh
         run: |
           $errors=$null
