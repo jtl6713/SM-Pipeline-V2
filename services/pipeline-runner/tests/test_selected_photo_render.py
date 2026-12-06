@@ -20,7 +20,8 @@ def fixture():
         "Selected_Assets_JSON": json.dumps({KEY: identity}),
         "Remotion_Props_JSON": json.dumps({KEY: identity}),
     }, "_selected_photo_lineage": {
-        "request_uuid": "request-uuid", "parent_profile": identity["content_profile_id"],
+        "request_uuid": "request-uuid", "canonical_authority_verified": True,
+        "canonical_versioned": True, "parent_profile": identity["content_profile_id"],
         "output_profile": identity["content_profile_id"],
     }}
     class Client:
@@ -75,3 +76,28 @@ def test_r5_rejects_lost_receipts_after_poll_started():
                                  expected_status_url="https://example.test/status",
                                  expected_selected_identity=identity)
     assert error
+
+
+
+def test_independent_render_path_cannot_downgrade_canonical_version():
+    _, output, _, client = fixture()
+    output["fields"] = {}
+    with pytest.raises(SelectedPhotoJobConflict, match="receipt missing"):
+        current_render_identity(client, output)
+    output["_selected_photo_lineage"]["canonical_versioned"] = False
+    assert current_render_identity(client, output) is None
+    output["_selected_photo_lineage"]["canonical_authority_verified"] = False
+    with pytest.raises(SelectedPhotoJobConflict, match="authority unavailable"):
+        current_render_identity(client, output)
+
+
+def test_r5_canonical_unmarked_request_rejected_before_poll():
+    from r5.processor import _current_or_stale
+    _, output, _, _ = fixture()
+    output["fields"] = {"Remotion_Job_ID": "job-1", "Remotion_Status_URL": "status"}
+    class Client:
+        def get_record(self, table, record_id):
+            return output
+    _, error = _current_or_stale(Client(), output["id"], expected_job_id="job-1",
+                                 expected_status_url="status")
+    assert "receipt missing" in error
