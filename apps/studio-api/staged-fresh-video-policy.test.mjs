@@ -14,7 +14,10 @@ test("fresh exact approved video and committed reservation only",()=>{
   assert.equal(freshVideoEntryGate(fixture(),at).ok,true);
   assert.equal(freshVideoReservationMatches(fixture(),lane()),true);
   for(const platform of ["instagram","YouTube",""]){const wrong=lane();wrong.lane.platform=platform;assert.equal(freshVideoReservationMatches(fixture(),wrong),false);} 
-  assert.equal(freshVideoEntryGate(fixture(),at+300000).ok,false);
+  // #4038: virgin Past Due remains publishable past the 5-minute due window.
+  const virgin=freshVideoEntryGate(fixture(),at+300000);
+  assert.equal(virgin.ok,true);assert.equal(virgin.virginPastDue,true);
+  assert.equal(freshVideoEntryGate(fixture(),at+72*60*60*1000+1).ok,false);
   assert.equal(freshVideoEntryGate(fixture(),at-300000).ok,false);
   for(const modify of [
     e=>e.row.do_not_publish=true,e=>e.row.published_at=due,e=>e.row.studio_scheduled_at="2026-11-29T08:32:00Z",
@@ -238,11 +241,14 @@ test("3096 durable due admission is exclusively new authenticated original-sched
  a.approved_at="2026-11-29T06:30:00Z";
  for(const offset of [0,300000,1799999,1800000,86400000,7*86400000])assert.equal(freshVideoEntryGate(e,d+offset).ordinaryVideo,true);
  assert.equal(freshVideoEntryGate(e,d-1).ok,false);
- const mutate=[
+ // Drop ordinaryVideo but remain virgin Past Due (no dispatch stamps).
+ for(const change of [
    e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.approved_at="2026-11-28T14:00:00Z",
+   e=>e.record.fields.Studio_3096_Historical_Qualification={},
+ ]){const x=structuredClone(e);change(x);const g=freshVideoEntryGate(x,d+600000);assert.equal(g.ok,true);assert.equal(g.ordinaryVideo,undefined);assert.equal(g.virginPastDue,true);}
+ const blocked=[
    e=>e.record.fields.SM_Factory_Supabase_Approval_Receipt.actor_provenance=null,
    e=>e.record.fields.SM_3159_Outage_MAE_Receipt={state:"committed"},
-   e=>e.record.fields.Studio_3096_Historical_Qualification={},
    e=>e.record.fields.Studio_Publish_Dispatch_Count=1,
    e=>e.record.fields.Studio_Publish_Dispatch_Note="overdue-rescue: graph_failed",
    e=>e.record.fields.Publish_Attempt_Count=1,
@@ -251,7 +257,7 @@ test("3096 durable due admission is exclusively new authenticated original-sched
    e=>e.row.publish_hold_reason="Music duration not verified; repair before rendering.",
    e=>e.row.studio_scheduled_at="2026-11-29T08:32:00Z",
  ];
- for(const change of mutate){const x=structuredClone(e);change(x);assert.equal(freshVideoEntryGate(x,d+600000).ok,false);}
+ for(const change of blocked){const x=structuredClone(e);change(x);assert.equal(freshVideoEntryGate(x,d+600000).ok,false);}
 });
 test("3159 ordinary grace discovery preserves normal due priority, immutable initial fence, rollback and exact lane",async()=>{
  const e=fixture(),late=Date.parse(due)+2*86400000;
@@ -260,16 +266,19 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  const queries=[];
  h.deps.rest=async query=>{queries.push(query);return query.includes("actor_provenance=eq.authenticated_factory_submission")?[{airtable_record_id:id}]:[];};
  assert.equal((await runStagedFreshVideoPublish(h.env,h.deps)).ordinary_grace,true);
- assert.equal(queries.length,3);assert.equal(h.calls(),1);
- assert.ok(queries[2].includes("Studio_3096_Historical_MAE_Receipt->>state=eq.committed"));
- assert.ok(queries[2].includes("scheduled_post_date=gte."));
- assert.ok(queries[2].includes("studio_scheduled_at=not.is.null"));
- assert.ok(queries[2].endsWith("&limit=20"));
+ assert.equal(queries.length,4);assert.equal(h.calls(),1);
+ assert.ok(queries[1].includes("actor_provenance=eq.authenticated_factory_submission"));
+ assert.ok(queries[2].includes("Studio_Publish_Dispatch_At.is.null"));
+ assert.ok(queries[2].includes("scheduled_post_date=lte."));
+ assert.ok(queries[3].includes("Studio_3096_Historical_MAE_Receipt->>state=eq.committed"));
+ assert.ok(queries[3].includes("scheduled_post_date=gte."));
+ assert.ok(queries[3].includes("studio_scheduled_at=not.is.null"));
+ assert.ok(queries[3].endsWith("&limit=20"));
  assert.ok(queries[1].includes("Studio_Publish_Dispatch_Count.eq.0"));
  assert.ok(queries[1].includes("publish_hold_reason=is.null"));
- assert.ok(queries[2].includes("publish_hold_reason=is.null"));
+ assert.ok(queries[3].includes("publish_hold_reason=is.null"));
  assert.ok(!queries[1].includes("Music%20duration"));
- assert.ok(!queries[2].includes("Music%20duration"));
+ assert.ok(!queries[3].includes("Music%20duration"));
  assert.ok(queries[1].includes("Studio_Publish_Dispatch_Note.is.null"));
  assert.ok(!queries[1].includes(encodeURIComponent(new Date(late-1800000).toISOString())));
  assert.ok(h.storage.has(FRESH_VIDEO_FENCE_PREFIX+id+".json"));
@@ -278,8 +287,30 @@ test("3159 ordinary grace discovery preserves normal due priority, immutable ini
  assert.equal((await runStagedFreshVideoPublish(k.env,k.deps)).status,"no_eligible_fresh_video");
  assert.equal(k.calls(),0);assert.equal(k.storage.size,0);
  const j=harness();j.deps.now=()=>late;j.deps.read=async()=>e;j.deps.reservation=async()=>({...lane(),recent_reservations:[]});
- assert.equal((await runStagedFreshVideoPublish(j.env,j.deps)).status,"no_eligible_fresh_video");
- assert.equal(j.calls(),0);
+ e.row.id="22222222-2222-4222-8222-222222222222";
+ e.row.youtube_scheduled_publish_at=due;
+ e.profileUuid="11111111-1111-4111-8111-111111111111";
+ e.profileTimeZone="America/Chicago";
+ const writes=[];
+ j.deps.rest=async(query,options)=>{
+  if(options?.method==="PATCH"){writes.push(options.body);return[{...e.row,...options.body}];}
+  if(String(query).includes("actor_provenance=eq.authenticated_factory_submission"))return[{airtable_record_id:id}];
+  if(String(query).includes("id=eq."))return[{...e.row,...(writes.at(-1)||{})}];
+  return [];
+ };
+ j.deps.atomic=async(_env,_args,callbacks)=>{
+  const plan=await callbacks.plan({occupied_reservations:[]});
+  const written=await callbacks.write(plan,{});
+  await callbacks.verify(written,plan);
+  return {atomic_schedule:true};
+ };
+ // Virgin Past Due books calendar immediate instead of far MAE / dispatch.
+ const booked=await runStagedFreshVideoPublish(j.env,j.deps);
+ assert.equal(booked.status,"reservation_committed");
+ assert.equal(booked.virgin_past_due,true);
+ assert.equal(booked.kind,"calendar_past_due_allowlist");
+ assert.ok(Math.abs(Date.parse(booked.scheduled_for)-late)<180000);
+ assert.equal(j.calls(),0);assert.equal(writes.length,1);
 });
 
 test("#3096 lease contention and failed candidate reads do not starve untouched video",async()=>{

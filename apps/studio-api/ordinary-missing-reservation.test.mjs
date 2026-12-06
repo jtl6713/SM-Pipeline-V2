@@ -173,7 +173,10 @@ test("the publisher commits the reservation and does not dispatch", async () => 
   assert.equal(result.provider_calls, 0);
   assert.equal(dispatches, 0);
   assert.equal(writes.length, 1);
-  assert.ok(Date.parse(result.scheduled_for) > late);
+  // #4038 virgin Past Due + healthy calendar MAE books due≈now (not far MAE).
+  assert.equal(result.virgin_past_due, true);
+  assert.equal(result.kind, "calendar_past_due_allowlist");
+  assert.ok(Math.abs(Date.parse(result.scheduled_for) - late) < 180000);
   assert.equal(storage.size, 0);
 });
 
