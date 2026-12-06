@@ -1,3 +1,4 @@
+import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent, protectedPhotoRunnerFetch } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
@@ -4819,7 +4820,7 @@ export function productionRequestOutputIdFromPath(url) {
 
 export function makeProductionRequestOutputId() {
   const stamp = new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14);
-  const random = Math.random().toString(36).slice(2, 8).toUpperCase();
+  const random = secureProductionIdSuffix(6).toUpperCase();
   return `PRO-${stamp}-${random}`;
 }
 /*__STUDIO_WORKER_END:makeProductionRequestOutputId__*/
