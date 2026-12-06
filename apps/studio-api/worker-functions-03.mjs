@@ -1217,8 +1217,11 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     String(asset?.google_drive_file_id || "").trim() && String(asset?.media_asset_record_id || "").trim()
   );
   const mediaAssetIds = [...new Set(assets.map((asset) => String(asset?.media_asset_record_id || "").trim()).filter(Boolean))];
-  if (selectedPhotoCheckpoint) await selectedPhotoCheckpoint.beforeCommit(latest, assets, existingAll);
-  const updated = await item4UpdateRequestState(env, requestRecord.id, {
+  // Versioned selected-photo manifests have exactly one transactional writer.
+  // A rejected or uncertain atomic commit must never fall through to PATCH.
+  const updated = selectedPhotoCheckpoint
+    ? await selectedPhotoCheckpoint.commit(latest, assets, existingAll)
+    : await item4UpdateRequestState(env, requestRecord.id, {
     Studio_Master_Assets_JSON: JSON.stringify(assets),
     Studio_Master_Asset_Count: assets.length,
     Studio_Master_Asset_Status: allReady ? "Ready" : (assets.length ? "Uploading" : "None"),
