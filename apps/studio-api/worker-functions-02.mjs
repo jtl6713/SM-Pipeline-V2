@@ -1,6 +1,7 @@
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
+import { commitSelectedPhotoAcceptance } from "./selected-photo-acceptance-cas.mjs";
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -14841,59 +14842,102 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
           String(f(draft, "Production_Notes") || ""), timeline));
         const stamped = /idea-vo-timeline=/i.test(notes) ? notes : notes + "\nidea-vo-timeline=1";
         if (stamped.length > 9900) throw new HttpError(409, "Voiceover timeline is too long to save safely.");
-        draft = await item4UpdateRequestState(env, draft.id, {
-          Master_Content_Type: "Vertical Short Video", Voiceover_Mode: "Yes", Background_Music_Mode: "Yes",
-          Thumbnail_Mode: "Yes", Script_Mode: "Force exact", Requested_Script: script,
-          Video_Duration_Seconds: duration, Voiceover_Tail_Seconds: 0,
-          Video_Clip_Count_Mode: "Exact", Video_Clip_Count_Exact: sceneIds.length,
-          Carousel_Image_Mode: "Manual Upload", Production_Notes: stamped,
-          Request_Status: "Ready", Studio_Master_Asset_Status: "Ready",
-          Studio_Master_Asset_Count: sceneIds.length, Studio_Item4_State: "Assets Ready",
-        });
-        draft = await loadAuthorizedProductionRequest(env, draft.id, authorization);
-        if (!selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
-            !selectedVoRevisionMatches(f(draft, "Production_Notes"), selectionRevision) ||
-            !selectedVoSceneIdsMatch(timedScriptFromNotes(f(draft, "Production_Notes")), ids, orderedSelection) ||
-            !selectedVoManifestMatches(item4AssetManifest(draft), sceneIds) ||
-            String(f(draft, "Requested_Script") || "") !== script ||
-            f(draft, "Studio_Master_Asset_Status") !== "Ready")
-          throw new HttpError(409, "Narration or selected-media receipt did not match. No acceptance was committed.");
-        // Re-read immediately before the canonical CAS. A new Hold, mode change,
-        // selection change or concurrent edit must win. Preserve the source brief.
-        await assertLease();
-        const latest = await readCurrent();
-        if (!selectedVoCandidate(latest.current.fields)) throw new HttpError(409, "Idea state changed; automatic acceptance stopped.");
-        const latestIds = exactSelectedVoIds(latest.current.fields, ids);
-        if (orderedSelection && (!selectedVoIntentMatches(latest.row.payload[SELECTED_VO_PENDING],authorization,latestIds,recordId,profileId) ||
-            latest.row.payload[SELECTED_VO_PENDING]?.selection_revision !== selectionRevision))
-          throw new HttpError(409, "Selected-photo revision changed before acceptance.");
-        if (pendingIntentId && (latest.row.payload[SELECTED_VO_PENDING]?.id!==pendingIntentId ||
-            !selectedVoIntentMatches(latest.row.payload[SELECTED_VO_PENDING],authorization,ids,recordId,profileId)))
-          throw new HttpError(409,"The queued selected-photo request changed before acceptance.");
-        const payload = {...latest.row.payload, [SELECTED_VO_PENDING]:null,
-          Candidate_Status: "Approved", Approved_At: new Date().toISOString(),
-          Studio_Selected_VO_Receipt: {
-            schema: "studio.selected-vo.1", request_id: draft.id, actor_id: actorId,
-            accepted_at: new Date().toISOString(), selected_ids: ids,
-            ...(orderedSelection ? {selection_revision:selectionRevision} : {}),
-          },
-          Production_Content_Type: "Vertical Short Video", Production_Include_Voiceover: "Yes",
-          Production_Video_Clip_Count: sceneIds.length, Production_Carousel_Image_Mode: "Manual Upload",
-          Studio_Matched_Media_Assets: ids, Studio_Photo_Wait_Status: "Not Needed",
-          Production_Config_Notes: mergeIdeaProductionNotes(f(latest.current, "Production_Config_Notes"), undefined, ids),
-          ...(latest.row.payload.Studio_Candidate_Photo_Watch ? {
-            Studio_Candidate_Photo_Watch: {...latest.row.payload.Studio_Candidate_Photo_Watch, enabled: false, status: "stopped"},
-          } : {}),
-        };
-        const saved = await selectedVoRest(env, scope + "&updated_at=eq." + encodeURIComponent(latest.row.updated_at) + select, {
-          method: "PATCH", body: {payload, status: "Approved", updated_at: new Date().toISOString()},
-          headers: {Prefer: "return=representation"},
-        });
-        if (!Array.isArray(saved) || saved.length !== 1 || saved[0].status !== "Approved" ||
-            saved[0].airtable_record_id !== recordId || saved[0].content_profile_id !== profileUuid ||
-            saved[0].production_mode !== latest.row.production_mode || saved[0].production_source !== latest.row.production_source)
-          throw new HttpError(409, "Idea changed during acceptance. Reopen before retrying; no new draft is needed.");
-        idea = selectedVoIdeaShape(saved[0]);
+        if (orderedSelection) {
+          // The versioned path commits Ready and internal acceptance together.
+          // An unconfirmed RPC never falls through to the legacy writes.
+          const verifyDraft = record => {
+            if (!selectedVoMarkerMatches(f(record,"Production_Notes"),ids) ||
+                !selectedVoRevisionMatches(f(record,"Production_Notes"),selectionRevision) ||
+                !selectedVoSceneIdsMatch(timedScriptFromNotes(f(record,"Production_Notes")),ids,true) ||
+                !selectedVoManifestMatches(item4AssetManifest(record),ids) ||
+                String(f(record,"Requested_Script")||"")!==script ||
+                f(record,"Studio_Master_Asset_Status")!=="Ready")
+              throw new HttpError(409,"Selected-photo narration or manifest changed before acceptance.");
+          };
+          verifyDraft(draft);
+          const refreshAcceptance = async () => {
+            await assertLease();
+            const latest=await readCurrent();
+            const intent=latest.row.payload[SELECTED_VO_PENDING];
+            if (!selectedVoCandidate(latest.current.fields) ||
+                !selectedVoIntentMatches(intent,authorization,exactSelectedVoIds(latest.current.fields,ids),recordId,profileId) ||
+                intent.selection_revision!==selectionRevision ||
+                intent.id!==pendingIntentId ||
+                intent.queued_at!==initial.row.payload[SELECTED_VO_PENDING]?.queued_at ||
+                !selectedVoPreparationEqual(selectedVoPreparationReceipts(intent,draft.id),item4AssetManifest(draft)))
+              throw new HttpError(409,"Selected-photo authorization or completed receipts changed before acceptance.");
+            return {latest,intent,configNotes:mergeIdeaProductionNotes(f(latest.current,"Production_Config_Notes"),undefined,ids)};
+          };
+          const readyNotes=/^origin=prepare-to-review$/im.test(stamped)?stamped:"origin=prepare-to-review\n"+stamped;
+          if (readyNotes.length>9900) throw new HttpError(409,"Voiceover timeline is too long to save safely.");
+          await commitSelectedPhotoAcceptance(env,selectedVoRest,{
+            requestId:draft.id,ideaId:recordId,profileUuid,notes:String(f(draft,"Production_Notes")||""),
+            assets:item4AssetManifest(draft),script,readyNotes,refreshAcceptance,assertLease,
+          });
+          draft=await loadAuthorizedProductionRequest(env,draft.id,authorization);
+          verifyDraft(draft);
+          const confirmed=await readCurrent();
+          if (f(draft,"Request_Status")!=="Ready" ||
+              String(f(draft,"Production_Notes")||"")!==readyNotes ||
+              !selectedVoAcceptedMarker(confirmed.current.fields,f(draft,"Production_Notes"),draft.id) ||
+              confirmed.row.payload.Studio_Selected_VO_Receipt?.actor_id!==actorId)
+            throw new HttpError(409,"Atomic selected-photo acceptance readback was not confirmed.");
+          idea=confirmed.current;
+        } else {
+          draft = await item4UpdateRequestState(env, draft.id, {
+            Master_Content_Type: "Vertical Short Video", Voiceover_Mode: "Yes", Background_Music_Mode: "Yes",
+            Thumbnail_Mode: "Yes", Script_Mode: "Force exact", Requested_Script: script,
+            Video_Duration_Seconds: duration, Voiceover_Tail_Seconds: 0,
+            Video_Clip_Count_Mode: "Exact", Video_Clip_Count_Exact: sceneIds.length,
+            Carousel_Image_Mode: "Manual Upload", Production_Notes: stamped,
+            Request_Status: "Ready", Studio_Master_Asset_Status: "Ready",
+            Studio_Master_Asset_Count: sceneIds.length, Studio_Item4_State: "Assets Ready",
+          });
+          draft = await loadAuthorizedProductionRequest(env, draft.id, authorization);
+          if (!selectedVoMarkerMatches(f(draft, "Production_Notes"), ids) ||
+              !selectedVoRevisionMatches(f(draft, "Production_Notes"), selectionRevision) ||
+              !selectedVoSceneIdsMatch(timedScriptFromNotes(f(draft, "Production_Notes")), ids, orderedSelection) ||
+              !selectedVoManifestMatches(item4AssetManifest(draft), sceneIds) ||
+              String(f(draft, "Requested_Script") || "") !== script ||
+              f(draft, "Studio_Master_Asset_Status") !== "Ready")
+            throw new HttpError(409, "Narration or selected-media receipt did not match. No acceptance was committed.");
+          // Re-read immediately before the canonical CAS. A new Hold, mode change,
+          // selection change or concurrent edit must win. Preserve the source brief.
+          await assertLease();
+          const latest = await readCurrent();
+          if (!selectedVoCandidate(latest.current.fields)) throw new HttpError(409, "Idea state changed; automatic acceptance stopped.");
+          const latestIds = exactSelectedVoIds(latest.current.fields, ids);
+          if (orderedSelection && (!selectedVoIntentMatches(latest.row.payload[SELECTED_VO_PENDING],authorization,latestIds,recordId,profileId) ||
+              latest.row.payload[SELECTED_VO_PENDING]?.selection_revision !== selectionRevision))
+            throw new HttpError(409, "Selected-photo revision changed before acceptance.");
+          if (pendingIntentId && (latest.row.payload[SELECTED_VO_PENDING]?.id!==pendingIntentId ||
+              !selectedVoIntentMatches(latest.row.payload[SELECTED_VO_PENDING],authorization,ids,recordId,profileId)))
+            throw new HttpError(409,"The queued selected-photo request changed before acceptance.");
+          const payload = {...latest.row.payload, [SELECTED_VO_PENDING]:null,
+            Candidate_Status: "Approved", Approved_At: new Date().toISOString(),
+            Studio_Selected_VO_Receipt: {
+              schema: "studio.selected-vo.1", request_id: draft.id, actor_id: actorId,
+              accepted_at: new Date().toISOString(), selected_ids: ids,
+              ...(orderedSelection ? {selection_revision:selectionRevision} : {}),
+            },
+            Production_Content_Type: "Vertical Short Video", Production_Include_Voiceover: "Yes",
+            Production_Video_Clip_Count: sceneIds.length, Production_Carousel_Image_Mode: "Manual Upload",
+            Studio_Matched_Media_Assets: ids, Studio_Photo_Wait_Status: "Not Needed",
+            Production_Config_Notes: mergeIdeaProductionNotes(f(latest.current, "Production_Config_Notes"), undefined, ids),
+            ...(latest.row.payload.Studio_Candidate_Photo_Watch ? {
+              Studio_Candidate_Photo_Watch: {...latest.row.payload.Studio_Candidate_Photo_Watch, enabled: false, status: "stopped"},
+            } : {}),
+          };
+          const saved = await selectedVoRest(env, scope + "&updated_at=eq." + encodeURIComponent(latest.row.updated_at) + select, {
+            method: "PATCH", body: {payload, status: "Approved", updated_at: new Date().toISOString()},
+            headers: {Prefer: "return=representation"},
+          });
+          if (!Array.isArray(saved) || saved.length !== 1 || saved[0].status !== "Approved" ||
+              saved[0].airtable_record_id !== recordId || saved[0].content_profile_id !== profileUuid ||
+              saved[0].production_mode !== latest.row.production_mode || saved[0].production_source !== latest.row.production_source)
+            throw new HttpError(409, "Idea changed during acceptance. Reopen before retrying; no new draft is needed.");
+          idea = selectedVoIdeaShape(saved[0]);
+        }
       }
       // Mark the already-accepted draft as an explicit prepare-to-review
       // handoff. Never stamp that origin on an unaccepted acquisition brief.
@@ -14904,6 +14948,8 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       exactSelectedVoIds(accepted.fields, ids);
       const priorNotes = String(f(draft, "Production_Notes") || "");
       if (!/(?:^|\n)origin=prepare-to-review(?:\n|$)/i.test(priorNotes)) {
+        if (selectedVoDeliveryIdentity(accepted.fields))
+          throw new HttpError(409,"Versioned acceptance is missing its atomic Ready handoff; reconciliation required.");
         draft = await item4UpdateRequestState(env, draft.id, {Production_Notes: "origin=prepare-to-review\n" + priorNotes});
       }
       const selectedPhotoIdentity = selectedVoDeliveryIdentity(accepted.fields);
