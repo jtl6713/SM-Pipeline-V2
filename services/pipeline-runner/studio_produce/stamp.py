@@ -1763,6 +1763,9 @@ def stamp_outputs(
 ) -> dict[str, Any]:
     parent = _parent_with_shared_voiceover_duration(parent)
     ensure_catalog_music(client, request, parent, outputs)
+    from studio_produce.selected_photo_render import KEY, request_render_identity
+
+    selected_identity = request_render_identity(request)
     stamped = 0
     missing = []
     for output in outputs:
@@ -1776,6 +1779,11 @@ def stamp_outputs(
         if not package:
             missing.append(output["id"])
             continue
+        if selected_identity is not None:
+            selected = parse_json(package.get("selected_assets_json"), {})
+            if not isinstance(selected, dict):
+                raise ValueError("Selected-photo output package is not an object")
+            package = {**package, "selected_assets_json": fit_selected_assets_json({**selected, KEY: selected_identity})}
         client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], stamp_fields(package, parent, existing=output), typecast=True)
         stamped += 1
     return {"stamped": stamped, "missing": missing, "total": len(outputs)}
