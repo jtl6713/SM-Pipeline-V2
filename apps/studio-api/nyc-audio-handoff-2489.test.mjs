@@ -48,6 +48,7 @@ test("#2489: effective full video retains 39.66-second narration; Stories inheri
     resolvedThumbnailMode:()=>"Yes",
     resolveStudioRenderMusic:async()=>({record_id:"recLicensedMusic",url:"https://example.test/verified-music.mp3",rights_status:"Licensed",duration_seconds:49.08}),
     studioIsFinishedPassthrough:()=>false,
+   studioIsAzFinishedVideo:()=>false,
     outputWorkItemIssues:()=>[],
   });
   const req={fields:{Background_Music_Mode:"Yes",Video_Duration_Seconds:30}};
