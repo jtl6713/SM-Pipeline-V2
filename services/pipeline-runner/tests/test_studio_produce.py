@@ -1423,3 +1423,69 @@ def test_riverwalk_photo_timeline_reserves_r4_headroom_without_retiming_scenes()
         request=request, output=None)
     assert story_total == 300
     assert story_frames == [300]
+
+
+def test_home_finished_resume_repairs_only_unattempted_caption(monkeypatch):
+    from studio_produce import steps
+
+    request = {"id": "recRequest", "fields": {
+        "Production_Notes": "origin=az-finished-video; ez-input=finished-video; az-publish-mode=immediate",
+        "Caption_Mode": "AI decides",
+    }}
+    parent = {"id": "recParent", "fields": {"Caption": "Existing verified copy"}}
+    pending = {"id": "recPending", "fields": {
+        "Output_Status": "Ready for Review", "Final_File_URL": "https://example.test/original.mp4",
+    }}
+    published = {"id": "recPublished", "fields": {
+        "Output_Status": "Published", "Publish_Status": "Published",
+        "Platform_Post_URL": "https://example.test/published", "Published_At": "2026-12-06T17:30:06Z",
+    }}
+    uncertain = {"id": "recUncertain", "fields": {"Platform_Post_ID": "existing-id"}}
+    held = {"id": "recHeld", "fields": {"Do_Not_Publish": True}}
+    attempted = {"id": "recAttempted", "fields": {"Publish_Attempt_Count": 1}}
+    outputs = [pending, published, uncertain, held, attempted]
+    records = {row["id"]: row for row in [parent, *outputs]}
+
+    class Client:
+        def __init__(self):
+            self.writes = []
+
+        def update_record(self, table, record_id, patch, **kwargs):
+            self.writes.append((record_id, patch))
+            records[record_id]["fields"].update(patch)
+
+        def get_record(self, table, record_id):
+            return records[record_id]
+
+    client = Client()
+    assert steps.pick_resume_step(request, outputs, parent, route="uploaded:finished-video") == "stamp"
+    steps._prepare_finished_captions(client, request, parent, outputs)
+    assert client.writes == [("recPending", {"Output_Caption": "Existing verified copy"})]
+    assert pending["fields"]["Final_File_URL"] == "https://example.test/original.mp4"
+    assert not steps._finished_caption_pending(request, outputs)
+    steps._prepare_finished_captions(client, request, parent, outputs)
+    assert len(client.writes) == 1
+
+
+def test_home_finished_opaque_filename_uses_only_verified_market(monkeypatch):
+    from studio_produce import steps
+
+    request = {"id": "recRequest", "fields": {
+        "Production_Notes": "origin=az-finished-video; ez-input=finished-video",
+        "Requested_Title": "6B17A4C2-65D4-4767-907C-6D72367E2475",
+    }}
+    parent = {"id": "recParent", "fields": {}}
+    output = {"id": "recPending", "fields": {}}
+    records = {row["id"]: row for row in [parent, output]}
+
+    class Client:
+        def update_record(self, table, record_id, patch, **kwargs):
+            records[record_id]["fields"].update(patch)
+
+        def get_record(self, table, record_id):
+            return records[record_id]
+
+    monkeypatch.setattr(steps, "studio_market_for_request", lambda *args: "Chicago")
+    steps._prepare_finished_captions(Client(), request, parent, [output])
+    assert output["fields"]["Output_Caption"] == "A moment from our Chicago collection. Follow along for more."
+    assert "6B17A4C2" not in output["fields"]["Output_Caption"]

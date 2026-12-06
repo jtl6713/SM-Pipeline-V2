@@ -296,11 +296,11 @@ test("Publish Now uses staged approvals and releases the complete group together
   assert.ok(start >= 0 && stop > start, "finished-video approval function is present");
   const approval = worker.slice(start, stop);
   assert.match(approval, /deferPublishUntilGroupRelease: true/);
-  assert.match(approval, /armedCount === outputs\.length/);
+  assert.match(approval, /armedCount === releasable\.length/);
   assert.match(approval, /partial_group_release/);
   assert.match(approval, /airtableBatchUpdate\(env, env\.AIRTABLE_OUTPUT_TABLE_ID/);
   assert.match(approval, /Publish_Method: "Automated"/);
-  assert.match(approval, /released\.length !== outputs\.length/);
+  assert.match(approval, /released\.length !== releasable\.length/);
   assert.match(approval, /group_release_readback_failed/);
   // Both the atomic reservation and legacy approval write path must defer.
   const approvalWriters = fs.readFileSync(path.join(here, "worker-functions-04.mjs"), "utf8");
@@ -437,4 +437,64 @@ test("4208 guarded AZ resumes one explicit live request, excludes released and l
  rows=[row("live","immediate")];auth=null;
  assert.equal((await context.resumeAzFinishedVideoRequests({},null,{guarded:true})).skipped,"authorization_unavailable");
  assert.deepEqual(called,["live"]);
+});
+
+
+test("4208 exact published sibling is reconciled without replay; missing metadata requests bounded producer resume", async () => {
+  const { finishedPublishPreflight } = await import("./az-finished-video.mjs");
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export async function azAutoApproveIfReady(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
+  assert.ok(start>=0 && end>start);
+  const master="https://media.chicagoshining.com/original.mp4";
+  const req={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=immediate"}};
+  const plans=[], rows=[];
+  for (const [index,key] of FINISHED_DESTINATION_KEYS.entries()) {
+    const [Platform,Output_Type]=key.split("::"), id="recOut"+index, pro="recPro"+index;
+    plans.push({id:pro,fields:{Enabled:true,Platform,Output_Type,Platform_Output:[id]}});
+    rows.push({id,fields:{Platform,Studio_Output_Type:Output_Type,Production_Request_Output:[pro],
+      Final_File_URL:master,Publish_Asset_URL:master,Output_Status:"Ready for Review",Publish_Status:"Not Ready"}});
+  }
+  const published=rows.find(x=>x.fields.Platform==="YouTube");
+  Object.assign(published.fields,{Output_Status:"Published",Publish_Status:"Published",
+    Published_At:"2026-12-06T17:30:06Z",Platform_Post_URL:"https://www.youtube.com/watch?v=receipt"});
+  const resumes=[], writes=[], releases=[];
+  const context={
+    PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
+    airtableFetch:async (_env,table,id)=>table==="req"?req:rows.find(x=>x.id===id),
+    studioIsAzFinishedVideo:()=>true,finishedPublishMode:()=>"immediate",
+    studioRequestNotesText:r=>r.fields.Production_Notes,
+    outputRowsForProductionRequest:async()=>plans,isHorizontalFinishedAspect,azExpectedOutputCount,
+    canonicalFinishedDestinationKey,studioOutputTypeLabel:r=>r.fields.Studio_Output_Type,
+    item4AssetManifest:()=>[{url:master}],item4LooksLikeVideoAsset:()=>true,item4FinishedMasterPlayUrl:a=>a.url,
+    item4UrlIsPublicPublishCdn:x=>x===master,
+    item4PlatformOutputHasPublishedIdentity:r=>Boolean(r.fields.Platform_Post_URL || r.fields.Publish_Status==="Published"),
+    finishedPublishPreflight,azOutputQueueBlockers:r=>r.fields.Output_Caption?[]:["caption"],
+    studioOutputReadyForPublishApproval:()=>true,
+    enqueueStudioProductionJob:async(_env,id,options)=>{resumes.push({id,resume:options.resume});return {accepted:true};},
+    airtableBatchUpdate:async(_env,_table,batch)=>{writes.push(...batch);return batch;},
+    item4UpdateRequestState:async(_env,id,fields)=>{releases.push({id,fields});},
+  };
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),context);
+  const invoke=()=>context.azAutoApproveIfReady({AIRTABLE_OUTPUT_TABLE_ID:"out"},req.id,{skipCover:true,skipFinals:true});
+  const first=await invoke();
+  assert.equal(first.waiting,"publish_now_preflight");
+  assert.equal(first.blocked.length,5);
+  assert.equal(resumes.length,1);
+  assert.equal(resumes[0].resume,true);
+  assert.equal(writes.length,0);
+  assert.equal(releases.length,0);
+  for(const row of rows.filter(r=>r!==published)) Object.assign(row.fields,{
+    Output_Caption:"Prepared caption",Review_Status:"Approved",Output_Status:"Approved for Publishing",Auto_Publish_Enabled:false});
+  delete published.fields.Published_At;
+  const uncertain=await invoke();
+  assert.equal(uncertain.reason,"provider_identity_requires_reconciliation");
+  assert.equal(writes.length,0);
+  published.fields.Published_At="2026-12-06T17:30:06Z";
+  const complete=await invoke();
+  assert.equal(complete.released_count,5);
+  assert.equal(writes.length,5);
+  assert.ok(writes.every(x=>x.id!==published.id));
+  assert.equal(releases.length,1);
+  assert.equal(resumes.length,1);
 });
