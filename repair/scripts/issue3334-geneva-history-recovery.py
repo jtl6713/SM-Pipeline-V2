@@ -18,7 +18,7 @@ LEASE="tts-lease:1796573165531:2ebd9d9d5efc:5609749b8ec8579e"
 BEGIN=1796573165
 END=1796573201
 MODEL="eleven_multilingual_v2"
-IDS={"rec9kdcQwby90czsJ","recInPkrEDwPcqx9t","recLjceoc8HuTaP4u","recKYH1WyELS7bsr7","rec7jyhTd3EdJUsXY","recJuSbB0IfcJi0C2"}
+IDS=["rec7jyhTd3EdJUsXY","rec9kdcQwby90czsJ","recInPkrEDwPcqx9t","recLjceoc8HuTaP4u","recKYH1WyELS7bsr7","recJuSbB0IfcJi0C2"]
 
 def need(value, code):
     if not value: raise RuntimeError(code)
@@ -117,7 +117,7 @@ def main():
         timeline=timed_script_from_request(load_request(client,REQUEST))
         seg=(timeline or {}).get("segments") or []
         need(profile==PROFILE and script_fingerprint(voice,script)==LEASE.rsplit(":",1)[1]
-             and len(seg)==6 and {x["asset_id"] for x in seg}==IDS
+             and len(seg)==6 and [x["asset_id"] for x in seg]==IDS
              and all(x.get("voiceover_text") and not x.get("silent") for x in seg)
              and " ".join(exact_voiceover_text(timeline).split())==" ".join(script.split()),"narration_identity_changed")
         return r,c,item,profile,voice,script,timeline
@@ -242,4 +242,11 @@ if __name__=="__main__":
     except Exception as exc:
         msg=str(exc)
         print("geneva_history_recovery_failed="+(msg if re.fullmatch(r"[a-z_]+",msg) else type(exc).__name__),flush=True)
+        import traceback
+        from pathlib import Path
+        frames=traceback.extract_tb(exc.__traceback__)
+        if frames:
+            frame=frames[-1]
+            module=re.sub(r"[^a-zA-Z0-9_]","_",Path(frame.filename).stem)
+            print(f"geneva_error_location={module}_{frame.lineno}",flush=True)
         sys.exit(1)
