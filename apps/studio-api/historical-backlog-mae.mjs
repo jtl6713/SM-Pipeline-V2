@@ -22,7 +22,14 @@ const id=v=>/^rec[A-Za-z0-9]{14}$/.test(String(v||""));
 const has=v=>v!=null&&String(v).trim()!=="";
 const ms=v=>Date.parse(String(v||""));
 const deny=reason=>({ok:false,reason});
-const normalize=v=>Array.isArray(v)?v.map(normalize):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,normalize(v[k])])):v;
+// Airtable / Studio typography often rewrites ASCII ' " - into curly quotes or
+// en/em dashes after historical qualification. Treat those as the same media
+// revision so virgin Past Due tips (LA 6543) are not forever blocked.
+const foldPunct=s=>String(s)
+  .replace(/[\u2018\u2019\u201A\u201B]/g,"'")
+  .replace(/[\u201C\u201D\u201E\u201F]/g,'"')
+  .replace(/[\u2010-\u2015\u2212]/g,"-");
+const normalize=v=>Array.isArray(v)?v.map(normalize):v&&typeof v==="object"?Object.fromEntries(Object.keys(v).sort().map(k=>[k,normalize(v[k])])):typeof v==="string"?foldPunct(v):v;
 export const historicalSame=(a,b)=>JSON.stringify(normalize(a))===JSON.stringify(normalize(b));
 export const HISTORICAL_MEDIA_KEYS=Object.freeze(["id","airtable_record_id","output_number","content_profile_id","content_item_id",
  "content_item_airtable_id","platform","platform_output_type","studio_output_type","aspect_ratio","output_title","output_caption",

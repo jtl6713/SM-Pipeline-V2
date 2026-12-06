@@ -2063,3 +2063,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4038 Worker 0.10.1136: virgin tips dispatch when stale already_committed / multi-ledger mismatch (6783/3519/2885) — no arming.
 
 2026-12-06 UTC — #4038 Worker 0.10.1137 + Runner AP0: admit YouTube Longform; release initial fence on not_eligible_video_type so 2885 retries without arming.
+
+2026-12-06 UTC — #4038 Worker 0.10.1138: normalize curly quotes/dashes in historicalSame so virgin Past Due tips (LA 6543) are not forever blocked by punctuation-only caption drift vs Studio_3096_Historical_MAE_Receipt media.
