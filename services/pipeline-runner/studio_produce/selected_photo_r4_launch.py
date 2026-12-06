@@ -1,0 +1,108 @@
+"""Claim an exact versioned render before submitting; never blindly replay."""
+from __future__ import annotations
+
+from uuid import uuid4
+from render.fields import field, parse_json_field
+from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
+from studio_produce.context import load_request
+from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
+from studio_produce.selected_photo_render import KEY, request_render_identity, source_receipt, render_receipt
+
+CLAIM = "Studio_Selected_Photo_Render_Claim"
+
+
+def launch_claim(output):
+    row = output.get("_selected_photo_output_snapshot") or {}
+    bag = row.get("error_messages") or {}
+    # A malformed but nonempty claim is still a fence.
+    value = bag.get(CLAIM, field(output, CLAIM))
+    if value is None or value == "":
+        return None
+    return value
+
+
+def commit_launch(client, current, identity, *, claim_id, phase, props, response=None, render_base=""):
+    row = current.get("_selected_photo_output_snapshot")
+    if (not isinstance(row, dict) or not row.get("id")
+            or row.get("airtable_record_id") != current.get("id")
+            or source_receipt(current) != identity
+            or props.get(KEY) != identity or phase not in {"claim", "attach"}
+            or row.get("remotion_job_id")):
+        raise SelectedPhotoJobConflict("selected-photo launch exact output snapshot missing")
+    claim = launch_claim(current)
+    if phase == "claim":
+        if claim is not None:
+            raise SelectedPhotoJobConflict("selected-photo launch already claimed")
+    elif (not isinstance(claim, dict) or claim.get("claim_id") != claim_id
+          or claim.get("state") != "claimed" or claim.get("identity") != identity
+          or row.get("remotion_props") != props or render_receipt(current) != identity):
+        raise SelectedPhotoJobConflict("selected-photo launch claim changed")
+    request = load_request(client, identity["production_request_id"])
+    if request_render_identity(request) != identity:
+        raise SelectedPhotoJobConflict("selected-photo launch authority changed")
+    ctx = request.get("_selected_photo_acceptance") or {}
+    req, idea = ctx.get("request_snapshot"), ctx.get("idea_payload")
+    if (not isinstance(req, dict) or not isinstance(idea, dict)
+            or req.get("id") != (current.get("_selected_photo_lineage") or {}).get("request_uuid")):
+        raise SelectedPhotoJobConflict("selected-photo launch authority snapshot missing")
+    response = response or {}
+    job_id = response.get("jobId")
+    status_url = response.get("statusUrl")
+    if phase == "attach" and (not job_id or not status_url):
+        raise SelectedPhotoJobConflict("selected-photo provider receipt incomplete")
+    from supabase_pipeline import _rest
+    saved = _rest(client._settings, "rpc/studio_4090_selected_photo_r4_launch", "POST", {
+        "p_output_id": row["id"], "p_expected_output": row, "p_expected_request": req,
+        "p_expected_idea_payload": idea, "p_identity": identity, "p_claim_id": claim_id,
+        "p_phase": phase, "p_props": props, "p_job_id": job_id, "p_status_url": status_url,
+        "p_render_url": (response.get("renderUrl") or render_base) if phase == "attach" else None,
+    }, prefer="return=representation")
+    if not isinstance(saved, list) or len(saved) != 1 or saved[0].get("output_id") != row["id"]:
+        raise SelectedPhotoJobConflict("selected-photo atomic launch not confirmed")
+    actual = saved[0].get("committed_output") or {}
+    receipt = (actual.get("error_messages") or {}).get(CLAIM) or {}
+    if (receipt.get("claim_id") != claim_id or receipt.get("identity") != identity
+            or receipt.get("state") != ("claimed" if phase == "claim" else "attached")
+            or actual.get("remotion_props") != props
+            or (phase == "attach" and (actual.get("remotion_job_id") != job_id
+                or receipt.get("status_url") != status_url or actual.get("render_status") != "Rendering"))):
+        raise SelectedPhotoJobConflict("selected-photo atomic launch readback mismatch")
+    return actual
+
+
+def launch_versioned_render(client, remotion, current, identity, payload, render_base, *,
+                            expected_snapshot, expected_revision, preview):
+    from r4.processor import render_snapshot_error
+    from studio_produce.selected_photo_render import render_identity_error
+    claim_id = str(uuid4())
+    props = {**payload, KEY: identity}
+    def unverified(reason):
+        return {"processed": False, "reason": reason, **preview}
+    try:
+        commit_launch(client, current, identity, claim_id=claim_id, phase="claim", props=props)
+        fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, current["id"])
+        claim = launch_claim(fresh)
+        if (not isinstance(claim, dict) or claim.get("claim_id") != claim_id
+                or claim.get("state") != "claimed" or claim.get("identity") != identity
+                or (fresh.get("_selected_photo_output_snapshot") or {}).get("remotion_props") != props
+                or render_snapshot_error(expected_snapshot, expected_revision, fresh)
+                or render_identity_error(client, fresh, identity, require_saved=True)):
+            return unverified("selected_photo_launch_claim_unverified")
+    except Exception:
+        return unverified("selected_photo_launch_claim_unverified")
+    # No replay of this POST on timeout. A durable claim remains for
+    # provider-side reconciliation; no destructive compensation.
+    try:
+        response = remotion.post_render(payload)
+    except Exception:
+        return unverified("selected_photo_launch_requires_reconciliation")
+    try:
+        fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, current["id"])
+        if (render_snapshot_error(expected_snapshot, expected_revision, fresh)
+                or render_identity_error(client, fresh, identity, require_saved=True)):
+            return unverified("selected_photo_launch_requires_reconciliation")
+        commit_launch(client, fresh, identity, claim_id=claim_id, phase="attach", props=props,
+                      response=response, render_base=render_base)
+    except Exception:
+        return unverified("selected_photo_launch_requires_reconciliation")
+    return {"processed": True, **preview, "job_id": response.get("jobId")}
