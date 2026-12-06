@@ -125,3 +125,17 @@ test("queued selected-photo request remains visible and cannot be double-submitt
  ctx.syncOrdinaryIdeaModeControls({...idea,selected_vo_pending:{status:"blocked"}});
  assert.equal(ctx.$("createIdeaTimelineButton").disabled,false);
 });
+
+test("queued card uses assigned count only and shows actual retry reason and age",()=>{
+ const start=app.indexOf("  function ideaInlineWatchHtml("),end=app.indexOf("  async function toggleIdeaWatchFromRow",start);
+ const statusStart=app.indexOf("  function ideaStatusLabel("),statusEnd=app.indexOf("  function ideaIsPromoted(",statusStart);
+ const ctx={ideaIsPromoted:()=>false,ideaInlineWatchAllowed:()=>true,ideaHasProductionRequest:()=>false,ideaRowWatchInFlight:new Set(),escapeHtml:s=>s,formatStudioDateTime:s=>s};
+ vm.createContext(ctx);vm.runInContext(code+app.slice(start,end)+app.slice(statusStart,statusEnd),ctx);
+ const ids=Array.from({length:6},(_,i)=>"rec"+String(i+1).padStart(14,"0"));
+ const idea={id:"rec1",status:"Generated",candidate_media_editable:true,library_asset_ids:ids,candidate_media_watch:{enabled:true,match_ids:ids.slice(0,3)},selected_vo_pending:{status:"queued",reason:"awaiting_capacity",admission_detail:"capacity_or_circuit",queued_at:"2026-12-06T01:00:00Z",last_attempt_at:"2026-12-06T01:10:00Z"}};
+ const html=ctx.ideaInlineWatchHtml(idea);
+ assert.match(html,/6 assigned photos/);assert.doesNotMatch(html,/3 matching|Last scan|role="switch"/);assert.match(html,/suspended/);
+ assert.equal(ctx.ideaStatusLabel(idea),"Queued for production");assert.equal(ctx.ideaStatusLabel({...idea,is_on_hold:true}),"On Hold");
+ const d=ctx.selectedVoQueueDescription(idea,Date.parse("2026-12-06T01:12:00Z"));assert.match(d,/capacity or circuit restriction/);assert.match(d,/12 min queued/);assert.match(d,/Last attempt/);
+ assert.match(ctx.ideaInlineWatchHtml({...idea,selected_vo_pending:null}),/6 assigned photos/);
+});
