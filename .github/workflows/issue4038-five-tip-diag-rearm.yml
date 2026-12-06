@@ -60,10 +60,11 @@ jobs:
           $key=E 'SUPABASE_SERVICE_ROLE_KEY'
           $h=@{ apikey=$key; Authorization=('Bearer '+$key); Accept='application/json' }
           $ids=@('recSlcSX1t94sYX4t','recRl8aQLgK9vqQ2S','recKVaCmYRozKBrx9','recn2yRe9jK2pc3w9','recsq0S1FeqDP0pZb')
-          $sel='output_number,airtable_record_id,platform,platform_output_type,publish_status,output_status,review_status,render_status,publish_method,auto_publish_enabled,do_not_publish,publish_hold_reason,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,final_file_url,publish_asset_url,studio_preview_url,content_profile_airtable_id,error_messages,updated_at'
+          $sel='output_number,airtable_record_id,platform,platform_output_type,publish_status,output_status,review_status,render_status,publish_method,auto_publish_enabled,do_not_publish,publish_hold_reason,scheduled_post_date,studio_scheduled_at,published_at,platform_post_url,final_file_url,publish_asset_url,studio_preview_url,content_profile_id,error_messages,updated_at'
           $out=@()
           foreach($rid in $ids){
             $rows=Invoke-RestMethod ($url+'/rest/v1/platform_outputs?airtable_record_id=eq.'+$rid+'&select='+$sel+'&limit=1') -Headers $h -Method Get -TimeoutSec 30
+            if(@($rows).Count -ne 1){ throw 'diag_identity_'+$rid }
             $r=$rows[0]; $bag=$r.error_messages
             $keys=@(); if($bag){ $keys=@($bag.PSObject.Properties.Name | Sort-Object) }
             $remotes=@('Platform_Post_ID','Platform_Media_ID','YouTube_Video_ID','YouTube_Upload_Job_ID','IG_Story_Post_ID','IG_Story_Container_ID','Instagram_Reel_Container_ID','IG_Carousel_Published_Media_ID','IG_Carousel_Parent_Container_ID','TikTok_Draft_Publish_ID','FB_Slideshow_Meta_Video_ID')
@@ -77,17 +78,17 @@ jobs:
               publish_status=$r.publish_status; output_status=$r.output_status; review_status=$r.review_status
               render_status=$r.render_status; publish_method=$r.publish_method
               auto_publish=$r.auto_publish_enabled; dnp=$r.do_not_publish; hold=$r.publish_hold_reason
-              due=$r.scheduled_post_date; studio_at=$r.studio_scheduled_at; yt_at=$r.youtube_scheduled_publish_at
+              due=$r.scheduled_post_date; studio_at=$r.studio_scheduled_at
               published_at=$r.published_at; url=$r.platform_post_url
               final=[bool]$r.final_file_url; asset=[bool]$r.publish_asset_url; preview=[bool]$r.studio_preview_url
-              profile=$r.content_profile_airtable_id
+              profile=$r.content_profile_id
               attempt=$(if($bag){$bag.Publish_Attempt_Count}else{$null})
               dispatch_count=$(if($bag){$bag.Studio_Publish_Dispatch_Count}else{$null})
               dispatch_note=$(if($bag){$bag.Studio_Publish_Dispatch_Note}else{$null})
               err_stage=$(if($bag){$bag.Publish_Error_Stage}else{$null})
               calendar_mae=$(if($bag){$bag.Studio_Calendar_Past_Due_MAE_Receipt_v1}else{$null})
               factory=$(if($bag -and $bag.SM_Factory_Supabase_Approval_Receipt){'present'}else{'absent'})
-              bag_keys=$keys
+              bag_key_count=$keys.Count
               remotes=$remoteHits
               updated_at=$r.updated_at
             }
@@ -110,11 +111,11 @@ jobs:
             [[ "$state" == ok || "$state" == failed ]] && break
             sleep 3
           done
-          jq -r '.job.log // ""' /tmp/status.json | tail -n 120 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 120 || true
           state=$(jq -r '.job.status' /tmp/status.json)
           [[ "$state" == ok ]] || exit 3
           line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^ISSUE4038_FIVE_TIP_DIAG=' | tail -1 | sed 's/^ISSUE4038_FIVE_TIP_DIAG=//')
-          echo "$line" | jq -c '.[] | {n,type,publish_status,output_status,review_status,render_status,auto_publish,dnp,hold,due,final,asset,preview,profile,attempt,dispatch_count,dispatch_note,err_stage,factory,remotes,bag_key_count:(.bag_keys|length)}'
+          echo "$line" | jq -c '.[] | {n,type,publish_status,output_status,review_status,render_status,auto_publish,dnp,hold,due,final,asset,preview,profile,attempt,dispatch_count,dispatch_note,err_stage,factory,remotes,bag_key_count}'
       - name: Arm five tips (due now-90s + soft scrub)
         env:
           OPS_TOKEN: ${{ steps.ops.outputs.token }}
