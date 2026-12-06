@@ -356,6 +356,133 @@ function laneReady(entry, lane, dueMs, { replaceMine = false } = {}) {
   return mine.every(item => Date.parse(String(item?.scheduled_iso || "")) === dueMs);
 }
 
+/**
+ * Reservation already committed for an immediate calendar tip, but write() never
+ * ran — soft scratch / missing calendar receipt still block assessFresh.
+ * Bag-only CAS patch; never moves scheduled_post_date or calls a provider.
+ */
+async function alignCalendarPastDueAlreadyCommitted(env, entry, {
+  scheduledFor, nowMs, rest, zone, receipt, clearStaleRemotes, resetPublishStatus,
+}) {
+  const row = entry?.row;
+  if (!row || typeof rest !== "function" || !RECORD.test(String(row.airtable_record_id || ""))) {
+    return { ok: false, writes: 0 };
+  }
+  const dueMs = Date.parse(String(row.scheduled_post_date || ""));
+  const targetMs = Date.parse(String(scheduledFor || ""));
+  if (!Number.isFinite(dueMs) || !Number.isFinite(targetMs)) return { ok: false, writes: 0 };
+  // Due must already match the committed immediate reservation (± a few seconds).
+  if (Math.abs(dueMs - targetMs) > 10_000) return { ok: false, writes: 0 };
+
+  const prior = bagOf(entry)[CALENDAR_PAST_DUE_RECEIPT];
+  const priorFactory = bagOf(entry).SM_Factory_Supabase_Approval_Receipt
+    || entry?.record?.fields?.SM_Factory_Supabase_Approval_Receipt;
+  const soft = hasSoftScratchLocal(entry);
+  const receiptAligned = prior?.state === "committed"
+    && Date.parse(String(prior.scheduled_for || "")) === dueMs
+    && prior.output_record_id === row.airtable_record_id;
+  const factoryAligned = !(priorFactory && typeof priorFactory === "object")
+    || Date.parse(String(priorFactory.scheduled_for || "")) === dueMs;
+  if (receiptAligned && factoryAligned && !soft) return { ok: true, writes: 0 };
+
+  const bag = {
+    ...bagOf(entry),
+    [CALENDAR_PAST_DUE_RECEIPT]: {
+      ...receipt,
+      state: "committed",
+      scheduled_for: scheduledFor,
+      time_zone: zone,
+      planned_at: new Date(nowMs).toISOString(),
+      soft_aligned_after_already_committed: true,
+    },
+    Studio_Publish_Dispatch_Note: "",
+    Studio_Publish_Dispatch_Count: 0,
+    Studio_Publish_Dispatch_At: "",
+    ...(priorFactory && typeof priorFactory === "object"
+      ? {
+        SM_Factory_Supabase_Approval_Receipt: {
+          ...priorFactory,
+          scheduled_for: scheduledFor,
+          scheduled_timezone: zone,
+          scheduled: true,
+        },
+      }
+      : {}),
+    ...(clearStaleRemotes ? {
+      Platform_Media_ID: "",
+      Publish_Error_Stage: "",
+      Publish_Error_Message: "",
+      Publish_Attempt_Count: 0,
+      FB_Photo_IDs_JSON: "",
+      FB_Photo_Count: 0,
+      FB_Last_Checked_At: "",
+      FB_Slideshow_Attempt_Count: 0,
+      FB_Slideshow_Error_Message: "",
+      ...(row.platform_output_type === "Facebook Reel"
+        && !present(bagOf(entry).FB_Slideshow_Meta_Video_ID)
+        && !present(entry?.record?.fields?.FB_Slideshow_Meta_Video_ID)
+        ? { FB_Slideshow_Status: "Ready to Render" } : {}),
+      IG_Story_Container_ID: "",
+      IG_Story_Post_ID: "",
+      IG_Story_Status: "",
+      IG_Story_Attempt_Count: 0,
+      IG_Story_Last_Attempt_At: "",
+      IG_Story_Response_JSON: "",
+      IG_Story_Locked_At: "",
+      IG_Story_Locked_By: "",
+      IG_Carousel_Error_Stage: "",
+      IG_Carousel_Error_Message: "",
+      Publish_Locked_By: "",
+      Publish_Locked_At: "",
+    } : {}),
+  };
+  const galleryImmediate = GALLERY_TYPES.has(String(row.platform_output_type || ""));
+  const body = {
+    updated_at: new Date().toISOString(),
+    error_messages: bag,
+    ...(resetPublishStatus
+      ? { publish_status: galleryImmediate ? "Ready to Publish" : "Ready to Schedule" }
+      : {}),
+  };
+  const selector = "platform_outputs?id=eq." + encodeURIComponent(row.id)
+    + "&airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
+    + "&updated_at=eq." + encodeURIComponent(row.updated_at)
+    + "&scheduled_post_date=eq." + encodeURIComponent(row.scheduled_post_date)
+    + "&published_at=is.null&platform_post_url=is.null&do_not_publish=eq.false"
+    + "&auto_publish_enabled=eq.true&publish_method=eq.Automated"
+    + "&review_status=eq.Approved&output_status=eq.Approved%20for%20Publishing"
+    + "&publish_hold_set_at=is.null&test_run_id=is.null";
+  try {
+    const updated = await rest(selector, {
+      method: "PATCH", body, headers: { Prefer: "return=representation" },
+    });
+    if (!Array.isArray(updated) || updated.length !== 1) return { ok: false, writes: 0 };
+    return { ok: true, writes: 1 };
+  } catch {
+    return { ok: false, writes: 0 };
+  }
+}
+
+function hasSoftScratchLocal(entry) {
+  const fields = entry?.record?.fields || {};
+  const bag = bagOf(entry);
+  const softKeys = [
+    "Publish_Error_Stage", "Publish_Error_Message",
+    "IG_Story_Status", "IG_Story_Response_JSON",
+    "IG_Story_Locked_By", "IG_Story_Locked_At",
+    "IG_Story_Attempt_Count", "IG_Story_Last_Attempt_At", "IG_Story_Container_ID", "IG_Story_Post_ID",
+    "IG_Carousel_Error_Stage", "IG_Carousel_Error_Message",
+    "Publish_Locked_By", "Publish_Locked_At",
+    "FB_Last_Checked_At", "FB_Slideshow_Attempt_Count", "FB_Slideshow_Error_Message",
+    "Platform_Media_ID",
+    "Studio_Publish_Dispatch_Note", "Studio_Publish_Dispatch_At",
+  ];
+  if (softKeys.some((name) => present(fields[name]) || present(bag[name]))) return true;
+  if (Number(fields.Publish_Attempt_Count ?? bag.Publish_Attempt_Count ?? 0) > 0) return true;
+  if (Number(fields.Studio_Publish_Dispatch_Count ?? bag.Studio_Publish_Dispatch_Count ?? 0) > 0) return true;
+  return false;
+}
+
 async function bookNextSlot(env, entry, lane, {
   nowMs, rest, atomic, timeZone, dueMs, operationId, clearHold, approval,
   clearSoftScratch = false,
@@ -742,7 +869,25 @@ async function bookNextSlot(env, entry, lane, {
       if (immediatePublish
         ? (Number.isFinite(iso) && iso <= nowMs && iso >= nowMs - CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS - 5000)
         : iso > nowMs) {
-        return { ok: true, scheduled_for: new Date(iso).toISOString(), provider_calls: 0, writes: 0, already_committed: true };
+        const scheduledFor = new Date(iso).toISOString();
+        // Reservation noop used to skip write() entirely — soft scratch and the
+        // calendar/Factory align receipts never landed, so assessFresh stayed
+        // blocked and attempt=0 forever. Patch bag-only when still dirty.
+        if (proof.kind === "calendar_allowlisted" && immediatePublish) {
+          const aligned = await alignCalendarPastDueAlreadyCommitted(env, entry, {
+            scheduledFor, nowMs, rest, zone, receipt, clearStaleRemotes, resetPublishStatus,
+          });
+          if (aligned?.ok && Number(aligned.writes || 0) > 0) {
+            // Keep already_committed so scheduleMissMoved is false and the
+            // virgin/immediate path can continue to fence/dispatch same tick
+            // (due did not move — only bag/receipt soft-align).
+            return {
+              ok: true, scheduled_for: scheduledFor, provider_calls: 0, writes: aligned.writes,
+              kind: "calendar_past_due_allowlist", soft_aligned: true, already_committed: true,
+            };
+          }
+        }
+        return { ok: true, scheduled_for: scheduledFor, provider_calls: 0, writes: 0, already_committed: true };
       }
       return { ok: false, reason: "reservation_commit_unverified", provider_calls: 0, writes: 0 };
     }

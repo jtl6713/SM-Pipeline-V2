@@ -1489,7 +1489,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1131-past-due-dispatch-noop",
+          version: "0.10.1132-past-due-guarded-carousel",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4936,6 +4936,24 @@ export default {
           ctx.waitUntil(runStagedFreshVideoPublish(env)
             .then(result=>console.info("3159 staged fresh video",JSON.stringify(result)))
             .catch(()=>console.warn("3159 staged fresh video unavailable; no replay")));
+        }
+        // #4038: AP0C–AP5C lived only on the legacy light/heavy branch, which the
+        // guarded scheduler return never reaches. Chicago 1076-class carousels
+        // stayed Ready for Asset Prep forever while video tips used fresh-video.
+        if (!windowsOutageState().active && !recoverySupabaseCircuitOpen()
+            && studioWriteSource(env) === "supabase") {
+          ctx.waitUntil(studioReconcileInstagramCarousels(env, { limit: 1 })
+            .then((results) => console.info("3159 guarded carousel reconcile", JSON.stringify({
+              checked: results.length,
+              by_stage: results.reduce((acc, row) => {
+                const key = row.stage || "unknown";
+                acc[key] = (acc[key] || 0) + 1;
+                return acc;
+              }, {}),
+              results,
+            })))
+            .catch((error) => console.warn("3159 guarded carousel reconcile failed",
+              String(error?.message || error))));
         }
         ctx.waitUntil(factoryBatchCronResume(env, ctx).catch(error => console.warn("3159 staged Factory recovery deferred", String(error?.message || error))));
         // Stage 3B: one independently fenced native-gallery active at a time.
