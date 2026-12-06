@@ -1833,6 +1833,27 @@ export function item4FinishedMasterPlayUrl(master, requestRecord) {
 }
 /*__STUDIO_WORKER_END:item4FinishedMasterPlayUrl__*/
 
+/** Finished-video CDN objects are keyed with `.mp4`; older stamps omitted the suffix. */
+export function item4NormalizeFinishedPlayUrl(url) {
+  const href = String(url || "").trim();
+  if (!href) return "";
+  if (/\.mp4(?:$|\?)/i.test(href)) return href.replace(/\?.*$/, "");
+  if (!href.startsWith("https://media.chicagoshining.com/")) return href;
+  const path = href.slice("https://media.chicagoshining.com/".length).replace(/\?.*$/, "");
+  if (path.startsWith("studio/previews/finished-video/") || path.startsWith("publish/")) {
+    return `https://media.chicagoshining.com/${path}.mp4`;
+  }
+  return href;
+}
+/*__STUDIO_WORKER_END:item4NormalizeFinishedPlayUrl__*/
+
+export function item4FinishedPlayUrlEquivalent(left, right) {
+  const a = item4NormalizeFinishedPlayUrl(left);
+  const b = item4NormalizeFinishedPlayUrl(right);
+  return Boolean(a) && a === b;
+}
+/*__STUDIO_WORKER_END:item4FinishedPlayUrlEquivalent__*/
+
 export function item4UrlIsPublicPlayableVideo(url) {
   const href = String(url || "").trim();
   if (!href.startsWith("https://media.chicagoshining.com/")) return false;
@@ -11441,7 +11462,7 @@ export async function azEnsurePublicFinalFiles(env, requestId, options = {}) {
   const masters = item4AssetManifest(requestRecord);
   const video = masters.find((asset) => item4LooksLikeVideoAsset(asset)) || masters[0];
   if (!video) return { waiting: "assets", reason: "no_master" };
-  let publicUrl = item4FinishedMasterPlayUrl(video, requestRecord);
+  let publicUrl = item4NormalizeFinishedPlayUrl(item4FinishedMasterPlayUrl(video, requestRecord));
   if (!item4UrlIsPublicPublishCdn(publicUrl)) {
     // Avoid staging a huge master inside the kick path — produce job / continuation owns that.
     try { await enqueueStudioProductionJob(env, requestId); } catch {}
@@ -11455,6 +11476,7 @@ export async function azEnsurePublicFinalFiles(env, requestId, options = {}) {
   let remaining = 0;
   for (const row of mains) {
     // Never rewrite a destination after an approval or provider attempt.
+    // Equivalent extensionless CDN stamps still count as the same original master.
     const review = String(f(row, "Review_Status") || "").trim();
     const status = String(f(row, "Output_Status") || "").trim();
     const publishStatus = String(f(row, "Publish_Status") || "").trim();
@@ -11463,6 +11485,8 @@ export async function azEnsurePublicFinalFiles(env, requestId, options = {}) {
     const finalUrl = String(f(row, "Final_File_URL") || "").trim();
     const preview = String(f(row, "Studio_Preview_URL") || "").trim();
     const publish = String(f(row, "Publish_Asset_URL") || "").trim();
+    // Unpublished rows still get the canonical `.mp4` stamp even when an older
+    // extensionless pointer names the same object. Published siblings are skipped above.
     if (
       item4UrlIsPublicPublishCdn(finalUrl)
       && finalUrl === publicUrl
@@ -11651,9 +11675,12 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       && ["Approved for Publishing", "Published"].includes(String(f(row, "Output_Status") || "").trim());
     const source = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
     const sharedMasterUrl = source && item4FinishedMasterPlayUrl(source, requestRecord);
-    if (!item4UrlIsPublicPublishCdn(sharedMasterUrl) || outputs.some(row =>
-      String(f(row, "Final_File_URL") || "").trim() !== sharedMasterUrl
-      || String(f(row, "Publish_Asset_URL") || "").trim() !== sharedMasterUrl
+    const canonicalMasterUrl = item4NormalizeFinishedPlayUrl(sharedMasterUrl);
+    // Published siblings may keep the older extensionless stamp. Treat that as
+    // the same original master; never force a provider rewrite to pass preflight.
+    if (!item4UrlIsPublicPublishCdn(canonicalMasterUrl) || outputs.some(row =>
+      !item4FinishedPlayUrlEquivalent(f(row, "Final_File_URL"), canonicalMasterUrl)
+      || !item4FinishedPlayUrlEquivalent(f(row, "Publish_Asset_URL"), canonicalMasterUrl)
       || String(f(row, "Composition_ID") || "").trim()
       || String(f(row, "Remotion_Job_ID") || "").trim())) {
       return { waiting: "publish_now_preflight", reason: "shared_original_master_not_verified", production_request_id: requestId };

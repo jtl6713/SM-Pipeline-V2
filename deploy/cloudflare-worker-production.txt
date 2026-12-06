@@ -2127,3 +2127,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-06 UTC — #4090 #2470 selected-photo Ready handoff preserves exact immutable revision and narration directives; no publication or approval side effects.
 
 2026-12-06 UTC — #4208 guarded Publish Now preflight first, exact bounded canonical parent inventory, repair media only when needed, no repeated complete-group media scans before approval. Preserve published sibling, original source and staged release/owner authorization. Protected current-main deployment and exact C2349 provider acceptance required.
+
+2026-12-06 UTC — #4208/#3334 Worker 0.10.1165: treat extensionless finished-video CDN stamps as the same original .mp4 master so a published sibling cannot deadlock Publish Now; Geneva quiet-retry history selection for paid narration recovery. Protected deploy + exact C2349 provider receipts and Geneva Factory readiness required.
