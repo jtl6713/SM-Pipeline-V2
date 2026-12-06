@@ -1,13 +1,7 @@
 # One-shot: after Worker 0.10.1126 virgin-priority deploy, arm LA 6783+6543 and poll SoR.
 name: Issue 4038 LA arm+poll after 1126
 on:
-  workflow_run:
-    workflows: ["Deploy Studio API Worker Production"]
-    types: [completed]
   # Self-fire when this file lands on main (covers the race if deploy already finished).
-  push:
-    branches: [main]
-    paths: ['.github/workflows/issue4038-la-arm-poll-after-1126.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,12 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   arm-wait-poll:
-    if: >
-      github.event_name == 'workflow_dispatch' ||
-      github.event_name == 'push' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       (contains(github.event.workflow_run.head_commit.message, 'virgin-past-due-priority')
-        || contains(github.event.workflow_run.head_commit.message, 'virgin-empty-stamp')))
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:

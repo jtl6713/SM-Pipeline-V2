@@ -27,10 +27,24 @@ test("an ambiguous prior dispatch is verification work, never another upload", (
     assert.equal(check(row).reason, "previous_attempt_requires_provider_reconciliation");
   }
   for (const key of ["Last_Publish_Attempt_At", "Publish_Started_At", "Studio_Publish_Dispatch_At",
-    "Platform_Media_ID", "IG_Story_Container_ID", "Platform_Post_ID", "YouTube_Video_ID"]) {
+    "Platform_Media_ID", "Platform_Post_ID", "Instagram_Reel_Container_ID"]) {
     const row = fresh(); row.fields[key] = "prior-identity-or-time";
     assert.equal(check(row).reason, "prior_provider_or_dispatch_identity");
   }
+  // Owning-type remotes still block; cross-platform leftovers do not.
+  const story = fresh();
+  story.fields.Platform_Output_Type = "Instagram Story";
+  story.fields.IG_Story_Container_ID = "prior-container";
+  assert.equal(check(story).reason, "prior_provider_or_dispatch_identity");
+  const yt = fresh();
+  yt.fields.Platform = "YouTube";
+  yt.fields.Platform_Output_Type = "YouTube Short";
+  yt.fields.YouTube_Video_ID = "prior-video";
+  assert.equal(check(yt).reason, "prior_provider_or_dispatch_identity");
+  const contaminated = fresh();
+  contaminated.fields.IG_Story_Container_ID = "leftover";
+  contaminated.fields.YouTube_Video_ID = "leftover";
+  assert.deepEqual(check(contaminated), { eligible: true, reason: "fresh_approved_due_unattempted" });
 });
 test("never override retry prohibition, cooldown or active lock", () => {
   let row = fresh(); row.fields.Publish_Retry_Eligible = false;
@@ -86,12 +100,19 @@ test("#4038 cross-platform soft stage keys do not block a healthy Reel/Short", (
   yt.fields.IG_Story_Status = "Publishing";
   yt.fields.FB_Slideshow_Status = "Video Ready";
   yt.fields.IG_Carousel_Status = "Children Ready";
+  yt.fields.IG_Story_Attempt_Count = 3;
+  yt.fields.FB_Slideshow_Attempt_Count = 2;
+  yt.fields.IG_Story_Response_JSON = { error: "stale" };
+  yt.fields.FB_Slideshow_Response_JSON = { error: "stale" };
+  yt.fields.IG_Carousel_Parent_Container_ID = "leftover";
   assert.deepEqual(check(yt), { eligible: true, reason: "fresh_approved_due_unattempted" });
   const reel = fresh();
   reel.fields.Platform = "Facebook";
   reel.fields.Platform_Output_Type = "Facebook Reel";
   reel.fields.IG_Story_Status = "Publishing";
   reel.fields.FB_Slideshow_Status = "Ready to Render";
+  reel.fields.IG_Story_Attempt_Count = 1;
+  reel.fields.YouTube_Response_JSON = { error: "stale" };
   assert.deepEqual(check(reel), { eligible: true, reason: "fresh_approved_due_unattempted" });
 });
 
@@ -139,7 +160,7 @@ test("synthetic historical hold requires exact immutable timestamp/slot identity
     ["Publish_Started_At", "2026-11-18T10:31:00Z"],
     ["Last_Publish_Attempt_At", "2026-11-18T10:31:00Z"],
     ["Platform_Post_ID", "123_456"],
-    ["IG_Story_Container_ID", "123456789"],
+    ["Instagram_Reel_Container_ID", "123456789"],
     ["Platform_Media_ID", "123456789"],
     ["Do_Not_Publish", true],
     ["Publish_Status", "Failed"],
@@ -166,46 +187,94 @@ test("historical single hold proof never overrides a 2099 cooldown or an active 
 });
 
 test("#3096 provider-specific prior operations cannot be admitted as first create with zero general counters",()=>{
- for(const key of ["IG_Story_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count",
-     "TikTok_Draft_Poll_Attempt_Count"]){
-  for(const value of [1,"1","invalid"]){
-   const row=fresh();row.fields[key]=value;
-   assert.equal(check(row).reason,"previous_attempt_requires_provider_reconciliation",key);
-  }
+ // Owning-type attempts block; foreign-type leftovers on an IG Reel do not.
+ for(const value of [1,"1","invalid"]){
+  const story=fresh();
+  story.fields.Platform_Output_Type="Instagram Story";
+  story.fields.IG_Story_Attempt_Count=value;
+  assert.equal(check(story).reason,"previous_attempt_requires_provider_reconciliation",value);
  }
- for(const [key,value] of [["IG_Story_Last_Attempt_At","2026-11-20T17:00:00Z"],
-   ["YouTube_Upload_Job_ID","existing-job"],
+ const carousel=fresh();
+ carousel.fields.Platform_Output_Type="Instagram Carousel";
+ carousel.fields.Image_Count=4;carousel.fields.Assets_Ready_Count=4;
+ carousel.fields.IG_Carousel_Status="Ready for Asset Prep";
+ carousel.fields.IG_Carousel_Parent_Poll_Attempt_Count=1;
+ assert.equal(check(carousel).reason,"previous_attempt_requires_provider_reconciliation");
+ const tiktok=fresh();
+ tiktok.fields.Platform="TikTok";tiktok.fields.Platform_Output_Type="TikTok Video";
+ tiktok.fields.TikTok_Draft_Poll_Attempt_Count=1;
+ assert.equal(check(tiktok).reason,"previous_attempt_requires_provider_reconciliation");
+ // Cross-platform leftovers on a Reel are ignored.
+ for(const key of ["IG_Story_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count",
+     "TikTok_Draft_Poll_Attempt_Count","FB_Slideshow_Attempt_Count"]){
+  const row=fresh();row.fields[key]=1;
+  assert.deepEqual(check(row),{eligible:true,reason:"fresh_approved_due_unattempted"},key);
+ }
+ for(const [key,value] of [
    ["Platform_Publish_Response",{id:"previous-operation"}],
    ["Platform_Publish_Response_JSON",'{"id":"previous-operation"}']]){
   const row=fresh();row.fields[key]=value;
   assert.equal(check(row).reason,"prior_provider_or_dispatch_identity",key);
  }
+ const storyStamp=fresh();
+ storyStamp.fields.Platform_Output_Type="Instagram Story";
+ storyStamp.fields.IG_Story_Last_Attempt_At="2026-11-20T17:00:00Z";
+ assert.equal(check(storyStamp).reason,"prior_provider_or_dispatch_identity");
+ const ytJob=fresh();
+ ytJob.fields.Platform="YouTube";ytJob.fields.Platform_Output_Type="YouTube Short";
+ ytJob.fields.YouTube_Upload_Job_ID="existing-job";
+ assert.equal(check(ytJob).reason,"prior_provider_or_dispatch_identity");
  const row=fresh();row.fields.Platform_Publish_Response_JSON="{}";
  row.fields.IG_Story_Attempt_Count=0;
  assert.equal(check(row).eligible,true);
 });
 test("#3096 historical early-hold proof does not supersede native provider evidence",()=>{
  const row=reconciledEarlyHold();
+ // reconciledEarlyHold is an Instagram Reel — Story attempt leftovers are soft.
  row.fields.IG_Story_Attempt_Count=1;
- assert.equal(check(row).eligible,false);
- delete row.fields.IG_Story_Attempt_Count;
+ assert.equal(check(row).eligible,true);
  row.fields.Platform_Publish_Response_JSON='{"id":"prior"}';
  assert.equal(check(row).eligible,false);
 });
 
 
 test("#3096 native provider response survives reset general counters and forbids first create",()=>{
+ const typed=[
+  ["Facebook Reel","FB_Slideshow_Response_JSON"],
+  ["Instagram Story","IG_Story_Response_JSON"],
+  ["Instagram Carousel","IG_Carousel_Parent_Response_JSON"],
+  ["Instagram Carousel","IG_Carousel_Publish_Response_JSON"],
+  ["TikTok Video","TikTok_Draft_Response_JSON"],
+  ["YouTube Short","YouTube_Response_JSON"],
+ ];
+ for(const [type,key] of typed){
+  const row=fresh();
+  if(type.startsWith("Facebook")){row.fields.Platform="Facebook";row.fields.FB_Slideshow_Status="Ready to Render";}
+  if(type.startsWith("TikTok"))row.fields.Platform="TikTok";
+  if(type.startsWith("YouTube"))row.fields.Platform="YouTube";
+  row.fields.Platform_Output_Type=type;
+  if(type==="Instagram Carousel"){row.fields.Image_Count=4;row.fields.Assets_Ready_Count=4;row.fields.IG_Carousel_Status="Ready for Asset Prep";}
+  row.fields[key]="{'error': {'message': 'Error validating access token'}}";
+  assert.equal(check(row).reason,"prior_provider_or_dispatch_identity",key);
+ }
+ // Foreign response JSON on an IG Reel must not block.
  for(const key of ["FB_Slideshow_Response_JSON","IG_Story_Response_JSON","IG_Carousel_Parent_Response_JSON",
   "IG_Carousel_Publish_Response_JSON","TikTok_Draft_Response_JSON","YouTube_Response_JSON"]){
-  for(const row of [fresh(),reconciledEarlyHold()]){
-   row.fields[key]="{'error': {'message': 'Error validating access token'}}";
-   assert.equal(check(row).reason,"prior_provider_or_dispatch_identity",key);
-  }
+  const row=fresh();
+  row.fields[key]="{'error': {'message': 'Error validating access token'}}";
+  assert.deepEqual(check(row),{eligible:true,reason:"fresh_approved_due_unattempted"},key);
  }
- for(const key of ["FB_Slideshow_Attempt_Count","IG_Carousel_Publish_Attempt_Count"]){
-  const row=fresh();row.fields[key]=1;
-  assert.equal(check(row).reason,"previous_attempt_requires_provider_reconciliation",key);
- }
+ const fbAttempt=fresh();
+ fbAttempt.fields.Platform="Facebook";fbAttempt.fields.Platform_Output_Type="Facebook Reel";
+ fbAttempt.fields.FB_Slideshow_Status="Ready to Render";
+ fbAttempt.fields.FB_Slideshow_Attempt_Count=1;
+ assert.equal(check(fbAttempt).reason,"previous_attempt_requires_provider_reconciliation");
+ const carAttempt=fresh();
+ carAttempt.fields.Platform_Output_Type="Instagram Carousel";
+ carAttempt.fields.Image_Count=4;carAttempt.fields.Assets_Ready_Count=4;
+ carAttempt.fields.IG_Carousel_Status="Ready for Asset Prep";
+ carAttempt.fields.IG_Carousel_Publish_Attempt_Count=1;
+ assert.equal(check(carAttempt).reason,"previous_attempt_requires_provider_reconciliation");
  const row=fresh();row.fields.FB_Slideshow_Response_JSON="{}";
  assert.equal(check(row).eligible,true);
 });
@@ -239,7 +308,7 @@ test("#3096 MAE plan fails closed on incomplete occupancy, receipt or prior prov
   const options={nowMs,timeZone:"America/New_York",horizonDays:30,laneOccupiedMs:[],platformOccupiedMs:[],occupancyComplete:true};
   assert.equal(planAuditedEarlyHoldMaeReschedule(original(),{...options,occupancyComplete:false}).ok,false);
   assert.equal(planAuditedEarlyHoldMaeReschedule(original(),{...options,timeZone:"bad-zone"}).ok,false);
-  for (const key of ["Platform_Post_ID","YouTube_Upload_Job_ID","Publish_Locked_By","IG_Story_Last_Attempt_At"]) {
+  for (const key of ["Platform_Post_ID","Instagram_Reel_Container_ID","Publish_Locked_By","Last_Publish_Attempt_At"]) {
     const row=original();row.fields[key]="existing";
     assert.equal(planAuditedEarlyHoldMaeReschedule(row,options).ok,false,key);
   }

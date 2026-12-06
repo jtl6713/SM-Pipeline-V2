@@ -146,11 +146,20 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   if (!Number.isFinite(dispatchCount) || !Number.isFinite(providerAttempts) ||
       (!historicalRecovered && !auditedYt0 && (providerAttempts !== 0 || (dispatchCount !== 0 && !auditedEarlyHold))))
     return block("previous_attempt_requires_provider_reconciliation");
-  // #3096: provider-specific attempts and receipts can outlive the general
-  // dispatch count (or an old schedule revision). These are continuation/
-  // reconciliation evidence, not permission for a fresh external create.
-  for (const name of ["IG_Story_Attempt_Count","IG_Carousel_Parent_Poll_Attempt_Count",
-    "TikTok_Draft_Poll_Attempt_Count","FB_Slideshow_Attempt_Count","IG_Carousel_Publish_Attempt_Count"]) {
+  const platform = str(read("Platform", "platform"));
+  const outputType = str(read("Platform_Output_Type", "platform_output_type"));
+  // #3096 / #4038: provider-specific attempts and receipts are continuation
+  // evidence ONLY for the owning output type. Cross-platform bag leftovers
+  // (IG_Story_* on a YouTube Short, FB_Slideshow on a Story, carousel JSON on
+  // a Reel) must not park healthy Past Due tips at attempt=0 forever.
+  const attemptNames = [];
+  if (outputType === "Instagram Story") attemptNames.push("IG_Story_Attempt_Count");
+  if (outputType === "Instagram Carousel") {
+    attemptNames.push("IG_Carousel_Parent_Poll_Attempt_Count", "IG_Carousel_Publish_Attempt_Count");
+  }
+  if (platform === "TikTok") attemptNames.push("TikTok_Draft_Poll_Attempt_Count");
+  if (outputType === "Facebook Reel") attemptNames.push("FB_Slideshow_Attempt_Count");
+  for (const name of attemptNames) {
     const raw=read(name,name.toLowerCase());
     if (!historicalRecovered && present(raw) && (!Number.isFinite(Number(raw)) || Number(raw)!==0))
       return block("previous_attempt_requires_provider_reconciliation");
@@ -160,20 +169,31 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
     if(typeof v==="object") return Object.keys(v).length>0;
     return !["","null","{}","[]"].includes(str(v));
   };
-  if(responsePresent(read("Platform_Publish_Response","platform_publish_response"))
-    || responsePresent(read("Platform_Publish_Response_JSON","platform_publish_response_json"))
-    || ["FB_Slideshow_Response_JSON","IG_Story_Response_JSON","IG_Carousel_Parent_Response_JSON",
-      "IG_Carousel_Publish_Response_JSON","TikTok_Draft_Response_JSON","YouTube_Response_JSON"]
-      .some(name=>!(auditedYt0&&name==="YouTube_Response_JSON")&&responsePresent(read(name,name.toLowerCase()))))
+  const responseNames = ["Platform_Publish_Response","Platform_Publish_Response_JSON"];
+  if (outputType === "Facebook Reel") responseNames.push("FB_Slideshow_Response_JSON");
+  if (outputType === "Instagram Story") responseNames.push("IG_Story_Response_JSON");
+  if (outputType === "Instagram Carousel") {
+    responseNames.push("IG_Carousel_Parent_Response_JSON", "IG_Carousel_Publish_Response_JSON");
+  }
+  if (platform === "TikTok") responseNames.push("TikTok_Draft_Response_JSON");
+  if (platform === "YouTube" && !(auditedYt0)) responseNames.push("YouTube_Response_JSON");
+  if (responseNames.some(name => responsePresent(read(name, name.toLowerCase()))))
     return block("prior_provider_or_dispatch_identity");
-  for (const name of [
+  const identityNames = [
     "Studio_Publish_Dispatch_At", "Publish_Started_At", "Last_Publish_Attempt_At",
-    "IG_Story_Last_Attempt_At","YouTube_Upload_Job_ID",
-    "Platform_Post_ID", "Platform_Media_ID", "YouTube_Video_ID", "IG_Story_Container_ID",
-    "IG_Story_Post_ID", "Instagram_Reel_Container_ID",
-    "IG_Carousel_Parent_Container_ID", "IG_Carousel_Published_Media_ID",
-    "FB_Slideshow_Meta_Video_ID", "TikTok_Draft_Publish_ID",
-  ]) {
+    "Platform_Post_ID", "Platform_Media_ID",
+  ];
+  if (platform === "YouTube") identityNames.push("YouTube_Upload_Job_ID", "YouTube_Video_ID");
+  if (outputType === "Instagram Story") {
+    identityNames.push("IG_Story_Last_Attempt_At", "IG_Story_Container_ID", "IG_Story_Post_ID");
+  }
+  if (outputType === "Instagram Reel") identityNames.push("Instagram_Reel_Container_ID");
+  if (outputType === "Instagram Carousel") {
+    identityNames.push("IG_Carousel_Parent_Container_ID", "IG_Carousel_Published_Media_ID");
+  }
+  if (outputType === "Facebook Reel") identityNames.push("FB_Slideshow_Meta_Video_ID");
+  if (platform === "TikTok") identityNames.push("TikTok_Draft_Publish_ID");
+  for (const name of identityNames) {
     if(historicalRecovered&&["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At","IG_Story_Last_Attempt_At"].includes(name))continue;
     if (name === "Studio_Publish_Dispatch_At" && auditedEarlyHold) continue;
     if (auditedYt0 && ["Studio_Publish_Dispatch_At","Publish_Started_At","Last_Publish_Attempt_At"].includes(name)) continue;
@@ -188,8 +208,6 @@ function assess(row, nowMs, planningOriginalHold, originalFutureHoldCutoff=null,
   const lockAt = time(read("Publish_Locked_At", "publish_locked_at"));
   if (present(lockBy) && (lockAt === null || nowMs - lockAt < 15 * 60000)) return block("active_publish_lock");
 
-  const platform = str(read("Platform", "platform"));
-  const outputType = str(read("Platform_Output_Type", "platform_output_type"));
   const dueAt = time(read("Scheduled_Post_Date", "scheduled_post_date"));
   if (dueAt === null) return block("schedule_required");
   if (dueAt > nowMs + (platform === "TikTok" ? 15 * 60000 : 0) && !(allowTikTokCatchup===true&&historicalRecovered&&historicalTikTokCatchupScope(row,nowMs))) return block("future_schedule");

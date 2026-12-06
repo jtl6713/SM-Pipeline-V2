@@ -1,9 +1,6 @@
 # #4038: dump gate/SoR fields for the five Past Due tips, re-arm due≈now-90s, wait for Worker ticks, poll.
 name: Issue 4038 five-tip diag+rearm
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/issue4038-five-tip-diag-rearm.yml']
   workflow_dispatch:
 permissions:
   contents: read
