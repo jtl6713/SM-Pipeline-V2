@@ -20,8 +20,10 @@ test("#2340 / #4038 carousel reconcile runs on guarded minute path (legacy light
   assert.match(worker.slice(Math.max(0, index - 200), index + 160),
     /studioWriteSource\(env\) === "supabase"[\s\S]*ctx\.waitUntil\(studioReconcileInstagramCarousels\(env, \{ limit: 2 \}\)/);
   assert.match(worker, /3159 guarded facebook photo reconcile/);
+  assert.match(worker, /3159 guarded youtube publish reconcile/);
   assert.match(worker, /3159 guarded FBS4 existing-video/);
   assert.match(worker, /studioReconcileFacebookPhotos\(env, \{ limit: 2 \}\)/);
+  assert.match(worker, /studioReconcileYoutubePublishes\(env, \{ limit: 2 \}\)/);
   assert.match(worker, /studioReconcileFacebookReelFinalizes\(env, \{ limit: 3 \}\)/);
   assert.doesNotMatch(worker.slice(Math.max(0, index - 210), index + 420), /fetch\(|graph\.facebook\.com|publishNow|media_publish/,
     "carousel owner only invokes existing Python stage preflights; never direct Graph create");

@@ -169,7 +169,11 @@ test("light ticks run bounded existing-ID continuation; heavy owns mutating plat
   const fns01 = fs.readFileSync(path.join(here, "worker-functions-01.mjs"), "utf8");
   assert.match(fns01, /export function airtableDataWaitMs/);
   assert.match(beforeHeavy, /ctx\.waitUntil\(studioReconcilePublishingInstagramReels\(env, \{ limit: 1 \}\)/);
-  assert.doesNotMatch(beforeHeavy, /studioReconcileYoutubePublishes/);
+  // #4038: YouTube YT1+ continuation is intentional on the guarded minute path
+  // (2885). Legacy light-only body before the heavy gate still must not storm it.
+  const guardedReturn = beforeHeavy.indexOf("\n      return;\n    }\n    // #2853");
+  const lightOnly = guardedReturn > 0 ? beforeHeavy.slice(guardedReturn) : beforeHeavy;
+  assert.doesNotMatch(lightOnly, /studioReconcileYoutubePublishes/);
   assert.doesNotMatch(beforeHeavy, /studioHealFailedStatuses/);
   // Supabase-only analytics may run independently before Factory/Airtable
   // maintenance. This is read-only against providers and does not publish.

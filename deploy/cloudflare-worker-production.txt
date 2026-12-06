@@ -2075,3 +2075,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 
 2026-12-06 UTC — #4038 Worker 0.10.1141: skip YouTube private-source heal when Publish_Asset_URL is already public CDN (2885 heal-miss); scrub heal-miss RESCUE_SKIP leftovers like not_eligible.
 2026-12-06 UTC — #4090 protected Worker release of merged #4105 ca7ef507998f65750947cfb576aeebf0f7ff55fe and #4108 884e3dd1d2beb5f7ca05483af43b657d25731acb. 28 and 7 retrieved exact-head workflows respectively successful. Activate bounded canonical recovery, due-only discovery, preserved preparation receipts, technical exhaustion, stale-outcome fence and 102-case QA catalog. Preserve #4106 and all current release markers; verify protected runtime, active source, binding and QA catalog. No live fixture acceptance, new queue, publishing or Geneva-specific mutation.
+
+2026-12-06 UTC — #4038 Worker 0.10.1142: guarded YouTube YT1+ reconcile + Supabase desk scans for ytp1/FB0/AP0C blank (2885/10944/11045/10906).
