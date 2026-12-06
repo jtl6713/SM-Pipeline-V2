@@ -133,6 +133,42 @@ def persist_snapshot(path,data,confirm):
             handle.write(raw); handle.flush(); os.fsync(handle.fileno())
     need(load(path)==data,"archive_readback_mismatch")
 
+def self_test():
+    import tempfile
+    import copy
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp).resolve()/"terminal-status-handoff-v1.json"
+        def fixture(ids):
+            return {"schema":1,"jobs":[{"jobId":i,"status":"completed"} for i in ids],
+                    "evidence":[{"jobId":i,"artifact":{"sha256":"a"*64,"bytes":2000},"canonical_ids":[]} for i in ids]}
+        prior=fixture(["first"])
+        persist_snapshot(path,prior,lambda:prior)
+        before=path.read_bytes()
+        newer=fixture(["first","second"])
+        persist_snapshot(path,newer,lambda:newer)
+        backup=path.with_name("terminal-status-handoff-v1-"+hashlib.sha256(before).hexdigest()+".json")
+        assert backup.read_bytes()==before and load(path)==newer
+        persist_snapshot(path,newer,lambda:newer)
+        for bad in (fixture(["second"]),copy.deepcopy(newer)):
+            if len(bad["jobs"])==2:
+                bad["evidence"][0]["artifact"]["bytes"]=3000
+            try:
+                persist_snapshot(path,bad,lambda:bad)
+            except RuntimeError as exc:
+                assert str(exc)=="existing_archive_conflict"
+            else:
+                raise AssertionError("unsafe rollover accepted")
+            assert load(path)==newer
+        latest=fixture(["first","second","third"])
+        try:
+            persist_snapshot(path,latest,lambda:newer)
+        except RuntimeError as exc:
+            assert str(exc)=="archive_rollover_unverified"
+        else:
+            raise AssertionError("changing snapshot accepted")
+        assert load(path)==newer and backup.read_bytes()==before
+    print("REMOTION4090_ARCHIVE_ROLLOVER_TEST_PASS")
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("action",choices=("prepare","verify","readback"))
@@ -153,7 +189,9 @@ def main():
         need(snapshot(root,runner,version)==data,"archive_snapshot_mismatch")
     print("REMOTION2846_HANDOFF_"+args.action.upper()+"="+json.dumps({"jobs":len(data["jobs"]),"completed":sum(x["status"]=="completed" for x in data["jobs"]),"failed":sum(x["status"]=="failed" for x in data["jobs"]),"canonical_refs":sum(len(x["canonical_ids"]) for x in data["evidence"]),"archive_sha256":hashlib.sha256(path.read_bytes()).hexdigest()}),flush=True)
 if __name__=="__main__":
-    try: main()
+    try:
+        if sys.argv[1:]==["--self-test"]: self_test()
+        else: main()
     except Exception as exc:
         # Do not emit raw response/props, credential, or absolute local paths.
         msg=str(exc)
