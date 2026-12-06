@@ -1,4 +1,5 @@
 # Heal remaining Home Past Due: FB Story 6967 + IG carousels 8306/10222.
+# Ops Speakeasy rejects commands over 8k chars — pull main and run the script by path.
 name: Issue 4038 Past Due remain three
 on:
   push:
@@ -22,7 +23,6 @@ jobs:
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
       - name: Resolve Ops token
         id: ops
         shell: bash
@@ -45,7 +45,7 @@ jobs:
           [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
           echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-      - name: Speakeasy remain-three heal
+      - name: Speakeasy remain-three heal (path runner)
         shell: bash
         env:
           OPS_TOKEN: ${{ steps.ops.outputs.token }}
@@ -54,9 +54,19 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import json, pathlib
-          ps = pathlib.Path('repair/scripts/home-pastdue-remain-three-20261206.ps1').read_text()
+          ps = r'''$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
+          $root='C:\Users\Joseph\Documents\GitHub\sm-pipeline-v2'
+          if(-not(Test-Path -LiteralPath $root)){$root=(Get-Location).Path}
+          Set-Location -LiteralPath $root
+          git fetch origin main
+          git checkout main
+          git pull --ff-only origin main
+          $script=Join-Path $root 'repair\scripts\home-pastdue-remain-three-20261206.ps1'
+          if(-not(Test-Path -LiteralPath $script)){throw "missing_script_$script"}
+          & $script
+          '''
           payload = json.dumps({'command': ps, 'confirm': True})
-          assert len(payload) < 16000, len(payload)
+          assert len(payload) < 8000, len(payload)
           pathlib.Path('/tmp/request.json').write_text(payload)
           print('payload_bytes', len(payload))
           PY
@@ -74,7 +84,7 @@ jobs:
             [[ "$state" == ok || "$state" == failed ]] && break
             sleep 5
           done
-          jq -r '.job.log // ""' /tmp/status.json | tail -n 200 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 220 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
           line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_PASTDUE_REMAIN_THREE=' | tail -1 | sed 's/^HOME_PASTDUE_REMAIN_THREE=//' || true)
           echo "$line" | jq '{ok,results:[.results[]|{n,phase,action,post,media,has_token,has_page,stage,http,status,reason,wait,st,snap}]}' || echo "$line"
           [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
