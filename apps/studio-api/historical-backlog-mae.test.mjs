@@ -3,7 +3,7 @@ import {freshVideoEntryGate,freshVideoReservationMatches} from "./staged-fresh-v
 import {runStagedFreshVideoPublish} from "./staged-fresh-video-publish.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation,historicalCompanionFloor,historicalCompanionMainId,historicalCompanionPlanHorizon,exactReviewedFutureMiami} from "./historical-backlog-mae.mjs";
+import {HISTORICAL_PROOF,HISTORICAL_RECEIPT,HISTORICAL_MEDIA_KEYS,HISTORICAL_MAE_RECOVERY_LEAD_MS,historicalSnapshot,historicalSame,historicalEvidence,historicalRecordEvidence,historicalLedgerMatches,planHistoricalMae,historicalReleasedStoryRetry,historicalLegacyFbSentinel,preduePriorReservation,historicalCompanionFloor,historicalCompanionMainId,historicalCompanionPlanHorizon,exactReviewedFutureMiami} from "./historical-backlog-mae.mjs";
 import {recoverAuditedOverdueMae,HISTORICAL_CAS_KEYS,runOutageMaeRebookCron,selectMaeProfileWave,finalizeHistoricalPendingMae,historicalMaeBodyCasRequest,historicalMaeSelectorPreflight,outageMaeNotCommittedProbe,reconcileOutageMaeQuarantine,unusedExpiredPreDueQualification,archiveUnusedPreDueQualification,expiredPreDueLaneClear,drainExpiredPreDueArchives,shouldDrainExpiredProofs} from "./overdue-mae-recovery.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
 const at=Date.parse("2026-11-30T02:00:00Z"),id="recAAAAAAAAAAAAAA",profile="recT2rbKX3MF7cVFU";
@@ -64,6 +64,36 @@ test("preserve public receipts, positive remote identities, active locks, disabl
   r=>r.error_messages[HISTORICAL_PROOF].checked_at="2026-11-27T01:00:00Z",
   r=>r.error_messages[HISTORICAL_PROOF].original_scheduled_at="2026-11-30T01:00:00Z"];
  for(const mutate of mutations){const r=fixture();mutate(r);assert.equal(historicalEvidence(entry(r),at).ok,false);}
+});
+test("#4038 punctuation-only caption drift does not fail historical media revision (LA 6543)",async()=>{
+ // Qualification stamped ASCII quotes/dashes; live Output_Caption later used curly
+ // typography. Virgin Past Due must still clear assessFresh / freshVideoEntryGate.
+ const ascii="LA's \"best\" walk - Hollywood & Vine";
+ const curly="LA\u2019s \u201Cbest\u201D walk \u2013 Hollywood & Vine";
+ assert.equal(historicalSame(ascii,curly),true);
+ assert.equal(historicalSame(ascii,ascii+" changed"),false);
+ const h=harness();
+ const booked=await recoverAuditedOverdueMae({},id,{horizonDays:30,now:()=>at,historicalBacklog:true},h.deps);
+ assert.equal(booked.rescheduled,true);
+ const due=Date.parse(booked.scheduled_for),now=due+600000;
+ // Proof media keeps ASCII from qualification; live row/fields drifted to curly.
+ h.row.error_messages[HISTORICAL_PROOF].media.output_caption=ascii;
+ h.row.output_caption=curly;
+ const e=await h.read();
+ e.record.fields.Output_Caption=curly;
+ assert.equal(historicalEvidence(e,now,{committed:true}).ok,true);
+ assert.equal(historicalRecordEvidence(e.record,now).ok,true);
+ const assess=assessFreshSupabasePublish(e.record,{nowMs:now});
+ assert.equal(assess.eligible,true,assess.reason);
+ assert.equal(assess.reason,"qualified_historical_mae_recovery");
+ const gate=freshVideoEntryGate(e,now);
+ assert.equal(gate.ok,true,gate.reason);
+ assert.equal(gate.historicalRecovery,true);
+ // Real wording change still blocks.
+ e.row.output_caption="totally different caption";
+ e.record.fields.Output_Caption="totally different caption";
+ assert.equal(historicalEvidence(e,now,{committed:true}).ok,false);
+ assert.equal(historicalRecordEvidence(e.record,now).reason,"historical_media_revision_changed");
 });
 function harness({failCommit=false,wrongGeneration=false,staleCas=false,alreadyCommitted=false,finalReceiptConflict=false}={}){
  let row=fixture(),ledger=null,writes=0,claims=0;
