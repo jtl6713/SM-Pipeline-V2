@@ -89,7 +89,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST 'https://ops.chicagoshining.com/api/shell' -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/geneva-repair.json || true)
+          # Retry only an explicit rejection; never retry a timeout or an accepted job.
+          for attempt in $(seq 1 60); do
+            code=$(curl -sS --max-time 25 -o /tmp/start.json -w '%{http_code}' -X POST 'https://ops.chicagoshining.com/api/shell' -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/geneva-repair.json || true)
+            [[ "$code" == 409 ]] || break
+            echo "ops_admission_conflict_attempt=$attempt"
+            sleep 5
+          done
           [[ "$code" == 200 || "$code" == 202 ]] || { echo "ops_start_http=$code"; exit 1; }
           job=$(jq -r '.job.id // .jobId // empty' /tmp/start.json)
           test -n "$job"
