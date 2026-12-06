@@ -349,7 +349,7 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
             identity = current_render_identity(client, canonical)
             if (identity is None or render_receipt(canonical) != identity
                     or current_render_identity(client, target) != identity
-                    or field_str(canonical, "Final_File_URL") != field_str(source, "Final_File_URL")
+                    or propagate_fields_from_source(canonical) != fields
                     or field_str(canonical, "Remotion_Job_ID") != field_str(source, "Remotion_Job_ID")):
                 raise SelectedPhotoJobConflict("shared render selected-photo identity changed")
         client.update_record(PLATFORM_OUTPUTS_TABLE, sibling_id, fields, typecast=True)
