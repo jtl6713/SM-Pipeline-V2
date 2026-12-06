@@ -489,7 +489,8 @@ def process_one_output(
                 preview_key, preview_url, preview_proof = _ensure_versioned_preview(
                     client, output_id=output["id"], content=mp4_bytes, job_id=job_id,
                 )
-                if (preview_proof.get("key") != preview_key
+                if (preview_proof.get("schema") != "studio.r2-render-preview.1"
+                        or preview_proof.get("key") != preview_key
                         or preview_proof.get("sha256") != reservation["sha256"]
                         or preview_proof.get("size_bytes") != reservation["size_bytes"]):
                     raise RuntimeError("Versioned render preview proof mismatch")
