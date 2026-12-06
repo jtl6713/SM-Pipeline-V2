@@ -5,6 +5,7 @@ import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligi
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
 import { supabaseRest } from "./supabase-pipeline-reads.mjs";
+import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
 import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
@@ -12251,6 +12252,12 @@ export async function enqueueStudioProductionJob(env, requestId, options = {}) {
     return { skipped: "ops_paused", request_id: requestId, job: existing };
   }
   const step = String(existing?.step || "").trim();
+  if (selectedPhotoProducerVersioned(record, existing)) {
+    // The admitted Runner creates and advances this existing versioned job.
+    // Worker enqueue is delivery only; no second job-ID writer.
+    if (["done", "escalated"].includes(step)) return { skipped: "terminal", request_id: requestId, job: existing };
+    return item4PulseStudioProduceJob(env, requestId, {resume: Boolean(options.resume) || step === "blocked"});
+  }
   // Heal: single-master Vibe Cuts used to inherit finished-video:passthrough from the
   // one-video heuristic. Clear that route so produce stamps + T1 cut the source.
   // Also remount when a prior stamp left Selected_Clip_Count=1 (head-of-file trim).
@@ -12646,6 +12653,16 @@ export async function resumeStaleStudioProductionJobs(env, options = {}) {
       const blockError = String(job?.error || "");
       const heal = studioProduceHealState(job);
       const isBlocked = step === "blocked";
+      if (isBlocked && selectedPhotoProducerVersioned(record, job)) {
+        const result = await selectedPhotoWatchdog({
+          job, nowMs: now,
+          commit: (previous,next) => commitSelectedPhotoProducerCheckpoint(env,supabaseRest,record,previous,next),
+          pulse: () => enqueueStudioProductionJob(env,requestId,{resume:true}),
+          alert: claimed => pulseStudioProduceOpsAlert(env,requestId,claimed),
+        });
+        pulses.push({key:"STUDIO_PRODUCE",request:requestId,...result});
+        continue;
+      }
       const transientRenderBlock = isBlocked && isTransientRenderBlockError(blockError);
       const skippableBlock = isBlocked && /no_eligible_p2_route/i.test(blockError);
       const music404Block = isBlocked && isDriveMusic404Error(blockError);

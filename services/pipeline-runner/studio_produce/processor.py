@@ -17,6 +17,9 @@ from studio_produce.selected_photo_identity import (
     same_selected_photo_attempt, verify_selected_photo_acceptance,
     needs_selected_photo_acceptance,
 )
+from studio_produce.selected_photo_recovery import (
+    blocked_selected_photo_job, selected_photo_resume_reason, prepare_selected_photo_resume,
+)
 from studio_produce.steps import STEP_HANDLERS, StepBlocked, StepWait, pick_resume_step, render_progress_detail
 from vibe_cut import is_vibe_cut_notes
 
@@ -38,6 +41,18 @@ def wait_interval(streak: int, *, jitter: float | None = None) -> float:
 
 
 
+def _write_owned_job(client, request, job):
+    if needs_selected_photo_acceptance(request):
+        return write_job(client, request["id"], job, expected_request=request)
+    return write_job(client, request["id"], job)
+
+
+def _write_owned_job_if_changed(client, request, previous, desired):
+    if needs_selected_photo_acceptance(request):
+        return write_job_if_changed(client, request["id"], previous, desired, expected_request=request)
+    return write_job_if_changed(client, request["id"], previous, desired)
+
+
 def start_job(
     production_request_record_id: str, *, resume: bool = False, _governed_prepare: bool = False,
 ) -> dict[str, Any]:
@@ -57,6 +72,11 @@ def start_job(
             }
         request = load_request(AirtableClient(), request_id)
         job = read_job(request)
+        if needs_selected_photo_acceptance(request):
+            verify_selected_photo_acceptance(request)
+            reason = selected_photo_resume_reason(job, resume=resume)
+            if reason:
+                return {"accepted": False, "reason": reason, "job": job, "production_request_record_id": request_id}
         fields = request.get("fields") or {}
         notes = " ".join(str(fields.get(name) or "") for name in (
             "Production_Notes", "Production_Request_Notes",
@@ -81,6 +101,11 @@ def start_job(
     parent = load_parent(client, request)
     outputs = load_outputs(client, request_id, parent)
     job = read_job(request)
+    versioned = needs_selected_photo_acceptance(request)
+    if versioned:
+        reason = selected_photo_resume_reason(job, resume=resume)
+        if reason:
+            return {"accepted": False, "reason": reason, "job": job, "production_request_record_id": request_id}
     fields = request.get("fields") or {}
     notes = " ".join(
         str(fields.get(name) or "")
@@ -94,12 +119,12 @@ def start_job(
     if job and (job.get("job_id") or "selected_photo_identity" in job):
         bound = bind_selected_photo_job(request, job)
         if bound != job:
-            write_job(client, request_id, bound)
+            _write_owned_job(client, request, bound)
             job = bound
     if not job or not job.get("job_id"):
         route = derive_route(fields, outputs)
         job = bind_selected_photo_job(request, new_job(route=route, step="themes"))
-        write_job(client, request_id, job)
+        _write_owned_job(client, request, job)
     elif vibe_cut and is_finished_route(str(job.get("route") or "")):
         # Older Workers mis-classified single-master Vibe Cuts as finished passthrough.
         route = derive_route(fields, outputs)
@@ -111,23 +136,30 @@ def start_job(
             "themes",
             error=None,
         )
-        write_job(client, request_id, job)
+        _write_owned_job(client, request, job)
     elif resume and job_is_terminal(job):
         route = job.get("route") or derive_route(fields, outputs)
         if vibe_cut and is_finished_route(str(route or "")):
             route = derive_route(fields, outputs)
         step = pick_resume_step(request, outputs, parent=parent, route=route)
         heal = dict(job.get("heal") or {}) if isinstance(job.get("heal"), dict) else {}
+        if versioned:
+            decision = prepare_selected_photo_resume(job)
+            if decision.get("step") == "blocked":
+                _write_owned_job(client, request, decision)
+                return {"accepted": False, "reason": "selected_photo_recovery_exhausted",
+                        "job": decision, "production_request_record_id": request_id}
+            heal = decision["heal"]
         # Manual/agent resume after escalate clears the escalation latch but keeps history.
         if str(job.get("step") or "") == "escalated":
             heal["escalated_at"] = None
             heal["cleared_at"] = utc_now()
         job = with_step({**job, "route": route, "error": None, "heal": heal}, step, error=None)
         job["error"] = None
-        write_job(client, request_id, job)
+        _write_owned_job(client, request, job)
     elif not job.get("route"):
         job = {**job, "route": derive_route(fields, outputs)}
-        write_job(client, request_id, job)
+        _write_owned_job(client, request, job)
     if _governed_prepare:
         return {
             "accepted": True, "prepared": True, "job": job,
@@ -285,19 +317,23 @@ def _run(
         if identity is not None:
             selected_attempt = (identity, job.get("job_id"))
         step = str(job.get("step") or "themes").strip()
+        def blocked(error):
+            if identity is not None:
+                return blocked_selected_photo_job(job, error)
+            return with_step(job, "blocked", error=error)
         if step != last_step:
             wait_streak = 0
             last_step = step
         if step in TERMINAL_STEPS:
             return "completed_progressed" if advanced else None
         if int(job.get("attempt") or 1) > MAX_ATTEMPTS:
-            write_job(client, request_id, with_step(job, "blocked", error=f"Step {step} exceeded {MAX_ATTEMPTS} attempts"))
+            _write_owned_job(client, request, blocked(f"Step {step} exceeded {MAX_ATTEMPTS} attempts"))
             return
         # Avoid writing a timestamp-only state on each handler invocation.
         job = with_step(job, step, detail=job.get("detail") or STEP_LABELS.get(step, step), bump_attempt=False)
         handler = STEP_HANDLERS.get(step)
         if not handler:
-            write_job(client, request_id, with_step(job, "blocked", error=f"Unknown step {step}"))
+            _write_owned_job(client, request, blocked(f"Unknown step {step}"))
             return
         ctx = {
             "request_id": request_id,
@@ -338,7 +374,7 @@ def _run(
             if global_lease_stopped is not None and global_lease_stopped.is_set():
                 return "yielded_progressed" if advanced else "yielded"
             assert_current_attempt()
-            write_job_if_changed(client, request_id, read_job(request), with_step(job, step, detail=str(exc.detail), bump_attempt=False))
+            _write_owned_job_if_changed(client, request, read_job(request), with_step(job, step, detail=str(exc.detail), bump_attempt=False))
             wait_streak += 1
             # A render that is waiting on media cannot monopolize the sole
             # half-open probe slot. Give another FIFO request its own fenced
@@ -353,7 +389,7 @@ def _run(
             if global_lease_stopped is not None and global_lease_stopped.is_set():
                 return "yielded_progressed" if advanced else "yielded"
             assert_current_attempt()
-            write_job(client, request_id, with_step(job, "blocked", error=str(exc)))
+            _write_owned_job(client, request, blocked(str(exc)))
             return
         except SelectedPhotoJobConflict:
             raise
@@ -375,8 +411,8 @@ def _run(
                     exc,
                 )
                 assert_current_attempt()
-                write_job_if_changed(
-                    client, request_id, read_job(request),
+                _write_owned_job_if_changed(
+                    client, request, read_job(request),
                     with_step(job, "render", detail=render_progress_detail(ctx.get("outputs") or outputs), bump_attempt=False),
                 )
                 wait_streak += 1
@@ -387,7 +423,7 @@ def _run(
                 continue
             logger.exception("studio produce step failed request=%s step=%s", request_id, step)
             assert_current_attempt()
-            write_job(client, request_id, with_step(job, "blocked", error=str(exc)))
+            _write_owned_job(client, request, blocked(str(exc)))
             return
         # A remote lease can be fenced while a long handler runs. Before
         # persisting its next step, require that global ownership remains live.
@@ -401,8 +437,12 @@ def _run(
             heal["resolved_at"] = utc_now()
             heal["resume_count"] = 0
             heal["escalated_at"] = None
+            if identity is not None:
+                heal.pop("next_resume_at", None)
+                heal.pop("selected_photo_escalation", None)
+                heal.pop("recovery_class", None)
             next_job["heal"] = heal
-        write_job(client, request_id, next_job)
+        _write_owned_job(client, request, next_job)
         if nxt != step:
             advanced = True
             if (probe_epoch is not None and nxt not in {"blocked", "escalated"}

@@ -819,7 +819,10 @@ def try_get_supabase_record(settings: dict | None, table_id: str, record_id: str
             # production_requests has no typed profile FK. The canonical
             # Idea FK owns the profile; do not infer a second profile from
             # the old publish_status compatibility bag.
-            record["_selected_photo_acceptance"] = {"idea": None, "request_uuid": row.get("id")}
+            record["_selected_photo_acceptance"] = {
+                "idea": None, "request_uuid": row.get("id"), "idea_uuid": idea_id,
+                "request_job": row.get("production_job"), "request_notes": row.get("production_notes"),
+            }
             if idea_id:
                 rows = _rest(
                     settings or {},
