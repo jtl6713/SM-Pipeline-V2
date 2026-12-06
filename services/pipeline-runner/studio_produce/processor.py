@@ -89,16 +89,16 @@ def start_job(
         vibe_cut and is_finished_route(str((job or {}).get("route") or ""))
     ):
         return {"accepted": False, "reason": "terminal", "job": job, "production_request_record_id": request_id}
-    if not job or not job.get("job_id"):
-        route = derive_route(fields, outputs)
-        job = bind_selected_photo_job(request, new_job(route=route, step="themes"))
-        write_job(client, request_id, job)
-    else:
+    if job and (job.get("job_id") or "selected_photo_identity" in job):
         bound = bind_selected_photo_job(request, job)
         if bound != job:
             write_job(client, request_id, bound)
             job = bound
-    if vibe_cut and is_finished_route(str(job.get("route") or "")):
+    if not job or not job.get("job_id"):
+        route = derive_route(fields, outputs)
+        job = bind_selected_photo_job(request, new_job(route=route, step="themes"))
+        write_job(client, request_id, job)
+    elif vibe_cut and is_finished_route(str(job.get("route") or "")):
         # Older Workers mis-classified single-master Vibe Cuts as finished passthrough.
         route = derive_route(fields, outputs)
         heal = dict(job.get("heal") or {}) if isinstance(job.get("heal"), dict) else {}
