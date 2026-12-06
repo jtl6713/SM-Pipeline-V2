@@ -12224,12 +12224,14 @@ export async function opsForceAzNavyPierTitle(env, options = {}) {
 }
 /*__STUDIO_WORKER_END:opsForceAzNavyPierTitle__*/
 
-export async function resumeAzFinishedVideoRequests(env, ctx = null) {
+export async function resumeAzFinishedVideoRequests(env, ctx = null, options = {}) {
+  const guarded = options.guarded === true;
   let rows = null;
   if (studioPhase6WriteSource(env) === "supabase" && studioSupabaseConfigured(env)) {
     rows = await listSupabaseDeskInventoryRequests(env, { kind: "inventory_az", limit: 20 }).catch(() => null);
   }
   if (!Array.isArray(rows)) {
+    if (guarded) return { resumed: 0, skipped: "canonical_inventory_unavailable" };
     rows = await listRecords(env, PRODUCTION_REQUEST_TABLE, {
       limit: 20,
       sortField: "Created_At",
@@ -12237,10 +12239,32 @@ export async function resumeAzFinishedVideoRequests(env, ctx = null) {
       filterFormula: 'AND({Test_Run_ID}=BLANK(),FIND("origin=az-finished-video",{Production_Notes}&""),{Request_Status}!="Cancelled")',
     }).catch(() => []);
   }
+  if (guarded) {
+    // The staged scheduler never revives old legacy auto-queue requests.
+    // Only an explicit user-selected Finished Video mode may enter this lane.
+    rows = rows.filter(row => {
+      const notes = studioRequestNotesText(row);
+      return studioIsAzFinishedVideo(row)
+        && ["Draft", "Ready", "Submitted", "Promoted"].includes(String(f(row, "Request_Status") || ""))
+        && !String(f(row, "Test_Run_ID") || "").trim()
+        && ["immediate", "approval"].includes(finishedPublishMode(notes))
+        && !/az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes);
+    });
+    // Immediate work is eligible first. Rotate the bounded group across ticks
+    // rather than letting one waiting request starve all other uploads.
+    const immediate = rows.filter(row => finishedPublishMode(studioRequestNotesText(row)) === "immediate");
+    if (immediate.length) rows = immediate;
+    if (rows.length) {
+      const tick = Number(options.scheduledTime);
+      const index = Number.isFinite(tick) && tick > 0 ? Math.floor(tick / 60000) % rows.length : 0;
+      rows = [rows[index]];
+    }
+  }
   if (!rows.length) return { resumed: 0 };
   const auth = await resolveStudioCronAuthorization(env).catch(() => null);
+  if (guarded && !auth?.organization?.record_id) return { resumed: 0, skipped: "authorization_unavailable" };
   const results = [];
-  for (const row of rows.slice(0, 4)) {
+  for (const row of rows.slice(0, guarded ? 1 : 4)) {
     try {
       results.push(await advanceAzFinishedVideo(env, row.id, auth, ctx));
     } catch (error) {
