@@ -184,3 +184,80 @@ def write_job_if_changed(
     else:
         write_job(client, request_id, desired)
     return True
+
+
+def requires_committed_fanout(request: dict[str, Any]) -> bool:
+    """Submitted and Item4-planned jobs may never infer completion from a subset."""
+    plan = parse_json(field(request, "Studio_Output_Plan_JSON"), {}) or {}
+    return field_str(request, "Request_Status") == "Submitted" or (
+        isinstance(plan, dict) and plan.get("schema_version") == "item4.output-plan.1"
+    )
+
+
+def committed_fanout_ready(row: dict, parent_id: str, output_ids: list[str]) -> bool:
+    """Check one native snapshot, not compatibility counters or a job's success flag."""
+    if not isinstance(row, dict) or row.get("request_status") != "Promoted":
+        return False
+    parent = row.get("parent")
+    plans = row.get("plans")
+    if not isinstance(parent, dict) or not isinstance(plans, list) or not 1 <= len(plans) <= 100:
+        return False
+    if (not row.get("id") or not parent.get("id") or
+            row.get("promoted_content_item_id") != parent["id"] or
+            parent.get("production_request_id") != row["id"] or
+            parent.get("airtable_record_id") != parent_id or not parent.get("content_profile_id")):
+        return False
+    outputs = parent.get("outputs")
+    if not isinstance(outputs, list) or len(outputs) != len(plans):
+        return False
+    by_id = {o.get("id"): o for o in outputs if isinstance(o, dict)}
+    if len(by_id) != len(outputs) or None in by_id:
+        return False
+    seen = set()
+    record_ids = set()
+    for plan in plans:
+        if not isinstance(plan, dict) or plan.get("enabled") is not True:
+            return False
+        oid = plan.get("platform_output_id")
+        output = by_id.get(oid)
+        if (not output or oid in seen or plan.get("production_request_id") != row["id"] or
+                plan.get("content_item_id") != parent["id"] or
+                output.get("content_item_id") != parent["id"] or
+                output.get("content_profile_id") != parent["content_profile_id"] or
+                output.get("platform") != plan.get("platform") or
+                output.get("studio_output_type") != plan.get("output_type") or
+                not output.get("airtable_record_id")):
+            return False
+        seen.add(oid)
+        record_ids.add(output["airtable_record_id"])
+    return len(record_ids) == len(plans) == len(output_ids) and record_ids == set(output_ids)
+
+
+def read_committed_fanout(client: AirtableClient, request: dict, parent: dict | None,
+                          outputs: list[dict], *, rest=None) -> bool:
+    """Bounded single PostgREST statement; no render/publish or ownership writes."""
+    import re
+    request_id = str(request.get("id") or "")
+    parent_id = str((parent or {}).get("id") or "")
+    if not all(re.fullmatch(r"rec[A-Za-z0-9]{14}", x) for x in (request_id, parent_id)):
+        return False
+    if field_str(request, "Request_Status") != "Promoted":
+        return False
+    if rest is None:
+        from supabase_pipeline import _rest
+        rest = lambda path: _rest(client._settings, path, "GET")
+    path = (
+        "production_requests?airtable_record_id=eq." + request_id
+        + "&select=id,request_status,promoted_content_item_id,"
+        + "parent:content_items!production_requests_promoted_content_item_id_fkey("
+        + "id,airtable_record_id,production_request_id,content_profile_id,"
+        + "outputs:platform_outputs!platform_outputs_content_item_id_fkey("
+        + "id,airtable_record_id,content_item_id,content_profile_id,platform,studio_output_type)),"
+        + "plans:production_request_outputs!production_request_outputs_production_request_id_fkey("
+        + "enabled,production_request_id,content_item_id,platform_output_id,platform,output_type)"
+        + "&plans.enabled=eq.true&plans.limit=101&parent.outputs.limit=101&limit=2"
+    )
+    rows = rest(path)
+    return isinstance(rows, list) and len(rows) == 1 and committed_fanout_ready(
+        rows[0], parent_id, [str(o.get("id") or "") for o in outputs]
+    )

@@ -13,6 +13,8 @@ from render.fields import field, field_str, first_linked_id
 from studio_produce.context import (
     expected_photo_count,
     master_assets,
+    requires_committed_fanout,
+    read_committed_fanout,
     slide_image_url,
     variant_manifest,
 )
@@ -330,7 +332,8 @@ def pick_resume_step(
     if any(pending_gallery(row) for row in rows):
         return "render"
     if rows and all(_output_file_ready(row) for row in rows):
-        if any(_output_missing_review_cover(row) for row in rows):
+        if requires_committed_fanout(request) or any(_output_missing_review_cover(row) for row in rows):
+            # Even already-ready files need the authoritative destination gate.
             return "stamp"
         return "done"
     # Narration is a render input. Resuming at stamp/render with no Voiceover_URL
@@ -1062,7 +1065,16 @@ def step_crops(client: AirtableClient, ctx: dict[str, Any]) -> str:
     raise StepBlocked("Platform crops finished without a complete plan-ready manifest")
 
 
+def _require_committed_destinations(client: AirtableClient, ctx: dict[str, Any]) -> None:
+    request = ctx["request"]
+    if requires_committed_fanout(request) and not read_committed_fanout(
+        client, request, ctx.get("parent"), ctx.get("outputs") or []
+    ):
+        raise StepWait("Waiting for complete committed platform destination handoff")
+
+
 def step_stamp(client: AirtableClient, ctx: dict[str, Any]) -> str:
+    _require_committed_destinations(client, ctx)
     if not ctx.get("outputs"):
         raise StepBlocked("No Platform Outputs found for this Production Request")
     if is_finished(ctx) and finished_origin_kind((ctx.get("request") or {}).get("fields") or ctx.get("request") or {}) == "finished-video":
@@ -1516,6 +1528,7 @@ def _repair_failed_story_terminal(client, ctx, output):
 
 
 def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
+    _require_committed_destinations(client, ctx)
     if is_finished(ctx):
         return "done"
     from r3.processor import process_one as process_r3
