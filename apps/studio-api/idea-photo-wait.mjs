@@ -399,12 +399,17 @@ export function selectProfileFairIdeaPhotoCandidates(records, {
 }
 
 /**
- * Explore I1 intentionally generates editorial ideas without existing media.
- * Mere matching/Ready is not authorization to start autonomous production.
- * Operator-directed media searches can still run, but unattended handoff
- * requires the candidate's independent Approved state.
+ * Explore describes asset sourcing, not production authorization.
+ * A canonical ordinary Idea explicitly captured as automatic can use the
+ * existing discovery/admission lifecycle without a separate Idea approval.
+ * Unclassified legacy Explore rows retain the old guard until reconciled;
+ * explicit Manual Production, holds, selected-media revision, profile
+ * eligibility and final Factory approval are independently enforced.
  */
-export function exploreIdeaNeedsApproval({ sourcingMode = "", candidateStatus = "" } = {}) {
+export function exploreIdeaNeedsApproval({
+  sourcingMode = "", candidateStatus = "", productionMode = null, productionSource = null,
+} = {}) {
+  if (productionMode === "automatic" && productionSource === "idea") return false;
   return String(sourcingMode || "").trim().toLowerCase() === "explore"
     && String(candidateStatus || "").trim().toLowerCase() !== "approved";
 }
