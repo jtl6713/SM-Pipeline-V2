@@ -40,3 +40,11 @@ test('reload checks profile, exact request, exact output, and does not trust cac
   assert.match(js,/\.\.\.saved, verified: false, checkedAt: null/);
   assert.match(js,/generation !== azStatusPollGeneration/);
 });
+
+test('MAE display distinguishes preparation, actual booking and manual approval',()=>{
+  assert.equal(ctx.azDestinationStatus({studio_state:'Ready for Review'},'mae'),'Preparing for MAE');
+  assert.equal(ctx.azDestinationStatus({studio_state:'Approved',publish_status:'Ready to Schedule'},'mae'),'Approved — awaiting scheduling');
+  assert.equal(ctx.azDestinationStatus({studio_state:'Approved',publish_status:'Ready to Schedule',scheduled_post_date:'2026-12-08T14:00:00Z'},'mae'),'Scheduled');
+  assert.equal(ctx.azDestinationStatus({studio_state:'Scheduled'},'mae'),'Approved — awaiting scheduling');
+  assert.equal(ctx.azDestinationStatus({studio_state:'Ready for Review'},'approval'),'Awaiting approval');
+});

@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1153-bottom-save-4278";
+  const BUILD_ID = "item4-0.6.1160-finished-video-mae-4296";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -5846,7 +5846,7 @@
       ingesting: "Uploading video", saving: "Verifying saved video",
       compressing: "Compressing and validating video", "cover/caption": "Preparing covers, captions and outputs",
       "group-release": "Validating all publishing destinations", queued: "Accepted for publishing — not yet confirmed published",
-      approval: "Awaiting normal approval", scheduled: "Scheduled — not yet published",
+      approval: "Awaiting normal approval", "mae-scheduling":"Reserving MAE publishing times", scheduled: "Scheduled — not yet published",
       error: "Needs attention", reconnecting: "Reconnecting — last confirmed upload status retained",
       published: "All destinations published", "draft-delivered": "Publishing complete; TikTok draft requires manual action",
       publishing: "Publishing / awaiting destination confirmation",
@@ -5891,10 +5891,10 @@
     const linked = rows.every(row => row.platform_output_exists === true
       || (Array.isArray(row.platform_output_links) && row.platform_output_links.length === 1));
     if (!linked) return "cover/caption";
-    return mode === "immediate" ? "group-release" : "cover/caption";
+    return mode === "immediate" ? "group-release" : mode === "mae" ? "mae-scheduling" : "cover/caption";
   }
 
-  function azDestinationStatus(row) {
+  function azDestinationStatus(row, mode = "approval") {
     if (!row) return "Awaiting output confirmation";
     const state = String(row.studio_state || "").trim();
     const publish = String(row.publish_status || "").trim();
@@ -5902,8 +5902,10 @@
     if (state === "Failed" || publish === "Failed") return "Needs attention";
     if (row.do_not_publish || state === "Skipped") return "Held / skipped";
     if (String(row.platform || "").toLowerCase() === "tiktok" && /draft delivered|manual action/i.test(state + " " + String(row.tiktok_draft_status || ""))) return "TikTok draft / manual action";
-    if (state === "Scheduled") return "Scheduled";
-    if (state === "Ready for Review") return "Awaiting approval";
+    if (state === "Scheduled") return mode==="mae" && !Number.isFinite(Date.parse(row.scheduled_post_date || row.scheduled_at || row.youtube_scheduled_publish_at || "")) ? "Approved — awaiting scheduling" : "Scheduled";
+    if (mode === "mae" && ["Approved","Approved for Publishing"].includes(state)
+      && Number.isFinite(Date.parse(row.scheduled_post_date || row.scheduled_at || row.youtube_scheduled_publish_at || ""))) return "Scheduled";
+    if (state === "Ready for Review") return mode==="mae" ? "Preparing for MAE" : "Awaiting approval";
     if (state === "Approved" || publish === "Ready to Schedule") return "Approved — awaiting scheduling";
     if (/uploading|publishing|platform processing/i.test(state + " " + publish)) return "Publishing";
     return "Preparing / awaiting confirmation";
@@ -5940,7 +5942,8 @@
         tracking.sent = tracking.size;
       }
       tracking.checkedAt = Date.now();
-      const mode = /az-publish-mode=immediate/i.test(String(parent.production_notes || "")) ? "immediate" : "approval";
+      const mode = /az-publish-mode=immediate/i.test(String(parent.production_notes || "")) ? "immediate"
+        : /az-publish-mode=mae/i.test(String(parent.production_notes || "")) ? "mae" : "approval";
       const released = /az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(String(parent.production_notes || ""));
       const rows = (Array.isArray(result.records) ? result.records : []).filter(row => row.enabled !== false && row.active !== false);
       let stage = azProgressStage(workspace, rows, mode, released);
@@ -5958,7 +5961,10 @@
               if (data?.output?.id === links[0]) detail = data.output;
             } catch {}
           }
-          statuses.push({ name: [row.platform, row.output_type].filter(Boolean).join(" · "), status: azDestinationStatus(detail) });
+          const status=azDestinationStatus(detail,mode);
+          const clock=detail?.scheduled_post_date || detail?.scheduled_at || detail?.youtube_scheduled_publish_at;
+          statuses.push({ name: [row.platform, row.output_type].filter(Boolean).join(" · "), status,
+            scheduledAt:status==="Scheduled" && Number.isFinite(Date.parse(clock||"")) ? clock : null });
         }
       }
       if (!current()) return;
@@ -5969,9 +5975,18 @@
       else if (states.length && states.every(s => s === "Scheduled" || s === "Published")) stage = "scheduled";
       else if (states.includes("Publishing") || states.includes("Published") || states.includes("TikTok draft / manual action")) stage = "publishing";
       else if (mode === "approval" && states.length && states.every(s => s === "Awaiting approval")) stage = "approval";
+      else if (mode === "mae" && states.some(s=>["Scheduled","Preparing for MAE","Approved — awaiting scheduling"].includes(s))) stage="mae-scheduling";
       $("azFinishedDestinations").replaceChildren(...statuses.map(row => {
         const line = document.createElement("li");
-        line.textContent = row.name + " — " + row.status;
+        let dateLabel="";
+        if(row.scheduledAt) {
+          try {
+            const profile=studioProfiles.find(profile=>profile.id===tracking.profile);
+            const timeZone=profile?.timezone || profile?.time_zone;
+            dateLabel=" · "+new Intl.DateTimeFormat(undefined,{year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZone:timeZone||"UTC",timeZoneName:"short"}).format(new Date(row.scheduledAt));
+          } catch { dateLabel=" · "+row.scheduledAt; }
+        }
+        line.textContent = row.name + " — " + row.status + dateLabel;
         return line;
       }));
       rememberAzProgressRequest(id);
@@ -5982,6 +5997,8 @@
         setAzFinishedMessage(String(failed?.compression_error || "").trim() || "A destination needs attention. Check Pipeline for the exact output and recovery status.", "error-text");
       } else if (stage === "compressing") setAzFinishedMessage(item4CompressionProgressLabel(workspace));
       else if (stage === "approval") setAzFinishedMessage("Ready for normal Approval. Review in Pipeline; MAE schedules after approval. " + note, "success");
+      else if (stage === "mae-scheduling") setAzFinishedMessage("Preparing eligible destinations and reserving future MAE publishing times. " + note);
+      else if (stage === "scheduled" && mode==="mae") setAzFinishedMessage("All applicable destinations scheduled or already published. See the individual times below.", "success");
       else if (stage === "group-release") setAzFinishedMessage("No output dispatches until the complete Publish Now group is released. " + note);
       else if (stage === "published") setAzFinishedMessage("All applicable destinations confirmed published.", "success");
       else if (stage === "draft-delivered") setAzFinishedMessage("TikTok draft delivered. Complete it in TikTok; other destinations are published.", "success");
@@ -9114,12 +9131,18 @@ function timedScriptAssetLabel(asset, index) {
           activeIdea.production_source !== "finished_video")
         throw new Error("Finished Video Idea routing is not verified. Reconcile the saved Idea before retrying.");
       const profile = selectedProfileId;
+      const mode=azUploadProgress?.mode;
+      if (mode==="mae" && azUploadProgress.profile!==profile)
+        throw new Error("Finished Video MAE profile changed; reconcile before retrying.");
       const result = await api("/api/finished-video/production-requests", {
-        method: "POST", body: JSON.stringify({ idea_record_id: ideaId, ...payload }),
+        method: "POST", body: JSON.stringify({ idea_record_id: ideaId, ...payload,
+          ...(mode==="mae"?{content_profile_id:profile,finished_video_publish_intent:"mae"}:{}) }),
         retries: 0,
       });
       if (!/^rec[A-Za-z0-9]{14}$/.test(String(result.record?.id || "")) ||
-          ideaIdFromRequest(result.record) !== ideaId || selectedProfileId !== profile)
+          ideaIdFromRequest(result.record) !== ideaId || selectedProfileId !== profile
+          || (mode==="mae" && (!/\baz-publish-mode=mae\b/i.test(String(result.record.production_notes||""))
+            || !/\baz-mae-authorized=1\b/i.test(String(result.record.production_notes||"")))))
         throw new Error("Finished Video request was not confirmed. Check the saved Idea before retrying.");
       azDedicatedRequests.set(result.record.id, profile);
       return result;
@@ -10900,6 +10923,8 @@ function timedScriptAssetLabel(asset, index) {
       const defaultTitle = allowEmpty
         ? (String($("ezIdeaTitle")?.value || "").trim() || (photoCount > 1 ? "AI generated images" : "AI generated image"))
         : (azTitle || titleFromFiles(nextFiles));
+      if (azFinishedPath && azUploadProgress?.profile!==selectedProfileId)
+        throw new Error("Finished Video profile changed. No upload was started.");
       const idea = await api("/api/ideas", {
         method: "POST",
         body: JSON.stringify({
@@ -11088,10 +11113,10 @@ function timedScriptAssetLabel(asset, index) {
 
   function azFinishedPublishMode() {
     return document.querySelector('input[name="azFinishedPublishMode"]:checked')?.value === "immediate"
-      ? "immediate" : "approval";
+      ? "immediate" : "mae";
   }
 
-  function lockAzFinishedDefaults() {
+  function lockAzFinishedDefaults(mode) {
     if ($("ezAudioVoiceover")) $("ezAudioVoiceover").value = "No";
     if ($("ezAudioMusic")) $("ezAudioMusic").value = "No";
     if ($("ezThumbnail")) $("ezThumbnail").value = "Yes";
@@ -11125,10 +11150,10 @@ function timedScriptAssetLabel(asset, index) {
       primaryLocationUserEdited = true;
     }
     const notes = String($("azFinishedNotes")?.value || "")
-      .replace(/(?:^|\n)\s*az-publish-mode=(?:approval|immediate)[^\n]*/gi, "").trim();
+      .replace(/\baz-(?:publish-mode|mae-authorized|mae-scheduled|publish-now-released)\s*=\s*[^;\s]*/gi, "").trim();
     // Persist the operator decision on the canonical Production Request before upload.
     // The Worker uses it to bypass MAE only for an explicitly confirmed all-output send.
-    const modeNotes = [notes, `az-publish-mode=${azFinishedPublishMode()}`].filter(Boolean).join("\n\n");
+    const modeNotes = [`az-publish-mode=${mode}`, notes].filter(Boolean).join("\n\n");
     if ($("ezProductionNotes")) $("ezProductionNotes").value = modeNotes;
     if ($("prProductionNotes")) $("prProductionNotes").value = modeNotes;
     ezDirty.add("ezProductionNotes");
@@ -11154,7 +11179,15 @@ function timedScriptAssetLabel(asset, index) {
       );
       return;
     }
-    if (azFinishedPublishMode() === "immediate" && !window.confirm(
+    const mode = azFinishedPublishMode();
+    const confirmedProfile = selectedProfileId;
+    if (mode === "mae" && !window.confirm(
+      "Schedule ALL eligible outputs for the selected profile using MAE? Studio will prepare the original video and reserve future publishing times automatically. No further approval is required."
+    )) {
+      setAzFinishedMessage("MAE scheduling cancelled. No video was uploaded.");
+      return;
+    }
+    if (mode === "immediate" && !window.confirm(
       "Publish Now to ALL eligible outputs for the selected Shining profile once every destination is ready? " +
       "Vertical video includes Reels, Stories, YouTube Short and TikTok draft. " +
       "Horizontal video uses YouTube Standard. No individual outputs can be selected. "
@@ -11171,6 +11204,8 @@ function timedScriptAssetLabel(asset, index) {
       if (caps?.ok !== true || profile !== selectedProfileId)
         throw new Error("Finished Video routing could not be verified for this profile.");
       azDedicatedTransport = caps.finished_video_transport_enabled === true;
+      if (mode === "mae" && (!azDedicatedTransport || caps.finished_video_mae_enabled !== true))
+        throw new Error("MAE scheduling is not available for this session. No video was uploaded.");
       if (!azDedicatedTransport && caps.ordinary_editor_boundary_enabled === true)
         throw new Error("Finished Video intake is not enabled. Nothing was uploaded.");
     } catch (error) {
@@ -11180,7 +11215,11 @@ function timedScriptAssetLabel(asset, index) {
       azStartingTransport = false;
     }
     stopAzFinishedProgressPolling();
-    azUploadProgress = { profile: selectedProfileId, name: video.name, size: bytes, sent: 0, verified: false, requestId: null, dedicated: azDedicatedTransport };
+    if (selectedProfileId !== confirmedProfile) {
+      setAzFinishedMessage("The selected profile changed. Confirm the upload again.", "error-text");
+      return;
+    }
+    azUploadProgress = { profile: confirmedProfile, mode, name: video.name, size: bytes, sent: 0, verified: false, requestId: null, dedicated: azDedicatedTransport };
     $("azFinishedDestinations")?.replaceChildren();
     azFinishedPath = true;
     azFinishedGroupReleased = false;
@@ -11191,6 +11230,10 @@ function timedScriptAssetLabel(asset, index) {
       : "Uploading your finished video…");
     const helpers = ezPlanApi();
     const aspectBundle = await aspectPlanFromVideoFiles(videos);
+    if (selectedProfileId !== confirmedProfile || azUploadProgress?.profile !== confirmedProfile) {
+      failAzFinishedIngest("The selected profile changed. No video was uploaded.");
+      return;
+    }
     if (aspectBundle) applyAspectPlanToWizardState(aspectBundle);
     const aspectPlatforms = aspectBundle?.plan?.platforms?.length
       ? [...aspectBundle.plan.platforms]
@@ -11206,7 +11249,7 @@ function timedScriptAssetLabel(asset, index) {
       sourceVideoHeight: aspectBundle?.height,
     };
     applyEzWizardAnswersToIntake();
-    lockAzFinishedDefaults();
+    lockAzFinishedDefaults(mode);
     ezAutoPlanAfterUpload = false;
     try {
       const started = await startEzProduction({ files: videos.slice(0, 1), preserveOversizedNotice: true });

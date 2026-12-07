@@ -65,15 +65,19 @@ test("finished-video production player can use the persisted public MP4", () => 
 
 
 
-test("Completed Video offers one all-output Publish Now or normal approval decision", () => {
+test("Completed Video offers one all-output Publish Now or MAE scheduling decision", () => {
   const section = html.slice(html.indexOf('id="azFinishedDrop"'), html.indexOf('id="ezWizard"'));
-  assert.ok(section.includes('name="azFinishedPublishMode" value="approval" checked'));
+  assert.ok(section.includes('name="azFinishedPublishMode" value="mae" checked'));
   assert.ok(section.includes('name="azFinishedPublishMode" value="immediate"'));
   assert.ok(section.includes("Publish Now — All Outputs"));
-  assert.ok(section.includes("Normal Approval"));
+  assert.ok(section.includes("Schedule with MAE"));
   const begin = app.slice(app.indexOf("async function beginAzFinishedVideo"), app.indexOf("function bindAzFinishedDrop"));
-  assert.ok(begin.includes('azFinishedPublishMode() === "immediate" && !window.confirm'));
+  assert.ok(begin.includes('mode === "immediate" && !window.confirm'));
   assert.ok(app.includes("az-publish-mode="));
+  assert.ok(begin.includes('mode === "mae" && !window.confirm'));
+  assert.ok(begin.includes('caps.finished_video_mae_enabled !== true'));
+  assert.ok(begin.includes('lockAzFinishedDefaults(mode)'));
+  assert.ok(app.includes('finished_video_publish_intent:"mae"'));
   assert.ok(app.includes('if (/az-publish-mode=approval/i.test(notes)) return false;'));
 });
 
@@ -82,7 +86,7 @@ test("Completed Video publish question is fully inside the panel, never a clippe
   assert.match(block, /<div class="az-publish-choices" role="group" aria-labelledby="azFinishedPublishHeading">/);
   assert.match(block, /<h3 class="az-publish-heading" id="azFinishedPublishHeading">How would you like to publish\?<\/h3>/);
   assert.doesNotMatch(block, /<legend>/);
-  assert.match(block, /name="azFinishedPublishMode" value="approval" checked/);
+  assert.match(block, /name="azFinishedPublishMode" value="mae" checked/);
   assert.match(block, /name="azFinishedPublishMode" value="immediate"/);
 
   const styles = fs.readFileSync(path.join(here, "assets", "finished-upload-contrast-0927.css"), "utf8");
