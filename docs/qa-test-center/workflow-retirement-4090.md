@@ -1051,3 +1051,17 @@ Every file below was read from the exact baseline tree; individual content and u
 4. One production owner per stage; no new legacy admission after proven replacement. Keep existing publisher, schedule, approval, governor, housekeeping and recovery safeguards. Drain or migrate in-flight jobs, then measure and remove dead handlers only when independent evidence supports it.
 
 No publication, content changes or direct database row writes authorized by this retirement wave.
+
+## Wave 2 — decommissioned Make integration (2026-12-07)
+
+Issue #2569 explicitly confirms owner-decommissioned Make, and measured core six-hour zero-Airtable traffic run 45016708137. Current Worker phase6MakeApiConfig throws HTTP 410 (Make retired); current Runner config strips retired Make webhook URLs. The wave 1 attempted inventory run 47824379454 returned 401 from the retired bridge. That does not indicate active Make production or require repairing Make; do not restart or reauthenticate the retired bridge. Historical provider-side account state remains separately unverified for #2569 credential retirement. Do not revoke credentials or claim provider-wide inactive proof here.
+
+These five repository-only entrypoints are obsolete; four directly rewrite main with old Make inspector code, and one invokes the decommissioned inventory bridge. Disable as no-op stubs; no live Make invocation, no runtime/publishing/approval change, no active jobs killed. Preserve historical evidence and blueprints.
+
+- `.github/workflows/list-make-scenarios-compact.yml`
+- `.github/workflows/apply-worker-make-blueprint-history-inspector.yml`
+- `.github/workflows/apply-worker-make-execution-inspector-ci82-20260821.yml`
+- `.github/workflows/apply-worker-make-inspector.yml`
+- `.github/workflows/apply-worker-make-scenario-inventory.yml`
+
+Retirement register inventory is exact at its recorded baseline, not a claim of all 949 reviewed. Current stage replacements must still prove the production handoff before retiring Python runtime queues. Protected current Worker, Runner and Pages releases remain active.
