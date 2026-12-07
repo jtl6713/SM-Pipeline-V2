@@ -4514,12 +4514,13 @@
     if (error) { error.hidden = true; error.textContent = ""; }
     const tracked = pending.payload?.action === "request_changes_content";
     const trackingRequestId = String(pending.payload?.production_request_id || "").trim();
-    if (tracked) window.StudioFactoryProducerProgress?.begin({
+    const trackingRevisionId = tracked ? window.StudioFactoryProducerProgress?.begin({
       requestId: trackingRequestId, title: pending.title,
-    });
+    }) : "";
     try {
       closeFactoryPreview();
-      const desk = await mutateDesk({ ...pending.payload, note: notes });
+      const desk = await mutateDesk({ ...pending.payload, note: notes,
+        ...(trackingRevisionId ? {producer_revision_id:trackingRevisionId} : {}) });
       const requestId = String(desk?.result?.production_request_id || pending.payload.production_request_id || "").trim();
       if (tracked) window.StudioFactoryProducerProgress?.accept({
         requestId, title: pending.title, result: desk?.result,
