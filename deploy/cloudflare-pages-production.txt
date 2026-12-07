@@ -1040,3 +1040,5 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-12-07 UTC — #4278 UI 0.6.1153-bottom-save-4278: direct bottom Save click and immediate verified media-first save/repaint, even if separate settings validation fails. Preserve candidate listener fairness, existing candidate and production safeguards. Protected Pages release and independent live button acceptance required.
 
 2026-12-07 UTC — #4296 UI 0.6.1160-finished-mae-4296: explicit confirmed MAE scheduling or Publish Now; retain exact saved request and per-destination confirmed schedule dates. Protected deployment and live custom-domain verification required.
+
+2026-12-07 UTC — #4273 Pages UI 0.6.1161-production-boundary-4273: manual-only editor and independent Pipeline production diagnostics with exact content search. Protected live version and Worker contract verification required. No approval, scheduling or publishing side effects.
