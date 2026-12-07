@@ -2134,3 +2134,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4208 C2351 prevent premature due-schedule approval for explicit finished-video group staging; durable unarmed receipt with no schedule, exact owned partial release continuation without provider replay, batch release only after every outstanding member is ready. Protected deployment and fresh live acceptance required.
 
 2026-12-07 UTC — #4208 reconcile #4263 with merged #4262: preserve receipt-only technical staging and MAE scheduling authority; reject uncommitted armed siblings and require canonical held approval readback before reporting approval progress. Protected deploy and live acceptance required.
+
+2026-12-07 UTC — #4208 bounded explicit Finished Video Publish Now approval: avoid irrelevant full MAE calendar scan only for held immediate group reservations; retain existing output and reservation fences, due-time verification, and release checks. Preserve staged/released progress in ordinary auto path. Protected deployment and Supabase-only live acceptance required.

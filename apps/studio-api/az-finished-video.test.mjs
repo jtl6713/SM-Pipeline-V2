@@ -655,3 +655,30 @@ test("4208 technical staging is a verified non-scheduling receipt",async()=>{
   await assert.rejects(()=>stageFinishedVideoGroupMember(args),/unarmed/);
   assert.equal(patches,1);
 });
+
+test("4208 explicit held Publish Now reserves the immediate timestamp without a calendar scan",async()=>{
+  const source=fs.readFileSync(path.join(here,"worker-functions-04.mjs"),"utf8");
+  const start=source.indexOf("async function studioApproveOutputRecordAtomic(");
+  const end=source.indexOf("export async function approveOutputRecordForPublishing(",start);
+  assert.ok(start>=0&&end>start);
+  let scans=0,planned;
+  const profile={id:"rec12345678901234"},row={id:"rec12345678901235",fields:{Platform:"Instagram",Studio_Output_Type:"Reel",Final_File_URL:"original.mp4"}};
+  const due="2026-12-07T00:59:00.000Z";
+  const ctx={f:(r,k)=>r?.fields?.[k],studioEnsureNativePublishSlides:async(_e,r)=>r,
+    studioFirstLinkedId:()=>null,studioInvalidateOccupiedScheduleCache:()=>{},
+    studioOccupiedSchedulesOrEmpty:async()=>{scans++;throw Error("calendar unavailable");},
+    studioOccupiedForLane:()=>[],studioOccupiedForPlatform:()=>[],
+    studioPublishScheduleFields:(payload,_r,options)=>{assert.equal(payload.scheduled_post_date,"immediate");assert.equal(options.forceWrite,true);return {Scheduled_Post_Date:due,Publish_Status:"Ready to Publish"};},
+    studioPublishHandoffFields:()=>({}),runAtomicScheduleTransaction:async(_e,op,callbacks)=>{
+      assert.equal(op.platform_output_record_id,row.id);
+      planned=await callbacks.plan({occupied_reservations:[]});return {value:row};
+    }};
+  vm.runInNewContext(source.slice(start,end),ctx);
+  const invoke=(defer)=>ctx.studioApproveOutputRecordAtomic({},row,"Completed Video — all-outputs Publish Now",due,{publish_now:true,scheduled_post_date:"immediate"},{profile,horizonDays:30,timeZone:"America/Chicago",deferPublishUntilGroupRelease:defer});
+  await invoke(true);
+  assert.equal(scans,0);assert.equal(planned.selectedIso,due);
+  assert.equal(planned.patchFields.Auto_Publish_Enabled,false);
+  assert.equal(planned.patchFields.Review_Status,"Approved");
+  await assert.rejects(()=>invoke(false),/calendar unavailable/);
+  assert.equal(scans,1);
+});

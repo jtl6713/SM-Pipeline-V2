@@ -12284,6 +12284,8 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
     });
     if (
       Number(approveFirst?.approved_count || 0) > 0
+      || Number(approveFirst?.staged_count || 0) > 0
+      || Number(approveFirst?.released_count || 0) > 0
       || approveFirst?.skipped === "already_queued"
       || approveFirst?.skipped === "mains_queued"
     ) {
