@@ -1507,7 +1507,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1178-candidate-listener-fairness",
+          version: "0.10.1179-guarded-selected-photo-fanout",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4945,6 +4945,17 @@ export default {
         }
         ctx.waitUntil(studioReadyProductionCronResume(env, ctx)
           .catch(error => console.warn("3159 staged production recovery deferred", String(error?.message || error))));
+        // #4090: the guarded return bypasses the legacy Submitted fanout sweep.
+        // Restore only the versioned preapproval lane, not the broad legacy
+        // sweep or publisher. The shared Runner lease serializes the original
+        // Idea with its producer; use one fresh minute tick per five minutes.
+        if (collectorMinute % 5 === 1 && !windowsOutageState().active
+            && studioPhase6WriteSource(env) === "supabase" && !recoverySupabaseCircuitOpen()
+            && Number.isFinite(scheduledAt) && scheduledAt <= Date.now()
+            && Date.now() - scheduledAt < 60000) {
+          ctx.waitUntil(studioHealPromotedMissingFanout(env, { limit: 4, ctx, guardedSelectedPhotoOnly: true })
+            .catch(error => console.warn("4090 guarded selected-photo fanout recovery deferred", String(error?.message || error))));
+        }
         // Scan fresh due slots on the minute trigger instead of only once per
         // five-minute window. The existing shared immutable provider tick and
         // initial-dispatch fence still permit at most one initial provider call.

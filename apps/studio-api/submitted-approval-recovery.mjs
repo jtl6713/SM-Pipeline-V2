@@ -4,6 +4,10 @@
  * A confirmed I4 Idea and its single parent Content Item are the authority.
  * Never infer an owner from title, profile, similar assets, or a stale job.
  */
+import { selectedPhotoReviewFanout } from "./selected-photo-fanout-review.mjs";
+import { selectedVoDeliveryIdentity, selectedVoMarkerMatches, selectedVoManifestMatches, exactSelectedVoIds } from "./selected-voiceover-intake.mjs";
+import { windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
+
 const validId = (id) => /^rec[A-Za-z0-9]{14}$/.test(String(id || ""));
 const ids = (xs) => (Array.isArray(xs) ? xs : [])
   .map(x => String(x?.id || x || "").trim()).filter(validId);
@@ -113,4 +117,51 @@ export function verifySubmittedAutonomousOrphan({
     safe: true, reason: "uniquely_confirmed_autonomous_i4",
     parentId, repairLink: requestParents.length === 0, repairParentOwner: owners.length === 0,
   };
+}
+
+/** Guarded production-only recovery: no new request, Idea or parent; no
+ * retired, held, superseded, manual, unversioned or ambiguous ownership.
+ * Input must be fresh canonical typed rows acquired under the shared lease.
+ */
+export function guardedSelectedPhotoRecoveryEligible({ request, idea, parent }) {
+  const bag = request?.publish_status || {};
+  const fields = idea?.payload || {};
+  const job = request?.production_job;
+  const receipt = fields.Studio_Selected_VO_Receipt;
+  const identity = job?.selected_photo_identity;
+  const notes = request?.production_notes;
+  if (!validId(request?.airtable_record_id) || windowsOutageRetiredRequest(request.airtable_record_id)
+      || bag.Active !== true || bag.Test_Run_ID || request.request_status !== "Submitted"
+      || !selectedPhotoReviewFanout(notes, request.request_status)
+      || String(notes).split(/\r?\n/).some(line => /^\[factory-(?:revision-open|producer-revision)/.test(line.trim()))
+      || job?.step !== "stamp" || !job.job_id || job.heal?.recovery_class === "review_required"
+      || job.heal?.selected_photo_escalation || !identity
+      || !idea?.id || request.idea_candidate_id !== idea.id || !idea.content_profile_id
+      || !validId(idea.airtable_record_id) || idea.status !== "Promoted"
+      || idea.production_mode === "manual" || fields.Studio_Production_Mode === "manual"
+      || (idea.production_source && idea.production_source !== "idea")
+      || (fields.Studio_Production_Source && fields.Studio_Production_Source !== "idea")
+      || fields.Studio_Hold_At || fields.Test_Run_ID
+      || !["", "Not Needed"].includes(String(fields.Studio_Photo_Wait_Status || ""))
+      || !parent?.id || !validId(parent.airtable_record_id) || parent.production_request_id !== request.id
+      || parent.content_profile_id !== idea.content_profile_id || parent.content_status === "Archived"
+      || (request.promoted_content_item_id && request.promoted_content_item_id !== parent.id)
+      || fields.Promoted_Content_Record_ID !== parent.airtable_record_id
+      || ids(fields["Content Items"]).length !== 1 || ids(fields["Content Items"])[0] !== parent.airtable_record_id
+      || ids(fields["Production Requests"]).length !== 1 || ids(fields["Production Requests"])[0] !== request.airtable_record_id
+      || ids(parent.extras?.Source_Candidate).length !== 1 || ids(parent.extras?.Source_Candidate)[0] !== idea.airtable_record_id
+      || request.master_asset_status !== "Ready" || request.output_plan_status !== "Ready" || request.variant_status !== "Ready") return false;
+  try {
+    const delivery = selectedVoDeliveryIdentity(fields);
+    const selected = exactSelectedVoIds(fields, receipt?.selected_ids);
+    return Boolean(delivery && delivery.production_request_id === request.airtable_record_id
+      && identity.production_request_id === request.airtable_record_id
+      && identity.selection_revision === delivery.selection_revision
+      && selected.join(",") === receipt.selected_ids.join(",")
+      && Array.isArray(identity.selected_ids) && identity.selected_ids.join(",") === selected.join(",")
+      && String(notes).split(/\r?\n/).filter(line=>line.trim().startsWith("[selected-vo-revision.1]")).length === 1
+      && String(notes).split(/\r?\n/).some(line=>line.trim() === "[selected-vo-revision.1] " + delivery.selection_revision)
+      && selectedVoMarkerMatches(notes, selected)
+      && selectedVoManifestMatches(request.master_assets, selected));
+  } catch (_) { return false; }
 }
