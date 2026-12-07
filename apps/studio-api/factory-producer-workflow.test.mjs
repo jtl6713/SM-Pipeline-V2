@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { webcrypto } from "node:crypto";
 import { interpretFactoryProducerFeedback } from "./factory-producer-feedback.mjs";
-import {factoryRevisionReplay} from "./factory-revision-receipt.mjs";
+import {factoryRevisionReplay,factoryRevisionActiveRender} from "./factory-revision-receipt.mjs";
 import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.mjs";
 import { applyGroundedMediaEdits } from "./factory-producer-media-edits.mjs";
 import { validateProducerPlan, planSelectiveRework } from "./conversational-producer-plan.mjs";
@@ -57,7 +57,7 @@ function harness() {
     item4ProductionProfileRecord:async (_env,record)=>{ assert.equal(record.id,REQUEST,"Profile must resolve from Production Request, not output"); return {id:"recProfile0000001"}; },
     item4AssetManifest:row=>JSON.parse(f(row,"Studio_Master_Assets_JSON")||"[]"),
     applyGroundedMediaEdits,appendVerifiedLibraryAssets,validateProducerPlan,planSelectiveRework,verifyFactoryRenderedMedia,
-    factoryRevisionReplay,
+    factoryRevisionReplay,factoryRevisionActiveRender,
     factoryLatestReviewFeedback:()=>null,
     factoryAppendFeedback:(before,note)=>[before,`[factory-review-feedback]\n${note}\n[/factory-review-feedback]`].filter(Boolean).join("\n"),
     withFactoryRevisionOpen:notes=>notes+"\n[factory-revision-open]",
@@ -232,4 +232,14 @@ test("routing-enabled unsupported automatic Factory revision leaves output and r
   const before=JSON.stringify({request,outputs});
   await assert.rejects(()=>api.factorySendBackContent(env,REQUEST,[OUTPUT],"staging","Unsupported creative change",{automatic:false,reason:"unsupported"}),/no outputs changed/);
   assert.equal(JSON.stringify({request,outputs}),before);
+});
+
+test("Full-content revision cannot reset an active sibling render",async()=>{
+ const {api,env,request,outputs}=harness();
+ outputs[0].fields.Render_Status="Rendering";
+ outputs[0].fields.Remotion_Job_ID="existing-render";
+ const before=JSON.stringify([request,outputs]);
+ const note="Move existing asset video000000000001 to position 1";
+ await assert.rejects(()=>api.factorySendBackContent(env,REQUEST,[OUTPUT],"staging",note,interpretFactoryProducerFeedback(note)),err=>err.status===409&&err.factoryRevisionRejectedBeforeWrite==="active_render");
+ assert.equal(JSON.stringify([request,outputs]),before);
 });
