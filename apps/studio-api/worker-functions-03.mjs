@@ -1778,8 +1778,16 @@ export async function runWaitingIdeaPhotoMatches(env, { limit = 8 } = {}) {
 
 export async function listContent(request, env, url, authorization) {
   const profile = await resolveWorkingContentProfile(env, authorization, requestedProfileId(url));
+  // Ordinary Production is the canonical manual request list. The old
+  // unscoped content feed was a second, mode-blind list used by stale clients.
+  if (url.searchParams.get("scope") !== "operations") {
+    return respond(request, env, {
+      ok: true, records: [], production_mode_scope: "manual_requests_only",
+      profile: mapStudioContentProfile(profile), read_source: "supabase",
+    });
+  }
   const limit = clampLimit(url);
-  const payload = await studioReadCoalesce(`content-list:${profile.id}:${limit}`, 25000, async () => {
+  const payload = await studioReadCoalesce(`content-operations:${profile.id}:${limit}`, 25000, async () => {
   if (studioContentReadSource(env) === "supabase") {
     try {
       const packed = await listSupabaseContentItems(env, {
