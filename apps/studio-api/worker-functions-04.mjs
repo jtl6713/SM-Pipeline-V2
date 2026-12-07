@@ -16253,6 +16253,7 @@ export async function countAutonomousOpenIdeas(env, { cap = AUTONOMOUS_OPEN_IDEA
 /*__STUDIO_WORKER_END:countAutonomousOpenIdeas__*/
 
 export async function fillAutonomousCityIdeas(env, authorization, {
+  ctx = null,
   chicago,
   slot,
   profileId,
@@ -16417,6 +16418,7 @@ export async function fillAutonomousCityIdeas(env, authorization, {
 /*__STUDIO_WORKER_END:fillAutonomousCityIdeas__*/
 
 export async function fillAutonomousScheduledHour(env, authorization, {
+  ctx = null,
   chicago,
   slot,
   last,
@@ -16557,6 +16559,7 @@ export async function fillAutonomousScheduledHour(env, authorization, {
       continue;
     }
     const outcome = await fillAutonomousCityIdeas(env, authorization, {
+      ctx,
       chicago,
       slot,
       profileId: candidate.id,
@@ -16835,6 +16838,7 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
     let hourPass = null;
     if (!skipCreate) {
       hourPass = await fillAutonomousScheduledHour(env, authorization, {
+        ctx,
         chicago,
         slot,
         last,
