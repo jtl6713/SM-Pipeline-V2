@@ -2186,3 +2186,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4090 activate merged #4317 per-city authoritative inventory isolation, bounded missing-city reread, partial failure reporting and Chicago-local overnight cadence. Preserve existing approval, capacity, provider safety and canonical Supabase binding. Verify real hourly and nightly receipts separately; no production row changes.
 
 2026-12-07 UTC — #4090 activate merged #4319 durable hourly creation/failure receipts and retry correction. Preserve existing approval, capacity and provider fences; operational acceptance remains #4090.
+
+2026-12-07 UTC — #4090 deploy merged #4320 named-location acquisition matching correction. Keep canonical Supabase, operator selection, holds, final Factory approval and existing capacity controls intact. No provider action or acceptance override.
