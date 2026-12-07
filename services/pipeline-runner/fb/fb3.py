@@ -21,6 +21,8 @@ from fb.constants import (
     STATUS_PUBLISHED,
 )
 from fb.eligibility import fb3_eligibility_reason
+from fb.story_finalize import finalize_saved_story
+from config import load_settings
 from fb.graph import FacebookPhotoClient, FacebookPhotoError, load_facebook_page_settings
 from item4.settings import PipelineSettings
 from render.fields import field_str
@@ -49,6 +51,13 @@ def process_request(
     output = client.get_record(PLATFORM_OUTPUTS_TABLE, record_id)
     if test_run_id and field_str(output, "Test_Run_ID") != test_run_id:
         return {"processed": False, "reason": "test_run_mismatch", **result}
+
+    # Story completion is owned by the native Story provider receipt. A
+    # Facebook Page-post permalink is not a prerequisite and must not regress
+    # an already published Story (including Instagram) into Publishing.
+    output_type = field_str(output, "Platform_Output_Type")
+    if output_type in {"Facebook Story", "Instagram Story"} or field_str(output, "Format") == "Story":
+        return {**result, **finalize_saved_story(load_settings(), record_id, dry_run=dry_run)}
 
     reason = fb3_eligibility_reason(
         output,
