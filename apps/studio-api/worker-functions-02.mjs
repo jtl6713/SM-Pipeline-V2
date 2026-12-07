@@ -192,6 +192,7 @@ import {
   FINISHED_STORY_TEASER_SECONDS,
   azExpectedOutputCount,
   finishedPublishMode,
+  finishedMaeAuthorized,
   azOutputLockHeld,
   azOutputLockIsFresh,
   azOutputLockToken,
@@ -3885,7 +3886,7 @@ export async function maybeHealDraftNarrationVoice(env, record, idea, authorizat
 }
 /*__STUDIO_WORKER_END:maybeHealDraftNarrationVoice__*/
 
-export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false } = {}) {
+export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, authorizedFinishedMae = false } = {}) {
   const now = new Date().toISOString();
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
@@ -3907,6 +3908,11 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
   // An explicit draft payload may override defaults; never let that silently
   // drop the Idea's original human creative direction.
   cleaned.production_notes = mergeIdeaProducerDirection(cleaned.production_notes, f(idea, "Idea_Summary"));
+  if ((/\baz-mae-(?:authorized|scheduled)\s*=/i.test(cleaned.production_notes) || finishedPublishMode(cleaned.production_notes)==="mae")
+      && (!authorizedFinishedMae || !finishedMaeAuthorized(cleaned.production_notes)))
+    throw new HttpError(403,"MAE scheduling requires an explicitly authorized finished-video intake");
+  if (authorizedFinishedMae && (!finishedMaeAuthorized(cleaned.production_notes) || /\baz-mae-scheduled\s*=/i.test(cleaned.production_notes)))
+    throw new HttpError(409,"Finished Video MAE intent could not be preserved");
   // #2647: A novel, media-incomplete Idea must arrive in pre-production with
   // its capture requirements; this is a Draft instruction, never an approval.
   const capturePlan = f(idea, "Required_Asset_Checklist");
@@ -4186,7 +4192,7 @@ export async function getOrCreateProductionRequestForIdea(request, env, url, aut
 }
 /*__STUDIO_WORKER_END:getOrCreateProductionRequestForIdea__*/
 
-export async function createProductionRequestFromBody(request, env, authorization, url, ctx = null, { automaticEzIntake = false, automaticEzAcceptId = null, dedicatedVibe = false } = {}) {
+export async function createProductionRequestFromBody(request, env, authorization, url, ctx = null, { automaticEzIntake = false, automaticEzAcceptId = null, dedicatedVibe = false, dedicatedFinished = false } = {}) {
   let payload;
   try { payload = await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
   if(automaticEzAcceptId) {
@@ -4222,6 +4228,22 @@ export async function createProductionRequestFromBody(request, env, authorizatio
   if (!/^rec[A-Za-z0-9]+$/.test(ideaRecordId)) throw new HttpError(400, "idea_record_id is required");
 
   let idea = await loadAuthorizedIdea(env, ideaRecordId, authorization);
+  const incomingMode=finishedPublishMode(payload?.production_notes);
+  const authorizedFinishedMae=incomingMode==="mae" && dedicatedFinished &&
+    payload?.finished_video_publish_intent==="mae" && authorization?.permissions?.outputs_review===true &&
+    f(idea,"Studio_Production_Mode")==="automatic" && f(idea,"Studio_Production_Source")==="finished_video";
+  if (incomingMode==="invalid" || /\baz-mae-(?:authorized|scheduled)\s*=/i.test(String(payload?.production_notes||"")))
+    throw new HttpError(400,"Conflicting or reserved finished-video publishing intent");
+  if (incomingMode==="mae" && !authorizedFinishedMae)
+    throw new HttpError(403,"MAE scheduling requires confirmed finished-video upload and publishing approval permission");
+  if (authorizedFinishedMae) {
+    const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+    if (!profileId || payload.content_profile_id!==profileId)
+      throw new HttpError(409,"Finished Video MAE profile mismatch");
+    const platforms=isHorizontalFinishedAspect(payload.production_notes)?["YouTube"]:["Instagram","Facebook","TikTok","YouTube"];
+    if(platforms.some(platform=>!scheduleReservationLaneEnabled(env,profileId,platform)))
+      throw new HttpError(409,"MAE scheduling is not enabled for every requested destination");
+  }
   if (dedicatedVibe && !verifiedVibeDraftInput(idea,payload))
     throw new HttpError(409,"Dedicated Vibe Cut owner or configuration changed");
   if (automaticEzIntake && !verifiedAutomaticEzDraftInput(idea,payload))
@@ -4242,6 +4264,10 @@ export async function createProductionRequestFromBody(request, env, authorizatio
     if (existingId && existing?.id!==existingId) throw new HttpError(409,"Automatic EZ draft could not be read");
   } else existing=await existingDraftForIdea(env, ideaRecordId, authorization, idea);
   if (existing) {
+    if (authorizedFinishedMae && !finishedMaeAuthorized(f(existing,"Production_Notes")))
+      throw new HttpError(409,"Existing Finished Video request has a different publishing intent; reconcile before retrying");
+    if (dedicatedFinished && !authorizedFinishedMae && finishedMaeAuthorized(f(existing,"Production_Notes")))
+      throw new HttpError(409,"Existing Finished Video request has a different publishing intent; reconcile before retrying");
     if (dedicatedVibe && !verifiedVibeDraftReceipt(existing,idea,payload))
       throw new HttpError(409,"Existing Vibe Cut draft requires reconciliation before reuse");
     if (automaticEzIntake && !verifiedAutomaticEzDraftReceipt(existing,idea,payload))
@@ -4265,6 +4291,11 @@ export async function createProductionRequestFromBody(request, env, authorizatio
   // Stored IDs and client booleans are not a durable owner authorization record.
   const explicitVoice = false;
   const input = await cleanProductionRequestPayload(payload, env);
+  if (authorizedFinishedMae) {
+    input.production_notes="az-mae-authorized=1\n"+String(input.production_notes||"");
+    if (!finishedMaeAuthorized(input.production_notes))
+      throw new HttpError(409,"Finished Video MAE intent could not be saved");
+  }
   if (!explicitVoice && String(input.voiceover_mode || "Yes").trim() === "Yes") {
     input.voice_id = "";
     input.voice_name = "";
@@ -4297,7 +4328,13 @@ export async function createProductionRequestFromBody(request, env, authorizatio
       });
     }
   }
-  const created = await createDraftForIdea(env, idea, authorization, input, { preferredProfileId });
+  const created = await createDraftForIdea(env, idea, authorization, input, { preferredProfileId, authorizedFinishedMae });
+  if (authorizedFinishedMae) {
+    const saved=await loadAuthorizedProductionRequest(env,created.id,authorization);
+    if (!finishedMaeAuthorized(f(saved,"Production_Notes")) || firstLinkedRecordId(f(saved,"Idea_Candidate"))!==idea.id)
+      throw new HttpError(409,"Finished Video MAE request receipt could not be verified; reconcile before retrying");
+    return respond(request,env,{ok:true,created:true,record:mapProductionRequestLight(saved)},201);
+  }
   if (dedicatedVibe) {
     const saved=await loadAuthorizedProductionRequest(env,created.id,authorization);
     if (!verifiedVibeDraftReceipt(saved,idea,payload))throw new HttpError(409,"Vibe Cut draft receipt is unverified; reconcile before retrying");
@@ -4597,6 +4634,13 @@ export async function updateProductionRequest(request, env, url, authorization) 
     latestProductionNotes,
     mergeProductionRequestNotes(latestProductionNotes, input.production_notes)
   );
+  const existingMae=finishedMaeAuthorized(latestProductionNotes);
+  const nextMae=finishedMaeAuthorized(input.production_notes);
+  if (existingMae!==nextMae || finishedPublishMode(input.production_notes)==="invalid"
+      || (finishedPublishMode(input.production_notes)==="mae" && !existingMae)
+      || (!existingMae && /\baz-mae-(?:authorized|scheduled)\s*=/i.test(input.production_notes))
+      || /\baz-mae-scheduled\s*=/i.test(input.production_notes)!==/\baz-mae-scheduled\s*=/i.test(latestProductionNotes))
+    throw new HttpError(409,"Finished Video publishing intent cannot be changed after intake");
   if (studioIsVibeCut(input.production_notes)) {
     input.production_notes = sanitizeVibeCutSourceNotes(input.production_notes);
     // Asynchronous upload/compression and stale open tabs cannot reclassify a
@@ -7842,7 +7886,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     ...(selectedPhotoReview ? reviewSeedFields() : {}),
     ...(function scheduledStamp() {
       if (selectedPhotoReview) return {};
-      if (studioIsAzFinishedVideo(requestRecord) && finishedPublishMode(studioRequestNotesText(requestRecord)) === "immediate") return {};
+      if (studioIsAzFinishedVideo(requestRecord) && ["immediate","mae"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
       return { Scheduled_Post_Date: new Date(raw).toISOString() };

@@ -3281,6 +3281,8 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
         scheduleFields.Scheduled_Post_Date || f(record, "Scheduled_Post_Date") || ""
       ).trim();
       if (!scheduledIso) throw new HttpError(409, "Scheduling did not produce a verifiable publication time");
+      if (options.requireFutureSchedule === true && (publishNowImmediate || !Number.isFinite(Date.parse(scheduledIso)) || Date.parse(scheduledIso)<=Date.now()))
+        throw new HttpError(409,"MAE scheduling requires a future reserved publication time");
 
       const fields = {
         Review_Status: "Approved",
@@ -3424,6 +3426,8 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
       });
     }
   }
+  if (options.requireFutureSchedule === true)
+    throw new HttpError(503,"Finished Video MAE requires the atomic schedule reservation authority");
   checkpoint("slot_search_started");
   const platform = String(f(record, "Platform") || "").trim();
   const outputType = String(f(record, "Studio_Output_Type") || f(record, "Format") || "").trim();

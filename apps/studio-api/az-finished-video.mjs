@@ -25,8 +25,11 @@ export const AZ_HORIZONTAL_EXPECTED_OUTPUT_COUNT = FINISHED_HORIZONTAL_KEYS.leng
 
 /** Mode is an operator decision captured before finished-video ingest. */
 export function finishedPublishMode(notes) {
-  const match = /(?:^|[;\n])\s*az-publish-mode=(approval|immediate)(?=[;.\s]|$)/i.exec(String(notes || ""));
-  return match ? match[1].toLowerCase() : "legacy";
+  const raw=String(notes || "");
+  const values=[...raw.matchAll(/\baz-publish-mode\s*=\s*([^;.\s]+)/gi)].map(match=>match[1].toLowerCase());
+  if (!values.length) return /\baz-publish-mode\s*=/i.test(raw) ? "invalid" : "legacy";
+  const unique=[...new Set(values)];
+  return unique.length===1 && ["approval","immediate","mae"].includes(unique[0]) ? unique[0] : "invalid";
 }
 
 /** Validate the complete enabled output family before approving any Publish Now item. */
@@ -287,4 +290,22 @@ export function azRequestDefaults({ title = "", productionNotes = "" } = {}) {
     requested_script: "",
     production_notes: notes,
   };
+}
+
+/** Explicit MAE intent is authorized only by the dedicated creation route. */
+export function finishedMaeAuthorized(notes) {
+  const raw=String(notes||"");
+  return finishedPublishMode(raw)==="mae" && /(?:^|[;\n])\s*az-mae-authorized=1(?=[;.\s]|$)/i.test(raw) && isAzFinishedVideoOrigin(raw);
+}
+
+/** A prior booking belongs to this request only when its approval provenance and schedule agree. */
+export function finishedMaeBooking(row,requestId,read) {
+  const stamp=String(read(row,"Review_Notes")||"");
+  const clocks=["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"]
+    .map(key=>String(read(row,key)||"").trim()).filter(Boolean).map(Date.parse);
+  if(read(row,"Review_Status")!=="Approved" || read(row,"Output_Status")!=="Approved for Publishing"
+      || read(row,"Auto_Publish_Enabled")!==true || read(row,"Publish_Method")!=="Automated"
+      || read(row,"Do_Not_Publish") || !stamp.split("\n").some(line=>line.trim()==="Completed Video — MAE schedule "+requestId)
+      || !clocks.length || !clocks.every(value=>Number.isFinite(value)&&value===clocks[0])) return null;
+  return new Date(clocks[0]).toISOString();
 }
