@@ -6135,19 +6135,41 @@ export function studioSharedVerticalShortOutput(record) {
 /*__STUDIO_WORKER_END:studioSharedVerticalShortOutput__*/
 
 export async function studioSiblingVerticalShortOutputs(env, record) {
+  // A Story, native gallery or other independent output must never reset the
+  // shared Reel/Short/TikTok preview. Only a shared video has shared siblings.
+  if (!studioSharedVerticalShortOutput(record)) return [];
   const contentId = studioFirstLinkedId(f(record, "Content_Item"));
-  if (!contentId) return studioSharedVerticalShortOutput(record) ? [record] : [];
-  let rows = [];
-  try {
-    rows = await listRecords(env, env.AIRTABLE_OUTPUT_TABLE_ID, {
-      limit: 20,
-      filterFormula: `AND({Test_Run_ID}=BLANK(),FIND("${String(contentId).replace(/"/g, '\\"')}", ARRAYJOIN({Content_Item})))`,
-    });
-  } catch (error) {
-    console.warn("shared vertical short sibling lookup failed", record?.id, error);
-    return studioSharedVerticalShortOutput(record) ? [record] : [];
+  if (!contentId || studioWriteSource(env) !== "supabase" || !studioSupabaseConfigured(env)) {
+    throw new HttpError(503, "Cannot verify the shared preview output group in Supabase; no mix rerender may start.");
   }
-  return rows.filter(studioSharedVerticalShortOutput);
+  let rows;
+  try {
+    rows = await listSupabaseContentPlatformOutputs(env, contentId);
+  } catch (error) {
+    console.warn("canonical shared preview lookup failed", record?.id, error);
+    throw new HttpError(503, "Cannot verify the shared preview output group in Supabase; no mix rerender may start.");
+  }
+  const siblings = rows.filter(row => !f(row, "Test_Run_ID") && studioSharedVerticalShortOutput(row));
+  if (!siblings.some(row => row.id === record.id)) {
+    throw new HttpError(409, "This output is not in the verified shared preview group.");
+  }
+  for (const row of siblings) {
+    const output = String(f(row, "Output_Status") || "").trim().toLowerCase();
+    const review = String(f(row, "Review_Status") || "").trim().toLowerCase();
+    const publish = String(f(row, "Publish_Status") || "").trim().toLowerCase();
+    const render = String(f(row, "Render_Status") || "").trim().toLowerCase();
+    const protectedOutput = review === "approved" || ["approved for publishing", "published"].includes(output)
+      || ["published", "publishing", "scheduled", "ready to publish"].includes(publish)
+      || Boolean(f(row, "Published_At") || f(row, "Platform_Post_URL") || f(row, "Do_Not_Publish"));
+    if (protectedOutput) {
+      throw new HttpError(409, "This shared preview has an approved, publishing, published, or held output. A full-group mix rerender cannot safely proceed; preserve the existing output and use scoped review.");
+    }
+    if (["rendering", "waiting in render queue", "queued"].includes(render)
+        || (Boolean(f(row, "Remotion_Job_ID")) && !["rendered", "failed", "error", "needs changes"].includes(render))) {
+      throw new HttpError(409, "This shared preview has an active or queued render. Studio must reconcile that render before changing the mix.");
+    }
+  }
+  return siblings;
 }
 /*__STUDIO_WORKER_END:studioSiblingVerticalShortOutputs__*/
 
@@ -6200,15 +6222,11 @@ export async function studioPatchSiblingVerticalShortOutputs(env, sourceRecord, 
   const patch = { ...fields };
   await Promise.all(siblings.map(async (row) => {
     if (String(row?.id || "").trim() === sourceId) return row;
-    try {
-      return await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id, {
-        method: "PATCH",
-        body: JSON.stringify({ fields: patch, typecast: options.typecast !== false }),
-      });
-    } catch (error) {
-      console.warn("shared vertical short sibling patch failed", row.id, error);
-      return row;
-    }
+    // Do not report an unconfirmed sibling write as a successful shared mix.
+    return await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id, {
+      method: "PATCH",
+      body: JSON.stringify({ fields: patch, typecast: options.typecast !== false }),
+    });
   }));
   return siblings;
 }
