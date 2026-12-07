@@ -244,3 +244,13 @@ test("guarded sweep is scoped, leased and cannot enter the broad Promoted repair
   assert.match(body,/runnerWorkerLease\(env,"release",leaseIdeaId,leaseToken\)/);
   assert.ok(body.indexOf("if (guardedSelectedPhotoOnly) return [];")<body.indexOf('const requests = await listRecords'));
 });
+
+test("guarded fanout takes its turn before the competing same-minute ready queue and records denied broker receipts",()=>{
+ const entry=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
+ const body=entry.slice(entry.indexOf("// #4090: the guarded return"),entry.indexOf("// Scan fresh due slots",entry.indexOf("// #4090: the guarded return")));
+ assert.match(body,/studioHealPromotedMissingFanout[\s\S]*?\.then\(\(\) => studioReadyProductionCronResume/);
+ const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+ const lane=source.slice(source.indexOf("export async function studioHealPromotedMissingFanout"),source.indexOf("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/"));
+ assert.match(lane,/if \(!admission\.admitted \|\| admission\.recovery_probe === true\) \{[\s\S]*?attemptedSubmitted = true;[\s\S]*?throw new Error\("guarded selected-photo admission withheld: "/);
+ assert.match(lane,/if \(leaseToken\) await runnerWorkerLease\(env,"release",leaseIdeaId,leaseToken\)/);
+});

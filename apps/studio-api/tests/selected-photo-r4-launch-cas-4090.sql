@@ -8,7 +8,7 @@ CREATE TABLE public.content_items(id uuid PRIMARY KEY,production_request_id uuid
 CREATE TABLE public.platform_outputs(id uuid PRIMARY KEY,content_item_id uuid,content_profile_id uuid,remotion_job_id text,
  error_messages jsonb,render_status text,output_status text,review_status text,publish_status text,production_approved_at timestamptz,published_at timestamptz,
  scheduled_post_date timestamptz,studio_scheduled_at timestamptz,youtube_scheduled_publish_at timestamptz,auto_publish_enabled boolean,
- platform_post_url text,test_run_id text,publish_hold_reason text,selected_assets jsonb,remotion_props jsonb,final_file_url text,
+ platform_post_url text,test_run_id text,publish_hold_reason text,do_not_publish boolean,selected_assets jsonb,remotion_props jsonb,final_file_url text,
  studio_preview_url text,final_file_storage_status text,updated_at timestamptz DEFAULT now());
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT SELECT,UPDATE ON public.idea_candidates,public.production_requests,public.content_items,public.platform_outputs TO service_role;
@@ -23,6 +23,7 @@ INSERT INTO public.platform_outputs(id,content_item_id,content_profile_id,remoti
  'render-a','{"Remotion_Status_URL":"https://renderer.test/status","preserve":"original"}','Rendering','In Production','Changes Requested','Not Ready',j,j
  FROM (SELECT jsonb_build_object('selected_photo_render_identity',production_job->'selected_photo_identity'||jsonb_build_object('production_job_id',production_job->>'job_id','content_profile_id','10000000-0000-4000-8000-000000000002')) j FROM public.production_requests) a;
 \ir ../migrations/20261206_selected_photo_r4_launch_cas_4090.sql
+\ir ../migrations/20261207_selected_photo_r4_preapproval_reconcile_4090.sql
 UPDATE public.platform_outputs SET remotion_job_id=NULL,remotion_props=NULL,
  render_status='Ready for Render',error_messages='{"preserve":"original"}';
 DO $test$
@@ -65,4 +66,33 @@ BEGIN
  OR error_messages->'Studio_Selected_Photo_Render_Claim'->>'state'<>'attached'
  OR error_messages->>'preserve'<>'original' OR output_status<>'In Production' OR publish_status<>'Not Ready' OR review_status<>'Changes Requested')
  THEN RAISE EXCEPTION 'unexpected launch receipt or approval change'; END IF;
+END $test$;
+
+-- Production-shaped legacy unarmed seeds. Test a fresh exact snapshot for each fence.
+DO $test$
+DECLARE o public.platform_outputs; r public.production_requests; i public.idea_candidates; ident jsonb; props jsonb; n integer;
+ claim_id uuid:='10000000-0000-4000-8000-000000000013'; scenario text;
+BEGIN
+ SELECT * INTO STRICT r FROM public.production_requests;
+ SELECT * INTO STRICT i FROM public.idea_candidates;
+ FOR scenario IN SELECT unnest(ARRAY['approval_receipt','hold','armed','schedule','dispatch','reservation','review','null_armed','safe']) LOOP
+  UPDATE public.platform_outputs SET remotion_job_id=NULL,remotion_props=NULL,render_status='Waiting in Render Queue',output_status='In Production',review_status=NULL,publish_status='Ready to Publish',auto_publish_enabled=false,do_not_publish=false,scheduled_post_date=NULL,error_messages='{"preserve":"original"}';
+  IF scenario='approval_receipt' THEN UPDATE public.platform_outputs SET error_messages=error_messages||'{"SM_Factory_Supabase_Approval_Receipt":{"approved_at":"now"}}';
+  ELSIF scenario='hold' THEN UPDATE public.platform_outputs SET do_not_publish=true;
+  ELSIF scenario='armed' THEN UPDATE public.platform_outputs SET auto_publish_enabled=true;
+  ELSIF scenario='null_armed' THEN UPDATE public.platform_outputs SET auto_publish_enabled=NULL;
+  ELSIF scenario='schedule' THEN UPDATE public.platform_outputs SET scheduled_post_date=now();
+  ELSIF scenario='dispatch' THEN UPDATE public.platform_outputs SET error_messages=error_messages||'{"Studio_Publish_Dispatch_Count":1}';
+  ELSIF scenario='reservation' THEN UPDATE public.platform_outputs SET error_messages=error_messages||'{"Studio_Selected_Photo_R5_Artifact_Reservation":{"id":"existing"}}';
+  ELSIF scenario='review' THEN UPDATE public.platform_outputs SET review_status='Changes Requested'; END IF;
+  SELECT * INTO STRICT o FROM public.platform_outputs;
+  ident:=o.selected_assets->'selected_photo_render_identity'; props:=jsonb_build_object('selected_photo_render_identity',ident,'durationInFrames',300);
+  SELECT count(*) INTO n FROM public.studio_4090_selected_photo_r4_launch(o.id,to_jsonb(o),to_jsonb(r),i.payload,ident,claim_id,'claim',props,NULL,NULL,NULL);
+  IF scenario='safe' THEN
+   IF n<>1 OR NOT EXISTS(SELECT 1 FROM public.platform_outputs WHERE publish_status='Not Ready' AND error_messages->'Studio_Selected_Photo_Render_Claim'->>'state'='claimed' AND auto_publish_enabled IS FALSE AND scheduled_post_date IS NULL AND production_approved_at IS NULL) THEN RAISE EXCEPTION 'legacy unarmed seed failed normalization'; END IF;
+   SELECT * INTO STRICT o FROM public.platform_outputs;
+   SELECT count(*) INTO n FROM public.studio_4090_selected_photo_r4_launch(o.id,to_jsonb(o),to_jsonb(r),i.payload,ident,claim_id,'attach',props,'render-b','https://renderer.test/status','https://renderer.test/render');
+   IF n<>1 THEN RAISE EXCEPTION 'normalized seed failed attach'; END IF;
+  ELSIF n<>0 OR NOT EXISTS(SELECT 1 FROM public.platform_outputs WHERE publish_status='Ready to Publish' AND error_messages->'Studio_Selected_Photo_Render_Claim' IS NULL) THEN RAISE EXCEPTION 'unsafe legacy seed admitted: %',scenario; END IF;
+ END LOOP;
 END $test$;
