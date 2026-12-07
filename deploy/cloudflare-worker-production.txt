@@ -2160,3 +2160,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4090 guarded selected-photo recovery admission fairness and bounded broker denial receipt; exact existing shared lease retained. Preserve all cron inventory, no publication or direct data repair. Require real original request recovery proof.
 
 2026-12-07 UTC #4286: guarded published-owner reservation reconciliation, bounded per-minute allowlist rotation and existing fenced authority; protected rollout and live lane evidence required.
+
+2026-12-07 UTC — #4090 verify existing workload snapshot (read-only protected bridge) after queued sibling render authority correction. Existing Worker code, publication and admission gates unchanged; no direct production row edits.

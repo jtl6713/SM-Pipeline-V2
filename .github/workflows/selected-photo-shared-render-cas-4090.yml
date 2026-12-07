@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'apps/studio-api/migrations/20261206_selected_photo_shared_render_cas_4090.sql'
+      - 'apps/studio-api/migrations/20261207_selected_photo_shared_render_reconcile_4090.sql'
       - 'apps/studio-api/tests/selected-photo-shared-render-cas-4090.sql'
       - '.github/workflows/selected-photo-shared-render-cas-4090.yml'
 permissions:
