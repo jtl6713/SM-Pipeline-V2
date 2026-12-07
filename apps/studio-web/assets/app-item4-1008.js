@@ -16935,7 +16935,7 @@ function timedScriptAssetLabel(asset, index) {
       button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || sameOrderedIdeaMedia([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
     }
     const selectNone = $("ideaLibrarySelectNone");
-    if (selectNone) selectNone.checked = ideaLibrarySelected.size === 0;
+    if (selectNone) { selectNone.checked = ideaLibrarySelected.size === 0; selectNone.disabled = candidateMediaBusy; }
   }
 
   async function finishPreparedExistingIdeaPhoto(item, button) {
@@ -17807,6 +17807,7 @@ function timedScriptAssetLabel(asset, index) {
   });
 
   $("ideaLibrarySelectNone")?.addEventListener("change", (event) => {
+    if (candidateMediaBusy) { event.target.checked = ideaLibrarySelected.size === 0; return; }
     if (!event.target.checked) {
       // This control is an action/state indicator, not an inverse "select all".
       // Unchecking it while already empty should not select anything.
