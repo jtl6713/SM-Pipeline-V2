@@ -3136,11 +3136,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
       && !markerIso);
   const existingNotes = String(f(record, "Review_Notes") || "").trim();
   const prepared = await studioEnsureNativePublishSlides(env, record);
-  // The cycle identity must be stable across retries of one approval attempt,
-  // but must change after a send-back even when the same finished file is reused.
-  // Factory send-back stamps Review_Decision_At, so combining it with the
-  // render/file identity prevents an old committed reservation from short-
-  // circuiting a legitimate later re-approval.
+  // Bind reservations to media and Review_Decision_At so send-back creates a new cycle.
   const approvalArtifact = String(
     f(record, "Final_File_ID")
     || f(record, "Remotion_Job_ID")
@@ -3171,12 +3167,8 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
     },
     plan: async ({ occupied_reservations: durableReservations }) => {
       checkpoint("slot_search_started");
-      // Commit-time source of truth: never trust Approve All / Factory batch
-      // occupancy snapshots here. Force the shared cache cold, then re-read.
+      // Refresh complete occupancy under the atomic lock.
       studioInvalidateOccupiedScheduleCache();
-      // Profile/platform is the atomic lock lane. Keep all output types.
-      // Server-side filtering cuts unrelated Airtable rows from this strict,
-      // lock-held read without trusting a stale occupancy cache.
       const occupied = await studioOccupiedSchedulesOrEmpty(env, {
         excludeIds: [id],
         profile, platform, requireComplete: true });
