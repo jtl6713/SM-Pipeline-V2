@@ -12725,13 +12725,35 @@ export async function factorySendBackOutput(env, id, actor, note, requestedProdu
 }
 /*__STUDIO_WORKER_END:factorySendBackOutput__*/
 
-export async function factorySendBackContent(env, productionRequestId, outputIds, actor, note, producer = null) {
+export async function factorySendBackContent(env, productionRequestId, outputIds, actor, note, producer = null, clientRevisionId = "") {
   const requestId = String(productionRequestId || "").trim();
   if (!/^rec[A-Za-z0-9]+$/.test(requestId)) throw new HttpError(400, "Production Request is required");
+  const suppliedRevision = String(clientRevisionId || "").trim();
+  if (suppliedRevision && !/^fpr-[a-f0-9]{32}$/.test(suppliedRevision)) {
+    throw new HttpError(400, "Invalid Producer revision identity");
+  }
   // Serialize durable acceptance for this Production Request. The same lease
   // also fences cron kickoff, preventing two rapid clicks from creating jobs.
   return withOutputApprovalLock(env.STUDIO_MEDIA, requestId, async () => {
   const requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
+
+  // The exact client identity is scoped to this locked request. Recover a
+  // durable receipt before testing today's output eligibility: an accepted
+  // revision may already have completed or moved to a later review state.
+  const canonicalNotes = String(f(requestRecord, "Production_Notes") || "");
+  const markers = [...canonicalNotes.matchAll(/\[factory-producer-revision id=(fpr-[a-f0-9]+) state=(pending|completed|needs_attention)\]/g)];
+  const latestMarker = markers.at(-1);
+  if (suppliedRevision && markers.some(marker => marker[1] === suppliedRevision)) {
+    const prior = factoryLatestReviewFeedback(canonicalNotes);
+    const safeActor = String(actor || "operator").replace(/[^a-zA-Z0-9@._-]/g, "_").slice(0,120);
+    const safeNote = String(note || "").trim().replace(/\[\/factory-review-feedback\]/gi, "[end review feedback]");
+    if (latestMarker?.[1] !== suppliedRevision || prior?.scope !== "content"
+        || prior?.instructions !== safeNote || prior?.author !== safeActor) {
+      throw new HttpError(409, "This revision identity belongs to different or superseded feedback. No new revision was started.");
+    }
+    return {production_request_id:requestId, already_accepted:true, producer_queued:true,
+      producer_revision_id:suppliedRevision, message:"This exact Producer revision was already accepted."};
+  }
 
   const suppliedIds = [...new Set((Array.isArray(outputIds) ? outputIds : [])
     .map((id) => String(id || "").trim())
@@ -12907,7 +12929,7 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
   // semantic duplicate detector for later intentional revisions.
   const pendingRevision = String(f(requestRecord, "Production_Notes") || "")
     .match(/\[factory-producer-revision id=(fpr-[a-f0-9]+) state=pending\]/)?.[1];
-  if (producer?.automatic && priorFeedback?.instructions === note && pendingRevision) {
+  if (!suppliedRevision && producer?.automatic && priorFeedback?.instructions === note && pendingRevision) {
     return { production_request_id: requestId, already_accepted: true,
       message: "This Producer revision was already accepted.", producer_queued: true,
       producer_revision_id: pendingRevision };
@@ -12921,7 +12943,7 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
   const productionNotes = factoryAppendFeedback(f(requestRecord, "Production_Notes"), note, {
     actor, stamp, scope: "content",
   });
-  const revisionId = producer?.automatic ? `fpr-${crypto.randomUUID().replace(/-/g, "")}` : null;
+  const revisionId = producer?.automatic ? (suppliedRevision || `fpr-${crypto.randomUUID().replace(/-/g, "")}`) : null;
   const producerMarker = revisionId ? `[factory-producer-revision id=${revisionId} state=pending]` : "";
   const line = `Factory content send-back by ${actor || "operator"} at ${stamp}.${note ? ` ${note}` : ""}`;
   // Hold superseded outputs. An accepted Producer directive may advance these
@@ -13613,6 +13635,7 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
         actor,
         note,
         producer,
+        action === "request_changes_content" ? payload?.producer_revision_id : "",
       );
       // factorySendBackContent itself owns the request-level reservation lease.
       // Acquiring it again here deadlocks every natural-language submission.
