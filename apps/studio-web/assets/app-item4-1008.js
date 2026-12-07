@@ -16740,7 +16740,7 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function restoreIdeaLibraryPickerAfterDrawerUpdate(idea, preserved) {
-    const persisted = ideaLibraryIdsFromIdea(idea);
+    const persisted = candidateMediaUiAllowed(idea) ? (idea.library_asset_ids || []) : ideaLibraryIdsFromIdea(idea);
     if (preserved) {
       // While Manage Idea is open, the operator's current checks are authoritative.
       // Do not union the server's previously matched ids back in: that resurrects
@@ -17087,7 +17087,7 @@ function timedScriptAssetLabel(asset, index) {
     ideaLibrarySelected = seedLibrarySelection(
       ideaLibrarySelected,
       (operatorSearch || quoted.phrase) ? [] : suggested,
-      ideaLibrarySeeded ? [] : ideaLibraryIdsFromIdea(activeIdea),
+      ideaLibrarySeeded ? [] : (candidateMediaUiAllowed(activeIdea) ? (activeIdea.library_asset_ids || []) : ideaLibraryIdsFromIdea(activeIdea)),
       libraryPickerMaxCount(),
       !candidateMediaUiAllowed(activeIdea) && !ideaLibrarySeeded && !operatorSearch
     );
@@ -17860,6 +17860,10 @@ function timedScriptAssetLabel(asset, index) {
         record = result.record;
       }
       if (selectedProfileId!==profile || activeIdea?.id!==idea.id) return;
+      if (Object.prototype.hasOwnProperty.call(fields, "candidate_media_selection")) {
+        ideaAssignedMediaMetadata = new Map(ideaLibraryPickerItems.filter(item => record.library_asset_ids.includes(item.id)).map(item => [item.id, item]));
+        ideaAssignedDraftAssets = [];
+      }
       updateIdeaDrawer(record); refreshIdeaListRow(record);
       setManageMessage(message,"success");
     } catch(error) { if (selectedProfileId===profile && activeIdea?.id===idea.id) setManageMessage(error.message || "Candidate save failed; reopen Manage to verify.","error-text"); }
