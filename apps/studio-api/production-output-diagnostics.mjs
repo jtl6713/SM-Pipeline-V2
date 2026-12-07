@@ -4,12 +4,21 @@ const text = value => String(value ?? "").trim();
 const lower = value => text(value).toLowerCase();
 const knownPlatforms = new Set(["Facebook","Instagram","TikTok","YouTube"]);
 const knownTypes = new Set(["Story","Reel","Short","Video Draft","Photo Set","Carousel","Feed Post","Multi-Image Post","Single Image","Video"]);
+// A renderer-generated job timestamp is admission evidence, never a heartbeat.
+function recordedJobAt(row) {
+  const match = /^job-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})-/.exec(text(row.remotion_job_id));
+  if (!match) return null;
+  const [,y,m,d,h,min,sec] = match;
+  const iso = `${y}-${m}-${d}T${h}:${min}:${sec}Z`;
+  const parsed = new Date(iso);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === iso.replace("Z", ".000Z") ? iso : null;
+}
 function item(row, state, reason, next_action, owner = "system") {
   return {
     output_number: /^\d{1,12}$/.test(text(row.output_id)) ? Number(row.output_id) : null,
     platform: knownPlatforms.has(row.platform) ? row.platform : "Platform",
     output_type: knownTypes.has(row.studio_output_type) ? row.studio_output_type : "Output",
-    state, reason, next_action, owner,
+    state, reason, next_action, owner, recorded_job_at: recordedJobAt(row),
   };
 }
 export function productionOutputDiagnostic(row) {
@@ -43,6 +52,11 @@ export function productionOutputDiagnostic(row) {
       return item(row,"blocked","Revision requested","Open the request and review the requested changes before resubmitting the revision.","user");
     }
     return item(row,"blocked","Production validation failed","Quality Agent / Operations: investigate the output and repair the underlying failure before resuming.");
+  }
+  // R5 persists explicit immutable QA outcomes without changing Rendering.
+  // Do not hide those behind the generic recorded-job label or encourage a replay.
+  if (job && !file && /qa: (historical render lacks restart ownership evidence|interrupted renderer subprocess outcome unverified|bounded pre-render recovery attempts exhausted|canonical renderer admission receipt conflicts or is missing)/.test(error)) {
+    return item(row,"reconcile","Renderer recovery requires Quality Agent verification","Quality Agent / Operations: reconcile the exact renderer admission and terminal evidence. Preserve the recorded job; do not launch another render.");
   }
   // A persisted job ID alone does not prove a live renderer or current progress.
   if (job && /^(rendering|rerendering)$/.test(render) && !file) {

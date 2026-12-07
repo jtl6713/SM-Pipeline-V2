@@ -4499,6 +4499,9 @@ export async function listProductionRequests(request, env, url, authorization) {
   const limit = clampLimit(url, 100, 100);
   const profile = await resolveWorkingContentProfile(env, authorization, requestedProfileId(url));
   const orgId = String(authorization?.organization?.record_id || "none");
+  if (!productionModeRoutingEnabled(env)) {
+    throw new HttpError(503, "Manual Production authority unavailable; no unverified requests may be opened.");
+  }
   if (productionModeRoutingEnabled(env)) {
     // Ordinary editor list only. Do not use the broad cached list or
     // post-limit mode filtering. A fresh canonical FK read keeps a stale
