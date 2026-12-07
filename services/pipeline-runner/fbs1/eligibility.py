@@ -56,6 +56,8 @@ def hosted_finished_reel_url(record: dict[str, Any]) -> str:
         return ""
     if as_bool(fields.get("Studio_Render_Review_Hold_Active"), False):
         return ""
+    if str(fields.get("FB_Slideshow_Attempt_Count") or "0") != "0":
+        return ""
     return final
 
 
@@ -135,9 +137,11 @@ def stage_eligibility_reason(record: dict[str, Any]) -> str | None:
         status = _ci(field_str(record, "FB_Slideshow_Status"))
         if status == "retry pending" and not finished_reel_preprovider_staging_failure(record):
             return "finished_reel_retry_requires_reconciliation"
-        if status in {"initializing reel", "uploading reel", "reel processing", "pending finalize", "published"}:
+        if status not in {"", "video ready", "ready to render", "ready for assets", "retry pending"}:
             return "finished_reel_provider_state_exists"
         return None
+    if "origin=az-finished-video" in field_str(record, "Output_Notes") and not drive_final_file_id(record):
+        return "finished_reel_asset_or_approval_unverified"
     if not drive_final_file_id(record):
         return "missing_final_file_id"
     if field_str(record, "Publish_Asset_URL"):
