@@ -3105,7 +3105,8 @@ test("Output and Content creates parse fields and mint a rec id", () => {
 
   assert.match(worker, /0\.10\.995-produce-job-persist/);
   assert.match(worker, /supabase_only_crud_uncommitted/);
-  assert.match(worker, /supabase phase6 create commit failed; Airtable remains required/);
+  assert.match(worker, /supabase phase6 create commit failed; canonical Supabase operation unconfirmed/);
+  assert.match(worker, /Canonical Supabase write uncommitted; no legacy archive fallback/);
   assert.match(worker, /releaseMintedAirtableIds/);
 });
 

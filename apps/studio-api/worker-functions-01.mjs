@@ -5,7 +5,7 @@ import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
-import { supabaseRest, listSupabaseContentPlatformOutputs } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest, listSupabaseContentPlatformOutputs, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt } from "./az-finished-staging.mjs";
 import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -11597,7 +11597,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   if (publishMode === "invalid") return { waiting: "publishing_intent_unverified", production_request_id: requestId };
   const markGroupReleased = async () => {
     // This durable receipt drives Home upload progress without polling all
-    // Platform Outputs every four seconds. Only write after Airtable group release.
+    // Platform Outputs every four seconds. Only write after canonical Supabase group release.
     const current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
     const notes = String(f(current, "Production_Notes") || "");
     if (/az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes)) return;
@@ -11723,7 +11723,8 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       return { waiting: "mae_preflight", reason: "destination_not_ready", metadata_missing: metadataMissing, blocked: family.blocked, missing: family.missing };
     }
     if (!pending.length) {
-      const latest = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
+      const latest = await finishedVideoCanonicalRead(env, "Production Requests", requestId);
+      if (latest?.id !== requestId) return { waiting:"mae_preflight",reason:"canonical_request_readback_unverified" };
       const notes = String(f(latest, "Production_Notes") || "");
       if (finishedPublishMode(notes) !== "mae") return { waiting: "publishing_intent_unverified" };
       if (!/az-mae-scheduled=\d{4}-\d{2}-\d{2}T/.test(notes)) {
@@ -11746,8 +11747,8 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       const recovery = await recoverFinishedVideoReservation(env,{profileId:profile.id,platform:f(row,"Platform"),error});
       return { waiting:"schedule_reservation_recovery",reason:recovery.status,output_id:row.id };
     }
-    const saved = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id);
-    if (!complete(saved)) return { waiting:"mae_preflight",reason:"schedule_readback_unverified",output_id:row.id };
+    const saved = await finishedVideoCanonicalRead(env, "Platform Outputs", row.id);
+    if (saved?.id !== row.id || !complete(saved)) return { waiting:"mae_preflight",reason:"schedule_readback_unverified",output_id:row.id };
     return { ok:true, waiting:"mae_schedule",scheduled_count:outputs.length-pending.length+1,remaining:pending.length-1 };
   }
   // Staging is a durable pre-release receipt, not a scheduled approval.

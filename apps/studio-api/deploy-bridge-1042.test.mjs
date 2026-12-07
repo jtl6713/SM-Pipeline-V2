@@ -2,10 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-test("deployment retries only Cloudflare bridge routing 1042, never a real Home 404", () => {
+test("deployment reconciles exact Cloudflare routing 1042/1104 before retry, never a real Home 404", () => {
   const workflow = readFileSync(new URL("../../.github/workflows/deploy-cloudflare-worker-production.yml", import.meta.url), "utf8");
   const refresh = workflow.slice(workflow.indexOf("ACCEPTED=0"), workflow.indexOf("test \"$ACCEPTED\" = \"1\""));
-  assert.match(refresh, /if \[\[ "\$CODE" == "404" \]\] && grep -Fq "error code: 1042"/);
+  assert.match(refresh, /if \{ \[\[ "\$CODE" == "404" \]\] && grep -Fq "error code: 1042" \/tmp\/overview-refresh-start\.json; \} \|\|\s+\{ \[\[ "\$CODE" == "500" \]\] && grep -Fq "error code: 1104" \/tmp\/overview-refresh-start\.json; \}; then/);
+  assert.match(refresh, /if bridge_get "\$BASE\/overview-status" \/tmp\/overview-refresh-status\.json; then/);
+  assert.match(refresh, /"\$GENERATION" != "\$BEFORE_GENERATION"/);
+  assert.match(refresh, /Cannot reconcile overview refresh after ambiguous routing failure" >&2\s+exit 1/);
   assert.match(refresh, /sleep 5\s+continue/);
   assert.match(refresh, /Overview refresh start failed http=\$CODE status=\$STATUS/);
   assert.match(refresh, /test|refreshing|completed/);

@@ -128,7 +128,7 @@ import { studioHealYouTubeStaleYt2Virgin } from "./youtube-stale-yt2-virgin-heal
 export { StudioProfileSummary } from "./profile-summary-do.mjs";
 /**
  * The handoff adapter shares the same output approval lease as Factory.
- * All row writes remain in the primary Airtable source, never Supabase-first.
+ * All row writes commit to canonical Supabase under the shared approval lease.
  */
 function makeReviewFactoryHandoffOperations(env) {
   let adapter;
@@ -1511,7 +1511,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1190-finished-mae-4296",
+          version: "0.10.1191-canonical-supabase-4296",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -6798,7 +6798,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
       const committed = await studioSupabaseCommitPhase6First(env, tableId, phase6Records);
       if (!committed?.ok) phase6Records = [];
     } catch (error) {
-      console.warn("supabase phase6 update commit failed; Airtable remains required", error);
+      console.warn("supabase phase6 update commit failed; canonical Supabase operation unconfirmed", error);
       phase6Records = [];
     }
   }
@@ -6813,7 +6813,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
         );
         if (!committed?.ok) mintedCreates = [];
       } catch (error) {
-        console.warn("supabase create commit failed; Airtable remains required", error);
+        console.warn("supabase create commit failed; canonical Supabase operation unconfirmed", error);
         mintedCreates = [];
       }
     }
@@ -6829,7 +6829,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
         );
         if (!committed?.ok) phase6Minted = [];
       } catch (error) {
-        console.warn("supabase phase6 create commit failed; Airtable remains required", error);
+        console.warn("supabase phase6 create commit failed; canonical Supabase operation unconfirmed", error);
         phase6Minted = [];
       }
     }
@@ -6839,7 +6839,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
   if (method === "GET" && studioWriteSource(env) === "supabase") {
     sideReadAttempted = true;
     sideRead = await studioSideTableRead(env, tableId, pathOrParams).catch((error) => {
-      console.warn("supabase side-table read failed; Airtable remains required", error);
+      console.warn("supabase side-table read failed; canonical Supabase operation unconfirmed", error);
       return null;
     });
   }
@@ -6849,7 +6849,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
       const committed = await studioSideTableCommit(env, tableId, method, pathOrParams, options?.body);
       if (committed?.ok && committed.records?.length) sideArchive = committed.records;
     } catch (error) {
-      console.warn("supabase side-table commit failed; Airtable remains required", error);
+      console.warn("supabase side-table commit failed; canonical Supabase operation unconfirmed", error);
     }
   }
   let archiveRecords = null;
@@ -6867,7 +6867,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
   if (sideRead) {
     body = sideRead;
   } else if (archiveRecords) {
-    console.info("Airtable archive kept the Supabase commit and did not export", tableId, method);
+    console.info("Canonical Supabase commit confirmed; no external export", tableId, method);
     const raw = String(options?.body || "");
     body = archiveRecords.length === 1 && !raw.includes('"records"')
       ? archiveRecords[0]

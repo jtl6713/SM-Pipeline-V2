@@ -731,7 +731,8 @@ test("4296 exact MAE group waits for metadata, reserves one future slot per tick
   const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
   const master="https://media.chicagoshining.com/studio/previews/finished-video/recRequest/original.mp4";
   const req={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=mae; az-mae-authorized=1"}};
-  const plans=[],rows=[],calls=[],resumes=[];
+  const plans=[],rows=[],calls=[],resumes=[],canonicalReads=[];
+  let blockCanonicalRequest=false;
   for(const [i,key] of FINISHED_DESTINATION_KEYS.entries()){
     const [Platform,Output_Type]=key.split("::"),id="recOut"+i,pro="recPro"+i;
     plans.push({id:pro,fields:{Enabled:true,Platform,Output_Type,Platform_Output:[id]}});
@@ -740,6 +741,10 @@ test("4296 exact MAE group waits for metadata, reserves one future slot per tick
   const context={
     PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
     airtableFetch:async(_e,t,id)=>t==="req"?req:rows.find(r=>r.id===id),
+    finishedVideoCanonicalRead:async(_e,t,id)=>{
+      canonicalReads.push([t,id]);
+      return t==="Production Requests"?(blockCanonicalRequest?null:req):rows.find(r=>r.id===id);
+    },
     studioIsAzFinishedVideo:()=>true,finishedPublishMode,studioRequestNotesText:r=>r.fields.Production_Notes,
     outputRowsForProductionRequest:async()=>plans,isHorizontalFinishedAspect,azExpectedOutputCount,canonicalFinishedDestinationKey,
     studioOutputTypeLabel:r=>r.fields.Studio_Output_Type,studioAzIsStory:t=>/story/i.test(t),
@@ -770,7 +775,13 @@ test("4296 exact MAE group waits for metadata, reserves one future slot per tick
   rows[1].fields.Output_Caption="caption";
   for(let i=0;i<6;i++) assert.equal((await run()).scheduled_count,i+1);
   assert.equal(new Set(calls).size,6);
+  blockCanonicalRequest=true;
+  assert.equal((await run()).reason,"canonical_request_readback_unverified");
+  assert.doesNotMatch(req.fields.Production_Notes,/az-mae-scheduled=/);
+  blockCanonicalRequest=false;
   assert.equal((await run()).skipped,"already_queued");
+  assert.equal(canonicalReads.filter(([t])=>t==="Platform Outputs").length,6);
+  assert.equal(canonicalReads.filter(([t])=>t==="Production Requests").length,2);
   assert.match(req.fields.Production_Notes,/az-mae-scheduled=/);
   assert.equal(calls.length,6);
 });
