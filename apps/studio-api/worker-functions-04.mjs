@@ -3411,6 +3411,41 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     throw new HttpError(409, "This output is not ready for publishing approval");
   }
   const existingNotes = String(f(current, "Review_Notes") || "").trim();
+  if (options.deferPublishUntilGroupRelease === true && options.finishedVideoGroupRequestId) {
+    // Dedicated finished-video staging must not create an MAE reservation,
+    // due schedule, actual approval, or provider-ready handoff. Other owners
+    // can interpret those as authorization and arm a member before its peers.
+    const group = String(options.finishedVideoGroupRequestId || "").trim();
+    if (!/^rec[A-Za-z0-9]{14}$/.test(group)
+        || !/az-publish-mode=immediate/i.test(String(f(current, "Output_Notes") || ""))
+        || f(current, "Auto_Publish_Enabled") === true
+        || String(f(current, "Scheduled_Post_Date") || f(current, "Studio_Scheduled_At") || f(current, "YouTube_Scheduled_Publish_At") || "").trim()
+        || ["Platform_Post_URL", "Platform_Post_ID", "Published_At", "TikTok_Publish_ID"].some(key => String(f(current, key) || "").trim())
+        || Number(f(current, "Publish_Attempt_Count") || 0) > 0
+        || Number(f(current, "Studio_Publish_Dispatch_Count") || 0) > 0
+        || String(f(current, "Publish_Locked_By") || "").trim()) {
+      throw new HttpError(409, "Finished Video staging requires an unarmed, unscheduled original output");
+    }
+    const marker = "az-group-stage-v2=" + group;
+    const fields = {
+      Auto_Publish_Enabled: false,
+      Publish_Status: "Not Ready",
+      Review_Notes: [existingNotes, note, marker].filter(Boolean).join("\n\n"),
+    };
+    await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id, {
+      method: "PATCH", body: JSON.stringify({ fields, typecast: true }),
+    });
+    const verified = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
+    if (f(verified, "Auto_Publish_Enabled") !== false
+        || !String(f(verified, "Review_Notes") || "").split(/\s+/).includes(marker)
+        || String(f(verified, "Publish_Status") || "").trim() !== "Not Ready"
+        || String(f(verified, "Review_Status") || "").trim() === "Approved"
+        || String(f(verified, "Output_Status") || "").trim() !== "Ready for Review"
+        || String(f(verified, "Scheduled_Post_Date") || f(verified, "Studio_Scheduled_At") || f(verified, "YouTube_Scheduled_Publish_At") || "").trim()) {
+      throw new HttpError(409, "Finished Video staging could not verify the unarmed pre-release receipt");
+    }
+    return verified;
+  }
   let record = current;
   if (studioOutputIsNativePhoto(record)) {
     await item4PulseLetterPython(env, { outputRecordId: record.id }).catch((error) => {
