@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible } from "./submitted-approval-recovery.mjs";
 import { CHICAGO_PROFILE_ID, REVIEW_PILOT, reviewEligibility } from "./rendering-review-policy.mjs";
 
 const requestId = "rec9xNB230bZy3I6K";
@@ -183,9 +183,64 @@ test("Submitted recovery persists failure diagnostics but never fabricates appro
 test("Submitted approval recovery owns an independent cron task, never two overlapping inline heal calls", () => {
   const entry = readFileSync(new URL("./worker.js", import.meta.url), "utf8");
   const calls = [...entry.matchAll(/studioHealPromotedMissingFanout\(env,/g)];
-  assert.equal(calls.length, 1, "exactly one scheduled recovery invocation");
+  assert.equal(calls.length, 2, "one invocation in each mutually exclusive guarded and legacy branch");
+  const guardedStart = entry.indexOf("if (windowsOutageGuardedScheduler()) {");
+  const guardedEnd = entry.indexOf("// #2853: verified independent Supabase production recovery",guardedStart);
+  const guarded = entry.slice(guardedStart,guardedEnd);
+  assert.match(guarded,/collectorMinute % 5 === 1 && !windowsOutageState\(\)\.active[\s\S]*?studioHealPromotedMissingFanout\(env, \{ limit: 4, ctx, guardedSelectedPhotoOnly: true \}\)/);
+  assert.match(guarded,/return;\s*\}\s*$/);
+  assert.ok(calls[0].index < guardedEnd && calls[1].index > guardedEnd);
   const independent = entry.indexOf("ctx.waitUntil(studioHealPromotedMissingFanout(env,");
   const publish = entry.indexOf("await studioReconcileOverdueScheduledPublishes(env");
   assert.ok(independent >= 0 && independent < publish, "recovery begins before lengthy publish maintenance");
   assert.match(entry, /studioPhase6WriteSource\(env\) === "supabase" \|\| airtableCooldownWaitMs\(\) <= AIRTABLE_SLOT_FAIL_FAST_MS\) \{\s*ctx.waitUntil\(studioHealPromotedMissingFanout/);
+});
+
+test("guarded selected-photo recovery proves exact original request, ordered media, receipt and stamp",()=>{
+  const selected=["receQLGWaNYmw24YB","recBn8siaz6xJX7kb","recCHN06osLEfjNjY"];
+  const revision="fcefaddc-9097-4300-9bff-bbb709dcae04";
+  const rid="rec6z2XqfKNBebQty",iid="recCVB6qbNYobDSj5",pid="recxgDvDGQJ0F872j";
+  const fixture={
+    request:{id:"request-uuid",airtable_record_id:rid,idea_candidate_id:"idea-uuid",
+      promoted_content_item_id:null,request_status:"Submitted",publish_status:{Active:true},
+      production_notes:"origin=prepare-to-review\n[selected-vo-revision.1] "+revision+"\n[selected-vo-intake.1] "+selected.join(","),
+      production_job:{step:"stamp",job_id:"spj-d20c8c7bcecf",selected_photo_identity:{production_request_id:rid,selection_revision:revision,selected_ids:selected}},
+      master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+      master_assets:selected.map(media_asset_record_id=>({media_asset_record_id,google_drive_file_id:"drive-file",media_kind:"image"}))},
+    idea:{id:"idea-uuid",airtable_record_id:iid,status:"Promoted",content_profile_id:"profile-uuid",
+      payload:{Candidate_Status:"Promoted",Studio_Photo_Wait_Status:"Not Needed",
+        Studio_Matched_Media_Assets:selected,Promoted_Content_Record_ID:pid,"Content Items":[pid],"Production Requests":[rid],
+        Studio_Selected_VO_Receipt:{schema:"studio.selected-vo.1",request_id:rid,actor_id:"recaKAksAFrEv21RO",accepted_at:"2026-12-06T17:51:56Z",selection_revision:revision,selected_ids:selected}}},
+    parent:{id:"parent-uuid",airtable_record_id:pid,production_request_id:"request-uuid",content_profile_id:"profile-uuid",content_status:"Ready for Voiceover",extras:{Source_Candidate:[iid]}},
+  };
+  assert.equal(guardedSelectedPhotoRecoveryEligible(fixture),true);
+  for(const alter of [
+    x=>x.request.airtable_record_id="recWz4cmYNpDuxbsy",
+    x=>x.request.publish_status.Active=false,
+    x=>x.request.publish_status.Test_Run_ID="test",
+    x=>x.request.production_notes+="\n[factory-revision-open]",
+    x=>x.request.production_notes="origin=autonomous",
+    x=>x.request.production_job.step="escalated",
+    x=>x.request.production_job.heal={recovery_class:"review_required"},
+    x=>x.request.production_job.selected_photo_identity.selection_revision="bad",
+    x=>x.request.master_assets.reverse(),
+    x=>x.idea.production_mode="manual",
+    x=>x.idea.payload.Studio_Hold_At="now",
+    x=>x.idea.payload.Studio_Selected_VO_Receipt.request_id="recAAAAAAAAAAAAAA",
+    x=>x.idea.payload.Studio_Matched_Media_Assets=[...selected].reverse(),
+    x=>x.parent.production_request_id="other-request",
+    x=>x.parent.content_profile_id="other-profile",
+    x=>x.parent.content_status="Archived",
+    x=>x.request.promoted_content_item_id="other-parent",
+  ]) {const copy=structuredClone(fixture);alter(copy);assert.equal(guardedSelectedPhotoRecoveryEligible(copy),false);}
+});
+test("guarded sweep is scoped, leased and cannot enter the broad Promoted repair",()=>{
+  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+  const body=source.split("export async function studioHealPromotedMissingFanout(")[1].split("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/")[0];
+  assert.match(body,/production_job->>step=eq.stamp/);
+  assert.match(body,/windowsOutageRetiredRequest\(pendingRequest.id\)/);
+  assert.ok(body.indexOf('runnerWorkerLease(env, "claim"')<body.indexOf('guardedSelectedPhotoRecoveryEligible({request:'));
+  assert.ok(body.indexOf('guardedSelectedPhotoRecoveryEligible({request:')<body.indexOf('finalizeProductionRequestPromotion(env, latest.id'));
+  assert.match(body,/runnerWorkerLease\(env,"release",leaseIdeaId,leaseToken\)/);
+  assert.ok(body.indexOf("if (guardedSelectedPhotoOnly) return [];")<body.indexOf('const requests = await listRecords'));
 });
