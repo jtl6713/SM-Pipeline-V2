@@ -39,7 +39,26 @@ test("exact All-Profiles 1/1/1 cohort is allowlisted", () => {
     "recy41joHL5enUn3H",
     "recT4W9doHsBnKJaq",
     "recHPhtzbEP1GXHYR",
+    "reczA3N29efE1nfyt",
+    "recs8l0MvYBsEhmn8",
   ]);
+});
+
+test("mojibake Draft Delivered status is a Home heal dirty candidate", () => {
+  const mojibake = row({
+    airtable_record_id: "reczA3N29efE1nfyt",
+    output_number: 7227,
+    tiktok_draft_status: "Draft Delivered \u00E2\u20AC\u201D Manual Action Required",
+  });
+  assert.equal(tiktokHandoffHomeHealCandidate(mojibake, NOW), true);
+  assert.equal(isTikTokEmailedManualHandoff({
+    ...mojibake,
+    tiktok_draft_email_sent_at: "2026-12-05T19:18:07Z",
+  }), true);
+  assert.equal(homeApprovedExceptionKind({
+    ...mojibake,
+    tiktok_draft_email_sent_at: "2026-12-05T19:18:07Z",
+  }, NOW), "");
 });
 
 test("blank typed status with inbox email is a Home heal candidate and Past Due", () => {

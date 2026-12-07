@@ -97,7 +97,7 @@ test("shared handler fences are applied before staging and AZ publishing continu
  const media=readFileSync(new URL("./worker-functions-01.mjs",import.meta.url),"utf8");
  assert.match(worker,/dedicated_vibe_intake_enabled: dedicatedVibeIntakeEnabled/);
  assert.match(worker,/dedicatedRoute\?\.kind==="vibe_create"[\s\S]*?withOutputApprovalLock[\s\S]*?\{dedicatedVibe:true\}/);
- assert.match(create,/if \(automaticEzIntake \|\| dedicatedVibe\) \{\s*let existingId;/);
+ assert.match(create,/if \(automaticEzIntake \|\| dedicatedVibe \|\| dedicatedFinishedMae\) \{\s*let existingId;/);
  assert.match(create,/verifiedVibeDraftReceipt\(saved,idea,payload\)/);
  const start=media.slice(media.indexOf("export async function createItem4LargeVideoUploadSession("),media.indexOf("/*__STUDIO_WORKER_END:createItem4LargeVideoUploadSession__*/"));
  const finish=media.slice(media.indexOf("export async function completeItem4LargeVideoUploadSession("),media.indexOf("/*__STUDIO_WORKER_END:completeItem4LargeVideoUploadSession__*/"));

@@ -24,9 +24,12 @@ export const TIKTOK_HANDOFF_HOME_PAST_DUE_IDS = Object.freeze([
   "recy41joHL5enUn3H", // LA 6305
   "recT4W9doHsBnKJaq", // Miami 7245
   "recHPhtzbEP1GXHYR", // NYC 7731
+  "reczA3N29efE1nfyt", // Miami 7227 — emailed handoff mojibake dash
+  "recs8l0MvYBsEhmn8", // NYC 7590 — emailed handoff mojibake dash
 ]);
 
 const DELIVERED = TIKTOK_EMAILED_DRAFT_STATUSES[0];
+const DELIVERED_ASCII = normalizeTikTokDraftStatus(DELIVERED);
 const DELIVERED_KEYS = Object.freeze(
   TIKTOK_EMAILED_DRAFT_STATUSES.map((status) => normalizeTikTokDraftStatus(status)),
 );
@@ -123,7 +126,8 @@ async function loadHandoffRows(env, { due, select, limit, allow }) {
       + "&error_messages->>TikTok_Draft_Email_Sent_At=not.is.null"
       + "&error_messages->>TikTok_Draft_Publish_ID=not.is.null"
       + "&or=(tiktok_draft_status.is.null,tiktok_draft_status.eq.,"
-      + "tiktok_draft_status.eq." + encodeURIComponent(DELIVERED) + ")"
+      + "tiktok_draft_status.eq." + encodeURIComponent(DELIVERED) + ","
+      + "tiktok_draft_status.eq." + encodeURIComponent(DELIVERED_ASCII) + ")"
       + "&select=" + select
       + "&order=scheduled_post_date.asc&limit=" + open);
     if (!Array.isArray(discovered)) throw new Error("tiktok_handoff_home_heal_discovery_unavailable");

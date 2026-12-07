@@ -15,7 +15,11 @@ const bag=(row)=> {
 };
 /** Em/en/figure dashes and ASCII hyphens are the same handoff label. */
 export function normalizeTikTokDraftStatus(status) {
-  return String(status || "").trim().replace(/[\u2010-\u2015\u2212]/g, "-");
+  return String(status || "")
+    .trim()
+    // UTF-8 em/en dash bytes misdecoded as Windows-1252 (â€” / â€“) — live 7227/7590.
+    .replace(/\u00E2\u20AC[\u201C\u201D\u2122]/g, "-")
+    .replace(/[\u2010-\u2015\u2212]/g, "-");
 }
 export const TIKTOK_EMAILED_DRAFT_STATUSES=Object.freeze([
   "Draft Delivered — Manual Action Required",

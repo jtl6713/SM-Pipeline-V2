@@ -2169,4 +2169,6 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 
 2026-12-07 UTC — Past Due TikTok emailed-handoff matching: normalize em/en/ASCII dashes and read bag email so Home drops 7227/7590-class rows without Graph publish.
 
+2026-12-07 UTC — Past Due TikTok handoff: collapse Windows-1252 mojibake of UTF-8 em dash; allowlist/discover ASCII Draft Delivered for Miami 7227 / NYC 7590 so Home Past Due drops without Graph publish.
+
 2026-12-07 UTC — #4296 Worker 0.10.1190-finished-mae-4296: authorized finished-video MAE intent; exact destination/asset preflight and future atomic reservations only. Preserve immediate and legacy approval behavior. Protected deployment and isolated validation required.
