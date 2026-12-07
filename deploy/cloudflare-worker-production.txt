@@ -2184,3 +2184,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4090 activate merged #4314 hourly Worker context and #4315 typed automatic Explore admission corrections (19/19 and 25/25 exact-head CI). Use existing protected deployment, active source and rollback checks; preserve operator holds, final Factory approval, capacity and provider safety. No record edits or legacy dependency restoration. Verify genuine scheduled per-city creation and automatic Idea-to-Factory receipts separately.
 
 2026-12-07 UTC — #4090 activate merged #4317 per-city authoritative inventory isolation, bounded missing-city reread, partial failure reporting and Chicago-local overnight cadence. Preserve existing approval, capacity, provider safety and canonical Supabase binding. Verify real hourly and nightly receipts separately; no production row changes.
+
+2026-12-07 UTC — #4090 activate merged #4319 durable hourly creation/failure receipts and retry correction. Preserve existing approval, capacity and provider fences; operational acceptance remains #4090.
