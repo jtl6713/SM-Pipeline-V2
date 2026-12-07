@@ -1,3 +1,4 @@
+import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
@@ -1507,7 +1508,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1180-guarded-fanout-admission",
+          version: "0.10.1181-published-reservation-recovery",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -5242,6 +5243,17 @@ export default {
           { healthy: capacityHealthy })
           .then(result => console.info("4208_FINISHED_VIDEO_RESUME", JSON.stringify(result)))
           .catch(error => console.warn("4208_FINISHED_VIDEO_RESUME deferred", String(error?.message || error))));
+      }
+      // #4286: the old reservation Quality Agent is below the guarded return.
+      // Published-owner ledger-only reconciliation; no provider or output writes.
+      if (collectorCron === "* * * * *" && fastMaintenance && capacityHealthy()
+          && env.STUDIO_PUBLISHED_RESERVATION_RECOVERY_DISABLED !== "true"
+          && Number.isFinite(scheduledAt) && scheduledAt <= Date.now() && Date.now() - scheduledAt < 60000) {
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA, "published-reservation-recovery",
+          () => runPublishedReservationRecovery(env,{scheduledMs:scheduledAt,healthy:capacityHealthy}),
+          {healthy:capacityHealthy})
+          .then(result=>console.info("4286_PUBLISHED_RESERVATION_RECOVERY",JSON.stringify(result)))
+          .catch(()=>console.warn("4286_PUBLISHED_RESERVATION_RECOVERY deferred")));
       }
       // #3159 preventive readiness inventory: independent of historical recovery.
       if(env.STUDIO_MEDIA&&preDueTick({cron:collectorCron,scheduledMs:scheduledAt,nowMs:Date.now(),
