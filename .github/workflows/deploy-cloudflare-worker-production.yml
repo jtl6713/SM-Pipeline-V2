@@ -1331,10 +1331,23 @@ jobs:
               ACCEPTED=1
               break
             fi
-            # Cloudflare workers.dev may briefly return 1042 while this one-time
-            # verification bridge propagates; retry only that exact routing fault.
-            if [[ "$CODE" == "404" ]] && grep -Fq "error code: 1042" /tmp/overview-refresh-start.json; then
-              echo "Temporary verification bridge routing 1042 (attempt $attempt/6); retrying" >&2
+            # The same verification bridge already treats exact 1042/1104
+            # edge failures as transient for QA authorization. Refresh is a
+            # coalesced singleton: read its status first rather than blind replay.
+            if { [[ "$CODE" == "404" ]] && grep -Fq "error code: 1042" /tmp/overview-refresh-start.json; } ||
+               { [[ "$CODE" == "500" ]] && grep -Fq "error code: 1104" /tmp/overview-refresh-start.json; }; then
+              echo "Temporary verification bridge routing http=$CODE (attempt $attempt/6); checking refresh status" >&2
+              if bridge_get "$BASE/overview-status" /tmp/overview-refresh-status.json; then
+                STATUS=$(jq -r '.refresh.status // .status // ""' /tmp/overview-refresh-status.json)
+                GENERATION=$(jq -r '.refresh.snapshot_generation // ""' /tmp/overview-refresh-status.json)
+                if [[ "$STATUS" == "refreshing" || ( "$STATUS" == "completed" && -n "$GENERATION" && "$GENERATION" != "$BEFORE_GENERATION" ) ]]; then
+                  ACCEPTED=1
+                  break
+                fi
+              else
+                echo "Cannot reconcile overview refresh after ambiguous routing failure" >&2
+                exit 1
+              fi
               sleep 5
               continue
             fi
