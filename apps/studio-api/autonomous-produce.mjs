@@ -443,11 +443,19 @@ export function mergeAutonomousHourProgress(previous, payload) {
       skips[key] = String(reason).slice(0, 80);
     }
   }
+  const receipts = {...(sameHour ? prev.hour_creation_receipts : {})};
+  for (const [id, list] of Object.entries(next.hour_creation_receipts || {})) {
+    if (!Array.isArray(list)) continue;
+    receipts[id] = [...new Set([...(receipts[id] || []), ...list])].filter(v => typeof v === "string" && v).slice(0, 10);
+  }
+  const failures = {...(sameHour ? prev.hour_profile_failures : {}), ...next.hour_profile_failures};
   return {
     ...next,
     slot,
     ideas_by_profile: ideas,
     hour_profile_skip: skips,
+    ...(Object.keys(receipts).length ? {hour_creation_receipts: receipts} : {}),
+    ...(Object.keys(failures).length ? {hour_profile_failures: failures} : {}),
   };
 }
 
