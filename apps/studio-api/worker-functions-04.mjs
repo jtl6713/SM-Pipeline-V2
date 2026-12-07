@@ -16298,7 +16298,7 @@ export async function fillAutonomousCityIdeas(env, authorization, {
   });
   let created = 0;
   const receipts = [];
-  let failures = 0, errorClass = null;
+  let failures = 0, unresolved = 0, errorClass = null;
   const recordFailure = error => {
     failures++;
     errorClass = ["TypeError","ReferenceError","SyntaxError","RangeError","HttpError"].includes(error?.name) ? error.name : "Error";
@@ -16316,7 +16316,7 @@ export async function fillAutonomousCityIdeas(env, authorization, {
       open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
       ideas_created_this_pass: created,
       hour_creation_receipts: {[profileId]:receipts},
-      hour_profile_failures: {[profileId]:{attempts:failures,error_class:errorClass}},
+      hour_profile_failures: {[profileId]:{attempts:failures,unresolved,error_class:errorClass}},
       refill_profile_id: profileId,
       scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
       scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
@@ -16340,7 +16340,7 @@ export async function fillAutonomousCityIdeas(env, authorization, {
       catalog = await harvestAutonomousLibraryCatalog(env, "", profileId);
     } catch (retryError) {
       console.warn("autonomous library catalog retry failed", profileId, retryError);
-      recordFailure(retryError);
+      recordFailure(retryError); unresolved++;
       catalog = [];
     }
   }
@@ -16358,12 +16358,12 @@ export async function fillAutonomousCityIdeas(env, authorization, {
     };
     let idea = null;
     let requestRecord = null;
-    let savedThis = false;
+    let savedThis = false, duplicate = false;
     for (let attempt = 0; attempt < 3 && !savedThis; attempt += 1) {
       try {
         if (!idea) {
           idea = await createAutonomousIdea(env, profile, pick, ctx);
-          if (!idea?.id) throw new Error("Idea creation receipt missing");
+          if (!idea?.id) { idea = null; throw new Error("Idea creation receipt missing"); }
           count++; created++; counts[profileId] = count;
           receipts.push(idea.id);
           await persist("producing", null);
@@ -16425,6 +16425,7 @@ export async function fillAutonomousCityIdeas(env, authorization, {
         savedThis = true;
       } catch (error) {
         if (!idea && error?.status === 409 && /already used within 365 days/.test(String(error?.message || ""))) {
+          duplicate = true;
           console.warn("autonomous hour skipped repeat subject", profileId, pick.candidate_title);
           break;
         }
@@ -16432,9 +16433,10 @@ export async function fillAutonomousCityIdeas(env, authorization, {
         console.warn("autonomous hour idea failed", profileId, attempt, errorClass);
       }
     }
+    if (!savedThis && !duplicate) unresolved++;
   }
-  await persist(failures ? "failed" : created ? "producing" : "skipped",
-    failures ? "hour_creation_failed" : created ? null : "no_distinct_subject");
+  await persist(unresolved ? "failed" : created ? "producing" : "skipped",
+    unresolved ? "hour_creation_failed" : created ? null : "no_distinct_subject");
   return { created_count: created, last: saved, counts, skips, stop: false };
 }
 /*__STUDIO_WORKER_END:fillAutonomousCityIdeas__*/
@@ -16527,6 +16529,7 @@ export async function fillAutonomousScheduledHour(env, authorization, {
   const skips = sameSlot && last?.hour_profile_skip ? { ...last.hour_profile_skip } : {};
   let createdCount = 0;
   let workingLast = last;
+  const failedProfiles = [];
   for (const candidate of order) {
     const createBudget = Math.min(
       autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount),
@@ -16536,7 +16539,8 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     if (!candidate?.id || !autonomousProfileHourOpen({ slot, ideas_by_profile: counts, hour_profile_skip: skips }, slot, candidate.id)) {
       continue;
     }
-    const outcome = await fillAutonomousCityIdeas(env, authorization, {
+    let outcome;
+    try { outcome = await fillAutonomousCityIdeas(env, authorization, {
       ctx,
       chicago,
       slot,
@@ -16546,21 +16550,29 @@ export async function fillAutonomousScheduledHour(env, authorization, {
       preferredSubject,
       refillScores,
       createBudget,
-    });
+    }); } catch (error) {
+      failedProfiles.push(candidate.id);
+      workingLast = await studioSaveAutonomousLastRun(env, {slot, status:"failed",
+        skip_reason:"hour_city_failed", refill_profile_id:candidate.id,
+        hour_profile_failures:{[candidate.id]:{attempts:1,unresolved:1,error_class:"Error"}},
+        ideas_by_profile:counts, hour_profile_skip:skips});
+      continue;
+    }
+    if (outcome.last?.status === "failed") failedProfiles.push(candidate.id);
     workingLast = outcome.last || workingLast;
     createdCount += outcome.created_count || 0;
     if (outcome.stop || autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0) break;
   }
-  if (unavailable.length) workingLast = await studioSaveAutonomousLastRun(env, {
-    ...workingLast, status: createdCount ? "producing" : "failed",
-    skip_reason: "profile_inventory_unavailable", unavailable, hour_complete: false,
+  if (unavailable.length || failedProfiles.length) workingLast = await studioSaveAutonomousLastRun(env, {
+    ...workingLast, status: "failed",
+    skip_reason: unavailable.length ? "profile_inventory_unavailable" : "hour_creation_failed", unavailable, failed_profiles:failedProfiles, hour_complete: false,
   });
   const stillOpen = autonomousRefillProfilesStillOpen(profiles, refillScores, workingLast, slot);
   // Preserve the global open-Idea cap.
   const cappedOut = (openIdeasRoom > 0 && autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0)
     || createdCount >= globalInventory.remaining_ideas;
   return {
-    terminal: unavailable.length === 0 && (stillOpen.length === 0 || cappedOut),
+    terminal: unavailable.length === 0 && failedProfiles.length === 0 && (stillOpen.length === 0 || cappedOut),
     created_count: createdCount,
     last: workingLast,
     result: workingLast,
