@@ -33,6 +33,7 @@ import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.m
 import { applyGroundedMediaEdits } from "./factory-producer-media-edits.mjs";
 import { validateProducerPlan, planSelectiveRework } from "./conversational-producer-plan.mjs";
 import { interpretFactoryProducerFeedback } from "./factory-producer-feedback.mjs";
+import { factoryRevisionReplay, normalizeFactoryReceiptNote } from "./factory-revision-receipt.mjs";
 import { summarizeAutonomousVerification } from "./autonomous-verification-recovery.mjs";
 import { FACEBOOK_PENDING_FINALIZE_FORMULA, fb3FinalizeEligible, selectFb3FinalizeBatch } from "./facebook-photo-finalize-priority.mjs";
 import { FACEBOOK_REEL_POLL_FORMULA, facebookReelPollVideoId, facebookReelPollEligible, selectFacebookReelPollBatch } from "./facebook-reel-finalize-priority.mjs";
@@ -12628,7 +12629,7 @@ export function factoryFeedbackBlock(note, { actor = "operator", stamp = "", sco
   if (!instruction) return "";
   const safeScope = String(scope || "content").replace(/[^a-zA-Z0-9:_-]/g, "_").slice(0,96);
   const safeActor = String(actor || "operator").replace(/[^a-zA-Z0-9@._-]/g, "_").slice(0,120);
-  const safeInstruction = instruction.replace(/\[\/factory-review-feedback\]/gi, "[end review feedback]");
+  const safeInstruction = normalizeFactoryReceiptNote(instruction);
   return `[factory-review-feedback at=${stamp || new Date().toISOString()} scope=${safeScope} actor=${safeActor}]\n${safeInstruction}\n[/factory-review-feedback]`;
 }
 /*__STUDIO_WORKER_END:factoryFeedbackBlock__*/
@@ -12732,28 +12733,15 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
   if (suppliedRevision && !/^fpr-[a-f0-9]{32}$/.test(suppliedRevision)) {
     throw new HttpError(400, "Invalid Producer revision identity");
   }
-  // Serialize durable acceptance for this Production Request. The same lease
-  // also fences cron kickoff, preventing two rapid clicks from creating jobs.
   return withOutputApprovalLock(env.STUDIO_MEDIA, requestId, async () => {
   const requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
 
-  // The exact client identity is scoped to this locked request. Recover a
-  // durable receipt before testing today's output eligibility: an accepted
-  // revision may already have completed or moved to a later review state.
   const canonicalNotes = String(f(requestRecord, "Production_Notes") || "");
-  const markers = [...canonicalNotes.matchAll(/\[factory-producer-revision id=(fpr-[a-f0-9]+) state=(pending|completed|needs_attention)\]/g)];
-  const latestMarker = markers.at(-1);
-  if (suppliedRevision && markers.some(marker => marker[1] === suppliedRevision)) {
-    const prior = factoryLatestReviewFeedback(canonicalNotes);
-    const safeActor = String(actor || "operator").replace(/[^a-zA-Z0-9@._-]/g, "_").slice(0,120);
-    const safeNote = String(note || "").trim().replace(/\[\/factory-review-feedback\]/gi, "[end review feedback]");
-    if (latestMarker?.[1] !== suppliedRevision || prior?.scope !== "content"
-        || prior?.instructions !== safeNote || prior?.author !== safeActor) {
-      throw new HttpError(409, "This revision identity belongs to different or superseded feedback. No new revision was started.");
-    }
-    return {production_request_id:requestId, already_accepted:true, producer_queued:true,
-      producer_revision_id:suppliedRevision, message:"This exact Producer revision was already accepted."};
-  }
+  const replay = factoryRevisionReplay({notes:canonicalNotes,revisionId:suppliedRevision,actor,note,
+    latestFeedback:factoryLatestReviewFeedback(canonicalNotes)});
+  if (replay.kind === "conflict") throw new HttpError(409,"Revision identity belongs to different or superseded feedback.");
+  if (replay.kind === "accepted") return {production_request_id:requestId,already_accepted:true,
+    producer_queued:true,producer_revision_id:replay.revisionId,message:"This exact Producer revision was already accepted."};
 
   const suppliedIds = [...new Set((Array.isArray(outputIds) ? outputIds : [])
     .map((id) => String(id || "").trim())
@@ -12924,9 +12912,6 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
     }
   }
   const priorFeedback = factoryLatestReviewFeedback(f(requestRecord, "Production_Notes"));
-  // Duplicate POSTs must not create another render after the request has entered
-  // the persisted revision lifecycle. This is an exact replay check, not a
-  // semantic duplicate detector for later intentional revisions.
   const pendingRevision = String(f(requestRecord, "Production_Notes") || "")
     .match(/\[factory-producer-revision id=(fpr-[a-f0-9]+) state=pending\]/)?.[1];
   if (!suppliedRevision && producer?.automatic && priorFeedback?.instructions === note && pendingRevision) {
@@ -12934,8 +12919,6 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
       message: "This Producer revision was already accepted.", producer_queued: true,
       producer_revision_id: pendingRevision };
   }
-  // Never supersede an in-flight Producer job with a second concurrent note.
-  // The first request must reach review (or a visible exception) before a new revision.
   if (producer?.automatic && /\[factory-producer-revision id=fpr-[a-f0-9]+ state=pending\]/.test(String(f(requestRecord, "Production_Notes") || ""))) {
     throw new HttpError(409, "A Producer revision is already in progress for this content. Review its status before sending another request.");
   }
@@ -12946,8 +12929,6 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
   const revisionId = producer?.automatic ? (suppliedRevision || `fpr-${crypto.randomUUID().replace(/-/g, "")}`) : null;
   const producerMarker = revisionId ? `[factory-producer-revision id=${revisionId} state=pending]` : "";
   const line = `Factory content send-back by ${actor || "operator"} at ${stamp}.${note ? ` ${note}` : ""}`;
-  // Hold superseded outputs. An accepted Producer directive may advance these
-  // through the existing guarded re-promotion path without human reapproval.
   const patches = targets.map((existing) => {
     const existingNotes = String(f(existing, "Review_Notes") || "").trim();
     return {
