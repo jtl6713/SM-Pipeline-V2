@@ -84,3 +84,21 @@ test("a missing city is retried independently without suppressing a verified def
   assert.equal(calls[1].opts.requireLive,true);
   assert.equal(calls[2].opts.refresh,true);
 });
+
+
+test("unavailable city cannot create or mark the hour complete while verified city is at target", async () => {
+  const profiles=[{id:"la"},{id:"mia"}];
+  const receipts=[];
+  const fill=runInNewContext(extract("fillAutonomousScheduledHour")+"\nfillAutonomousScheduledHour;", {
+    AUTONOMOUS_SCHEDULED_TARGET:1000, countAutonomousOpenIdeas:async()=>41,
+    autonomousOpenIdeasRoom:n=>100-n,autonomousOpenIdeasAtCap:()=>false,
+    loadVerifiedAutonomousCityScores,studioLoadAutonomousRefillScores:async(_env,rows)=>({source:"live",scores:rows.some(p=>p.id==="la")?{la:{ready_inventory_verified:true,pipeline_load:1000,estimated_ideas_needed:0}}:{}}),
+    studioSaveAutonomousLastRun:async(_env,payload)=>{receipts.push(payload);return payload;},console:{warn(){}}
+  });
+  const result=await fill({}, {}, {chicago:{date:"2026-12-07",hour:10},slot:"test",last:{},profiles});
+  assert.equal(result.terminal,false);
+  assert.equal(result.created_count,0);
+  assert.equal(receipts[0].status,"failed");
+  assert.equal(receipts[0].skip_reason,"profile_inventory_unavailable");
+  assert.deepEqual(receipts[0].unavailable,["mia"]);
+});
