@@ -118,3 +118,32 @@ def launch_scoped_mix(client, remotion, output, payload=None, *, rest_output=_ou
         return {"processed": True, "output_record_id": record_id, "job_id": response["jobId"], "route": "scoped_mix"}
     except Exception:
         return result
+
+
+def attached_binding(client, output, job_id, status_url, *, rest_output=_output, rest_receipt=_receipt):
+    """Harvest only the exact scoped provider journal and immutable input."""
+    from render.selected_photo_harvest import validate_binding
+    m = marker(output) or {}
+    revision = str(m.get("revision_id") or "")
+    row = rest_output(client, output["id"])
+    receipt = rest_receipt(client, revision)
+    bag = row.get("error_messages") or {}
+    live = bag.get(KEY) or {}
+    if (receipt.get("output_id") != row.get("id")
+            or receipt.get("output_record_id") != output["id"]
+            or receipt.get("revision_id") != revision
+            or live.get("revision_id") != revision
+            or live.get("state") != "attached" or receipt.get("state") != "attached"
+            or live.get("job_id") != job_id or receipt.get("job_id") != job_id
+            or row.get("remotion_job_id") != job_id or receipt.get("status_url") != status_url
+            or bag.get("Remotion_Status_URL") != status_url
+            or row.get("remotion_props") != receipt.get("payload")
+            or row.get("do_not_publish") is not True
+            or row.get("publish_hold_source") != "factory-scoped-mix-4324"
+            or row.get("publish_status") != "Not Ready" or row.get("auto_publish_enabled") is True):
+        raise RuntimeError("Scoped mix attached job authority conflicts")
+    render_url = str(bag.get("Render_Server_URL") or "")
+    binding = {"job_id": job_id, "claim_id": revision, "status_url": status_url,
+               "render_url": render_url, "filename": render_url.rsplit("/", 1)[-1]}
+    validate_binding(binding)
+    return binding

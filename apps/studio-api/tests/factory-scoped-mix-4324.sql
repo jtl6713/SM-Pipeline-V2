@@ -82,13 +82,21 @@ BEGIN
    studio_preview_url='https://media.example/old3.mp4' WHERE airtable_record_id='rec33333333333333';
   RAISE EXCEPTION 'unsafe old preview write succeeded';
  EXCEPTION WHEN OTHERS THEN IF SQLERRM IS DISTINCT FROM 'scoped mix stale renderer artifact' THEN RAISE; END IF; END;
- proof:=jsonb_build_object('version',1,'job_id',job,'sha256',repeat('a',64),'drive_file_id','new3','preview_url','https://media.example/new3.mp4',
+ proof:=jsonb_build_object('version',1,'job_id',job,'sha256',repeat('a',64),'size_bytes',2000,'drive_file_id','new3','preview_url','https://media.example/new3.mp4',
+  'renderer_terminal_proof',jsonb_build_object('ok',true,'schema','studio.selected-photo-terminal.1','claim_id',rev,'job_id',job,'status','completed','artifact',jsonb_build_object('sha256',repeat('a',64),'size_bytes',2000)),
+  'r2_preview_proof',jsonb_build_object('schema','studio.r2-render-preview.1','key','studio/previews/rec33333333333333/jobs/'||job||'.mp4','sha256',repeat('a',64),'size_bytes',2000),
   'contract',jsonb_build_object('frames',300,'fps',30,'width',1080,'height',1920,'required_audio',jsonb_build_object('music',true,'voiceover',true)),
   'encoded',jsonb_build_object('duration_seconds',10,'encoded_frames',300,'width',1080,'height',1920,'audio_streams',1,'peak_db',-4,'mean_db',-20));
  UPDATE public.platform_outputs SET render_status='Rendered',output_status='Ready for Review',review_status='Review Sent',
   final_file_url='https://drive.google.com/file/d/new3/view',studio_preview_url='https://media.example/new3.mp4',
-  error_messages=error_messages||jsonb_build_object('Studio_Media_Contract_Receipt_JSON',proof,'Studio_Preview_Updated_At',clock_timestamp())
+  error_messages=error_messages||jsonb_build_object('Studio_Media_Contract_Receipt_JSON',proof,'Studio_Preview_Updated_At',clock_timestamp(),'Studio_Preview_R2_Key','studio/previews/rec33333333333333/jobs/'||job||'.mp4')
   WHERE airtable_record_id='rec33333333333333';
+ SELECT to_jsonb(o) INTO current_row FROM public.platform_outputs o WHERE o.airtable_record_id='rec33333333333333';
+ UPDATE public.platform_outputs SET error_messages=error_messages||jsonb_build_object('Studio_Media_Contract_Receipt_JSON',proof-'renderer_terminal_proof') WHERE airtable_record_id='rec33333333333333';
+ SELECT to_jsonb(o) INTO current_row FROM public.platform_outputs o WHERE o.airtable_record_id='rec33333333333333';
+ result:=public.studio_4324_reconcile_scoped_mix(rev,current_row,'complete');
+ IF result->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'QA released without terminal proof'; END IF;
+ UPDATE public.platform_outputs SET error_messages=error_messages||jsonb_build_object('Studio_Media_Contract_Receipt_JSON',proof) WHERE airtable_record_id='rec33333333333333';
  SELECT to_jsonb(o) INTO current_row FROM public.platform_outputs o WHERE o.airtable_record_id='rec33333333333333';
  result:=public.studio_4324_reconcile_scoped_mix(rev,current_row,'complete');
  IF result->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'fresh exact QA failed: %',result; END IF;

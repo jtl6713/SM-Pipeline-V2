@@ -7,7 +7,10 @@ const mix={music:.5,ducked:.1,voice:.8,ducking:true,fade:6};
 const payload={filename:"studio-new.mp4",music:{volume:.5,duckingEnabled:true,duckingMultiplier:.2,duckFadeFrames:6},voiceover:{volume:.8}};
 const receipt={revision_id:revision,output_id:"uuid",output_record_id:id,state:"attached",accepted_at:"2026-12-07T00:00:00Z",
  job_id:job,mix,payload,previous_final:"old-final",previous_preview:"old-preview"};
-const proof={version:1,job_id:job,sha256:"a".repeat(64),drive_file_id:"fresh",preview_url:"new-preview",
+const previewKey="studio/previews/"+id+"/jobs/"+job+".mp4";
+const proof={version:1,job_id:job,sha256:"a".repeat(64),size_bytes:2000,drive_file_id:"fresh",preview_url:"new-preview",
+ renderer_terminal_proof:{ok:true,schema:"studio.selected-photo-terminal.1",claim_id:revision,job_id:job,status:"completed",artifact:{sha256:"a".repeat(64),size_bytes:2000}},
+ r2_preview_proof:{schema:"studio.r2-render-preview.1",key:previewKey,sha256:"a".repeat(64),size_bytes:2000},
  contract:{frames:300,fps:30,width:1080,height:1920,required_audio:{music:true,voiceover:true}},
  encoded:{duration_seconds:10,encoded_frames:300,width:1080,height:1920,audio_streams:1,peak_db:-5,mean_db:-20}};
 const output={id:"uuid",airtable_record_id:id,content_item_id:"parent",content_profile_id:"profile",remotion_job_id:job,
@@ -16,7 +19,7 @@ const output={id:"uuid",airtable_record_id:id,content_item_id:"parent",content_p
  studio_preview_url:"new-preview",output_filename:payload.filename,render_total_frames:300,remotion_props:payload,
  studio_effective_background_music_mode:"Yes",studio_effective_voiceover_mode:"Yes",
  error_messages:{Studio_Scoped_Mix_4324:{revision_id:revision,state:"attached",job_id:job},
- Studio_Media_Contract_Receipt_JSON:JSON.stringify(proof),Studio_Preview_Updated_At:"2026-12-07T00:10:00Z"}};
+ Studio_Media_Contract_Receipt_JSON:JSON.stringify(proof),Studio_Preview_R2_Key:previewKey,Studio_Preview_Updated_At:"2026-12-07T00:10:00Z"}};
 test("selected output authorization must resolve exact canonical profile",async()=>{
  const calls=[];const rest=async(_e,p)=>{calls.push(p);return p.startsWith("platform_outputs")?[output]:p.startsWith("content_items")?[{id:"parent",content_profile_id:"profile"}]:[{id:"profile",airtable_record_id:"recPPPPPPPPPPPPPP"}]};
  let authorized;assert.equal(await loadScopedMixOutput({},id,async x=>{authorized=x},rest),output);
@@ -34,6 +37,8 @@ test("one scoped RPC binds the exact nonce and mix",async()=>{
 });
 test("QA rejects old preview, wrong job, wrong mix, missing audio proof, released hold or stale bytes",()=>{
  assert.equal(scopedMixQuality(output,receipt),true);
+ assert.equal(scopedMixQuality({...output,remotion_props:{voiceover:payload.voiceover,music:payload.music,filename:payload.filename}},receipt),true);
+ for(const bad of [{renderer_terminal_proof:null},{r2_preview_proof:null},{renderer_terminal_proof:{...proof.renderer_terminal_proof,claim_id:"different"}},{r2_preview_proof:{...proof.r2_preview_proof,sha256:"b".repeat(64)}}])assert.equal(scopedMixQuality({...output,error_messages:{...output.error_messages,Studio_Media_Contract_Receipt_JSON:JSON.stringify({...proof,...bad})}},receipt),false);
  for(const mutation of [
   {studio_preview_url:"old-preview"},{remotion_job_id:"other"},{do_not_publish:false},{publish_status:"Ready to Publish"},
   {remotion_props:{...payload,voiceover:{volume:.6}}},{studio_effective_voiceover_mode:"No"},

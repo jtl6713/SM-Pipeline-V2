@@ -47,6 +47,8 @@ BEGIN
  OR coalesce(o.publish_status,'') NOT IN ('','Not Ready','Not Scheduled','Draft','Pending')
  OR o.do_not_publish IS DISTINCT FROM false OR coalesce(o.auto_publish_enabled,false)
  OR o.published_at IS NOT NULL OR coalesce(o.platform_post_url,'')<>'' OR coalesce(o.test_run_id,'')<>''
+ OR coalesce(o.publish_hold_source,'')<>'' OR coalesce(o.publish_hold_reason,'')<>''
+ OR o.studio_scheduled_at IS NOT NULL OR o.youtube_scheduled_publish_at IS NOT NULL
  OR coalesce(o.platform,'') NOT IN ('Instagram','Facebook','TikTok','YouTube')
  OR coalesce(o.studio_output_type,'') NOT IN ('Reel','Short','Video Draft','Story')
  OR coalesce(o.final_file_url,'')='' OR coalesce(o.studio_preview_url,'')=''
@@ -73,7 +75,7 @@ BEGIN
  OR o.studio_effective_voiceover_mode NOT IN ('Yes','No') OR o.studio_effective_voiceover_mode IS NULL
  OR (o.studio_effective_background_music_mode='No' AND o.studio_effective_voiceover_mode='No')
  THEN RETURN jsonb_build_object('accepted',false,'reason','mix would invalidate the required audio contract'); END IF;
- filename:=left(regexp_replace(o.output_filename,'(-mix-[a-f0-9-]{36})?\\.mp4$',''),140)||'-mix-'||p_revision::text||'.mp4';
+ filename:=left(regexp_replace(o.output_filename,'(-mix-[a-f0-9-]{36})?[.]mp4$',''),140)||'-mix-'||p_revision::text||'.mp4';
  marker:=jsonb_build_object('revision_id',p_revision,'state','accepted','accepted_at',stamp,'mix',p_mix);
  INSERT INTO public.factory_scoped_mix_4324(revision_id,output_id,output_record_id,actor,mix,state,previous_final,previous_preview,previous_job,accepted_at)
  VALUES(p_revision,o.id,o.airtable_record_id,p_actor,p_mix,'accepted',o.final_file_url,o.studio_preview_url,o.remotion_job_id,stamp);
@@ -171,6 +173,20 @@ BEGIN
   OR (o.error_messages->>'Studio_Preview_Updated_At')::timestamptz IS NULL
   OR (o.error_messages->>'Studio_Preview_Updated_At')::timestamptz<r.accepted_at
   OR proof->>'version' IS DISTINCT FROM '1'
+  OR r.job_id IS NOT DISTINCT FROM r.previous_job
+  OR jsonb_typeof(proof->'size_bytes') IS DISTINCT FROM 'number' OR (proof->>'size_bytes')::numeric<=1000
+  OR proof->'renderer_terminal_proof'->>'ok' IS DISTINCT FROM 'true'
+  OR proof->'renderer_terminal_proof'->>'schema' IS DISTINCT FROM 'studio.selected-photo-terminal.1'
+  OR proof->'renderer_terminal_proof'->>'claim_id' IS DISTINCT FROM p_revision::text
+  OR proof->'renderer_terminal_proof'->>'job_id' IS DISTINCT FROM r.job_id
+  OR proof->'renderer_terminal_proof'->>'status' IS DISTINCT FROM 'completed'
+  OR proof->'renderer_terminal_proof'->'artifact'->>'sha256' IS DISTINCT FROM proof->>'sha256'
+  OR proof->'renderer_terminal_proof'->'artifact'->>'size_bytes' IS DISTINCT FROM proof->>'size_bytes'
+  OR proof->'r2_preview_proof'->>'schema' IS DISTINCT FROM 'studio.r2-render-preview.1'
+  OR proof->'r2_preview_proof'->>'key' IS DISTINCT FROM o.error_messages->>'Studio_Preview_R2_Key'
+  OR coalesce(proof->'r2_preview_proof'->>'key','') NOT LIKE '%/jobs/'||r.job_id||'.mp4'
+  OR proof->'r2_preview_proof'->>'sha256' IS DISTINCT FROM proof->>'sha256'
+  OR proof->'r2_preview_proof'->>'size_bytes' IS DISTINCT FROM proof->>'size_bytes'
   OR proof->'contract'->>'frames' IS DISTINCT FROM o.render_total_frames::text
   OR coalesce((proof->'contract'->>'fps')::numeric,0)<=0
   OR jsonb_typeof(proof->'encoded'->'duration_seconds') IS DISTINCT FROM 'number'
@@ -194,6 +210,7 @@ BEGIN
   THEN RETURN jsonb_build_object('accepted',false); END IF;
   PERFORM set_config('studio.scoped_mix_write',p_revision::text,true);
   UPDATE public.platform_outputs p SET do_not_publish=false,review_status='Review Sent',
+   publish_hold_source=NULL,publish_hold_reason=NULL,
    publish_hold_release_actor='quality-agent-4324',publish_hold_release_note='Exact scoped mix and encoded media verified; fresh human review required',
    error_messages=p.error_messages||jsonb_build_object('Studio_Scoped_Mix_4324',marker||jsonb_build_object('state','completed','quality_checked_at',stamp)),
    updated_at=stamp WHERE p.id=o.id RETURNING p.* INTO o;

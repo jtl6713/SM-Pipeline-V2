@@ -380,7 +380,37 @@ def _process_one_output(
     remotion = RemotionClient(get_render_server_url(client))
     keyed_binding = None
     terminal_proof = None
-    if expected_selected_identity is not None:
+    from render.scoped_mix_4324 import marker as scoped_mix_marker, attached_binding
+    scoped_marker = scoped_mix_marker(output)
+    scoped = bool(scoped_marker and scoped_marker.get("state") != "completed")
+    if scoped:
+        from render.selected_photo_harvest import read_status, read_media, read_terminal_proof, KeyedRenderMissing
+        if expected_selected_identity is not None:
+            return {"processed": False, "reason": "scoped_mix_selected_photo_conflict", "output_record_id": output["id"]}
+        try:
+            keyed_binding = attached_binding(client, current, expected_job_id, status_url)
+            status = read_status(keyed_binding)
+        except KeyedRenderMissing:
+            # The same authenticated provider key may reconcile a vanished
+            # in-memory job. Never allocate a new claim or expected job.
+            if dry_run:
+                return {"processed": False, "dry_run": True, "reason": "scoped_mix_renderer_missing", "output_record_id": output["id"]}
+            try:
+                from render.scoped_mix_4324 import _receipt
+                receipt = _receipt(client, keyed_binding["claim_id"])
+                fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+                if attached_binding(client, fresh, expected_job_id, status_url) != keyed_binding:
+                    raise RuntimeError("Scoped mix binding changed")
+                recovered = remotion.post_selected_photo_render(receipt["payload"], keyed_binding["claim_id"],
+                                                                 expected_job_id=expected_job_id)
+                if recovered.get("statusUrl") != status_url or recovered.get("renderUrl") != keyed_binding["render_url"]:
+                    raise RuntimeError("Scoped mix recovered job changed")
+                return {"processed": False, "reason": "scoped_mix_same_job_reconciled", "output_record_id": output["id"]}
+            except Exception:
+                return {"processed": False, "reason": "scoped_mix_recovery_unverified", "output_record_id": output["id"]}
+        except Exception:
+            return {"processed": False, "reason": "scoped_mix_renderer_outcome_unverified", "output_record_id": output["id"]}
+    elif expected_selected_identity is not None:
         from render.selected_photo_harvest import exact_binding, read_status, read_media, read_terminal_proof, KeyedRenderMissing
         try:
             keyed_binding = exact_binding(current, expected_selected_identity, expected_job_id, status_url)
@@ -574,8 +604,11 @@ def _process_one_output(
                     expected_status_url=expected_status_url,
                     expected_selected_identity=expected_selected_identity,
                 )
-                if stale_error or exact_binding(current, expected_selected_identity, expected_job_id,
-                                                expected_status_url) != keyed_binding:
+                if stale_error:
+                    raise RuntimeError("Canonical keyed render changed")
+                fresh_binding = (attached_binding(client,current,expected_job_id,expected_status_url)
+                                 if scoped else exact_binding(current, expected_selected_identity, expected_job_id,expected_status_url))
+                if fresh_binding != keyed_binding:
                     raise RuntimeError("Canonical keyed render binding changed")
                 mp4_bytes = read_media(keyed_binding, terminal_proof)
             except Exception as exc:
@@ -611,6 +644,12 @@ def _process_one_output(
                 }, typecast=True)
             return {"processed": False, "reason": "encoded_media_integrity_blocked",
                     "error": str(exc), **preview}
+        if scoped:
+            proof = json.loads(media_receipt.get(RECEIPT_FIELD) or "{}")
+            artifact = (terminal_proof or {}).get("artifact") or {}
+            if (proof.get("job_id") != job_id or proof.get("sha256") != artifact.get("sha256")
+                    or proof.get("size_bytes") != artifact.get("size_bytes")):
+                return {"processed": False, "reason": "scoped_mix_terminal_media_conflict", **preview}
         drive = GoogleDriveClient()
         folder_id = get_google_drive_folder_id(client)
         filename = field_str(output, "Output_Filename") or f"{output['id']}.mp4"

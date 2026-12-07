@@ -368,6 +368,11 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
         # built. Propagation would otherwise clear its job and status URL.
         if has_unreconciled_renderer_job(target):
             continue
+        live_source = client.get_record(PLATFORM_OUTPUTS_TABLE, source["id"])
+        if not isinstance(live_source, dict) or live_source.get("id") != source["id"]:
+            raise RuntimeError("Shared render source identity unavailable")
+        if scoped_mix_isolated(live_source):
+            return updated
         from studio_produce.selected_photo_render import current_render_identity, render_receipt, source_receipt
         from studio_produce.selected_photo_identity import SelectedPhotoJobConflict
         target_identity = current_render_identity(client, target)

@@ -1,7 +1,7 @@
 """Hermetic lost acknowledgement and isolated shared-render contracts."""
 from copy import deepcopy
 import unittest
-from render.scoped_mix_4324 import KEY, launch_scoped_mix, isolated
+from render.scoped_mix_4324 import KEY, launch_scoped_mix, isolated, attached_binding
 
 REV = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 ID = "rec11111111111111"
@@ -77,6 +77,22 @@ class ScopedMixTests(unittest.TestCase):
         self.receipt["output_id"] = "wrong"
         assert not self.launch(self.payload)["processed"]
         assert not self.renderer.calls
+
+    def test_attached_binding_requires_exact_receipt_and_hold(self):
+        status = "http://127.0.0.1:3333/status/" + JOB
+        url = "http://127.0.0.1:3333/out/managed-v1-" + JOB + "-" + "c"*32 + ".mp4"
+        self.row.update(remotion_job_id=JOB, remotion_props=self.payload)
+        self.row["error_messages"].update(Remotion_Status_URL=status, Render_Server_URL=url)
+        self.row["error_messages"][KEY].update(state="attached",job_id=JOB)
+        self.receipt.update(state="attached",job_id=JOB,status_url=status,payload=self.payload)
+        read_output=lambda *_: deepcopy(self.row)
+        read_receipt=lambda *_: deepcopy(self.receipt)
+        # Provider binding must preserve the original claim and job.
+        binding=attached_binding(None,self.output(),JOB,status,rest_output=read_output,rest_receipt=read_receipt)
+        assert binding["claim_id"]==REV and binding["render_url"]==url
+        self.row["do_not_publish"]=False
+        with self.assertRaisesRegex(RuntimeError,"authority conflicts"):
+            attached_binding(None,self.output(),JOB,status,rest_output=read_output,rest_receipt=read_receipt)
 
     def test_completed_revision_stays_isolated_from_old_shared_plans(self):
         from studio_produce.shared_render import is_shared_render_eligible, propagate_render_result

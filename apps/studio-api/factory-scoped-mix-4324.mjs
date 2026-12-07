@@ -5,6 +5,9 @@ const ID=/^rec[A-Za-z0-9]{14}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const object=x=>x&&typeof x==="object"&&!Array.isArray(x);
 const json=x=>{try{return object(x)?x:JSON.parse(x||"null");}catch{return null;}};
+// JSONB key order is not an identity. Compare structural content.
+const stable=x=>Array.isArray(x)?x.map(stable):object(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,stable(x[k])])):x;
+const same=(a,b)=>JSON.stringify(stable(a))===JSON.stringify(stable(b));
 function conflict(reason){const e=Error(reason);e.status=409;return e;}
 function single(rows){if(!Array.isArray(rows)||rows.length!==1)throw conflict("Exact canonical output unavailable");return rows[0];}
 export function scopedMixMarker(record){return json(record?.fields?.[KEY]);}
@@ -69,11 +72,20 @@ export function scopedMixQuality(row,receipt){
    proof.preview_url!==row.studio_preview_url||!/^[a-f0-9]{64}$/.test(proof.sha256||"")||!proof.encoded||!proof.contract||
    !Number.isFinite(Date.parse(bag.Studio_Preview_Updated_At))||Date.parse(bag.Studio_Preview_Updated_At)<Date.parse(receipt.accepted_at)||
    !props||props.filename!==row.output_filename)return false;
+ const terminal=proof.renderer_terminal_proof, preview=proof.r2_preview_proof;
+ if(!terminal||terminal.ok!==true||terminal.schema!=="studio.selected-photo-terminal.1"||
+   terminal.claim_id!==receipt.revision_id||terminal.job_id!==receipt.job_id||terminal.status!=="completed"||
+   terminal.artifact?.sha256!==proof.sha256||terminal.artifact?.size_bytes!==proof.size_bytes||
+   !Number.isSafeInteger(proof.size_bytes)||proof.size_bytes<=1000||
+   !preview||preview.schema!=="studio.r2-render-preview.1"||preview.key!==bag.Studio_Preview_R2_Key||
+   preview.sha256!==proof.sha256||preview.size_bytes!==proof.size_bytes||
+   !String(preview.key||"").endsWith("/jobs/"+receipt.job_id+".mp4")||
+   receipt.job_id===receipt.previous_job)return false;
  const m=receipt.mix;const near=(a,b)=>typeof a==="number"&&Math.abs(a-b)<0.0001;
  const musicRequired=proof.contract.required_audio?.music===true,voiceRequired=proof.contract.required_audio?.voiceover===true;
  if(typeof proof.contract.required_audio?.music!=="boolean"||typeof proof.contract.required_audio?.voiceover!=="boolean"||
     musicRequired!==(row.studio_effective_background_music_mode==="Yes")||voiceRequired!==(row.studio_effective_voiceover_mode==="Yes")||
-    JSON.stringify(props)!==JSON.stringify(receipt.payload))return false;
+    !same(props,receipt.payload))return false;
  if(musicRequired&&(!near(props.music?.volume,m.music)||props.music?.duckingEnabled!==m.ducking||
    !near(props.music?.duckingMultiplier,m.ducking&&m.music>0?m.ducked/m.music:0)||!near(props.music?.duckFadeFrames,m.fade)))return false;
  if(voiceRequired&&(props.sceneVoiceoverAuthority===true||!near(props.voiceover?.volume,m.voice)))return false;
@@ -98,7 +110,7 @@ export async function reconcileScopedMixes(env,rest=supabaseRest){
    const terminal=["Failed","Blocked","Error"].includes(row.render_status);
    const overdue=Date.now()-Date.parse(receipt.accepted_at)>2*60*60*1000;
    const active=receipt.state==="attached"&&row.render_status==="Rendering"&&row.remotion_job_id===receipt.job_id;
-   const action=quality?"complete":terminal||(overdue&&!active)||marker?.revision_id!==receipt.revision_id?"attention":"observe";
+   const action=quality?"complete":terminal||(overdue&&!active)||(overdue&&active&&Date.now()-Date.parse(receipt.accepted_at)>6*60*60*1000)||marker?.revision_id!==receipt.revision_id?"attention":"observe";
    const result=await rest(env,"rpc/studio_4324_reconcile_scoped_mix",{method:"POST",headers:{Prefer:"return=representation"},
     body:{p_revision:receipt.revision_id,p_expected:row,p_action:action}});
    results.push({revision_id:receipt.revision_id,action,result});
