@@ -5,10 +5,10 @@ import vm from "node:vm";
 const source=readFileSync(new URL("./assets/factory-producer-progress.js",import.meta.url),"utf8");
 const requestId="recfbJmLJqm1xvK95";
 const id="fpr-"+"a".repeat(32);
-function harness(){
+function harness({startedAgo=0}={}){
   const list={innerHTML:"",replaceChildren(){this.innerHTML=""}};
   const panel={hidden:true};
-  let saved="[]", record={id:requestId}, reads=0;
+  let saved=startedAgo?JSON.stringify([{request_id:requestId,title:"Griffith",started_at:Date.now()-startedAgo,status:"uncertain",revision_id:id,phase:0}]):"[]", record={id:requestId}, reads=0;
   const window={crypto:{randomUUID:()=>"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}};
   const context={window,document:{getElementById(key){return key==="factoryProducerProgress"?panel:key==="factoryProducerProgressList"?list:null},addEventListener(){}},localStorage:{getItem(){return saved},setItem(k,v){saved=v}},setInterval(){},fetch:async()=>{reads++;return {ok:true,json:async()=>({ok:true,record})}}};
   vm.runInNewContext(source,context);
@@ -55,4 +55,29 @@ test("creative API awaits route handlers inside Worker error boundary",()=>{
   const worker=readFileSync(new URL("../studio-api/worker.js",import.meta.url),"utf8");
   for(const name of ["reviewOutputCreative","updateOutputCreative","getOutputCreative","getOutputCreativeHandoffStatus"])
     assert.ok(worker.includes("return await "+name+"("),name);
+});
+
+test("successful HTTP response with a different revision nonce is not accepted",async()=>{
+  const h=harness();
+  h.api.begin({requestId,title:"Griffith"});
+  h.api.accept({requestId,result:{producer_queued:true,producer_revision_id:"fpr-"+"b".repeat(32)}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.rows()[0].status,"uncertain");
+  assert.equal(h.rows()[0].revision_id,id);
+  assert.equal(h.rows()[0].phase,0);
+});
+test("unconfirmed polling escalates without claiming rejection and can reconcile a late receipt",async()=>{
+  const h=harness({startedAgo:16*60*1000});
+  await h.api.refresh(true);
+  assert.equal(h.rows()[0].status,"unconfirmed_expired");
+  assert.equal(h.rows()[0].phase,0);
+  assert.match(h.list.innerHTML,/No retry was submitted/);
+  assert.doesNotMatch(h.list.innerHTML,/class="factory-producer-wait"/);
+  const reads=h.reads();
+  await h.api.refresh(true);
+  assert.equal(h.reads(),reads);
+  h.setRecord({revision:{id,state:"pending"}});
+  await h.api.refresh(true,requestId);
+  assert.equal(h.rows()[0].status,"queued");
+  assert.equal(h.rows()[0].revision_id,id);
 });
