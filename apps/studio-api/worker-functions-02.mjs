@@ -13744,6 +13744,8 @@ export async function autoListenOpenPhotoIdeas(env, { limit = 12, initializeOnly
       // Explore is an editorial-only generation choice. Never silently
       // start an asset search or production handoff before approval.
       if (exploreIdeaNeedsApproval({
+        productionMode: f(live, "Studio_Production_Mode"),
+        productionSource: f(live, "Studio_Production_Source"),
         sourcingMode: f(live, "Asset_Sourcing_Mode"),
         candidateStatus: liveStatus,
       })) continue;
