@@ -2,7 +2,7 @@ import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
-import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
+import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields, legacySubmissionSeedStamp } from "./selected-photo-fanout-review.mjs";
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -11401,7 +11401,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     // Reconcile only preapproval seed artifacts from a partial fanout.
     // Use the typed canonical parent/request and exact reverse destination
     // receipt; never infer ownership from title or platform alone.
-    const requestRows=await selectedVoRest(env,"production_requests?airtable_record_id=eq."+encodeURIComponent(requestRecord.id)+"&select=id,request_status,production_notes&limit=2");
+    const requestRows=await selectedVoRest(env,"production_requests?airtable_record_id=eq."+encodeURIComponent(requestRecord.id)+"&select=id,request_status,production_notes,publish_status&limit=2");
     const parentRows=await selectedVoRest(env,"content_items?airtable_record_id=eq."+encodeURIComponent(parent.id)+"&select=id,production_request_id,content_profile_id&limit=2");
     if(requestRows?.length!==1||parentRows?.length!==1
       ||parentRows[0].production_request_id!==requestRows[0].id
@@ -11416,11 +11416,30 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       const dest=Array.isArray(refs)&&refs.length===1?outputRows.find(x=>x.id===refs[0]):null;
       if(!dest||seen.has(dest.id)||row.content_profile_id!==nativeParent.content_profile_id
         ||row.platform!==f(dest,"Platform")||row.studio_output_type!==f(dest,"Output_Type")
-        ||!safeUnapprovedSeed(row))throw new HttpError(409,"Selected-photo existing output needs exact preapproval reconciliation");
+        ||(!safeUnapprovedSeed(row)&&!legacySubmissionSeedStamp(row,requestRows[0])))throw new HttpError(409,"Selected-photo existing output needs exact preapproval reconciliation");
       seen.add(dest.id);
       const hasClock=Boolean(row.scheduled_post_date||row.studio_scheduled_at||row.youtube_scheduled_publish_at);
       const profileId=studioFirstLinkedId(f(parent,"Content_Profile"));
       let current=row;
+      // The typed ownership proof above and exact historical Submitted_At
+      // comparison distinguish the old pre-create stamp from a real approval.
+      // First disarm with an optimistic CAS; never clear a later review/receipt.
+      if(legacySubmissionSeedStamp(row,requestRows[0])){
+        const repaired=await selectedVoRest(env,"platform_outputs?id=eq."+encodeURIComponent(row.id)
+          +"&updated_at=eq."+encodeURIComponent(row.updated_at)
+          +"&production_approved_at=eq."+encodeURIComponent(row.production_approved_at)
+          +"&review_status=is.null&published_at=is.null&select=*",{
+          method:"PATCH",headers:{Prefer:"return=representation"},body:{
+            production_approved_at:null,review_status:"Pending Review",publish_status:"Not Ready",
+            auto_publish_enabled:false,updated_at:new Date().toISOString(),
+          },
+        });
+        if(repaired?.length!==1||repaired[0].id!==row.id||!safeUnapprovedSeed(repaired[0])
+           ||repaired[0].review_status!=="Pending Review"||repaired[0].publish_status!=="Not Ready"
+           ||repaired[0].auto_publish_enabled!==false)
+          throw new HttpError(409,"Selected-photo legacy submission stamp repair unverified");
+        current=repaired[0];
+      }
       if(hasClock&&scheduleReservationLaneEnabled(env,profileId,row.platform)){
         await studioAtomicApplyPlatformOutputSeedSchedule(env,{
           platformOutput:{id:row.airtable_record_id},desiredSchedule:null,vacate:true,

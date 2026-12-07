@@ -8,6 +8,25 @@ export function selectedPhotoReviewFanout(notes,requestStatus) {
    && revisions.length===1
    && /^\[selected-vo-revision\.1\] [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(revisions[0]);
 }
+// Historical fanout copied Submitted_At into production_approved_at before
+// the destination even existed. This is a submission marker, not Factory approval.
+// Recognize only the exact versioned still-Submitted request with no real
+// approval, review, dispatch, provider or artifact evidence.
+export function legacySubmissionSeedStamp(row,request) {
+ const bag=row?.error_messages||{},state=request?.publish_status||{};
+ const submitted=Date.parse(state.Submitted_At||"");
+ const stamped=Date.parse(row?.production_approved_at||"");
+ const created=Date.parse(row?.created_at||"");
+ return request?.request_status==="Submitted"
+   && selectedPhotoReviewFanout(request.production_notes,request.request_status)
+   && state.Active===true && !state.Test_Run_ID && !state.Approved_At && !state.Production_Approved_At
+   && Number.isFinite(submitted)&&stamped===submitted&&created>stamped
+   && !row.review_status && row.auto_publish_enabled!==true
+   && !row.studio_scheduled_at && !row.youtube_scheduled_publish_at
+   && !row.platform_publish_response && !row.platform_publish_response_text
+   && !Object.keys(bag).some(key=>/approval|review_decision|approved_by/i.test(key) && bag[key])
+   && safeUnapprovedSeed({...row,production_approved_at:null});
+}
 export function safeUnapprovedSeed(row) {
  const bag=row?.error_messages||{};
  return row?.output_status==="In Production"
