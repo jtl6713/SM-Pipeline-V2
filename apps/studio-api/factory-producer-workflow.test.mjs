@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { webcrypto } from "node:crypto";
 import { interpretFactoryProducerFeedback } from "./factory-producer-feedback.mjs";
+import {factoryRevisionReplay} from "./factory-revision-receipt.mjs";
 import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.mjs";
 import { applyGroundedMediaEdits } from "./factory-producer-media-edits.mjs";
 import { validateProducerPlan, planSelectiveRework } from "./conversational-producer-plan.mjs";
@@ -56,6 +57,7 @@ function harness() {
     item4ProductionProfileRecord:async (_env,record)=>{ assert.equal(record.id,REQUEST,"Profile must resolve from Production Request, not output"); return {id:"recProfile0000001"}; },
     item4AssetManifest:row=>JSON.parse(f(row,"Studio_Master_Assets_JSON")||"[]"),
     applyGroundedMediaEdits,appendVerifiedLibraryAssets,validateProducerPlan,planSelectiveRework,verifyFactoryRenderedMedia,
+    factoryRevisionReplay,
     factoryLatestReviewFeedback:()=>null,
     factoryAppendFeedback:(before,note)=>[before,`[factory-review-feedback]\n${note}\n[/factory-review-feedback]`].filter(Boolean).join("\n"),
     withFactoryRevisionOpen:notes=>notes+"\n[factory-revision-open]",
