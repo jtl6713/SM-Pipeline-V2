@@ -5902,6 +5902,7 @@
     if (state === "Failed" || publish === "Failed") return "Needs attention";
     if (row.do_not_publish || state === "Skipped") return "Held / skipped";
     if (String(row.platform || "").toLowerCase() === "tiktok" && /draft delivered|manual action/i.test(state + " " + String(row.tiktok_draft_status || ""))) return "TikTok draft / manual action";
+    if (mode === "mae" && publish === "Publishing") return "Publishing";
     if (state === "Scheduled") return mode==="mae" && !Number.isFinite(Date.parse(row.scheduled_post_date || row.scheduled_at || row.youtube_scheduled_publish_at || "")) ? "Approved — awaiting scheduling" : "Scheduled";
     if (mode === "mae" && ["Approved","Approved for Publishing"].includes(state)
       && Number.isFinite(Date.parse(row.scheduled_post_date || row.scheduled_at || row.youtube_scheduled_publish_at || ""))) return "Scheduled";
@@ -5969,10 +5970,11 @@
       }
       if (!current()) return;
       const states = statuses.map(row => row.status);
-      if (states.length && states.every(s => s === "Published")) stage = "published";
-      else if (states.length && states.every(s => s === "Published" || s === "TikTok draft / manual action")) stage = "draft-delivered";
+      const groupConfirmed = mode !== "mae" || /az-mae-scheduled=\d{4}-\d{2}-\d{2}T/.test(String(parent.production_notes || ""));
+      if (groupConfirmed && states.length && states.every(s => s === "Published")) stage = "published";
+      else if (groupConfirmed && states.length && states.every(s => s === "Published" || s === "TikTok draft / manual action")) stage = "draft-delivered";
       else if (states.includes("Needs attention")) stage = "error";
-      else if (states.length && states.every(s => s === "Scheduled" || s === "Published")) stage = "scheduled";
+      else if (groupConfirmed && states.length && states.every(s => s === "Scheduled" || s === "Published")) stage = "scheduled";
       else if (states.includes("Publishing") || states.includes("Published") || states.includes("TikTok draft / manual action")) stage = "publishing";
       else if (mode === "approval" && states.length && states.every(s => s === "Awaiting approval")) stage = "approval";
       else if (mode === "mae" && states.some(s=>["Scheduled","Preparing for MAE","Approved — awaiting scheduling"].includes(s))) stage="mae-scheduling";

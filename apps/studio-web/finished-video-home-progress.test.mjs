@@ -48,3 +48,9 @@ test('MAE display distinguishes preparation, actual booking and manual approval'
   assert.equal(ctx.azDestinationStatus({studio_state:'Scheduled'},'mae'),'Approved — awaiting scheduling');
   assert.equal(ctx.azDestinationStatus({studio_state:'Ready for Review'},'approval'),'Awaiting approval');
 });
+
+test('MAE group completion requires durable scheduling receipt, not a partial output list',()=>{
+  assert.match(js,/const groupConfirmed = mode !== "mae" \|\| \/az-mae-scheduled=/);
+  assert.match(js,/groupConfirmed && states\.length && states\.every\(s => s === "Scheduled" \|\| s === "Published"\)/);
+  assert.equal(ctx.azDestinationStatus({studio_state:'Scheduled',publish_status:'Publishing',scheduled_post_date:'2026-12-08T14:00:00Z'},'mae'),'Publishing');
+});
