@@ -151,3 +151,5 @@ jobs:
           PY
 
 # Exact C2351 read-only diagnostic; no provider, schedule, or output writes.
+
+# Post-cutover #4268: verify actual lane release after fenced recovery, not just deployment.

@@ -11,7 +11,7 @@ ALLOWED = {
     "released_count", "verified_published", "duration_ms", "production_request_id",
     "request_id", "id", "results", "result", "armed_count", "expected", "actual",
     "missing", "blocked", "duplicates", "unsupported", "metadata_missing",
-    "output_id", "pro_record_id", "error",
+    "output_id", "pro_record_id", "error", "error_code", "reservation_phase", "reservation_error_code",
 }
 SAFE_ID = re.compile(r"^rec[A-Za-z0-9]{14}$")
 SAFE_STATUS = re.compile(r"^[a-z][a-z0-9_ -]{0,90}$")
@@ -51,7 +51,7 @@ def clean(value, key=""):
     if isinstance(value, str):
         if key in ("production_request_id", "request_id", "id", "output_id", "pro_record_id"):
             return REQUEST if value == REQUEST else ("other_record" if SAFE_ID.fullmatch(value) else "redacted")
-        if key in ("status", "waiting", "reason", "skipped") and SAFE_STATUS.fullmatch(value):
+        if key in ("status", "waiting", "reason", "skipped", "error_code", "reservation_phase", "reservation_error_code") and SAFE_STATUS.fullmatch(value):
             return value
     return "redacted"
 
