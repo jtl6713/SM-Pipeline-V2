@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { loadVerifiedAutonomousCityScores } from "./autonomous-produce.mjs";
+import { loadVerifiedAutonomousCityScores, mergeAutonomousHourProgress } from "./autonomous-produce.mjs";
 
 const source = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
 function extract(name) {
@@ -101,4 +101,40 @@ test("unavailable city cannot create or mark the hour complete while verified ci
   assert.equal(receipts[0].status,"failed");
   assert.equal(receipts[0].skip_reason,"profile_inventory_unavailable");
   assert.deepEqual(receipts[0].unavailable,["mia"]);
+});
+
+
+test("hourly failure preserves the persisted Idea ID and counts a failed attachment only once", async () => {
+  const receipts=[]; let inserts=0, attachCalls=0, draftCalls=0;
+  const city=runInNewContext(extract("fillAutonomousCityIdeas")+"\nfillAutonomousCityIdeas;", {
+    AUTONOMOUS_SCHEDULED_TARGET:1000,AUTONOMOUS_IDEAS_PER_HOUR:10,AUTONOMOUS_OPEN_IDEAS_CAP:100,
+    AUTONOMOUS_SCHEDULED_SKIP_ABOVE:1009,STUDIO_IDEA_PROFILE_TABLE_ID:"profiles",
+    PHASE6_DEFAULT_VOICE_ID:"default",AUTONOMOUS_DEFAULT_MUSIC_ASSET_ID:"music",AUTONOMOUS_STANDARD_PLATFORMS:[],
+    autonomousIdeasForOutputDeficit:()=>1,airtableFetch:async()=>({id:"la"}),mapOperationsProfile:x=>x,
+    studioSaveAutonomousLastRun:async(_env,payload)=>{receipts.push(payload);return payload;},
+    harvestAutonomousLibraryCatalog:async()=>[],planAutonomousHourIdeas:()=>[{candidate_title:"one",content_type:"Carousel",media_asset_ids:["asset"]}],
+    f:()=>"LA",autonomousCanonicalContentType:x=>x,createAutonomousIdea:async()=>{inserts++;return {id:"persisted-one"};},
+    productionRequestDefaultsFromIdea:()=>({}),resolveAutonomousNarrationVoice:()=>({}),pickAutonomousMusicAssetId:()=>null,
+    cleanProductionRequestPayload:async x=>x,existingDraftForIdea:async()=>null,
+    createDraftForIdea:async()=>{draftCalls++;return {id:"draft-one"};},
+    attachItem4LibraryAssetIds:async()=>{attachCalls++;throw new TypeError("fixture");},
+    console:{warn(){}}
+  });
+  const result=await city({}, {},{chicago:{date:"2026-12-07",hour:10},slot:"slot",profileId:"la",counts:{},skips:{},refillScores:{la:{deficit:1}},createBudget:1});
+  assert.equal(inserts,1);assert.equal(draftCalls,1);assert.equal(attachCalls,3);
+  assert.equal(result.created_count,1);assert.equal(result.counts.la,1);
+  assert.equal(result.last.status,"failed");
+  assert.equal(result.last.hour_profile_failures.la.unresolved,1);
+  assert.equal(result.last.hour_creation_receipts.la[0],"persisted-one");
+  assert.ok(receipts.some(r=>r.hour_creation_receipts?.la?.includes("persisted-one")));
+});
+
+test("same-hour production resume preserves exact city receipts and resets them next hour",()=>{
+  const prior={slot:"one",hour_creation_receipts:{la:["one"]},hour_profile_failures:{la:{attempts:3,unresolved:1}}};
+  const more=mergeAutonomousHourProgress(prior,{slot:"one",hour_creation_receipts:{la:["one","two"],mia:["three"]}});
+  assert.deepEqual(more.hour_creation_receipts,{la:["one","two"],mia:["three"]});
+  const resumed=mergeAutonomousHourProgress(more,{slot:null,status:"resuming"});
+  assert.deepEqual(resumed.hour_creation_receipts,more.hour_creation_receipts);
+  assert.deepEqual(resumed.hour_profile_failures,prior.hour_profile_failures);
+  assert.equal(mergeAutonomousHourProgress(resumed,{slot:"two"}).hour_creation_receipts,undefined);
 });
