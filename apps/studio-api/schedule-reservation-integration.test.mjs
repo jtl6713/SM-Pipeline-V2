@@ -49,7 +49,7 @@ test("atomic approval refreshes authoritative occupancy inside the lane and enfo
   assert.match(atomic, /maeScheduleConflicts\(requestedMs, platformLane\)/);
 });
 
-test("atomic approval persists, re-reads Airtable, verifies exact schedule, then commits through the adapter", () => {
+test("atomic approval persists, re-reads canonical Supabase, verifies exact schedule, then commits through the adapter", () => {
   const atomic = block(
     "async function studioApproveOutputRecordAtomic",
     "export async function approveOutputRecordForPublishing",
@@ -59,8 +59,13 @@ test("atomic approval persists, re-reads Airtable, verifies exact schedule, then
   assert.match(atomic, /checkpoint\("schedule_write_started"\)[\s\S]*await airtableFetch/);
   assert.match(atomic, /checkpoint\("schedule_write_finished"\)/);
   assert.match(atomic, /method: "PATCH",[\s\S]{0,100}signal,/);
-  assert.match(atomic, /verify: async \(_updated, plan\) => \{[\s\S]*await airtableFetch/);
-  assert.match(atomic, /Airtable stored schedule does not match the reserved MAE slot/);
+  assert.match(atomic, /verify: async \(_updated, plan\) => \{[\s\S]*?const verified = await maeVerifiedScheduleRecord\(env, prepared\.id \|\| id\)/);
+  const verify = block("async function maeVerifiedScheduleRecord", "async function studioApproveOutputRecordAtomic");
+  assert.match(verify, /studioWriteSource\(env\) === "supabase" && studioSupabaseConfigured\(env\)/);
+  assert.match(verify, /await readSupabaseMaeOutput\(env, id\)/);
+  assert.match(verify, /if \(!row\?\.id\) throw new HttpError\(503, "Supabase schedule write could not be verified"\)/);
+  assert.match(atomic, /expectedMs !== storedMs/);
+  assert.match(atomic, /Supabase stored schedule does not match the reserved MAE slot/);
   assert.match(transaction, /phase = "begin_verify"/);
   assert.match(transaction, /phase = "write"/);
   assert.match(transaction, /SCHEDULE_RESERVATION_EXTERNAL_WRITE_TIMEOUT_MS/);
