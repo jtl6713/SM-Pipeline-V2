@@ -716,3 +716,71 @@ test("4208 guarded immediate approval can reconcile only the exact fenced schedu
   row.fields.Studio_Scheduled_At="2026-12-07T01:01:00Z";
   assert.equal((await invoke()).status,"ambiguous_authoritative_schedule");assert.equal(calls,3);
 });
+
+test("4296 explicit MAE intent is distinct and conflicting modes fail closed", async()=>{
+  const {finishedPublishMode,finishedMaeAuthorized,finishedMaeBooking}=await import("./az-finished-video.mjs");
+  const notes="origin=az-finished-video; ez-input=finished-video\naz-publish-mode=mae";
+  assert.equal(finishedPublishMode(notes),"mae");
+  assert.equal(finishedMaeAuthorized(notes),false);
+  assert.equal(finishedMaeAuthorized(notes+"\naz-mae-authorized=1"),true);
+  assert.equal(finishedPublishMode(notes+"\naz-publish-mode=immediate"),"invalid");
+  assert.equal(finishedPublishMode("az-publish-mode=approval"),"approval");
+  assert.equal(finishedPublishMode("az-publish-mode=unexpected"),"invalid");
+  const row={Review_Status:"Approved",Output_Status:"Approved for Publishing",Auto_Publish_Enabled:true,Publish_Method:"Automated",
+    Review_Notes:"Completed Video — MAE schedule recRequest",Scheduled_Post_Date:"2026-12-08T14:00:00Z"};
+  const get=(r,k)=>r[k];
+  assert.equal(finishedMaeBooking(row,"recRequest",get),"2026-12-08T14:00:00.000Z");
+  assert.equal(finishedMaeBooking(row,"recOther",get),null);
+  assert.equal(finishedMaeBooking({...row,Studio_Scheduled_At:"2026-12-08T15:00:00Z"},"recRequest",get),null);
+  assert.equal(finishedMaeBooking({...row,Auto_Publish_Enabled:false},"recRequest",get),null);
+});
+test("4296 MAE schedules exact group through future-only authority, never immediate",async()=>{
+  const {finishedPublishMode,finishedMaeAuthorized,finishedMaeBooking,finishedPublishPreflight}=await import("./az-finished-video.mjs");
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export async function azAutoApproveIfReady("),end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
+  const req={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; ez-input=finished-video\naz-publish-mode=mae\naz-mae-authorized=1"}};
+  const master="https://media.example/original.mp4",plans=[],outputs=[],writes=[],markers=[];
+  for(const [index,key] of FINISHED_DESTINATION_KEYS.entries()){
+    const [Platform,Output_Type]=key.split("::"),id="recOutput"+index,pro="recPro"+index;
+    plans.push({id:pro,fields:{Enabled:true,Platform,Output_Type,Platform_Output:[id]}});
+    outputs.push({id,fields:{Platform,Studio_Output_Type:Output_Type,Production_Request_Output:[pro],Final_File_URL:master,Publish_Asset_URL:master,Output_Status:"Ready for Review",Publish_Status:"Not Ready",Output_Caption:"ready"}});
+  }
+  const ctx={PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
+    airtableFetch:async(_env,table,id)=>table==="req"?req:outputs.find(row=>row.id===id),
+    studioIsAzFinishedVideo:()=>true,studioRequestNotesText:r=>r.fields.Production_Notes,finishedPublishMode,finishedMaeAuthorized,finishedMaeBooking,
+    outputRowsForProductionRequest:async()=>plans,isHorizontalFinishedAspect,azExpectedOutputCount,canonicalFinishedDestinationKey,
+    studioOutputTypeLabel:r=>r.fields.Studio_Output_Type,studioAzIsStory:s=>/story/i.test(s),
+    item4AssetManifest:()=>[{url:master}],item4LooksLikeVideoAsset:()=>true,item4FinishedMasterPlayUrl:a=>a.url,
+    item4NormalizeFinishedPlayUrl:x=>x,item4FinishedPlayUrlEquivalent:(a,b)=>a===b,item4UrlIsPublicPublishCdn:x=>x===master,
+    finishedPublishPreflight,item4PlatformOutputHasPublishedIdentity:r=>Boolean(r.fields.Platform_Post_URL),
+    azOutputQueueBlockers:r=>r.fields.Output_Caption?[]:["caption"],studioOutputReadyForPublishApproval:()=>true,
+    enqueueStudioProductionJob:async()=>({accepted:true}),item4ProductionProfileRecord:async()=>({id:"recProfile"}),
+    scheduleReservationLaneEnabled:()=>true,studioScheduleTimeZoneForRecord:async()=>"America/Chicago",
+    approveOutputRecordForPublishing:async(_env,row,note,_stamp,payload,options)=>{
+      assert.equal(payload.publish_now,undefined);assert.equal(payload.scheduled_post_date,undefined);
+      assert.equal(options.recheckBestSlot,true);assert.equal(options.requireFutureSchedule,true);
+      writes.push(row.id);Object.assign(row.fields,{Review_Status:"Approved",Output_Status:"Approved for Publishing",Auto_Publish_Enabled:true,
+        Publish_Method:"Automated",Review_Notes:note,Scheduled_Post_Date:"2099-12-08T14:00:00Z"});
+    },item4UpdateRequestState:async(_env,_id,fields)=>{markers.push(fields);Object.assign(req.fields,fields);}
+  };
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),ctx);
+  const invoke=()=>ctx.azAutoApproveIfReady({AIRTABLE_OUTPUT_TABLE_ID:"out"},req.id,{skipCover:true,skipFinals:true});
+  outputs[1].fields.Output_Caption="";
+  assert.equal((await invoke()).waiting,"mae_preflight");assert.equal(writes.length,0);
+  outputs[1].fields.Output_Caption="ready";
+  const first=await invoke();assert.equal(first.waiting,"mae_scheduling");assert.equal(writes.length,1);
+  for(let i=0;i<5;i++)await invoke();
+  assert.equal(new Set(writes).size,6);
+  assert.equal((await invoke()).skipped,"already_scheduled");assert.equal(markers.length,1);
+  await invoke();assert.equal(writes.length,6);assert.equal(markers.length,1);
+});
+test("4296 dedicated MAE create and future-only scheduling authority are wired",()=>{
+  const create=fs.readFileSync(path.join(here,"worker-functions-02.mjs"),"utf8");
+  const approve=fs.readFileSync(path.join(here,"worker-functions-04.mjs"),"utf8");
+  assert.match(create,/dedicatedFinished\s*&&/);
+  assert.match(create,/payload\?\.finished_video_publish_intent==="mae"/);
+  assert.match(create,/authorization\?\.permissions\?\.outputs_review===true/);
+  assert.match(create,/Finished Video publishing intent cannot be changed after intake/);
+  assert.match(approve,/options\.requireFutureSchedule === true && \(publishNowImmediate/);
+  assert.match(approve,/Finished Video MAE requires the atomic schedule reservation authority/);
+});
