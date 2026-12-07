@@ -10547,7 +10547,14 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         leaseIdeaId = idea.id;
         leaseToken = crypto.randomUUID();
         const admission = await runnerWorkerLease(env, "claim", leaseIdeaId, leaseToken);
-        if (!admission.admitted || admission.recovery_probe === true) continue;
+        if (!admission.admitted || admission.recovery_probe === true) {
+          // Do not turn a denied lease into a fanout attempt or weaken the
+          // broker. Persist the existing bounded diagnostic so an otherwise
+          // silent capacity/circuit/transport denial is observable and fair.
+          attemptedSubmitted = true;
+          throw new Error("guarded selected-photo admission withheld: " +
+            (admission.recovery_probe === true ? "recovery_probe_not_authorized" : (admission.reason || "broker_receipt_invalid")));
+        }
         leaseHeartbeat = startRunnerWorkerLeaseHeartbeat(env, leaseIdeaId, leaseToken);
       }
       // Re-read immediately before any mutation to ensure a concurrent
