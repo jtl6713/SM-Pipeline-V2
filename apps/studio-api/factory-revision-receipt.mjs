@@ -19,3 +19,10 @@ export function factoryRevisionReplay({notes, revisionId, actor, note, latestFee
       || latestFeedback?.instructions!==safeNote || latestFeedback?.author!==safeActor) return {kind:"conflict"};
   return {kind:"accepted",revisionId};
 }
+
+export function factoryRevisionActiveRender(row, read) {
+  const state = String(read(row, "Render_Status") || "").trim().toLowerCase();
+  const job = String(read(row, "Remotion_Job_ID") || "").trim();
+  return ["rendering", "waiting in render queue", "queued"].includes(state)
+    || (Boolean(job) && !["rendered", "failed", "error", "needs changes"].includes(state));
+}
