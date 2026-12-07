@@ -9,8 +9,9 @@ import {
   calendarPastDueMaeEvidence,
   calendarPastDueHealthyForImmediate,
   calendarPastDueMaeQuery,
+  finishedVideoPublishNow,
 } from "./calendar-past-due-mae.mjs";
-import { scheduleMissClass, commitScheduleMiss } from "./ordinary-missing-reservation.mjs";
+import { scheduleMissClass, commitScheduleMiss, commitOrdinaryMissingReservation, commitPreDueClockRepair } from "./ordinary-missing-reservation.mjs";
 import { MAE_SUGGEST_HORIZON_DAYS, MAE_SUGGEST_LEAD_MS } from "./mae-schedule.mjs";
 
 const NOW = Date.parse("2026-12-05T22:40:00.000Z");
@@ -273,4 +274,93 @@ test("rate-limit park is not healthy for immediate publish", () => {
   e.row.platform_output_type = "Facebook Story";
   e.row.publish_asset_url = "https://media.chicagoshining.com/studio/previews/recx/jobs/job-x.mp4";
   assert.equal(calendarPastDueHealthyForImmediate(e), false);
+});
+
+const FINISHED_URL = "https://media.chicagoshining.com/studio/previews/finished-video/recro0qw0grA16hf3/a160c2361fd54235b6.mp4";
+const FINISHED_NOTES = "origin=az-finished-video; ez-input=finished-video. Finished passthrough. az-auto-queue=1. az-publish-mode=immediate.";
+function finishedEntry({ bag = {}, row = {} } = {}) {
+  const tip = { ...LIVE[3], n: 11422, rid: "recZ7rLt6PsMYd5YB", status: "Ready to Schedule", bag: {} };
+  return entry(tip, {
+    bag: { Output_Notes: FINISHED_NOTES, FB_Slideshow_Status: "Ready to Render", ...bag },
+    row: { final_file_url: FINISHED_URL, publish_asset_url: FINISHED_URL, ...row },
+  });
+}
+function finishedLane(e) {
+  return { ok: true, lane: { content_profile_id: e.profileId, platform: "facebook" }, recent_reservations: [] };
+}
+
+test("#4208 finished Publish Now calendar recovery writes and verifies Ready to Publish, not Ready to Schedule", async () => {
+  const e = finishedEntry({ bag: { Publish_Attempt_Count: 1, Studio_Publish_Dispatch_Count: 1 } });
+  const writes = [];
+  const result = await commitScheduleMiss({}, e, finishedLane(e), {
+    nowMs: NOW,
+    rest: async (_query, options = {}) => {
+      if (options.method === "PATCH") writes.push(options.body);
+      return [{ ...e.row, ...writes.at(-1) }];
+    },
+    atomic: async (_env, _args, callbacks) => {
+      const plan = await callbacks.plan({ occupied_reservations: [] });
+      assert.ok(Date.parse(plan.selectedIso) <= NOW);
+      const written = await callbacks.write(plan, {});
+      assert.equal(await callbacks.verify(written, plan), plan.selectedIso);
+      return { atomic_schedule: true };
+    },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].publish_status, "Ready to Publish");
+  assert.equal(writes[0].error_messages.Output_Notes, FINISHED_NOTES);
+  assert.equal(writes[0].error_messages[CALENDAR_PAST_DUE_RECEIPT].immediate_publish, true);
+  assert.equal(result.provider_calls, 0);
+});
+
+test("#4208 already-committed due reservation repairs status without changing due or media", async () => {
+  const e = finishedEntry({ bag: {
+    [CALENDAR_PAST_DUE_RECEIPT]: { state: "committed", output_record_id: "recZ7rLt6PsMYd5YB", scheduled_for: DUE, immediate_publish: true },
+  } });
+  const writes = [];
+  assert.equal(finishedVideoPublishNow(e), true);
+  assert.ok(calendarPastDueMaeEvidence(e, NOW), "status mismatch must not be deduped");
+  const result = await commitScheduleMiss({}, e, finishedLane(e), {
+    nowMs: NOW,
+    rest: async (query, options = {}) => {
+      assert.match(query, /updated_at=eq\./);
+      assert.match(query, /scheduled_post_date=eq\./);
+      assert.equal(options.method, "PATCH");
+      writes.push(options.body);
+      return [{ ...e.row, ...options.body }];
+    },
+    atomic: async () => ({ already_committed: true, reservation: { scheduled_iso: DUE } }),
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.already_committed, true);
+  assert.equal(result.provider_calls, 0);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].publish_status, "Ready to Publish");
+  assert.equal(writes[0].scheduled_post_date, undefined);
+  assert.equal(writes[0].final_file_url, undefined);
+  assert.equal(writes[0].error_messages.Output_Notes, FINISHED_NOTES);
+  const armed = finishedEntry({ row: { publish_status: "Ready to Publish" }, bag: writes[0].error_messages });
+  assert.equal(calendarPastDueMaeEvidence(armed, NOW), null, "armed immediate row must not be recycled");
+});
+
+test("#4208 finished Publish Now blocks future MAE and preserves provider/hold evidence", async () => {
+  for (const overrides of [
+    { bag: { FB_Slideshow_Meta_Video_ID: "123" } },
+    { bag: { FB_Slideshow_Meta_Upload_URL: "https://provider.example/upload" } },
+    { bag: { Publish_Locked_By: "FBS3" } },
+    { bag: { Publish_Error_Stage: "FBS3_RATE_LIMIT" } },
+    { row: { publish_status: "Publishing" } },
+    { row: { publish_hold_reason: "operator hold" } },
+    { row: { auto_publish_enabled: false } },
+  ]) {
+    const e = finishedEntry(overrides);
+    assert.equal(scheduleMissClass(e, NOW).ok, false);
+  }
+  const e = finishedEntry({ row: { scheduled_post_date: new Date(NOW + 60000).toISOString() } });
+  const forbidden = async () => { throw new Error("must not book future MAE"); };
+  assert.equal((await commitOrdinaryMissingReservation({}, e, finishedLane(e), { nowMs: NOW, rest: forbidden, atomic: forbidden })).ok, false);
+  assert.equal((await commitPreDueClockRepair({}, e, finishedLane(e), { nowMs: NOW, rest: forbidden, atomic: forbidden })).ok, false);
+  const scheduled = finishedEntry({ bag: { Output_Notes: FINISHED_NOTES.replace("immediate", "scheduled") } });
+  assert.equal(finishedVideoPublishNow(scheduled), false);
 });
