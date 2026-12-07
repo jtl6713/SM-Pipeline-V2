@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1151-admin-media-eligibility";
+  const BUILD_ID = "item4-0.6.1152-candidate-listener-fairness";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18852,7 +18852,11 @@ function timedScriptAssetLabel(asset, index) {
     if (!ideaInlineWatchAllowed(idea)) return candidateMediaUiAllowed(idea) ? assigned : "";
     const enabled = idea.candidate_media_watch?.enabled === true;
     const busy = ideaRowWatchInFlight.has(idea.id);
-    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button>${assigned}</div>`;
+    const watch=idea.candidate_media_watch||{};
+    const scanTime=Date.parse(watch.last_scan_at||"");
+    const scanLabel=!Number.isFinite(scanTime)?"Awaiting first scan":Date.now()-scanTime>30*60000?"Scan overdue · Find images now":watch.status==="error"?"Last scan failed · Find images now":watch.status==="matches"?"Suggestions available · Find images now":"No high-confidence suggestions in last scan";
+    const detail=enabled?`<div class="subtle" title="${escapeHtml(watch.last_scan_at||"")}">${escapeHtml(scanLabel)}</div>`:"";
+    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button>${assigned}${detail}</div>`;
   }
   async function toggleIdeaWatchFromRow(ideaId, button) {
     const idea = ideaFromCache(ideaId);
