@@ -2138,4 +2138,19 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4208 bounded explicit Finished Video Publish Now approval: avoid irrelevant full MAE calendar scan only for held immediate group reservations; retain existing output and reservation fences, due-time verification, and release checks. Preserve staged/released progress in ordinary auto path. Protected deployment and Supabase-only live acceptance required.
 
 2026-12-07 UTC #4208: live cron evidence confirms scheduling lease/reservation error. Restore exact fenced recovery for explicit finished-video approval errors in the guarded scheduler. Supabase canonical read only; compare reservation ID/generation/owner, never bypass active lane, no immediate retry or provider calls. Protected deploy plus live receipts required.
+
+2026-12-07 UTC — #4090 #2470 versioned review-only destination fanout; skip premature MAE reservations and reconcile exact unapproved partial seeds with existing scheduling authority. Preserve all newer main releases; no final approval or publication.
+
+2026-12-07 UTC — #4273 Worker 0.10.1173-idea-prepare-4273: atomically release exact confirmed photo acquisition wait with existing selected-photo intent; no final approval or publishing.
+
+2026-12-07 UTC — Worker 0.10.1174-pastdue-fb-reel-ready: promote past-due FB Reel Ready-to-Render + CDN URL to Video Ready for FBS3; Speakeasy pulse/continue covers IG/FB Reels + TikTok ttd1-3.
+
+2026-12-07 UTC — Worker 0.10.1175-admin-media-eligibility: scoped admin media classification review and guarded eligibility correction, preserve protected original preparation and publishing boundaries.
+
+2026-12-07 UTC — #4278 Worker 0.10.1176-candidate-selection-4278: exact candidate media replacement, legacy acquisition wait retirement and stale generic write fence. Preserve #4273, admin media eligibility, authorization, mode, lifecycle and publisher gates; protected Worker deployment and authenticated canonical selection readback required.
+
+2026-12-07 UTC — Worker 0.10.1177-nyc-10904-ap0c-assets: desk heal projects typed selected_assets for AP0C/AP1C/FB0 so pulseAp0cSlides can materialize C9 from lettered sets (NYC Flatiron 10904); Speakeasy continue rearms no-C9 / original_source_mismatch.
+
+2026-12-07 UTC — Worker 0.10.1178-candidate-listener-fairness: bounded suggestion-only minute scans after outage resume, oldest scan priority, preserve acquisition and production safety fences.
+
 2026-12-06 #4208 preserve finished-video Publish Now in calendar recovery, normal and already-committed paths; protect existing provider sessions.

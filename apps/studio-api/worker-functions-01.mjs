@@ -3019,6 +3019,8 @@ export function selectedVisualClips(record) {
   // #4038: NYC 10906/10918 Past Due carousels stamp Selected_Clip_N_URL without
   // Selected_Assets_JSON. AP0C "no C9 final slides" needs those URLs to seed
   // Carousel Slides before the Graph package can build.
+  // Desk heal must also project typed selected_assets into Selected_Assets_JSON
+  // (NYC 10904: bag Clip_N stops at 3 while typed lettered set has 4).
   const clips = [];
   for (let i = 1; i <= 20; i += 1) {
     const url = String(f(record, `Selected_Clip_${i}_URL`) || f(record, `Clip_${i}_URL`) || "").trim();
@@ -4724,6 +4726,18 @@ export async function updateIdea(request, env, url, authorization) {
     );
   } catch (error) {
     throw new HttpError(400, error instanceof Error ? error.message : "Invalid production options");
+  }
+  // Candidate settings are not a media-selection operation. Never clear
+  // matched links or restart acquisition merely because the form saved its
+  // image-mode defaults. The scoped candidate media action owns replacement.
+  if (candidateMediaEligible(record.fields) &&
+      !Object.hasOwn(payload, "library_asset_ids") &&
+      !arrayOrEmpty(f(record, "Production Requests")).length &&
+      (f(record, "Studio_Candidate_Manual_Selection") === true ||
+       arrayOrEmpty(f(record, "Studio_Matched_Media_Assets")).length)) {
+    delete productionFields.Studio_Matched_Media_Assets;
+    delete productionFields.Studio_Photo_Match_JSON;
+    delete productionFields.Studio_Photo_Wait_Status;
   }
   const vibeCut = isVibeCutNotes(f(record, "Idea_Summary"))
     || String(payload?.input_kind || "").trim() === "vibe-cut";
@@ -8107,16 +8121,19 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
 }
 /*__STUDIO_WORKER_END:getIdeaLibrarySuggestions__*/
 
-export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId) {
+export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId,adminProfileId=null) {
   if (!ownerMayOverride(authorization)) throw new HttpError(403,"Owner permission required");
   if (!studioSupabaseConfigured(env) || studioWriteSource(env)!=="supabase" || studioPhase6WriteSource(env)!=="supabase")
     throw new HttpError(503,"Existing photo override requires canonical Supabase storage");
-  const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
-  const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
-  const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
-  if (!idea || idea.id!==ideaId || !profileId ||
-      firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
-    throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  let profileId=adminProfileId;
+  if(!adminProfileId){
+    const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
+    const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+    profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+    if (!idea || idea.id!==ideaId || !profileId ||
+        firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
+      throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  }
   const profile=await resolveWorkingContentProfile(env,authorization,profileId);
   if(!profile || profile.id!==profileId)throw new HttpError(403,"Asset profile unavailable");
   const loadOriginal=async row=>{
