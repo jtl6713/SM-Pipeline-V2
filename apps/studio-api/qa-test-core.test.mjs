@@ -13,3 +13,9 @@ test("UTC timestamp and identity derive from server",()=>{const e=createExecutio
 test("critical fail blocks release",()=>assert.deepEqual(releaseGate([{id:"T",severity:"Critical"}],[{testId:"T",status:"Fail"}]).failures,["T"]));
 test("human approval required for AI-reviewed test",()=>assert.equal(releaseGate([{id:"T",requiresHumanApproval:true}],[{testId:"T",executionId:"x",status:"Pass"}]).ready,false));
 test("no unbounded assertion definitions",()=>assert.ok(Object.values(SAFE_ASSERTIONS).every(x=>x.readOnly&&x.maxObservations<=30&&x.timeoutMs<=10000)));
+
+test("core helper uses shared advisory policy",()=>{
+ const cases=[{id:"QA-AUTH-001",severity:"Critical"},{id:"QA-INS-002",severity:"Medium",releaseGate:"advisory"}];
+ assert.equal(releaseGate(cases,[{testId:"QA-AUTH-001",status:"Pass"},{testId:"QA-INS-002",status:"Fail"}]).ready,true);
+ assert.equal(releaseGate(cases,[{testId:"QA-INS-002",status:"Pass"}]).ready,false);
+});

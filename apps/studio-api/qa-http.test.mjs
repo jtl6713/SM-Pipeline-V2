@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { QA_CATALOG } from "./qa-catalog.mjs";
 const expectedCatalog = JSON.parse(readFileSync(new URL("../../docs/qa-test-center/catalog.v1.json", import.meta.url), "utf8"));
 const expectedTestCount = expectedCatalog.tests.length;
+const requiredTestCount=expectedCatalog.tests.filter(t=>t.releaseGate!=="advisory").length;
 import {handleQaApi,computeQaGate,compareQaRunResults,qaEvidenceIntegrityBlockers,qaDeploymentBlockers,QA_WORKER_BUILD,QA_UI_BUILD,QA_RUNS_TABLE,QA_EVENTS_TABLE,verifiedRunnerVersion} from "./qa-http.mjs";
 
 function harness(overrides={}){
@@ -129,7 +130,9 @@ test("manual Pass creates immutable event and gate still blocks unexecuted tests
   assert.equal(h.rows.get(QA_EVENTS_TABLE).length,1);
   const gate=await (await h.call("GET","runs/"+created.run.runId+"/gate")).json();
   assert.equal(gate.gate.ready,false);assert.equal(gate.gate.passed.length,1);
-  assert.equal(gate.gate.blocked.length,expectedTestCount-1);
+  assert.equal(gate.gate.blocked.length,requiredTestCount-1);
+  assert.equal(gate.gate.total,requiredTestCount);
+  assert.equal(gate.gate.advisory.length,expectedTestCount-requiredTestCount);
 });
 test("falsely healthy assertion never passes and automated Pass needs independent approval",async()=>{
   const h=harness(),created=await (await h.call("POST","runs",{client_request_id:"ui-run-auto001"})).json();
@@ -556,4 +559,24 @@ test("agent observations are not human passes, cannot review or finalize, and ma
  const human=await (await h.call("POST","runs",{client_request_id:"human-run-12345"})).json();
  await assert.rejects(()=>h.call("POST","runs/"+human.run.runId+"/results",body,agent),e=>e.status===403);
  assert.equal(h.rows.get(QA_EVENTS_TABLE).length,1);
+});
+
+test("advisories never block required-pass gate, critical and unknown remain required",()=>{
+ const cases=[{id:"QA-AUTH-001",severity:"Critical"},{id:"QA-INS-002",severity:"Medium",releaseGate:"advisory"},{id:"QA-GATE-002",severity:"High",releaseGate:"advisory"}];
+ const event=(testId,status)=>({testId,kind:"ManualResult",actorId:"admin",atUtc:"2026-12-07T12:00:00Z",payload:{executionId:"qaex-evidence",status}});
+ const result=computeQaGate(cases,[event("QA-AUTH-001","Pass"),event("QA-INS-002","Fail")]);
+ assert.equal(result.ready,true);assert.deepEqual(result.failed,[]);assert.equal(result.total,1);
+ assert.deepEqual(result.advisory.map(x=>[x.testId,x.status]),[["QA-INS-002","Fail"],["QA-GATE-002","Not run"]]);
+ for(const status of ["Fail","Blocked","Error","Needs Review"])assert.equal(computeQaGate(cases,[event("QA-AUTH-001",status)]).ready,false);
+ assert.equal(computeQaGate([cases[1]],[]).ready,false);
+ assert.equal(computeQaGate([{id:"QA-AUTH-001",severity:"Critical",releaseGate:"advisory"}],[]).ready,false);
+ assert.equal(computeQaGate([{id:"QA-UNKNOWN",severity:"Low",releaseGate:"advisory"}],[]).ready,false);
+ assert.equal(computeQaGate([{id:"QA-INS-002",severity:"Critical",releaseGate:"advisory"}],[]).ready,false);
+});
+test("catalog allows repeated photos while preserving order",()=>{
+ const t=expectedCatalog.tests.find(t=>t.id==="QA-IDEA-003");
+ assert.match(t.expectedResults.join(" "),/exact order persist/);
+ assert.match(t.expectedResults.join(" "),/repetition alone is never a failure or block/);
+ assert.equal(t.releaseGate,undefined);
+ assert.equal(expectedCatalog.tests.filter(t=>t.releaseGate==="advisory"&&t.severity==="Critical").length,0);
 });

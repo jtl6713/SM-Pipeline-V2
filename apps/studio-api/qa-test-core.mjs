@@ -1,5 +1,6 @@
 // QA Test Center: deterministic, side-effect-free policy and assertion engine.
 // No network calls, credentials, production mutations, or publishing capabilities.
+import {requiredQaCases,qaAdvisoryResults} from "./qa-release-policy.mjs";
 export const RESULT_STATUSES = Object.freeze(["Pass","Fail","Blocked","Error","Needs Review"]);
 export const SEVERITIES = Object.freeze(["Critical","High","Medium","Low"]);
 export const SAFE_ASSERTIONS = Object.freeze({
@@ -80,11 +81,12 @@ export function releaseGate(definitions,executions,approvals=[]) {
   const latest=new Map();
   for(const e of executions) if(e?.testId && RESULT_STATUSES.includes(e.status)) latest.set(e.testId,e);
   const failures=[],pending=[];
-  for(const d of definitions.filter(x=>x.enabled!==false)) {
+  const requiredCases=requiredQaCases(definitions);
+  for(const d of requiredCases) {
     const e=latest.get(d.id);
     const approved=approvals.some(a=>a.executionId===e?.executionId&&a.decision==="Approved"&&a.reviewer);
     if(!e||["Blocked","Error","Needs Review"].includes(e.status)||(d.requiresHumanApproval&&!approved)) pending.push(d.id);
     else if(e.status==="Fail") failures.push(d.id);
   }
-  return Object.freeze({ready:failures.length===0&&pending.length===0,failures,pending,total:definitions.filter(x=>x.enabled!==false).length});
+  return Object.freeze({ready:requiredCases.length>0&&failures.length===0&&pending.length===0,failures,pending,total:requiredCases.length,advisory:qaAdvisoryResults(definitions,latest,e=>e?.status)});
 }

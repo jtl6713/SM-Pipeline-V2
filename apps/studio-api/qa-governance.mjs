@@ -1,4 +1,5 @@
 // QA governance: pure, fail-closed controls. Persistence adapter appends to Supabase.
+import {requiredQaCases,qaAdvisoryResults} from "./qa-release-policy.mjs";
 const statuses=new Set(["Pass","Fail","Blocked","Error","Needs Review"]);
 export function requireQaPermission(actor, permission="qa:write"){
  if(!actor?.id || !Array.isArray(actor.permissions) || !actor.permissions.includes(permission)) throw Error("QA permission denied");
@@ -26,7 +27,8 @@ export function qaReleaseGate(catalog,events,waivers=[]){
   if(["ManualResult","AutomatedObservation"].includes(x.kind)&&statuses.has(x.payload?.status)&&x.payload?.executionId) latest.set(x.testId,x.payload);
  }
  const failed=[],blocked=[],waived=[],passed=[];
- for(const d of catalog.filter(t=>t.enabled!==false)){
+ const requiredCases=requiredQaCases(catalog);
+ for(const d of requiredCases){
   const e=latest.get(d.id);
   const w=waivers.find(x=>x.testId===d.id&&x.authorized&&x.reason?.trim()&&Date.parse(x.expiresAtUtc)>now);
   if(w){waived.push(d.id);continue;}
@@ -34,7 +36,7 @@ export function qaReleaseGate(catalog,events,waivers=[]){
   else if(e.status==="Fail") failed.push(d.id);
   else passed.push(d.id);
  }
- return {ready:!failed.length&&!blocked.length&&!waived.length,decision:failed.length?"Reject":blocked.length?"Incomplete":waived.length?"Requires risk acceptance":"Ready",failed,blocked,waived,passed};
+ return {ready:requiredCases.length>0&&!failed.length&&!blocked.length&&!waived.length,decision:failed.length?"Reject":blocked.length||!requiredCases.length?"Incomplete":waived.length?"Requires risk acceptance":"Ready",failed,blocked,waived,passed,advisory:qaAdvisoryResults(catalog,latest,e=>e?.status)};
 }
 export function qaRegressions(previous,current){
  const baseline=new Map(previous.map(e=>[e.testId,e]));
