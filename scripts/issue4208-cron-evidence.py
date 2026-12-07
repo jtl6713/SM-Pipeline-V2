@@ -19,6 +19,14 @@ SAFE_STATUS = re.compile(r"^[a-z][a-z0-9_ -]{0,90}$")
 def error_category(value):
     value = str(value).lower()
     for pattern, category in (
+        (r"scheduling lane requires reconciliation|lane is quarantined", "lane_quarantined"),
+        (r"expired scheduling owner may have written", "expired_owner_ambiguous"),
+        (r"output approval already in progress|concurrent output approval", "output_approval_busy"),
+        (r"committed scheduling reservation no longer matches", "committed_approval_mismatch"),
+        (r"reservation owner has been fenced", "fenced_owner"),
+        (r"reservation lease expired", "reservation_lease_expired"),
+        (r"timed out waiting for the profile/platform scheduling lane", "lane_wait_timeout"),
+        (r"durable object binding is unavailable", "reservation_binding_missing"),
         (r"too many subrequests|subrequest limit", "subrequest_limit"),
         (r"timeout|timed out|deadline|abort", "timeout"),
         (r"permission|unauthorized|forbidden|403|401", "authorization"),
