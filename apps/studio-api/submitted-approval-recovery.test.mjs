@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe } from "./submitted-approval-recovery.mjs";
 import { CHICAGO_PROFILE_ID, REVIEW_PILOT, reviewEligibility } from "./rendering-review-policy.mjs";
 
 const requestId = "rec9xNB230bZy3I6K";
@@ -196,7 +196,7 @@ test("Submitted approval recovery owns an independent cron task, never two overl
   assert.match(entry, /studioPhase6WriteSource\(env\) === "supabase" \|\| airtableCooldownWaitMs\(\) <= AIRTABLE_SLOT_FAIL_FAST_MS\) \{\s*ctx.waitUntil\(studioHealPromotedMissingFanout/);
 });
 
-test("guarded selected-photo recovery proves exact original request, ordered media, receipt and stamp",()=>{
+test("guarded selected-photo recovery proves exact original request, ordered media, receipt and stamp",async()=>{
   const selected=["receQLGWaNYmw24YB","recBn8siaz6xJX7kb","recCHN06osLEfjNjY"];
   const revision="fcefaddc-9097-4300-9bff-bbb709dcae04";
   const rid="rec6z2XqfKNBebQty",iid="recCVB6qbNYobDSj5",pid="recxgDvDGQJ0F872j";
@@ -214,6 +214,17 @@ test("guarded selected-photo recovery proves exact original request, ordered med
     parent:{id:"parent-uuid",airtable_record_id:pid,production_request_id:"request-uuid",content_profile_id:"profile-uuid",content_status:"Ready for Voiceover",extras:{Source_Candidate:[iid]}},
   };
   assert.equal(guardedSelectedPhotoRecoveryEligible(fixture),true);
+  const token="9c495032-b392-4ac1-a098-03289c530e88";
+  let received;
+  const proof=await commitGuardedFanoutProbe({...fixture,token,rest:async(path,options)=>{
+    assert.equal(path,"rpc/studio_4090_selected_photo_job_cas"); assert.equal(options.method,"POST");
+    received=options.body;return [{request_id:fixture.request.id,production_job:received.p_next_job,updated_at:"now"}];
+  }});
+  assert.equal(proof.token_sha256.length,64);assert.equal(proof.job_id,fixture.request.production_job.job_id);
+  assert.deepEqual(received.p_expected_job,fixture.request.production_job);
+  const {fanout_recovery_probe,...original}=received.p_next_job;
+  assert.deepEqual(original,fixture.request.production_job);assert.deepEqual(fanout_recovery_probe,proof);
+  await assert.rejects(()=>commitGuardedFanoutProbe({...fixture,token,rest:async()=>[]}),/checkpoint unverified/);
   for(const alter of [
     x=>x.request.airtable_record_id="recWz4cmYNpDuxbsy",
     x=>x.request.publish_status.Active=false,
@@ -239,7 +250,7 @@ test("guarded sweep is scoped, leased and cannot enter the broad Promoted repair
   const body=source.split("export async function studioHealPromotedMissingFanout(")[1].split("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/")[0];
   assert.match(body,/production_job->>step=eq.stamp/);
   assert.match(body,/windowsOutageRetiredRequest\(pendingRequest.id\)/);
-  assert.ok(body.indexOf('runnerWorkerLease(env, "claim"')<body.indexOf('guardedSelectedPhotoRecoveryEligible({request:'));
+  assert.ok(body.indexOf('runnerWorkerLease(env, "claim_selected_photo_fanout"')<body.indexOf('guardedSelectedPhotoRecoveryEligible({request:'));
   assert.ok(body.indexOf('guardedSelectedPhotoRecoveryEligible({request:')<body.indexOf('finalizeProductionRequestPromotion(env, latest.id'));
   assert.match(body,/runnerWorkerLease\(env,"release",leaseIdeaId,leaseToken\)/);
   assert.ok(body.indexOf("if (guardedSelectedPhotoOnly) return [];")<body.indexOf('const requests = await listRecords'));
@@ -251,6 +262,8 @@ test("guarded fanout takes its turn before the competing same-minute ready queue
  assert.match(body,/studioHealPromotedMissingFanout[\s\S]*?\.then\(\(\) => studioReadyProductionCronResume/);
  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  const lane=source.slice(source.indexOf("export async function studioHealPromotedMissingFanout"),source.indexOf("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/"));
- assert.match(lane,/if \(!admission\.admitted \|\| admission\.recovery_probe === true\) \{[\s\S]*?attemptedSubmitted = true;[\s\S]*?throw new Error\("guarded selected-photo admission withheld: "/);
+ assert.match(lane,/if \(!admission\.admitted\) \{[\s\S]*?attemptedSubmitted = true;[\s\S]*?throw new Error\("guarded selected-photo admission withheld: "/);
+ assert.ok(lane.indexOf("commitGuardedFanoutProbe({request:")<lane.indexOf('runnerWorkerLease(env,"confirm_selected_photo_fanout"'));
+ assert.ok(lane.indexOf('runnerWorkerLease(env,"confirm_selected_photo_fanout"')<lane.indexOf('finalizeProductionRequestPromotion(env, latest.id'));
  assert.match(lane,/if \(leaseToken\) await runnerWorkerLease\(env,"release",leaseIdeaId,leaseToken\)/);
 });

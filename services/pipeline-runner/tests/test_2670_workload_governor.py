@@ -893,3 +893,61 @@ def test_selected_vo_probe_requires_independent_canonical_receipt(isolated_gover
         row["payload"]["Studio_Selected_VO_Pending"]["recovery_probe"] = {"schema":"studio.selected-vo.recovery-probe.1","intent_id":"intent","token":token}
         assert client.post("/internal/workload/worker-lease", json=confirm, headers=headers).status_code == 200
         assert g.snapshot()["database_circuit_phase"] == "closed"
+
+
+def test_half_open_fanout_requires_exact_job_checkpoint_and_independent_readback(isolated_governor, monkeypatch):
+    import uuid, hashlib
+    from datetime import datetime, timezone
+    import supabase_pipeline
+    from app import app, settings
+    g = isolated_governor
+    monkeypatch.setitem(settings, "pipeline_runner_shared_secret", "test-shared-broker-secret")
+    monkeypatch.setattr(supabase_pipeline, "supabase_configured", lambda _: True)
+    monkeypatch.setattr(supabase_pipeline, "studio_write_source", lambda _: "supabase")
+    idea_id, rid, pid = ("rec" + x*14 for x in "ABC")
+    ids = ["rec" + x*14 for x in "DE"]
+    rev = "10000000-0000-4000-8000-000000000001"
+    token = str(uuid.uuid4())
+    identity = {"production_request_id":rid,"selection_revision":rev,"selected_ids":ids}
+    receipt = {"schema":"studio.selected-vo.1","request_id":rid,"selection_revision":rev,"selected_ids":ids,
+               "actor_id":"rec"+"F"*14,"accepted_at":"2026-12-06T00:00:00Z"}
+    idea = {"id":"i","airtable_record_id":idea_id,"status":"Promoted","content_profile_id":"p",
+            "payload":{"Studio_Selected_VO_Receipt":receipt,"Promoted_Content_Record_ID":pid,
+                       "Content Items":[pid],"Production Requests":[rid]}}
+    req = {"id":"r","idea_candidate_id":"i","airtable_record_id":rid,"request_status":"Submitted",
+           "publish_status":{"Active":True},"master_asset_status":"Ready","output_plan_status":"Ready","variant_status":"Ready",
+           "master_assets":[{"media_asset_record_id":x,"google_drive_file_id":"file","media_kind":"photo"} for x in ids],
+           "production_notes":"origin=prepare-to-review\n[selected-vo-revision.1] "+rev+"\n[selected-vo-intake.1] "+",".join(ids),
+           "production_job":{"step":"stamp","job_id":"spj-aaaaaaaaaaaa","selected_photo_identity":identity}}
+    parent = {"id":"c","airtable_record_id":pid,"production_request_id":"r","content_profile_id":"p",
+              "content_status":"Ready for Voiceover","extras":{"Source_Candidate":[idea_id]}}
+    monkeypatch.setattr(supabase_pipeline, "_rest", lambda settings,path,method: [idea] if path.startswith("idea_candidates?") else [req] if path.startswith("production_requests?") else [parent])
+    g.trip_database_circuit()
+    headers = {"X-Pipeline-Secret":"test-shared-broker-secret"}
+    claim = {"action":"claim_selected_photo_fanout","idea_id":idea_id,"token":token}
+    confirm = {**claim,"action":"confirm_selected_photo_fanout"}
+    with app.test_client() as client:
+        assert client.post("/internal/workload/worker-lease",json=claim,headers=headers).status_code==429
+        with g._connect() as db:
+            db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+        granted=client.post("/internal/workload/worker-lease",json=claim,headers=headers)
+        assert granted.status_code==200 and granted.json["recovery_probe"] is True
+        assert client.post("/internal/workload/worker-lease",json=confirm,headers=headers).status_code==429
+        proof={"schema":"studio.selected-photo.fanout-recovery-probe.1","token_sha256":hashlib.sha256(token.encode()).hexdigest(),
+               "idea_id":idea_id,"request_id":rid,"parent_id":pid,"profile_id":"p","job_id":"spj-aaaaaaaaaaaa",
+               "selection_revision":rev,"confirmed_at":datetime.now(timezone.utc).isoformat()}
+        req["production_job"]["fanout_recovery_probe"]=proof
+        idea["payload"]["Studio_Hold_At"]="now"
+        assert client.post("/internal/workload/worker-lease",json=confirm,headers=headers).status_code==429
+        del idea["payload"]["Studio_Hold_At"]
+        parent["content_profile_id"]="wrong"
+        assert client.post("/internal/workload/worker-lease",json=confirm,headers=headers).status_code==429
+        parent["content_profile_id"]="p"
+        proof["token_sha256"]="0"*64
+        assert client.post("/internal/workload/worker-lease",json=confirm,headers=headers).status_code==429
+        proof["token_sha256"]=hashlib.sha256(token.encode()).hexdigest()
+        assert g.snapshot()["database_circuit_phase"]=="half_open"
+        assert client.post("/internal/workload/worker-lease",json=confirm,headers=headers).status_code==200
+        assert g.snapshot()["database_circuit_phase"]=="closed"
+        assert g.renew_worker_heavy(idea_id,token)
+        assert g.release_worker_heavy(idea_id,token)

@@ -165,3 +165,33 @@ export function guardedSelectedPhotoRecoveryEligible({ request, idea, parent }) 
       && selectedVoManifestMatches(request.master_assets, selected));
   } catch (_) { return false; }
 }
+
+/** One fenced, token-bound recovery checkpoint using the existing job CAS.
+ * Do not advance the producer step, attempt, percent or original progress clock.
+ * Fanout requires separate independent Runner confirmation of this receipt. */
+export async function commitGuardedFanoutProbe({request,idea,parent,token,rest,clock=()=>new Date()}) {
+  if (!guardedSelectedPhotoRecoveryEligible({request,idea,parent}) ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(token))
+    throw new Error("Guarded fanout probe identity changed");
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token));
+  const tokenSha256=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+  const proof={schema:"studio.selected-photo.fanout-recovery-probe.1",token_sha256:tokenSha256,
+    idea_id:idea.airtable_record_id,request_id:request.airtable_record_id,parent_id:parent.airtable_record_id,
+    profile_id:idea.content_profile_id,job_id:request.production_job.job_id,
+    selection_revision:request.production_job.selected_photo_identity.selection_revision,
+    confirmed_at:clock().toISOString()};
+  const next={...request.production_job,fanout_recovery_probe:proof};
+  const rows=await rest("rpc/studio_4090_selected_photo_job_cas",{
+    method:"POST",headers:{Prefer:"return=representation"},
+    body:{p_request_id:request.id,p_expected_notes:request.production_notes,
+      p_expected_job:request.production_job,p_expected_idea_id:idea.id,
+      p_expected_profile_id:idea.content_profile_id,p_expected_receipt:idea.payload.Studio_Selected_VO_Receipt,
+      p_next_job:next},
+  });
+  const canonical=value=>Array.isArray(value)?value.map(canonical):
+    value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+  if (!Array.isArray(rows)||rows.length!==1||rows[0].request_id!==request.id||
+      !rows[0].updated_at||JSON.stringify(canonical(rows[0].production_job))!==JSON.stringify(canonical(next)))
+    throw new Error("Guarded fanout probe checkpoint unverified");
+  return proof;
+}
