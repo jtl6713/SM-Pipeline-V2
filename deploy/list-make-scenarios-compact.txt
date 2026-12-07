@@ -2,3 +2,5 @@ Read-only full team Make scenario inventory for remaining Item 2 stage/exact-add
 Recheck R2/R2B/R3 identifiers after YouTube recovery — 2026-08-16.
 
 2026-11-22 Airtable retirement issue #2569: independently inspect *current* Make team scenario states and schedules via existing read-only list_make_scenarios_compact operation. Report exact active/inactive IDs and audit artifact. No Make start/stop, activation, schema changes, provider publishing, Worker/runner release or Airtable PAT mutation. Missing/failed inventory is BLOCKED, never assumed disabled.
+
+2026-12-07 #4090 owner-authorized live read-only inventory of exact Make scenario activation/schedule and dependencies for retirement register. No scenario start/stop or write, no customer data mutation. Report actual states only.
