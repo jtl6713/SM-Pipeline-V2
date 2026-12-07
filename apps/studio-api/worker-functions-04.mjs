@@ -749,6 +749,7 @@ import {
   studioPickSharedAudioMixFields,
   studioSharedRenderRerenderFields,
   studioPatchSiblingVerticalShortOutputs,
+  studioSiblingVerticalShortOutputs,
   ideaLibraryFilterFormula,
   ideaLibraryIntakeDate,
   ideaLibraryIsEligibleImage,
@@ -5324,6 +5325,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
   }
   if (!doNotPublish && phase6ProductionMixAction(action)) {
     phase6AssertProductionAudioMixAllowed(existing);
+    await studioSiblingVerticalShortOutputs(env, existing);
     const mapped = mapPhase6CreativeOutput(existing);
     const audioFields = phase6AudioMixFieldsFromPayload(payload, mapped);
     const mixFields = {
@@ -5346,7 +5348,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
       Output_Status: mixFields.Output_Status,
       Publish_Status: mixFields.Publish_Status,
     };
-    const sharedSiblings = await studioPatchSiblingVerticalShortOutputs(env, updated, sharedMix);
+    const sharedSiblings = await studioPatchSiblingVerticalShortOutputs(env, existing, sharedMix);
     const slides = await phase6SlidesForOutput(env, updated);
     return respond(request, env, {
       ok: true,
