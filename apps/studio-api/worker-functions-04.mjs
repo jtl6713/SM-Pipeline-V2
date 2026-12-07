@@ -3310,7 +3310,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
       const written = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, prepared.id || id, {
         method: "PATCH",
         signal,
-        // afterCommit owns the one Supabase mirror outside the scheduling lock.
+        // afterCommit owns the post-commit synchronization outside the lock.
         skipSupabaseWriteThrough: true,
         maeSupabaseVerify: true,
         body: JSON.stringify({ fields: plan.patchFields, typecast: true }),
@@ -3328,12 +3328,12 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
         || ""
       ).trim();
       if (!storedIso || Number.isNaN(Date.parse(storedIso))) {
-        throw new HttpError(503, "Airtable schedule write could not be verified");
+        throw new HttpError(503, "Supabase schedule write could not be verified");
       }
       const expectedMs = Date.parse(plan.selectedIso);
       const storedMs = Date.parse(storedIso);
       if (!Number.isFinite(expectedMs) || !Number.isFinite(storedMs) || expectedMs !== storedMs) {
-        throw new HttpError(503, "Airtable stored schedule does not match the reserved MAE slot");
+        throw new HttpError(503, "Supabase stored schedule does not match the reserved MAE slot");
       }
       checkpoint("schedule_verify_finished");
       return new Date(storedMs).toISOString();
@@ -3871,7 +3871,7 @@ export async function studioAtomicApplyScheduleRegenEntry(env, {
     write: async (plan, { signal }) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, outputId, {
       method: "PATCH",
       signal,
-      // afterCommit owns the one Supabase mirror outside the scheduling lock.
+      // afterCommit owns the post-commit synchronization outside the lock.
       skipSupabaseWriteThrough: true,
       maeSupabaseVerify: true,
       body: JSON.stringify({ fields: plan.patchFields, typecast: true }),
