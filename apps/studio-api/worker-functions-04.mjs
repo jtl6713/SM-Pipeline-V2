@@ -3136,7 +3136,11 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
       && !markerIso);
   const existingNotes = String(f(record, "Review_Notes") || "").trim();
   const prepared = await studioEnsureNativePublishSlides(env, record);
-  // Bind reservations to media and Review_Decision_At so send-back creates a new cycle.
+  // The cycle identity must be stable across retries of one approval attempt,
+  // but must change after a send-back even when the same finished file is reused.
+  // Factory send-back stamps Review_Decision_At, so combining it with the
+  // render/file identity prevents an old committed reservation from short-
+  // circuiting a legitimate later re-approval.
   const approvalArtifact = String(
     f(record, "Final_File_ID")
     || f(record, "Remotion_Job_ID")
@@ -3167,8 +3171,12 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
     },
     plan: async ({ occupied_reservations: durableReservations }) => {
       checkpoint("slot_search_started");
-      // Refresh complete occupancy under the atomic lock.
+      // Commit-time source of truth: never trust Approve All / Factory batch
+      // occupancy snapshots here. Force the shared cache cold, then re-read.
       studioInvalidateOccupiedScheduleCache();
+      // Profile/platform is the atomic lock lane. Keep all output types.
+      // Server-side filtering cuts unrelated Airtable rows from this strict,
+      // lock-held read without trusting a stale occupancy cache.
       const occupied = await studioOccupiedSchedulesOrEmpty(env, {
         excludeIds: [id],
         profile, platform, requireComplete: true });
@@ -3299,8 +3307,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
         previousIso: existingScheduleIso,
         patchFields: { ...fields, ...preparedHandoff, ...scheduleFields,
           // Publish Now is a two-phase group release: no member dispatches while peers stage.
-          Auto_Publish_Enabled: options.deferPublishUntilGroupRelease !== true,
-          ...(options.deferPublishUntilGroupRelease === true ? { Publish_Status: "Not Ready", Publish_Retry_Eligible: false } : {}) },
+          Auto_Publish_Enabled: options.deferPublishUntilGroupRelease !== true },
       };
     },
     write: async (plan, { signal }) => {
@@ -3556,8 +3563,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     skipSupabaseWriteThrough: true,
     maeSupabaseVerify: true,
     body: JSON.stringify({ fields: { ...fields, ...preparedHandoff, ...scheduleFields,
-      Auto_Publish_Enabled: options.deferPublishUntilGroupRelease !== true,
-      ...(options.deferPublishUntilGroupRelease === true ? { Publish_Status: "Not Ready", Publish_Retry_Eligible: false } : {}) }, typecast: true }),
+      Auto_Publish_Enabled: options.deferPublishUntilGroupRelease !== true }, typecast: true }),
   });
   checkpoint("schedule_write_finished");
   if (!options.skipOccupancyRefresh) studioInvalidateOccupiedScheduleCache();
