@@ -296,7 +296,8 @@ test("Publish Now uses staged approvals and releases the complete group together
   assert.ok(start >= 0 && stop > start, "finished-video approval function is present");
   const approval = worker.slice(start, stop);
   assert.match(approval, /deferPublishUntilGroupRelease: true/);
-  assert.match(approval, /armedCount === releasable\.length/);
+  assert.match(approval, /alreadyArmed = new Set/);
+  assert.match(approval, /if \(!releasable\.length\)/);
   assert.match(approval, /partial_group_release/);
   assert.match(approval, /airtableBatchUpdate\(env, env\.AIRTABLE_OUTPUT_TABLE_ID/);
   assert.match(approval, /Publish_Method: "Automated"/);
@@ -573,6 +574,7 @@ test("4208 exact guarded inventory fails closed on missing linked output; no ser
 });
 
 test("4208 resumes C2351 partial release without writing already armed TikTok or published YouTube",async()=>{
+ const {finishedPublishPreflight}=await import("./az-finished-video.mjs");
  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
  const start=source.indexOf("export async function azAutoApproveIfReady(");
  const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
