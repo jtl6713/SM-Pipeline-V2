@@ -1637,6 +1637,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         build_shared_render_plan,
         propagate_render_result,
         sort_outputs_for_shared_render,
+        reservation_only_render_candidate,
     )
 
     test_run_id = field_str(ctx["request"], "Test_Run_ID") or None
@@ -1746,6 +1747,8 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 remaining.append(fresh["id"])
                 continue
             if render_status in {"Ready for Render", "Waiting in Render Queue"}:
+                if meta.get("reservation_only") and not reservation_only_render_candidate(fresh):
+                    raise StepBlocked("Queued independent render publication or reservation fence changed")
                 # A partial provider identity is not authority to launch a
                 # replacement. Preserve it for exact reconciliation by QA.
                 if field_str(fresh, "Remotion_Job_ID") or field_str(fresh, "Remotion_Status_URL"):
@@ -1804,6 +1807,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                             fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
                 except Exception:
                     pass
+                if meta.get("reservation_only"):
+                    fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
+                    if not reservation_only_render_candidate(fresh):
+                        raise StepBlocked("Queued independent render publication or reservation fence changed")
                 r4 = process_r4(output_record_id=fresh["id"], test_run_id=test_run_id) or {}
                 if r4.get("processed"):
                     started_r4 = True

@@ -42,7 +42,7 @@ def test_current_release_pins_a_verifiable_runner_cutover():
     version = CONFIG.read_text(encoding="utf-8")
     # This release advances the version without removing the #2876 prompt
     # safety tests or the live version comparison in the deploy workflow.
-    assert 'PIPELINE_RUNNER_CODE_VERSION = "2026-12-07-r5-fair-harvest-4273"' in version
+    assert 'PIPELINE_RUNNER_CODE_VERSION = "2026-12-07-reserved-render-continuation-4273"' in version
     # The deploy must derive its expected live version from this exact source.
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "grep '^PIPELINE_RUNNER_CODE_VERSION = ' services/pipeline-runner/config.py" in workflow
