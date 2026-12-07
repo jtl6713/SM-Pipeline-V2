@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 import requests
@@ -9,12 +10,44 @@ from item4.settings import PipelineSettings
 from publish.destinations import destination_value, resolve_publish_theme
 from ttd.constants import DEFAULT_WORKER_BASE_URL
 
+# Matches apps/tiktok-auth*/worker.js PIPELINE_SECRET_SHA256 (city + Chicago v5.2).
+PIPELINE_SECRET_SHA256 = (
+    "206163e803094104e8de49871a138636b2978653a9935feea94f85e2454d666e"
+)
+
 
 class TikTokDraftError(RuntimeError):
     def __init__(self, message: str, *, status_code: int = 0, body: Any = None) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.body = body
+
+
+def _sha256_hex(value: str) -> str:
+    if not value:
+        return ""
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def prefer_fingerprint_pipeline_secret(
+    *,
+    configured: str,
+    fingerprint_candidate: str,
+    expected_sha256: str = PIPELINE_SECRET_SHA256,
+) -> str:
+    """Prefer the candidate whose SHA-256 matches the Worker fingerprint.
+
+    Chicago historically authenticated only against TIKTOK_MAKE_SHARED_SECRET.
+    After the Worker accepts PIPELINE_SECRET_SHA256, a drifted
+    TIKTOK_PIPELINE_SECRET still 401s while R2_UPLOAD_WORKER_SECRET matches the
+    city fingerprint. Prefer the fingerprint match without logging values.
+    """
+    configured = (configured or "").strip()
+    candidate = (fingerprint_candidate or "").strip()
+    if candidate and _sha256_hex(candidate) == expected_sha256:
+        if not configured or _sha256_hex(configured) != expected_sha256:
+            return candidate
+    return configured
 
 
 def load_tiktok_settings(
@@ -38,6 +71,14 @@ def load_tiktok_settings(
         or str(env.get("tiktok_pipeline_secret") or "")
         or str(env.get("pipeline_runner_shared_secret") or "")
     ).strip()
+    secret = prefer_fingerprint_pipeline_secret(
+        configured=secret,
+        fingerprint_candidate=str(
+            settings.get("R2_UPLOAD_WORKER_SECRET")
+            or env.get("r2_upload_worker_secret")
+            or ""
+        ),
+    )
     if not url or not secret:
         raise TikTokDraftError("missing-tiktok-worker-settings")
     return {"url": url, "secret": secret}

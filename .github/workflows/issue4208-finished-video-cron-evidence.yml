@@ -1,0 +1,44 @@
+name: Issue 4208 Finished Video Cron Evidence
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/issue4208-finished-video-cron-evidence.yml'
+      - 'scripts/issue4208-cron-evidence.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4208-finished-video-cron-evidence.yml'
+      - 'scripts/issue4208-cron-evidence.py'
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v6
+      - name: Hermetic sanitizer contract
+        run: python scripts/issue4208-cron-evidence.py --self-test
+      - name: Read-only production cron observation
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          npm install --prefix "$work" --no-save --silent wrangler@4.123.0
+          set +e
+          timeout -s INT 150s "$work/node_modules/.bin/wrangler" tail chicagoshining-studio-api --format json >"$work/events" 2>"$work/errors"
+          rc=$?
+          set -e
+          echo "tail_exit=$rc"
+          python scripts/issue4208-cron-evidence.py "$work/events"
+          if grep -Eiq 'authentication|permission|unauthorized|forbidden' "$work/errors"; then
+            echo "tail_permission_unavailable=true"
+            exit 1
+          fi
+          if [[ "$rc" != 0 && "$rc" != 124 && "$rc" != 130 ]]; then exit 1; fi

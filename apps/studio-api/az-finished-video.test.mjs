@@ -442,23 +442,28 @@ test("4208 guarded AZ resumes one explicit live request, excludes released and l
 
 test("4208 exact published sibling is reconciled without replay; missing metadata requests bounded producer resume", async () => {
   const { finishedPublishPreflight } = await import("./az-finished-video.mjs");
+  const { finishedVideoStageReceipt } = await import("./az-finished-staging.mjs");
   const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
   const start=source.indexOf("export async function azAutoApproveIfReady(");
   const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
   assert.ok(start>=0 && end>start);
-  const master="https://media.chicagoshining.com/original.mp4";
+  const master="https://media.chicagoshining.com/studio/previews/finished-video/recRequest/d48dde9bd841468184.mp4";
+  const legacy=master.replace(/\.mp4$/i,"");
   const req={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=immediate"}};
   const plans=[], rows=[];
   for (const [index,key] of FINISHED_DESTINATION_KEYS.entries()) {
     const [Platform,Output_Type]=key.split("::"), id="recOut"+index, pro="recPro"+index;
     plans.push({id:pro,fields:{Enabled:true,Platform,Output_Type,Platform_Output:[id]}});
     rows.push({id,fields:{Platform,Studio_Output_Type:Output_Type,Production_Request_Output:[pro],
-      Final_File_URL:master,Publish_Asset_URL:master,Output_Status:"Ready for Review",Publish_Status:"Not Ready"}});
+      Final_File_URL:legacy,Publish_Asset_URL:legacy,Output_Status:"Ready for Review",Publish_Status:"Not Ready"}});
   }
   const published=rows.find(x=>x.fields.Platform==="YouTube");
   Object.assign(published.fields,{Output_Status:"Published",Publish_Status:"Published",
     Published_At:"2026-12-06T17:30:06Z",Platform_Post_URL:"https://www.youtube.com/watch?v=receipt"});
   const resumes=[], writes=[], releases=[];
+  const helpersStart=source.indexOf("export function item4NormalizeFinishedPlayUrl(");
+  const helpersEnd=source.indexOf("/*__STUDIO_WORKER_END:item4FinishedPlayUrlEquivalent__*/",helpersStart);
+  assert.ok(helpersStart>=0 && helpersEnd>helpersStart);
   const context={
     PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
     airtableFetch:async (_env,table,id)=>table==="req"?req:rows.find(x=>x.id===id),
@@ -467,15 +472,19 @@ test("4208 exact published sibling is reconciled without replay; missing metadat
     outputRowsForProductionRequest:async()=>plans,isHorizontalFinishedAspect,azExpectedOutputCount,
     canonicalFinishedDestinationKey,studioOutputTypeLabel:r=>r.fields.Studio_Output_Type,
     item4AssetManifest:()=>[{url:master}],item4LooksLikeVideoAsset:()=>true,item4FinishedMasterPlayUrl:a=>a.url,
-    item4UrlIsPublicPublishCdn:x=>x===master,
+    item4UrlIsPublicPublishCdn:x=>String(x||"").startsWith("https://media.chicagoshining.com/studio/previews/"),
     item4PlatformOutputHasPublishedIdentity:r=>Boolean(r.fields.Platform_Post_URL || r.fields.Publish_Status==="Published"),
-    finishedPublishPreflight,azOutputQueueBlockers:r=>r.fields.Output_Caption?[]:["caption"],
+    finishedPublishPreflight,finishedVideoStageReceipt,azOutputQueueBlockers:r=>r.fields.Output_Caption?[]:["caption"],
     studioOutputReadyForPublishApproval:()=>true,
     enqueueStudioProductionJob:async(_env,id,options)=>{resumes.push({id,resume:options.resume});return {accepted:true};},
     airtableBatchUpdate:async(_env,_table,batch)=>{writes.push(...batch);return batch;},
     item4UpdateRequestState:async(_env,id,fields)=>{releases.push({id,fields});},
   };
-  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),context);
+  vm.runInNewContext(
+    source.slice(helpersStart, helpersEnd).replace(/^export /gm,"") + "\n" +
+    source.slice(start,end).replace(/^export /,""),
+    context,
+  );
   const invoke=()=>context.azAutoApproveIfReady({AIRTABLE_OUTPUT_TABLE_ID:"out"},req.id,{skipCover:true,skipFinals:true});
   const first=await invoke();
   assert.equal(first.waiting,"publish_now_preflight");
@@ -485,7 +494,8 @@ test("4208 exact published sibling is reconciled without replay; missing metadat
   assert.equal(writes.length,0);
   assert.equal(releases.length,0);
   for(const row of rows.filter(r=>r!==published)) Object.assign(row.fields,{
-    Output_Caption:"Prepared caption",Review_Status:"Approved",Output_Status:"Approved for Publishing",Auto_Publish_Enabled:false});
+    Output_Caption:"Prepared caption",Review_Status:"Approved",Output_Status:"Approved for Publishing",Auto_Publish_Enabled:false,
+    Final_File_URL:master,Publish_Asset_URL:master});
   delete published.fields.Published_At;
   const uncertain=await invoke();
   assert.equal(uncertain.reason,"provider_identity_requires_reconciliation");
@@ -497,4 +507,212 @@ test("4208 exact published sibling is reconciled without replay; missing metadat
   assert.ok(writes.every(x=>x.id!==published.id));
   assert.equal(releases.length,1);
   assert.equal(resumes.length,1);
+});
+
+test("4208 published extensionless finished-video stamp still matches the .mp4 master", () => {
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export function item4NormalizeFinishedPlayUrl(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:item4FinishedPlayUrlEquivalent__*/",start);
+  assert.ok(start>=0 && end>start);
+  const context={};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /gm,""),context);
+  const master="https://media.chicagoshining.com/studio/previews/finished-video/recm5BUfC7iJtNnBD/d48dde9bd841468184.mp4";
+  const legacy=master.replace(/\.mp4$/i,"");
+  assert.equal(context.item4NormalizeFinishedPlayUrl(legacy),master);
+  assert.equal(context.item4FinishedPlayUrlEquivalent(legacy,master),true);
+  assert.equal(context.item4FinishedPlayUrlEquivalent(master,master),true);
+  assert.equal(context.item4FinishedPlayUrlEquivalent(legacy,legacy+".bak"),false);
+});
+
+test("4208 guarded promoted immediate request prioritizes exact preflight, not repeated media scans", async()=>{
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export async function advanceAzFinishedVideo(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:advanceAzFinishedVideo__*/",start);
+  assert.ok(start>=0&&end>start);
+  const record={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=immediate",Request_Status:"Promoted",Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Not Needed"}};
+  const plans=FINISHED_DESTINATION_KEYS.map((key,i)=>({id:"recPro"+i,fields:{Enabled:true,Platform_Output:["recOut"+i]}}));
+  let response={ok:true,approved_count:1}, approvals=0, covers=0, finals=0;
+  const context={PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],
+    airtableFetch:async()=>record,studioIsAzFinishedVideo:()=>true,
+    studioRequestNotesText:r=>r.fields.Production_Notes,finishedPublishMode:()=> "immediate",
+    item4AssetManifest:()=>[{}],item4AssetsNeedStudioCompress:()=>false,item4FinishedVideoMastersReady:()=>true,
+    outputRowsForProductionRequest:async()=>plans,finishedEnabledKeysFromRows:()=>new Set(FINISHED_DESTINATION_KEYS),
+    azExpectedOutputCount:()=>6,studioIsFinishedPassthrough:()=>true,arrayOrEmpty:x=>Array.isArray(x)?x:[],
+    azAutoApproveIfReady:async(_env,id,opts)=>{approvals++;assert.equal(id,record.id);assert.equal(opts.canonicalGroupRead,true);assert.equal(opts.skipCover,true);assert.equal(opts.skipFinals,true);return response;},
+    azEnsurePublicCovers:async()=>{covers++;return {ok:true};},
+    azEnsurePublicFinalFiles:async()=>{finals++;return {ok:true};},
+    azRestampFinishedStories:async()=>assert.fail("Home never needs Story rerender")};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),context);
+  const run=()=>context.advanceAzFinishedVideo({},record.id,{organization:{record_id:"org"}},null,{guarded:true});
+  assert.equal((await run()).approved_count,1);
+  assert.equal(approvals,1);assert.equal(covers,0);assert.equal(finals,0);
+  response={waiting:"publish_now_preflight",reason:"shared_original_master_not_verified"};
+  await run();assert.equal(finals,1);assert.equal(covers,0);
+  response={waiting:"publish_now_preflight",metadata_missing:true};
+  await run();assert.equal(covers,1);assert.equal(finals,1);
+  response={waiting:"publish_now_preflight",reason:"provider_identity_requires_reconciliation"};
+  await run();assert.equal(covers,1);assert.equal(finals,1);
+});
+
+test("4208 exact guarded inventory fails closed on missing linked output; no serial fallback", async()=>{
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export async function azAutoApproveIfReady(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
+  const req={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=immediate",Promoted_Content_Item:["recParent"]}};
+  const plans=FINISHED_DESTINATION_KEYS.map((key,i)=>{const [Platform,Output_Type]=key.split("::");return {id:"recPro"+i,fields:{Enabled:true,Platform,Output_Type,Platform_Output:["recOut"+i]}};});
+  let groupReads=0;
+  const context={PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
+    airtableFetch:async(_env,table)=>{assert.equal(table,"req");return req;},
+    studioIsAzFinishedVideo:()=>true,studioRequestNotesText:r=>r.fields.Production_Notes,
+    finishedPublishMode:()=> "immediate",outputRowsForProductionRequest:async()=>plans,
+    isHorizontalFinishedAspect,azExpectedOutputCount,studioFirstLinkedId:x=>x?.[0],
+    listSupabaseContentPlatformOutputs:async(_env,id,opts)=>{groupReads++;assert.equal(id,"recParent");assert.equal(opts.limit,30);return [];},
+    canonicalFinishedDestinationKey,studioOutputTypeLabel:r=>r.fields.Studio_Output_Type};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),context);
+  const result=await context.azAutoApproveIfReady({AIRTABLE_OUTPUT_TABLE_ID:"out"},req.id,{skipCover:true,skipFinals:true,canonicalGroupRead:true});
+  assert.equal(result.reason,"canonical_linked_output_missing");assert.equal(groupReads,1);
+});
+
+test("4208 C2351 partial release preserves existing TikTok owner and stages remaining exact destinations", async()=>{
+  const { finishedPublishPreflight } = await import("./az-finished-video.mjs");
+  const { finishedVideoStageReceipt, stageFinishedVideoGroupMember } = await import("./az-finished-staging.mjs");
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export async function azAutoApproveIfReady(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
+  const req={id:"rec12345678901234",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=immediate"}};
+  const master="https://media.chicagoshining.com/studio/previews/finished-video/recRequest/file.mp4";
+  const plans=[], rows=[];
+  for(const [i,key] of FINISHED_DESTINATION_KEYS.entries()){
+    const [Platform,Output_Type]=key.split("::");
+    const outputId="rec"+String(i+100).padStart(14,"0");
+    plans.push({id:"recPro"+i,fields:{Enabled:true,Platform,Output_Type,Platform_Output:[outputId]}});
+    rows.push({id:outputId,fields:{Platform,Studio_Output_Type:Output_Type,Production_Request_Output:["recPro"+i],Output_Notes:"az-publish-mode=immediate",Final_File_URL:master,Publish_Asset_URL:master,Output_Status:"Ready for Review",Publish_Status:"Ready to Publish",Output_Caption:"caption"}});
+  }
+  const yt=rows.find(r=>r.fields.Platform==="YouTube"),tt=rows.find(r=>r.fields.Platform==="TikTok");
+  Object.assign(yt.fields,{Output_Status:"Published",Publish_Status:"Published",Published_At:"2026-12-07T00:08:14Z",Platform_Post_URL:"https://www.youtube.com/watch?v=existing"});
+  Object.assign(tt.fields,{Output_Status:"Approved for Publishing",Review_Status:"Approved",Auto_Publish_Enabled:true,Review_Notes:"Completed Video — all-outputs Publish Now\\n\\nStudio Pipeline approved for publishing at 2026-12-07T00:09:01Z.",Publish_Attempt_Count:1,TikTok_Draft_Status:"Ready for Delivery"});
+  const untouched=JSON.stringify([yt,tt]),stages=[],writes=[],markers=[];
+  let loseApprovalReadback=false;
+  const ctx={PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
+    airtableFetch:async(_e,table,id,options)=>{
+      if(table==="req")return req;
+      const row=rows.find(r=>r.id===id);
+      if(options?.method==="PATCH"){assert.notEqual(row,yt);assert.notEqual(row,tt);stages.push(id);Object.assign(row.fields,JSON.parse(options.body).fields);}
+      return row;
+    },
+    studioIsAzFinishedVideo:()=>true,finishedPublishMode:()=>"immediate",studioRequestNotesText:r=>r.fields.Production_Notes,
+    outputRowsForProductionRequest:async()=>plans,isHorizontalFinishedAspect,azExpectedOutputCount,canonicalFinishedDestinationKey,
+    studioOutputTypeLabel:r=>r.fields.Studio_Output_Type,item4AssetManifest:()=>[{url:master}],item4LooksLikeVideoAsset:()=>true,
+    item4FinishedMasterPlayUrl:a=>a.url,item4UrlIsPublicPublishCdn:x=>x===master,item4NormalizeFinishedPlayUrl:x=>x,
+    item4FinishedPlayUrlEquivalent:(x,y)=>x===y,item4PlatformOutputHasPublishedIdentity:r=>Boolean(r.fields.Platform_Post_URL),
+    finishedPublishPreflight,azOutputQueueBlockers:()=>[],studioOutputReadyForPublishApproval:r=>r.fields.Output_Status==="Ready for Review",
+    studioAzIsStory:x=>x==="Story",item4ProductionProfileRecord:async()=>null,studioFlattenOccupiedByPlatform:()=>[],
+    studioScheduleTimeZoneForRecord:async()=>"America/Chicago",studioOccupiedForPlatform:()=>[],studioAzScheduleKey:(p,t)=>p+"::"+t,
+    studioScheduleMs:Date.parse,finishedVideoStageReceipt,stageFinishedVideoGroupMember,
+    withOutputApprovalLock:async(_bucket,_id,execute)=>execute(),
+    approveOutputRecordForPublishing:async(_e,row,_n,stamp,_p,opts)=>{
+      assert.notEqual(row,tt);assert.notEqual(row,yt);assert.equal(opts.deferPublishUntilGroupRelease,true);
+      assert.equal(stages.length,4,"every remaining member staged before reservation");
+      if(loseApprovalReadback) return {...row,fields:{...row.fields,Review_Status:"Approved"}};
+      Object.assign(row.fields,{Review_Status:"Approved",Output_Status:"Approved for Publishing",Auto_Publish_Enabled:false,Publish_Status:"Ready to Publish",Scheduled_Post_Date:stamp});return row;
+    },
+    airtableBatchUpdate:async(_e,_t,batch)=>{writes.push(...batch);return batch;},
+    item4UpdateRequestState:async(_e,_id,fields)=>markers.push(fields)};
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),ctx);
+  const run=()=>ctx.azAutoApproveIfReady({AIRTABLE_OUTPUT_TABLE_ID:"out"},req.id,{skipCover:true,skipFinals:true});
+  const unexpected=rows.find(r=>r!==yt&&r!==tt);
+  unexpected.fields.Auto_Publish_Enabled=true;
+  assert.equal((await run()).reason,"partial_group_release");
+  assert.equal(stages.length,0);assert.equal(writes.length,0);
+  delete unexpected.fields.Auto_Publish_Enabled;
+  for(let i=0;i<4;i++){const res=await run();assert.equal(res.staged_count,1);assert.equal(writes.length,0);}
+  loseApprovalReadback=true;
+  assert.equal((await run()).reason,"staged_approval_readback_mismatch");
+  assert.equal(writes.length,0);assert.equal(markers.length,0);
+  loseApprovalReadback=false;
+  for(let i=0;i<4;i++){const res=await run();assert.equal(res.approved_count,1);assert.equal(writes.length,0);}
+  const done=await run();assert.equal(done.released_count,4);assert.equal(new Set(stages).size,4);
+  assert.equal(writes.length,4);assert.ok(writes.every(x=>x.id!==tt.id&&x.id!==yt.id&&x.fields.Auto_Publish_Enabled===true&&!("Scheduled_Post_Date" in x.fields)));
+  assert.equal(JSON.stringify([yt,tt]),untouched);assert.equal(markers.length,1);
+  tt.fields.Review_Notes="unrelated manual approval";
+  assert.equal((await run()).reason,"partial_group_release");
+  assert.equal(writes.length,4);
+});
+
+test("4208 technical staging is a verified non-scheduling receipt",async()=>{
+  const {stageFinishedVideoGroupMember,finishedVideoStageReceipt}=await import("./az-finished-staging.mjs");
+  const requestId="rec12345678901234",id="rec12345678901235";
+  const row={id,fields:{Output_Notes:"az-publish-mode=immediate",Output_Status:"Ready for Review",Publish_Status:"Ready to Publish"}};
+  let patches=0,reads=0;
+  const args={requestId,outputId:id,ready:()=>true,lock:async(_id,fn)=>fn(),read:async()=>{reads++;return row;},
+    patch:async(_id,fields)=>{patches++;assert.equal(fields.Auto_Publish_Enabled,false);assert.equal(fields.Publish_Status,"Not Ready");
+      assert.ok(!("Scheduled_Post_Date" in fields));assert.ok(!("Review_Status" in fields));Object.assign(row.fields,fields);}};
+  await stageFinishedVideoGroupMember(args);
+  assert.equal(reads,2);assert.equal(patches,1);assert.equal(row.fields.Output_Status,"Ready for Review");
+  assert.ok(finishedVideoStageReceipt(row.fields.Review_Notes,requestId));
+  assert.ok(finishedVideoStageReceipt("old\\n\\naz-group-stage-v2="+requestId,requestId));
+  row.fields.Auto_Publish_Enabled=true;
+  await assert.rejects(()=>stageFinishedVideoGroupMember(args),/unarmed/);
+  assert.equal(patches,1);
+});
+
+test("4208 explicit held Publish Now reserves the immediate timestamp without a calendar scan",async()=>{
+  const source=fs.readFileSync(path.join(here,"worker-functions-04.mjs"),"utf8");
+  const start=source.indexOf("async function studioApproveOutputRecordAtomic(");
+  const end=source.indexOf("export async function approveOutputRecordForPublishing(",start);
+  assert.ok(start>=0&&end>start);
+  let scans=0,planned;
+  const profile={id:"rec12345678901234"},row={id:"rec12345678901235",fields:{Platform:"Instagram",Studio_Output_Type:"Reel",Final_File_URL:"original.mp4"}};
+  const due="2026-12-07T00:59:00.000Z";
+  const ctx={f:(r,k)=>r?.fields?.[k],studioEnsureNativePublishSlides:async(_e,r)=>r,
+    studioFirstLinkedId:()=>null,studioInvalidateOccupiedScheduleCache:()=>{},
+    studioOccupiedSchedulesOrEmpty:async()=>{scans++;throw Error("calendar unavailable");},
+    studioOccupiedForLane:()=>[],studioOccupiedForPlatform:()=>[],
+    studioPublishScheduleFields:(payload,_r,options)=>{assert.equal(payload.scheduled_post_date,"immediate");assert.equal(options.forceWrite,true);return {Scheduled_Post_Date:due,Publish_Status:"Ready to Publish"};},
+    studioPublishHandoffFields:()=>({}),runAtomicScheduleTransaction:async(_e,op,callbacks)=>{
+      assert.equal(op.platform_output_record_id,row.id);
+      planned=await callbacks.plan({occupied_reservations:[]});return {value:row};
+    }};
+  vm.runInNewContext(source.slice(start,end),ctx);
+  const invoke=(defer)=>ctx.studioApproveOutputRecordAtomic({},row,"Completed Video — all-outputs Publish Now",due,{publish_now:true,scheduled_post_date:"immediate"},{profile,horizonDays:30,timeZone:"America/Chicago",deferPublishUntilGroupRelease:defer});
+  await invoke(true);
+  assert.equal(scans,0);assert.equal(planned.selectedIso,due);
+  assert.equal(planned.patchFields.Auto_Publish_Enabled,false);
+  assert.equal(planned.patchFields.Review_Status,"Approved");
+  await assert.rejects(()=>invoke(false),/calendar unavailable/);
+  assert.equal(scans,1);
+});
+
+test("4208 guarded immediate approval can reconcile only the exact fenced schedule owner",async()=>{
+  const {recoverFinishedVideoReservation}=await import("./az-finished-reservation-recovery.mjs");
+  const profileId="rec12345678901234",id="rec12345678901235";
+  const lane={content_profile_id:profileId,platform:"instagram"};
+  const due="2026-12-07T01:00:00.000Z";
+  const lock={state:"Recovery Required",owner_operation_id:"old",reservation_id:"res-1",fencing_generation:4,platform_output_record_id:id};
+  const active={reservation_id:"res-1",fencing_generation:4,platform_output_record_id:id,action:"reserve",selected_iso:due};
+  const snapshot={ok:true,lane,lock,active_reservation:active};
+  const row={id,fields:{Content_Profile:[profileId],Platform:"Instagram"}};
+  let calls=0,reads=0,wait=true;
+  const deps={enabled:()=>true,readLane:async()=>snapshot,readOutput:async()=>{reads++;return row;},
+    reconcile:async(_e,args)=>{calls++;assert.equal(args.expected_reservation_id,"res-1");assert.equal(args.expected_fencing_generation,4);assert.equal(args.expected_platform_output_record_id,id);
+      assert.equal(args.observation,row.fields.Scheduled_Post_Date?"committed":"not_committed");
+      if(wait)throw Object.assign(new Error("pending stable read"),{code:"recovery_still_ambiguous"});
+      return {reconciled:true,committed:!!row.fields.Scheduled_Post_Date};}};
+  const invoke=(code="lane_quarantined")=>recoverFinishedVideoReservation({}, {profileId,platform:"Instagram",error:{code}},deps);
+  assert.equal((await invoke("other")).status,"not_recoverable");assert.equal(calls,0);
+  lock.state="Verifying";lock.lease_expired=false;
+  assert.equal((await invoke()).status,"owner_live_or_prewrite");assert.equal(reads,0);
+  lock.state="Recovery Required";
+  row.fields.Content_Profile=["wrong"];
+  assert.equal((await invoke()).status,"canonical_owner_mismatch");assert.equal(calls,0);
+  row.fields.Content_Profile=[profileId];
+  row.fields.Auto_Publish_Enabled=true;
+  assert.equal((await invoke()).status,"possible_external_commit");assert.equal(calls,0);
+  row.fields.Auto_Publish_Enabled=false;
+  assert.equal((await invoke()).status,"stable_read_pending");assert.equal(calls,1);
+  wait=false;assert.equal((await invoke()).status,"reconciled");assert.equal(calls,2);
+  row.fields.Scheduled_Post_Date=due;
+  assert.equal((await invoke()).committed,true);assert.equal(calls,3);
+  row.fields.Studio_Scheduled_At="2026-12-07T01:01:00Z";
+  assert.equal((await invoke()).status,"ambiguous_authoritative_schedule");assert.equal(calls,3);
 });

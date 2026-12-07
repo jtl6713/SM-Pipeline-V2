@@ -13,8 +13,9 @@ import { runStagedGalleryRecovery } from "./staged-gallery-recovery.mjs";
 import { runStagedFreshVideoPublish } from "./staged-fresh-video-publish.mjs";
 import { runExpiredHoldRebook, scheduleMissCommittedIds } from "./schedule-miss-rebook.mjs";
 import { runOutageMaeRebookCron, MAE_PROFILE_WAVE_RELEASE } from "./overdue-mae-recovery.mjs";
-import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler } from "./windows-outage-control.mjs";
+import { windowsOutageState, windowsOutageProductionPaused, windowsOutageMaintenancePlan, WINDOWS_OUTAGE_MAINTENANCE_ENABLED, windowsOutageGuardedScheduler, windowsOutagePublishBlock } from "./windows-outage-control.mjs";
 import { normalCapacityMaintenancePlan, normalCapacityQualityPlan, runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
+import { SAVED_FINISH_HEARTBEAT, savedFinishTick, runSavedFacebookFinishCron } from "./facebook-saved-finish-cron.mjs";
 import {preDueTick,runPreDueReadiness,runPreDueCrossingEvidence,runQualificationWatchdog} from "./predue-readiness.mjs";
 import {runPreDueClockRebook,preDueCommittedIds} from "./predue-rebook.mjs";
 import {runPreDueWeedRepair,preDueWeedCommittedIds} from "./predue-weed.mjs";
@@ -1501,7 +1502,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1164-selected-photo-review-fanout",
+          version: "0.10.1170-selected-photo-review-fanout",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -5176,6 +5177,28 @@ export default {
       const capacityHealthy = () => !windowsOutageState().active && !windowsOutageProductionPaused()
         && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
         && studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen();
+      // #4056: existing finish retries never reached the legacy publisher below.
+      // Exact saved-session endpoint and canonical claim; no generic FBS3 pulse.
+      if (env.STUDIO_MEDIA && savedFinishTick({cron:collectorCron,scheduledMs:scheduledAt,nowMs:Date.now(),
+          healthy:capacityHealthy(),disabled:env.STUDIO_FB_SAVED_FINISH_DISABLED==="true"})) {
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA,"facebook-saved-finish",async()=>{
+          const result=await runSavedFacebookFinishCron({
+            read:path=>adminHoldSupabaseRest(env,path),healthy:capacityHealthy,
+            outageBlock:windowsOutagePublishBlock,
+            pulse:async(mode,id)=>{
+              const {response,payload}=await item4PulsePipelineStage(env,"fbs3_saved_finish",
+                {output_record_id:id,extra:{mode}},"FBS3");
+              return {status:response.ok?payload?.status||"unconfirmed":"runner_unavailable",
+                reason:payload?.details?.run?.reason||null};
+            },
+          });
+          await env.STUDIO_MEDIA.put(SAVED_FINISH_HEARTBEAT,JSON.stringify({
+            version:1,checked_at:new Date().toISOString(),scheduled_at:new Date(scheduledAt).toISOString(),...result,
+          }),{httpMetadata:{contentType:"application/json"}});
+          return result;
+        },{healthy:capacityHealthy}).then(result=>console.info("4056_SAVED_FINISH_CRON",JSON.stringify(result)))
+          .catch(()=>console.warn("4056_SAVED_FINISH_CRON unavailable; no replay")));
+      }
       // #4208: the guarded scheduler returns before the legacy AZ sweep.
       // Restore only the exact, explicit-mode upload continuation, never the
       // broad legacy publisher. Existing staged dispatch owns provider calls.
@@ -6855,6 +6878,8 @@ const AIRTABLE_BATCH_LIMIT = 10;
 /*__STUDIO_WORKER_EXTRACT:studioStageYoutubePublicMp4FromDrive__*/
 /*__STUDIO_WORKER_EXTRACT:item4FinishedVideoPreviewKey__*/
 /*__STUDIO_WORKER_EXTRACT:item4FinishedMasterPlayUrl__*/
+/*__STUDIO_WORKER_EXTRACT:item4NormalizeFinishedPlayUrl__*/
+/*__STUDIO_WORKER_EXTRACT:item4FinishedPlayUrlEquivalent__*/
 /*__STUDIO_WORKER_EXTRACT:item4UrlIsPublicPlayableVideo__*/
 /*__STUDIO_WORKER_EXTRACT:studioNativeClipsArePublicCdn__*/
 /*__STUDIO_WORKER_EXTRACT:studioNativeSlidePublicFields__*/

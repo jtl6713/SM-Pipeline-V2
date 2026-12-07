@@ -1,0 +1,76 @@
+name: Issue 4056 live saved-finish heartbeat
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4056-live-saved-finish-heartbeat.yml']
+  workflow_dispatch:
+  workflow_run:
+    workflows: ['Deploy Studio API Worker Production']
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: issue4056-live-saved-finish-heartbeat
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && (contains(github.event.workflow_run.head_commit.message, '#4056') || contains(github.event.workflow_run.head_commit.message, '/4056-'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Observe real guarded scheduled heartbeat without calling publisher
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix /tmp/4056-tail --no-save --silent wrangler@4.123.0
+          set +e
+          timeout -s INT 375s /tmp/4056-tail/node_modules/.bin/wrangler tail chicagoshining-studio-api --format json >/tmp/4056-tail.json 2>/tmp/4056-tail.err
+          rc=$?
+          set -e
+          echo "tail_exit=$rc"
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          raw=Path('/tmp/4056-tail.json').read_text(errors='replace')
+          dec=json.JSONDecoder()
+          pos=0
+          receipts=0
+          while pos<len(raw):
+              while pos<len(raw) and raw[pos].isspace(): pos+=1
+              if pos==len(raw): break
+              try: event,end=dec.raw_decode(raw,pos)
+              except ValueError:
+                  newline=raw.find('\n',pos)
+                  if newline<0: break
+                  pos=newline+1
+                  continue
+              pos=end
+              if not isinstance(event,dict): continue
+              meta=event.get('event') or {}
+              if not isinstance(meta,dict) or not (meta.get('cron') or meta.get('scheduledTime')): continue
+              for entry in event.get('logs') or []:
+                  if not isinstance(entry,dict): continue
+                  msg=entry.get('message')
+                  msg=' '.join(map(str,msg)) if isinstance(msg,list) else str(msg)
+                  prefix='4056_SAVED_FINISH_CRON '
+                  if not msg.startswith(prefix): continue
+                  try: envelope=json.loads(msg[len(prefix):])
+                  except ValueError: continue
+                  if not isinstance(envelope,dict) or envelope.get('status')!='returned': continue
+                  result=envelope.get('result')
+                  if not isinstance(result,dict) or result.get('status')!='returned': continue
+                  rows=result.get('results')
+                  if not isinstance(rows,list) or len(rows)!=2 or not all(isinstance(x,dict) for x in rows): continue
+                  if [x.get('mode') for x in rows]!=['poll','finish']: continue
+                  if not all(type(x.get('scanned')) is int and 0<=x['scanned']<=4 for x in rows): continue
+                  receipts+=1
+                  # The source emits this returned envelope only after R2 put
+                  # completes. Log only bounded counts, not candidate identities.
+                  print('4056_HEARTBEAT=' + json.dumps({'poll_scanned':rows[0]['scanned'],'finish_scanned':rows[1]['scanned'],'both_no_candidate':all(x.get('status')=='no_eligible_candidate' for x in rows)}))
+          if not receipts: raise SystemExit('4056_HEARTBEAT_UNVERIFIED')
+          print('4056_HEARTBEAT_PASS; actual recovery requires separate canonical and provider evidence')
+          PY

@@ -1,4 +1,5 @@
 # Heal two new Chicago Home Past Due: FB Story 7752 + YouTube Short 8050.
+# 2026-12-06d: fix 8050 select (no youtube_video_id column → supabase 400).
 name: Issue 4038 Past Due Chicago two
 on:
   push:
@@ -76,5 +77,5 @@ jobs:
           done
           jq -r '.job.log // ""' /tmp/status.json | tail -n 120 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
           line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_CHI_TWO=' | tail -1 | sed 's/^HOME_CHI_TWO=//' || true)
-          echo "$line" | jq '{ok,results:[.results[]|{n,phase,stage,http,status,reason,already,yid,snap}]}' || echo "$line"
+          echo "$line" | jq '{ok,n,action,post,media,already,y8050,yid}' || echo "$line"
           [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]

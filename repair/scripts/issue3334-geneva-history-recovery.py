@@ -40,20 +40,60 @@ def select_history(rows,texts,voice):
                  and x.get("content_type")=="audio/mpeg"
                  and re.fullmatch(r"[A-Za-z0-9_-]+",str(x.get("history_item_id") or ""))
                  and x.get("request_id")]
-        need(len(matches)==1,"original_history_missing_or_ambiguous")
-        chosen.append(matches[0])
-    need(len({x["history_item_id"] for x in chosen})==6 and
-         len({x["request_id"] for x in chosen})==6 and
-         [x["date_unix"] for x in chosen]==sorted(x["date_unix"] for x in chosen),"history_order_unverified")
+        matches=sorted(matches,key=lambda x: (x["date_unix"],x["history_item_id"]))
+        # Exact one is preferred. Two chronological TTS receipts are the known
+        # quiet-speech producer retry; audio proof resolves them later.
+        need(1<=len(matches)<=2,"original_history_missing_or_ambiguous")
+        if len(matches)==2:
+            need(matches[0]["date_unix"]<matches[1]["date_unix"]
+                 and matches[0]["history_item_id"]!=matches[1]["history_item_id"]
+                 and matches[0]["request_id"]!=matches[1]["request_id"],"history_quiet_retry_unverified")
+        chosen.append(matches)
+    flat=[item for group in chosen for item in group]
+    # Prefer the latest candidate per scene (quiet-retry winner, or the only match).
+    preferred=[group[-1] for group in chosen]
+    need(len({x["history_item_id"] for x in flat})==len(flat) and
+         len({x["request_id"] for x in flat})==len(flat) and
+         [x["date_unix"] for x in preferred]==sorted(x["date_unix"] for x in preferred),
+         "history_order_unverified")
     return chosen
+
+def resolve_history_audio(candidates,fetch_audio,is_quiet):
+    need(1<=len(candidates)<=2,"original_history_missing_or_ambiguous")
+    if len(candidates)==1:
+        audio=fetch_audio(candidates[0]["history_item_id"])
+        need(0<len(audio)<8*1024*1024 and not is_quiet(audio),"original_scene_audio_unverified")
+        return candidates[0],audio
+    first,second=candidates
+    first_audio=fetch_audio(first["history_item_id"])
+    need(0<len(first_audio)<8*1024*1024,"original_scene_audio_unverified")
+    need(is_quiet(first_audio),"quiet_retry_first_not_quiet")
+    second_audio=fetch_audio(second["history_item_id"])
+    need(0<len(second_audio)<8*1024*1024 and not is_quiet(second_audio),"quiet_retry_second_unverified")
+    print("geneva_quiet_retry_resolved=1",flush=True)
+    return second,second_audio
 
 def self_test():
     texts=[str(x) for x in range(6)]
     rows=[dict(text=x,voice_id="v",model_id=MODEL,source="TTS",date_unix=BEGIN+i,
                content_type="audio/mpeg",history_item_id="h"+x,request_id="r"+x)
           for i,x in enumerate(texts)]
-    assert select_history(rows[::-1],texts,"v")==rows
-    for bad in (rows[:-1],rows+[dict(rows[0],history_item_id="other")],
+    assert select_history(rows[::-1],texts,"v")==[[row] for row in rows]
+    retry=dict(rows[3],history_item_id="h3b",request_id="r3b",date_unix=BEGIN+3)
+    with_retry=rows[:3]+[dict(rows[3],date_unix=BEGIN+2),retry]+rows[4:]
+    selected=select_history(with_retry,texts,"v")
+    assert [len(group) for group in selected]==[1,1,1,2,1,1]
+    assert selected[3]==[with_retry[3],retry]
+    quiet=b"q"*200
+    spoken=b"s"*400
+    def fetch(ident):
+        return quiet if ident=="h3" else spoken if ident=="h3b" else spoken
+    chosen,audio=resolve_history_audio(selected[3],fetch,lambda blob: blob==quiet)
+    assert chosen["history_item_id"]=="h3b" and audio==spoken
+    try: resolve_history_audio(selected[3],fetch,lambda blob: False)
+    except RuntimeError: pass
+    else: raise AssertionError("non-quiet first retry accepted")
+    for bad in (rows[:-1],rows+[dict(rows[0],history_item_id="other",request_id="other2")],
                 [dict(x,voice_id="wrong") for x in rows],
                 [dict(x,date_unix=END) for x in rows],
                 [dict(x,date_unix=BEGIN+10-i) for i,x in enumerate(rows)]):
@@ -167,15 +207,20 @@ def main():
         else: raise RuntimeError("history_bound_exceeded")
         history=select_history(rows,texts,voice)
         print("geneva_original_six_history=PASS",flush=True)
-        audio_by_text={}; receipts=[]
-        for h in history:
+        def fetch_audio(history_item_id):
             fence()
-            res=requests.get("https://api.elevenlabs.io/v1/history/"+quote(h["history_item_id"],safe="")+"/audio",headers=headers,timeout=40)
-            need(res.ok and 0<len(res.content)<8*1024*1024 and not is_quiet_speech(res.content),"original_scene_audio_unverified")
-            audio_by_text[h["text"]]=res.content
+            res=requests.get("https://api.elevenlabs.io/v1/history/"+quote(history_item_id,safe="")+"/audio",headers=headers,timeout=40)
+            need(res.ok,"original_scene_audio_unverified")
+            return res.content
+        audio_by_text={}; receipts=[]
+        for candidates in history:
+            h,audio=resolve_history_audio(candidates,fetch_audio,is_quiet_speech)
+            audio_by_text[h["text"]]=audio
             receipts.append({"provider":"elevenlabs","requested_voice_id":voice,"request_id":h["request_id"],
-                "history_item_id":h["history_item_id"],"audio_sha256":hashlib.sha256(res.content).hexdigest(),
+                "history_item_id":h["history_item_id"],"audio_sha256":hashlib.sha256(audio).hexdigest(),
                 "recovered_from_history":True,"date_unix":h["date_unix"]})
+        need(len(receipts)==6 and len({x["history_item_id"] for x in receipts})==6 and
+             [x["date_unix"] for x in receipts]==sorted(x["date_unix"] for x in receipts),"history_order_unverified")
         normalizer=pipeline_settings(client).get(PIPELINE_SETTING_NORMALIZER_URL)
         need(normalizer,"normalizer_unavailable")
         content_id=field_str(item,"Content_ID") or PARENT

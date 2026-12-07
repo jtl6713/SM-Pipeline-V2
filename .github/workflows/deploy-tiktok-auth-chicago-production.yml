@@ -1,0 +1,182 @@
+name: Deploy Chicago TikTok Auth Worker
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/tiktok-auth-chicago-production.txt'
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Enter DEPLOY-CHICAGO-TIKTOK-AUTH (never rearm or publish automatically)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tiktok-auth-chicago-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.confirm == 'DEPLOY-CHICAGO-TIKTOK-AUTH') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      TARGET_WORKER: chicagoshining-tiktok-auth
+      WRANGLER_VERSION: 4.123.0
+      R2_UPLOAD_WORKER_SECRET: ${{ secrets.R2_UPLOAD_WORKER_SECRET }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Validate source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp apps/tiktok-auth/worker.js /tmp/chicago-worker.mjs
+          node --check /tmp/chicago-worker.mjs
+          grep -q 'PIPELINE_SECRET_SHA256' apps/tiktok-auth/worker.js
+          grep -q 'fingerprintMatch' apps/tiktok-auth/worker.js
+          grep -q 'v5.2-chicago-pipeline-secret-fingerprint' apps/tiktok-auth/worker.js
+          node --test apps/studio-api/tiktok-auth-chicago-fingerprint.test.mjs
+
+      - name: Capture current live version and bindings
+        shell: bash
+        run: |
+          set -euo pipefail
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$TARGET_WORKER"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          curl -fsS "$API/deployments" -H "$AUTH" -o /tmp/deployments-before.json
+          PREV=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/deployments-before.json)
+          printf '%s' "$PREV" >/tmp/previous-version.txt
+          curl -fsS "$API/versions/$PREV" -H "$AUTH" -o /tmp/version-before.json
+          jq -e '.success==true' /tmp/version-before.json >/dev/null
+          jq -c '[.result.resources.bindings[]?|{name,type}]|sort_by(.name)' /tmp/version-before.json >/tmp/bindings-before.json
+          jq -e 'map(.name)|index("TIKTOK_AUTH")!=null and index("TIKTOK_CLIENT_KEY")!=null and index("TIKTOK_CLIENT_SECRET")!=null and index("TIKTOK_MAKE_SHARED_SECRET")!=null and index("TIKTOK_OAUTH_STATE_SECRET")!=null' /tmp/bindings-before.json >/dev/null
+          KV_ID=$(jq -er '.result.resources.bindings[] | select(.name=="TIKTOK_AUTH" and .type=="kv_namespace") | .namespace_id' /tmp/version-before.json)
+          test -n "$KV_ID"
+          printf '%s' "$KV_ID" >/tmp/chicago-tiktok-kv-id.txt
+          python - <<'PY'
+          import json, pathlib, re
+          kv = pathlib.Path("/tmp/chicago-tiktok-kv-id.txt").read_text().strip()
+          cfg = pathlib.Path("apps/tiktok-auth/wrangler.jsonc")
+          text = cfg.read_text()
+          text2, n = re.subn(
+              r'"id":\s*"REPLACE_WITH_CHICAGO_TIKTOK_AUTH_KV_ID"',
+              f'"id": "{kv}"',
+              text,
+              count=1,
+          )
+          if n != 1:
+              raise SystemExit("failed to inject Chicago TIKTOK_AUTH KV id")
+          cfg.write_text(text2)
+          print("kv_inject=PASS")
+          PY
+          echo "baseline_binding_contract=PASS"
+
+      - name: Install pinned Wrangler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/wrangler-chicago
+          cd /tmp/wrangler-chicago
+          npm init -y >/dev/null 2>&1
+          npm install --no-save "wrangler@$WRANGLER_VERSION" >/dev/null
+          test "$(./node_modules/.bin/wrangler --version | tr -d '\r\n')" = "$WRANGLER_VERSION"
+
+      - name: Deploy source preserving existing secrets and vars
+        shell: bash
+        run: |
+          set -euo pipefail
+          /tmp/wrangler-chicago/node_modules/.bin/wrangler deploy \
+            --config apps/tiktok-auth/wrangler.jsonc \
+            --keep-vars \
+            --message "Chicago TikTok pipeline secret fingerprint ${GITHUB_SHA}" \
+            >/tmp/deploy.log 2>&1
+
+      - name: Verify bindings, health, and fingerprint auth
+        shell: bash
+        run: |
+          set -euo pipefail
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$TARGET_WORKER"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          NEW=""
+          for i in $(seq 1 10); do
+            curl -fsS "$API/deployments" -H "$AUTH" -o /tmp/deployments-after.json
+            NEW=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/deployments-after.json)
+            [[ "$NEW" != "$(cat /tmp/previous-version.txt)" ]] && break
+            sleep 2
+          done
+          test -n "${NEW:-}"
+          curl -fsS "$API/versions/$NEW" -H "$AUTH" -o /tmp/version-after.json
+          jq -c '[.result.resources.bindings[]?|{name,type}]|sort_by(.name)' /tmp/version-after.json >/tmp/bindings-after.json
+          if ! cmp -s /tmp/bindings-before.json /tmp/bindings-after.json; then
+            echo "binding contract changed; rolling back" >&2
+            PREV=$(cat /tmp/previous-version.txt)
+            cat >/tmp/rollback.json <<EOF
+          {"strategy":"percentage","versions":[{"version_id":"$PREV","percentage":100}],"annotations":{"workers/message":"Rollback Chicago TikTok auth deploy after binding drift"}}
+          EOF
+            curl -fsS -X POST "$API/deployments?force=true" -H "$AUTH" -H 'Content-Type: application/json' --data-binary @/tmp/rollback.json >/tmp/rollback-result.json
+            exit 1
+          fi
+          code=000
+          for i in $(seq 1 10); do
+            code=$(curl -sS --max-time 20 -o /tmp/health.json -w '%{http_code}' 'https://auth.chicagoshining.com/health' || true)
+            [[ "$code" == "200" ]] && jq -e '.ok==true and (.version|tostring|contains("v5.2-chicago-pipeline-secret-fingerprint"))' /tmp/health.json >/dev/null 2>&1 && break
+            sleep 2
+          done
+          test "$code" = "200"
+          jq -e '.ok==true and (.version|tostring|contains("v5.2-chicago-pipeline-secret-fingerprint"))' /tmp/health.json >/dev/null
+          # Optional auth probe: Actions may not hold R2_UPLOAD_WORKER_SECRET.
+          # When present, fingerprint auth must clear (non-401). Ops proves the
+          # same with the live runner secret after deploy.
+          if [[ -n "${R2_UPLOAD_WORKER_SECRET:-}" ]]; then
+            init_code=$(curl -sS --max-time 60 -o /tmp/init.json -w '%{http_code}' \
+              -X POST 'https://auth.chicagoshining.com/tiktok/draft/video/init' \
+              -H "X-Pipeline-Secret: $R2_UPLOAD_WORKER_SECRET" \
+              -H 'Content-Type: application/json' \
+              --data '{"source_url":"https://media.chicagoshining.com/studio/previews/finished-video/recm5BUfC7iJtNnBD/d48dde9bd841468184.mp4"}' || true)
+            echo "fingerprint_init_http=$init_code"
+            test "$init_code" != "401"
+            test "$init_code" != "000"
+          else
+            echo "fingerprint_init_http=SKIPPED_NO_ACTIONS_SECRET"
+          fi
+          echo "chicago_tiktok_worker_deploy=PASS"
+
+      - name: Roll back on failed deployment verification
+        if: ${{ failure() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -s /tmp/previous-version.txt ]]; then exit 0; fi
+          if [[ ! -s /tmp/deploy.log ]]; then exit 0; fi
+          PREV=$(cat /tmp/previous-version.txt)
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$TARGET_WORKER"
+          jq -n --arg prev "$PREV" '{
+            strategy:"percentage",
+            versions:[{version_id:$prev,percentage:100}],
+            annotations:{"workers/message":"Rollback Chicago TikTok auth failed verification"}
+          }' >/tmp/rollback-on-failure.json
+          curl -fsS -X POST "$API/deployments?force=true" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H 'Content-Type: application/json' \
+            --data-binary @/tmp/rollback-on-failure.json >/tmp/rollback-on-failure-result.json
+          jq -e '.success==true' /tmp/rollback-on-failure-result.json >/dev/null
+          echo "chicago_tiktok_auth_rollback=PASS"
+
+      - name: Upload sanitized deployment evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chicago-tiktok-auth-${{ github.run_id }}
+          path: |
+            /tmp/bindings-before.json
+            /tmp/bindings-after.json
+            /tmp/health.json
+          if-no-files-found: ignore
+          retention-days: 30
