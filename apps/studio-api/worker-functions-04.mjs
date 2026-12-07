@@ -9483,6 +9483,8 @@ export async function studioIdeaStartPhotoListening(env, authorization, createdI
     try {
       let idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
       if (exploreIdeaNeedsApproval({
+        productionMode: f(idea, "Studio_Production_Mode"),
+        productionSource: f(idea, "Studio_Production_Source"),
         sourcingMode: f(idea, "Asset_Sourcing_Mode"),
         candidateStatus: f(idea, "Candidate_Status"),
       })) continue;
@@ -14034,6 +14036,8 @@ function readyProductionExistingDraftEligible(idea, requestRecord) {
 function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
   if (!idea?.id || isExplicitManualIdea(idea)) return false;
   if (exploreIdeaNeedsApproval({
+    productionMode: f(idea, "Studio_Production_Mode"),
+    productionSource: f(idea, "Studio_Production_Source"),
     sourcingMode: f(idea, "Asset_Sourcing_Mode"),
     candidateStatus: f(idea, "Candidate_Status"),
   })) return false;
@@ -15806,6 +15810,8 @@ export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } 
       promoted: Boolean(String(f(idea, "Promoted_Content_Record_ID") || "").trim()),
       candidate_status: String(f(idea, "Candidate_Status") || "").trim(),
       sourcing_mode: String(f(idea, "Asset_Sourcing_Mode") || "").trim(),
+      production_mode: f(idea, "Studio_Production_Mode"),
+      production_source: f(idea, "Studio_Production_Source"),
       already_autonomous: isAutonomousOrigin(draft ? f(draft, "Production_Notes") : ""),
       draft,
       matched_ids: ideaMatchedMediaIds(idea),
@@ -15816,6 +15822,8 @@ export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } 
   const max = Math.max(1, Number(limit) || 8);
   for (const idea of dailyIdeasReadyToProduce(plain.filter((row) =>
     !exploreIdeaNeedsApproval({
+      productionMode: row.production_mode,
+      productionSource: row.production_source,
       sourcingMode: row.sourcing_mode,
       candidateStatus: row.candidate_status,
     })
@@ -15827,6 +15835,8 @@ export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } 
     if (!idea.sourcing_mode || productionModeRoutingEnabled(env)) {
       const liveIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id).catch(() => null);
       if (!liveIdea || isExplicitManualIdea(liveIdea) || exploreIdeaNeedsApproval({
+        productionMode: f(liveIdea, "Studio_Production_Mode"),
+        productionSource: f(liveIdea, "Studio_Production_Source"),
         sourcingMode: f(liveIdea, "Asset_Sourcing_Mode"),
         candidateStatus: f(liveIdea, "Candidate_Status"),
       })) continue;
