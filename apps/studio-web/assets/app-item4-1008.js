@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1144-finished-upload-4207";
+  const BUILD_ID = "item4-0.6.1145-finished-progress-4208";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -5810,7 +5810,14 @@
       const parent = result.production_request;
       if (parent?.id !== id || !/origin=az-finished-video|az-auto-queue=1/i.test(String(parent.production_notes || ""))) throw new Error("Finished Video request identity not confirmed");
       const source = azVerifiedUpload(workspace);
-      if (source && source.name === tracking.name && (!source.size_bytes || Number(source.size_bytes) === tracking.size)) {
+      const sourceSize = Number(source?.original_size_bytes || source?.size_bytes || 0);
+      // Exact authorized saved-request navigation can recover the source
+      // identity, but only after the server confirms this request's upload.
+      if (source && tracking.reopened === true && !tracking.name) {
+        tracking.name = String(source.name || "");
+        tracking.size = sourceSize;
+      }
+      if (source && source.name === tracking.name && (!sourceSize || sourceSize === tracking.size)) {
         tracking.verified = true;
         tracking.sent = tracking.size;
       }
@@ -6940,6 +6947,13 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function showProductionRequestWorkspace() {
+    // Finished Video has its own authorized transport and Home progress.
+    // A delayed hydrate must never reveal the ordinary manual editor.
+    if (/origin=az-finished-video/i.test(String(activeProductionRequest?.production_notes || ""))) {
+      const workspace = $("productionRequestWorkspace");
+      if (workspace) workspace.hidden = true;
+      return false;
+    }
     ezEntryPath = "configure";
     setPageContentSimple(false);
     hideEzFrontDoor();
@@ -13309,6 +13323,12 @@ function timedScriptAssetLabel(asset, index) {
 
   function startItem4MasterPolling() {
     stopItem4MasterPolling();
+    if (/origin=az-finished-video/i.test(String(activeProductionRequest?.production_notes || ""))) {
+      if (azUploadProgress?.profile === selectedProfileId && azUploadProgress?.requestId === activeProductionRequest.id) {
+        startAzFinishedProgressPolling();
+      }
+      return;
+    }
     item4MasterPollStartedAt = Date.now();
     item4MasterExtraWindows = 0;
     item4MasterPollTimer = setTimeout(pollItem4MasterAssets, 800);
@@ -13746,10 +13766,11 @@ function timedScriptAssetLabel(asset, index) {
     if (!record?.id) return;
     const revision = item4WorkspaceRevision;
     const sequence = ++item4WorkspaceLoadSequence;
+    const finished = /origin=az-finished-video/i.test(String(record.production_notes || ""));
     try {
       // The photo-listening stop is housekeeping, not a prerequisite to opening
       // a saved production request. A failed/slow POST must never strand the editor.
-      if (item4WorkspaceRequestId !== record.id && !/ez-photo-wait=off/i.test(String(record.production_notes || ""))) {
+      if (!finished && item4WorkspaceRequestId !== record.id && !/ez-photo-wait=off/i.test(String(record.production_notes || ""))) {
         Promise.resolve().then(() => stopIdeaPhotoListeningAfterProductionOpen(ideaIdFromRequest(record))).catch((error) => {
           console.warn("Production photo-listening stop deferred without blocking editor", error);
         });
@@ -13757,8 +13778,9 @@ function timedScriptAssetLabel(asset, index) {
       // Ready drafts use the lightweight snapshot even with zero masters so a
       // Phase 6 SoR hollow row (or AI-only draft) cannot spin the heavy
       // reconcile path into a mobile "Still loading" loop.
-      const snapshotReady = String(record.status || "") === "Ready";
-      const item4Path = `/api/production-requests/${encodeURIComponent(record.id)}/item4`;
+      const snapshotReady = finished || String(record.status || "") === "Ready";
+      const dedicated = finished && azDedicatedRequests.get(record.id) === selectedProfileId;
+      const item4Path = `${dedicated ? "/api/finished-video/production-requests/" : "/api/production-requests/"}${encodeURIComponent(record.id)}/item4`;
       // Snapshot is a read-only, authoritative saved-state view. A Ready draft
       // should not need expensive variant reconciliation simply to reopen.
       const incoming = await api(snapshotReady ? `${item4Path}?snapshot=1` : item4Path);
@@ -16060,6 +16082,8 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function populateProductionRequestForm(record, { reveal = true } = {}) {
+    // Hydrate internal upload state, not the manual editor or its conversation.
+    if (/origin=az-finished-video/i.test(String(record?.production_notes || ""))) reveal = false;
     const changingRequest = clearProductionMediaOnRequestChange(record);
     // Never carry the previous Ideas drawer's identity, script, or location into
     // the new request. Keep it only when the linked Idea_Candidate actually matches.
@@ -16486,10 +16510,59 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
+  function openSavedFinishedVideoProgress(record, dedicated, profile) {
+    if (!/^rec[A-Za-z0-9]{14}$/.test(String(record?.id || "")) ||
+        !/origin=az-finished-video/i.test(String(record.production_notes || "")) || profile !== selectedProfileId)
+      throw new Error("Finished Video request identity could not be verified.");
+    if (item4Uploading || ezStarting || azStartingTransport ||
+        ($("azFinishedDrop")?.classList.contains("is-busy") && azUploadProgress?.requestId !== record.id))
+      throw new Error("Another Finished Video upload is active.");
+    stopAzFinishedProgressPolling();
+    const source = azVerifiedUpload({assets: record.studio_master_assets || []});
+    azUploadProgress = {
+      profile, requestId: record.id, dedicated, reopened: true,
+      name: String(source?.name || ""),
+      size: Number(source?.original_size_bytes || source?.size_bytes || 0),
+      sent: 0, verified: false, checkedAt: null,
+    };
+    rememberAzProgressRequest(record.id);
+    $("productionRequestWorkspace").hidden = true;
+    $("azFinishedDestinations")?.replaceChildren();
+    $("azFinishedDrop")?.classList.add("is-busy");
+    setAzFinishedProgress("reconnecting");
+    setAzFinishedMessage("Checking this saved video and its destinations. Do not upload a duplicate.");
+    showEzPathPanel("completed");
+    return true;
+  }
+
   window.StudioOpenProductionRequestById = async function StudioOpenProductionRequestById(requestId) {
     const id = String(requestId || "").trim();
     if (!/^rec[A-Za-z0-9]+$/.test(id)) throw new Error("Production Request ID is missing.");
-    const record = await fetchFullProductionRequest(id);
+    const profile = selectedProfileId;
+    let record;
+    let dedicated = azDedicatedRequests.get(id) === profile ||
+      (azUploadProgress?.requestId === id && azUploadProgress?.profile === profile && azUploadProgress?.dedicated === true);
+    const loadDedicated = async () => {
+      const result = await api(`/api/finished-video/production-requests/${encodeURIComponent(id)}`, {timeoutMs: 12000, retries: 0});
+      if (result?.record?.id !== id || !/origin=az-finished-video/i.test(String(result.record.production_notes || "")))
+        throw new Error("Finished Video request identity could not be verified.");
+      return result.record;
+    };
+    if (dedicated) record = await loadDedicated();
+    else {
+      try { record = await fetchFullProductionRequest(id); }
+      catch (error) {
+        // The ordinary editor correctly rejects dedicated/automatic work.
+        // Try only the exact read-only Finished Video endpoint; its canonical
+        // tenant/source guard must succeed. Never retry an editor mutation.
+        if (!/Ordinary Production is available only/i.test(String(error?.message || ""))) throw error;
+        record = await loadDedicated();
+        dedicated = true;
+      }
+    }
+    if (profile !== selectedProfileId) throw new Error("Profile changed. Reopen this request.");
+    if (/origin=az-finished-video/i.test(String(record?.production_notes || "")))
+      return openSavedFinishedVideoProgress(record, dedicated, profile);
     if (record.revision_open === true || ["Draft", "Ready"].includes(String(record.status || ""))) {
       item4PromotedRequestIds.delete(String(record.id));
     }
