@@ -62,6 +62,7 @@ def select_outputs(
     output_record_id: str | None = None,
     test_run_id: str | None = None,
     max_records: int = MAX_RECORDS,
+    after_output_number: int | None = None,
 ) -> list[dict[str, Any]]:
     if output_record_id:
         formula = r5_exact_output_formula(output_record_id, test_run_id or "")
@@ -71,12 +72,29 @@ def select_outputs(
             formula=formula,
             max_records=max_records,
         )
-    return client.list_records(
-        PLATFORM_OUTPUTS_TABLE,
-        view=R5_VIEW,
-        formula=r5_production_formula(),
-        max_records=max_records,
-    )
+    if after_output_number is None:
+        return client.list_records(
+            PLATFORM_OUTPUTS_TABLE, view=R5_VIEW,
+            formula=r5_production_formula(), max_records=max_records,
+        )
+    # Bounded keyset rotation on the canonical numeric output identifier.
+    # Do not fetch the whole queue or increase the maximum per tick.
+    if type(after_output_number) is not int or after_output_number < 0:
+        raise ValueError("invalid R5 poll cursor")
+    def page(after: int, limit: int) -> list[dict[str, Any]]:
+        return client.list_records(
+            PLATFORM_OUTPUTS_TABLE, view=R5_VIEW,
+            formula=f"AND({r5_production_formula()},{{Output_ID}}>{after})",
+            sort_field="Output_ID", sort_direction="asc", max_records=limit,
+        )
+    rows = page(after_output_number, max_records)
+    if after_output_number and len(rows) < max_records:
+        seen = {row["id"] for row in rows}
+        # A short tail wraps around. Reading at most one additional page
+        # prevents repeatedly skipping younger jobs behind a stuck head.
+        rows.extend(row for row in page(0, max_records - len(rows))
+                    if row["id"] not in seen)
+    return rows
 
 
 def _preview_settings(client: AirtableClient) -> tuple[str, str, str, str]:
@@ -271,6 +289,25 @@ def process_one_output(
     *,
     dry_run: bool = False,
 ) -> dict[str, Any]:
+    from studio_produce import workload_governor as governor
+    if dry_run or not governor.enabled():
+        return _process_one_output(client, output, dry_run=dry_run)
+    try:
+        # Shared by exact, batch and producer R5 calls. No competing
+        # finalizer may upload while this one owns the harvest slot.
+        with governor.resource_slot("r5_harvest", key=output["id"], limit=1, wait_seconds=0):
+            return _process_one_output(client, output, dry_run=False)
+    except governor.AdmissionDeferred:
+        return {"processed": False, "reason": "r5_harvest_capacity_deferred",
+                "output_record_id": output["id"]}
+
+
+def _process_one_output(
+    client: AirtableClient,
+    output: dict[str, Any],
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
     status_url = field_str(output, "Remotion_Status_URL")
     if not status_url:
         return {
@@ -304,6 +341,12 @@ def process_one_output(
             and (source_receipt(current) != source_receipt(output) or render_receipt(current) != render_receipt(output))):
         return {"processed": False, "reason": "stale_render_completion", "output_record_id": output["id"]}
     output = current
+    # An exact replay must not upload a previously finalized artifact again.
+    if (field_str(output, "Render_Status") == "Rendered"
+            and field_str(output, "Final_File_URL")
+            and field_str(output, "Studio_Preview_URL")):
+        return {"processed": False, "reason": "r5_already_finalized",
+                "output_record_id": output["id"]}
 
     remotion = RemotionClient(get_render_server_url(client))
     keyed_binding = None
@@ -909,18 +952,7 @@ def process_one(
                 "make_scenario_id": MAKE_SCENARIO_ID,
             }
         return process_one_output(client, output, dry_run=dry_run)
-    outputs = select_outputs(
-        client,
-        test_run_id=test_run_id,
-        max_records=1,
-    )
-    if not outputs:
-        return {
-            "processed": False,
-            "reason": "no_rendering_platform_output",
-            "make_scenario_id": MAKE_SCENARIO_ID,
-        }
-    return process_one_output(client, outputs[0], dry_run=dry_run)
+    return process_batch(test_run_id=test_run_id, max_runs=1, dry_run=dry_run)[0]
 
 
 def process_batch(
@@ -930,19 +962,34 @@ def process_batch(
     max_runs: int = MAX_RECORDS,
     dry_run: bool = False,
 ) -> list[dict[str, Any]]:
+    from studio_produce import workload_governor as governor
     client = AirtableClient()
-    outputs = select_outputs(
-        client,
-        output_record_id=output_record_id,
-        test_run_id=test_run_id,
-        max_records=max_runs,
-    )
-    if not outputs:
-        return [
-            {
-                "processed": False,
-                "reason": "no_rendering_platform_output",
-                "make_scenario_id": MAKE_SCENARIO_ID,
-            }
-        ]
-    return [process_one_output(client, row, dry_run=dry_run) for row in outputs]
+
+    def batch(cursor: int | None = None) -> list[dict[str, Any]]:
+        kwargs = dict(output_record_id=output_record_id, test_run_id=test_run_id,
+                      max_records=max(1, min(max_runs, MAX_RECORDS)))
+        if cursor is not None:
+            kwargs["after_output_number"] = cursor
+        outputs = select_outputs(client, **kwargs)
+        if not outputs:
+            return [{"processed": False, "reason": "no_rendering_platform_output",
+                     "make_scenario_id": MAKE_SCENARIO_ID}]
+        results = []
+        for row in outputs:
+            result = process_one_output(client, row, dry_run=dry_run)
+            results.append(result)
+            if cursor is not None and not dry_run:
+                if result.get("reason") == "r5_harvest_capacity_deferred":
+                    break  # No attempt occurred; keep this row's place.
+                governor.advance_r5_poll_cursor(int(field_str(row, "Output_ID")))
+        return results
+
+    if output_record_id or not governor.enabled():
+        return batch()
+    if dry_run:
+        return batch(governor.read_r5_poll_cursor())
+    try:
+        with governor.resource_slot("r5_poll_batch", limit=1, wait_seconds=0):
+            return batch(governor.read_r5_poll_cursor())
+    except governor.AdmissionDeferred:
+        return [{"processed": False, "reason": "r5_batch_capacity_deferred"}]

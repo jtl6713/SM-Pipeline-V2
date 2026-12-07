@@ -171,6 +171,12 @@ def _connect() -> Iterator[sqlite3.Connection]:
                     init.execute("""CREATE TABLE IF NOT EXISTS governor_control (
                         name TEXT PRIMARY KEY, until_at REAL NOT NULL
                     )""")
+                    # Scheduling metadata only. Output identity, state and all
+                    # media transactions remain in canonical Supabase.
+                    init.execute("""CREATE TABLE IF NOT EXISTS r5_poll_cursor (
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+                        output_number INTEGER NOT NULL
+                    )""")
                     init.execute("""CREATE TABLE IF NOT EXISTS smv1_maintenance (
                         singleton INTEGER PRIMARY KEY CHECK(singleton=1),
                         token TEXT NOT NULL, until_at REAL NOT NULL
@@ -209,6 +215,21 @@ def _connect() -> Iterator[sqlite3.Connection]:
 
 def _transaction(db: sqlite3.Connection) -> None:
     db.execute("BEGIN IMMEDIATE")
+
+
+def read_r5_poll_cursor() -> int:
+    with _connect() as db:
+        row = db.execute("SELECT output_number FROM r5_poll_cursor WHERE singleton=1").fetchone()
+        return int(row[0]) if row else 0
+
+
+def advance_r5_poll_cursor(output_number: int) -> None:
+    if type(output_number) is not int or output_number <= 0:
+        raise ValueError("invalid R5 poll cursor")
+    with _connect() as db:
+        db.execute("""INSERT INTO r5_poll_cursor(singleton,output_number) VALUES(1,?)
+            ON CONFLICT(singleton) DO UPDATE SET output_number=excluded.output_number""",
+            (output_number,))
 
 
 def enqueue(request_id: str, *, resume: bool = False) -> bool:
