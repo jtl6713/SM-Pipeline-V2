@@ -4755,6 +4755,7 @@ export default {
             const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
             const authorize=profile=>scopedAuthorizeProfile(env,authorization,profile);
             if(input.action==="check_audio_mix_single")return respond(request,env,{ok:true,receipt:await scopedMixReceipt(env,id,input.revision_id,actor,authorize)});
+            if(env.STUDIO_SCOPED_MIX_4324_ENABLED!=="true")throw new HttpError(503,"Selected-output rerender awaits verified Runner and Supabase release.");
             const row=await loadScopedMixOutput(env,id,authorize);
             const result=await acceptScopedMix(env,{row,revisionId:input.revision_id,actor,mix:scopedMixInput(scopedAudioFields(input,scopedMapOutput(scopedShape(row))))});
             return respond(request,env,{ok:true,...result,message:"Selected output revision accepted; render and independent QA continue automatically."});
@@ -6275,10 +6276,10 @@ export default {
       }
       try {
         await factoryVerifyProducerRevisions(env);
-        await reconcileScopedMixes(env);
       } catch (error) {
         console.warn("Factory Producer revision QA failed", error);
       }
+      if(env.STUDIO_SCOPED_MIX_4324_ENABLED==="true")try{await reconcileScopedMixes(env);}catch(error){console.warn("Scoped mix Becky/QA recovery failed",error);}
       if (!independentProduceWatchdog) {
         try {
           await resumeStaleStudioProductionJobs(env, {

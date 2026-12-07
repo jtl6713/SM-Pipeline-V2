@@ -12,9 +12,16 @@ export function scopedMixPending(record){const m=scopedMixMarker(record);return 
 export function scopedMixHandoff(record){
  const m=scopedMixMarker(record);if(!m||m.state==="completed")return null;
  const failed=m.state==="needs_attention";
+ const rendered=record.fields?.Render_Status==="Rendered";
+ const attached=m.state==="attached";
  return {overall_status:failed?"error":"active",handoff_state:failed?"render_failed":"rendering",completed:false,
    message:failed?"Scoped mix needs attention; publication remains held.":"Selected-output revision is persisted. Becky will reconcile the exact render; Quality Agent must verify it before review.",
-   scoped_mix_revision_id:m.revision_id,stages:[]};
+   scoped_mix_revision_id:m.revision_id,stages:[
+    {key:"saved",label:"Selected output saved",status:"complete",detail:"Only this platform output is being changed."},
+    {key:"rendering",label:"Independent render",status:failed?"error":rendered?"complete":"active",detail:attached?"Exact renderer job attached.":"Waiting for the governed render queue."},
+    {key:"final_upload",label:"Final upload",status:rendered?"complete":"pending",detail:rendered?"R5 completed the media write.":"Waiting for R5."},
+    {key:"quality",label:"Quality Agent",status:failed?"error":rendered?"active":"pending",detail:"Fresh media and requested mix must pass before human review."}
+   ]};
 }
 export async function loadScopedMixOutput(env,id,authorize,rest=supabaseRest){
  if(!ID.test(id))throw conflict("Exact output ID required");
@@ -59,11 +66,14 @@ export function scopedMixQuality(row,receipt){
    row.do_not_publish!==true||row.publish_hold_source!=="factory-scoped-mix-4324"||row.publish_status!=="Not Ready"||row.auto_publish_enabled===true||
    !row.final_file_url||row.final_file_url===receipt.previous_final||!row.studio_preview_url||row.studio_preview_url===receipt.previous_preview||
    !proof||proof.version!==1||proof.job_id!==receipt.job_id||!proof.drive_file_id||!row.final_file_url.includes("/"+proof.drive_file_id+"/")||
-   proof.preview_url!==row.studio_preview_url||!/^\w{64}$/.test(proof.sha256||"")||!proof.encoded||!proof.contract||
+   proof.preview_url!==row.studio_preview_url||!/^[a-f0-9]{64}$/.test(proof.sha256||"")||!proof.encoded||!proof.contract||
    !Number.isFinite(Date.parse(bag.Studio_Preview_Updated_At))||Date.parse(bag.Studio_Preview_Updated_At)<Date.parse(receipt.accepted_at)||
    !props||props.filename!==row.output_filename)return false;
  const m=receipt.mix;const near=(a,b)=>typeof a==="number"&&Math.abs(a-b)<0.0001;
  const musicRequired=proof.contract.required_audio?.music===true,voiceRequired=proof.contract.required_audio?.voiceover===true;
+ if(typeof proof.contract.required_audio?.music!=="boolean"||typeof proof.contract.required_audio?.voiceover!=="boolean"||
+    musicRequired!==(row.studio_effective_background_music_mode==="Yes")||voiceRequired!==(row.studio_effective_voiceover_mode==="Yes")||
+    JSON.stringify(props)!==JSON.stringify(receipt.payload))return false;
  if(musicRequired&&(!near(props.music?.volume,m.music)||props.music?.duckingEnabled!==m.ducking||
    !near(props.music?.duckingMultiplier,m.ducking&&m.music>0?m.ducked/m.music:0)||!near(props.music?.duckFadeFrames,m.fade)))return false;
  if(voiceRequired&&(props.sceneVoiceoverAuthority===true||!near(props.voiceover?.volume,m.voice)))return false;
@@ -72,7 +82,7 @@ export function scopedMixQuality(row,receipt){
  return Number.isFinite(fps)&&fps>0&&frames===row.render_total_frames&&
    Math.abs(encoded.duration_seconds-frames/fps)<=Math.max(1/fps,0.035)+0.005&&
    (encoded.encoded_frames==null||encoded.encoded_frames===frames)&&encoded.width===proof.contract.width&&encoded.height===proof.contract.height&&
-   encoded.audio_streams===1&&encoded.peak_db>-35&&encoded.mean_db>-50;
+   encoded.audio_streams===1&&Number.isFinite(encoded.peak_db)&&Number.isFinite(encoded.mean_db)&&encoded.peak_db>-35&&encoded.mean_db>-50;
 }
 // Read-only reconciliation plus guarded completion. R4/R5 own actual render
 // admission/harvest. No Worker-side speculative provider retry.
@@ -87,7 +97,8 @@ export async function reconcileScopedMixes(env,rest=supabaseRest){
    const quality=scopedMixQuality(row,receipt);
    const terminal=["Failed","Blocked","Error"].includes(row.render_status);
    const overdue=Date.now()-Date.parse(receipt.accepted_at)>2*60*60*1000;
-   const action=quality?"complete":terminal||overdue||marker?.revision_id!==receipt.revision_id?"attention":"observe";
+   const active=receipt.state==="attached"&&row.render_status==="Rendering"&&row.remotion_job_id===receipt.job_id;
+   const action=quality?"complete":terminal||(overdue&&!active)||marker?.revision_id!==receipt.revision_id?"attention":"observe";
    const result=await rest(env,"rpc/studio_4324_reconcile_scoped_mix",{method:"POST",headers:{Prefer:"return=representation"},
     body:{p_revision:receipt.revision_id,p_expected:row,p_action:action}});
    results.push({revision_id:receipt.revision_id,action,result});

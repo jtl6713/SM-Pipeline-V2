@@ -8437,6 +8437,7 @@ export async function getOutputCreative(request, env, url, authorization) {
     features: {
       visual_timeline_v1: visualTimelineOn,
       visual_script_v1: visualScriptOn,
+      scoped_mix_4324:env.STUDIO_SCOPED_MIX_4324_ENABLED==="true",
     },
     handoff,
     title_lock: titleLock,

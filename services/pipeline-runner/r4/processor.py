@@ -270,6 +270,8 @@ def process_one(
         if selected_identity is not None:
             return {"processed":False,"reason":"scoped_mix_selected_photo_conflict","output_record_id":output["id"]}
         return launch_scoped_mix(client, RemotionClient(get_render_server_url(client)), output)
+    if scoped and scoped.get("state") == "completed":
+        scoped = None
     if scoped and scoped.get("state") != "accepted":
         return {"processed":False,"reason":"scoped_mix_not_eligible","output_record_id":output["id"]}
     if scoped and selected_identity is not None:

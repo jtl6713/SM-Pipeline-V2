@@ -55,6 +55,8 @@ BEGIN
  OR coalesce(bag->>'Composition_ID','')='' OR coalesce(bag->>'Studio_Output_Directives_JSON','')=''
  OR bag ? 'Studio_Selected_Photo_Render_Claim' OR bag ? 'Studio_Selected_Photo_Render_Receipt'
  OR bag ? 'Studio_Selected_Photo_Source_Receipt'
+ OR coalesce(o.selected_assets,'{}'::jsonb) ? 'selected_photo_render_identity'
+ OR coalesce(o.remotion_props,'{}'::jsonb) ? 'selected_photo_render_identity'
  OR bag ? 'Studio_Render_Review_Hold_ID' OR lower(coalesce(bag->>'Studio_Render_Review_Hold_Active','')) IN ('true','1')
  OR EXISTS(SELECT 1 FROM unnest(ARRAY['Platform_Post_ID','Platform_Media_ID','Publish_Started_At','Last_Publish_Attempt_At','Studio_Publish_Dispatch_At','Publish_Locked_At','SM_Factory_Supabase_Approval_Receipt']) a(k) WHERE coalesce(bag->>a.k,'')<>'')
  OR EXISTS(SELECT 1 FROM unnest(ARRAY['Publish_Attempt_Count','Studio_Publish_Dispatch_Count']) a(k) WHERE coalesce(bag->>a.k,'0') NOT IN ('','0'))
@@ -67,6 +69,9 @@ BEGIN
  IF (o.studio_effective_background_music_mode='Yes' AND (p_mix->>'music')::numeric<=0)
  OR (o.studio_effective_voiceover_mode='Yes' AND (p_mix->>'voice')::numeric<=0)
  OR coalesce(o.remotion_props->>'sceneVoiceoverAuthority','false')='true'
+ OR o.studio_effective_background_music_mode NOT IN ('Yes','No') OR o.studio_effective_background_music_mode IS NULL
+ OR o.studio_effective_voiceover_mode NOT IN ('Yes','No') OR o.studio_effective_voiceover_mode IS NULL
+ OR (o.studio_effective_background_music_mode='No' AND o.studio_effective_voiceover_mode='No')
  THEN RETURN jsonb_build_object('accepted',false,'reason','mix would invalidate the required audio contract'); END IF;
  filename:=left(regexp_replace(o.output_filename,'(-mix-[a-f0-9-]{36})?\\.mp4$',''),140)||'-mix-'||p_revision::text||'.mp4';
  marker:=jsonb_build_object('revision_id',p_revision,'state','accepted','accepted_at',stamp,'mix',p_mix);
@@ -111,6 +116,7 @@ BEGIN
  OR coalesce(o.remotion_job_id,'')<>'' OR coalesce(o.final_file_url,'')<>'' OR coalesce(o.studio_preview_url,'')<>''
  OR jsonb_typeof(p_payload) IS DISTINCT FROM 'object' OR p_payload->>'filename' IS DISTINCT FROM o.output_filename
  THEN RETURN jsonb_build_object('accepted',false); END IF;
+ PERFORM set_config('studio.scoped_mix_write',p_revision::text,true);
  IF p_phase='claim' AND r.state='accepted' THEN
   UPDATE public.factory_scoped_mix_4324 SET state='claimed',payload=p_payload,last_checked_at=stamp WHERE revision_id=p_revision;
   UPDATE public.platform_outputs p SET error_messages=p.error_messages||jsonb_build_object('Studio_Scoped_Mix_4324',marker||'{"state":"claimed"}'::jsonb),updated_at=stamp WHERE p.id=o.id;
@@ -123,7 +129,8 @@ BEGIN
     render_status='Rendering',error_messages=p.error_messages||jsonb_build_object(
     'Studio_Scoped_Mix_4324',marker||jsonb_build_object('state','attached','job_id',p_job),
     'Remotion_Status_URL',p_status,'Render_Server_URL',p_render),updated_at=stamp WHERE p.id=o.id;
- ELSE RETURN jsonb_build_object('accepted',false); END IF;
+ ELSE PERFORM set_config('studio.scoped_mix_write','',true); RETURN jsonb_build_object('accepted',false); END IF;
+ PERFORM set_config('studio.scoped_mix_write','',true);
  RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'phase',p_phase);
 END $$;
 CREATE FUNCTION public.studio_4324_reconcile_scoped_mix(p_revision uuid,p_expected jsonb,p_action text)
@@ -141,7 +148,9 @@ BEGIN
  ELSIF p_action='attention' THEN
   UPDATE public.factory_scoped_mix_4324 SET state='needs_attention',last_checked_at=stamp WHERE revision_id=p_revision;
   IF marker->>'revision_id'=p_revision::text AND o.do_not_publish IS TRUE AND o.publish_hold_source='factory-scoped-mix-4324' THEN
+   PERFORM set_config('studio.scoped_mix_write',p_revision::text,true);
    UPDATE public.platform_outputs p SET error_messages=p.error_messages||jsonb_build_object('Studio_Scoped_Mix_4324',marker||'{"state":"needs_attention"}'::jsonb),updated_at=stamp WHERE p.id=o.id;
+   PERFORM set_config('studio.scoped_mix_write','',true);
   END IF;
  ELSIF p_action='complete' THEN
   IF jsonb_typeof(o.error_messages->'Studio_Media_Contract_Receipt_JSON')='object' THEN proof:=o.error_messages->'Studio_Media_Contract_Receipt_JSON';
@@ -159,8 +168,31 @@ BEGIN
   OR coalesce(proof->>'sha256','') !~ '^[a-f0-9]{64}$' OR jsonb_typeof(proof->'encoded') IS DISTINCT FROM 'object'
   OR coalesce(proof->>'drive_file_id','')='' OR position('/'||(proof->>'drive_file_id')||'/' in o.final_file_url)=0
   OR o.remotion_props IS DISTINCT FROM r.payload OR r.payload->>'filename' IS DISTINCT FROM o.output_filename
+  OR (o.error_messages->>'Studio_Preview_Updated_At')::timestamptz IS NULL
   OR (o.error_messages->>'Studio_Preview_Updated_At')::timestamptz<r.accepted_at
+  OR proof->>'version' IS DISTINCT FROM '1'
+  OR proof->'contract'->>'frames' IS DISTINCT FROM o.render_total_frames::text
+  OR coalesce((proof->'contract'->>'fps')::numeric,0)<=0
+  OR jsonb_typeof(proof->'encoded'->'duration_seconds') IS DISTINCT FROM 'number'
+  OR abs((proof->'encoded'->>'duration_seconds')::numeric-o.render_total_frames/(proof->'contract'->>'fps')::numeric)>greatest(1/(proof->'contract'->>'fps')::numeric,0.035)+0.005
+  OR (proof->'encoded'->>'encoded_frames' IS NOT NULL AND proof->'encoded'->>'encoded_frames' IS DISTINCT FROM o.render_total_frames::text)
+  OR proof->'encoded'->>'width' IS DISTINCT FROM proof->'contract'->>'width'
+  OR proof->'encoded'->>'height' IS DISTINCT FROM proof->'contract'->>'height'
+  OR proof->'contract'->'required_audio'->>'music' IS DISTINCT FROM (o.studio_effective_background_music_mode='Yes')::text
+  OR proof->'contract'->'required_audio'->>'voiceover' IS DISTINCT FROM (o.studio_effective_voiceover_mode='Yes')::text
+  OR proof->'encoded'->>'audio_streams' IS DISTINCT FROM '1'
+  OR jsonb_typeof(proof->'encoded'->'peak_db') IS DISTINCT FROM 'number' OR (proof->'encoded'->>'peak_db')::numeric<=-35
+  OR jsonb_typeof(proof->'encoded'->'mean_db') IS DISTINCT FROM 'number' OR (proof->'encoded'->>'mean_db')::numeric<=-50
+  OR (o.studio_effective_background_music_mode='Yes' AND (
+    abs(coalesce((r.payload->'music'->>'volume')::numeric,-1)-(r.mix->>'music')::numeric)>0.0001
+    OR r.payload->'music'->>'duckingEnabled' IS DISTINCT FROM r.mix->>'ducking'
+    OR r.payload->'music'->>'duckFadeFrames' IS DISTINCT FROM r.mix->>'fade'
+    OR abs(coalesce((r.payload->'music'->>'duckingMultiplier')::numeric,-1)
+      -CASE WHEN (r.mix->>'ducking')::boolean AND (r.mix->>'music')::numeric>0 THEN (r.mix->>'ducked')::numeric/(r.mix->>'music')::numeric ELSE 0 END)>0.0001))
+  OR (o.studio_effective_voiceover_mode='Yes' AND (coalesce(r.payload->>'sceneVoiceoverAuthority','false')='true'
+    OR abs(coalesce((r.payload->'voiceover'->>'volume')::numeric,-1)-(r.mix->>'voice')::numeric)>0.0001))
   THEN RETURN jsonb_build_object('accepted',false); END IF;
+  PERFORM set_config('studio.scoped_mix_write',p_revision::text,true);
   UPDATE public.platform_outputs p SET do_not_publish=false,review_status='Review Sent',
    publish_hold_release_actor='quality-agent-4324',publish_hold_release_note='Exact scoped mix and encoded media verified; fresh human review required',
    error_messages=p.error_messages||jsonb_build_object('Studio_Scoped_Mix_4324',marker||jsonb_build_object('state','completed','quality_checked_at',stamp)),
@@ -168,9 +200,54 @@ BEGIN
   IF o.do_not_publish IS DISTINCT FROM false OR o.publish_status IS DISTINCT FROM 'Not Ready' OR o.auto_publish_enabled IS TRUE
   THEN RAISE EXCEPTION 'scoped QA release not verified'; END IF;
   UPDATE public.factory_scoped_mix_4324 SET state='completed',completed_at=stamp,last_checked_at=stamp WHERE revision_id=p_revision;
+  PERFORM set_config('studio.scoped_mix_write','',true);
  ELSE RETURN jsonb_build_object('accepted',false); END IF;
  RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'action',p_action);
 END $$;
+-- A stale generic runner/creative write cannot erase a pending scoped
+-- receipt, change its renderer job or release its hold. R5 may write only
+-- a matching final artifact; the QA RPC alone releases publication hold.
+CREATE FUNCTION public.guard_scoped_mix_4324() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+DECLARE old_marker jsonb:=OLD.error_messages->'Studio_Scoped_Mix_4324';
+ new_marker jsonb:=NEW.error_messages->'Studio_Scoped_Mix_4324'; proof jsonb; k text;
+BEGIN
+ IF old_marker IS NULL THEN RETURN NEW; END IF;
+ IF current_setting('studio.scoped_mix_write',true)=old_marker->>'revision_id' THEN RETURN NEW; END IF;
+ IF old_marker->>'state'='completed' THEN
+  IF new_marker IS NULL THEN RAISE EXCEPTION 'scoped mix isolation receipt cannot be erased'; END IF;
+  RETURN NEW;
+ END IF;
+ IF new_marker IS DISTINCT FROM old_marker OR NEW.do_not_publish IS DISTINCT FROM true
+ OR NEW.publish_hold_source IS DISTINCT FROM 'factory-scoped-mix-4324'
+ OR NEW.publish_status IS DISTINCT FROM 'Not Ready' OR NEW.auto_publish_enabled IS TRUE
+ OR NEW.published_at IS DISTINCT FROM OLD.published_at OR NEW.platform_post_url IS DISTINCT FROM OLD.platform_post_url
+ OR NEW.scheduled_post_date IS DISTINCT FROM OLD.scheduled_post_date OR NEW.studio_scheduled_at IS DISTINCT FROM OLD.studio_scheduled_at
+ OR NEW.youtube_scheduled_publish_at IS DISTINCT FROM OLD.youtube_scheduled_publish_at
+ OR coalesce(NEW.review_status,'') IN ('Approved','Final Approved')
+ OR NEW.output_status NOT IN ('In Production','Ready for Review','Failed','Changes Requested')
+ OR NEW.remotion_job_id IS DISTINCT FROM OLD.remotion_job_id
+ OR NEW.remotion_props IS DISTINCT FROM OLD.remotion_props OR NEW.output_filename IS DISTINCT FROM OLD.output_filename
+ OR NEW.content_item_id IS DISTINCT FROM OLD.content_item_id OR NEW.content_profile_id IS DISTINCT FROM OLD.content_profile_id
+ OR NEW.render_clip_list IS DISTINCT FROM OLD.render_clip_list OR NEW.render_total_frames IS DISTINCT FROM OLD.render_total_frames
+ OR NEW.creative_render_manifest IS DISTINCT FROM OLD.creative_render_manifest
+ THEN RAISE EXCEPTION 'scoped mix owns this pending output'; END IF;
+ FOR k IN SELECT unnest(ARRAY['Voiceover_Volume','Voiceover_Render_Volume','Music_Volume','Music_Ducked_Volume','Music_Ducking_Enabled','Music_Duck_Fade_Frames','Review_Decision_At']) LOOP
+  IF NEW.error_messages->k IS DISTINCT FROM OLD.error_messages->k THEN RAISE EXCEPTION 'scoped mix input changed'; END IF;
+ END LOOP;
+ IF NEW.render_status='Rendered' OR NEW.final_file_url IS NOT NULL OR NEW.studio_preview_url IS NOT NULL THEN
+  IF jsonb_typeof(NEW.error_messages->'Studio_Media_Contract_Receipt_JSON')='object' THEN proof:=NEW.error_messages->'Studio_Media_Contract_Receipt_JSON';
+  ELSE proof:=(NEW.error_messages->>'Studio_Media_Contract_Receipt_JSON')::jsonb; END IF;
+  IF old_marker->>'state' IS DISTINCT FROM 'attached' OR proof->>'job_id' IS DISTINCT FROM old_marker->>'job_id'
+   OR proof->>'preview_url' IS DISTINCT FROM NEW.studio_preview_url
+   OR coalesce(proof->>'drive_file_id','')='' OR position('/'||(proof->>'drive_file_id')||'/' in coalesce(NEW.final_file_url,''))=0
+   THEN RAISE EXCEPTION 'scoped mix stale renderer artifact'; END IF;
+ END IF;
+ RETURN NEW;
+END $;
+CREATE TRIGGER zz_guard_scoped_mix_4324 BEFORE UPDATE ON public.platform_outputs
+ FOR EACH ROW EXECUTE FUNCTION public.guard_scoped_mix_4324();
+REVOKE ALL ON FUNCTION public.guard_scoped_mix_4324() FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.studio_4324_accept_scoped_mix(jsonb,uuid,text,jsonb),
  public.studio_4324_scoped_mix_launch(uuid,jsonb,text,jsonb,text,text,text),
  public.studio_4324_reconcile_scoped_mix(uuid,jsonb,text) FROM PUBLIC,anon,authenticated;

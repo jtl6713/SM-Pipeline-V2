@@ -20214,7 +20214,7 @@ function timedScriptAssetLabel(asset, index) {
       const failed = String(activeCreativeOutput.render_status || "").trim() === "Failed";
       rerender.textContent = failed ? (creativeEditorDirty ? "Save & remix" : "Retry render")
         : creativeWatchOnly()
-          ? "Rerender this platform output only"
+          ? "Rerender this output’s audio mix only"
           : "Save & rerender preview";
       if (failed && badge && !creativeEditorDirty) {
         badge.textContent = "Render failed";
@@ -22201,7 +22201,7 @@ function timedScriptAssetLabel(asset, index) {
     $("saveCreativeEditor").disabled = watchOnly;
     if ($("creativeRequestChanges")) {
       $("creativeRequestChanges").textContent = watchOnly
-        ? "Rerender this platform output only"
+        ? "Rerender this output’s audio mix only"
         : "Save & rerender preview";
       $("creativeRequestChanges").disabled = watchOnly ? creativeMixInProgress(data.handoff || creativeHandoffStatus, output) : false;
     }
@@ -24384,15 +24384,26 @@ function timedScriptAssetLabel(asset, index) {
       }
       if(scopedMix) {
         const key="studio-scoped-mix-"+outputId;
-        const pending=localStorage.getItem(key);
-        if(pending){
-          const checked=await api(`/api/outputs/${encodeURIComponent(outputId)}/creative/review`,{method:"POST",body:JSON.stringify({action:"check_audio_mix_single",revision_id:pending}),retries:1});
-          if(!checked.receipt)throw Error("Prior selected-output submission is unconfirmed. Do not submit again until reconciled.");
-          localStorage.removeItem(key);
-          if(checked.receipt.state!=="completed")throw Error("Prior selected-output revision exists. Refresh the output to see its status.");
+        if(!creativeFeatures?.scoped_mix_4324)throw Error("Selected-output audio rerender is not yet enabled on this release.");
+        if(creativeFeatures?.visual_timeline_v1 && creativeSavedFingerprint){
+          const before=JSON.parse(creativeSavedFingerprint), current=collectCreativePayload();
+          const visual=x=>JSON.stringify({slides:x.slides,visual_timeline:x.visual_timeline});
+          if(visual(before)!==visual(current))throw Error("This action changes audio mix only. Discard or save visual edits separately first.");
         }
-        reviewBody.revision_id=crypto.randomUUID();
-        localStorage.setItem(key,reviewBody.revision_id);
+        const stored=localStorage.getItem(key);
+        if(stored){
+          const pending=JSON.parse(stored);
+          const checked=await api(`/api/outputs/${encodeURIComponent(outputId)}/creative/review`,{method:"POST",body:JSON.stringify({action:"check_audio_mix_single",revision_id:pending.revision_id}),retries:1});
+          if(checked.receipt){
+            localStorage.removeItem(key);
+            if(checked.receipt.state!=="completed")throw Error("Prior selected-output revision exists. Refresh the output to see its status.");
+          }else{
+            if(JSON.stringify(pending.audio)!==JSON.stringify(reviewBody.audio))throw Error("Prior submission is unconfirmed. Restore its exact audio values to replay the same receipt safely.");
+            reviewBody.revision_id=pending.revision_id;
+          }
+        }
+        reviewBody.revision_id ||= crypto.randomUUID();
+        localStorage.setItem(key,JSON.stringify({revision_id:reviewBody.revision_id,audio:reviewBody.audio}));
       }
       const result = await api(`/api/outputs/${encodeURIComponent(activeCreativeOutputId)}/creative/review`, {
         method: "POST",
@@ -24413,7 +24424,7 @@ function timedScriptAssetLabel(asset, index) {
       }
       await loadOutputs();
     } catch (e) {
-      if(scopedMix){if(e.status===409)localStorage.removeItem("studio-scoped-mix-"+outputId);phase6Message(e.message+" Refresh the selected output to reconcile the exact receipt.", "error-text");setCreativeBusy(false);return;}
+      if(scopedMix){phase6Message(e.message+" Refresh the selected output to reconcile the exact receipt.", "error-text");setCreativeBusy(false);return;}
       if (action !== "approve" && action !== "approve_for_publishing" && isTimeoutError(e) && activeCreativeOutputId) {
         phase6Message("The save/review request is still being processed. Studio is resuming the handoff automatically…", "success");
         continueCreativeHandoff({ handoff_state: "voice_prep_running", message: "Resuming after a slow save/review response…" })
