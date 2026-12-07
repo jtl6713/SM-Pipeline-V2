@@ -1276,8 +1276,7 @@
  </section>
 
  <section class="panel production-library-panel ez-busy-panel" id="promotedContentPanel">
- <div class="panel-heading"><div><h2>In production</h2><p class="subtle">Only unfinished production and revisions appear here. Expand the reasons in each row to see the affected outputs, who owns the resolution and the next step. A recorded renderer job is not proof of active rendering. Factory-ready reviews are in Approval Factory; approved, publishing, scheduled, and published posts live in Platform pipeline.</p></div></div>
- <div id="contentList" class="table-wrap"></div>
+ <div class="panel-heading"><div><h2>Manual Production only</h2><p class="subtle">Only Ideas explicitly set to Manual Production can be edited here. Automatic work and submitted requests advance in the background. Inspect their progress and any exceptions in Pipeline, and review completed work in Approval Factory.</p></div><button type="button" class="secondary-button" data-open-page="outputs">Open Pipeline</button></div>
  </section>
  </section>
 
@@ -1514,6 +1513,13 @@
  </div>
  </div>
  </section>
+
+ <details class="panel" id="pipelineProductionDiagnostics">
+ <summary><strong>Background production and render diagnostics</strong></summary>
+ <p class="subtle">Automatic and submitted work is monitored here, not in the Manual Production editor. A recorded render job is not proof of active rendering. Expand each output for its current reason and recovery owner.</p>
+ <button type="button" class="secondary-button" id="refreshOperationalProduction">Refresh production diagnostics</button>
+ <div id="contentList" class="table-wrap"></div>
+ </details>
 
  <section class="panel" id="pipelineContentListPanel">
  <div class="pipeline-filter-bar" id="pipelineFilterBar" hidden>

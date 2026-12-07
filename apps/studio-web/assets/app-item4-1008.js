@@ -18711,8 +18711,13 @@ function timedScriptAssetLabel(asset, index) {
     if (silent && item4Uploading) return;
     if (!silent) target.innerHTML = '<div class="empty production-empty"><strong>Loading drafts…</strong></div>';
     try {
-      const { records = [] } = await api("/api/production-requests?limit=100");
-      const drafts = records.filter(productionRequestIsOpenDraft);
+      const profile = selectedProfileId;
+      const result = await api("/api/production-requests?limit=100");
+      if (profile !== selectedProfileId) return;
+      if (result?.production_mode_scope !== "manual" || !Array.isArray(result.records)) {
+        throw new Error("Manual Production authority could not be verified. No requests were opened.");
+      }
+      const drafts = result.records.filter(record => record.production_mode === "manual" && record.production_source === "idea" && productionRequestIsOpenDraft(record));
       if (listPanel) listPanel.hidden = !drafts.length;
       if (!drafts.length) {
         target.innerHTML = "";
@@ -19372,26 +19377,22 @@ function timedScriptAssetLabel(asset, index) {
     return `<details class="production-output-diagnostics"${needsAttention ? " open" : ""}><summary>Why these outputs remain in production (${escapeHtml(String(d.remaining))})</summary><div class="production-diagnostic-items">${d.outputs.map(o => {
       const number = o.output_number == null ? "" : ` #${escapeHtml(String(o.output_number))}`;
       const owner = o.owner === "user" ? "User action required" : "System responsibility — no user action";
-      return `<div class="production-diagnostic-item"><strong>${escapeHtml(o.platform || "Platform")} ${escapeHtml(o.output_type || "Output")}${number}</strong> · ${escapeHtml(labels[o.state] || "Needs verification")}<div>${escapeHtml(o.reason || "Reason unavailable")}</div><div class="subtle"><strong>${owner}</strong> · ${escapeHtml(o.next_action || "Open the request for details.")}</div></div>`;
+      const recorded = o.recorded_job_at ? `<div class="subtle">Job recorded ${escapeHtml(dateValue(o.recorded_job_at))} · live renderer activity not verified</div>` : "";
+      return `<div class="production-diagnostic-item"><strong>${escapeHtml(o.platform || "Platform")} ${escapeHtml(o.output_type || "Output")}${number}</strong> · ${escapeHtml(labels[o.state] || "Needs verification")}<div>${escapeHtml(o.reason || "Reason unavailable")}</div>${recorded}<div class="subtle"><strong>${owner}</strong> · ${escapeHtml(o.next_action || "Inspect output details in Pipeline.")}</div></div>`;
     }).join("")}</div></details>`;
   }
 
   function renderContentItemsTable(target, records) {
     if (!target) return;
     if (!records.length) {
-      target.innerHTML = '<div class="empty"><strong>No content items are currently in production.</strong><br><span class="subtle">Studio is connected; new promoted ideas will appear here as production begins.</span></div>';
+      target.innerHTML = '<div class="empty"><strong>No content items are currently in production.</strong><br><span class="subtle">Studio is connected; automatic and manual work appears here while processing.</span></div>';
       return;
     }
     const sorted = sortedContentRecords(records);
     target.innerHTML = `<table class="data-table content-table"><thead><tr>${contentSortHeader("content", "Content")}${contentSortHeader("stage", "Studio stage")}${contentSortHeader("assets", "Assets")}${contentSortHeader("render", "Render")}${contentSortHeader("review", "Review")}${contentSortHeader("outputs", "Outputs")}<th>Open</th></tr></thead><tbody>${sorted.map((r) => {
-      const requestId = Array.isArray(r.production_request_links) ? String(r.production_request_links[0] || "") : "";
       const outputCount = Array.isArray(r.output_links) ? r.output_links.length : 0;
-      const action = requestId
-        ? `<button type="button" class="manage-button" data-content-request="${escapeHtml(requestId)}" data-content-id="${escapeHtml(r.id)}">Open request</button>`
-        : outputCount
-          ? `<button type="button" class="manage-button" data-content-pipeline="${escapeHtml(r.id)}">Open pipeline</button>`
-          : "—";
-      return `<tr><td><div class="title-cell">${value(r.title)}</div><div class="subtle">Content ${value(r.content_id)} · ${value(r.content_type)}${r.created_at ? ` · Created ${dateValue(r.created_at)}` : ""}</div></td><td>${badge(r.production_diagnostics?.counts?.blocked ? "Blocked" : r.production_diagnostics?.counts?.reconcile ? "Needs Attention" : r.production_diagnostics?.counts?.queued && !r.production_diagnostics?.counts?.submitted ? "Queued" : r.production_diagnostics?.counts?.submitted ? "Render job recorded" : r.production_diagnostics ? "Preparing" : r.studio_stage)}</td><td>${value(r.asset_match_status)}</td><td>${value(contentRenderLabel(r))}${productionDiagnosticMarkup(r)}</td><td>${value(r.review_status || r.carousel_review_status)}</td><td>${r.production_diagnostics ? `<strong>${escapeHtml(String(r.production_diagnostics.remaining))} remaining</strong><div class="subtle">${escapeHtml(String(r.production_diagnostics.total))} total · ${escapeHtml(String(r.production_diagnostics.outside_production))} outside Production</div>` : outputCount}</td><td>${action}</td></tr>`;
+      const action = outputCount ? `<button type="button" class="manage-button" data-content-pipeline="${escapeHtml(String(r.content_id || ""))}">Find outputs</button>` : "—";
+      return `<tr><td><div class="title-cell">${value(r.title)}</div><div class="subtle">Content ${value(r.content_id)} · ${value(r.content_type)}${r.created_at ? ` · Created ${dateValue(r.created_at)}` : ""}</div></td><td>${badge(r.production_diagnostics?.counts?.blocked ? "Blocked" : r.production_diagnostics?.counts?.reconcile ? "Needs Attention" : r.production_diagnostics?.counts?.queued && !r.production_diagnostics?.counts?.submitted ? "Queued" : r.production_diagnostics?.counts?.submitted ? "Render job recorded" : r.production_diagnostics ? "Preparing" : r.studio_stage)}</td><td>${value(r.asset_match_status)}</td><td>${value(contentRenderLabel(r))}${productionDiagnosticMarkup(r)}</td><td>${r.production_diagnostics?.remaining > 0 ? "Unfinished outputs" : value(r.review_status || r.carousel_review_status)}</td><td>${r.production_diagnostics ? `<strong>${escapeHtml(String(r.production_diagnostics.remaining))} remaining</strong><div class="subtle">${escapeHtml(String(r.production_diagnostics.total))} total · ${escapeHtml(String(r.production_diagnostics.outside_production))} outside Production</div>` : outputCount}</td><td>${action}</td></tr>`;
     }).join("")}</tbody></table>`;
     target.querySelectorAll("[data-content-sort]").forEach((button) => {
       button.addEventListener("click", (event) => {
@@ -19406,81 +19407,16 @@ function timedScriptAssetLabel(asset, index) {
         renderContentItemsTable(target, records);
       });
     });
-    target.querySelectorAll("[data-content-request]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const requestId = String(button.dataset.contentRequest || "");
-        const contentId = String(button.dataset.contentId || "");
-        if (!requestId) return;
-        const content = (productionContentRecords || []).find((row) => String(row?.id || "") === contentId) || null;
-        const idleText = button.textContent || "Open request";
-        button.disabled = true;
-        button.textContent = "Opening…";
-        // Instant paint like Draft → Continue. Never block the first frame on a
-        // fat Production Request GET (multi-MB asset/plan JSON can hang / 429).
-        const stub = {
-          id: requestId,
-          requested_title: content?.title || "Untitled piece",
-          status: "Promoted",
-          content_type: content?.content_type || "",
-          platforms: [],
-          production_notes: "",
-          promoted_content_item_links: contentId ? [contentId] : [],
-        };
-        ezEntryPath = "configure";
-        populateProductionRequestForm(stub);
-        showProductionRequestWorkspace();
-        $("productionRequestWorkspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        setRequestMessage("Opening request… loading the latest details.", "success");
-        setProductionLiveHint("Opening request…");
-
-        (async () => {
-          let fullRecord = stub;
-          try {
-            const result = await api(
-              `/api/production-requests/${encodeURIComponent(requestId)}?fields=light`,
-              { timeoutMs: 12000, retries: 0 },
-            );
-            if (result?.record?.id === requestId && activeProductionRequest?.id === requestId) {
-              fullRecord = result.record;
-              populateProductionRequestForm(fullRecord);
-              showProductionRequestWorkspace();
-            }
-          } catch (error) {
-            console.warn("production request light open timed out; keeping stub workspace open", error);
-          }
-
-          if (activeProductionRequest?.id !== requestId) return;
-          const hydration = await Promise.allSettled([
-            loadProductionRequestOutputs(fullRecord),
-            loadItem4Workspace(fullRecord),
-          ]);
-          if (activeProductionRequest?.id !== requestId) return;
-          const failed = hydration.filter((entry) => entry.status === "rejected");
-          if (failed.length) {
-            setRequestMessage(
-              `Request opened. ${failed.length} background section${failed.length === 1 ? "" : "s"} could not refresh yet; use Refresh if something looks incomplete.`,
-              "error-text",
-            );
-          } else {
-            setRequestMessage("Request opened.", "success");
-          }
-          setProductionLiveHint(productionPageActive() ? "Live · request open" : "Open Production to watch live updates");
-          if (button.isConnected) {
-            button.disabled = false;
-            button.textContent = idleText;
-          }
-        })().catch((error) => {
-          setRequestMessage(error?.message || "Could not open this Production Request.", "error-text");
-          setProductionLiveHint(error?.message || "Could not open this Production Request.");
-          if (button.isConnected) {
-            button.disabled = false;
-            button.textContent = idleText;
-          }
-        });
-      });
-    });
     target.querySelectorAll("[data-content-pipeline]").forEach((button) => {
-      button.addEventListener("click", () => switchToPage("outputs"));
+      button.addEventListener("click", () => {
+        const contentNumber = String(button.dataset.contentPipeline || "").trim();
+        const input = $("pipelineQuickSearch");
+        if (input && /^\d+$/.test(contentNumber)) {
+          input.value = contentNumber;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        $("pipelineContentListPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     });
   }
 
@@ -19609,7 +19545,9 @@ function timedScriptAssetLabel(asset, index) {
     const target = $("contentList");
     if (!target) return;
     if (!silent) target.innerHTML = '<div class="empty production-empty"><strong>Loading in-production items…</strong></div>';
-    const { records = [] } = await api("/api/content?limit=100");
+    const profile = selectedProfileId;
+    const { records = [] } = await api("/api/content?scope=operations&limit=100");
+    if (profile !== selectedProfileId || studioPage !== "outputs") return;
     const active = records.filter(productionContentNeedsWork);
     const unchanged = silent && target.querySelector("table") && productionContentFingerprint(active) === productionContentFingerprint(productionContentRecords);
     productionContentRecords = active;
@@ -19631,7 +19569,7 @@ function timedScriptAssetLabel(asset, index) {
     );
     if (active.some(item => Number.isFinite(Number(item.production_active_output_count)))) {
       target.insertAdjacentHTML("afterbegin",
-        `<p class="subtle production-active-summary"><strong>${outputCount} output${outputCount === 1 ? "" : "s"} in production</strong> across ${active.length} content piece${active.length === 1 ? "" : "s"}. Home counts outputs; Production groups them by piece.</p>`
+        `<p class="subtle production-active-summary"><strong>${outputCount} output${outputCount === 1 ? "" : "s"} in production</strong> across ${active.length} content piece${active.length === 1 ? "" : "s"}. Home counts outputs; operational diagnostics group them by piece.</p>`
       );
     }
     target.scrollTop = scrollTop;
@@ -19642,10 +19580,7 @@ function timedScriptAssetLabel(asset, index) {
     productionPollInFlight = true;
     if (!silent) setProductionLiveHint("Refreshing…");
     try {
-      await Promise.all([
-        loadProductionRequests({ silent }),
-        refreshProductionContent({ silent }),
-      ]);
+      await loadProductionRequests({ silent });
       if (productionPageActive() && !document.hidden) setProductionLiveHint("Live · refreshed just now");
     } catch (e) {
       if (!silent) {
@@ -26666,9 +26601,26 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function loadOutputs() {
+    const diagnostics = $("pipelineProductionDiagnostics");
+    const target = $("contentList");
+    if (target) target.innerHTML = '<div class="empty">Expand to inspect current production work.</div>';
+    productionContentRecords = [];
     await refreshPipelineOutputs({ silent: false });
+    if (diagnostics?.open) void loadOperationalProductionDiagnostics();
     schedulePipelinePoll();
   }
+
+  async function loadOperationalProductionDiagnostics() {
+    if (studioPage !== "outputs") return;
+    try { await refreshProductionContent({ silent: false }); }
+    catch (error) {
+      if (studioPage === "outputs" && $("contentList")) $("contentList").innerHTML = `<div class="error">${escapeHtml(error?.message || "Production diagnostics unavailable")}</div>`;
+    }
+  }
+  $("pipelineProductionDiagnostics")?.addEventListener("toggle", () => {
+    if ($("pipelineProductionDiagnostics")?.open) void loadOperationalProductionDiagnostics();
+  });
+  $("refreshOperationalProduction")?.addEventListener("click", () => void loadOperationalProductionDiagnostics());
 
   function setMusicUploadMessage(text, className = "") {
     const node = $("musicUploadMessage");

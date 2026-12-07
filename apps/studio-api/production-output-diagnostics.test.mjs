@@ -55,3 +55,19 @@ test("content endpoint and UI display exact same diagnostics without adding retr
   assert.doesNotMatch(markup,/method:\s*["']POST|publish-now|retry-render/);
   assert.match(ui,/r\.production_diagnostics,\s*r\.lifecycle_complete/);
 });
+
+test("exact job admission time is not a heartbeat and immutable R5 blockers are visible",()=>{
+  const pending = productionOutputDiagnostic(row(11449,{render_status:"Rendering",remotion_job_id:"job-20261207173634-11d569b6-example"}));
+  assert.equal(pending.recorded_job_at,"2026-12-07T17:36:34Z");
+  assert.equal(pending.state,"submitted");
+  assert.equal(productionOutputDiagnostic(row(1,{remotion_job_id:"job-20260231010203-invalid"})).recorded_job_at,null);
+  for (const message of ["QA: historical render lacks restart ownership evidence.",
+      "QA: interrupted renderer subprocess outcome unverified; no duplicate launched.",
+      "QA: bounded pre-render recovery attempts exhausted.",
+      "QA: canonical renderer admission receipt conflicts or is missing."]) {
+    const blocked=productionOutputDiagnostic(row(11452,{render_status:"Rendering",remotion_job_id:"job-20261207173947-example",final_file_error_message:message}));
+    assert.equal(blocked.state,"reconcile");
+    assert.equal(blocked.owner,"system");
+    assert.match(blocked.next_action,/do not launch another render/i);
+  }
+});

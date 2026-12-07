@@ -1,0 +1,42 @@
+name: Issue 4273 exact renderer status (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4273-exact-render-status-readonly.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4273-exact-render-status-readonly.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue4273-exact-render-readonly
+  cancel-in-progress: false
+jobs:
+  exact-renderer-status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Read health and exact existing render identities without mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE='https://render.chicagoshining.com'
+          health_http=$(curl -sS --max-time 15 -o /tmp/render-health.json -w '%{http_code}' "$BASE/health" || true)
+          echo "renderer_health_http=$health_http"
+          if [[ "$health_http" == 200 ]]; then
+            jq -ce '{active:(.remotionActiveRenders // null),in_flight:(.remotionInFlightJobs // null),queued:(.remotionQueuedRenders // null),max_concurrent:(.remotionMaxConcurrent // null),status:(.status // null)}' /tmp/render-health.json
+          fi
+          for entry in '11449:job-20261207173634-11d569b6-c609afa6bfc5483b8a32cb7c1c476ccc' '11452:job-20261207173947-503dcda8-f86dfe1371edf1328e765f49934422b6' '11472:job-20261207192749-58587fcc-e7182b7f996e0e6fa74ccaf27aa0ead0' '11479:job-20261207194036-6b6bd034-781c7b9b530737c4e4ce94ab17dc8d7e'; do
+            number="${entry%%:*}"
+            job="${entry#*:}"
+            code=$(curl -sS --max-time 15 -o /tmp/render-job.json -w '%{http_code}' "$BASE/status/$job" || true)
+            echo "output=$number status_http=$code"
+            if [[ "$code" == 200 ]]; then
+              jq -ce --arg number "$number" --arg expected "$job" '(.data // .) as $p | {output:$number,expected_job:$expected,job_id:($p.jobId // $p.job_id // null),state:($p.status // $p.state // null),artifact_present:(($p.renderUrl // $p.outputUrl // $p.output_url // "")|length>0),error_present:(($p.error // "") != "")}' /tmp/render-job.json
+            elif [[ "$code" == 404 || "$code" == 410 ]]; then
+              echo "output=$number status_missing_or_expired=true; do_not_resubmit_without_terminal_or_ownership_proof"
+            else
+              echo "output=$number renderer_status_unverified=true"
+            fi
+          done
+          echo 'ISSUE4273_READ_ONLY=true no_render_submission=true no_approval=true no_publish=true'

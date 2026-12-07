@@ -1042,3 +1042,7 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-12-07 UTC — #4296 UI 0.6.1160-finished-mae-4296: explicit confirmed MAE scheduling or Publish Now; retain exact saved request and per-destination confirmed schedule dates. Protected deployment and live custom-domain verification required.
 
 2026-12-07 UTC — #4272 UI 0.6.1161-idea-photos-ready-4272: informational Photos ready label; preserve current Prepare-to-Review and explicit eligible Manual Production behavior. Protected Pages release and actual custom-domain verification required.
+
+2026-12-07 UTC — #4273 Pages UI 0.6.1162-production-boundary-4273: manual-only editor and independent Pipeline production diagnostics with exact content search. Protected live version and Worker contract verification required. No approval, scheduling or publishing side effects.
+
+2026-12-07 UTC — #4324 UI 0.6.1163-factory-revision-4324: exact Producer revision receipt, truthful rejection and unconfirmed states. Protected release and regression acceptance required.
