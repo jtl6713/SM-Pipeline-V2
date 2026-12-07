@@ -49,3 +49,24 @@ test("Finished Video preserves explicit Publish Now confirmation before capabili
   assert.ok(begin.indexOf("/api/production-mode/capabilities")<begin.indexOf("await startEzProduction"));
   assert.match(app,/azDedicatedRequests\.get\(activeProductionRequest\.id\) !== selectedProfileId/);
 });
+
+test("4208 delayed finished-video hydration cannot show the ordinary editor",()=>{
+  const form=app.slice(app.indexOf("function populateProductionRequestForm("),app.indexOf("async function findExistingProductionRequestForIdea("));
+  assert.match(form,/if \(\/origin=az-finished-video\/i\.test\(String\(record\?\.production_notes \|\| ""\)\)\) reveal = false;/);
+  const code=app.slice(app.indexOf("function showProductionRequestWorkspace("),app.indexOf("function selectPrMediaKind("));
+  const workspace={hidden:false};
+  const ctx={activeProductionRequest:{id,production_notes:"origin=az-finished-video; az-publish-mode=immediate"},$:()=>workspace,
+    hideEzFrontDoor:()=>assert.fail("dedicated work must not open ordinary editor"),setPageContentSimple:()=>assert.fail("ordinary editor opened")};
+  vm.createContext(ctx);vm.runInContext(code,ctx);
+  assert.equal(ctx.showProductionRequestWorkspace(),false);assert.equal(workspace.hidden,true);
+});
+test("4208 exact dedicated reopen uses canonical saved-source proof and never enters ordinary editor",()=>{
+  const code=app.slice(app.indexOf("window.StudioOpenProductionRequestById ="),app.indexOf("window.StudioOpenIdeaById ="));
+  assert.match(code,/const result = await api\(`\/api\/finished-video\/production-requests\/\$\{encodeURIComponent\(id\)\}`/);
+  assert.match(code,/result\?\.record\?\.id !== id/);
+  assert.match(code,/return openSavedFinishedVideoProgress\(record, dedicated, profile\)/);
+  assert.ok(code.indexOf("return openSavedFinishedVideoProgress")<code.indexOf("return openProductionRequestForIdea"));
+  assert.match(app,/source\?\.original_size_bytes \|\| source\?\.size_bytes/);
+  assert.match(app,/const snapshotReady = finished \|\| String\(record\.status/);
+  assert.match(app,/if \(!finished && item4WorkspaceRequestId !== record\.id/);
+});
