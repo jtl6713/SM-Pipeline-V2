@@ -8,12 +8,25 @@ export function selectedPhotoReviewFanout(notes,requestStatus) {
    && revisions.length===1
    && /^\[selected-vo-revision\.1\] [0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(revisions[0]);
 }
-export function safeUnapprovedSeed(row) {
+// #2531: production_approved_at is copied from request Submitted_At for sorting,
+// not Factory approval. Allow that exact canonical stamp only in a versioned
+// review request; do not clear or reinterpret any other approval timestamp.
+export function isSubmissionStamp(row, request) {
+ const stamp=row?.production_approved_at;
+ if(!stamp) return true;
+ if(!selectedPhotoReviewFanout(request?.production_notes,request?.request_status)) return false;
+ const submitted=request?.publish_status?.Submitted_At;
+ const a=Date.parse(String(stamp)), b=Date.parse(String(submitted||""));
+ return typeof submitted==="string" && /^\d{4}-\d{2}-\d{2}T/.test(submitted)
+   && Number.isFinite(a) && Number.isFinite(b) && a===b;
+}
+export function safeUnapprovedSeed(row, request=null) {
  const bag=row?.error_messages||{};
  return row?.output_status==="In Production"
    && ["","pending review"].includes(String(row.review_status||"").toLowerCase())
    && ["","Not Ready","Ready to Publish","Draft","Not Scheduled","Pending"].includes(String(row.publish_status||""))
-   && !row.production_approved_at && !row.published_at && !row.platform_post_url
+   && isSubmissionStamp(row,request) && !row.published_at && !row.platform_post_url
+   && !bag.SM_Factory_Supabase_Approval_Receipt && !bag.Review_Decision_At
    && row.auto_publish_enabled!==true && !row.publish_hold_reason && row.do_not_publish!==true
    && !row.final_file_url && !row.publish_asset_url && !row.studio_preview_url
    && !row.remotion_job_id && !row.test_run_id
