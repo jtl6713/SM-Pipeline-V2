@@ -14790,7 +14790,12 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       message:"Your selected photos are saved and queued for Automatic Production. Studio will start when capacity is available. Nothing publishes.",
     },202);
     if (!pendingIntentId && !accepted) {
-      if (!selectedVoCandidate(intake.current.fields))
+      const wait = String(f(intake.current,"Studio_Photo_Wait_Status") || "");
+      const releasePhotoWait = body.accept_saved_photo_wait === true && ["Waiting","Ready"].includes(wait);
+      const candidate = releasePhotoWait
+        ? {...intake.current,fields:{...intake.current.fields,Studio_Photo_Wait_Status:"Not Needed"}}
+        : intake.current;
+      if (!selectedVoCandidate(candidate.fields))
         throw new HttpError(409,"Release the lifecycle hold and use an unpromoted ordinary Idea with saved photos.");
       if (pending?.status==="queued") {
         if (!selectedVoIntentMatches(pending,authorization,intakeIds,recordId,profileId))
@@ -14803,11 +14808,27 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       if (!Array.isArray(existing) || existing.length > 1)
         throw new HttpError(409, "Existing Production ownership requires reconciliation.");
       const hasDraft = existing.length === 1 || arrayOrEmpty(f(intake.current, "Production Requests")).length > 0;
+      if (releasePhotoWait) {
+        if (hasDraft || pending || body.library_asset_ids.some((id,i)=>id!==intakeIds[i]))
+          throw new HttpError(409,"Photo wait or saved selection changed; reopen Manage to verify the existing Production owner.");
+        // Use the same catalog checks as ordinary admission before releasing
+        // acquisition wait. Videos/dedicated flows cannot enter this path.
+        for (const id of intakeIds) {
+          const asset=await selectedVoCanonicalRead(env,env.AIRTABLE_MEDIA_TABLE_ID||ITEM4_MEDIA_ASSET_TABLE,id);
+          const rights=String(f(asset,"Rights_Status")||"").trim().toLowerCase();
+          const links=f(asset,"Content_Profile");
+          if (!asset || asset.id!==id || f(asset,"Media_Class")!=="Image" ||
+              !Array.isArray(links) || links.length!==1 || links[0]!==profileId ||
+              !["owned","licensed","public domain","cleared"].includes(rights) ||
+              !candidateAssetIsNew(candidate.fields,asset) || ideaLibraryRejectReason(asset,{allowLowQuality:true}))
+            throw new HttpError(409,"Assigned photo "+id+" is not currently eligible. Review it in Asset Manager.");
+        }
+      }
       const priorRevision = pending?.selection_revision;
       if (hasDraft && priorRevision !== undefined &&
           !selectedVoIntentMatches({...pending,status:"queued"},authorization,intakeIds,recordId,profileId))
         throw new HttpError(409, "Existing selected-photo revision changed; reconcile the existing draft.");
-      const intent=buildSelectedVoIntent({idea:intake.current,authorization,ids:intakeIds,profileId,
+      const intent=buildSelectedVoIntent({idea:candidate,authorization,ids:intakeIds,profileId,
         id:hasDraft && priorRevision !== undefined ? priorRevision : crypto.randomUUID(),
         orderedSelection:!hasDraft || priorRevision !== undefined,now:new Date().toISOString()});
       if (hasDraft && pending?.preparation !== undefined) {
@@ -14816,7 +14837,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         selectedVoPreparationReceipts(pending,existing[0].id);
         intent.preparation = pending.preparation;
       }
-      const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent);
+      const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent,{releasePhotoWait});
       return pendingResponse(selectedVoIdeaShape(saved));
     }
     if (pendingIntentId && (pending?.id!==pendingIntentId || !selectedVoIntentMatches(pending,authorization,intakeIds,recordId,profileId) || !selectedVoCandidate(intake.current.fields)))
