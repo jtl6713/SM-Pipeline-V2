@@ -2144,3 +2144,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4273 Worker 0.10.1173-idea-prepare-4273: atomically release exact confirmed photo acquisition wait with existing selected-photo intent; no final approval or publishing.
 
 2026-12-07 UTC — Worker 0.10.1174-pastdue-fb-reel-ready: promote past-due FB Reel Ready-to-Render + CDN URL to Video Ready for FBS3; Speakeasy pulse/continue covers IG/FB Reels + TikTok ttd1-3.
+
+2026-12-07 UTC — #4278 Worker 0.10.1175-candidate-selection-4278: exact candidate media replacement, legacy acquisition wait retirement and stale generic write fence. Preserve authorization, mode, lifecycle and publisher gates; protected Worker deployment and authenticated canonical selection readback required.
