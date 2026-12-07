@@ -4675,7 +4675,7 @@ export default {
       }
 
       if (isOutputCreativeHandoffStatusRoute) {
-        return getOutputCreativeHandoffStatus(request, env, url, authorization);
+        return await getOutputCreativeHandoffStatus(request, env, url, authorization);
       }
 
       if (isOutputCreativeContinueRoute) {
@@ -4745,16 +4745,16 @@ export default {
       if (isOutputCreativeReviewRoute) {
         assertWriteRequest(request, env);
         requirePermission(authorization, "outputs_review");
-        return reviewOutputCreative(request, env, url, authorization, ctx);
+        return await reviewOutputCreative(request, env, url, authorization, ctx);
       }
 
       if (isOutputCreativeRoute) {
         if (request.method === "PATCH") {
           assertWriteRequest(request, env);
           requirePermission(authorization, "outputs_review");
-          return updateOutputCreative(request, env, url, authorization);
+          return await updateOutputCreative(request, env, url, authorization);
         }
-        return getOutputCreative(request, env, url, authorization);
+        return await getOutputCreative(request, env, url, authorization);
       }
 
       if (url.pathname.startsWith("/api/outputs/")) {
