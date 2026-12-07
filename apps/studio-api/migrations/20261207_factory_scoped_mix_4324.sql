@@ -208,7 +208,7 @@ END $$;
 -- receipt, change its renderer job or release its hold. R5 may write only
 -- a matching final artifact; the QA RPC alone releases publication hold.
 CREATE FUNCTION public.guard_scoped_mix_4324() RETURNS trigger
-LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $
+LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $fence$
 DECLARE old_marker jsonb:=OLD.error_messages->'Studio_Scoped_Mix_4324';
  new_marker jsonb:=NEW.error_messages->'Studio_Scoped_Mix_4324'; proof jsonb; k text;
 BEGIN
@@ -244,7 +244,7 @@ BEGIN
    THEN RAISE EXCEPTION 'scoped mix stale renderer artifact'; END IF;
  END IF;
  RETURN NEW;
-END $;
+END $fence$;
 CREATE TRIGGER zz_guard_scoped_mix_4324 BEFORE UPDATE ON public.platform_outputs
  FOR EACH ROW EXECUTE FUNCTION public.guard_scoped_mix_4324();
 REVOKE ALL ON FUNCTION public.guard_scoped_mix_4324() FROM PUBLIC,anon,authenticated;
