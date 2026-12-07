@@ -1005,3 +1005,43 @@ def test_reserved_highline_reuses_original_once_and_repairs_only_story_copy(monk
     history.assert_called_once()
     paid.assert_not_called()
     assert p==original
+
+
+def test_griffith_title_only_story_recovery_is_source_bound(monkeypatch):
+    # Freeze the audited future reservation in a hermetic test.
+    import datetime
+    from copy import deepcopy
+    from unittest.mock import Mock
+    real = datetime.datetime
+    class Clock(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real(2026,12,7,22,0,tzinfo=tz)
+    monkeypatch.setattr(datetime,"datetime",Clock)
+    p={"id":story.GRIFFITH_PARENT,"fields":{"Voiceover_Script":story.GRIFFITH_SOURCE}}
+    for ident,(platform,booked) in story.GRIFFITH_STORIES.items():
+        row=output(Content_Item=[p["id"]],Platform=platform,Output_Title=story.GRIFFITH_SOURCE,
+            Output_Status="In Production",Render_Status="Blocked",
+            Remotion_Error_Message=story.STORY_MISSING_SENTENCE,
+            Publish_Status="Ready to Publish",Do_Not_Publish=False,
+            Scheduled_Post_Date=booked,Composition_ID="ChicagoShiningPhotoSequence",
+            Selected_Assets_JSON=json.dumps({"target_total_frames":300,"selected_clips":[{
+                "asset_name":"Griffith-Observatory-8__9x16__fill-crop-v2.jpg",
+                "media_asset_record_id":"rec0ZRyROW5ooKmfg","source_asset_id":"578b04b2d4c64010aa"}]}),
+            Render_Clip_List_JSON=json.dumps([{"mediaAssetRecordId":"rec0ZRyROW5ooKmfg","durationFrames":300}]))
+        row["id"]=ident
+        assert story.story_text_for_output(row,p)==story.GRIFFITH_TEXT
+        assert story.story_sentence_recovery_candidate(row,p)
+        with pytest.raises(story.StoryVoiceoverError):
+            story.story_text(story.GRIFFITH_SOURCE)
+        for patch in ({"Output_Title":"Wrong city"},{"Do_Not_Publish":True},
+                      {"Review_Status":"Approved"},{"Platform_Post_ID":"existing"},
+                      {"Render_Clip_List_JSON":"[]"},{"Remotion_Job_ID":"job-existing"},
+                      {"Scheduled_Post_Date":"2026-12-09T16:50:00+00:00"}):
+            other=deepcopy(row); other["fields"].update(patch)
+            assert not story.story_sentence_recovery_candidate(other,p),patch
+        client=Mock()
+        client.get_record.side_effect=lambda table,rid: deepcopy(p if rid==p["id"] else row)
+        story.rearm_story_sentence_guard(client,row,p)
+        client.update_record.assert_called_once()
+        assert client.update_record.call_args.args[2]=={"Render_Status":"Ready for Render"}

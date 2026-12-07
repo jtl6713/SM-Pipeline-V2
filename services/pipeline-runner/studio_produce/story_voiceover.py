@@ -276,7 +276,67 @@ def gantry_story_identity(output, parent, *, now=None):
             and own.get("state") in {"generating","prepared","verified","failed"})))
 
 
+# Exact source-bound recovery of two title-only LA companion Stories.
+# Their long-form siblings and parent script are not rewritten. Ordinary
+# duration, voice provenance, sibling claim and render gates still apply.
+GRIFFITH_PARENT = "rec7gVVbhx5ky6xnX"
+GRIFFITH_SOURCE = "Griffith Observatory, Griffith Park, Los Angeles, California, USA"
+GRIFFITH_TEXT = "Visit Griffith Observatory in Griffith Park, Los Angeles."
+GRIFFITH_STORIES = {
+    "rectBRLlkmxDkFj3c": ("Instagram", "2026-12-08T16:50:00+00:00"),
+    "recqhGzajTJynqu1p": ("Facebook", "2027-01-03T11:41:00+00:00"),
+}
+
+
+def griffith_story_text(output, parent):
+    from datetime import datetime, timezone
+    platform, booked = GRIFFITH_STORIES[output["id"]]
+    exact_story_snapshot(output, GRIFFITH_PARENT)
+    manifest = parse_json_field(field(output, "Selected_Assets_JSON")) or {}
+    clips = manifest.get("selected_clips") if isinstance(manifest, dict) else None
+    actual = parse_json_field(field(output, "Render_Clip_List_JSON"))
+    try:
+        reserved = datetime.fromisoformat(field_str(output, "Scheduled_Post_Date").replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        raise StoryVoiceoverError("Griffith Story reservation unavailable")
+    if (parent.get("id") != GRIFFITH_PARENT
+            or field_str(parent, "Voiceover_Script") != GRIFFITH_SOURCE
+            or field_str(output, "Output_Title") != GRIFFITH_SOURCE
+            or field_str(output, "Platform") != platform
+            or field_str(output, "Output_Status") != "In Production"
+            or field_str(output, "Review_Status") not in {"", "Pending Review", "Review Sent"}
+            or field_str(output, "Publish_Status") not in {"", "Not Ready", "Ready to Publish"}
+            or field(output, "Do_Not_Publish") is not False
+            or field(output, "Auto_Publish_Enabled") not in (None, False)
+            or reserved != datetime.fromisoformat(booked) or reserved <= datetime.now(timezone.utc)
+            or any(field_str(output, k) for k in (
+                "Production_Approved_At", "Published_At", "Studio_Scheduled_At",
+                "YouTube_Scheduled_Publish_At", "Platform_Post_ID", "Platform_Post_URL",
+                "Platform_Media_ID", "Platform_Publish_Response", "Publish_Started_At",
+                "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At", "Publish_Locked_At",
+                "IG_Story_Container_ID", "IG_Story_Post_ID", "Remotion_Status_URL",
+                "Studio_Preview_URL", "Studio_Render_Review_Hold_ID", "Studio_Review_Hold_ID",
+                "Publish_Hold_Reason", "Replace_Transaction_ID"))
+            or field(output, "Studio_Render_Review_Hold_Active") is True
+            or any(field_str(output, k) not in {"", "0"} for k in (
+                "Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))
+            or not isinstance(clips, list) or len(clips) != 1 or not isinstance(clips[0], dict)
+            or (clips[0].get("asset_name"), clips[0].get("media_asset_record_id"),
+                clips[0].get("source_asset_id")) != (
+                    "Griffith-Observatory-8__9x16__fill-crop-v2.jpg", "rec0ZRyROW5ooKmfg", "578b04b2d4c64010aa")
+            or not isinstance(actual, list) or len(actual) != 1 or not isinstance(actual[0], dict)
+            or actual[0].get("mediaAssetRecordId") != "rec0ZRyROW5ooKmfg"
+            or str(actual[0].get("durationFrames")) != "300"
+            or str(manifest.get("target_total_frames")) != "300"
+            or field_str(output, "Render_Total_Frames") != "300"
+            or story_seconds(output) != 10.0):
+        raise StoryVoiceoverError("Griffith Story exact source or publication fence changed")
+    return GRIFFITH_TEXT
+
+
 def story_text_for_output(output, parent):
+    if output.get("id") in GRIFFITH_STORIES:
+        return griffith_story_text(output, parent)
     if output.get("id")==GANTRY_OUTPUT:
         if not gantry_story_identity(output,parent):
             raise StoryVoiceoverError("Exact Gantry Story source revision or reservation changed")
