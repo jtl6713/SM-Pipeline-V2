@@ -357,6 +357,7 @@ import {
   globalAutomaticIdeaBudget,
   autonomousIdeasForOutputDeficit,
   autonomousDailyIdeaBudget,
+  loadVerifiedAutonomousCityScores,
   AUTONOMOUS_LIBRARY_SCAN_CAP,
   AUTONOMOUS_HOUR_ASSET_DRAIN,
   AUTONOMOUS_OPEN_IDEAS_CAP,
@@ -16451,24 +16452,16 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     });
     return { terminal: true, created_count: 0, last: saved, result: saved };
   }
-  // Target 1,000 per city; require verified Supabase Home inventory, failing closed on stale/incomplete data.
-  const refillMeta = await studioLoadAutonomousRefillScores(env, profiles, {
-    target: AUTONOMOUS_SCHEDULED_TARGET,
-  });
-  const verifiedScores = refillMeta?.scores || {};
-  const complete = (refillMeta?.source === "durable_summary"
-    || refillMeta?.source === "snapshot" || refillMeta?.source === "live")
-    && profiles.every((profile) => verifiedScores[profile.id]?.ready_inventory_verified === true);
-  if (!complete) {
-    console.warn("Hourly per-profile ready inventory is unavailable; creating nothing");
+  const {scores: verifiedScores, unavailable} = await loadVerifiedAutonomousCityScores(
+    (rows, opts) => studioLoadAutonomousRefillScores(env, rows, opts), profiles, AUTONOMOUS_SCHEDULED_TARGET);
+  profiles = profiles.filter(p => verifiedScores[p.id]);
+  if (unavailable.length) console.warn("Hourly inventory unavailable", unavailable);
+  if (!profiles.length) {
     const saved = await studioSaveAutonomousLastRun(env, {
-      status: "skipped", skipped: "global_inventory_unavailable",
-      skip_reason: "global_inventory_unavailable", slot,
-      chicago_date: chicago.date, chicago_hour: chicago.hour,
-      scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-      refill_source: refillMeta?.source || "missing",
+      status: "failed", skip_reason: "global_inventory_unavailable", slot,
+      chicago_date: chicago.date, chicago_hour: chicago.hour, unavailable,
     });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
+    return {terminal:false, created_count:0, last:saved, result:saved};
   }
   const globalInventory = {
     target: AUTONOMOUS_SCHEDULED_TARGET,
@@ -16478,71 +16471,39 @@ export async function fillAutonomousScheduledHour(env, authorization, {
   };
   if (globalInventory.remaining_ideas <= 0) {
     const saved = await studioSaveAutonomousLastRun(env, {
-      status: "skipped", skipped: "global_idea_target_met",
-      skip_reason: "global_idea_target_met", slot,
-      chicago_date: chicago.date, chicago_hour: chicago.hour,
+      status: unavailable.length ? "failed" : "skipped",
+      skip_reason: unavailable.length ? "profile_inventory_unavailable" : "global_idea_target_met",
+      unavailable, slot, chicago_date: chicago.date, chicago_hour: chicago.hour,
       global_pipeline_load: globalInventory.load,
       per_profile_target: globalInventory.target,
     });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
+    return { terminal: unavailable.length === 0, created_count: 0, last: saved, result: saved };
   }
-  // Bound creation by summed city deficits, never a shared inventory ceiling.
-  const loadedScores = refillMeta?.scores || {};
-  const scoreCount = Object.keys(loadedScores).length;
-  let refillScores = null;
-  if (!scoreCount || refillMeta?.source === "error" || refillMeta?.source === "empty") {
-    console.warn("autonomous refill scores unavailable; harvesting without target gate", refillMeta?.source || "missing");
-  } else {
-    refillScores = loadedScores;
-  }
-  const needing = refillScores ? autonomousProfilesNeedingRefill(profiles, refillScores) : (profiles || []);
-  if (refillScores && !needing.length) {
-    const bands = Object.values(refillScores).map((row) => row?.band);
-    const skipReason = bands.length && bands.every((band) => band === "skip")
-      ? "scheduled_over_1009"
-      : "scheduled_target_met";
-    if (sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
-      return { terminal: true, created_count: 0, last, result: last };
-    }
-    const saved = await studioSaveAutonomousLastRun(env, {
-      skipped: skipReason,
-      chicago_date: chicago.date,
-      chicago_hour: chicago.hour,
-      slot,
-      status: "skipped",
-      skip_reason: skipReason,
-      scheduled_target: globalInventory.target,
-      scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
-      ideas_per_hour: AUTONOMOUS_IDEAS_PER_HOUR,
-      refill: Object.values(refillScores),
-      refill_source: refillMeta?.source || null,
-    });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
-  }
-  const open = refillScores
-    ? autonomousRefillProfilesStillOpen(profiles, refillScores, last, slot)
-    : (profiles || []).filter((row) => autonomousProfileHourOpen(last, slot, row?.id));
+  const refillScores = verifiedScores;
+  const needing = autonomousProfilesNeedingRefill(profiles, refillScores);
+  const open = autonomousRefillProfilesStillOpen(profiles, refillScores, last, slot);
   if (!open.length) {
     const exhausted = needing.length > 0 && needing.every((row) => sameSlot && last?.hour_profile_skip?.[row.id]);
     const skipReason = exhausted ? "no_distinct_subject" : "hour_quota_met";
-    if (sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
+    if (!unavailable.length && sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
       return { terminal: true, created_count: 0, last, result: last };
     }
     const saved = await studioSaveAutonomousLastRun(env, {
-      skipped: skipReason,
+      unavailable,
+      skipped: unavailable.length ? null : skipReason,
       chicago_date: chicago.date,
       chicago_hour: chicago.hour,
       slot,
-      status: "skipped",
-      skip_reason: skipReason,
+      status: unavailable.length ? "failed" : "skipped",
+      skip_reason: unavailable.length ? "profile_inventory_unavailable" : skipReason,
       scheduled_target: globalInventory.target,
       ideas_per_hour: AUTONOMOUS_IDEAS_PER_HOUR,
-      hour_complete: skipReason === "hour_quota_met",
+      hour_complete: !unavailable.length && skipReason === "hour_quota_met",
       ideas_by_profile: sameSlot ? (last?.ideas_by_profile || {}) : {},
       hour_profile_skip: sameSlot ? (last?.hour_profile_skip || {}) : {},
       refill: refillScores ? Object.values(refillScores) : null,
     });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
+    return { terminal: unavailable.length === 0, created_count: 0, last: saved, result: saved };
   }
   const picked = pickAutonomousRefillProfile(open, refillScores) || open[0];
   const order = autonomousProfileHarvestOrder(open, picked?.id, refillScores);
@@ -16574,15 +16535,16 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     createdCount += outcome.created_count || 0;
     if (outcome.stop || autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0) break;
   }
-  const stillOpen = refillScores
-    ? autonomousRefillProfilesStillOpen(profiles, refillScores, workingLast, slot)
-    : (profiles || []).filter((row) => autonomousProfileHourOpen(workingLast, slot, row?.id));
-  // Cap may leave per-city hour quotas open; still treat the hour as done so
-  // the scheduled-target refill cannot keep minting past 50 open ideas.
+  if (unavailable.length) workingLast = await studioSaveAutonomousLastRun(env, {
+    ...workingLast, status: createdCount ? "producing" : "failed",
+    skip_reason: "profile_inventory_unavailable", unavailable, hour_complete: false,
+  });
+  const stillOpen = autonomousRefillProfilesStillOpen(profiles, refillScores, workingLast, slot);
+  // Preserve the global open-Idea cap.
   const cappedOut = (openIdeasRoom > 0 && autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0)
     || createdCount >= globalInventory.remaining_ideas;
   return {
-    terminal: stillOpen.length === 0 || cappedOut,
+    terminal: unavailable.length === 0 && (stillOpen.length === 0 || cappedOut),
     created_count: createdCount,
     last: workingLast,
     result: workingLast,
@@ -17272,8 +17234,7 @@ export async function executeStudioDailyIdeas(env, ctx, options = {}) {
   const lastDaily = await studioSettingsByName(env, STUDIO_I1_LAST_DAILY_SETTING);
   const lastDate = String(f(lastDaily, "Setting_Value") || "").trim();
   if (!options.force && options.scheduled) {
-    const cron = String(options.cron || "");
-    const inWindow = chicago.hour === 1 || cron === "0 6 * * *";
+    const inWindow = chicago.hour === 1;
     if (!inWindow) return { skipped: "outside_chicago_1am_window", chicago_date: chicago.date, chicago_hour: chicago.hour };
     if (lastDate === chicago.date) return { skipped: "already_ran_today", chicago_date: chicago.date };
   }
@@ -17285,32 +17246,11 @@ export async function executeStudioDailyIdeas(env, ctx, options = {}) {
     return { skipped: "no_enabled_profiles", chicago_date: chicago.date, profiles: [] };
   }
 
-  // Nightly I1 and hourly idea refill use the same 1,000-per-city target.
-  // A surplus in Chicago cannot suppress an eligible deficit in Miami.
-  // Missing/stale canonical ready inventory blocks unattended generation.
   let refillScores = null;
+  let unavailable = [];
   if (options.scheduled) {
-    const refill = await studioLoadAutonomousRefillScores(env, profiles, {
-      target: AUTONOMOUS_SCHEDULED_TARGET,
-    });
-    const scores = refill?.scores || {};
-    if (!["durable_summary", "snapshot", "live"].includes(refill?.source)
-      || profiles.some((profile) => scores[profile.id]?.ready_inventory_verified !== true)) {
-      console.warn("Overnight per-profile ready inventory unavailable; generation blocked");
-      return {
-        started: false, skipped: "global_inventory_unavailable",
-        chicago_date: chicago.date, runs: [],
-        errors: ["Authoritative 1,000-per-city ready inventory unavailable"],
-      };
-    }
-    refillScores = scores;
-    if (!profiles.some((profile) => scores[profile.id].needed)) {
-      await studioUpsertSetting(env, STUDIO_I1_LAST_DAILY_SETTING, chicago.date,
-        "Overnight I1 skipped: each profile has at least 1,000 approved ready outputs")
-        .catch((error) => console.warn("Daily target stamp unavailable", error));
-      return { started: false, skipped: "global_idea_target_met", chicago_date: chicago.date,
-        runs: [], per_profile_target: AUTONOMOUS_SCHEDULED_TARGET };
-    }
+    ({scores:refillScores, unavailable} = await loadVerifiedAutonomousCityScores(
+      (rows, opts) => studioLoadAutonomousRefillScores(env, rows, opts), profiles, AUTONOMOUS_SCHEDULED_TARGET));
   }
 
   let authorization = options.authorization;
@@ -17322,6 +17262,10 @@ export async function executeStudioDailyIdeas(env, ctx, options = {}) {
   const skipped = [];
   const errors = [];
   for (const profile of profiles) {
+    if (unavailable.includes(profile.id)) {
+      errors.push({profile_id:profile.id,error:"Authoritative ready inventory unavailable"});
+      continue;
+    }
     const requested = Math.max(1, Math.min(10, Number(profile.daily_idea_limit) || 5));
     const count = options.scheduled
       ? autonomousDailyIdeaBudget(refillScores?.[profile.id], requested, AUTONOMOUS_SCHEDULED_TARGET)

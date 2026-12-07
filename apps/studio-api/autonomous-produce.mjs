@@ -1476,3 +1476,26 @@ Otherwise return:
   "media_asset_ids": ["rec..."]
 }`;
 }
+
+// A missing city's inventory cannot authorize creation for that city, or
+// suppress a verified deficit elsewhere. Retry only missing lanes once.
+export async function loadVerifiedAutonomousCityScores(load, profiles, target) {
+  const accepted = new Set(["durable_summary", "snapshot", "live"]);
+  const read = async (rows, options) => {
+    try { return await load(rows, {target, ...options}); }
+    catch { return {source:"error", scores:{}}; }
+  };
+  const verified = (result, id) => accepted.has(result?.source) &&
+    result?.scores?.[id]?.ready_inventory_verified === true;
+  const first = await read(profiles, {});
+  const scores = {};
+  const unavailable = [];
+  for (const profile of profiles) {
+    const id = profile.id;
+    const result = verified(first,id) ? first :
+      await read([profile], {refresh:true, requireLive:true});
+    if (verified(result,id)) scores[id] = result.scores[id];
+    else unavailable.push(id);
+  }
+  return {scores, unavailable};
+}
