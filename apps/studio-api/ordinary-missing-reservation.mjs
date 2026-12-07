@@ -20,6 +20,7 @@ import {
   CALENDAR_PAST_DUE_LOOKBACK_MS,
   CALENDAR_PAST_DUE_IMMEDIATE_OFFSET_MS,
   calendarPastDueMaeEvidence,
+  finishedVideoPublishNow,
 } from "./calendar-past-due-mae.mjs";
 import { recordMaeCapacityExhaustion } from "./mae-capacity-signal.mjs";
 
@@ -27,6 +28,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
 const RECORD = /^rec[A-Za-z0-9]{14}$/;
 
 export function ordinaryMissingReservationEligible(entry, lane, nowMs = Date.now()) {
+  if (finishedVideoPublishNow(entry)) return { ok: false, reason: "finished_publish_now_never_future_mae" };
   const gate = freshVideoEntryGate(entry, nowMs);
   if (!gate.ok || gate.ordinaryVideo !== true) return { ok: false, reason: "not_ordinary_first_send" };
   const row = entry?.row;
@@ -171,6 +173,14 @@ export function scheduleMissClass(entry, nowMs = Date.now()) {
     return { ok: false, reason: "identity_unverified" };
   const due = Date.parse(String(row.scheduled_post_date));
   if (!Number.isFinite(nowMs) || due > nowMs) return { ok: false, reason: "not_due" };
+  // Explicit finished-video immediate intent takes priority over every future
+  // MAE fallback. Only the existing no-remote, healthy calendar proof can rearm.
+  if (finishedVideoPublishNow(entry)) {
+    const proof = calendarPastDueMaeEvidence(entry, nowMs);
+    return proof?.immediate_publish === true
+      ? { ok: true, kind: "calendar_past_due_allowlist", due, approval: proof }
+      : { ok: false, reason: "finished_publish_now_preserve_native_lifecycle" };
+  }
   // Owner-directed exact allowlists run before the generic hold/provider gate so
   // released Metromover authority text, Publishing-stuck Little Havana, the
   // Chicago overdue-rescue skip batch, and exact rate-limit webhook-FAILED
@@ -384,7 +394,9 @@ async function alignCalendarPastDueAlreadyCommitted(env, entry, {
     && prior.output_record_id === row.airtable_record_id;
   const factoryAligned = !(priorFactory && typeof priorFactory === "object")
     || Date.parse(String(priorFactory.scheduled_for || "")) === dueMs;
-  if (receiptAligned && factoryAligned && !soft) return { ok: true, writes: 0 };
+  const immediateFinished = finishedVideoPublishNow(entry);
+  const statusAligned = !immediateFinished || row.publish_status === "Ready to Publish";
+  if (receiptAligned && factoryAligned && !soft && statusAligned) return { ok: true, writes: 0 };
 
   const bag = {
     ...bagOf(entry),
@@ -437,7 +449,7 @@ async function alignCalendarPastDueAlreadyCommitted(env, entry, {
       Publish_Locked_At: "",
     } : {}),
   };
-  const galleryImmediate = GALLERY_TYPES.has(String(row.platform_output_type || ""));
+  const galleryImmediate = GALLERY_TYPES.has(String(row.platform_output_type || "")) || immediateFinished;
   const body = {
     updated_at: new Date().toISOString(),
     error_messages: bag,
@@ -515,6 +527,10 @@ async function bookNextSlot(env, entry, lane, {
     || proof.kind === "la_miami_allowlisted" || proof.kind === "calendar_allowlisted")
     && proof.reset_publish_status === true;
   const immediatePublish = proof.immediate_publish === true || receipt.immediate_publish === true;
+  const immediateFinished = finishedVideoPublishNow(entry);
+  if (immediateFinished && (!immediatePublish || proof.kind !== "calendar_allowlisted")) {
+    return { ok: false, reason: "finished_publish_now_never_future_mae", provider_calls: 0, writes: 0 };
+  }
   const planHorizonDays = Number.isInteger(proof.horizonDays) && proof.horizonDays > 0
     ? proof.horizonDays
     : (proof.kind === "calendar_allowlisted" || proof.kind === "la_miami_allowlisted"
@@ -710,7 +726,7 @@ async function bookNextSlot(env, entry, lane, {
         // Galleries enter AP0C/FB0 on Ready to Publish. Resetting Past Due
         // carousels to Ready to Schedule left Home tips forever unpulsed
         // (Chicago 1076). Immediate calendar MAE arms the publish lane.
-        const galleryImmediate = immediatePublish && GALLERY_TYPES.has(String(row.platform_output_type || ""));
+        const galleryImmediate = immediatePublish && (GALLERY_TYPES.has(String(row.platform_output_type || "")) || immediateFinished);
         const resetStatusValue = galleryImmediate ? "Ready to Publish" : "Ready to Schedule";
         const body = {
           scheduled_post_date: plan.selectedIso,
@@ -840,7 +856,7 @@ async function bookNextSlot(env, entry, lane, {
             if (!savedFactory || Date.parse(savedFactory.scheduled_for) !== Date.parse(plan.selectedIso))
               throw new Error("schedule_miss_readback_receipt");
           }
-          const expectStatus = (immediatePublish && GALLERY_TYPES.has(String(row.platform_output_type || "")))
+          const expectStatus = (immediatePublish && (GALLERY_TYPES.has(String(row.platform_output_type || "")) || immediateFinished))
             ? "Ready to Publish" : "Ready to Schedule";
           if (resetPublishStatus && source.publish_status !== expectStatus)
             throw new Error("schedule_miss_publish_status");
