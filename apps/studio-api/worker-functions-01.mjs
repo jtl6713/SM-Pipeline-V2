@@ -11680,8 +11680,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   let releasable = outputs;
   if (publishMode === "immediate") {
     releasable = outputs.filter(row => !verifiedPublished(row));
-    // Only the fully approved, batch-released group may reach the publisher.
-    // A partial release is quarantined for review rather than releasing peers.
+    // Unexplained arms fail closed; only an attributable prior release may resume.
     const committed = (row) => String(f(row, "Review_Status") || "").trim() === "Approved"
       && ["Approved for Publishing", "Published"].includes(String(f(row, "Output_Status") || "").trim());
     const source = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
@@ -11700,7 +11699,9 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     // A partial release must not strand all other siblings indefinitely, nor
     // reset or re-arm a provider attempt. Only the exact group's own durable
     // approval provenance is accepted for partial continuation.
-    const armed = releasable.filter(row => committed(row) && f(row, "Auto_Publish_Enabled") === true);
+    const armed = releasable.filter(row => f(row, "Auto_Publish_Enabled") === true);
+    if (armed.some(row => !committed(row))) return { waiting: "publish_now_preflight",
+      reason: "partial_group_release", production_request_id: requestId, armed_count: armed.length };
     const ownedArmed = row => {
       const notes = String(f(row, "Review_Notes") || "");
       const status = String(f(row, "Publish_Status") || "").trim();
@@ -11917,6 +11918,13 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       ...(immediate ? { scheduled_post_date: "immediate", publish_now: true } : (iso ? { scheduled_post_date: iso } : {})),
       timezone: timeZone,
     }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false, deferPublishUntilGroupRelease: true } : {}) });
+    if (immediate) {
+      const staged = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id);
+      if (staged?.id !== row.id || f(staged, "Review_Status") !== "Approved"
+          || f(staged, "Output_Status") !== "Approved for Publishing" || f(staged, "Auto_Publish_Enabled") !== false)
+        return { waiting: "publish_now_preflight", reason: "staged_approval_readback_mismatch",
+          production_request_id: requestId, output_id: row.id };
+    }
     const bookedRaw = String(f(updated, "Scheduled_Post_Date") || iso || "").trim();
     const booked = studioScheduleMs(bookedRaw) ?? Date.parse(bookedRaw);
     if (Number.isFinite(booked) && !isStory) {

@@ -592,6 +592,7 @@ test("4208 C2351 partial release preserves existing TikTok owner and stages rema
   Object.assign(yt.fields,{Output_Status:"Published",Publish_Status:"Published",Published_At:"2026-12-07T00:08:14Z",Platform_Post_URL:"https://www.youtube.com/watch?v=existing"});
   Object.assign(tt.fields,{Output_Status:"Approved for Publishing",Review_Status:"Approved",Auto_Publish_Enabled:true,Review_Notes:"Completed Video — all-outputs Publish Now\\n\\nStudio Pipeline approved for publishing at 2026-12-07T00:09:01Z.",Publish_Attempt_Count:1,TikTok_Draft_Status:"Ready for Delivery"});
   const untouched=JSON.stringify([yt,tt]),stages=[],writes=[],markers=[];
+  let loseApprovalReadback=false;
   const ctx={PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
     airtableFetch:async(_e,table,id,options)=>{
       if(table==="req")return req;
@@ -612,13 +613,23 @@ test("4208 C2351 partial release preserves existing TikTok owner and stages rema
     approveOutputRecordForPublishing:async(_e,row,_n,stamp,_p,opts)=>{
       assert.notEqual(row,tt);assert.notEqual(row,yt);assert.equal(opts.deferPublishUntilGroupRelease,true);
       assert.equal(stages.length,4,"every remaining member staged before reservation");
+      if(loseApprovalReadback) return {...row,fields:{...row.fields,Review_Status:"Approved"}};
       Object.assign(row.fields,{Review_Status:"Approved",Output_Status:"Approved for Publishing",Auto_Publish_Enabled:false,Publish_Status:"Ready to Publish",Scheduled_Post_Date:stamp});return row;
     },
     airtableBatchUpdate:async(_e,_t,batch)=>{writes.push(...batch);return batch;},
     item4UpdateRequestState:async(_e,_id,fields)=>markers.push(fields)};
   vm.runInNewContext(source.slice(start,end).replace(/^export /,""),ctx);
   const run=()=>ctx.azAutoApproveIfReady({AIRTABLE_OUTPUT_TABLE_ID:"out"},req.id,{skipCover:true,skipFinals:true});
+  const unexpected=rows.find(r=>r!==yt&&r!==tt);
+  unexpected.fields.Auto_Publish_Enabled=true;
+  assert.equal((await run()).reason,"partial_group_release");
+  assert.equal(stages.length,0);assert.equal(writes.length,0);
+  delete unexpected.fields.Auto_Publish_Enabled;
   for(let i=0;i<4;i++){const res=await run();assert.equal(res.staged_count,1);assert.equal(writes.length,0);}
+  loseApprovalReadback=true;
+  assert.equal((await run()).reason,"staged_approval_readback_mismatch");
+  assert.equal(writes.length,0);assert.equal(markers.length,0);
+  loseApprovalReadback=false;
   for(let i=0;i<4;i++){const res=await run();assert.equal(res.approved_count,1);assert.equal(writes.length,0);}
   const done=await run();assert.equal(done.released_count,4);assert.equal(new Set(stages).size,4);
   assert.equal(writes.length,4);assert.ok(writes.every(x=>x.id!==tt.id&&x.id!==yt.id&&x.fields.Auto_Publish_Enabled===true&&!("Scheduled_Post_Date" in x.fields)));
