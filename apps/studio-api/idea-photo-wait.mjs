@@ -614,6 +614,23 @@ export function parseIdeaNotedMediaIds(notes) {
   return [...new Set(match[1].split(/[,\s]+/).map((value) => String(value || "").trim()).filter((id) => /^rec[A-Za-z0-9]+$/.test(id)))];
 }
 
+// A scoped candidate selection owns the pre-production media set, including
+// an explicit empty set. Reject stale legacy matching/configuration snapshots
+// before they can overwrite it, even if they read the Idea before selection.
+export function assertCandidateSelectionWrite(prior = {}, fields = {}) {
+  if (prior.Studio_Candidate_Manual_Selection !== true) return;
+  const linked = value => Array.isArray(value) ? value.length > 0 : Boolean(value);
+  if (linked(prior["Production Requests"]) || linked(prior["Production_Request"]) ||
+      linked(prior["Content Items"]) || prior.Promoted_Content_Record_ID) return;
+  const chosen = Array.isArray(prior.Studio_Matched_Media_Assets) ? prior.Studio_Matched_Media_Assets : [];
+  const equal = value => Array.isArray(value) && JSON.stringify(value) === JSON.stringify(chosen);
+  if ((Object.hasOwn(fields,"Studio_Matched_Media_Assets") && !equal(fields.Studio_Matched_Media_Assets)) ||
+      (Object.hasOwn(fields,"Production_Config_Notes") && !equal(parseIdeaNotedMediaIds(fields.Production_Config_Notes))) ||
+      ["Waiting","Ready"].includes(fields.Studio_Photo_Wait_Status) ||
+      (Object.hasOwn(fields,"Studio_Photo_Match_JSON") && fields.Studio_Photo_Match_JSON != null))
+    throw new Error("Explicit Idea media selection is authoritative; reload or use the candidate media selection action.");
+}
+
 export function ideaLibraryAssetIdsFromPayload(payload) {
   if (!payload || !Object.prototype.hasOwnProperty.call(payload, "library_asset_ids")) return null;
   const raw = Array.isArray(payload.library_asset_ids) ? payload.library_asset_ids : [];

@@ -1,5 +1,6 @@
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import { newCandidatePhotoWatch } from "./candidate-photo-watch-default.mjs";
+import { assertCandidateSelectionWrite } from "./idea-photo-wait.mjs";
 /**
  * Phase 3–4: Studio list reads from Supabase.
  * Airtable remains write SoR. Default source is airtable until
@@ -10898,7 +10899,11 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
     if (capturing && (!Array.isArray(existingRows) || existing)) throw new Error("New Idea mode identity is not unique");
     if (!Array.isArray(existingRows) || existingRows.length > 1) throw new Error("Idea identity/watch inventory unavailable");
     const prior = isPlainObject(existing?.payload) ? existing.payload : {};
+    assertCandidateSelectionWrite(prior,fields);
     const payload = { ...prior, ...fields };
+    // Only the exact candidate selection CAS may establish this authority.
+    delete payload.Studio_Candidate_Manual_Selection;
+    if (prior.Studio_Candidate_Manual_Selection === true) payload.Studio_Candidate_Manual_Selection = true;
     // The Vibe replay receipt is immutable and never supplied by generic writers.
     delete payload.Studio_Vibe_Intake_Receipt;
     if(Object.hasOwn(prior,"Studio_Vibe_Intake_Receipt"))payload.Studio_Vibe_Intake_Receipt=prior.Studio_Vibe_Intake_Receipt;
