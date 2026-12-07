@@ -106,7 +106,13 @@ test("Pipeline group headers include linked Content ID and title", () => {
   assert.match(app, /let pipelineContentRecords = \[\]/);
   assert.match(app, /function pipelineContentRecordForGroup/);
   assert.match(app, /Content \${contentNumber}/);
-  assert.match(app, /api\("\/api\/content\?limit=100"\)/);
+  const label = app.slice(app.indexOf("function pipelineContentGroupLabel("), app.indexOf("function pipelineContentGroupRecords("));
+  assert.match(label, /content\?\.content_id \?\? first\.content_number/);
+  assert.match(label, /content\?\.title \|\| first\.content_title \|\| first\.output_title/);
+  assert.match(app, /api\(pipelineContentPageApiPath\(\)/);
+  assert.match(app, /Array\.isArray\(outputsResult\.content_groups\)/);
+  assert.match(app, /pipelineContentRecords = contentRecords/);
+  assert.doesNotMatch(app, /api\("\/api\/content\?limit=100"\)/);
 });
 
 test("Pipeline archives fully published content items at the bottom", () => {
