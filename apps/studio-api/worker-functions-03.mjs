@@ -49,7 +49,7 @@ import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe } from "./submitted-approval-recovery.mjs";
 import {
   studioReadSource,
   studioPipelineReadSource,
@@ -10486,7 +10486,7 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
     if (attemptedSubmitted) break; // one verified fanout attempt per cron tick
     if (guardedSelectedPhotoOnly && (windowsOutageRetiredRequest(pendingRequest.id)
       || !selectedPhotoReviewFanout(f(pendingRequest,"Production_Notes"),f(pendingRequest,"Request_Status")))) continue;
-    let leaseIdeaId = null, leaseToken = null, leaseHeartbeat = null;
+    let leaseIdeaId = null, leaseToken = null, leaseHeartbeat = null, recoveryProbe = false;
     const age = submittedApprovalAge(f(pendingRequest, "Submitted_At"));
     // Missing Submitted_At is common in Supabase-origin autonomous requests.
     // Do not silently discard them: the separate two-way I4 ownership proof
@@ -10546,15 +10546,12 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
       if (guardedSelectedPhotoOnly) {
         leaseIdeaId = idea.id;
         leaseToken = crypto.randomUUID();
-        const admission = await runnerWorkerLease(env, "claim", leaseIdeaId, leaseToken);
-        if (!admission.admitted || admission.recovery_probe === true) {
-          // Do not turn a denied lease into a fanout attempt or weaken the
-          // broker. Persist the existing bounded diagnostic so an otherwise
-          // silent capacity/circuit/transport denial is observable and fair.
+        const admission = await runnerWorkerLease(env, "claim_selected_photo_fanout", leaseIdeaId, leaseToken);
+        if (!admission.admitted) {
           attemptedSubmitted = true;
-          throw new Error("guarded selected-photo admission withheld: " +
-            (admission.recovery_probe === true ? "recovery_probe_not_authorized" : (admission.reason || "broker_receipt_invalid")));
+          throw new Error("guarded selected-photo admission withheld: " + (admission.reason || "broker_receipt_invalid"));
         }
+        recoveryProbe = admission.recovery_probe === true;
         leaseHeartbeat = startRunnerWorkerLeaseHeartbeat(env, leaseIdeaId, leaseToken);
       }
       // Re-read immediately before any mutation to ensure a concurrent
@@ -10609,6 +10606,16 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         leaseHeartbeat.assertOwned();
         if (!(await runnerWorkerLease(env,"renew",leaseIdeaId,leaseToken)).admitted)
           throw new Error("Guarded selected-photo shared production lease lost");
+        if (recoveryProbe) {
+          await commitGuardedFanoutProbe({request:nativeRequest,idea:nativeIdeas[0],parent:nativeParents[0],
+            token:leaseToken,rest:(path,options)=>supabaseRest(env,path,options)});
+          leaseHeartbeat.assertOwned();
+          const confirmed=await runnerWorkerLease(env,"confirm_selected_photo_fanout",leaseIdeaId,leaseToken);
+          if (!confirmed.admitted || confirmed.recovery_probe === true)
+            throw new Error("Guarded selected-photo recovery probe unconfirmed");
+          if (!(await runnerWorkerLease(env,"renew",leaseIdeaId,leaseToken)).admitted)
+            throw new Error("Guarded selected-photo lease lost after probe");
+        }
       }
       // The legacy-shaped readback can omit both reciprocal link arrays even
       // when Supabase already has the exact, durable ownership pair. Do not
