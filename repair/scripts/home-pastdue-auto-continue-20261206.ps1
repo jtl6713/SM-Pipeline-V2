@@ -26,33 +26,40 @@ function Pulse($s,$id){
  $b=if(Test-Path $resp){[string](Get-Content $resp -Raw)}else{''}
  @{stage=$s;http=[int]$c;status=([regex]::Match($b,'"status"\s*:\s*"([^"]+)"')).Groups[1].Value;reason=([regex]::Match($b,'"reason"\s*:\s*"([^"]+)"')).Groups[1].Value}
 }
+function Car($id){(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=ig_carousel_status,error_messages&limit=1'))[0]}
 $out=New-Object System.Collections.Generic.List[object];$due=(Get-Date).ToUniversalTime().ToString('o')
-# Stamp past-due YT shorts that already have a video id
 $yt=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&published_at=is.null&platform_output_type=eq.YouTube%20Short&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Publishing,Ready%20to%20Publish,Ready%20to%20Schedule)&order=scheduled_post_date.asc&limit=6&select=output_number,airtable_record_id,error_messages'))
 foreach($row in $yt){
- $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$bag=Bag $row;$ytid=[string]$bag.YouTube_Video_ID
+ $id=[string]$row.airtable_record_id;$n=[int]$row.output_number;$bag=Bag $row
+ $ytid=[string]$bag.YouTube_Video_ID;if($ytid -notmatch '^[A-Za-z0-9_-]{6,}$'){$ytid=[string]$bag.Platform_Post_ID}
  if($ytid -notmatch '^[A-Za-z0-9_-]{6,}$'){continue}
  $bag.Platform_Post_ID=$ytid;$bag.Platform_Post_URL=('https://youtube.com/shorts/'+$ytid)
  $bag.Publish_Error_Stage='';$bag.Publish_Error_Message='';$bag.Studio_Publish_Dispatch_Note='home-pd-cont:yt-id-present'
  $now=(Get-Date).ToUniversalTime().ToString('o')
  try{PatchJson $id @{publish_status='Published';output_status='Published';published_at=$now;platform_post_url=$bag.Platform_Post_URL;auto_publish_enabled=$false;updated_at=$now;error_messages=$bag};[void]$out.Add(@{n=$n;action='yt_stamp';ytid=$ytid})}catch{[void]$out.Add(@{n=$n;err=[string]$_.Exception.Message})}
 }
-# Continue past-due IG carousels through AP2C-AP4C
-$cars=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&published_at=is.null&platform_output_type=eq.Instagram%20Carousel&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=2&select=output_number,airtable_record_id,ig_carousel_status,error_messages'))
+$cars=@(SupaGet ('/rest/v1/platform_outputs?test_run_id=is.null&do_not_publish=eq.false&published_at=is.null&platform_output_type=eq.Instagram%20Carousel&scheduled_post_date=lt.'+[uri]::EscapeDataString($due)+'&publish_status=in.(Ready%20to%20Publish,Publishing)&order=scheduled_post_date.asc&limit=2&select=output_number,airtable_record_id,ig_carousel_status,selected_assets,error_messages'))
 foreach($row in $cars){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number
- $st=[string]$row.ig_carousel_status;if(-not $st){$st=[string](Bag $row).IG_Carousel_Status}
  try{
-  if($st -eq 'Children Ready'){$bag=Bag $row;$bag.IG_Carousel_Status='Parent Processing';PatchJson $id @{ig_carousel_status='Parent Processing';updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag};$st='Parent Processing'}
-  if($st -ne 'Published'){
-   [void]$out.Add(@{n=$n;p2=(Pulse 'ap2c' $id)});Start-Sleep 6
-   $row=(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=ig_carousel_status,error_messages&limit=1'))[0]
-   $st=[string]$row.ig_carousel_status
-   if($st -eq 'Children Ready'){$bag=Bag $row;$bag.IG_Carousel_Status='Parent Processing';PatchJson $id @{ig_carousel_status='Parent Processing';updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}}
-   [void]$out.Add(@{n=$n;p3=(Pulse 'ap3c' $id)});Start-Sleep 2;[void]$out.Add(@{n=$n;p3p=(Pulse 'ap3p' $id)});Start-Sleep 3;[void]$out.Add(@{n=$n;p4=(Pulse 'ap4c' $id)})
+  $sa=$row.selected_assets;$clips=@();if($sa -and $sa.selected_clips){$clips=@($sa.selected_clips)}
+  $err=[string](Bag $row).IG_Carousel_Error_Message
+  if($clips.Count -ge 2 -and $err -match 'native_ig_gallery_manifest_incomplete'){
+   $fb=[pscustomobject]@{authority='home-pd-legacy-lettered-fallback';source='pastdue-auto-continue';version=1}
+   $bag=Bag $row;$bag.Selected_Assets_JSON=(($fb|ConvertTo-Json -Compress)|Out-String).Trim()
+   $bag.IG_Carousel_Error_Message='';$bag.IG_Carousel_Error_Stage='';$bag.Publish_Error_Message='';$bag.Publish_Error_Stage=''
+   $bag.Studio_Publish_Dispatch_Note='home-pd-cont:legacy-fallthrough';$bag.Publish_Method='Automated';$bag.Publish_Attempt_Count=0
+   PatchJson $id @{selected_assets=$fb;ig_carousel_status='Assets Ready';publish_status='Ready to Publish';auto_publish_enabled=$true;publish_method='Automated';publish_retry_eligible=$true;do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag}
+   [void]$out.Add(@{n=$n;action='legacy_fallthrough'});[void]$out.Add((Pulse 'ap0c' $id));Start-Sleep 4;[void]$out.Add((Pulse 'ap1c' $id));Start-Sleep 6
   }
-  $after=(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=publish_status,published_at,ig_carousel_status,error_messages&limit=1'))[0]
-  [void]$out.Add(@{n=$n;after=@{ps=$after.publish_status;pub=$after.published_at;car=$after.ig_carousel_status;post=[string]$after.error_messages.Platform_Post_ID}})
+  $st=[string](Car $id).ig_carousel_status
+  if($st -eq 'Children Processing' -or $st -eq 'Creating Children'){[void]$out.Add(@{n=$n;p2=(Pulse 'ap2c' $id)});Start-Sleep 8;$st=[string](Car $id).ig_carousel_status}
+  if($st -eq 'Children Ready'){[void]$out.Add(@{n=$n;p3=(Pulse 'ap3c' $id)});Start-Sleep 3;$st=[string](Car $id).ig_carousel_status}
+  if($st -eq 'Parent Processing'){[void]$out.Add(@{n=$n;p3p=(Pulse 'ap3p' $id)});Start-Sleep 4;$st=[string](Car $id).ig_carousel_status}
+  if($st -eq 'Parent Ready'){[void]$out.Add(@{n=$n;p4=(Pulse 'ap4c' $id)});Start-Sleep 3;$st=[string](Car $id).ig_carousel_status}
+  if($st -eq 'Publishing'){[void]$out.Add(@{n=$n;p5=(Pulse 'ap5c' $id)})}
+  $after=(SupaGet ('/rest/v1/platform_outputs?airtable_record_id=eq.'+$id+'&select=publish_status,published_at,ig_carousel_status,platform_post_url,error_messages&limit=1'))[0]
+  [void]$out.Add(@{n=$n;after=@{ps=$after.publish_status;pub=$after.published_at;car=$after.ig_carousel_status;url=[string]$after.platform_post_url;post=[string]$after.error_messages.Platform_Post_ID}})
  }catch{[void]$out.Add(@{n=$n;err=[string]$_.Exception.Message})}
 }
 Emit @{ok=$true;count=$out.Count;results=@($out.ToArray())}
