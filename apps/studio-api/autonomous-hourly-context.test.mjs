@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { loadVerifiedAutonomousCityScores } from "./autonomous-produce.mjs";
 
 const source = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
 function extract(name) {
@@ -37,6 +38,7 @@ test("hourly refill invokes actual city creation path with scheduled Worker cont
     autonomousOpenIdeasRoom: n => 100 - n,
     autonomousOpenIdeasAtCap: n => n >= 100,
     studioLoadAutonomousRefillScores: async () => ({ source: "live", scores }),
+    loadVerifiedAutonomousCityScores,
     autonomousProfilesNeedingRefill: p => p,
     autonomousRefillProfilesStillOpen: (p, _scores, last) => last?.ideas_by_profile?.la ? [] : p,
     pickAutonomousRefillProfile: p => p[0],
@@ -63,4 +65,22 @@ test("hourly refill invokes actual city creation path with scheduled Worker cont
 test("scheduled Worker entry point forwards its execution context into hourly refill", () => {
   assert.match(extract("executeStudioAutonomousProduce"),
     /fillAutonomousScheduledHour\(env, authorization, \{\s*ctx,\s*chicago,/);
+});
+
+
+test("a missing city is retried independently without suppressing a verified deficit", async () => {
+  const profiles = [{id:"la"},{id:"mia"},{id:"nyc"}];
+  const score = {ready_inventory_verified:true, pipeline_load:999, needed:true};
+  const calls = [];
+  const result = await loadVerifiedAutonomousCityScores(async (rows, opts) => {
+    calls.push({ids:rows.map(p=>p.id),opts});
+    if (rows.length===3) return {source:"snapshot",scores:{la:score}};
+    if (rows[0].id==="mia") return {source:"live",scores:{mia:score}};
+    return {source:"stale_snapshot",scores:{nyc:score}};
+  }, profiles, 1000);
+  assert.deepEqual(Object.keys(result.scores), ["la","mia"]);
+  assert.deepEqual(result.unavailable, ["nyc"]);
+  assert.equal(calls.length,3);
+  assert.equal(calls[1].opts.requireLive,true);
+  assert.equal(calls[2].opts.refresh,true);
 });
