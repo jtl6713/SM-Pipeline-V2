@@ -2138,3 +2138,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4208 bounded explicit Finished Video Publish Now approval: avoid irrelevant full MAE calendar scan only for held immediate group reservations; retain existing output and reservation fences, due-time verification, and release checks. Preserve staged/released progress in ordinary auto path. Protected deployment and Supabase-only live acceptance required.
 
 2026-12-07 UTC #4208: live cron evidence confirms scheduling lease/reservation error. Restore exact fenced recovery for explicit finished-video approval errors in the guarded scheduler. Supabase canonical read only; compare reservation ID/generation/owner, never bypass active lane, no immediate retry or provider calls. Protected deploy plus live receipts required.
+2026-12-06 #4208 preserve finished-video Publish Now in calendar recovery, normal and already-committed paths; protect existing provider sessions.
