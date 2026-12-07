@@ -80,13 +80,26 @@ def main():
     parsed=urllib.parse.urlparse(origin)
     if parsed.scheme!="https" or not re.fullmatch(r"chicagoshining-studio-qa-agent\.[a-z0-9-]+\.workers\.dev", parsed.netloc) or parsed.path not in ("","/"):
         raise ValueError("Invalid bridge origin")
+    nonce=os.environ["QA_TRANSPORT_NONCE"]
+    if not re.fullmatch(r"[a-f0-9]{64}",nonce): raise ValueError("Invalid transport nonce")
+    endpoint=origin.rstrip("/")+"/"+nonce
     opener=urllib.request.build_opener(NoRedirect())
+    # Verify bridge readiness (new deployments can take several seconds).
+    # Never print the nonce, URL, JWT, or arbitrary response body.
+    for attempt in range(8):
+        try:
+            with opener.open(endpoint+"/health",timeout=15) as r:
+                if r.headers.get("X-Studio-QA-Transport")=="v2" and json.load(r).get("ok") is True: break
+        except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError): pass
+        if attempt==7: raise RuntimeError("QA transport readiness unverified")
+        time.sleep(2)
+    print("QA transport ready",flush=True)
     def call(path,body=None):
         raw=json.dumps(body).encode() if body is not None else None
         if raw is not None and len(raw)>8192:
             raise ValueError("QA body exceeds server budget")
         for attempt in range(3):
-            req=urllib.request.Request(origin+"/api/internal/qa-agent/"+path,data=raw,headers={"Authorization":"Bearer "+token(),"Content-Type":"application/json","Accept":"application/json"})
+            req=urllib.request.Request(endpoint+"/api/internal/qa-agent/"+path,data=raw,headers={"X-Studio-QA-OIDC":token(),"Content-Type":"application/json","Accept":"application/json"})
             try:
                 with opener.open(req,timeout=45) as r:
                     result=json.load(r)
@@ -94,17 +107,20 @@ def main():
                     return result
             except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError) as e:
                 if isinstance(e,urllib.error.HTTPError) and e.code not in (429,500,502,503,504):
-                    reason=""
+                    reason=" (transport="+("verified" if e.headers.get("X-Studio-QA-Transport")=="v2" else "unverified")+")"
                     if e.code==403:
                         try:
                             message=json.loads(e.read(2048)).get("error","")
                             match=re.fullmatch(r"Verified Quality Agent workflow required \((encoding|header|identity|key_service|key_selection|signature)\)",message)
-                            if match: reason=" ("+match.group(1)+")"
+                            if match: reason+=" ("+match.group(1)+")"
                         except Exception:
                             pass
                     raise RuntimeError("QA endpoint rejected request: HTTP "+str(e.code)+reason) from None
                 if attempt==2: raise RuntimeError("QA endpoint unavailable after bounded retry") from None
                 time.sleep(3*(attempt+1))
+    catalog=call("catalog")
+    if not isinstance(catalog.get("tests"),list) or not catalog["tests"]: raise RuntimeError("Authenticated catalog unavailable")
+    print("Authenticated QA catalog verified",flush=True)
     request=data["request_id"]
     run=data.get("run_id")
     if not run:

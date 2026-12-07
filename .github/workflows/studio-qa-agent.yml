@@ -53,7 +53,10 @@ jobs:
           set -euo pipefail
           API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
-          jq -n '{main_module:"worker.js",compatibility_date:"2026-08-02",bindings:[{type:"service",name:"STUDIO_API",service:"chicagoshining-studio-api"}]}' >/tmp/qa-metadata.json
+          nonce=$(openssl rand -hex 32)
+          echo "::add-mask::$nonce"
+          printf 'QA_TRANSPORT_NONCE=%s\n' "$nonce" >> "$GITHUB_ENV"
+          jq -n --arg nonce "$nonce" '{main_module:"worker.js",compatibility_date:"2026-08-02",bindings:[{type:"service",name:"STUDIO_API",service:"chicagoshining-studio-api"},{type:"secret_text",name:"QA_TRANSPORT_NONCE",text:$nonce}]}' >/tmp/qa-metadata.json
           curl -fsS -X PUT "$API/workers/scripts/$BRIDGE/content" -H "$AUTH" -F 'metadata=@/tmp/qa-metadata.json;type=application/json' -F 'worker.js=@scripts/studio-qa-agent-bridge.mjs;type=application/javascript+module;filename=worker.js' | jq -e '.success==true' >/dev/null
           curl -fsS -X POST "$API/workers/scripts/$BRIDGE/subdomain" -H "$AUTH" -H 'Content-Type: application/json' --data '{"enabled":true,"previews_enabled":false}' | jq -e '.success==true' >/dev/null
           subdomain=$(curl -fsS "$API/workers/subdomain" -H "$AUTH" | jq -er '.result.subdomain')
