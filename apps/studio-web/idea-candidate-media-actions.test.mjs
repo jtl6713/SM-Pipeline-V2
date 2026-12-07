@@ -9,7 +9,10 @@ const app=readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"ut
 const start=app.indexOf("async function saveCandidateMediaChange(");
 const end=app.indexOf('$("ideaLibraryContinueButton")?.addEventListener',start);
 assert.ok(start>=0 && end>start,"candidate media save handler missing");
-const handler=app.slice(start,end);
+const sharedStart=app.indexOf("function sameOrderedIdeaMedia(");
+const sharedEnd=app.indexOf("async function saveManagedIdeaIdentity(",sharedStart);
+assert.ok(sharedStart>=0 && sharedEnd>sharedStart,"shared candidate media persistence missing");
+const handler=app.slice(sharedStart,sharedEnd)+"\n"+app.slice(start,end);
 
 function fixture({profile="recChicago",mode="manual",held=true,reply}={}) {
   const idea={id:"recIdea",content_profile_links:[profile],production_mode:mode,
@@ -18,6 +21,7 @@ function fixture({profile="recChicago",mode="manual",held=true,reply}={}) {
   const calls=[],messages=[],updates=[],rows=[];
   const watch={disabled:false};
   const ctx={activeIdea:idea,selectedProfileId:profile,candidateMediaBusy:false,ideaRowWatchInFlight:new Set(),
+    ideaLibraryPickerItems:[],ideaAssignedMediaMetadata:new Map(),ideaAssignedDraftAssets:[],
     candidateMediaUiAllowed:i=>i?.candidate_media_editable===true,
     syncIdeaLibraryContinue:()=>{},
     samePlatformList:(a,b)=>a.length===b.length && a.every(x=>b.includes(x)),
