@@ -60,7 +60,7 @@ def events(data):
             if isinstance(value, dict):
                 yield value
         except json.JSONDecodeError:
-            next_pos = data.find("\\n", pos)
+            next_pos = data.find("\n", pos)
             if next_pos < 0:
                 break
             pos = next_pos + 1
@@ -98,7 +98,7 @@ def self_test():
         {"message": ["unrelated", "SECRET"]},
         {"message": ["4208_FINISHED_VIDEO_RESUME deferred", "403 SECRET"]},
     ]}
-    output = summarize(json.dumps(fixture, indent=2))
+    output = summarize("non-json diagnostic preamble\n" + json.dumps(fixture, indent=2))
     assert output["cron_events"] == 1 and output["decision_count"] == 2
     assert output["decisions"][0]["result"]["results"][0]["production_request_id"] == REQUEST
     assert output["decisions"][0]["result"]["results"][0]["error"] == "timeout"
