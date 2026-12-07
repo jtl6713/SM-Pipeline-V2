@@ -223,12 +223,27 @@ def _padding_clusters(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     return clusters
 
 
+def has_unreconciled_renderer_job(output: dict[str, Any]) -> bool:
+    """An admitted or ambiguous provider job must keep its own identity until R5."""
+    if not (field_str(output, "Remotion_Job_ID") or field_str(output, "Remotion_Status_URL")):
+        return False
+    return not (
+        field_str(output, "Render_Status") == "Rendered"
+        and bool(field_str(output, "Final_File_URL") or field_str(output, "Studio_Preview_URL"))
+    )
+
+
 def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     plan: dict[str, dict[str, Any]] = {}
     grouped: dict[str, list[dict[str, Any]]] = {}
     voiced: dict[str, list[dict[str, Any]]] = {}
     for row in outputs or []:
         if not row or not row.get("id"):
+            continue
+        # Never demote an already admitted job to a shared-render sibling.
+        # Rebuild the plan after R5 harvests it, not before.
+        if has_unreconciled_renderer_job(row):
+            plan[row["id"]] = {"role": "solo", "canonical_id": row["id"], "sibling_ids": []}
             continue
         if field_str(row, "Voiceover_URL") and _authoritative_clips(row):
             content_key = render_equivalence_key(row, ignore_duration=True)
@@ -267,9 +282,11 @@ def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[st
 def sort_outputs_for_shared_render(outputs: list[dict[str, Any]], plan: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     role_order = {"canonical": 0, "solo": 1, "sibling": 2}
 
-    def sort_key(row: dict[str, Any]) -> tuple[int, str]:
+    def sort_key(row: dict[str, Any]) -> tuple[int, int, str]:
         meta = plan.get(row.get("id") or "", {})
-        return role_order.get(meta.get("role"), 1), field_str(row, "Output_ID")
+        # Harvest owned work before considering a new admission.
+        return (0 if has_unreconciled_renderer_job(row) else 1,
+                role_order.get(meta.get("role"), 1), field_str(row, "Output_ID"))
 
     return sorted(outputs or [], key=sort_key)
 
@@ -341,6 +358,10 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
             continue
         if (field_str(target, "Render_Status") == "Rendered"
                 and (field_str(target, "Final_File_URL") or field_str(target, "Studio_Preview_URL"))):
+            continue
+        # The target can acquire a provider job after the original plan was
+        # built. Propagation would otherwise clear its job and status URL.
+        if has_unreconciled_renderer_job(target):
             continue
         from studio_produce.selected_photo_render import current_render_identity, render_receipt, source_receipt
         from studio_produce.selected_photo_identity import SelectedPhotoJobConflict

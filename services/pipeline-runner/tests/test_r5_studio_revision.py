@@ -133,3 +133,52 @@ def test_r5_post_write_race_never_clears_newer_finalizer_artifacts():
         preview_key="studio/old.mp4",
         preview_url="https://media/old.mp4",
     ) == {}
+
+
+def test_r5_cleared_identity_is_not_authority_to_finalize():
+    for job_id, url in (("", "https://render/status/job-current"),
+                        ("job-current", "")):
+        assert _stale_completion_error(_output(job_id=job_id, status_url=url),
+            expected_job_id="job-current",
+            expected_status_url="https://render/status/job-current")
+
+
+def test_r5_unavailable_status_is_nonmutating_and_later_batch_row_is_polled(monkeypatch):
+    from unittest.mock import Mock
+    import requests
+    from r5 import processor
+
+    client = Mock()
+    rows = [_output(job_id="job-first", status_url="https://render/status/job-first"),
+            _output(job_id="job-second", status_url="https://render/status/job-second")]
+    rows[0]["id"], rows[1]["id"] = "recFirst", "recSecond"
+    client.get_record.side_effect = lambda _table, ident: next(r for r in rows if r["id"] == ident)
+    monkeypatch.setattr(processor, "AirtableClient", lambda: client)
+    monkeypatch.setattr(processor, "select_outputs", lambda *_a, **_kw: rows)
+    monkeypatch.setattr(processor, "get_render_server_url", lambda _client: "https://render")
+    remotion = Mock()
+    remotion.get_status.side_effect = [requests.Timeout("provider timeout"),
+                                     {"status":"rendering","jobId":"job-second"}]
+    monkeypatch.setattr(processor, "RemotionClient", lambda _url: remotion)
+    result = processor.process_batch()
+    assert [r["reason"] for r in result] == ["renderer_status_unverified", "still_rendering"]
+    assert remotion.get_status.call_count == 2
+    client.update_record.assert_not_called()
+
+
+def test_r5_explicit_provider_job_mismatch_never_writes(monkeypatch):
+    from unittest.mock import Mock
+    from r5 import processor
+
+    row = _output()
+    client = Mock()
+    client.get_record.return_value = row
+    monkeypatch.setattr(processor, "get_render_server_url", lambda _client: "https://render")
+    remotion = Mock()
+    remotion.get_status.return_value = {"status":"completed","jobId":"job-other",
+                                        "renderUrl":"https://render/out/other.mp4"}
+    monkeypatch.setattr(processor, "RemotionClient", lambda _url: remotion)
+    result = processor.process_one_output(client, row)
+    assert result["reason"] == "renderer_job_mismatch"
+    client.update_record.assert_not_called()
+    remotion.download_render.assert_not_called()

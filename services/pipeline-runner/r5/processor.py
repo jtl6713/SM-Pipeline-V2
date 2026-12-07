@@ -176,12 +176,12 @@ def _stale_completion_error(
 ) -> str | None:
     current_job = field_str(current, "Remotion_Job_ID")
     current_status_url = field_str(current, "Remotion_Status_URL")
-    if expected_job_id and current_job and current_job != expected_job_id:
+    if expected_job_id and current_job != expected_job_id:
         return (
             f"Stale render completion: job {expected_job_id} is no longer current "
             f"(current job is {current_job})."
         )
-    if expected_status_url and current_status_url and current_status_url != expected_status_url:
+    if expected_status_url and current_status_url != expected_status_url:
         return "Stale render completion: the Remotion status URL no longer matches the current render."
     return render_job_revision_error(current)
 
@@ -362,11 +362,24 @@ def process_one_output(
             return {"processed": False, "reason": "selected_photo_renderer_outcome_unverified",
                     "error": str(exc), "output_record_id": output["id"]}
     else:
-        status = remotion.get_status(status_url)
+        # This is a provider GET only. Isolate a failed read so one unavailable
+        # job does not abort the remaining R5 batch; no identity or status
+        # mutation is authorized by an unverified provider response.
+        import requests
+        try:
+            status = remotion.get_status(status_url)
+        except (requests.RequestException, RuntimeError, ValueError) as exc:
+            return {"processed": False, "reason": "renderer_status_unverified",
+                    "error": type(exc).__name__, "output_record_id": output["id"]}
+    if not isinstance(status, dict):
+        return {"processed": False, "reason": "renderer_status_unverified",
+                "output_record_id": output["id"]}
     route = _classify_status(status)
     payload = _status_payload(status)
-    if expected_selected_identity is not None and payload.get("jobId") not in (None, "", expected_job_id):
-        return {"processed": False, "reason": "selected_photo_render_job_mismatch", "output_record_id": output["id"]}
+    if payload.get("jobId") not in (None, "", expected_job_id):
+        return {"processed": False,
+                "reason": ("selected_photo_render_job_mismatch" if expected_selected_identity is not None
+                           else "renderer_job_mismatch"), "output_record_id": output["id"]}
 
     preview = {
         "output_record_id": output["id"],
