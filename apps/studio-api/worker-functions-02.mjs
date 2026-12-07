@@ -11401,7 +11401,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     // Reconcile only preapproval seed artifacts from a partial fanout.
     // Use the typed canonical parent/request and exact reverse destination
     // receipt; never infer ownership from title or platform alone.
-    const requestRows=await selectedVoRest(env,"production_requests?airtable_record_id=eq."+encodeURIComponent(requestRecord.id)+"&select=id,request_status,production_notes&limit=2");
+    const requestRows=await selectedVoRest(env,"production_requests?airtable_record_id=eq."+encodeURIComponent(requestRecord.id)+"&select=id,request_status,production_notes,publish_status&limit=2");
     const parentRows=await selectedVoRest(env,"content_items?airtable_record_id=eq."+encodeURIComponent(parent.id)+"&select=id,production_request_id,content_profile_id&limit=2");
     if(requestRows?.length!==1||parentRows?.length!==1
       ||parentRows[0].production_request_id!==requestRows[0].id
@@ -11416,7 +11416,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       const dest=Array.isArray(refs)&&refs.length===1?outputRows.find(x=>x.id===refs[0]):null;
       if(!dest||seen.has(dest.id)||row.content_profile_id!==nativeParent.content_profile_id
         ||row.platform!==f(dest,"Platform")||row.studio_output_type!==f(dest,"Output_Type")
-        ||!safeUnapprovedSeed(row))throw new HttpError(409,"Selected-photo existing output needs exact preapproval reconciliation");
+        ||!safeUnapprovedSeed(row,requestRows[0]))throw new HttpError(409,"Selected-photo existing output needs exact preapproval reconciliation");
       seen.add(dest.id);
       const hasClock=Boolean(row.scheduled_post_date||row.studio_scheduled_at||row.youtube_scheduled_publish_at);
       const profileId=studioFirstLinkedId(f(parent,"Content_Profile"));
@@ -11427,7 +11427,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
           operationId:"selected-photo-preapproval-vacate:"+requestRecord.id+":"+dest.id+":"+row.airtable_record_id,
         });
         const reread=await selectedVoRest(env,"platform_outputs?id=eq."+encodeURIComponent(row.id)+"&select=*&limit=2");
-        if(reread?.length!==1||!safeUnapprovedSeed(reread[0])||reread[0].scheduled_post_date
+        if(reread?.length!==1||!safeUnapprovedSeed(reread[0],requestRows[0])||reread[0].scheduled_post_date
           ||reread[0].studio_scheduled_at||reread[0].youtube_scheduled_publish_at)
           throw new HttpError(409,"Selected-photo seed schedule release unverified");
         current=reread[0];
@@ -11439,7 +11439,8 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
       // lanes have no durable reservation to release.
       const patched=await selectedVoRest(env,"platform_outputs?id=eq."+encodeURIComponent(current.id)
         +"&updated_at=eq."+encodeURIComponent(current.updated_at)
-        +"&production_approved_at=is.null&published_at=is.null&select=id,review_status,publish_status,auto_publish_enabled,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at",{
+        +(current.production_approved_at ? "&production_approved_at=eq."+encodeURIComponent(current.production_approved_at) : "&production_approved_at=is.null")
+        +"&published_at=is.null&select=id,review_status,publish_status,auto_publish_enabled,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at",{
         method:"PATCH",headers:{Prefer:"return=representation"},body:{
           review_status:"Pending Review",publish_status:"Not Ready",auto_publish_enabled:false,
           scheduled_post_date:null,studio_scheduled_at:null,youtube_scheduled_publish_at:null,

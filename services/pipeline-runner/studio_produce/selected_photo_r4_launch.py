@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 import hashlib
+from datetime import datetime
 import json
 from render.fields import field, parse_json_field
 from studio_produce.constants import PLATFORM_OUTPUTS_TABLE
@@ -150,6 +151,27 @@ def reconcile_versioned_render(client, remotion, current, identity, render_base)
         return result
 
 
+def _matches_submission_stamp(client, row, identity):
+    stamp = row.get("production_approved_at")
+    if not stamp:
+        return True
+    try:
+        request = load_request(client, identity["production_request_id"])
+        if request_render_identity(request) != identity:
+            return False
+        snap = (request.get("_selected_photo_acceptance") or {}).get("request_snapshot") or {}
+        if snap.get("request_status") != "Promoted" or "origin=prepare-to-review" not in str(snap.get("production_notes") or "").splitlines():
+            return False
+        submitted = (snap.get("publish_status") or {}).get("Submitted_At")
+        if not isinstance(submitted, str) or "T" not in submitted:
+            return False
+        a = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        b = datetime.fromisoformat(submitted.replace("Z", "+00:00"))
+        return a.tzinfo is not None and b.tzinfo is not None and a == b
+    except (ValueError, TypeError, KeyError, SelectedPhotoJobConflict):
+        return False
+
+
 def recover_attached_render(client, remotion, current, identity, binding):
     """Resume only the exact existing canonical job, never allocate another."""
     from r4.processor import render_snapshot_identity
@@ -167,7 +189,9 @@ def recover_attached_render(client, remotion, current, identity, binding):
             or row.get("output_status") != "In Production"
             or str(row.get("review_status") or "").lower() in {"approved", "final approved"}
             or str(row.get("publish_status") or "") not in {"", "Not Ready", "Not Scheduled", "Draft", "Pending"}
-            or any(row.get(k) for k in ("production_approved_at", "published_at", "scheduled_post_date",
+            or not _matches_submission_stamp(client, row, identity)
+            or bag.get("SM_Factory_Supabase_Approval_Receipt") or bag.get("Review_Decision_At")
+            or any(row.get(k) for k in ("published_at", "scheduled_post_date",
                 "studio_scheduled_at", "youtube_scheduled_publish_at", "auto_publish_enabled",
                 "platform_post_url", "test_run_id", "publish_hold_reason", "final_file_url", "studio_preview_url"))
             or any(bag.get(k) for k in ("Final_File_ID", "Platform_Post_ID", "Platform_Media_ID",

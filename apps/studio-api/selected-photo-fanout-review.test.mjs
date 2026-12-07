@@ -25,9 +25,19 @@ test("ordinary selected-photo seed skips atomic reservation, existing clock rele
  assert.match(seed,/if \(selectedPhotoReview\) return \{\};/);
  const fanout=s.slice(s.indexOf("export async function fanoutProductionRequestOutputsToContentItems"),s.indexOf("/*__STUDIO_WORKER_END:fanoutProductionRequestOutputsToContentItems__*/"));
  assert.match(fanout,/nativeParent\.content_profile_id/);
- assert.match(fanout,/!safeUnapprovedSeed\(row\)/);
+ assert.match(fanout,/!safeUnapprovedSeed\(row,requestRows\[0\]\)/);
  assert.match(fanout,/studioAtomicApplyPlatformOutputSeedSchedule\(env,\{\s*platformOutput:\{id:row\.airtable_record_id\},desiredSchedule:null,vacate:true/);
  assert.match(fanout,/updated_at=eq\."/);
- assert.match(fanout,/production_approved_at=is\.null&published_at=is\.null/);
+ assert.match(fanout,/production_approved_at=eq\./);
+ assert.match(fanout,/production_approved_at=is\.null/);
+ assert.match(fanout,/&published_at=is\.null/);
  assert.ok(fanout.indexOf("selected-photo-preapproval-vacate:")<fanout.indexOf("for(const outputRow of batch)"));
+});
+
+test("submission sort timestamp is not Factory approval; exact canonical match only",()=>{
+ const request={request_status:"Submitted",production_notes:notes,publish_status:{Submitted_At:"2026-12-06T17:54:28.308Z"}};
+ const row={output_status:"In Production",publish_status:"Ready to Publish",production_approved_at:"2026-12-06T17:54:28.308+00:00",error_messages:{}};
+ assert.equal(safeUnapprovedSeed(row,request),true);
+ for(const bad of [{...request,request_status:"Cancelled"},{...request,production_notes:"origin=autonomous"},{...request,publish_status:{Submitted_At:"2026-12-06T17:54:29.308Z"}},null])assert.equal(safeUnapprovedSeed(row,bad),false);
+ for(const patch of [{review_status:"Approved"},{auto_publish_enabled:true},{error_messages:{SM_Factory_Supabase_Approval_Receipt:{}}},{error_messages:{Review_Decision_At:"now"}},{published_at:"now"},{publish_hold_reason:"held"},{error_messages:{Publish_Attempt_Count:1}}])assert.equal(safeUnapprovedSeed({...row,...patch},request),false);
 });
