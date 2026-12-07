@@ -689,6 +689,7 @@ import {
   phase6DefaultOverlayPosition,
   studioPickSharedAudioMixFields,
   studioPatchSiblingVerticalShortOutputs,
+  studioSiblingVerticalShortOutputs,
   item4UpdateRequestState,
   ideaLibraryTokens,
   ideaLibraryStrongTokens,
@@ -8959,6 +8960,7 @@ export async function updateOutputCreative(request, env, url, authorization) {
   // output-level timeline; existing slide/TTS artifacts remain available for rollback.
   if (!Boolean(f(existingOutput, "Do_Not_Publish"))) {
     phase6AssertProductionAudioMixAllowed(existingOutput);
+    await studioSiblingVerticalShortOutputs(env, existingOutput);
     if (payload?.unlock_titles === true) {
       throw new HttpError(409, "Title edits stay locked on production review posts. Adjust the audio mix only.");
     }
