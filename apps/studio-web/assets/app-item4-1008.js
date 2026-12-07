@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1151-admin-media-eligibility";
+  const BUILD_ID = "item4-0.6.1152-bottom-save-4278";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4368,7 +4368,7 @@
     const selectionDirty = managedCandidateMediaDirty(idea);
     const selection = selectionDirty ? [...ideaLibrarySelected] : null;
     if (!identityDirty && !productionDirty && !forceProduction && !selectionDirty) return idea;
-    if (selectionDirty && candidateMediaBusy) throw new Error("Media changes are already saving.");
+    if (candidateMediaBusy) throw new Error("Media changes are already saving.");
     const draft = managedIdeaDraft();
     if (!draft.title) {
       const error = new Error("Idea title is required.");
@@ -4380,29 +4380,47 @@
     if (selectionDirty) { candidateMediaBusy = true; syncIdeaLibraryContinue(); }
     try {
       let merged = idea;
+      if (selectionDirty) {
+        // Commit exactly the same scoped request as the picker first. A
+        // settings-validation error or slow dashboard refresh must not mask
+        // a successful media write or prevent it from reaching the server.
+        merged = await commitManagedCandidateSelection(idea, selection);
+        if (selectedProfileId !== profile || activeIdea?.id !== idea.id)
+          throw new Error("Idea changed during save. Reopen Manage to verify.");
+        ideaAssignedAssetLoadSequence += 1;
+        ideaAssignedMediaLoading = false;
+        ideaAssignedMediaMetadata = new Map(ideaLibraryPickerItems.filter(item => selection.includes(item.id)).map(item => [item.id, item]));
+        ideaAssignedDraftAssets = [];
+        activeIdea = merged;
+        renderIdeaMatchedPhotos(merged);
+        refreshIdeaListRow(merged);
+        setManageMessage(`Media saved. ${selection.length} assigned. Saving any other changes…`, "success");
+      }
       if (identityDirty || productionDirty || (forceProduction && !selectionDirty)) {
-        const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}`, {
-          method: "PATCH",
-          body: JSON.stringify({...draft, ...production, save_production_config: true}),
-        });
-        merged = mergeIdeaProduction(result.record || idea, production);
+        try {
+          const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}`, {
+            method: "PATCH", retries: 0,
+            body: JSON.stringify({...draft, ...production, save_production_config: true}),
+          });
+          if (!result?.record || result.record.id !== idea.id)
+            throw new Error("Settings save could not be verified.");
+          if (selectionDirty && !sameOrderedIdeaMedia(selection, result.record.library_asset_ids))
+            throw new Error("Settings response does not match the verified media selection.");
+          merged = mergeIdeaProduction(result.record, production);
+        } catch (error) {
+          if (selectionDirty) throw new Error(`Media saved (${selection.length} assigned), but other changes could not be confirmed: ${error.message}`);
+          throw error;
+        }
       }
       if (selectedProfileId !== profile || activeIdea?.id !== idea.id)
         throw new Error("Idea changed during save. Reopen Manage to verify.");
       if (selectionDirty) {
-        if (!sameOrderedIdeaMedia(idea.library_asset_ids || [], merged.library_asset_ids || []))
-          throw new Error("Assigned media changed on the server. Reopen Manage before saving your selection.");
-        merged = await commitManagedCandidateSelection(merged, selection);
-        if (selectedProfileId !== profile || activeIdea?.id !== idea.id)
-          throw new Error("Idea changed during save. Reopen Manage to verify.");
-        ideaAssignedMediaMetadata = new Map(ideaLibraryPickerItems.filter(item => selection.includes(item.id)).map(item => [item.id, item]));
-        ideaAssignedDraftAssets = [];
         updateIdeaDrawer(merged);
         refreshIdeaListRow(merged);
       } else {
         activeIdea = merged;
       }
-      if (reloadList) await Promise.all([loadIdeas(), loadDashboard()]);
+      if (reloadList) void Promise.allSettled([loadIdeas(), loadDashboard()]);
       return merged;
     } finally {
       if (selectionDirty) { candidateMediaBusy = false; syncIdeaLibraryContinue(); }
@@ -4484,11 +4502,12 @@
     return record;
   }
 
-  $("ideaEditForm").addEventListener("submit", async (event) => {
+  async function handleManagedIdeaSave(event) {
     event.preventDefault();
     if (!activeIdea?.id) return;
 
     const button = $("saveIdeaButton");
+    if (button.disabled || candidateMediaBusy) return;
     button.disabled = true;
     button.textContent = "Saving…";
     setManageMessage();
@@ -4518,7 +4537,11 @@
       button.disabled = !ideaCanModify(activeIdea);
       button.textContent = "Save changes";
     }
-  });
+  }
+  // Explicit click avoids native form validation on unrelated hidden
+  // promotion controls suppressing the media-save action entirely.
+  $("saveIdeaButton").addEventListener("click", handleManagedIdeaSave);
+  $("ideaEditForm").addEventListener("submit", handleManagedIdeaSave);
 
   $("holdIdeaButton").addEventListener("click", async () => {
     if (!activeIdea?.id) return;
