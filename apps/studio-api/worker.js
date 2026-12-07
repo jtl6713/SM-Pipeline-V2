@@ -1,3 +1,7 @@
+import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes} from "./factory-scoped-mix-4324.mjs";
+import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
+import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-functions-01.mjs";
+import {airtableShapedOutputFromSupabase as scopedShape} from "./supabase-pipeline-reads.mjs";
 import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
@@ -4745,6 +4749,17 @@ export default {
       if (isOutputCreativeReviewRoute) {
         assertWriteRequest(request, env);
         requirePermission(authorization, "outputs_review");
+        const input=await request.clone().json().catch(()=>null);
+        if(input?.action==="apply_audio_mix_single"||input?.action==="check_audio_mix_single"){
+          try {
+            const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
+            const authorize=profile=>scopedAuthorizeProfile(env,authorization,profile);
+            if(input.action==="check_audio_mix_single")return respond(request,env,{ok:true,receipt:await scopedMixReceipt(env,id,input.revision_id,actor,authorize)});
+            const row=await loadScopedMixOutput(env,id,authorize);
+            const result=await acceptScopedMix(env,{row,revisionId:input.revision_id,actor,mix:scopedMixInput(scopedAudioFields(input,scopedMapOutput(scopedShape(row))))});
+            return respond(request,env,{ok:true,...result,message:"Selected output revision accepted; render and independent QA continue automatically."});
+          }catch(error){throw new HttpError(error?.status||503,String(error?.message||error));}
+        }
         return await reviewOutputCreative(request, env, url, authorization, ctx);
       }
 
@@ -6260,6 +6275,7 @@ export default {
       }
       try {
         await factoryVerifyProducerRevisions(env);
+        await reconcileScopedMixes(env);
       } catch (error) {
         console.warn("Factory Producer revision QA failed", error);
       }

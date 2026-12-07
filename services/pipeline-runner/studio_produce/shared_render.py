@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from render.fields import field, field_str
+from render.scoped_mix_4324 import isolated as scoped_mix_isolated
 from render.youtube_first_frame import youtube_first_frame_enabled_for_output
 from r5.processor import review_fields_after_successful_render
 from studio_produce.constants import PLATFORM_OUTPUTS_TABLE, STORY_OUTPUT_TYPES
@@ -44,6 +45,8 @@ def _is_exact_vibe_remount(output: dict[str, Any]) -> bool:
 
 
 def is_shared_render_eligible(output: dict[str, Any]) -> bool:
+    if scoped_mix_isolated(output):
+        return False
     notes = field_str(output, "Output_Notes").lower()
     # A true finished-video passthrough is platform-specific; do not share.
     # Vibe Cut remounts are newly edited multi-cut videos, despite the legacy
@@ -331,7 +334,7 @@ def propagate_fields_from_source(source: dict[str, Any]) -> dict[str, Any]:
 
 
 def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[str]) -> list[str]:
-    if not sibling_ids:
+    if not sibling_ids or scoped_mix_isolated(source):
         return []
     fields = propagate_fields_from_source(source)
     updated: list[str] = []
@@ -344,6 +347,8 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
         target = client.get_record(PLATFORM_OUTPUTS_TABLE, sibling_id)
         if not isinstance(target, dict) or target.get("id") != sibling_id:
             raise RuntimeError("Shared render sibling identity unavailable")
+        if scoped_mix_isolated(target):
+            continue
         if (field_str(target, "Review_Status") in {"Approved", "Final Approved"}
                 or field_str(target, "Output_Status") in {"Approved for Publishing", "Published"}
                 or field_str(target, "Publish_Status") in {"Ready to Schedule", "Ready to Publish", "Published"}
