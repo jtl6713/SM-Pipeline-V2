@@ -4725,6 +4725,18 @@ export async function updateIdea(request, env, url, authorization) {
   } catch (error) {
     throw new HttpError(400, error instanceof Error ? error.message : "Invalid production options");
   }
+  // Candidate settings are not a media-selection operation. Never clear
+  // matched links or restart acquisition merely because the form saved its
+  // image-mode defaults. The scoped candidate media action owns replacement.
+  if (candidateMediaEligible(record.fields) &&
+      !Object.hasOwn(payload, "library_asset_ids") &&
+      !arrayOrEmpty(f(record, "Production Requests")).length &&
+      (f(record, "Studio_Candidate_Manual_Selection") === true ||
+       arrayOrEmpty(f(record, "Studio_Matched_Media_Assets")).length)) {
+    delete productionFields.Studio_Matched_Media_Assets;
+    delete productionFields.Studio_Photo_Match_JSON;
+    delete productionFields.Studio_Photo_Wait_Status;
+  }
   const vibeCut = isVibeCutNotes(f(record, "Idea_Summary"))
     || String(payload?.input_kind || "").trim() === "vibe-cut";
   const sourceAspect = String(payload?.source_aspect || "").trim().toLowerCase()
