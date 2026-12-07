@@ -58,18 +58,25 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
   if (!candidateMediaEligible(fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
   const next = uploaded ? [...new Set([...candidateMediaIds(fields), ...selected])] : selected;
   if (next.length > 50) throw fail(400, "Candidate media is limited to 50 assets");
-  const matched = ids(fields.Studio_Matched_Media_Assets);
-  if (!uploaded && matched.some(id => !next.includes(id)))
-    throw fail(409, "An existing matched asset belongs to the photo workflow; remove it there before saving this selection");
   const patch = {Production_Config_Notes: mergeIdeaProductionNotes(fields.Production_Config_Notes, undefined, next)};
+  // Explicit candidate selection takes ownership from the legacy acquisition
+  // matcher. Keep both existing projections in the exact chosen order and
+  // retire only the legacy acquisition wait, not the Idea lifecycle or mode.
+  if (!uploaded || fields.Studio_Candidate_Manual_Selection === true) {
+    patch.Studio_Candidate_Manual_Selection = true;
+    patch.Studio_Matched_Media_Assets = next;
+    patch.Studio_Photo_Match_JSON = null;
+    patch.Studio_Photo_Wait_Status = "Not Needed";
+  }
   if (uploaded) patch.Studio_Candidate_Upload_Ids = [...new Set([...ids(fields.Studio_Candidate_Upload_Ids), ...selected])];
   return patch;
 }
 
 /**
  * Supabase-only candidate mutation. Compare-and-set the exact canonical row
- * revision; never create a row or change typed mode, status, photo-wait,
- * request links, content, leases, jobs, approvals or publication.
+ * revision; never create a row or change typed mode, Idea lifecycle status,
+ * request links, content, leases, jobs, approvals or publication. Explicit
+ * selection retires the legacy acquisition wait, without admitting production.
  */
 export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset}, deps = {}) {
   const rest = deps.rest || supabaseRest;
@@ -92,6 +99,8 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
   const record = airtableShapedIdeaFromSupabase(row);
   const fields = record.fields;
   if (!candidateMediaEligible(fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
+  if (fields.Studio_Selected_VO_Pending?.status === "queued")
+    throw fail(409, "Media selection is locked while preparation is queued");
   const current = candidateMediaIds(fields);
   if (!uploaded) {
     const expected = validateCandidateSelection(expectedIds);
@@ -119,9 +128,12 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
     throw fail(409, "Idea changed before the save was confirmed; reload before retrying");
   const result = airtableShapedIdeaFromSupabase(saved[0]);
   const actual = candidateMediaIds(result.fields);
-  if (actual.length !== next.length || next.some(id => !actual.includes(id)) ||
+  if (actual.length !== next.length || next.some((id,index) => actual[index] !== id) ||
       saved[0].status !== row.status || saved[0].production_mode !== row.production_mode || saved[0].production_source !== row.production_source ||
-      result.fields.Studio_Photo_Wait_Status !== fields.Studio_Photo_Wait_Status)
+      result.fields.Studio_Photo_Wait_Status !== (patch.Studio_Photo_Wait_Status ?? fields.Studio_Photo_Wait_Status) ||
+      (patch.Studio_Candidate_Manual_Selection === true &&
+        (result.fields.Studio_Candidate_Manual_Selection !== true ||
+         JSON.stringify(result.fields.Studio_Matched_Media_Assets) !== JSON.stringify(next))))
     throw fail(409, "Candidate media readback did not match; reload before retrying");
   return result;
 }
