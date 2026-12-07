@@ -33,7 +33,7 @@ import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.m
 import { applyGroundedMediaEdits } from "./factory-producer-media-edits.mjs";
 import { validateProducerPlan, planSelectiveRework } from "./conversational-producer-plan.mjs";
 import { interpretFactoryProducerFeedback } from "./factory-producer-feedback.mjs";
-import { factoryRevisionReplay, normalizeFactoryReceiptNote } from "./factory-revision-receipt.mjs";
+import { factoryRevisionReplay, normalizeFactoryReceiptNote, factoryRevisionActiveRender } from "./factory-revision-receipt.mjs";
 import { summarizeAutonomousVerification } from "./autonomous-verification-recovery.mjs";
 import { FACEBOOK_PENDING_FINALIZE_FORMULA, fb3FinalizeEligible, selectFb3FinalizeBatch } from "./facebook-photo-finalize-priority.mjs";
 import { FACEBOOK_REEL_POLL_FORMULA, facebookReelPollVideoId, facebookReelPollEligible, selectFacebookReelPollBatch } from "./facebook-reel-finalize-priority.mjs";
@@ -12792,6 +12792,12 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
     throw rejection;
   }
 
+  if (targets.some(row => factoryRevisionActiveRender(row, f))) {
+    const error = new HttpError(409,"A platform output is rendering or queued. Preserve that render before revising the full content.");
+    error.factoryRevisionRejectedBeforeWrite = "active_render";
+    throw error;
+  }
+
   if (producer?.automatic) {
     // No external asset references are inferred for text-only revisions. Resolve
     // the existing profile from the actual output before validating the plan.
@@ -13623,9 +13629,9 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
       try {
         resultExtra = await submitContentRevision();
       } catch (error) {
-        if (error?.factoryRevisionRejectedBeforeWrite === "approved_sibling") {
+        if (["approved_sibling","active_render"].includes(error?.factoryRevisionRejectedBeforeWrite)) {
           return respond(request, env, {ok:false, error:error.message,
-            error_code:"FACTORY_REVISION_APPROVED_SIBLING", mutation_committed:false}, 409);
+            error_code:error.factoryRevisionRejectedBeforeWrite==="active_render"?"FACTORY_REVISION_ACTIVE_RENDER":"FACTORY_REVISION_APPROVED_SIBLING", mutation_committed:false}, 409);
         }
         throw error;
       }
