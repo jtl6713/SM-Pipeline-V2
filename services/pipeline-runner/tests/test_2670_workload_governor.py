@@ -951,3 +951,88 @@ def test_half_open_fanout_requires_exact_job_checkpoint_and_independent_readback
         assert g.snapshot()["database_circuit_phase"]=="closed"
         assert g.renew_worker_heavy(idea_id,token)
         assert g.release_worker_heavy(idea_id,token)
+
+
+def test_idle_database_probe_closes_only_after_canonical_write_readback(isolated_governor, monkeypatch):
+    import config
+    import supabase_pipeline
+    g = isolated_governor
+    g.enqueue("recParked")
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=8")
+    g.trip_database_circuit()
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    monkeypatch.setattr(config, "load_settings", lambda: {})
+    monkeypatch.setattr(supabase_pipeline, "supabase_configured", lambda _: True)
+    monkeypatch.setattr(supabase_pipeline, "studio_write_source", lambda _: "supabase")
+    calls = []
+    receipt = []
+    def rest(settings, path, method, body=None, **kw):
+        assert path == "studio_runner_database_probe?id=eq.1&select=id,nonce"
+        calls.append(method)
+        assert g.claim_idle_database_probe() is None
+        assert g.claim_next() is None
+        assert not g.claim_worker_heavy("recAAAAAAAAAAAAAA", "other")
+        if method == "PATCH":
+            receipt.append({"id": 1, "nonce": body["nonce"]})
+        return receipt.copy()
+    monkeypatch.setattr(supabase_pipeline, "_rest", rest)
+    assert g.run_idle_database_probe()
+    assert calls == ["PATCH", "GET"]
+    assert g.snapshot()["database_circuit_phase"] == "closed"
+    assert g.snapshot()["paused_jobs"] == 1
+    assert g.claim_worker_heavy("recAAAAAAAAAAAAAA", "other")
+
+
+@pytest.mark.parametrize("failure", ["wrong_readback", "wrong_write", "new_outage", "exception", "expired", "maintenance"])
+def test_idle_probe_fails_closed(isolated_governor, monkeypatch, failure):
+    import config
+    import supabase_pipeline
+    g = isolated_governor
+    g.trip_database_circuit()
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    monkeypatch.setattr(config, "load_settings", lambda: {})
+    monkeypatch.setattr(supabase_pipeline, "supabase_configured", lambda _: True)
+    monkeypatch.setattr(supabase_pipeline, "studio_write_source", lambda _: "supabase")
+    receipt = []
+    def rest(settings, path, method, body=None, **kw):
+        if method == "PATCH":
+            receipt.append({"id": 1, "nonce": body["nonce"]})
+            if failure == "wrong_write":
+                return []
+            if failure == "exception":
+                raise RuntimeError("fixture transport")
+        else:
+            if failure == "wrong_readback":
+                return []
+            if failure == "new_outage":
+                g.trip_database_circuit()
+            if failure == "expired":
+                with g._connect() as db:
+                    db.execute("UPDATE resource_leases SET lease_until=0 WHERE scope=?", (g.DATABASE_PROBE_SCOPE,))
+            if failure == "maintenance":
+                assert g.set_smv1_maintenance("a"*32, begin=True)
+        return receipt.copy()
+    monkeypatch.setattr(supabase_pipeline, "_rest", rest)
+    assert g.run_idle_database_probe()
+    assert g.snapshot()["database_circuit_phase"] != "closed"
+    assert not g.claim_worker_heavy("recAAAAAAAAAAAAAA", "other")
+
+
+def test_idle_probe_never_runs_open_or_read_only_or_occupied(isolated_governor, monkeypatch):
+    g = isolated_governor
+    g.trip_database_circuit()
+    assert not g.run_idle_database_probe()
+    with g._connect() as db:
+        db.execute("UPDATE governor_control SET until_at=0 WHERE name='database'")
+    monkeypatch.setenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY", "1")
+    assert not g.run_idle_database_probe()
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY")
+    assert g.set_smv1_maintenance("a"*32, begin=True)
+    assert not g.run_idle_database_probe()
+    assert g.set_smv1_maintenance("a"*32, begin=False)
+    g.enqueue("recActive")
+    assert g.claim_next()
+    assert not g.run_idle_database_probe()
