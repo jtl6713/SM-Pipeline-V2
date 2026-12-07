@@ -1030,3 +1030,5 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-12-07 UTC — #4208 UI 0.6.1145-finished-progress-4208: keep exact Finished Video requests out of ordinary Production editor; dedicated read-only saved progress reopening, no manual approval or upload replay, preserve compressed original size in verification. Protected Pages deployment; live custom-domain verification required.
 
 2026-12-07 UTC — #4273 UI 0.6.1149-idea-prepare-4273: shared Manage preparation decision, explicit saved-photo automatic intake; protected deployment and real Factory acceptance required.
+
+2026-12-07 UTC — UI 0.6.1151-admin-media-eligibility: move restricted asset review from Ideas to Global Admin; authorized audited Eligible action and protected original review.

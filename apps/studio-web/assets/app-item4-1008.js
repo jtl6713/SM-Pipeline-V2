@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1149-idea-prepare-4273";
+  const BUILD_ID = "item4-0.6.1151-admin-media-eligibility";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -16892,25 +16892,26 @@ function timedScriptAssetLabel(asset, index) {
     if (selectNone) selectNone.checked = ideaLibrarySelected.size === 0;
   }
 
-  async function finishPreparedExistingIdeaPhoto(item, button) {
+  async function finishPreparedExistingIdeaPhoto(item, button, adminProfileId = "") {
     const ideaId=activeIdea?.id;
-    if(!ideaId||!item?.override_resume_asset_id)return;
+    if((!adminProfileId&&!ideaId)||!item?.override_resume_asset_id)return;
     button.disabled=true;
     try {
-      const path="/api/ideas/"+encodeURIComponent(ideaId)+"/library-overlay-override/"+encodeURIComponent(item.override_resume_asset_id);
+      const path=adminProfileId ? "/api/operations/media-eligibility/"+encodeURIComponent(item.override_resume_asset_id)+"/overlay?profile_id="+encodeURIComponent(adminProfileId) : "/api/ideas/"+encodeURIComponent(ideaId)+"/library-overlay-override/"+encodeURIComponent(item.override_resume_asset_id);
       const result=await api(path,{method:"POST",retries:1,body:JSON.stringify({resume_prepared:true})});
-      if(activeIdea?.id===ideaId){
+      if(adminProfileId){await loadAdminMediaEligibility();$("adminMediaEligibilityStatus").textContent=result.message||"Prepared override saved.";}
+      else if(activeIdea?.id===ideaId){
         setManageMessage(result.message||"Prepared override saved.");
         await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
       }
-    } catch(error){setManageMessage(error?.message||"Prepared override could not be confirmed","error-text");}
+    } catch(error){if(adminProfileId)$("adminMediaEligibilityStatus").textContent=error?.message||"Prepared override could not be confirmed";else setManageMessage(error?.message||"Prepared override could not be confirmed","error-text");}
     finally{button.disabled=false;}
   }
 
-  async function reviewAndOverrideExistingIdeaPhoto(item, button) {
+  async function reviewAndOverrideExistingIdeaPhoto(item, button, adminProfileId = "") {
     const ideaId = activeIdea?.id;
-    if (!ideaId || !item?.override_asset_id || !item?.override_revision) return;
-    const path = "/api/ideas/" + encodeURIComponent(ideaId) + "/library-overlay-override/" + encodeURIComponent(item.override_asset_id);
+    if ((!adminProfileId && !ideaId) || !item?.override_asset_id || !item?.override_revision) return;
+    const path = adminProfileId ? "/api/operations/media-eligibility/"+encodeURIComponent(item.override_asset_id)+"/overlay?profile_id="+encodeURIComponent(adminProfileId) : "/api/ideas/" + encodeURIComponent(ideaId) + "/library-overlay-override/" + encodeURIComponent(item.override_asset_id);
     button.disabled = true;
     let imageUrl = "";
     let dialog;
@@ -16940,14 +16941,14 @@ function timedScriptAssetLabel(asset, index) {
       await new Promise(resolve=>{
         dialog.addEventListener("close",resolve,{once:true});
         confirm.addEventListener("click",async()=>{
-          if(activeIdea?.id!==ideaId||!rights.checked||reason.value.trim().length<8){status.textContent="Reopen the Idea to review this asset.";return;}
+          if((adminProfileId?selectedProfileId!==adminProfileId:activeIdea?.id!==ideaId)||!rights.checked||reason.value.trim().length<8){status.textContent="Reopen the Idea to review this asset.";return;}
           confirm.disabled=true;cancel.disabled=true;reason.disabled=true;rights.disabled=true;
           status.textContent="Preparing the verified original…";
           const guard=e=>e.preventDefault();dialog.addEventListener("cancel",guard);
           try {
             const result=await api(path,{method:"POST",retries:1,timeoutMs:180000,body:JSON.stringify({confirmed:true,rights_confirmed:true,reason:reason.value.trim(),expected_revision:item.override_revision,source_sha256:digest})});
             status.textContent=result.message || "Override saved; classification pending.";
-            if(activeIdea?.id===ideaId)await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
+            if(adminProfileId)await loadAdminMediaEligibility();else if(activeIdea?.id===ideaId)await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
           } catch(error) {
             status.textContent=(error?.message||"Override could not be confirmed") + " Refresh the search to check the saved state; do not repeat an unconfirmed preparation.";
           } finally {
@@ -16957,7 +16958,7 @@ function timedScriptAssetLabel(asset, index) {
         dialog.showModal();
       });
     } catch(error) {
-      setManageMessage(error?.message||"Unable to review the original","error-text");
+      if(adminProfileId)$("adminMediaEligibilityStatus").textContent=error?.message||"Unable to review the original";else setManageMessage(error?.message||"Unable to review the original","error-text");
     } finally {
       dialog?.remove();if(imageUrl)URL.revokeObjectURL(imageUrl);button.disabled=false;
     }
@@ -16978,12 +16979,6 @@ function timedScriptAssetLabel(asset, index) {
       "data-library-id",
       { flat: operatorSearch }
     );
-    if (operatorSearch && ideaLibraryRestrictionPack?.items?.length) {
-      const restricted = ideaLibraryRestrictionPack.items;
-      grid.insertAdjacentHTML("afterbegin", `<div class="idea-library-block"><p class="idea-library-section">Restricted matches — unavailable for selection</p><ul>${restricted.map((item,i) => `<li>${escapeHtml(String(item.name || "Unnamed asset"))}: ${escapeHtml((Array.isArray(item.reasons) ? item.reasons : []).join("; ") || "Review required")} ${item.override_resume_asset_id ? `<button type="button" data-overlay-finish-index="${i}">Finish prepared override</button>` : item.override_pending ? `<span>Override preparation unconfirmed — review required</span>` : item.override_asset_id ? `<button type="button" data-overlay-review-index="${i}">Review / Override</button>` : ""}</li>`).join("")}</ul></div>`);
-      grid.querySelectorAll("[data-overlay-review-index]").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();void reviewAndOverrideExistingIdeaPhoto(restricted[Number(button.dataset.overlayReviewIndex)],button);}));
-      grid.querySelectorAll("[data-overlay-finish-index]").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();void finishPreparedExistingIdeaPhoto(restricted[Number(button.dataset.overlayFinishIndex)],button);}));
-    }
     if (hint) {
       const checked = ideaLibrarySelected.size;
       const suggested = ideaLibrarySuggestedIds.size;
@@ -16994,11 +16989,6 @@ function timedScriptAssetLabel(asset, index) {
           : (suggested
             ? `${suggested} suggested. ${checked} checked. Uncheck to drop, search to add.`
             : `No place match yet. ${checked} checked. Search the Drive library and check photos or clips to add.`));
-      if (operatorSearch && ideaLibraryRestrictionPack) {
-        const pack = ideaLibraryRestrictionPack;
-        const truncated = pack.mayBeTruncated || pack.selectableCount > ideaLibraryPickerItems.length || pack.count > pack.items.length;
-        hint.textContent = `${ideaLibraryPickerItems.length} selectable · ${pack.items.length} restricted shown for “${searchValue}”. ${checked} checked.${truncated ? " Results may be incomplete; narrow your search." : ""}`;
-      }
     }
     syncIdeaLibraryContinue();
     item4BindClipPlayers(grid);
@@ -17037,7 +17027,7 @@ function timedScriptAssetLabel(asset, index) {
       ? new Set()
       : new Set(suggested.map((item) => item.id).filter(Boolean));
     ideaLibraryPickerItems = quoted.items;
-    ideaLibraryRestrictionPack = operatorSearch ? (ideaPack.restrictions || null) : null;
+    ideaLibraryRestrictionPack = null; // Restricted media is reviewed only in Global Admin.
     ideaLibrarySelected = seedLibrarySelection(
       ideaLibrarySelected,
       (operatorSearch || quoted.phrase) ? [] : suggested,
@@ -17047,7 +17037,7 @@ function timedScriptAssetLabel(asset, index) {
     );
     ideaLibrarySeeded = true;
     renderIdeaLibraryPicker();
-    if (!ideaLibraryPickerItems.length && !ideaLibraryRestrictionPack?.items?.length) {
+    if (!ideaLibraryPickerItems.length) {
       const detail = suggestionError?.message || browseError?.message || (q
         ? `No classified Drive photos or clips matched “${q}”.`
         : "No classified Drive photos or clips were returned for this profile.");
@@ -28625,6 +28615,7 @@ function timedScriptAssetLabel(asset, index) {
       if (operationsControlTab === "queue") loadOperationsQueue().catch(() => {});
       else stopOperationsQueuePoll();
       if (operationsControlTab === "profiles") loadOperationsProfilesPanel().catch(() => {});
+      if (operationsControlTab === "global") loadAdminMediaEligibility().catch(() => {});
     }
     if (!options.skipHash) {
       const nextHash = operationsHashFor(agent ? "agent" : "control", agent ? operationsAgentTab : operationsControlTab);
@@ -28633,6 +28624,64 @@ function timedScriptAssetLabel(asset, index) {
       if (current !== next) history.replaceState(null, "", nextHash || (location.pathname + location.search));
     }
   }
+
+  let adminMediaSeq=0,adminMediaOffset=0,adminMediaProfile="";
+  async function loadAdminMediaEligibility(more=false) {
+    const rows=$("adminMediaEligibilityRows"),status=$("adminMediaEligibilityStatus"),next=$("adminMediaEligibilityMore");
+    if(!rows||!status||!next)return;
+    const profile=String(selectedProfileId||"");
+    if(!profile){status.textContent="Select a Content Profile in the Studio header.";return;}
+    if(!more||profile!==adminMediaProfile){adminMediaOffset=0;rows.replaceChildren();}
+    adminMediaProfile=profile;
+    const seq=++adminMediaSeq,offset=adminMediaOffset;
+    next.hidden=true;status.textContent="Loading restricted assets for the selected Content Profile…";
+    try{
+      const params=new URLSearchParams({profile_id:profile,offset:String(offset),q:String($("adminMediaEligibilitySearch")?.value||"").trim()});
+      const result=await api("/api/operations/media-eligibility?"+params,{retries:0});
+      if(seq!==adminMediaSeq||profile!==selectedProfileId)return;
+      if(result.profile_id!==profile||!Array.isArray(result.records))throw Error("Media inventory not verified.");
+      for(const item of result.records){
+        const tr=document.createElement("tr");
+        const cell=()=>{const td=document.createElement("td");tr.appendChild(td);return td;};
+        const title=cell();title.textContent=item.name+" ("+item.media_class+")";
+        const preview=cell();
+        if(item.preview_available){
+          const a=document.createElement("a");
+          a.href=apiBase+"/api/media-assets/"+encodeURIComponent(item.id)+(item.media_class==="Video"?"/stream":"/preview")+"?profile="+encodeURIComponent(profile);
+          a.target="_blank";a.rel="noopener";a.textContent="Preview";preview.appendChild(a);
+        }else preview.textContent="Unavailable";
+        cell().textContent=item.reasons.join("; ");
+        const action=cell();
+        if(item.action==="eligible"||item.action==="overlay"||item.action==="overlay_resume"){
+          const button=document.createElement("button");button.type="button";button.className="secondary-button";
+          button.textContent=item.action==="overlay_resume"?"Finish prepared review":"Eligible";
+          action.appendChild(button);
+          button.addEventListener("click",async()=>{
+            if(selectedProfileId!==profile){status.textContent="Profile changed. Refresh the list.";return;}
+            if(item.action==="overlay"){await reviewAndOverrideExistingIdeaPhoto(item,button,profile);return;}
+            if(item.action==="overlay_resume"){await finishPreparedExistingIdeaPhoto(item,button,profile);return;}
+            const reason=window.prompt("Explain why this classification is incorrect (at least 12 characters).");
+            if(reason===null)return;
+            if(reason.trim().length<12||reason.trim().length>500){status.textContent="Enter a reason of 12–500 characters.";return;}
+            if(!window.confirm("Mark "+item.name+" Eligible? Confirm you reviewed the original, have permission to use it, and disagree with the classification. This affects future selection; nothing publishes."))return;
+            button.disabled=true;
+            try{
+              const saved=await api("/api/operations/media-eligibility/"+encodeURIComponent(item.id)+"/eligible?profile_id="+encodeURIComponent(profile),{method:"POST",retries:0,body:JSON.stringify({confirm_id:item.id,revision:item.revision,reason:reason.trim(),rights_confirmed:true})});
+              if(saved?.eligible!==true||saved.id!==item.id)throw Error("Eligibility save not verified. Refresh before retrying.");
+              if(selectedProfileId===profile){await loadAdminMediaEligibility();status.textContent="Eligibility saved and verified for "+item.name+". Refresh Ideas to select it.";}
+            }catch(error){status.textContent=error.message||"Could not verify eligibility change.";button.disabled=false;}
+          });
+        }else action.textContent=item.block_reason||"Requires original workflow review";
+        rows.appendChild(tr);
+      }
+      adminMediaOffset=result.next_offset;
+      next.hidden=!result.has_more;
+      status.textContent=rows.children.length?rows.children.length+" restricted assets shown for this profile.":result.has_more?"No restrictions on this page; load more.":"No restricted assets found.";
+    }catch(error){if(seq===adminMediaSeq)status.textContent=error.message||"Could not load restricted media.";}
+  }
+  $("adminMediaEligibilityRefresh")?.addEventListener("click",()=>loadAdminMediaEligibility());
+  $("adminMediaEligibilityMore")?.addEventListener("click",()=>loadAdminMediaEligibility(true));
+  $("adminMediaEligibilitySearch")?.addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();loadAdminMediaEligibility();}});
 
   async function patchOperationsDeskMode(rawMode) {
     const mode = String(rawMode || "").trim();
