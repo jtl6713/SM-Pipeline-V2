@@ -64,15 +64,21 @@ export function selectedVoPreparedAssetMatches(asset, identity) {
     asset.mime_type===identity.mime_type && (asset.size_bytes||null)===(identity.size_bytes||null) &&
     (asset.description||null)===(identity.description||null));
 }
-export async function writeSelectedVoIntent(env, rest, row, next) {
+export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoWait = false} = {}) {
   if (!row.updated_at || !row.payload) throw fail("Idea revision is unavailable; reopen Manage.");
+  if (releasePhotoWait && (!["Waiting","Ready"].includes(row.payload.Studio_Photo_Wait_Status) ||
+      row.payload[SELECTED_VO_PENDING] || next.status!=="queued" || next.selection_revision!==next.id))
+    throw fail("Photo wait changed; reopen Manage.");
+  const payload={...row.payload,[SELECTED_VO_PENDING]:next,
+    ...(releasePhotoWait ? {Studio_Photo_Wait_Status:"Not Needed"} : {})};
   const saved = await rest(env, scope(row) + "&updated_at=eq." + encodeURIComponent(row.updated_at) + "&select=" + PENDING_SELECT, {
-    method:"PATCH",body:{payload:{...row.payload,[SELECTED_VO_PENDING]:next},updated_at:new Date().toISOString()},headers:{Prefer:"return=representation"},
+    method:"PATCH",body:{payload,updated_at:new Date().toISOString()},headers:{Prefer:"return=representation"},
   });
   const actual=saved?.[0]?.payload?.[SELECTED_VO_PENDING];
   if (!Array.isArray(saved) || saved.length!==1 || saved[0].airtable_record_id!==row.airtable_record_id ||
       saved[0].content_profile_id!==row.content_profile_id || saved[0].status!==row.status ||
       saved[0].production_mode!==row.production_mode || saved[0].production_source!==row.production_source ||
+      (releasePhotoWait && saved[0].payload.Studio_Photo_Wait_Status!=="Not Needed") ||
       !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision","queued_at","next_attempt_at","last_attempt_at","admission_detail"].some(key=>actual[key]!==next[key]) ||
       (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
       !selectedVoPreparationEqual(actual.preparation,next.preparation) ||

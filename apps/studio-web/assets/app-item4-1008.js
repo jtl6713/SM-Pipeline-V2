@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1145-finished-progress-4208";
+  const BUILD_ID = "item4-0.6.1149-idea-prepare-4273";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3904,6 +3904,47 @@
   function candidateMediaUiAllowed(idea) { return idea?.candidate_media_editable === true && !ideaHasProductionRequest(idea); }
   let candidateMediaBusy = false;
   const selectedVoInFlight = new Set();
+  const prepareReviewInFlight = new Set();
+  // One decision for both the Manage display and click. Waiting is an
+  // acquisition state, not a veto on explicitly confirmed saved photos.
+  function prepareReviewState(idea) {
+    const deny = reason => ({route: "", reason});
+    if (!idea?.id || ideaIsPromoted(idea)) return deny("This Idea is no longer available for preparation.");
+    if (idea.is_on_hold) return deny("Release the lifecycle hold before preparing.");
+    if (idea.production_mode === "manual") return deny("Manual Production requires intermediate review in Production.");
+    if (idea.selected_vo_pending?.status === "queued" || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id))
+      return deny("Preparation is already queued or running. Check the existing progress.");
+    if (ideaHasProductionRequest(idea)) return deny("An existing Production request owns this Idea. Check its progress.");
+    if (candidateMediaBusy) return deny("Wait for the selected media save to finish.");
+    const wait = String(idea.photo_wait_status || "").trim();
+    const contentType = $("promoteContentType")?.value || idea.content_type || "";
+    const vo = $("promoteVoiceover")?.value || idea.include_voiceover || "Yes";
+    const ids = automaticSelectedVoIds(idea);
+    const savedPhotoCandidate = automaticSelectedVoCandidate({...idea, photo_wait_status: "Not Needed"});
+    if (savedPhotoCandidate && contentType === "Vertical Short Video" && vo !== "No"
+        && ["", "Not Needed", "Waiting", "Ready"].includes(wait)) {
+      if (ids.length < 2 || ids.length > 10) return deny("Save 2–10 assigned photos before preparing a narrated video.");
+      return {route:"selected-vo", ids, releasePhotoWait:wait === "Waiting" || wait === "Ready"};
+    }
+    if (!ideaCanPromote(idea)) return deny("Photo acquisition is still active. Confirm saved photos for a narrated video, or use the appropriate production workflow.");
+    if (!ideaLibraryIdsFromIdea(idea).length && !ideaLibrarySelected?.size)
+      return deny("Save assigned media before preparing.");
+    return {route:"legacy"};
+  }
+  function syncPrepareReviewControl(idea) {
+    const button = $("prepareIdeaToReviewButton"), hint = $("prepareIdeaToReviewHint");
+    if (!button) return;
+    const state = prepareReviewState(idea);
+    button.hidden = !idea?.id || ideaIsPromoted(idea);
+    button.disabled = !state.route;
+    button.textContent = (selectedVoInFlight.has(idea?.id) || prepareReviewInFlight.has(idea?.id)) ? "Preparing…" : "Prepare to Ready for Review";
+    if (hint) {
+      hint.hidden = button.hidden;
+      hint.textContent = state.reason || (state.route === "selected-vo"
+        ? "Uses all " + state.ids.length + " saved photos in order, writes narration and prepares the outputs for Approval Factory. Nothing publishes."
+        : "Prepares the selected production package for review. Nothing publishes.");
+    }
+  }
   function automaticSelectedVoCandidate(idea) {
     return ordinaryEditorGuardActive && idea?.candidate_media_editable === true &&
       !idea?.is_on_hold && !ideaIsPromoted(idea) && idea?.production_mode !== "manual" &&
@@ -3934,10 +3975,14 @@
     const count = automaticSelectedVoIds(idea).length;
     return automaticSelectedVoCandidate(idea) && idea?.selected_vo_pending?.status !== "queued" && count >= 2 && count <= 10;
   }
-  async function createAutomaticSelectedVo(idea) {
-    const button = $("createIdeaTimelineButton");
-    if (!automaticSelectedVoEligible(idea) || selectedVoInFlight.has(idea.id)) return;
-    const ids = automaticSelectedVoIds(idea);
+  async function createAutomaticSelectedVo(idea, {fromPrepare = false} = {}) {
+    const button = $(fromPrepare ? "prepareIdeaToReviewButton" : "createIdeaTimelineButton");
+    const state = fromPrepare ? prepareReviewState(idea) : null;
+    if (fromPrepare ? state.route !== "selected-vo" : !automaticSelectedVoEligible(idea) || selectedVoInFlight.has(idea.id)) {
+      if (fromPrepare) setManageMessage(state.reason || "Preparation is not available.", "error-text");
+      return;
+    }
+    const ids = fromPrepare ? state.ids : automaticSelectedVoIds(idea);
     if (!window.confirm("Create a narrated video using all " + ids.length + " saved photos? Studio will prepare it automatically for Approval Factory. Nothing publishes.")) return;
     selectedVoInFlight.add(idea.id);
     if (button) { button.disabled = true; button.textContent = "Creating voiceover…"; }
@@ -3945,7 +3990,8 @@
     try {
       const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}/timed-script`, {
         method: "POST",
-        body: JSON.stringify({create_voiceover_timeline: true, automatic_selected_media: true, library_asset_ids: ids}),
+        body: JSON.stringify({create_voiceover_timeline: true, automatic_selected_media: true, library_asset_ids: ids,
+          ...(state?.releasePhotoWait ? {accept_saved_photo_wait: true} : {})}),
         timeoutMs: 150000, retries: 0,
       });
       if (result?.automatic_selected_media !== true || result?.queued !== true ||
@@ -3961,8 +4007,11 @@
       else setIdeasAutonomousMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
     } finally {
       selectedVoInFlight.delete(idea.id);
-      if (button) button.textContent = "Create VO timeline";
-      if (activeIdea?.id === idea.id) syncOrdinaryIdeaModeControls(activeIdea);
+      if (button && !fromPrepare) button.textContent = "Create VO timeline";
+      if (activeIdea?.id === idea.id) {
+        syncOrdinaryIdeaModeControls(activeIdea);
+        if (fromPrepare) syncPrepareReviewControl(activeIdea);
+      }
     }
   }
   function syncOrdinaryIdeaModeControls(idea) {
@@ -4160,8 +4209,6 @@
         || String(idea?.photo_wait_status || "") === "Ready";
       openProd.hidden = promoted || !canOpenStoryOrDraft;
     }
-    const prepareBtn = $("prepareIdeaToReviewButton");
-    const prepareHint = $("prepareIdeaToReviewHint");
     const hasPhotos = Boolean(
       (Array.isArray(idea?.matched_media_asset_links) && idea.matched_media_asset_links.length)
       || (Array.isArray(idea?.photo_match?.selected) && idea.photo_match.selected.length)
@@ -4170,12 +4217,7 @@
       || storyFirstAssignedIds(idea).length
       || String(idea?.photo_wait_status || "") === "Ready"
     );
-    const canPrepare = !promoted && !idea?.is_on_hold && promotable && hasPhotos;
-    if (prepareBtn) {
-      prepareBtn.hidden = !canPrepare;
-      prepareBtn.disabled = !canPrepare;
-    }
-    if (prepareHint) prepareHint.hidden = !canPrepare;
+    syncPrepareReviewControl(idea);
 
     if (ideaIsPromoted(idea)) {
       $("promoteIdeaButton").textContent = "Already promoted";
@@ -4484,7 +4526,8 @@
   });
 
 
-  $("promoteContentType").addEventListener("change", syncPromotionPanels);
+  $("promoteContentType").addEventListener("change", () => { syncPromotionPanels(); if (activeIdea) syncPrepareReviewControl(activeIdea); });
+  $("promoteVoiceover")?.addEventListener("change", () => { if (activeIdea) syncPrepareReviewControl(activeIdea); });
   $("promoteCarouselSlideMode")?.addEventListener("change", syncPromotionPanels);
   $("promoteCarouselImageMode")?.addEventListener("change", syncPromotionPanels);
   ["promoteVoiceover", "promoteVideoDuration"].forEach((id) => {
@@ -4832,7 +4875,17 @@
   });
 
   $("prepareIdeaToReviewButton")?.addEventListener("click", async () => {
-    if (!activeIdea?.id || !ideaCanPromote(activeIdea)) return;
+    const idea = activeIdea;
+    const state = prepareReviewState(idea);
+    if (!state.route) {
+      setManageMessage(state.reason, "error-text");
+      syncPrepareReviewControl(idea);
+      return;
+    }
+    if (state.route === "selected-vo") {
+      await createAutomaticSelectedVo(idea, {fromPrepare: true});
+      return;
+    }
     flushIdeaManageInputs();
     const contentType = $("promoteContentType")?.value || activeIdea.content_type || "";
     const platforms = selectedPromotionPlatforms();
@@ -4846,9 +4899,7 @@
     }
     const libraryIds = ideaLibrarySelected?.size
       ? [...ideaLibrarySelected]
-      : (Array.isArray(activeIdea.matched_media_asset_links)
-        ? activeIdea.matched_media_asset_links.map((row) => row?.id || row).filter(Boolean)
-        : []);
+      : ideaLibraryIdsFromIdea(idea);
     if (!libraryIds.length && String(activeIdea.photo_wait_status || "") !== "Ready") {
       setManageMessage("Attach library photos before Prepare to Ready for Review.", "error-text");
       return;
@@ -4859,14 +4910,13 @@
     );
     if (!confirmed) return;
     const button = $("prepareIdeaToReviewButton");
-    if (button) {
-      button.disabled = true;
-      button.textContent = "Preparing…";
-    }
+    prepareReviewInFlight.add(idea.id);
+    syncPrepareReviewControl(idea);
     setManageMessage("Preparing timeline, frames, and production…", "");
     try {
-      await saveManagedIdeaIdentity({ quiet: true, reloadList: false, forceProduction: true });
-      const result = await api(`/api/ideas/${encodeURIComponent(activeIdea.id)}/prepare-to-review`, {
+      const saved = await saveManagedIdeaIdentity({ quiet: true, reloadList: false, forceProduction: true });
+      if (activeIdea?.id !== idea.id || saved?.id !== idea.id) throw new Error("Idea changed. Reopen Manage before preparing.");
+      const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}/prepare-to-review`, {
         method: "POST",
         body: JSON.stringify({
           content_type: contentType,
@@ -4879,6 +4929,7 @@
           library_asset_ids: libraryIds,
         }),
       });
+      if (activeIdea?.id !== idea.id) return;
       setManageMessage(result.message || "Preparation started. Watch the Operations Queue.", "success");
       await Promise.all([loadIdeas(), loadDashboard(), loadProductionRequests()]);
       showStudioPage("operations");
@@ -4886,10 +4937,8 @@
     } catch (error) {
       setManageMessage(error.message || "Could not prepare this idea for review.", "error-text");
     } finally {
-      if (button) {
-        button.disabled = false;
-        button.textContent = "Prepare to Ready for Review";
-      }
+      prepareReviewInFlight.delete(idea.id);
+      if (activeIdea?.id === idea.id) syncPrepareReviewControl(activeIdea);
     }
   });
 
