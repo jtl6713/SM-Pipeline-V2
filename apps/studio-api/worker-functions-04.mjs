@@ -34,7 +34,7 @@ import { applyGroundedMediaEdits } from "./factory-producer-media-edits.mjs";
 import { validateProducerPlan, planSelectiveRework } from "./conversational-producer-plan.mjs";
 import { interpretFactoryProducerFeedback } from "./factory-producer-feedback.mjs";
 import { factoryRevisionReplay, normalizeFactoryReceiptNote, factoryRevisionActiveRender } from "./factory-revision-receipt.mjs";
-import { factoryRevisionIdentity, readFactoryRevisionReceipt, loadFactoryRevisionSnapshot, acceptFactoryRevisionAtomic } from "./factory-revision-atomic.mjs";
+import { factoryRevisionIdentity, readFactoryRevisionReceipt, loadFactoryRevisionSnapshot, acceptFactoryRevisionAtomic, factoryRevisionScopeMatches } from "./factory-revision-atomic.mjs";
 import { summarizeAutonomousVerification } from "./autonomous-verification-recovery.mjs";
 import { FACEBOOK_PENDING_FINALIZE_FORMULA, fb3FinalizeEligible, selectFb3FinalizeBatch } from "./facebook-photo-finalize-priority.mjs";
 import { FACEBOOK_REEL_POLL_FORMULA, facebookReelPollVideoId, facebookReelPollEligible, selectFacebookReelPollBatch } from "./facebook-reel-finalize-priority.mjs";
@@ -12727,7 +12727,7 @@ export async function factorySendBackOutput(env, id, actor, note, requestedProdu
 }
 /*__STUDIO_WORKER_END:factorySendBackOutput__*/
 
-export async function factorySendBackContent(env, productionRequestId, outputIds, actor, note, producer = null, clientRevisionId = "") {
+export async function factorySendBackContent(env, productionRequestId, outputIds, actor, note, producer = null, clientRevisionId = "", authorizedScope = null) {
   const requestId = String(productionRequestId || "").trim();
   if (!/^rec[A-Za-z0-9]+$/.test(requestId)) throw new HttpError(400, "Production Request is required");
   const suppliedRevision = String(clientRevisionId || "").trim();
@@ -12742,6 +12742,7 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
   if (receipt) return receipt;
   const snapshot = await loadFactoryRevisionSnapshot(env, requestId);
   const {requestRecord, contentId, contentOutputs} = snapshot;
+  if (authorizedScope && !factoryRevisionScopeMatches(requestRecord,authorizedScope)) throw new HttpError(403,"Revision tenant or brand changed");
   const canonicalNotes = String(f(requestRecord, "Production_Notes") || "");
   const replay = factoryRevisionReplay({notes:canonicalNotes,revisionId:suppliedRevision,actor,note,
     latestFeedback:factoryLatestReviewFeedback(canonicalNotes)});
@@ -13592,7 +13593,7 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
       resultExtra = await factorySendBackOutput(env, id, actor, note, payload?.production_request_id);
     } else if (action === "send_back_content" || action === "request_changes_content") {
       requirePermission(authorization, "outputs_review");
-      await loadAuthorizedProductionRequest(env,String(payload?.production_request_id || "").trim(),authorization);
+      const authorizedScope=await loadAuthorizedProductionRequest(env,String(payload?.production_request_id || "").trim(),authorization);
       const producer = action === "request_changes_content"
         ? interpretFactoryProducerFeedback(note) : null;
       const submitContentRevision = () => factorySendBackContent(
@@ -13602,7 +13603,7 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
         actor,
         note,
         producer,
-        action === "request_changes_content" ? payload?.producer_revision_id : "",
+        action === "request_changes_content" ? payload?.producer_revision_id : "",authorizedScope,
       );
       // factorySendBackContent itself owns the request-level reservation lease.
       // Acquiring it again here deadlocks every natural-language submission.

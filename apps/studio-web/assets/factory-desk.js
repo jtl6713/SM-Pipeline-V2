@@ -4560,7 +4560,7 @@
         // Only the explicit pre-mutation server guard is a definitive rejection.
         // Other errors can occur after a write; retain ambiguous-commit protection.
         const rejectedBeforeWrite = err?.status === 409 && (
-          (["FACTORY_REVISION_APPROVED_SIBLING","FACTORY_REVISION_ACTIVE_RENDER"].includes(err.errorCode) && err.mutationCommitted === false) ||
+          (["FACTORY_REVISION_APPROVED_SIBLING","FACTORY_REVISION_ACTIVE_RENDER","FACTORY_REVISION_ATOMIC_CONFLICT"].includes(err.errorCode) && err.mutationCommitted === false) ||
           (!err.errorCode && message === "This content already has an approved, publishing, or published output. Send-back is only available before publishing approval.")
         );
         const update = {requestId: trackingRequestId, title: pending.title, message};

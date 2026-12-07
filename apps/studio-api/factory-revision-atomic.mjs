@@ -44,13 +44,31 @@ export async function readFactoryRevisionReceipt(env, identity, rest = supabaseR
     producer_queued:row.producer_queued,producer_revision_id:row.producer_queued?identity.revision_id:null,
     revision_receipt_id:identity.revision_id,message:"This exact Factory revision was already accepted."};
 }
+export async function readFactoryRevisionProgressReceipt(env, requestId, revisionId, actor, rest = supabaseRest) {
+  if (!recordId.test(requestId) || !nonceId.test(revisionId) || !String(actor || "").trim()) return null;
+  const rows=await rest(env,"factory_revision_receipts_4324?revision_id=eq."+encodeURIComponent(revisionId)
+    +"&request_record_id=eq."+encodeURIComponent(requestId)+"&actor=eq."+encodeURIComponent(actor)
+    +"&select=revision_id,producer_queued,accepted_at&limit=2");
+  if (!Array.isArray(rows)) throw Error("Factory revision receipt read unavailable");
+  if (!rows.length) return null;
+  const row=one(rows,"revision receipt");
+  if (row.revision_id!==revisionId || typeof row.producer_queued!=="boolean" || !row.accepted_at)
+    throw Error("Factory revision receipt invalid");
+  return {id:row.revision_id,producer_queued:row.producer_queued,accepted_at:row.accepted_at};
+}
+export function factoryRevisionScopeMatches(record, authorized) {
+  const links=(r,key)=>sorted(Array.isArray(r?.fields?.[key])?r.fields[key]:[]);
+  return record?.id===authorized?.id && links(record,"Organization").length>0 &&
+    eq(links(record,"Organization"),links(authorized,"Organization")) &&
+    eq(links(record,"Brand"),links(authorized,"Brand"));
+}
 export async function loadFactoryRevisionSnapshot(env, requestId, rest = supabaseRest) {
   if (!recordId.test(requestId)) throw new FactoryRevisionConflict("invalid request identity");
   const request = one(await rest(env,"production_requests?airtable_record_id=eq."+encodeURIComponent(requestId)+"&select=*&limit=2"),"Production Request");
   if (request.airtable_record_id !== requestId || !request.promoted_content_item_id)
     throw new FactoryRevisionConflict("canonical promoted content link unavailable");
   const content = one(await rest(env,"content_items?id=eq."+encodeURIComponent(request.promoted_content_item_id)+"&select=id,airtable_record_id,content_profile_id&limit=2"),"Content Item");
-  if (!recordId.test(String(content.airtable_record_id || "")) || content.id !== request.promoted_content_item_id ||
+  if (!recordId.test(String(content.airtable_record_id || "")) || !content.content_profile_id || content.id !== request.promoted_content_item_id ||
       (request.publish_status?.promoted_content_airtable_id && request.publish_status.promoted_content_airtable_id !== content.airtable_record_id))
     throw new FactoryRevisionConflict("canonical content identity mismatch");
   const rows = await rest(env,"platform_outputs?content_item_id=eq."+encodeURIComponent(content.id)+"&select=*&order=id&limit=21");

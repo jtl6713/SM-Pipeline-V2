@@ -1,0 +1,45 @@
+name: Factory revision atomic Supabase CI
+on:
+  pull_request:
+    paths:
+      - 'apps/studio-api/factory-revision-*'
+      - 'apps/studio-api/migrations/20261207_factory_revision_atomic_4324.sql'
+      - 'apps/studio-api/tests/factory-revision-atomic-4324.sql'
+      - 'apps/studio-api/worker-functions-0*.mjs'
+      - 'apps/studio-api/supabase-pipeline-reads.mjs'
+      - 'apps/studio-web/assets/factory-*.js'
+      - 'apps/studio-web/factory-revision-4324.test.mjs'
+      - '.github/workflows/factory-revision-atomic-ci.yml'
+permissions:
+  contents: read
+jobs:
+  atomic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: synthetic-ci-only
+          POSTGRES_DB: revision_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d revision_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Hermetic Worker and browser contract
+        run: |
+          node --test apps/studio-api/factory-revision-atomic.test.mjs apps/studio-api/factory-producer-workflow.test.mjs apps/studio-web/factory-revision-4324.test.mjs
+      - name: Isolated PostgreSQL rollback and authorization test
+        env:
+          PGPASSWORD: synthetic-ci-only
+        run: |
+          psql -h 127.0.0.1 -U postgres -d revision_ci -v ON_ERROR_STOP=1 -f apps/studio-api/tests/factory-revision-atomic-4324.sql

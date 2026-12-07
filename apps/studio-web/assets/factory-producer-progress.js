@@ -127,13 +127,14 @@
     if (!idOk(requestId)) return;
     const queued = result?.producer_queued === true;
     const expected = entries.find(row => row.request_id === requestId)?.revision_id;
-    if (typeof result?.producer_queued !== "boolean" || (queued && (!revisionOk(result?.producer_revision_id) || (expected && result.producer_revision_id !== expected)))) {
+    if (typeof result?.producer_queued !== "boolean" || (queued && (!revisionOk(result?.producer_revision_id) || (expected && result.producer_revision_id !== expected))) ||
+        (expected && ((!queued && result?.revision_receipt_id !== expected) || (result?.revision_receipt_id && result.revision_receipt_id !== expected)))) {
       uncertain({requestId,title,message:"The response did not include a verified revision receipt."});
       refresh(true);
       return;
     }
     upsert(requestId,{title,status:queued?"queued":"manual",phase:1,
-      revision_id:queued?result.producer_revision_id:"",
+      revision_id:queued?result.producer_revision_id:(result.revision_receipt_id || ""),
       detail:queued
         ? "Change request accepted by Studio. Automatic Producer work is queued; this panel checks its progress."
         : result?.producer_reason || "Feedback was saved. Open Production to make guided edits and approve a rerender.",
@@ -160,10 +161,17 @@
     // Exact identity is the only proof for a lost acknowledgement. An older
     // marker must never be adopted as this submission or called a newer one.
     const unconfirmed = unconfirmedStatus(row.status) || !expected;
-    if (!unconfirmed && expected && revisionOk(marker?.id) && marker.id !== expected) {
+    const exactReceipt = expected && record?.receipt?.id === expected;
+    if (exactReceipt && record.receipt.producer_queued === false) {
+      row.status="manual";row.phase=1;row.detail="Exact saved feedback verified. Open Production for guided edits; nothing publishes automatically.";
+    } else if (exactReceipt && record.receipt.producer_queued === true && !revisionOk(marker?.id)) {
+      row.status="needs_attention";row.phase=1;row.detail="Revision acceptance is verified, but its current job marker is missing. Reconcile the saved request in Production.";
+    } else if (exactReceipt && revisionOk(marker?.id) && marker.id !== expected) {
+      row.status="superseded";row.phase=1;row.detail="The exact receipt exists, but the current revision differs. Open Production to inspect it.";
+    } else if (!unconfirmed && expected && revisionOk(marker?.id) && marker.id !== expected) {
       row.status = "superseded";row.phase = 1;
       row.detail = "Another revision was submitted later. Open Production to inspect the current version.";
-    } else if (row.revision_id && marker?.id === row.revision_id) {
+    } else if (row.revision_id && marker?.id === row.revision_id && (!unconfirmed || exactReceipt || !Object.hasOwn(record,"receipt"))) {
       if (marker.state === "completed") {
         row.status = "completed";row.phase = 5;
         row.detail = "The authoritative Producer revision and Quality Agent validation completed. Review the new output before approving.";
@@ -213,7 +221,7 @@
         // Keep each request independent; one busy status read must not hide
         // all other receipts or replace a previously observed good state.
         try {
-          const response = await fetch("/api/production-requests/" + encodeURIComponent(row.request_id) + "?fields=producer-progress", {
+          const response = await fetch("/api/production-requests/" + encodeURIComponent(row.request_id) + "?fields=producer-progress" + (row.revision_id ? "&revision_id="+encodeURIComponent(row.revision_id) : ""), {
             credentials:"same-origin", cache:"no-store", headers:{Accept:"application/json"}
           });
           const body = await response.json().catch(() => ({}));

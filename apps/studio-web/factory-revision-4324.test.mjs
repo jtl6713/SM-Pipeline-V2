@@ -81,3 +81,23 @@ test("unconfirmed polling escalates without claiming rejection and can reconcile
   assert.equal(h.rows()[0].status,"queued");
   assert.equal(h.rows()[0].revision_id,id);
 });
+
+test("an atomic receipt is required for a new unconfirmed nonce when the server supports it",async()=>{
+ const h=harness();h.api.begin({requestId,title:"Griffith"});h.api.uncertain({requestId,message:"timeout"});
+ h.setRecord({receipt:null,revision:{id,state:"pending"}});
+ await h.api.refresh(true);assert.equal(h.rows()[0].status,"uncertain");
+ h.setRecord({receipt:{id,producer_queued:true},revision:{id,state:"pending"}});
+ await h.api.refresh(true);assert.equal(h.rows()[0].status,"queued");
+});
+test("lost manual acknowledgement uses its exact durable receipt and does not invent a render",async()=>{
+ const h=harness();h.api.begin({requestId,title:"Griffith"});h.api.uncertain({requestId,message:"timeout"});
+ h.setRecord({receipt:{id,producer_queued:false},revision:null});
+ await h.api.refresh(true);assert.equal(h.rows()[0].status,"manual");
+ assert.equal(h.rows()[0].revision_id,id);
+});
+test("an accepted atomic receipt without current job evidence is an actionable reconciliation state",async()=>{
+ const h=harness();h.api.begin({requestId,title:"Griffith"});h.api.uncertain({requestId,message:"timeout"});
+ h.setRecord({receipt:{id,producer_queued:true},revision:null});
+ await h.api.refresh(true);assert.equal(h.rows()[0].status,"needs_attention");
+ assert.match(h.rows()[0].detail,/job marker is missing/);
+});
