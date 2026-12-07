@@ -43,12 +43,20 @@ test("duplicate clicks issue one mutation",async()=>{
   assert.equal(f.calls.length,1);
   resolve({candidate_media_only:true,record:{...f.idea,candidate_media_watch:{enabled:true}}});await pending;
 });
-test("assigned photos alone, not discovery counts or scan timestamps, drive display",()=>{
+test("assigned photos alone drive assigned count; discovery status is separate",()=>{
   const f=fixture();
   const idea={...f.idea,library_asset_ids:["rec1","rec2","rec2"],candidate_media_watch:{enabled:true,match_ids:["rec3","rec4","rec5"],last_scan_at:"2026-11-29",status:"matches"}};
   const html=f.ctx.ideaInlineWatchHtml(idea);
   assert.match(html,/2 assigned photos/);
-  assert.doesNotMatch(html,/matching photos|Last scan|2026-11-29/);
+  assert.doesNotMatch(html,/matching photos|3 assigned photos/);
+  assert.match(html,/Scan overdue/);
+  assert.match(html,/title="2026-11-29"/);
+  const recent=new Date().toISOString();
+  const fresh={...idea,candidate_media_watch:{...idea.candidate_media_watch,last_scan_at:recent}};
+  assert.match(f.ctx.ideaInlineWatchHtml(fresh),/Suggestions available/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...fresh,candidate_media_watch:{...fresh.candidate_media_watch,status:"error"}}),/Last scan failed/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...fresh,candidate_media_watch:{...fresh.candidate_media_watch,last_scan_at:null}}),/Awaiting first scan/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...fresh,library_asset_ids:[]}),/0 assigned photos/);
   assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:["rec1"]}),/1 assigned photo</);
   assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:[],candidate_media_watch:{status:"error"}}),/0 assigned photos/);
 });

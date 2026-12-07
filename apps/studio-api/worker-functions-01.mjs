@@ -5,7 +5,7 @@ import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
-import { supabaseRest, listSupabaseContentPlatformOutputs } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest, listSupabaseContentPlatformOutputs, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt } from "./az-finished-staging.mjs";
 import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
@@ -3019,6 +3019,8 @@ export function selectedVisualClips(record) {
   // #4038: NYC 10906/10918 Past Due carousels stamp Selected_Clip_N_URL without
   // Selected_Assets_JSON. AP0C "no C9 final slides" needs those URLs to seed
   // Carousel Slides before the Graph package can build.
+  // Desk heal must also project typed selected_assets into Selected_Assets_JSON
+  // (NYC 10904: bag Clip_N stops at 3 while typed lettered set has 4).
   const clips = [];
   for (let i = 1; i <= 20; i += 1) {
     const url = String(f(record, `Selected_Clip_${i}_URL`) || f(record, `Clip_${i}_URL`) || "").trim();
@@ -4724,6 +4726,18 @@ export async function updateIdea(request, env, url, authorization) {
     );
   } catch (error) {
     throw new HttpError(400, error instanceof Error ? error.message : "Invalid production options");
+  }
+  // Candidate settings are not a media-selection operation. Never clear
+  // matched links or restart acquisition merely because the form saved its
+  // image-mode defaults. The scoped candidate media action owns replacement.
+  if (candidateMediaEligible(record.fields) &&
+      !Object.hasOwn(payload, "library_asset_ids") &&
+      !arrayOrEmpty(f(record, "Production Requests")).length &&
+      (f(record, "Studio_Candidate_Manual_Selection") === true ||
+       arrayOrEmpty(f(record, "Studio_Matched_Media_Assets")).length)) {
+    delete productionFields.Studio_Matched_Media_Assets;
+    delete productionFields.Studio_Photo_Match_JSON;
+    delete productionFields.Studio_Photo_Wait_Status;
   }
   const vibeCut = isVibeCutNotes(f(record, "Idea_Summary"))
     || String(payload?.input_kind || "").trim() === "vibe-cut";
@@ -8107,16 +8121,19 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
 }
 /*__STUDIO_WORKER_END:getIdeaLibrarySuggestions__*/
 
-export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId) {
+export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId,adminProfileId=null) {
   if (!ownerMayOverride(authorization)) throw new HttpError(403,"Owner permission required");
   if (!studioSupabaseConfigured(env) || studioWriteSource(env)!=="supabase" || studioPhase6WriteSource(env)!=="supabase")
     throw new HttpError(503,"Existing photo override requires canonical Supabase storage");
-  const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
-  const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
-  const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
-  if (!idea || idea.id!==ideaId || !profileId ||
-      firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
-    throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  let profileId=adminProfileId;
+  if(!adminProfileId){
+    const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
+    const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+    profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+    if (!idea || idea.id!==ideaId || !profileId ||
+        firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
+      throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  }
   const profile=await resolveWorkingContentProfile(env,authorization,profileId);
   if(!profile || profile.id!==profileId)throw new HttpError(403,"Asset profile unavailable");
   const loadOriginal=async row=>{
@@ -11577,9 +11594,10 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   if (!studioIsAzFinishedVideo(requestRecord)) return { skipped: "not_az" };
   const publishMode = finishedPublishMode(studioRequestNotesText(requestRecord));
   if (publishMode === "approval") return { waiting: "manual_approval", production_request_id: requestId };
+  if (publishMode === "invalid") return { waiting: "publishing_intent_unverified", production_request_id: requestId };
   const markGroupReleased = async () => {
     // This durable receipt drives Home upload progress without polling all
-    // Platform Outputs every four seconds. Only write after Airtable group release.
+    // Platform Outputs every four seconds. Only write after canonical Supabase group release.
     const current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
     const notes = String(f(current, "Production_Notes") || "");
     if (/az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes)) return;
@@ -11609,7 +11627,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   // Publish Now must never use the broad content-item fallback, which can see
   // unrelated or disabled siblings. Require exact enabled PRO -> PO links.
   let outputs;
-  if (publishMode === "immediate") {
+  if (publishMode === "immediate" || publishMode === "mae") {
     const proRows = (await outputRowsForProductionRequest(env, requestId, { includeInactive: true }))
       .filter((row) => Boolean(f(row, "Enabled")));
     const horizontal = isHorizontalFinishedAspect(studioRequestNotesText(requestRecord));
@@ -11669,6 +11687,70 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     && String(f(row, "Publish_Status") || "").trim() === "Published"
     && Number.isFinite(Date.parse(String(f(row, "Published_At") || "")))
     && Boolean(String(f(row, "Platform_Post_URL") || f(row, "Platform_Post_ID") || "").trim());
+  if (publishMode === "mae") {
+    // The exact enabled family and reciprocal links were checked above. Use
+    // only the existing atomic scheduler; never fall through to legacy AZ.
+    const source = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
+    const master = item4NormalizeFinishedPlayUrl(source && item4FinishedMasterPlayUrl(source, requestRecord));
+    if (!item4UrlIsPublicPublishCdn(master) || outputs.some(row =>
+      !item4FinishedPlayUrlEquivalent(f(row, "Final_File_URL"), master)
+      || !item4FinishedPlayUrlEquivalent(f(row, "Publish_Asset_URL"), master)
+      || String(f(row, "Composition_ID") || "").trim()
+      || String(f(row, "Remotion_Job_ID") || "").trim()))
+      return { waiting: "mae_preflight", reason: "shared_original_master_not_verified" };
+    const provenance = "Finished Video MAE authorization " + requestId;
+    const booked = row => !f(row, "Do_Not_Publish")
+      && String(f(row, "Review_Status") || "") === "Approved"
+      && String(f(row, "Output_Status") || "") === "Approved for Publishing"
+      && f(row, "Auto_Publish_Enabled") === true
+      && String(f(row, "Publish_Method") || "") === "Automated"
+      && String(f(row, "Review_Notes") || "").includes(provenance)
+      && Number.isFinite(Date.parse(String(f(row, "Scheduled_Post_Date") || f(row, "Studio_Scheduled_At") || f(row, "YouTube_Scheduled_Publish_At") || "")))
+      && ["Ready to Schedule","Ready to Publish","Publishing"].includes(String(f(row, "Publish_Status") || ""));
+    const complete = row => verifiedPublished(row) || booked(row);
+    const pending = outputs.filter(row => !complete(row));
+    const family = finishedPublishPreflight(outputs.map(row => ({
+      platform: f(row, "Platform"), output_type: studioOutputTypeLabel(row),
+      ready: complete(row) || (!item4PlatformOutputHasPublishedIdentity(row)
+        && !azOutputQueueBlockers(row).length && studioOutputReadyForPublishApproval(row)),
+    })), { notes: studioRequestNotesText(requestRecord) });
+    if (!family.ok) {
+      const metadataMissing = pending.some(row => azOutputQueueBlockers(row).some(reason => ["caption","cover"].includes(reason)));
+      if (metadataMissing && !family.missing.length && !family.duplicates.length && !family.unsupported.length
+          && !pending.some(row => Boolean(f(row, "Do_Not_Publish")))) {
+        try { await enqueueStudioProductionJob(env, requestId, { resume: true }); } catch {}
+      }
+      return { waiting: "mae_preflight", reason: "destination_not_ready", metadata_missing: metadataMissing, blocked: family.blocked, missing: family.missing };
+    }
+    if (!pending.length) {
+      const latest = await finishedVideoCanonicalRead(env, "Production Requests", requestId);
+      if (latest?.id !== requestId) return { waiting:"mae_preflight",reason:"canonical_request_readback_unverified" };
+      const notes = String(f(latest, "Production_Notes") || "");
+      if (finishedPublishMode(notes) !== "mae") return { waiting: "publishing_intent_unverified" };
+      if (!/az-mae-scheduled=\d{4}-\d{2}-\d{2}T/.test(notes)) {
+        const marker = "\n\naz-mae-scheduled=" + new Date().toISOString();
+        await item4UpdateRequestState(env, requestId, { Production_Notes: notes.slice(0, 10000-marker.length)+marker });
+      }
+      return { ok:true, skipped:"already_queued", scheduled_count:outputs.length };
+    }
+    const row = pending.sort((a,b) => Number(studioAzIsStory(studioOutputTypeLabel(a))) - Number(studioAzIsStory(studioOutputTypeLabel(b))))[0];
+    const profile = await item4ProductionProfileRecord(env, requestRecord);
+    if (!profile?.id || outputs.some(output => {
+      const owner = arrayOrEmpty(f(output,"Content_Profile"));
+      return owner.length !== 1 || owner[0] !== profile.id;
+    })) return { waiting:"mae_preflight",reason:"profile_unverified" };
+    try {
+      await approveOutputRecordForPublishing(env,row,provenance,new Date().toISOString(),{},
+        { profile, recheckBestSlot:true, requireFutureSchedule:true, siblingRows:outputs });
+    } catch (error) {
+      if (!finishedReservationRecoveryError(error)) throw error;
+      const recovery = await recoverFinishedVideoReservation(env,{profileId:profile.id,platform:f(row,"Platform"),error});
+      return { waiting:"schedule_reservation_recovery",reason:recovery.status,output_id:row.id };
+    }
+    const saved = await finishedVideoCanonicalRead(env, "Platform Outputs", row.id);
+    if (saved?.id !== row.id || !complete(saved)) return { waiting:"mae_preflight",reason:"schedule_readback_unverified",output_id:row.id };
+    return { ok:true, waiting:"mae_schedule",scheduled_count:outputs.length-pending.length+1,remaining:pending.length-1 };
+  }
   // Staging is a durable pre-release receipt, not a scheduled approval.
   // Its exact request identity prevents a prior review cycle or another
   // request's approval from authorizing a new upload.
@@ -12127,8 +12209,8 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
     const notes = studioRequestNotesText(record);
     if (!["Draft","Ready","Submitted","Promoted"].includes(String(f(record,"Request_Status") || ""))
         || String(f(record,"Test_Run_ID") || "").trim()
-        || !["approval","immediate"].includes(finishedPublishMode(notes))
-        || /az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes))
+        || !["approval","immediate","mae"].includes(finishedPublishMode(notes))
+        || /(?:az-publish-now-released|az-mae-scheduled)=\d{4}-\d{2}-\d{2}T/.test(notes))
       return { skipped: "guarded_request_no_longer_eligible", production_request_id: requestId };
   }
   let auth = authorization;
@@ -12244,7 +12326,7 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
   // all destination identities, metadata, review readiness and provider state.
   // Do not repeat media preparation unless that preflight actually needs it.
   if (phase === "auto" && options.guarded === true && status === "Promoted"
-      && finishedPublishMode(studioRequestNotesText(record)) === "immediate") {
+      && ["immediate","mae"].includes(finishedPublishMode(studioRequestNotesText(record)))) {
     const approval = await azAutoApproveIfReady(env, requestId, {
       skipCover: true, skipFinals: true, approveLimit: 1, canonicalGroupRead: true,
     });
@@ -12429,16 +12511,22 @@ export async function resumeAzFinishedVideoRequests(env, ctx = null, options = {
       return studioIsAzFinishedVideo(row)
         && ["Draft", "Ready", "Submitted", "Promoted"].includes(String(f(row, "Request_Status") || ""))
         && !String(f(row, "Test_Run_ID") || "").trim()
-        && ["immediate", "approval"].includes(finishedPublishMode(notes))
-        && !/az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes);
+        && ["immediate", "approval", "mae"].includes(finishedPublishMode(notes))
+        && !/(?:az-publish-now-released|az-mae-scheduled)=\d{4}-\d{2}-\d{2}T/.test(notes);
     });
     // Immediate work is eligible first. Rotate the bounded group across ticks
     // rather than letting one waiting request starve all other uploads.
     const immediate = rows.filter(row => finishedPublishMode(studioRequestNotesText(row)) === "immediate");
-    if (immediate.length) rows = immediate;
+    const mae = rows.filter(row => finishedPublishMode(studioRequestNotesText(row)) === "mae");
+    if (immediate.length && mae.length) {
+      const tick = Number(options.scheduledTime);
+      rows = Math.floor((Number.isFinite(tick) ? tick : 0) / 60000) % 2 ? mae : immediate;
+    } else if (immediate.length) rows = immediate;
+    else if (mae.length) rows = mae;
     if (rows.length) {
       const tick = Number(options.scheduledTime);
-      const index = Number.isFinite(tick) && tick > 0 ? Math.floor(tick / 60000) % rows.length : 0;
+      const index = Number.isFinite(tick) && tick > 0
+        ? Math.floor(tick / (immediate.length && mae.length ? 120000 : 60000)) % rows.length : 0;
       rows = [rows[index]];
     }
   }

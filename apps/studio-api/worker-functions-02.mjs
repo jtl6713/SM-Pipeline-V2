@@ -2,6 +2,7 @@ import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
+import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
 import { SELECTED_VO_PENDING, selectedVoIntentMatches, buildSelectedVoIntent, writeSelectedVoIntent, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual } from "./selected-voiceover-pending.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedVoCandidate, selectedVoAccepted, selectedVoAcceptedMarker, exactSelectedVoIds, selectedVoMarker, selectedVoMarkerMatches, selectedVoSceneIdsMatch, selectedVoManifestMatches, selectedVoRevisionMarker, selectedVoRevisionMatches, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
@@ -3884,7 +3885,7 @@ export async function maybeHealDraftNarrationVoice(env, record, idea, authorizat
 }
 /*__STUDIO_WORKER_END:maybeHealDraftNarrationVoice__*/
 
-export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false } = {}) {
+export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false } = {}) {
   const now = new Date().toISOString();
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
@@ -3922,6 +3923,14 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
   }
   if (!String(cleaned.primary_location || "").trim() && defaults.primary_location) {
     cleaned.primary_location = defaults.primary_location;
+  }
+  if (/az-mae-authorized\s*=|az-publish-mode\s*=\s*mae\b/i.test(cleaned.production_notes || "")) {
+    if (!finishedMaeAuthorized || finishedPublishMode(cleaned.production_notes) !== "mae"
+        || f(idea, "Studio_Production_Source") !== "finished_video"
+        || f(idea, "Studio_Production_Mode") !== "automatic")
+      throw new HttpError(403, "MAE upload intent requires the authorized Finished Video intake");
+  } else if (finishedMaeAuthorized) {
+    throw new HttpError(409, "MAE upload intent was lost before draft creation");
   }
   const ideaProfileId = arrayOrEmpty(f(idea, "Content_Profile"))[0];
   let brandId = authorization.brand.record_id;
@@ -4185,7 +4194,7 @@ export async function getOrCreateProductionRequestForIdea(request, env, url, aut
 }
 /*__STUDIO_WORKER_END:getOrCreateProductionRequestForIdea__*/
 
-export async function createProductionRequestFromBody(request, env, authorization, url, ctx = null, { automaticEzIntake = false, automaticEzAcceptId = null, dedicatedVibe = false } = {}) {
+export async function createProductionRequestFromBody(request, env, authorization, url, ctx = null, { automaticEzIntake = false, automaticEzAcceptId = null, dedicatedVibe = false, dedicatedFinishedMae = false } = {}) {
   let payload;
   try { payload = await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
   if(automaticEzAcceptId) {
@@ -4217,6 +4226,15 @@ export async function createProductionRequestFromBody(request, env, authorizatio
       return respond(request,env,{ok:true,...receipt},202);
     }catch(error){if(error instanceof HttpError)throw error;throw new HttpError(409,String(error?.message||"Automatic EZ acceptance needs reconciliation"));}
   }
+  const rawFinishedNotes = String(payload?.production_notes || "");
+  if (dedicatedFinishedMae) {
+    if (payload.finished_publish_mode !== "mae" || payload.finished_publish_confirmed !== true
+        || /az-publish-mode\s*=|az-mae-authorized\s*=|az-mae-scheduled\s*=/i.test(rawFinishedNotes))
+      throw new HttpError(400, "Invalid or conflicting MAE upload intent");
+    payload.production_notes = rawFinishedNotes.trim() + "\n\naz-publish-mode=mae; az-mae-authorized=1";
+  } else if (payload?.finished_publish_mode === "mae" || /az-mae-authorized\s*=|az-publish-mode\s*=\s*mae\b/i.test(rawFinishedNotes)) {
+    throw new HttpError(403, "Use the authorized Finished Video MAE intake");
+  }
   const ideaRecordId = String(payload?.idea_record_id || "").trim();
   if (!/^rec[A-Za-z0-9]+$/.test(ideaRecordId)) throw new HttpError(400, "idea_record_id is required");
 
@@ -4229,10 +4247,13 @@ export async function createProductionRequestFromBody(request, env, authorizatio
   const preferredProfileId = requestedProfileId(url, payload);
   if ((automaticEzIntake || dedicatedVibe) && preferredProfileId!==payload.content_profile_id)
     throw new HttpError(409,"Automatic EZ intake profile mismatch");
+  if (dedicatedFinishedMae && (preferredProfileId !== firstLinkedRecordId(f(idea,"Content_Profile"))
+      || payload.content_profile_id !== preferredProfileId))
+    throw new HttpError(409,"Finished Video MAE intake profile mismatch");
   const approvedStory = String(f(idea, "Production_Config_Notes") || "").includes("[story-first.1]")
     ? await verifiedStoryFirstProduction(env, idea) : null;
   let existing;
-  if (automaticEzIntake || dedicatedVibe) {
+  if (automaticEzIntake || dedicatedVibe || dedicatedFinishedMae) {
     let existingId;
     try {
       existingId=automaticEzExistingDraftId(await listSupabaseOpenProductionRequestsForIdea(env,ideaRecordId),idea);
@@ -4241,6 +4262,8 @@ export async function createProductionRequestFromBody(request, env, authorizatio
     if (existingId && existing?.id!==existingId) throw new HttpError(409,"Automatic EZ draft could not be read");
   } else existing=await existingDraftForIdea(env, ideaRecordId, authorization, idea);
   if (existing) {
+    if (dedicatedFinishedMae && finishedPublishMode(f(existing, "Production_Notes")) !== "mae")
+      throw new HttpError(409, "Existing Finished Video request has a different publishing choice");
     if (dedicatedVibe && !verifiedVibeDraftReceipt(existing,idea,payload))
       throw new HttpError(409,"Existing Vibe Cut draft requires reconciliation before reuse");
     if (automaticEzIntake && !verifiedAutomaticEzDraftReceipt(existing,idea,payload))
@@ -4296,7 +4319,14 @@ export async function createProductionRequestFromBody(request, env, authorizatio
       });
     }
   }
-  const created = await createDraftForIdea(env, idea, authorization, input, { preferredProfileId });
+  const created = await createDraftForIdea(env, idea, authorization, input, { preferredProfileId, finishedMaeAuthorized: dedicatedFinishedMae });
+  if (dedicatedFinishedMae) {
+    const saved = await loadAuthorizedProductionRequest(env, created.id, authorization);
+    if (saved?.id !== created.id || finishedPublishMode(f(saved, "Production_Notes")) !== "mae"
+        || firstLinkedRecordId(f(saved, "Idea_Candidate")) !== ideaRecordId)
+      throw new HttpError(409, "Saved MAE intent is not verified; reconcile before uploading");
+    return respond(request, env, { ok:true, created:true, record:mapProductionRequestLight(saved) }, 201);
+  }
   if (dedicatedVibe) {
     const saved=await loadAuthorizedProductionRequest(env,created.id,authorization);
     if (!verifiedVibeDraftReceipt(saved,idea,payload))throw new HttpError(409,"Vibe Cut draft receipt is unverified; reconcile before retrying");
@@ -4596,6 +4626,23 @@ export async function updateProductionRequest(request, env, url, authorization) 
     latestProductionNotes,
     mergeProductionRequestNotes(latestProductionNotes, input.production_notes)
   );
+  const previousMae = finishedPublishMode(latestProductionNotes) === "mae";
+  const nextMae = finishedPublishMode(input.production_notes);
+  const machineMae = /az-mae-authorized\s*=|az-publish-mode\s*=\s*mae\b|az-mae-scheduled\s*=/i;
+  if ((!previousMae && machineMae.test(input.production_notes || ""))
+      || (previousMae && !["mae","legacy"].includes(nextMae))
+      || (previousMae && nextMae === "legacy" && machineMae.test(input.production_notes || "")))
+    throw new HttpError(409, "Finished Video MAE publishing intent is immutable after intake");
+  if (previousMae) {
+    // Edits may omit internal notes but may not choose a different route or
+    // mint a completion receipt. Preserve the authoritative original receipt.
+    const oldReceipt = String(latestProductionNotes).match(/az-mae-scheduled=[^;\s]+/i)?.[0];
+    const incomingReceipt = String(input.production_notes).match(/az-mae-scheduled=[^;\s]+/i)?.[0];
+    if (incomingReceipt && incomingReceipt !== oldReceipt)
+      throw new HttpError(409, "Finished Video MAE scheduling receipt cannot be edited");
+    const clean = String(input.production_notes || "").replace(/az-publish-mode=mae\b|az-mae-authorized=1\b|az-mae-scheduled=[^;\s]+/gi,"").trim();
+    input.production_notes = [clean,"az-publish-mode=mae; az-mae-authorized=1",oldReceipt].filter(Boolean).join("\n");
+  }
   if (studioIsVibeCut(input.production_notes)) {
     input.production_notes = sanitizeVibeCutSourceNotes(input.production_notes);
     // Asynchronous upload/compression and stale open tabs cannot reclassify a
@@ -7664,6 +7711,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       || String(f(requestRecord, "Test_Run_ID") || "").trim())) {
     throw new HttpError(409, "Review-only recovery requires a new non-test output");
   }
+  const selectedPhotoReview = selectedPhotoReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord);
   const planItem = item4PlanItemForOutput(requestRecord, outputRow) || {};
   const producerPending = /\[factory-producer-revision id=fpr-[a-f0-9]+ state=pending\]/.test(
     String(f(requestRecord, "Production_Notes") || "")
@@ -7837,8 +7885,10 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       ? (String(f(parentContentItem, "Voiceover_URL") || "").trim() || null)
       : null,
     ...(sourcePackage?.story_teaser ? {} : studioFinishedSeedOverlay(requestRecord, clips, nativeReady)),
+    ...(selectedPhotoReview ? reviewSeedFields() : {}),
     ...(function scheduledStamp() {
-      if (studioIsAzFinishedVideo(requestRecord) && finishedPublishMode(studioRequestNotesText(requestRecord)) === "immediate") return {};
+      if (selectedPhotoReview) return {};
+      if (studioIsAzFinishedVideo(requestRecord) && ["immediate", "mae"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
       return { Scheduled_Post_Date: new Date(raw).toISOString() };
@@ -11304,6 +11354,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     () => airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId));
   if (requestRecord?.id !== requestId) throw new Error("Studio fanout request identity mismatch");
   const onlyMissing = Boolean(options.onlyMissing);
+  const selectedPhotoReview = selectedPhotoReviewFanout(f(requestRecord,"Production_Notes"),f(requestRecord,"Request_Status")) && !productionRequestRevisionOpen(requestRecord);
   if (String(f(requestRecord, "Request_Status") || "").trim() === "Cancelled") return {enabled_output_count:0,routed_count:0,blocked_count:0,remaining:0,work_items:[],single_parent_mode:true,discarded_request:true};
   const limit = Number(options.limit);
   const finishedVideo = studioFinishedOriginKind(requestRecord) === "finished-video";
@@ -11331,7 +11382,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
   const previously_linked_count = outputRows.length - candidates.length;
   const batch = batchLimit == null ? candidates : candidates.slice(0, batchLimit);
   const remaining = Math.max(0, candidates.length - batch.length);
-  if (!batch.length) {
+  if (!batch.length && !selectedPhotoReview) {
     return {
       enabled_output_count: outputRows.length,
       routed_count: 0,
@@ -11346,6 +11397,62 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
   let parent=await canonicalFanoutRead("parent_content",
     () => airtableFetch(env,env.AIRTABLE_CONTENT_TABLE_ID,parentContentItemId));
   if (String(f(parent, "Content_Status") || "").trim() === "Archived") return {enabled_output_count:outputRows.length,routed_count:0,blocked_count:candidates.length,remaining:0,work_items:[],single_parent_mode:true,discarded_archived_parent:true};
+  if (selectedPhotoReview) {
+    // Reconcile only preapproval seed artifacts from a partial fanout.
+    // Use the typed canonical parent/request and exact reverse destination
+    // receipt; never infer ownership from title or platform alone.
+    const requestRows=await selectedVoRest(env,"production_requests?airtable_record_id=eq."+encodeURIComponent(requestRecord.id)+"&select=id,request_status,production_notes,publish_status&limit=2");
+    const parentRows=await selectedVoRest(env,"content_items?airtable_record_id=eq."+encodeURIComponent(parent.id)+"&select=id,production_request_id,content_profile_id&limit=2");
+    if(requestRows?.length!==1||parentRows?.length!==1
+      ||parentRows[0].production_request_id!==requestRows[0].id
+      ||!selectedPhotoReviewFanout(requestRows[0].production_notes,requestRows[0].request_status))
+      throw new HttpError(409,"Selected-photo partial fanout ownership changed");
+    const nativeParent=parentRows[0];
+    const existing=await selectedVoRest(env,"platform_outputs?content_item_id=eq."+encodeURIComponent(nativeParent.id)+"&select=*&limit=13");
+    if(!Array.isArray(existing)||existing.length>12)throw new HttpError(409,"Selected-photo partial outputs unverified");
+    const seen=new Set();
+    for(const row of existing){
+      const refs=row.error_messages?.Production_Request_Output;
+      const dest=Array.isArray(refs)&&refs.length===1?outputRows.find(x=>x.id===refs[0]):null;
+      if(!dest||seen.has(dest.id)||row.content_profile_id!==nativeParent.content_profile_id
+        ||row.platform!==f(dest,"Platform")||row.studio_output_type!==f(dest,"Output_Type")
+        ||!safeUnapprovedSeed(row,requestRows[0]))throw new HttpError(409,"Selected-photo existing output needs exact preapproval reconciliation");
+      seen.add(dest.id);
+      const hasClock=Boolean(row.scheduled_post_date||row.studio_scheduled_at||row.youtube_scheduled_publish_at);
+      const profileId=studioFirstLinkedId(f(parent,"Content_Profile"));
+      let current=row;
+      if(hasClock&&scheduleReservationLaneEnabled(env,profileId,row.platform)){
+        await studioAtomicApplyPlatformOutputSeedSchedule(env,{
+          platformOutput:{id:row.airtable_record_id},desiredSchedule:null,vacate:true,
+          operationId:"selected-photo-preapproval-vacate:"+requestRecord.id+":"+dest.id+":"+row.airtable_record_id,
+        });
+        const reread=await selectedVoRest(env,"platform_outputs?id=eq."+encodeURIComponent(row.id)+"&select=*&limit=2");
+        if(reread?.length!==1||!safeUnapprovedSeed(reread[0],requestRows[0])||reread[0].scheduled_post_date
+          ||reread[0].studio_scheduled_at||reread[0].youtube_scheduled_publish_at)
+          throw new HttpError(409,"Selected-photo seed schedule release unverified");
+        current=reread[0];
+      }
+      if(current.publish_status==="Not Ready"&&current.review_status==="Pending Review"
+        &&current.auto_publish_enabled===false&&!current.scheduled_post_date
+        &&!current.studio_scheduled_at&&!current.youtube_scheduled_publish_at)continue;
+      // Canonical CAS, never touch a changed/approved output. Non-atomic
+      // lanes have no durable reservation to release.
+      const patched=await selectedVoRest(env,"platform_outputs?id=eq."+encodeURIComponent(current.id)
+        +"&updated_at=eq."+encodeURIComponent(current.updated_at)
+        +(current.production_approved_at ? "&production_approved_at=eq."+encodeURIComponent(current.production_approved_at) : "&production_approved_at=is.null")
+        +"&published_at=is.null&select=id,review_status,publish_status,auto_publish_enabled,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at",{
+        method:"PATCH",headers:{Prefer:"return=representation"},body:{
+          review_status:"Pending Review",publish_status:"Not Ready",auto_publish_enabled:false,
+          scheduled_post_date:null,studio_scheduled_at:null,youtube_scheduled_publish_at:null,
+          updated_at:new Date().toISOString(),
+        },
+      });
+      if(patched?.length!==1||patched[0].id!==current.id||patched[0].review_status!=="Pending Review"
+        ||patched[0].publish_status!=="Not Ready"||patched[0].auto_publish_enabled!==false
+        ||patched[0].scheduled_post_date||patched[0].studio_scheduled_at||patched[0].youtube_scheduled_publish_at)
+        throw new HttpError(409,"Selected-photo review seed correction unverified");
+    }
+  }
   const filledAssets = item4FillAiOverlayFallbacks(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), []), requestRecord, parent);
   if (JSON.stringify(filledAssets) !== JSON.stringify(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), []))) {
     const assetPatch = { Studio_Master_Assets_JSON: JSON.stringify(filledAssets) };
@@ -13637,6 +13744,8 @@ export async function autoListenOpenPhotoIdeas(env, { limit = 12, initializeOnly
       // Explore is an editorial-only generation choice. Never silently
       // start an asset search or production handoff before approval.
       if (exploreIdeaNeedsApproval({
+        productionMode: f(live, "Studio_Production_Mode"),
+        productionSource: f(live, "Studio_Production_Source"),
         sourcingMode: f(live, "Asset_Sourcing_Mode"),
         candidateStatus: liveStatus,
       })) continue;
@@ -14730,7 +14839,12 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       message:"Your selected photos are saved and queued for Automatic Production. Studio will start when capacity is available. Nothing publishes.",
     },202);
     if (!pendingIntentId && !accepted) {
-      if (!selectedVoCandidate(intake.current.fields))
+      const wait = String(f(intake.current,"Studio_Photo_Wait_Status") || "");
+      const releasePhotoWait = body.accept_saved_photo_wait === true && ["Waiting","Ready"].includes(wait);
+      const candidate = releasePhotoWait
+        ? {...intake.current,fields:{...intake.current.fields,Studio_Photo_Wait_Status:"Not Needed"}}
+        : intake.current;
+      if (!selectedVoCandidate(candidate.fields))
         throw new HttpError(409,"Release the lifecycle hold and use an unpromoted ordinary Idea with saved photos.");
       if (pending?.status==="queued") {
         if (!selectedVoIntentMatches(pending,authorization,intakeIds,recordId,profileId))
@@ -14743,11 +14857,27 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
       if (!Array.isArray(existing) || existing.length > 1)
         throw new HttpError(409, "Existing Production ownership requires reconciliation.");
       const hasDraft = existing.length === 1 || arrayOrEmpty(f(intake.current, "Production Requests")).length > 0;
+      if (releasePhotoWait) {
+        if (hasDraft || pending || body.library_asset_ids.some((id,i)=>id!==intakeIds[i]))
+          throw new HttpError(409,"Photo wait or saved selection changed; reopen Manage to verify the existing Production owner.");
+        // Use the same catalog checks as ordinary admission before releasing
+        // acquisition wait. Videos/dedicated flows cannot enter this path.
+        for (const id of intakeIds) {
+          const asset=await selectedVoCanonicalRead(env,env.AIRTABLE_MEDIA_TABLE_ID||ITEM4_MEDIA_ASSET_TABLE,id);
+          const rights=String(f(asset,"Rights_Status")||"").trim().toLowerCase();
+          const links=f(asset,"Content_Profile");
+          if (!asset || asset.id!==id || f(asset,"Media_Class")!=="Image" ||
+              !Array.isArray(links) || links.length!==1 || links[0]!==profileId ||
+              !["owned","licensed","public domain","cleared"].includes(rights) ||
+              !candidateAssetIsNew(candidate.fields,asset) || ideaLibraryRejectReason(asset,{allowLowQuality:true}))
+            throw new HttpError(409,"Assigned photo "+id+" is not currently eligible. Review it in Asset Manager.");
+        }
+      }
       const priorRevision = pending?.selection_revision;
       if (hasDraft && priorRevision !== undefined &&
           !selectedVoIntentMatches({...pending,status:"queued"},authorization,intakeIds,recordId,profileId))
         throw new HttpError(409, "Existing selected-photo revision changed; reconcile the existing draft.");
-      const intent=buildSelectedVoIntent({idea:intake.current,authorization,ids:intakeIds,profileId,
+      const intent=buildSelectedVoIntent({idea:candidate,authorization,ids:intakeIds,profileId,
         id:hasDraft && priorRevision !== undefined ? priorRevision : crypto.randomUUID(),
         orderedSelection:!hasDraft || priorRevision !== undefined,now:new Date().toISOString()});
       if (hasDraft && pending?.preparation !== undefined) {
@@ -14756,7 +14886,7 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         selectedVoPreparationReceipts(pending,existing[0].id);
         intent.preparation = pending.preparation;
       }
-      const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent);
+      const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent,{releasePhotoWait});
       return pendingResponse(selectedVoIdeaShape(saved));
     }
     if (pendingIntentId && (pending?.id!==pendingIntentId || !selectedVoIntentMatches(pending,authorization,intakeIds,recordId,profileId) || !selectedVoCandidate(intake.current.fields)))

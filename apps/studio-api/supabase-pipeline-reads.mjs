@@ -1,5 +1,6 @@
 import {historicalTikTokCatchupIds} from "./historical-backlog-mae.mjs";
 import { newCandidatePhotoWatch } from "./candidate-photo-watch-default.mjs";
+import { assertCandidateSelectionWrite } from "./idea-photo-wait.mjs";
 /**
  * Phase 3–4: Studio list reads from Supabase.
  * Airtable remains write SoR. Default source is airtable until
@@ -4115,6 +4116,12 @@ function deskHealSelect(kind) {
   }
   if (kind === "render_queue") return `${OUTPUT_SELECT},render_heal_fields`;
   if (kind === "render_stale_final") return `${OUTPUT_SELECT},final_file_storage_status`;
+  // AP0C "no C9 final slides" materialization (NYC 10904/10906) needs the typed
+  // selected_assets jsonb — bag Selected_Clip_N_URL often stops at 3 of 4 slides.
+  if (kind === "instagram_ap0c_ready" || kind === "instagram_ap1c_ready"
+      || kind === "facebook_fb0_ready") {
+    return `${OUTPUT_SELECT},selected_assets`;
+  }
   return OUTPUT_SELECT;
 }
 
@@ -4141,6 +4148,13 @@ function shapeDeskHealRecord(row) {
   if (Object.hasOwn(row,"publish_hold_reason")) shaped.fields.Publish_Hold_Reason = row.publish_hold_reason;
   if (!shaped.fields.Last_Modified && !shaped.fields.Updated_At && row.updated_at) {
     shaped.fields.Updated_At = row.updated_at;
+  }
+  // Prefer typed selected_assets over a blank/stale bag Selected_Assets_JSON so
+  // pulseAp0cSlides → studioEnsureNativePublishSlides sees the full lettered set.
+  if (row.selected_assets != null) {
+    shaped.fields.Selected_Assets_JSON = typeof row.selected_assets === "string"
+      ? row.selected_assets
+      : JSON.stringify(row.selected_assets);
   }
   attachRenderHealFields(shaped, row);
   return shaped;
@@ -10898,7 +10912,11 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
     if (capturing && (!Array.isArray(existingRows) || existing)) throw new Error("New Idea mode identity is not unique");
     if (!Array.isArray(existingRows) || existingRows.length > 1) throw new Error("Idea identity/watch inventory unavailable");
     const prior = isPlainObject(existing?.payload) ? existing.payload : {};
+    assertCandidateSelectionWrite(prior,fields);
     const payload = { ...prior, ...fields };
+    // Only the exact candidate selection CAS may establish this authority.
+    delete payload.Studio_Candidate_Manual_Selection;
+    if (prior.Studio_Candidate_Manual_Selection === true) payload.Studio_Candidate_Manual_Selection = true;
     // The Vibe replay receipt is immutable and never supplied by generic writers.
     delete payload.Studio_Vibe_Intake_Receipt;
     if(Object.hasOwn(prior,"Studio_Vibe_Intake_Receipt"))payload.Studio_Vibe_Intake_Receipt=prior.Studio_Vibe_Intake_Receipt;

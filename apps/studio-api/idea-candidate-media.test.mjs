@@ -1,12 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {assertCandidateSelectionWrite} from "./idea-photo-wait.mjs";
 import {candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
 for(const profile of ["recChicago","recLA","recMiami","recNewYork"]) {
   for(const mode of ["manual","automatic"]) test(profile+" "+mode+" held candidate media is independent of lifecycle",()=>{
     const fields={Candidate_Status:"On Hold",Studio_Production_Source:"idea",Studio_Production_Mode:mode,Content_Profile:[profile],Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"owner brief"};
     assert.equal(candidateMediaEligible(fields),true);
     const patch=candidateMediaPatch(fields,["recPhoto"]);
-    assert.deepEqual(Object.keys(patch),["Production_Config_Notes"]);
+    assert.equal(patch.Studio_Candidate_Manual_Selection,true);
+    assert.deepEqual(patch.Studio_Matched_Media_Assets,["recPhoto"]);
+    assert.equal(patch.Studio_Photo_Wait_Status,"Not Needed");
     assert.deepEqual(candidateMediaIds({...fields,...patch}),["recPhoto"]);
     assert.equal(fields.Candidate_Status,"On Hold");
     assert.equal(fields.Studio_Production_Mode,mode);
@@ -25,10 +28,14 @@ test("acquisition brief rejects old or unknown intake; newly linked upload stays
   assert.equal(candidateAssetIsNew({...fields,Studio_Candidate_Upload_Ids:["recNew"]},{id:"recNew",fields:{}}),false);
   assert.equal(candidateAssetIsNew(fields,{id:"recNew",fields:{Intake_Date:"2026-11-28T12:00:00Z"}}),true);
 });
-test("selection validation and existing photo-workflow ownership",()=>{
+test("selection validation and explicit replacement of prior matches",()=>{
   assert.deepEqual(validateCandidateSelection(["recOne","recOne"]),["recOne"]);
   assert.throws(()=>validateCandidateSelection(["bad"]));
-  assert.throws(()=>candidateMediaPatch({Candidate_Status:"Generated",Studio_Matched_Media_Assets:["recOwned"]},[]));
+  const prior={Candidate_Status:"Generated",Studio_Matched_Media_Assets:["recOwned"],Studio_Photo_Wait_Status:"Waiting"};
+  const patch=candidateMediaPatch(prior,[]);
+  assert.deepEqual(candidateMediaIds({...prior,...patch}),[]);
+  assert.deepEqual(patch.Studio_Matched_Media_Assets,[]);
+  assert.equal(patch.Studio_Photo_Wait_Status,"Not Needed");
   assert.deepEqual(candidateWatchState({}),{enabled:false});
 });
 
@@ -88,12 +95,17 @@ test("new upload requires actual canonical intake receipt and exact profile",()=
   assert.equal(candidateUploadEligible(fields,{...a,fields:{...a.fields,Studio_Transfer_ID:null}},"recChicago"),false);
 });
 
-test("candidate listener cron respects existing guarded assets cadence, canonical storage and safety gates",()=>{
+test("candidate listener cron preserves active outage safeguards and uses minute lane after verified resume",()=>{
   const base={cron:"*/5 * * * *",minute:10,guarded:true,maintenance:"assets",paused:false,source:"supabase",phase6:"supabase",configured:true,circuitOpen:false,disabled:false};
   assert.equal(shouldRunCandidateMediaWatchCron(base),true);
   for(const overrides of [{maintenance:"receipts"},{maintenance:"hourly"},{maintenance:null},{paused:true},{source:"airtable"},{phase6:"airtable"},{configured:false},{circuitOpen:true},{disabled:true},{cron:"* * * * *"},{minute:11},{minute:60},{minute:-5}]) assert.equal(shouldRunCandidateMediaWatchCron({...base,...overrides}),false,JSON.stringify(overrides));
   assert.equal(shouldRunCandidateMediaWatchCron({...base,guarded:false,maintenance:null,minute:5}),true);
   assert.equal(shouldRunCandidateMediaWatchCron({...base,guarded:false,cron:"0 6 * * *",minute:0}),false);
+  const resumed={...base,outageActive:false,cron:"* * * * *",minute:11,maintenance:null};
+  assert.equal(shouldRunCandidateMediaWatchCron(resumed),true);
+  assert.equal(shouldRunCandidateMediaWatchCron({...resumed,cron:"*/5 * * * *",minute:10}),false);
+  for(const patch of [{paused:true},{disabled:true},{circuitOpen:true},{configured:false},{source:"airtable"},{phase6:"airtable"}])
+    assert.equal(shouldRunCandidateMediaWatchCron({...resumed,...patch}),false);
 });
 
 test("listener enable and scan reject dedicated/nonphoto and active Production requests; opt-out stays available",async()=>{
@@ -136,4 +148,50 @@ test("listener enable and scan reject dedicated/nonphoto and active Production r
   assert.equal(writes,2);
   assert.equal(row.status,"On Hold");
   assert.equal(row.production_mode,"manual");
+});
+
+test("#4278 exact replacement, explicit empty, reload, stale matcher and generic save fence",async()=>{
+  const ideaId="recRiver",profileId="recChicago",uuid="profile";
+  const old=["recA","recB","recC","recD"], next=["recB","recC","recD","recE","recF","recG","recH","recI"];
+  let row={airtable_record_id:ideaId,content_profile_id:uuid,status:"Generated",production_mode:"automatic",production_source:"idea",updated_at:"2026-12-06T00:00:00Z",payload:{Content_Profile:[profileId],Candidate_Status:"Generated",Production_Content_Type:"Vertical Short Video",Studio_Photo_Wait_Status:"Waiting",Studio_Matched_Media_Assets:old,Studio_Photo_Match_JSON:JSON.stringify({selected:old.map(id=>({id})),high_count:4}),Production_Config_Notes:"brief"}};
+  const validated=[];
+  const deps={resolveProfile:async()=>uuid,openRequests:async()=>[],rest:async(_env,url,options={})=>{
+    if(options.method==="PATCH"){assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));row={...row,...options.body};}
+    return [structuredClone(row)];
+  }};
+  const save=(selected,expectedIds)=>commitCandidateMedia(env,{ideaId,profileId,selected,expectedIds,validateAsset:async id=>validated.push(id)},deps);
+  const saved=await save(next,old);
+  assert.deepEqual(validated,next.slice(3));
+  assert.deepEqual(candidateMediaIds(saved.fields),next);
+  assert.deepEqual(row.payload.Studio_Matched_Media_Assets,next);
+  assert.equal(row.payload.Studio_Photo_Match_JSON,null);
+  assert.equal(row.payload.Studio_Photo_Wait_Status,"Not Needed");
+  assert.equal(row.status,"Generated");
+  assert.equal(row.production_mode,"automatic");
+  assert.throws(()=>assertCandidateSelectionWrite(row.payload,{Studio_Matched_Media_Assets:old,Studio_Photo_Wait_Status:"Waiting"}),/authoritative/);
+  assert.throws(()=>assertCandidateSelectionWrite(row.payload,{Production_Config_Notes:"media_asset_ids="+old.join(",")}),/authoritative/);
+  assert.doesNotThrow(()=>assertCandidateSelectionWrite(row.payload,{Candidate_Title:"River",Production_Config_Notes:row.payload.Production_Config_Notes}));
+  await assert.rejects(save(old,old),/assets changed/);
+  const reordered=[...next].reverse();
+  assert.deepEqual(candidateMediaIds((await save(reordered,next)).fields),reordered);
+  assert.deepEqual(candidateMediaIds((await save([],reordered)).fields),[]);
+  assert.deepEqual(row.payload.Studio_Matched_Media_Assets,[]);
+  assert.throws(()=>assertCandidateSelectionWrite(row.payload,{Studio_Matched_Media_Assets:old}),/authoritative/);
+  assert.doesNotThrow(()=>assertCandidateSelectionWrite(row.payload,{Production_Config_Notes:"brief"}));
+});
+
+test("listener prioritizes oldest scans over unrelated row edits and retains suggestion-only semantics",async()=>{
+ const profile="recChicago",uuid="profile",now=Date.parse("2026-12-07T04:30:00Z");
+ const make=(id,scan,updated,type="Carousel")=>({airtable_record_id:id,content_profile_id:uuid,status:"Generated",production_mode:null,production_source:null,updated_at:updated,created_at:"2026-11-26T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:"Generated",Production_Content_Type:type,Studio_Candidate_Photo_Watch:{enabled:true,status:"waiting",match_ids:[],last_scan_at:scan}}});
+ const rows=[make("recRecent","2026-12-07T04:20:00Z","2026-11-26T00:00:00Z"),make("recLocked",null,"2026-11-26T00:00:00Z","Longform Video"),make("recOld","2026-12-06T22:00:00Z","2026-12-07T04:29:00Z"),make("recNever",null,"2026-12-07T04:29:00Z")];
+ const calls=[],writes=[];
+ const deps={resolveProfile:async()=>uuid,openRequests:async()=>[],rest:async(_env,url,opts={})=>{
+   if(opts.method!=="PATCH")return structuredClone(rows);
+   const row=rows.find(r=>url.includes("airtable_record_id=eq."+r.airtable_record_id));
+   writes.push(row.airtable_record_id);return [{...row,...opts.body}];
+ }};
+ const result=await scanCandidateMediaWatches(env,{now,limit:2,rank:async idea=>{calls.push(idea.id);return [{id:"recPhoto",confidence:"high",record:{id:"recPhoto",fields:{Content_Profile:[profile]}}}];}},deps);
+ assert.deepEqual(calls,["recNever","recOld"]);assert.deepEqual(writes,calls);
+ assert.equal(result.scanned,2);assert.equal(result.errors,0);
+ assert.ok(rows.every(row=>!row.payload.Studio_Matched_Media_Assets));
 });

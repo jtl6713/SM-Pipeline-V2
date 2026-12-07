@@ -1,3 +1,4 @@
+import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
@@ -24,6 +25,7 @@ import {runPreDueCrossingClassify} from "./predue-crossing-classify.mjs";
 import {recordPastDueZeroStreak} from "./past-due-zero-streak.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
+import { handleQaAgentRoute } from "./qa-agent-auth.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
 import { automaticEzCreateEnabled, automaticEzIntakeEnabled } from "./automatic-ez-intake.mjs";
 import { storyFirstAutomaticHandoffEnabled } from "./story-first-automatic-handoff.mjs";
@@ -33,6 +35,8 @@ import { dedicatedProductionRoute, dedicatedProductionRoutesEnabled, dedicatedRo
 import { dedicatedVibeIntakeEnabled } from "./vibe-dedicated-intake.mjs";
 import {readFactoryReviewResolve,readFactoryReviewResolveReceipt} from "./factory-review-resolve.mjs";
 import { handleAdminPublishingHolds } from "./admin-publishing-holds.mjs";
+import { handleAdminMediaEligibility } from "./admin-media-eligibility.mjs";
+import { ideaLibraryRejectReason as adminMediaRejectReason } from "./worker-functions-01.mjs";
 import { supabaseRest as adminHoldSupabaseRest, supabaseCircuitOpen as recoverySupabaseCircuitOpen } from "./supabase-pipeline-reads.mjs";
 import {
   shouldRunQualityFactoryHandoffCron,
@@ -112,6 +116,7 @@ import {
 } from "./profile-summary-controller.mjs";
 import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-home-heal.mjs";
 import { studioHealStaleMissingSlideshowSkip } from "./stale-missing-slideshow-heal.mjs";
+import { studioHealFbReelReadyPublic } from "./fb-reel-ready-public-heal.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
@@ -123,7 +128,7 @@ import { studioHealYouTubeStaleYt2Virgin } from "./youtube-stale-yt2-virgin-heal
 export { StudioProfileSummary } from "./profile-summary-do.mjs";
 /**
  * The handoff adapter shares the same output approval lease as Factory.
- * All row writes remain in the primary Airtable source, never Supabase-first.
+ * All row writes commit to canonical Supabase under the shared approval lease.
  */
 function makeReviewFactoryHandoffOperations(env) {
   let adapter;
@@ -1051,6 +1056,8 @@ export default {
     env = productionModeReleaseEnv(env);
     try {
       const url = new URL(request.url);
+      if (url.pathname.startsWith("/api/internal/qa-agent/"))
+        return await handleQaAgentRoute({request,url,env,respond});
 
       if (request.method === "OPTIONS") {
         return corsPreflight(request, env);
@@ -1148,6 +1155,7 @@ export default {
       const isOperationsProfilesListRoute = url.pathname === "/api/operations/profiles";
       const isOperationsCreativeRoute = /^\/api\/operations\/profiles\/rec[A-Za-z0-9]+\/creative$/.test(url.pathname);
       const isOperationsGlobalCreativeRoute = url.pathname === "/api/operations/owner-global-creative";
+      const isAdminMediaEligibilityRoute = url.pathname === "/api/operations/media-eligibility" || /^\/api\/operations\/media-eligibility\/rec[A-Za-z0-9]{14}\/(eligible|overlay)$/.test(url.pathname);
       const isAdminPublishingHoldsRoute = url.pathname === "/api/operations/publishing-holds" ||
         /^\/api\/operations\/publishing-holds\/rec[A-Za-z0-9]{14}\/release$/.test(url.pathname);
       const isOperationsQueueRoute = url.pathname === "/api/operations/queue";
@@ -1343,6 +1351,7 @@ export default {
         url.pathname === "/api/internal/factory/zoo3093-resume";
       const allowedMethod =
         isExactZooFactoryResumePost ||
+        (isAdminMediaEligibilityRoute && request.method === "POST") ||
         isNativeGalleryControlledPost ||
         isChicagoReviewPost ||
         isInternalIgPublishLeasePost ||
@@ -1502,7 +1511,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1169-finished-fenced-recovery",
+          version: "0.10.1191-canonical-supabase-4296",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -2438,6 +2447,10 @@ export default {
             authorization.permissions?.ideas_create === true && authorization.permissions?.production_configure === true,
           existing_idea_mode_transition_enabled: ideaModeTransitionEnabled(env,authorization),
           finished_video_transport_enabled: dedicatedProductionRoutesEnabled(env),
+          finished_video_mae_enabled: dedicatedProductionRoutesEnabled(env) && scheduleReservationAuthorityEnabled(env)
+            && authorization.permissions?.production_configure === true
+            && authorization.permissions?.outputs_review === true
+            && (authorization.permissions?.publishing_control === true || authorization.permissions?.tenant_admin === true),
           automatic_photo_wait_create_enabled: automaticPhotoWaitCreateEnabled(env, authorization),
           automatic_photo_wait_existing_enabled: automaticPhotoWaitExistingEnabled(env, authorization),
           automatic_ez_idea_create_enabled: automaticEzCreateEnabled(env,authorization),
@@ -3673,6 +3686,17 @@ export default {
         throw new HttpError(405, "Method not allowed");
       }
 
+      if (isAdminMediaEligibilityRoute) {
+        requirePermission(authorization,"tenant_admin");
+        if(request.method==="POST")assertWriteRequest(request,env);
+        if(!studioSupabaseConfigured(env)||studioWriteSource(env)!=="supabase"||studioPhase6WriteSource(env)!=="supabase")throw new HttpError(503,"Media eligibility requires canonical Supabase storage");
+        const profileId=String(url.searchParams.get("profile_id")||"");
+        if(!/^rec[A-Za-z0-9]{14}$/.test(profileId)||!(await reviewAuthorizedProfiles(env,authorization)).some(p=>p.id===profileId))throw new HttpError(403,"Select an authorized Content Profile");
+        const overlay=/^\/api\/operations\/media-eligibility\/(rec[A-Za-z0-9]{14})\/overlay$/.exec(url.pathname);
+        if(overlay)return reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,null,overlay[1],profileId);
+        return await handleAdminMediaEligibility({request,url,env,authorization,profileId,rest:adminHoldSupabaseRest,reject:adminMediaRejectReason,respond:(data,status)=>respond(request,env,data,status)});
+      }
+
       if (isAdminPublishingHoldsRoute) {
         requirePermission(authorization, "tenant_admin");
         if (request.method === "POST") assertWriteRequest(request, env);
@@ -4223,6 +4247,17 @@ export default {
         if (request.method === "POST") {
           assertWriteRequest(request, env);
           requirePermission(authorization, "production_configure");
+          if (dedicatedRoute?.kind==="finished_create") {
+            const input = await request.clone().json();
+            if (input.finished_publish_mode === "mae") {
+              requirePermission(authorization, "outputs_review");
+              requireAnyPermission(authorization, ["publishing_control", "tenant_admin"]);
+              if (input.finished_publish_confirmed !== true) throw new HttpError(400, "Explicit MAE scheduling confirmation required");
+              if (!env.STUDIO_MEDIA) throw new HttpError(503, "Finished Video intake lock unavailable");
+              return withOutputApprovalLock(env.STUDIO_MEDIA, input.idea_record_id,
+                ()=>createProductionRequestFromBody(request,env,authorization,url,ctx,{dedicatedFinishedMae:true}));
+            }
+          }
           if (dedicatedRoute?.kind==="vibe_create") {
             if (!env.STUDIO_MEDIA)throw new HttpError(503,"Dedicated Vibe Cut intake lock unavailable");
             const ideaId=(await request.clone().json()).idea_record_id;
@@ -4855,13 +4890,14 @@ export default {
     if (shouldRunCandidateMediaWatchCron({
       cron: collectorCron, minute: collectorMinute, guarded: windowsOutageGuardedScheduler(),
       maintenance: windowsOutageMaintenancePlan(collectorCron, scheduledAt),
+      outageActive: windowsOutageState(scheduledAt).active,
       paused: windowsOutageProductionPaused(), source: studioWriteSource(env),
       phase6: studioPhase6WriteSource(env), configured: studioSupabaseConfigured(env),
       circuitOpen: recoverySupabaseCircuitOpen(),
       disabled: env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED === "true",
     })) {
       ctx.waitUntil(scanCandidateMediaWatches(env, {
-        rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}), limit: 1,
+        rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}), limit: collectorCron==="* * * * *"?2:1,
       }).then(result => console.info("CANDIDATE_MEDIA_WATCH_3334", JSON.stringify(result)))
         .catch(() => console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
     }
@@ -4926,8 +4962,24 @@ export default {
           ctx.waitUntil(resumeStaleStudioProductionJobs(env, { maxCandidates: 4, scheduledTime: scheduledAt || Date.now() })
             .catch(error => console.warn("3159 staged production watchdog deferred", String(error?.message || error))));
         }
-        ctx.waitUntil(studioReadyProductionCronResume(env, ctx)
-          .catch(error => console.warn("3159 staged production recovery deferred", String(error?.message || error))));
+        // #4090: the guarded return bypasses the legacy Submitted fanout sweep.
+        // Restore only the versioned preapproval lane, not the broad legacy
+        // sweep or publisher. The shared Runner lease serializes the original
+        // Idea with its producer; use one fresh minute tick per five minutes.
+        if (collectorMinute % 5 === 1 && !windowsOutageState().active
+            && studioPhase6WriteSource(env) === "supabase" && !recoverySupabaseCircuitOpen()
+            && Number.isFinite(scheduledAt) && scheduledAt <= Date.now()
+            && Date.now() - scheduledAt < 60000) {
+          // Existing same-minute ready-queue admission must not race this
+          // older, already-owned request for the single shared Worker slot.
+          ctx.waitUntil(studioHealPromotedMissingFanout(env, { limit: 4, ctx, guardedSelectedPhotoOnly: true })
+            .catch(error => console.warn("4090 guarded selected-photo fanout recovery deferred", String(error?.message || error)))
+            .then(() => studioReadyProductionCronResume(env, ctx))
+            .catch(error => console.warn("3159 staged production recovery deferred", String(error?.message || error))));
+        } else {
+          ctx.waitUntil(studioReadyProductionCronResume(env, ctx)
+            .catch(error => console.warn("3159 staged production recovery deferred", String(error?.message || error))));
+        }
         // Scan fresh due slots on the minute trigger instead of only once per
         // five-minute window. The existing shared immutable provider tick and
         // initial-dispatch fence still permit at most one initial provider call.
@@ -5209,6 +5261,17 @@ export default {
           { healthy: capacityHealthy })
           .then(result => console.info("4208_FINISHED_VIDEO_RESUME", JSON.stringify(result)))
           .catch(error => console.warn("4208_FINISHED_VIDEO_RESUME deferred", String(error?.message || error))));
+      }
+      // #4286: the old reservation Quality Agent is below the guarded return.
+      // Published-owner ledger-only reconciliation; no provider or output writes.
+      if (collectorCron === "* * * * *" && fastMaintenance && capacityHealthy()
+          && env.STUDIO_PUBLISHED_RESERVATION_RECOVERY_DISABLED !== "true"
+          && Number.isFinite(scheduledAt) && scheduledAt <= Date.now() && Date.now() - scheduledAt < 60000) {
+        ctx.waitUntil(runNormalCapacityMaintenance(env.STUDIO_MEDIA, "published-reservation-recovery",
+          () => runPublishedReservationRecovery(env,{scheduledMs:scheduledAt,healthy:capacityHealthy}),
+          {healthy:capacityHealthy})
+          .then(result=>console.info("4286_PUBLISHED_RESERVATION_RECOVERY",JSON.stringify(result)))
+          .catch(()=>console.warn("4286_PUBLISHED_RESERVATION_RECOVERY deferred")));
       }
       // #3159 preventive readiness inventory: independent of historical recovery.
       if(env.STUDIO_MEDIA&&preDueTick({cron:collectorCron,scheduledMs:scheduledAt,nowMs:Date.now(),
@@ -5810,6 +5873,16 @@ export default {
         console.info("Stale missing_slideshow Home Past Due heal", JSON.stringify(healed));
       })
       .catch((error) => console.warn("Stale missing_slideshow heal unavailable", error)));
+    // Finished CDN MP4 + Ready to Render never reaches FBS3 (11422 class).
+    ctx.waitUntil(studioHealFbReelReadyPublic(env, { limit: 4 })
+      .then(async (healed) => {
+        if (!healed?.dirtyIds?.length) return;
+        await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+          records: healed.dirtyIds.map((id) => ({ id })),
+        });
+        console.info("FB Reel Ready-to-Render public heal", JSON.stringify(healed));
+      })
+      .catch((error) => console.warn("FB Reel Ready-to-Render public heal unavailable", error)));
     // Existing YouTube upload-job YTS1 GET polls were stranded late behind
     // heavy maintenance. Confirm the EXACT saved job ID; never upload again.
     // Light-only, bounded and independent of the heavy YTS1 pipeline sweep.
@@ -6725,7 +6798,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
       const committed = await studioSupabaseCommitPhase6First(env, tableId, phase6Records);
       if (!committed?.ok) phase6Records = [];
     } catch (error) {
-      console.warn("supabase phase6 update commit failed; Airtable remains required", error);
+      console.warn("supabase phase6 update commit failed; canonical Supabase operation unconfirmed", error);
       phase6Records = [];
     }
   }
@@ -6740,7 +6813,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
         );
         if (!committed?.ok) mintedCreates = [];
       } catch (error) {
-        console.warn("supabase create commit failed; Airtable remains required", error);
+        console.warn("supabase create commit failed; canonical Supabase operation unconfirmed", error);
         mintedCreates = [];
       }
     }
@@ -6756,7 +6829,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
         );
         if (!committed?.ok) phase6Minted = [];
       } catch (error) {
-        console.warn("supabase phase6 create commit failed; Airtable remains required", error);
+        console.warn("supabase phase6 create commit failed; canonical Supabase operation unconfirmed", error);
         phase6Minted = [];
       }
     }
@@ -6766,7 +6839,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
   if (method === "GET" && studioWriteSource(env) === "supabase") {
     sideReadAttempted = true;
     sideRead = await studioSideTableRead(env, tableId, pathOrParams).catch((error) => {
-      console.warn("supabase side-table read failed; Airtable remains required", error);
+      console.warn("supabase side-table read failed; canonical Supabase operation unconfirmed", error);
       return null;
     });
   }
@@ -6776,7 +6849,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
       const committed = await studioSideTableCommit(env, tableId, method, pathOrParams, options?.body);
       if (committed?.ok && committed.records?.length) sideArchive = committed.records;
     } catch (error) {
-      console.warn("supabase side-table commit failed; Airtable remains required", error);
+      console.warn("supabase side-table commit failed; canonical Supabase operation unconfirmed", error);
     }
   }
   let archiveRecords = null;
@@ -6794,7 +6867,7 @@ async function airtableFetch(env, tableId, pathOrParams = "", options = {}) {
   if (sideRead) {
     body = sideRead;
   } else if (archiveRecords) {
-    console.info("Airtable archive kept the Supabase commit and did not export", tableId, method);
+    console.info("Canonical Supabase commit confirmed; no external export", tableId, method);
     const raw = String(options?.body || "");
     body = archiveRecords.length === 1 && !raw.includes('"records"')
       ? archiveRecords[0]

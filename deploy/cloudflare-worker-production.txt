@@ -2138,3 +2138,53 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4208 bounded explicit Finished Video Publish Now approval: avoid irrelevant full MAE calendar scan only for held immediate group reservations; retain existing output and reservation fences, due-time verification, and release checks. Preserve staged/released progress in ordinary auto path. Protected deployment and Supabase-only live acceptance required.
 
 2026-12-07 UTC #4208: live cron evidence confirms scheduling lease/reservation error. Restore exact fenced recovery for explicit finished-video approval errors in the guarded scheduler. Supabase canonical read only; compare reservation ID/generation/owner, never bypass active lane, no immediate retry or provider calls. Protected deploy plus live receipts required.
+
+2026-12-07 UTC — #4090 #2470 versioned review-only destination fanout; skip premature MAE reservations and reconcile exact unapproved partial seeds with existing scheduling authority. Preserve all newer main releases; no final approval or publication.
+
+2026-12-07 UTC — #4273 Worker 0.10.1173-idea-prepare-4273: atomically release exact confirmed photo acquisition wait with existing selected-photo intent; no final approval or publishing.
+
+2026-12-07 UTC — Worker 0.10.1174-pastdue-fb-reel-ready: promote past-due FB Reel Ready-to-Render + CDN URL to Video Ready for FBS3; Speakeasy pulse/continue covers IG/FB Reels + TikTok ttd1-3.
+
+2026-12-07 UTC — Worker 0.10.1175-admin-media-eligibility: scoped admin media classification review and guarded eligibility correction, preserve protected original preparation and publishing boundaries.
+
+2026-12-07 UTC — #4278 Worker 0.10.1176-candidate-selection-4278: exact candidate media replacement, legacy acquisition wait retirement and stale generic write fence. Preserve #4273, admin media eligibility, authorization, mode, lifecycle and publisher gates; protected Worker deployment and authenticated canonical selection readback required.
+
+2026-12-07 UTC — Worker 0.10.1177-nyc-10904-ap0c-assets: desk heal projects typed selected_assets for AP0C/AP1C/FB0 so pulseAp0cSlides can materialize C9 from lettered sets (NYC Flatiron 10904); Speakeasy continue rearms no-C9 / original_source_mismatch.
+
+2026-12-07 UTC — Worker 0.10.1178-candidate-listener-fairness: bounded suggestion-only minute scans after outage resume, oldest scan priority, preserve acquisition and production safety fences.
+
+2026-12-06 #4208 preserve finished-video Publish Now in calendar recovery, normal and already-committed paths; protect existing provider sessions.
+
+2026-12-07 UTC — #4090 restore scoped versioned Selected Photo Submitted fanout on the active guarded scheduler; exact canonical selection/parent identity and shared workload lease, no broad legacy recovery/publisher or final approval. Protected runtime and C2470 live acceptance required.
+
+2026-12-07 UTC — #4090 guarded selected-photo recovery admission fairness and bounded broker denial receipt; exact existing shared lease retained. Preserve all cron inventory, no publication or direct data repair. Require real original request recovery proof.
+
+2026-12-07 UTC #4286: guarded published-owner reservation reconciliation, bounded per-minute allowlist rotation and existing fenced authority; protected rollout and live lane evidence required.
+
+2026-12-07 UTC — #4090 verify existing workload snapshot (read-only protected bridge) after queued sibling render authority correction. Existing Worker code, publication and admission gates unchanged; no direct production row edits.
+
+2026-12-07 UTC — #4090 half-open fanout recovery: reuse existing single Runner probe and job CAS; independent token-bound canonical checkpoint verification before fanout, no circuit reset or capacity bypass. Deploy both protected Worker and Runner; require live exact receipt.
+
+2026-12-07 UTC — #4090 protected QA Quality Agent activation of merged #4291 ca95218419dba1a4a5eab0b0d91bac82ec4ffd07 (30/30 exact-head checks green; QA governance 78/78, UI contract 12/12, browser test). Activate signed exact main GitHub OIDC and isolated owned QA ledger operations only; preserve human review, tenant-admin UI and production/publishing fences. No live write acceptance until separately reviewed smoke manifest and canonical readback. No production content mutation.
+
+2026-12-07 UTC — Past Due TikTok emailed-handoff matching: normalize em/en/ASCII dashes and read bag email so Home drops 7227/7590-class rows without Graph publish.
+
+2026-12-07 UTC — Past Due TikTok handoff: collapse Windows-1252 mojibake of UTF-8 em dash; allowlist/discover ASCII Draft Delivered for Miami 7227 / NYC 7590 so Home Past Due drops without Graph publish.
+
+2026-12-07 UTC — #4296 Worker 0.10.1190-finished-mae-4296: authorized finished-video MAE intent; exact destination/asset preflight and future atomic reservations only. Preserve immediate and legacy approval behavior. Protected deployment and isolated validation required.
+
+2026-12-07 UTC — #4090 activate merged #4302 shared advisory QA policy (catalog 2026-12-07.1; 11/11 exact-head checks green). Eight explicitly scoped reporting/convenience cases nonblocking; repeated photos allowed, no relaxed safety/approval/publisher gates. Include merged #4294 signed Quality Agent transport correction. Verify protected active source, authenticated QA and workload readback; no production mutation or provider dispatch.
+
+2026-12-07 UTC — #4090 release merged #4306 canonical submission stamp reconciliation. 20/20 exact-head checks passed. Five guarded RPC definitions migrated and independently verified service-only; no production row edits. Activate exact guarded preapproval fanout recovery and retain existing real Factory/provider fences; require original C2470 and C2482 artifact readback. No publishing changes.
+
+2026-12-07 #4090 retry protected current Worker deployment after run 47828768604 rolled back on transient verification bridge HTTP500/1104 during overview refresh start. Same exact 1042/1104 classification already used for QA probe; reconcile refresh status before bounded retry. Keep all fresh generation, complete profiles, component, production and rollback gates. Activate already merged #4306; no new production authorization.
+
+2026-12-07 UTC — #4296 Worker 0.10.1191-canonical-supabase-4296: explicit canonical Supabase readback of MAE reservation and request receipt; fail closed on missing identity; correct retired-datastore diagnostics. No provider calls or changes to existing production records. Protected CI and rollout required.
+
+2026-12-07 UTC — #4090 activate merged #4314 hourly Worker context and #4315 typed automatic Explore admission corrections (19/19 and 25/25 exact-head CI). Use existing protected deployment, active source and rollback checks; preserve operator holds, final Factory approval, capacity and provider safety. No record edits or legacy dependency restoration. Verify genuine scheduled per-city creation and automatic Idea-to-Factory receipts separately.
+
+2026-12-07 UTC — #4090 activate merged #4317 per-city authoritative inventory isolation, bounded missing-city reread, partial failure reporting and Chicago-local overnight cadence. Preserve existing approval, capacity, provider safety and canonical Supabase binding. Verify real hourly and nightly receipts separately; no production row changes.
+
+2026-12-07 UTC — #4090 activate merged #4319 durable hourly creation/failure receipts and retry correction. Preserve existing approval, capacity and provider fences; operational acceptance remains #4090.
+
+2026-12-07 UTC — #4090 deploy merged #4320 named-location acquisition matching correction. Keep canonical Supabase, operator selection, holds, final Factory approval and existing capacity controls intact. No provider action or acceptance override.

@@ -25,8 +25,13 @@ export const AZ_HORIZONTAL_EXPECTED_OUTPUT_COUNT = FINISHED_HORIZONTAL_KEYS.leng
 
 /** Mode is an operator decision captured before finished-video ingest. */
 export function finishedPublishMode(notes) {
-  const match = /(?:^|[;\n])\s*az-publish-mode=(approval|immediate)(?=[;.\s]|$)/i.exec(String(notes || ""));
-  return match ? match[1].toLowerCase() : "legacy";
+  const text = String(notes || "");
+  const values = [...text.matchAll(/(?:^|[;\n])\s*az-publish-mode=([^;\s.]+)/gi)].map(m => m[1].toLowerCase());
+  const modes = [...new Set(values)];
+  if (!modes.length) return "legacy";
+  if (modes.length !== 1 || !["approval", "immediate", "mae"].includes(modes[0])) return "invalid";
+  if (modes[0] === "mae" && !/(?:^|[;\n])\s*az-mae-authorized=1(?=[;\s.]|$)/i.test(text)) return "invalid";
+  return modes[0];
 }
 
 /** Validate the complete enabled output family before approving any Publish Now item. */

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { readStudioWorkerSource } from "./worker-source-reader.mjs";
 import {mapAirtableOutputToSupabase,airtableShapedOutputFromSupabase,deskHealOutputFilter} from "./supabase-pipeline-reads.mjs";
 import {assessFreshSupabasePublish} from "./approved-publish-flow.mjs";
+import {selectedPhotoReviewFanout,reviewSeedFields} from "./selected-photo-fanout-review.mjs";
 
 const worker=fs.readFileSync(new URL("./worker.js",import.meta.url),"utf8");
 const code=fs.readFileSync(new URL("./worker-functions-02.mjs",import.meta.url),"utf8");
@@ -78,6 +79,7 @@ test("execute real seed: ordinary recovery cannot arm publication; legacy and te
    f:(r,k)=>r?.fields?.[k],
    HttpError:class extends Error{constructor(status,message){super(message);this.status=status;}},
    productionRequestRevisionOpen:r=>Boolean(r.fields.revision),
+   selectedPhotoReviewFanout,reviewSeedFields,
    item4PlanItemForOutput:()=>({}),
    studioOutputIsNativePhotoRoute:()=>false,
    storySeedRenderStatus:()=> "Ready for Render",
@@ -134,6 +136,13 @@ test("execute real seed: ordinary recovery cannot arm publication; legacy and te
  }
  assert.match(deskHealOutputFilter("fresh_publish_ready"),/auto_publish_enabled=eq.true&review_status=eq.Approved/);
  assert.match(deskHealOutputFilter("fresh_publish_ready"),/scheduled_post_date.lte/);
+ // Execute the real selected-photo seed path with exact versioned notes, not a mocked predicate.
+ const versioned={...request,fields:{Request_Status:"Submitted",Production_Notes:"origin=prepare-to-review\n[selected-vo-revision.1] fcefaddc-9097-4300-9bff-bbb709dcae04"}};
+ const versionedSeed=seed(parent,versioned,output,{...effective,recovery_media_issue:null},pkg,{});
+ assert.equal(versionedSeed.Review_Status,"Pending Review");
+ assert.equal(versionedSeed.Publish_Status,"Not Ready");
+ assert.equal(versionedSeed.Auto_Publish_Enabled,false);
+ for(const key of ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"]) assert.ok(versionedSeed[key]==null,key);
  const legacy=seed(parent,request,output,effective,pkg,{recoveryHold:true});
  assert.equal(legacy.Do_Not_Publish,true);
  assert.equal(legacy.Auto_Publish_Enabled,false);

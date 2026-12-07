@@ -58,18 +58,25 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
   if (!candidateMediaEligible(fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
   const next = uploaded ? [...new Set([...candidateMediaIds(fields), ...selected])] : selected;
   if (next.length > 50) throw fail(400, "Candidate media is limited to 50 assets");
-  const matched = ids(fields.Studio_Matched_Media_Assets);
-  if (!uploaded && matched.some(id => !next.includes(id)))
-    throw fail(409, "An existing matched asset belongs to the photo workflow; remove it there before saving this selection");
   const patch = {Production_Config_Notes: mergeIdeaProductionNotes(fields.Production_Config_Notes, undefined, next)};
+  // Explicit candidate selection takes ownership from the legacy acquisition
+  // matcher. Keep both existing projections in the exact chosen order and
+  // retire only the legacy acquisition wait, not the Idea lifecycle or mode.
+  if (!uploaded || fields.Studio_Candidate_Manual_Selection === true) {
+    patch.Studio_Candidate_Manual_Selection = true;
+    patch.Studio_Matched_Media_Assets = next;
+    patch.Studio_Photo_Match_JSON = null;
+    patch.Studio_Photo_Wait_Status = "Not Needed";
+  }
   if (uploaded) patch.Studio_Candidate_Upload_Ids = [...new Set([...ids(fields.Studio_Candidate_Upload_Ids), ...selected])];
   return patch;
 }
 
 /**
  * Supabase-only candidate mutation. Compare-and-set the exact canonical row
- * revision; never create a row or change typed mode, status, photo-wait,
- * request links, content, leases, jobs, approvals or publication.
+ * revision; never create a row or change typed mode, Idea lifecycle status,
+ * request links, content, leases, jobs, approvals or publication. Explicit
+ * selection retires the legacy acquisition wait, without admitting production.
  */
 export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset}, deps = {}) {
   const rest = deps.rest || supabaseRest;
@@ -92,6 +99,8 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
   const record = airtableShapedIdeaFromSupabase(row);
   const fields = record.fields;
   if (!candidateMediaEligible(fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
+  if (fields.Studio_Selected_VO_Pending?.status === "queued")
+    throw fail(409, "Media selection is locked while preparation is queued");
   const current = candidateMediaIds(fields);
   if (!uploaded) {
     const expected = validateCandidateSelection(expectedIds);
@@ -119,9 +128,12 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
     throw fail(409, "Idea changed before the save was confirmed; reload before retrying");
   const result = airtableShapedIdeaFromSupabase(saved[0]);
   const actual = candidateMediaIds(result.fields);
-  if (actual.length !== next.length || next.some(id => !actual.includes(id)) ||
+  if (actual.length !== next.length || next.some((id,index) => actual[index] !== id) ||
       saved[0].status !== row.status || saved[0].production_mode !== row.production_mode || saved[0].production_source !== row.production_source ||
-      result.fields.Studio_Photo_Wait_Status !== fields.Studio_Photo_Wait_Status)
+      result.fields.Studio_Photo_Wait_Status !== (patch.Studio_Photo_Wait_Status ?? fields.Studio_Photo_Wait_Status) ||
+      (patch.Studio_Candidate_Manual_Selection === true &&
+        (result.fields.Studio_Candidate_Manual_Selection !== true ||
+         JSON.stringify(result.fields.Studio_Matched_Media_Assets) !== JSON.stringify(next))))
     throw fail(409, "Candidate media readback did not match; reload before retrying");
   return result;
 }
@@ -210,12 +222,25 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     "&status=in.(Generated,Sent%20for%20Review,Tune%20Requested,On%20Hold)" +
     "&select=" + candidateSelect(env) + "&order=updated_at.asc&limit=100");
   if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
+  const maxRank = Math.min(2,Math.max(0,Number(limit)||0));
+  if (!maxRank) return {scanned:0,errors:0};
+  const lastScan = row => {
+    const value=Date.parse(candidateWatchState(row.payload).last_scan_at || "");
+    return Number.isFinite(value)?value:-Infinity;
+  };
+  // A title edit, media save or unrelated timestamp must not reset queue priority.
+  // Exclude non-listening and non-candidate rows before allocating scan capacity.
   const due = rows.filter(row=>{
     const watch = candidateWatchState(row.payload);
-    return row.payload?.Studio_Selected_VO_Pending?.status !== "queued" && watch.enabled && (!watch.last_scan_at || now-Date.parse(watch.last_scan_at)>=300000);
-  }).slice(0,Math.min(2,Math.max(0,Number(limit)||0)));
-  let scanned=0, errors=0;
-  for(const row of due) {
+    const fields = airtableShapedIdeaFromSupabase(row).fields;
+    return watch.enabled && now-lastScan(row)>=300000 &&
+      candidateMediaEligible(fields) && candidatePhotoWatchEligible(fields) && Boolean(row.updated_at);
+  }).sort((a,b)=>lastScan(a)-lastScan(b)||String(a.airtable_record_id).localeCompare(String(b.airtable_record_id)));
+  let scanned=0, errors=0, ranked=0;
+  // Bound authority checks as well as expensive rankings. Locked or already
+  // owned requests do not consume a rank slot.
+  for(const row of due.slice(0,8)) {
+    if(ranked>=maxRank)break;
     const record=airtableShapedIdeaFromSupabase(row), fields=record.fields;
     if(!candidateMediaEligible(fields) || !candidatePhotoWatchEligible(fields) || !row.updated_at) continue;
     const profileId=arr(fields.Content_Profile)[0];
@@ -231,6 +256,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     const current=candidateWatchState(fields);
     let matchIds=[],status="waiting";
     try {
+      ranked++;
       const matches=await rank(record);
       matchIds=[...new Set(arr(matches).filter(m=>m?.confidence==="high" &&
         arr(m.record?.fields?.Content_Profile)[0]===profileId &&
@@ -245,11 +271,13 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   return {scanned,errors};
 }
 
-/** The existing asset-maintenance cadence owns the guarded scanner; normal
- * scheduling uses only the existing five-minute trigger. No new cron or
- * publishing permissions. The two paths are mutually exclusive. */
-export function shouldRunCandidateMediaWatchCron({cron,minute,guarded,maintenance,paused,source,phase6,configured,circuitOpen,disabled}={}) {
+/** Suggestion-only discovery uses the existing minute trigger after the
+ * verified outage-resume watermark. Never re-enable the broad legacy publisher.
+ * During an active outage retain the original restricted asset lane. */
+export function shouldRunCandidateMediaWatchCron({cron,minute,guarded,maintenance,paused,source,phase6,configured,circuitOpen,disabled,outageActive=true}={}) {
   if (paused || circuitOpen || disabled || !configured || source!=="supabase" || phase6!=="supabase") return false;
-  if (cron!=="*/5 * * * *" || !Number.isInteger(minute) || minute<0 || minute>59 || minute%5!==0) return false;
+  if (!Number.isInteger(minute) || minute<0 || minute>59) return false;
+  if (outageActive===false) return cron==="* * * * *" && typeof guarded==="boolean";
+  if (cron!=="*/5 * * * *" || minute%5!==0) return false;
   return guarded===true ? maintenance==="assets" : guarded===false;
 }

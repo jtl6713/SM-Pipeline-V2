@@ -2,6 +2,10 @@
 
 These rules apply to every change made in this repository, including handoff/resumption chats.
 
+## Non-negotiable canonical persistence rule (owner reaffirmed 2026-12-07)
+
+**Supabase is the sole system of record and transaction authority. Airtable and Make are retired from production.** All new reads, writes, reconciliation, scheduling, lifecycle changes, QA and acceptance evidence must use canonical Supabase data and the protected transaction/authorization paths. Never query the retired archive to establish production truth, introduce direct legacy API calls, dual-write, restore synchronization or use a legacy provider as a fallback. Historical `rec...` IDs, column names and adapter identifiers are compatibility contracts, not an external dependency; prefer explicitly named canonical Supabase interfaces in new code. Preserve existing identity mappings until a reviewed migration replaces them. A missing or uncommitted Supabase operation must fail closed. Treat historical documentation describing Supabase as a mirror as superseded. See #2569 and #4296.
+
 ## Non-negotiable Studio Pages release version rule
 
 **Every production Studio UI deploy containing a changed UI runtime asset MUST use a new, strictly higher UI release version than both the current `main` baseline and the actual deployed custom-domain version.** Do not consider a PR, merge, or feature complete if the UI release cannot deploy. This has repeatedly caused preventable deployment failures.

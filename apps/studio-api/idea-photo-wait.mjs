@@ -399,14 +399,31 @@ export function selectProfileFairIdeaPhotoCandidates(records, {
 }
 
 /**
- * Explore I1 intentionally generates editorial ideas without existing media.
- * Mere matching/Ready is not authorization to start autonomous production.
- * Operator-directed media searches can still run, but unattended handoff
- * requires the candidate's independent Approved state.
+ * Explore describes asset sourcing, not production authorization.
+ * A canonical ordinary Idea explicitly captured as automatic can use the
+ * existing discovery/admission lifecycle without a separate Idea approval.
+ * Unclassified legacy Explore rows retain the old guard until reconciled;
+ * explicit Manual Production, holds, selected-media revision, profile
+ * eligibility and final Factory approval are independently enforced.
  */
-export function exploreIdeaNeedsApproval({ sourcingMode = "", candidateStatus = "" } = {}) {
+export function exploreIdeaNeedsApproval({
+  sourcingMode = "", candidateStatus = "", productionMode = null, productionSource = null,
+} = {}) {
+  if (productionMode === "automatic" && productionSource === "idea") return false;
   return String(sourcingMode || "").trim().toLowerCase() === "explore"
     && String(candidateStatus || "").trim().toLowerCase() !== "approved";
+}
+
+// A named-place acquisition brief requires the actual municipality or neighborhood,
+// not generic words from its checklist or another idea in the same profile.
+export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
+  if (ideaFields.Initiative !== "Shining Beyond Downtown") return true;
+  const norm = value => String(value || "").normalize("NFKD").replace(/\p{M}/gu,"")
+    .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+  const target = norm(String(ideaFields.Primary_Location || "").split(",")[0]);
+  const components = String(assetFields.Location || "").split(",").map(norm).filter(Boolean);
+  if (!target || !components.length) return false;
+  return components.includes(target);
 }
 
 export const selectLegacyIdeaListenerCandidates = selectProfileFairIdeaPhotoCandidates;
@@ -612,6 +629,23 @@ export function parseIdeaNotedMediaIds(notes) {
   const match = String(notes || "").match(/media_asset_ids=([^\n]+)/i);
   if (!match) return [];
   return [...new Set(match[1].split(/[,\s]+/).map((value) => String(value || "").trim()).filter((id) => /^rec[A-Za-z0-9]+$/.test(id)))];
+}
+
+// A scoped candidate selection owns the pre-production media set, including
+// an explicit empty set. Reject stale legacy matching/configuration snapshots
+// before they can overwrite it, even if they read the Idea before selection.
+export function assertCandidateSelectionWrite(prior = {}, fields = {}) {
+  if (prior.Studio_Candidate_Manual_Selection !== true) return;
+  const linked = value => Array.isArray(value) ? value.length > 0 : Boolean(value);
+  if (linked(prior["Production Requests"]) || linked(prior["Production_Request"]) ||
+      linked(prior["Content Items"]) || prior.Promoted_Content_Record_ID) return;
+  const chosen = Array.isArray(prior.Studio_Matched_Media_Assets) ? prior.Studio_Matched_Media_Assets : [];
+  const equal = value => Array.isArray(value) && JSON.stringify(value) === JSON.stringify(chosen);
+  if ((Object.hasOwn(fields,"Studio_Matched_Media_Assets") && !equal(fields.Studio_Matched_Media_Assets)) ||
+      (Object.hasOwn(fields,"Production_Config_Notes") && !equal(parseIdeaNotedMediaIds(fields.Production_Config_Notes))) ||
+      ["Waiting","Ready"].includes(fields.Studio_Photo_Wait_Status) ||
+      (Object.hasOwn(fields,"Studio_Photo_Match_JSON") && fields.Studio_Photo_Match_JSON != null))
+    throw new Error("Explicit Idea media selection is authoritative; reload or use the candidate media selection action.");
 }
 
 export function ideaLibraryAssetIdsFromPayload(payload) {

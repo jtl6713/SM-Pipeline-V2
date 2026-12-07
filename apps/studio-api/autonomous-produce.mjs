@@ -443,11 +443,19 @@ export function mergeAutonomousHourProgress(previous, payload) {
       skips[key] = String(reason).slice(0, 80);
     }
   }
+  const receipts = {...(sameHour ? prev.hour_creation_receipts : {})};
+  for (const [id, list] of Object.entries(next.hour_creation_receipts || {})) {
+    if (!Array.isArray(list)) continue;
+    receipts[id] = [...new Set([...(receipts[id] || []), ...list])].filter(v => typeof v === "string" && v).slice(0, 10);
+  }
+  const failures = {...(sameHour ? prev.hour_profile_failures : {}), ...next.hour_profile_failures};
   return {
     ...next,
     slot,
     ideas_by_profile: ideas,
     hour_profile_skip: skips,
+    ...(Object.keys(receipts).length ? {hour_creation_receipts: receipts} : {}),
+    ...(Object.keys(failures).length ? {hour_profile_failures: failures} : {}),
   };
 }
 
@@ -1475,4 +1483,27 @@ Otherwise return:
   "post_caption": "publish-ready caption, 2-5 sentences, no invented facts",
   "media_asset_ids": ["rec..."]
 }`;
+}
+
+// A missing city's inventory cannot authorize creation for that city, or
+// suppress a verified deficit elsewhere. Retry only missing lanes once.
+export async function loadVerifiedAutonomousCityScores(load, profiles, target) {
+  const accepted = new Set(["durable_summary", "snapshot", "live"]);
+  const read = async (rows, options) => {
+    try { return await load(rows, {target, ...options}); }
+    catch { return {source:"error", scores:{}}; }
+  };
+  const verified = (result, id) => accepted.has(result?.source) &&
+    result?.scores?.[id]?.ready_inventory_verified === true;
+  const first = await read(profiles, {});
+  const scores = {};
+  const unavailable = [];
+  for (const profile of profiles) {
+    const id = profile.id;
+    const result = verified(first,id) ? first :
+      await read([profile], {refresh:true, requireLive:true});
+    if (verified(result,id)) scores[id] = result.scores[id];
+    else unavailable.push(id);
+  }
+  return {scores, unavailable};
 }

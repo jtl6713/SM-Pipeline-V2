@@ -2,7 +2,7 @@
 export const QA_CATALOG = Object.freeze({
   "schemaVersion": 1,
   "source": "QA Test Center comprehensive Studio regression plan expanded from 2026-10-31 baseline",
-  "catalogVersion": "2026-12-06.1",
+  "catalogVersion": "2026-12-07.1",
   "tests": [
     {
       "id": "QA-AUTH-001",
@@ -172,7 +172,7 @@ export const QA_CATALOG = Object.freeze({
     },
     {
       "id": "QA-RUN-003",
-      "title": "Manual fail",
+      "title": "Manual fail (advisory)",
       "category": "RUN",
       "severity": "High",
       "automation": "manual",
@@ -194,11 +194,13 @@ export const QA_CATALOG = Object.freeze({
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 1,
+      "releaseGate": "advisory",
+      "advisoryReason": "Manual Fail recording overlaps retained critical QA-GATE-001 and ledger CI."
     },
     {
       "id": "QA-RUN-004",
-      "title": "Blocked result",
+      "title": "Blocked result (advisory)",
       "category": "RUN",
       "severity": "Medium",
       "automation": "manual",
@@ -224,7 +226,9 @@ export const QA_CATALOG = Object.freeze({
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 1,
+      "releaseGate": "advisory",
+      "advisoryReason": "Manual Blocked recording overlaps retained critical gate, evidence and history checks."
     },
     {
       "id": "QA-RUN-005",
@@ -792,7 +796,7 @@ export const QA_CATALOG = Object.freeze({
     },
     {
       "id": "QA-GATE-002",
-      "title": "Blocked test visibility",
+      "title": "Blocked test visibility (advisory)",
       "category": "GATE",
       "severity": "High",
       "automation": "manual",
@@ -814,11 +818,13 @@ export const QA_CATALOG = Object.freeze({
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 1,
+      "releaseGate": "advisory",
+      "advisoryReason": "Blocked-test visibility; actual blocked required cases remain enforced."
     },
     {
       "id": "QA-REG-001",
-      "title": "Regression comparison",
+      "title": "Regression comparison (advisory)",
       "category": "REG",
       "severity": "High",
       "automation": "manual",
@@ -840,7 +846,9 @@ export const QA_CATALOG = Object.freeze({
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 1,
+      "releaseGate": "advisory",
+      "advisoryReason": "Historical regression reporting; canonical evidence, immutable history and actual release failures remain required."
     },
     {
       "id": "QA-HOME-001",
@@ -1043,14 +1051,14 @@ export const QA_CATALOG = Object.freeze({
         }
       ],
       "expectedResults": [
-        "Selected photos and order persist; no duplicate photos appear"
+        "Selected photos and exact order persist. Repeated photos or identical image bytes are allowed; image repetition alone is never a failure or block."
       ],
       "prohibitedActions": [
         "public_publish",
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 2
     },
     {
       "id": "QA-IDEA-004",
@@ -1451,7 +1459,7 @@ export const QA_CATALOG = Object.freeze({
     },
     {
       "id": "QA-PIPE-002",
-      "title": "Pipeline filters and sorting",
+      "title": "Pipeline filters and sorting (advisory)",
       "category": "PIPE",
       "severity": "High",
       "automation": "manual",
@@ -1477,7 +1485,9 @@ export const QA_CATALOG = Object.freeze({
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 1,
+      "releaseGate": "advisory",
+      "advisoryReason": "Read-only filter/sort presentation; canonical pipeline and Factory identity/count integrity remain required."
     },
     {
       "id": "QA-PIPE-003",
@@ -1890,14 +1900,14 @@ export const QA_CATALOG = Object.freeze({
         }
       ],
       "expectedResults": [
-        "Each file is represented correctly and duplicates are not silently multiplied"
+        "Each selected file is represented correctly; retrying the same ingestion must not create unintended duplicate records. Separate authorized selections may contain repeated images or identical bytes; repetition alone is not a production or release block."
       ],
       "prohibitedActions": [
         "public_publish",
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 2
     },
     {
       "id": "QA-LIB-002",
@@ -1991,7 +2001,7 @@ export const QA_CATALOG = Object.freeze({
     },
     {
       "id": "QA-MUSIC-001",
-      "title": "Music library search and preview",
+      "title": "Music library search and preview (advisory)",
       "category": "MUSIC",
       "severity": "Medium",
       "automation": "manual",
@@ -2017,7 +2027,9 @@ export const QA_CATALOG = Object.freeze({
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 1,
+      "releaseGate": "advisory",
+      "advisoryReason": "Library search/preview convenience; actual music rights and render audio remain required."
     },
     {
       "id": "QA-MUSIC-002",
@@ -2051,7 +2063,7 @@ export const QA_CATALOG = Object.freeze({
     },
     {
       "id": "QA-INS-001",
-      "title": "Insights linked account coverage",
+      "title": "Insights linked account coverage (advisory)",
       "category": "INS",
       "severity": "High",
       "automation": "manual",
@@ -2077,11 +2089,13 @@ export const QA_CATALOG = Object.freeze({
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 1,
+      "releaseGate": "advisory",
+      "advisoryReason": "Read-only analytics coverage; unrelated to production admission or publishing correctness."
     },
     {
       "id": "QA-INS-002",
-      "title": "Insights date range and channel filters",
+      "title": "Insights date range and channel filters (advisory)",
       "category": "INS",
       "severity": "Medium",
       "automation": "manual",
@@ -2107,7 +2121,9 @@ export const QA_CATALOG = Object.freeze({
         "production_delete",
         "unbounded_mutation"
       ],
-      "version": 1
+      "version": 1,
+      "releaseGate": "advisory",
+      "advisoryReason": "Read-only analytics filters."
     },
     {
       "id": "QA-ENG-001",
