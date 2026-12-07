@@ -735,7 +735,7 @@ test("4296 exact MAE group waits for metadata, reserves one future slot per tick
   for(const [i,key] of FINISHED_DESTINATION_KEYS.entries()){
     const [Platform,Output_Type]=key.split("::"),id="recOut"+i,pro="recPro"+i;
     plans.push({id:pro,fields:{Enabled:true,Platform,Output_Type,Platform_Output:[id]}});
-    rows.push({id,fields:{Platform,Studio_Output_Type:Output_Type,Production_Request_Output:[pro],Final_File_URL:master,Publish_Asset_URL:master,Output_Status:"Ready for Review",Publish_Status:"Not Ready",Output_Caption:"caption"}});
+    rows.push({id,fields:{Platform,Studio_Output_Type:Output_Type,Production_Request_Output:[pro],Content_Profile:["recProfile"],Final_File_URL:master,Publish_Asset_URL:master,Output_Status:"Ready for Review",Publish_Status:"Not Ready",Output_Caption:"caption"}});
   }
   const context={
     PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],

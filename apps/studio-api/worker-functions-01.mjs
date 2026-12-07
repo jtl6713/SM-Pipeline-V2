@@ -11706,7 +11706,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       && String(f(row, "Publish_Method") || "") === "Automated"
       && String(f(row, "Review_Notes") || "").includes(provenance)
       && Number.isFinite(Date.parse(String(f(row, "Scheduled_Post_Date") || f(row, "Studio_Scheduled_At") || f(row, "YouTube_Scheduled_Publish_At") || "")))
-      && !/failed|error|cancel/i.test(String(f(row, "Publish_Status") || ""));
+      && ["Ready to Schedule","Ready to Publish","Publishing"].includes(String(f(row, "Publish_Status") || ""));
     const complete = row => verifiedPublished(row) || booked(row);
     const pending = outputs.filter(row => !complete(row));
     const family = finishedPublishPreflight(outputs.map(row => ({
@@ -11734,7 +11734,10 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     }
     const row = pending.sort((a,b) => Number(studioAzIsStory(studioOutputTypeLabel(a))) - Number(studioAzIsStory(studioOutputTypeLabel(b))))[0];
     const profile = await item4ProductionProfileRecord(env, requestRecord);
-    if (!profile?.id) return { waiting:"mae_preflight",reason:"profile_unverified" };
+    if (!profile?.id || outputs.some(output => {
+      const owner = arrayOrEmpty(f(output,"Content_Profile"));
+      return owner.length !== 1 || owner[0] !== profile.id;
+    })) return { waiting:"mae_preflight",reason:"profile_unverified" };
     try {
       await approveOutputRecordForPublishing(env,row,provenance,new Date().toISOString(),{},
         { profile, recheckBestSlot:true, requireFutureSchedule:true, siblingRows:outputs });

@@ -2167,4 +2167,6 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 
 2026-12-07 UTC — #4090 protected QA Quality Agent activation of merged #4291 ca95218419dba1a4a5eab0b0d91bac82ec4ffd07 (30/30 exact-head checks green; QA governance 78/78, UI contract 12/12, browser test). Activate signed exact main GitHub OIDC and isolated owned QA ledger operations only; preserve human review, tenant-admin UI and production/publishing fences. No live write acceptance until separately reviewed smoke manifest and canonical readback. No production content mutation.
 
+2026-12-07 UTC — Past Due TikTok emailed-handoff matching: normalize em/en/ASCII dashes and read bag email so Home drops 7227/7590-class rows without Graph publish.
+
 2026-12-07 UTC — #4296 Worker 0.10.1190-finished-mae-4296: authorized finished-video MAE intent; exact destination/asset preflight and future atomic reservations only. Preserve immediate and legacy approval behavior. Protected deployment and isolated validation required.

@@ -6051,7 +6051,7 @@
       const saved = JSON.parse(localStorage.getItem(azProgressStorageKey()) || "null");
       if (saved?.profile === selectedProfileId && /^rec[A-Za-z0-9]{14}$/.test(String(saved.requestId || ""))) {
         // The cache is a pointer only, never proof of a durable upload.
-        azUploadProgress = { ...saved, verified: false, checkedAt: null };
+        azUploadProgress = { ...saved, verified: false, checkedAt: null, intakeActive:false };
         $("azFinishedDrop")?.classList.add("is-busy");
         setAzFinishedProgress("reconnecting");
         startAzFinishedProgressPolling();
@@ -10782,6 +10782,7 @@ function timedScriptAssetLabel(asset, index) {
   function failAzFinishedIngest(message) {
     if (!ezIsAzFinishedPath()) return;
     stopAzFinishedProgressPolling();
+    if (azUploadProgress) azUploadProgress.intakeActive = false;
     setAzFinishedProgress(azUploadProgress ? "error" : "");
     setAzFinishedMessage(message || "Could not start this upload.", "error-text");
     $("azFinishedDrop")?.classList.remove("is-busy");
@@ -11242,6 +11243,11 @@ function timedScriptAssetLabel(asset, index) {
     setAzFinishedMessage(bytes > ITEM4_DIRECT_UPLOAD_MAX_BYTES
       ? "Uploading in parts. Studio will compress afterward if needed…"
       : "Uploading your finished video…");
+    try {
+    // A new, confirmed drop is a new request. Discard only local editor state;
+    // never attach another file to the previous saved Finished Video request.
+    if (activeProductionRequest?.id) leaveProductionWorkspace();
+    activeIdea = null;
     const helpers = ezPlanApi();
     const aspectBundle = await aspectPlanFromVideoFiles(videos);
     if (selectedProfileId !== profile || azUploadProgress?.profile !== profile) {
@@ -11265,7 +11271,6 @@ function timedScriptAssetLabel(asset, index) {
     applyEzWizardAnswersToIntake();
     lockAzFinishedDefaults(mode);
     ezAutoPlanAfterUpload = false;
-    try {
       const started = await startEzProduction({ files: videos.slice(0, 1), preserveOversizedNotice: true });
       if (!started || !activeProductionRequest?.id) {
         const visibleError = String($("azFinishedMessage")?.textContent || "").trim();
@@ -11280,7 +11285,10 @@ function timedScriptAssetLabel(asset, index) {
     } catch (error) {
       failAzFinishedIngest(error.message || "Could not start publish.");
     } finally {
-      if (azUploadProgress?.profile === profile) azUploadProgress.intakeActive = false;
+      if (azUploadProgress?.profile === profile) {
+        azUploadProgress.intakeActive = false;
+        if (azUploadProgress.requestId) rememberAzProgressRequest(azUploadProgress.requestId);
+      }
     }
   }
 
