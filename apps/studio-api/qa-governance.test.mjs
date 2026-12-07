@@ -15,3 +15,10 @@ test("real Fail rejects release",()=>assert.equal(qaReleaseGate([{id:"t"}],[{kin
 test("AI requires human approval",()=>{const c=[{id:"t",requiresHumanApproval:true}],e=[{kind:"AutomatedObservation",testId:"t",payload:{executionId:"e",status:"Pass"}}];assert.equal(qaReleaseGate(c,e).ready,false);e.push({kind:"HumanApproval",payload:{executionId:"e",decision:"Approved"}});assert.equal(qaReleaseGate(c,e).ready,true);});
 test("waived release is never automatically ready",()=>assert.equal(qaReleaseGate([{id:"t"}],[],[{testId:"t",authorized:true,reason:"risk",expiresAtUtc:"2099-01-01T00:00:00Z"}]).ready,false));
 test("regression identified",()=>assert.equal(qaRegressions([{testId:"t",status:"Pass",executionId:"x"}],[{testId:"t",status:"Blocked",executionId:"y"}]).length,1));
+
+test("governance helper uses shared advisory policy",()=>{
+ const cases=[{id:"QA-AUTH-001",severity:"Critical"},{id:"QA-INS-002",severity:"Medium",releaseGate:"advisory"}];
+ const ev=(testId,status)=>({kind:"ManualResult",testId,payload:{executionId:"qaex-x",status}});
+ assert.equal(qaReleaseGate(cases,[ev("QA-AUTH-001","Pass"),ev("QA-INS-002","Fail")]).ready,true);
+ assert.equal(qaReleaseGate(cases,[ev("QA-INS-002","Pass")]).ready,false);
+});

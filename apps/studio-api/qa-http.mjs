@@ -1,6 +1,7 @@
 // Admin-only QA Test Center HTTP service. Canonical run/event writes append to Supabase.
 // This module has no production-output mutation, scheduling or publishing imports.
 import {QA_CATALOG} from "./qa-catalog.mjs";
+import {requiredQaCases,qaAdvisoryResults} from "./qa-release-policy.mjs";
 import {validateManualResult,SAFE_ASSERTIONS} from "./qa-test-core.mjs";
 import {executeQaAssertion} from "./qa-registry.mjs";
 import {withQaIdempotencyLock} from "./qa-idempotency-lock.mjs";
@@ -132,7 +133,9 @@ export function computeQaGate(tests,events){
     if(event.kind==="Waiver")waivers.push(event);
   }
   const passed=[],failed=[],blocked=[],pendingHuman=[];
-  for(const t of tests){
+  const requiredCases=requiredQaCases(tests);
+  const advisory=qaAdvisoryResults(tests,latest,e=>e?.payload?.status);
+  for(const t of requiredCases){
     const e=latest.get(t.id);
     if(!e||!["Pass","Fail","Blocked","Error","Needs Review"].includes(e.payload?.status)){blocked.push(t.id);continue;}
     if(e.payload.status==="Fail"){failed.push(t.id);continue;}
@@ -151,10 +154,10 @@ export function computeQaGate(tests,events){
     passed.push(t.id);
   }
   // Waivers are visible but never automatically turn an untested release green.
-  return {ready:passed.length===tests.length,decision:failed.length?"Reject":
+  return {ready:requiredCases.length>0&&passed.length===requiredCases.length,decision:failed.length?"Reject":
     blocked.length?"Incomplete":pendingHuman.length?"Needs human approval":
-    passed.length===tests.length?"Ready":"Incomplete",
-    total:tests.length,passed,failed,blocked,pendingHuman,waivers:waivers.map(x=>({
+    requiredCases.length>0&&passed.length===requiredCases.length?"Ready":"Incomplete",
+    total:requiredCases.length,catalogTotal:tests.length,advisory,passed,failed,blocked,pendingHuman,waivers:waivers.map(x=>({
       testId:x.testId,reason:x.payload?.reason,expiresAtUtc:x.payload?.expiresAtUtc,actorId:x.actorId
     }))};
 }
