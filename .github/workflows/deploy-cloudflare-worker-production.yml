@@ -1106,6 +1106,20 @@ jobs:
           jq -e '.ok==true and .tick==true and .firstChecked==true and .secondChecked==true' /tmp/mae-3159-proof.json >/dev/null
           echo "mae_3159_exact_tick_claim=PASS slot=5986415 first_output=11367 second_checked_output=11366"
 
+      - name: Observe shared workload admission for interrupted production (read-only)
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          SUBDOMAIN=$(jq -er '.result.subdomain' /tmp/account-subdomain.json)
+          TOKEN=$(cat /tmp/verify-token.txt)
+          BASE="https://$VERIFY_BRIDGE.$SUBDOMAIN.workers.dev/$TOKEN"
+          CODE=$(curl -sS --max-time 20 -o /tmp/4090-workload.json -w '%{http_code}' "$BASE/qa-workload" || true)
+          echo "4090_workload_http=$CODE"
+          [[ "$CODE" == "200" ]]
+          jq -e '.ok==true and .scope=="single_windows_host"' /tmp/4090-workload.json >/dev/null
+          jq -c '{observed_at_utc,runner:(.runner|{active_jobs,queued_jobs,paused_jobs,active_worker_heavy,combined_heavy_active,max_jobs,database_circuit_phase,database_circuit_until_epoch,admission_paused,recovery_read_only}),worker:(.worker|{circuit_open,circuit_until})}' /tmp/4090-workload.json
+
       - name: Verify live QA catalog and bounded Supabase history through protected service binding
         id: qa_http
         # QA history is non-publishing functionality: report genuine failure
