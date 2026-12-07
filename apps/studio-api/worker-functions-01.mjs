@@ -7,6 +7,7 @@ import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
 import { supabaseRest, listSupabaseContentPlatformOutputs } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt } from "./az-finished-staging.mjs";
+import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
@@ -11913,11 +11914,24 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       };
     });
     const immediate = publishMode === "immediate";
-    const updated = await approveOutputRecordForPublishing(env, row,
-      immediate ? "Completed Video — all-outputs Publish Now" : "AZ finished-video auto-queue", stamp, {
-      ...(immediate ? { scheduled_post_date: "immediate", publish_now: true } : (iso ? { scheduled_post_date: iso } : {})),
-      timezone: timeZone,
-    }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false, deferPublishUntilGroupRelease: true } : {}) });
+    let updated;
+    try {
+      updated = await approveOutputRecordForPublishing(env, row,
+        immediate ? "Completed Video — all-outputs Publish Now" : "AZ finished-video auto-queue", stamp, {
+        ...(immediate ? { scheduled_post_date: "immediate", publish_now: true } : (iso ? { scheduled_post_date: iso } : {})),
+        timezone: timeZone,
+      }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false, deferPublishUntilGroupRelease: true } : {}) });
+    } catch (error) {
+      // The guarded scheduler never reaches the legacy reservation QA sweep.
+      // Recover only the actual fenced lane owner; never retry approval in the
+      // same tick or fabricate a schedule/approval/provider receipt.
+      if (!immediate || !finishedReservationRecoveryError(error)) throw error;
+      const profileId = occupancyProfile?.id || studioFirstLinkedId(f(row,"Content_Profile"));
+      const recovery = await recoverFinishedVideoReservation(env,{profileId,platform,error});
+      return { waiting:"schedule_reservation_recovery",reason:recovery.status,
+        production_request_id:requestId,output_id:row.id,
+        reservation_error_code:error.code,approved_count:approved.length };
+    }
     if (immediate) {
       const staged = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id);
       if (staged?.id !== row.id || f(staged, "Review_Status") !== "Approved"
@@ -12436,7 +12450,9 @@ export async function resumeAzFinishedVideoRequests(env, ctx = null, options = {
     try {
       results.push(await advanceAzFinishedVideo(env, row.id, auth, ctx, { guarded }));
     } catch (error) {
-      results.push({ id: row.id, error: error instanceof Error ? error.message : String(error) });
+      results.push({ id: row.id, error: error instanceof Error ? error.message : String(error),
+        error_code: /^[a-zA-Z0-9_]{1,80}$/.test(String(error?.code||"")) ? error.code : null,
+        reservation_phase: /^[a-z_]{1,30}$/.test(String(error?.schedule_reservation_phase||"")) ? error.schedule_reservation_phase : null });
     }
   }
   return { resumed: results.length, results };

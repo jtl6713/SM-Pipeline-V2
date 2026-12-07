@@ -682,3 +682,37 @@ test("4208 explicit held Publish Now reserves the immediate timestamp without a 
   await assert.rejects(()=>invoke(false),/calendar unavailable/);
   assert.equal(scans,1);
 });
+
+test("4208 guarded immediate approval can reconcile only the exact fenced schedule owner",async()=>{
+  const {recoverFinishedVideoReservation}=await import("./az-finished-reservation-recovery.mjs");
+  const profileId="rec12345678901234",id="rec12345678901235";
+  const lane={content_profile_id:profileId,platform:"instagram"};
+  const due="2026-12-07T01:00:00.000Z";
+  const lock={state:"Recovery Required",owner_operation_id:"old",reservation_id:"res-1",fencing_generation:4,platform_output_record_id:id};
+  const active={reservation_id:"res-1",fencing_generation:4,platform_output_record_id:id,action:"reserve",selected_iso:due};
+  const snapshot={ok:true,lane,lock,active_reservation:active};
+  const row={id,fields:{Content_Profile:[profileId],Platform:"Instagram"}};
+  let calls=0,reads=0,wait=true;
+  const deps={enabled:()=>true,readLane:async()=>snapshot,readOutput:async()=>{reads++;return row;},
+    reconcile:async(_e,args)=>{calls++;assert.equal(args.expected_reservation_id,"res-1");assert.equal(args.expected_fencing_generation,4);assert.equal(args.expected_platform_output_record_id,id);
+      assert.equal(args.observation,row.fields.Scheduled_Post_Date?"committed":"not_committed");
+      if(wait)throw Object.assign(new Error("pending stable read"),{code:"recovery_still_ambiguous"});
+      return {reconciled:true,committed:!!row.fields.Scheduled_Post_Date};}};
+  const invoke=(code="lane_quarantined")=>recoverFinishedVideoReservation({}, {profileId,platform:"Instagram",error:{code}},deps);
+  assert.equal((await invoke("other")).status,"not_recoverable");assert.equal(calls,0);
+  lock.state="Verifying";lock.lease_expired=false;
+  assert.equal((await invoke()).status,"owner_live_or_prewrite");assert.equal(reads,0);
+  lock.state="Recovery Required";
+  row.fields.Content_Profile=["wrong"];
+  assert.equal((await invoke()).status,"canonical_owner_mismatch");assert.equal(calls,0);
+  row.fields.Content_Profile=[profileId];
+  row.fields.Auto_Publish_Enabled=true;
+  assert.equal((await invoke()).status,"possible_external_commit");assert.equal(calls,0);
+  row.fields.Auto_Publish_Enabled=false;
+  assert.equal((await invoke()).status,"stable_read_pending");assert.equal(calls,1);
+  wait=false;assert.equal((await invoke()).status,"reconciled");assert.equal(calls,2);
+  row.fields.Scheduled_Post_Date=due;
+  assert.equal((await invoke()).committed,true);assert.equal(calls,3);
+  row.fields.Studio_Scheduled_At="2026-12-07T01:01:00Z";
+  assert.equal((await invoke()).status,"ambiguous_authoritative_schedule");assert.equal(calls,3);
+});
