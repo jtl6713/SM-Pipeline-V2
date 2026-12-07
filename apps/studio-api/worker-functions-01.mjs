@@ -6,6 +6,8 @@ import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligi
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
 import { supabaseRest, listSupabaseContentPlatformOutputs } from "./supabase-pipeline-reads.mjs";
+import { stageFinishedVideoGroupMember, finishedVideoStageReceipt } from "./az-finished-staging.mjs";
+import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
 import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
@@ -11669,8 +11671,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   // Staging is a durable pre-release receipt, not a scheduled approval.
   // Its exact request identity prevents a prior review cycle or another
   // request's approval from authorizing a new upload.
-  const stageMarker = "az-group-stage-v2=" + requestId;
-  const isStaged = row => String(f(row, "Review_Notes") || "").split(/\s+/).includes(stageMarker)
+  const isStaged = row => finishedVideoStageReceipt(f(row, "Review_Notes"), requestId)
     && String(f(row, "Output_Status") || "").trim() === "Ready for Review"
     && f(row, "Auto_Publish_Enabled") === false
     && !String(f(row, "Scheduled_Post_Date") || f(row, "Studio_Scheduled_At") || f(row, "YouTube_Scheduled_Publish_At") || "").trim()
@@ -11705,10 +11706,10 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       const status = String(f(row, "Publish_Status") || "").trim();
       return !f(row, "Do_Not_Publish") && !/failed|error|cancel/i.test(status)
         && /az-publish-mode=immediate/i.test(String(f(row, "Output_Notes") || ""))
-        && (notes.split(/\s+/).includes(stageMarker)
+        && (finishedVideoStageReceipt(notes, requestId)
           || (notes.includes("all-outputs Publish Now") && notes.includes("Studio Pipeline approved for publishing at")));
     };
-    if (releasable.some(row => !armed.includes(row) && (item4PlatformOutputHasPublishedIdentity(row)
+    if (releasable.some(row => (!armed.includes(row) || !ownedArmed(row)) && (item4PlatformOutputHasPublishedIdentity(row)
         || String(f(row, "Publish_Status") || "").trim() === "Publishing"))) {
       return { waiting: "publish_now_preflight", reason: "provider_identity_requires_reconciliation", production_request_id: requestId };
     }
@@ -11718,7 +11719,8 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     }
     // Preserve prior complete-release recovery; for partial groups require the
     // exact owned receipt above and never write the already armed member.
-    if (armed.length === releasable.length) {
+    const armedCount = armed.length;
+    if (armedCount === releasable.length) {
       if (armed.some(row => f(row, "Do_Not_Publish"))) return { waiting: "publish_now_preflight", reason: "armed_output_held" };
       await markGroupReleased();
       return { skipped: "already_queued", count: outputs.length, verified_published: outputs.length - releasable.length, cover, finals };
@@ -11754,12 +11756,33 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     releasable = releasable.filter(row => !ownedArmedIds.has(row.id));
   }
   const pending = releasable.filter((row) => {
-    if (publishMode === "immediate" && isStaged(row)) return false;
     const review = String(f(row, "Review_Status") || "").trim();
     const status = String(f(row, "Output_Status") || "").trim();
     if (review === "Approved" || status === "Approved for Publishing") return false;
     return true;
   });
+  // The exact full family must carry technical staging receipts before
+  // any new due-time reservation. The existing reservation authority below
+  // remains the only owner of actual approval and schedule mutations.
+  if (publishMode === "immediate") {
+    const unstaged = pending.filter(row => !isStaged(row));
+    if (unstaged.length) {
+      const row = unstaged.find(row => studioOutputReadyForPublishApproval(row) && !azOutputQueueBlockers(row).length);
+      if (!row) return { waiting: "publish_now_preflight", reason: "unstaged_output_not_ready" };
+      await stageFinishedVideoGroupMember({
+        requestId, outputId: row.id,
+        read: id => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id),
+        patch: (id, fields) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id, {
+          method: "PATCH", body: JSON.stringify({ fields, typecast: true }),
+        }),
+        lock: (id, execute) => withOutputApprovalLock(env.STUDIO_MEDIA, id, execute),
+        ready: output => studioOutputReadyForPublishApproval(output) && !azOutputQueueBlockers(output).length
+          && !item4PlatformOutputHasPublishedIdentity(output),
+      });
+      return { ok: true, waiting: "group_stage", staged_count: 1, remaining_stage: unstaged.length - 1,
+        production_request_id: requestId, cover, finals };
+    }
+  }
   if (!pending.length) {
     if (publishMode !== "immediate") return { skipped: "already_queued", count: outputs.length, cover, finals };
     // All six vertical destinations (or the one horizontal destination) are
@@ -11767,20 +11790,8 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     // batch commits the release only after the entire group is staged.
     // #4038 / 6863 — Auto_Publish_Enabled alone left Publish_Method blank on
     // some Stories; group release must stamp Automated with the arm.
-    const releaseStamp = new Date().toISOString();
     const released = await airtableBatchUpdate(env, env.AIRTABLE_OUTPUT_TABLE_ID,
       releasable.map((row) => ({ id: row.id, fields: {
-        // New staged members have no schedule, approval or native delivery
-        // status until this point. Legacy held approvals keep their schedule.
-        ...(isStaged(row) ? {
-          ...studioPublishHandoffFields(row, { scheduledPostDate: releaseStamp }),
-          Review_Status: "Approved",
-          Output_Status: "Approved for Publishing",
-          Publish_Status: "Ready to Publish",
-          Scheduled_Post_Date: releaseStamp,
-          Studio_Scheduled_At: releaseStamp,
-          Review_Decision_At: releaseStamp,
-        } : {}),
         Auto_Publish_Enabled: true,
         Publish_Method: "Automated",
       } })));
@@ -11905,7 +11916,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       immediate ? "Completed Video — all-outputs Publish Now" : "AZ finished-video auto-queue", stamp, {
       ...(immediate ? { scheduled_post_date: "immediate", publish_now: true } : (iso ? { scheduled_post_date: iso } : {})),
       timezone: timeZone,
-    }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false, deferPublishUntilGroupRelease: true, finishedVideoGroupRequestId: requestId } : {}) });
+    }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false, deferPublishUntilGroupRelease: true } : {}) });
     const bookedRaw = String(f(updated, "Scheduled_Post_Date") || iso || "").trim();
     const booked = studioScheduleMs(bookedRaw) ?? Date.parse(bookedRaw);
     if (Number.isFinite(booked) && !isStory) {
