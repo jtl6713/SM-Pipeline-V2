@@ -1511,7 +1511,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1182-selected-photo-fanout-probe",
+          version: "0.10.1190-finished-mae-4296",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -2447,7 +2447,7 @@ export default {
             authorization.permissions?.ideas_create === true && authorization.permissions?.production_configure === true,
           existing_idea_mode_transition_enabled: ideaModeTransitionEnabled(env,authorization),
           finished_video_transport_enabled: dedicatedProductionRoutesEnabled(env),
-          finished_video_mae_enabled: dedicatedProductionRoutesEnabled(env)
+          finished_video_mae_enabled: dedicatedProductionRoutesEnabled(env) && scheduleReservationAuthorityEnabled(env)
             && authorization.permissions?.production_configure === true
             && authorization.permissions?.outputs_review === true
             && (authorization.permissions?.publishing_control === true || authorization.permissions?.tenant_admin === true),

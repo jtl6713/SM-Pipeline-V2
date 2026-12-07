@@ -12521,7 +12521,8 @@ export async function resumeAzFinishedVideoRequests(env, ctx = null, options = {
     else if (mae.length) rows = mae;
     if (rows.length) {
       const tick = Number(options.scheduledTime);
-      const index = Number.isFinite(tick) && tick > 0 ? Math.floor(tick / 60000) % rows.length : 0;
+      const index = Number.isFinite(tick) && tick > 0
+        ? Math.floor(tick / (immediate.length && mae.length ? 120000 : 60000)) % rows.length : 0;
       rows = [rows[index]];
     }
   }

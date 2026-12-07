@@ -4231,7 +4231,7 @@ export async function createProductionRequestFromBody(request, env, authorizatio
     if (payload.finished_publish_mode !== "mae" || payload.finished_publish_confirmed !== true
         || /az-publish-mode\s*=|az-mae-authorized\s*=|az-mae-scheduled\s*=/i.test(rawFinishedNotes))
       throw new HttpError(400, "Invalid or conflicting MAE upload intent");
-    payload.production_notes = "az-publish-mode=mae; az-mae-authorized=1\n" + rawFinishedNotes;
+    payload.production_notes = rawFinishedNotes.trim() + "\n\naz-publish-mode=mae; az-mae-authorized=1";
   } else if (payload?.finished_publish_mode === "mae" || /az-mae-authorized\s*=|az-publish-mode\s*=\s*mae\b/i.test(rawFinishedNotes)) {
     throw new HttpError(403, "Use the authorized Finished Video MAE intake");
   }
@@ -4247,6 +4247,9 @@ export async function createProductionRequestFromBody(request, env, authorizatio
   const preferredProfileId = requestedProfileId(url, payload);
   if ((automaticEzIntake || dedicatedVibe) && preferredProfileId!==payload.content_profile_id)
     throw new HttpError(409,"Automatic EZ intake profile mismatch");
+  if (dedicatedFinishedMae && (preferredProfileId !== firstLinkedRecordId(f(idea,"Content_Profile"))
+      || payload.content_profile_id !== preferredProfileId))
+    throw new HttpError(409,"Finished Video MAE intake profile mismatch");
   const approvedStory = String(f(idea, "Production_Config_Notes") || "").includes("[story-first.1]")
     ? await verifiedStoryFirstProduction(env, idea) : null;
   let existing;
@@ -4624,10 +4627,22 @@ export async function updateProductionRequest(request, env, url, authorization) 
     mergeProductionRequestNotes(latestProductionNotes, input.production_notes)
   );
   const previousMae = finishedPublishMode(latestProductionNotes) === "mae";
-  const nextMae = finishedPublishMode(input.production_notes) === "mae";
-  if (previousMae !== nextMae || (!previousMae && /az-mae-authorized\s*=|az-publish-mode\s*=\s*mae\b/i.test(input.production_notes || ""))
-      || (previousMae && /az-mae-scheduled\s*=/i.test(input.production_notes || "") !== /az-mae-scheduled\s*=/i.test(latestProductionNotes)))
+  const nextMae = finishedPublishMode(input.production_notes);
+  const machineMae = /az-mae-authorized\s*=|az-publish-mode\s*=\s*mae\b|az-mae-scheduled\s*=/i;
+  if ((!previousMae && machineMae.test(input.production_notes || ""))
+      || (previousMae && !["mae","legacy"].includes(nextMae))
+      || (previousMae && nextMae === "legacy" && machineMae.test(input.production_notes || "")))
     throw new HttpError(409, "Finished Video MAE publishing intent is immutable after intake");
+  if (previousMae) {
+    // Edits may omit internal notes but may not choose a different route or
+    // mint a completion receipt. Preserve the authoritative original receipt.
+    const oldReceipt = String(latestProductionNotes).match(/az-mae-scheduled=[^;\s]+/i)?.[0];
+    const incomingReceipt = String(input.production_notes).match(/az-mae-scheduled=[^;\s]+/i)?.[0];
+    if (incomingReceipt && incomingReceipt !== oldReceipt)
+      throw new HttpError(409, "Finished Video MAE scheduling receipt cannot be edited");
+    const clean = String(input.production_notes || "").replace(/az-publish-mode=mae\b|az-mae-authorized=1\b|az-mae-scheduled=[^;\s]+/gi,"").trim();
+    input.production_notes = [clean,"az-publish-mode=mae; az-mae-authorized=1",oldReceipt].filter(Boolean).join("\n");
+  }
   if (studioIsVibeCut(input.production_notes)) {
     input.production_notes = sanitizeVibeCutSourceNotes(input.production_notes);
     // Asynchronous upload/compression and stale open tabs cannot reclassify a

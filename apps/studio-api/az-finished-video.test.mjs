@@ -716,3 +716,61 @@ test("4208 guarded immediate approval can reconcile only the exact fenced schedu
   row.fields.Studio_Scheduled_At="2026-12-07T01:01:00Z";
   assert.equal((await invoke()).status,"ambiguous_authoritative_schedule");assert.equal(calls,3);
 });
+
+test("4296 MAE authorization is explicit, not a legacy or manual-review alias", async()=>{
+  const { finishedPublishMode } = await import("./az-finished-video.mjs");
+  assert.equal(finishedPublishMode("origin=az-finished-video; az-publish-mode=mae"),"invalid");
+  assert.equal(finishedPublishMode("origin=az-finished-video; az-publish-mode=mae; az-mae-authorized=1"),"mae");
+  assert.equal(finishedPublishMode("az-publish-mode=mae; az-mae-authorized=1; az-publish-mode=immediate"),"invalid");
+  assert.equal(finishedPublishMode("az-publish-mode=approval"),"approval");
+});
+test("4296 exact MAE group waits for metadata, reserves one future slot per tick, never replays booked siblings", async()=>{
+  const {finishedPublishMode,finishedPublishPreflight}=await import("./az-finished-video.mjs");
+  const source=fs.readFileSync(path.join(here,"worker-functions-01.mjs"),"utf8");
+  const start=source.indexOf("export async function azAutoApproveIfReady(");
+  const end=source.indexOf("/*__STUDIO_WORKER_END:azAutoApproveIfReady__*/",start);
+  const master="https://media.chicagoshining.com/studio/previews/finished-video/recRequest/original.mp4";
+  const req={id:"recRequest",fields:{Production_Notes:"origin=az-finished-video; az-publish-mode=mae; az-mae-authorized=1"}};
+  const plans=[],rows=[],calls=[],resumes=[];
+  for(const [i,key] of FINISHED_DESTINATION_KEYS.entries()){
+    const [Platform,Output_Type]=key.split("::"),id="recOut"+i,pro="recPro"+i;
+    plans.push({id:pro,fields:{Enabled:true,Platform,Output_Type,Platform_Output:[id]}});
+    rows.push({id,fields:{Platform,Studio_Output_Type:Output_Type,Production_Request_Output:[pro],Final_File_URL:master,Publish_Asset_URL:master,Output_Status:"Ready for Review",Publish_Status:"Not Ready",Output_Caption:"caption"}});
+  }
+  const context={
+    PRODUCTION_REQUEST_TABLE:"req",f:(r,k)=>r?.fields?.[k],arrayOrEmpty:x=>Array.isArray(x)?x:[],
+    airtableFetch:async(_e,t,id)=>t==="req"?req:rows.find(r=>r.id===id),
+    studioIsAzFinishedVideo:()=>true,finishedPublishMode,studioRequestNotesText:r=>r.fields.Production_Notes,
+    outputRowsForProductionRequest:async()=>plans,isHorizontalFinishedAspect,azExpectedOutputCount,canonicalFinishedDestinationKey,
+    studioOutputTypeLabel:r=>r.fields.Studio_Output_Type,studioAzIsStory:t=>/story/i.test(t),
+    item4AssetManifest:()=>[{url:master}],item4LooksLikeVideoAsset:()=>true,item4FinishedMasterPlayUrl:a=>a.url,
+    item4NormalizeFinishedPlayUrl:u=>u,item4FinishedPlayUrlEquivalent:(a,b)=>a===b,item4UrlIsPublicPublishCdn:()=>true,
+    item4PlatformOutputHasPublishedIdentity:r=>Boolean(r.fields.Platform_Post_URL),
+    finishedPublishPreflight,azOutputQueueBlockers:r=>r.fields.Output_Caption?[]:["caption"],
+    studioOutputReadyForPublishApproval:r=>r.fields.Output_Status==="Ready for Review",
+    item4ProductionProfileRecord:async()=>({id:"recProfile"}),
+    enqueueStudioProductionJob:async(_e,id)=>resumes.push(id),
+    approveOutputRecordForPublishing:async(_e,row,note,_stamp,payload,options)=>{
+      assert.equal(payload.publish_now,undefined);
+      assert.equal(payload.scheduled_post_date,undefined);
+      assert.equal(options.recheckBestSlot,true);
+      assert.equal(options.requireFutureSchedule,true);
+      calls.push(row.id);
+      Object.assign(row.fields,{Review_Status:"Approved",Output_Status:"Approved for Publishing",Publish_Status:"Ready to Schedule",Auto_Publish_Enabled:true,Publish_Method:"Automated",Review_Notes:note,Scheduled_Post_Date:"2099-01-01T16:00:00Z"});
+      return row;
+    },
+    item4UpdateRequestState:async(_e,_id,fields)=>Object.assign(req.fields,fields),
+    finishedReservationRecoveryError:()=>false
+  };
+  vm.runInNewContext(source.slice(start,end).replace(/^export /,""),context);
+  const run=()=>context.azAutoApproveIfReady({AIRTABLE_OUTPUT_TABLE_ID:"out"},req.id,{skipCover:true,skipFinals:true});
+  rows[1].fields.Output_Caption="";
+  assert.equal((await run()).reason,"destination_not_ready");
+  assert.equal(calls.length,0);assert.equal(resumes.length,1);
+  rows[1].fields.Output_Caption="caption";
+  for(let i=0;i<6;i++) assert.equal((await run()).scheduled_count,i+1);
+  assert.equal(new Set(calls).size,6);
+  assert.equal((await run()).skipped,"already_queued");
+  assert.match(req.fields.Production_Notes,/az-mae-scheduled=/);
+  assert.equal(calls.length,6);
+});
