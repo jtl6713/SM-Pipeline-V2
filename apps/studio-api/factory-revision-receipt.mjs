@@ -2,7 +2,8 @@
 // embedded inside freeform feedback, and never acknowledge a different actor.
 export function normalizeFactoryReceiptNote(note) {
   return String(note || "").trim()
-    .replace(/\[\/?factory-review-feedback(?=[\s\]])/gi,"[review feedback")
+    .replace(/\[\/factory-review-feedback\]/gi, "[end review feedback]")
+    .replace(/\[factory-review-feedback(?=[\s\]])/gi,"[review feedback")
     .replace(/\[factory-producer-revision(?=[\s\]])/gi,"[producer revision");
 }
 
