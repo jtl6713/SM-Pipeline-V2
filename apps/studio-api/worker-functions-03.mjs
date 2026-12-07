@@ -43,7 +43,7 @@ import { isFacebookPublishRateLimitError } from "./desk-inventory.mjs";
 import { overdueSkipReceiptFields, publishDispatchAttemptStampFields } from "./overdue-retry-receipt.mjs";
 import { renderingReviewHoldPresent } from "./rendering-review-publication-hold.mjs";
 import { readyProductionEnqueue } from "./ready-production-queue.mjs";
-import { exploreIdeaNeedsApproval, ideaPhotoMatchingSlaFinding, selectProfileFairIdeaPhotoCandidates, photoMatchSkippableOverlayReview } from "./idea-photo-wait.mjs";
+import { acquisitionPhotoLocationMatches, exploreIdeaNeedsApproval, ideaPhotoMatchingSlaFinding, selectProfileFairIdeaPhotoCandidates, photoMatchSkippableOverlayReview } from "./idea-photo-wait.mjs";
 import { persistVerifiedRecoveryInAirtable } from "./qa-recovery-ledger.mjs";
 import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
@@ -888,6 +888,7 @@ export async function rankStillsForIdeaPhotoWait(env, idea, {candidateOnly=false
     if (candidateOnly && firstLinkedRecordId(f(record,'Content_Profile')) !== profileId) continue;
     seen.add(record.id);
     if (!ideaLibraryIsEligibleImage(record)) { rejectedEligibility++; continue; }
+    if (!acquisitionPhotoLocationMatches(idea.fields, record.fields)) { rejectedRelevance++; continue; }
     const row = ideaLibraryRankAsset(record, {
       placeKeys,
       subjectKeys,

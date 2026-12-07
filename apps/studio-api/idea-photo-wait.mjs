@@ -414,6 +414,18 @@ export function exploreIdeaNeedsApproval({
     && String(candidateStatus || "").trim().toLowerCase() !== "approved";
 }
 
+// A named-place acquisition brief requires the actual municipality or neighborhood,
+// not generic words from its checklist or another idea in the same profile.
+export function acquisitionPhotoLocationMatches(ideaFields = {}, assetFields = {}) {
+  if (ideaFields.Initiative !== "Shining Beyond Downtown") return true;
+  const norm = value => String(value || "").normalize("NFKD").replace(/\p{M}/gu,"")
+    .toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+  const target = norm(String(ideaFields.Primary_Location || "").split(",")[0]);
+  const components = String(assetFields.Location || "").split(",").map(norm).filter(Boolean);
+  if (!target || !components.length) return false;
+  return components.includes(target);
+}
+
 export const selectLegacyIdeaListenerCandidates = selectProfileFairIdeaPhotoCandidates;
 
 export function ideaPhotoWaitApplies(input = {}) {
