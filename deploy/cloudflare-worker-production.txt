@@ -2164,3 +2164,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4090 verify existing workload snapshot (read-only protected bridge) after queued sibling render authority correction. Existing Worker code, publication and admission gates unchanged; no direct production row edits.
 
 2026-12-07 UTC — #4090 half-open fanout recovery: reuse existing single Runner probe and job CAS; independent token-bound canonical checkpoint verification before fanout, no circuit reset or capacity bypass. Deploy both protected Worker and Runner; require live exact receipt.
+
+2026-12-07 UTC — #4090 protected QA Quality Agent activation of merged #4291 ca95218419dba1a4a5eab0b0d91bac82ec4ffd07 (30/30 exact-head checks green; QA governance 78/78, UI contract 12/12, browser test). Activate signed exact main GitHub OIDC and isolated owned QA ledger operations only; preserve human review, tenant-admin UI and production/publishing fences. No live write acceptance until separately reviewed smoke manifest and canonical readback. No production content mutation.
