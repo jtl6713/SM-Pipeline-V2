@@ -2172,3 +2172,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — Past Due TikTok handoff: collapse Windows-1252 mojibake of UTF-8 em dash; allowlist/discover ASCII Draft Delivered for Miami 7227 / NYC 7590 so Home Past Due drops without Graph publish.
 
 2026-12-07 UTC — #4296 Worker 0.10.1190-finished-mae-4296: authorized finished-video MAE intent; exact destination/asset preflight and future atomic reservations only. Preserve immediate and legacy approval behavior. Protected deployment and isolated validation required.
+2026-12-07 #4090 deploy merged QA advisory classification #4302; preserve mandatory safety gates and production authorization.
