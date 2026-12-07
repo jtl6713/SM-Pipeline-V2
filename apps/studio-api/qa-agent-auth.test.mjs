@@ -31,3 +31,8 @@ test("exact route allowlist cannot approve, waive, finalize, repair or publish",
  for(const p of [run+"/approvals",run+"/waivers",run+"/finalize","quality-native-repair/run","../operations/publish",run+"/execute/QA-PUBLISH-001"])assert.equal(allowedAgentPath("POST",p),false);
  assert.equal(allowedAgentPath("DELETE",run),false);
 });
+
+test("key service failures are sanitized and fail closed",async()=>{
+ const token=await make();
+ await assert.rejects(()=>verifyAgentToken(token,{now,fetchKeys:async()=>{throw Error("private detail")}}),e=>e.status===403 && /key_service/.test(e.message) && !/private detail/.test(e.message));
+});

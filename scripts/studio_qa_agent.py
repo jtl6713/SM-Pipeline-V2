@@ -1,4 +1,5 @@
 """Submit bounded QA evidence to the canonical Studio API. No DB credentials."""
+import base64
 import hashlib
 import json
 import os
@@ -57,7 +58,17 @@ def token():
     sep = "&" if "?" in url else "?"
     req = urllib.request.Request(url+sep+"audience=studio-qa-agent",headers={"Authorization":"Bearer "+os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
     with urllib.request.urlopen(req,timeout=15) as r:
-        return json.load(r)["value"]
+        value = json.load(r)["value"]
+    # Decode only to check expected claim shapes locally. This is not signature
+    # verification; the Worker still independently verifies every signature.
+    payload=value.split(".")[1]
+    claims=json.loads(base64.urlsafe_b64decode(payload+"="*(-len(payload)%4)))
+    expected={"iss":"https://token.actions.githubusercontent.com","aud":"studio-qa-agent","repository":"jtl6713/SM-Pipeline-V2","repository_id":"1335054031","repository_owner_id":"25847363","ref":"refs/heads/main","workflow_ref":"jtl6713/SM-Pipeline-V2/.github/workflows/studio-qa-agent.yml@refs/heads/main"}
+    mismatches=[name for name,expected_value in expected.items() if claims.get(name)!=expected_value]
+    if claims.get("event_name") not in ("push","workflow_dispatch"): mismatches.append("event_name")
+    if not all(type(claims.get(name)) is int for name in ("exp","iat","nbf")): mismatches.append("time_claims")
+    if mismatches: raise RuntimeError("OIDC claim mismatch: "+",".join(mismatches))
+    return value
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
@@ -83,7 +94,15 @@ def main():
                     return result
             except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError) as e:
                 if isinstance(e,urllib.error.HTTPError) and e.code not in (429,500,502,503,504):
-                    raise RuntimeError("QA endpoint rejected request: HTTP "+str(e.code)) from None
+                    reason=""
+                    if e.code==403:
+                        try:
+                            message=json.loads(e.read(2048)).get("error","")
+                            match=re.fullmatch(r"Verified Quality Agent workflow required \((encoding|header|identity|key_service|key_selection|signature)\)",message)
+                            if match: reason=" ("+match.group(1)+")"
+                        except Exception:
+                            pass
+                    raise RuntimeError("QA endpoint rejected request: HTTP "+str(e.code)+reason) from None
                 if attempt==2: raise RuntimeError("QA endpoint unavailable after bounded retry") from None
                 time.sleep(3*(attempt+1))
     request=data["request_id"]
