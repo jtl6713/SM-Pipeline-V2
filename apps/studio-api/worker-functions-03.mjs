@@ -1415,6 +1415,8 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
   idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id).catch(() => idea);
   const waitStatusNow = String(f(idea, "Studio_Photo_Wait_Status") || "").trim();
   if (!force && exploreIdeaNeedsApproval({
+    productionMode: f(idea, "Studio_Production_Mode"),
+    productionSource: f(idea, "Studio_Production_Source"),
     sourcingMode: f(idea, "Asset_Sourcing_Mode"),
     candidateStatus: f(idea, "Candidate_Status"),
   })) {
@@ -1589,6 +1591,8 @@ export async function evaluateAndMaybeAttachWaitingIdeaPhotos(env, idea, { autho
     // Stamp origin=autonomous so morning resume / Factory Auto High can pick this
     // up — photo Ready alone used to park forever as a blank-notes Draft.
     const autonomousAdmitted = !isExplicitManualIdea(ideaReady) && !exploreIdeaNeedsApproval({
+      productionMode: f(ideaReady, "Studio_Production_Mode"),
+      productionSource: f(ideaReady, "Studio_Production_Source"),
       sourcingMode: f(ideaReady, "Asset_Sourcing_Mode"),
       candidateStatus: f(ideaReady, "Candidate_Status"),
     });
