@@ -57,3 +57,7 @@ jobs:
             apps/studio-web/pipeline-history-pagination.test.mjs \
             apps/studio-web/pipeline-newest-first.test.mjs \
             apps/studio-web/pipeline-review-filter.test.mjs
+
+      - name: Manual Production and background operations routing (#4273)
+        run: |
+          node --test apps/studio-api/manual-production-list.test.mjs apps/studio-api/production-output-diagnostics.test.mjs apps/studio-web/production-boundary-4273.test.mjs apps/studio-web/pages-production-deploy-contract.test.mjs
