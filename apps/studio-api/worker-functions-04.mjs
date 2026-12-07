@@ -3164,15 +3164,13 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
     owner_operation_id: operationId,
     factory_batch_id: factoryBatchId,
   }, {
-    // This callback is not used because the caller only enters this helper when
-    // the feature flag is enabled. It exists as a defensive fallback.
+    // Defensive fallback: this path requires atomic scheduling.
     legacy: async () => {
       throw new HttpError(503, "Atomic schedule transaction unexpectedly fell back to legacy mode");
     },
     plan: async ({ occupied_reservations: durableReservations }) => {
       checkpoint("slot_search_started");
-      // Scheduled approvals require fresh occupancy. Explicit group Publish Now
-      // already ignores MAE slots; keep its reservation fence without the scan.
+      // Fresh occupancy except for fenced immediate release.
       const heldNow = publishNowImmediate && options.deferPublishUntilGroupRelease === true;
       if (!heldNow) studioInvalidateOccupiedScheduleCache();
       const occupied = heldNow ? {} : await studioOccupiedSchedulesOrEmpty(env, {
@@ -3268,8 +3266,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
         { ...(payload || {}), scheduled_post_date: requestedRaw, timezone: timeZone },
         record,
         {
-          // The candidate above already preserves output-type sequencing; final
-          // collision validation is platform-wide.
+          // Final collision validation is platform-wide.
           occupiedMs: storyCompanion ? [] : platformLane,
           exactOverride,
           storyCompanion,
@@ -3357,9 +3354,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
   });
 
   if (result?.already_committed) {
-    // Idempotent retry after a prior verified commit: return the authoritative
-    // row only when it still proves this approval is committed. A stale
-    // reservation from an older review cycle must never silently approve.
+    // Retry requires a current authoritative approval receipt.
     const authoritative = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, prepared.id || id);
     const approved = String(f(authoritative, "Review_Status") || "").trim() === "Approved"
       || String(f(authoritative, "Output_Status") || "").trim() === "Approved for Publishing";
