@@ -12,8 +12,8 @@ import { verifyFactoryRenderedMedia } from "./factory-producer-render-evidence.m
 import { productionModeRoutingEnabled, assertManualListSchemaReady } from "./manual-production-list.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
 
-// Evaluates the actual production functions using hermetic Airtable/R2/runner
-// adapters. No real Airtable records, scheduled posts, or external calls.
+// Evaluates actual Worker functions using hermetic canonical transaction and runner adapters.
+// No production records, scheduled posts, or external calls.
 const source = readFileSync(new URL("./worker-functions-04.mjs", import.meta.url), "utf8");
 function functionSource(name) {
   const marker = new RegExp(`export async function ${name}\\(`);
@@ -42,6 +42,8 @@ function harness() {
   const f = (r,name)=>r?.fields?.[name];
   const links = v => Array.isArray(v) ? v[0] : null;
   const patch=(row,options)=>{Object.assign(row.fields,JSON.parse(options.body).fields);return row;};
+  const receipts = new Map();
+  let atomicFailure = false;
   const ctx={
     crypto:webcrypto,Date,JSON,Math,String,Number,Boolean,Map,Set,Array,Object,RegExp,Error,console,
     HttpError:class HttpError extends Error {constructor(status,message){super(message);this.status=status;}},
@@ -58,6 +60,16 @@ function harness() {
     item4AssetManifest:row=>JSON.parse(f(row,"Studio_Master_Assets_JSON")||"[]"),
     applyGroundedMediaEdits,appendVerifiedLibraryAssets,validateProducerPlan,planSelectiveRework,verifyFactoryRenderedMedia,
     factoryRevisionReplay,factoryRevisionActiveRender,
+    factoryRevisionIdentity:async(requestId,revisionId,actor,note,requestedIds)=>({requestId,revisionId,actor,note,requestedIds}),
+    readFactoryRevisionReceipt:async(_env,identity)=>{const prior=receipts.get(identity.revisionId);if(!prior)return null;if(JSON.stringify(prior.identity)!==JSON.stringify(identity))throw Error("revision identity conflict");return prior.result;},
+    loadFactoryRevisionSnapshot:async()=>({requestRecord:request,contentId:CONTENT,contentOutputs:outputs}),
+    acceptFactoryRevisionAtomic:async(_env,{identity,patches,parentFields})=>{
+      if(atomicFailure)throw Error("atomic transaction rolled back");
+      for(const row of patches)Object.assign(records.get(row.id).fields,row.fields);
+      Object.assign(request.fields,parentFields);
+      receipts.set(identity.revisionId,{identity,result:{already_accepted:true,producer_queued:Boolean(parentFields.Studio_Production_Job_JSON),producer_revision_id:identity.revisionId,output_ids:patches.map(p=>p.id)}});
+      return {accepted:true,already_accepted:false};
+    },
     factoryLatestReviewFeedback:()=>null,
     factoryAppendFeedback:(before,note)=>[before,`[factory-review-feedback]\n${note}\n[/factory-review-feedback]`].filter(Boolean).join("\n"),
     withFactoryRevisionOpen:notes=>notes+"\n[factory-revision-open]",
@@ -69,7 +81,7 @@ function harness() {
     ideaLibraryRejectReason:row=>f(row,"Classification_Status")==="Classified"?null:"Unclassified",
   };
   const api=runInNewContext(functions+"\n({factorySendBackContent,factoryVerifyProducerRevisions})",ctx);
-  return {api,env,request,outputs,parent,records,media};
+  return {api,env,request,outputs,parent,records,media,failAtomic:()=>{atomicFailure=true;}};
 }
 
 test("Factory → persisted Producer media changes → isolated render evidence → independent QA → human review",async()=>{
@@ -242,4 +254,23 @@ test("Full-content revision cannot reset an active sibling render",async()=>{
  const note="Move existing asset video000000000001 to position 1";
  await assert.rejects(()=>api.factorySendBackContent(env,REQUEST,[OUTPUT],"staging",note,interpretFactoryProducerFeedback(note)),err=>err.status===409&&err.factoryRevisionRejectedBeforeWrite==="active_render");
  assert.equal(JSON.stringify([request,outputs]),before);
+});
+
+test("Atomic revision failure cannot leave a partial parent/output hold",async()=>{
+ const h=harness();
+ const before=JSON.stringify([h.request,h.outputs]);
+ h.failAtomic();
+ const note="Move existing asset video000000000001 to position 1";
+ await assert.rejects(()=>h.api.factorySendBackContent(h.env,REQUEST,[OUTPUT],"staging",note,interpretFactoryProducerFeedback(note)),/atomic transaction rolled back/);
+ assert.equal(JSON.stringify([h.request,h.outputs]),before);
+});
+test("A committed exact revision is replayed without resetting the runner or outputs",async()=>{
+ const h=harness(), note="Move existing asset video000000000001 to position 1", nonce="fpr-"+"a".repeat(32);
+ const first=await h.api.factorySendBackContent(h.env,REQUEST,[OUTPUT],"staging",note,interpretFactoryProducerFeedback(note),nonce);
+ assert.equal(first.producer_revision_id,nonce);
+ h.request.fields.Studio_Production_Job_JSON=JSON.stringify({...JSON.parse(h.request.fields.Studio_Production_Job_JSON),step:"render"});
+ const before=JSON.stringify([h.request,h.outputs]);
+ const again=await h.api.factorySendBackContent(h.env,REQUEST,[OUTPUT],"staging",note,interpretFactoryProducerFeedback(note),nonce);
+ assert.equal(again.already_accepted,true);
+ assert.equal(JSON.stringify([h.request,h.outputs]),before);
 });
