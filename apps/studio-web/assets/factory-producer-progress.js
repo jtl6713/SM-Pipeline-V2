@@ -110,15 +110,25 @@
   }
   function begin({requestId, title}) {
     if (!idOk(requestId)) return;
+    // Mint the exact revision identity before the POST. Store only the opaque
+    // identifier, never the note, media, or credentials.
+    const revisionId = typeof window.crypto?.randomUUID === "function"
+      ? "fpr-" + window.crypto.randomUUID().replace(/-/g, "") : "";
     upsert(requestId,{title,started_at:Date.now(),status:"submitting",phase:0,
-      revision_id:"",detail:"Sending your feedback to Producer. Waiting for an authoritative receipt.",
+      revision_id:revisionId,detail:"Sending your feedback to Producer. Waiting for an authoritative receipt.",
       error:"",checked_at:0});
+    return revisionId;
   }
   function accept({requestId,title,result}) {
     if (!idOk(requestId)) return;
     const queued = result?.producer_queued === true;
-    upsert(requestId,{title,status:queued?"queued":"manual",phase:queued?1:1,
-      revision_id:revisionOk(result?.producer_revision_id)?result.producer_revision_id:"",
+    if (typeof result?.producer_queued !== "boolean" || (queued && !revisionOk(result?.producer_revision_id))) {
+      uncertain({requestId,title,message:"The response did not include a verified revision receipt."});
+      refresh(true);
+      return;
+    }
+    upsert(requestId,{title,status:queued?"queued":"manual",phase:1,
+      revision_id:queued?result.producer_revision_id:"",
       detail:queued
         ? "Change request accepted by Studio. Automatic Producer work is queued; this panel checks its progress."
         : result?.producer_reason || "Feedback was saved. Open Production to make guided edits and approve a rerender.",
@@ -142,12 +152,10 @@
     const marker = record?.revision;
     const job = record?.job;
     const expected = row.revision_id;
-    // Older client clicks or interrupted responses can recover their receipt
-    // from the latest authoritative revision marker. Never invent success if absent.
-    // A lost HTTP acknowledgement must not be mistaken for an earlier
-    // revision's completion. Recover an id only after the POST was confirmed.
-    if (!expected && revisionOk(marker?.id) && !["submitting","uncertain"].includes(row.status)) row.revision_id = marker.id;
-    if (expected && revisionOk(marker?.id) && marker.id !== expected) {
+    // Exact identity is the only proof for a lost acknowledgement. An older
+    // marker must never be adopted as this submission or called a newer one.
+    const unconfirmed = ["submitting","uncertain"].includes(row.status) || !expected;
+    if (!unconfirmed && expected && revisionOk(marker?.id) && marker.id !== expected) {
       row.status = "superseded";row.phase = 1;
       row.detail = "Another revision was submitted later. Open Production to inspect the current version.";
     } else if (row.revision_id && marker?.id === row.revision_id) {
@@ -164,16 +172,18 @@
         if (step === "done") {
           row.status = "quality";row.phase = 4;
           row.detail = "Render work has finished; the independent Quality Agent is validating the revision.";
-        } else if (text(record.status).toLowerCase() === "promoted" ||
-          /render|frame|queue|output/.test(step)) {
+        } else if (matchingJob && /render|frame|queue|output/.test(step)) {
           row.status = "rendering";row.phase = 3;
           row.detail = "Production is running. Current stage: " + (matchingJob?.detail || matchingJob?.step || "render processing") + ".";
-        } else {
+        } else if (matchingJob) {
           row.status = "preparing";row.phase = 2;
           row.detail = "Producer has the change request; preparing revised assets and production steps.";
+        } else {
+          row.status = "queued";row.phase = 1;
+          row.detail = "The exact revision receipt is verified. Waiting for its Producer job.";
         }
       }
-    } else if (row.status === "submitting" || row.status === "uncertain") {
+    } else if (unconfirmed) {
       row.status = "uncertain";row.phase = 0;
       row.detail = "No matching revision receipt has been verified. Check Production before retrying.";
     }
@@ -182,7 +192,8 @@
   }
   async function refresh(force = false, requestId = "") {
     if (checking || (!force && (document.hidden || !$("page-factory")?.classList.contains("active")))) return;
-    const pending = entries.filter(row => requestId ? row.request_id === requestId : !ended(row.status)).slice(0, 4);
+    const pending = entries.filter(row => requestId ? row.request_id === requestId : !ended(row.status))
+      .sort((a,b) => a.checked_at - b.checked_at || a.started_at - b.started_at).slice(0, 4);
     if (!pending.length) return;
     checking = true;
     try {
