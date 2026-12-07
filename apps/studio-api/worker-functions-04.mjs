@@ -16436,7 +16436,7 @@ export async function fillAutonomousCityIdeas(env, authorization, {
     if (!savedThis && !duplicate) unresolved++;
   }
   await persist(unresolved ? "failed" : created ? "producing" : "skipped",
-    unresolved ? "hour_creation_failed" : created ? null : "no_distinct_subject");
+    unresolved ? "hour_creation_failed" : created ? null : "hour_create_short");
   return { created_count: created, last: saved, counts, skips, stop: false };
 }
 /*__STUDIO_WORKER_END:fillAutonomousCityIdeas__*/
