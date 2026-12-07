@@ -1346,8 +1346,8 @@ export default {
       const isExactZooFactoryResumePost = request.method === "POST" &&
         url.pathname === "/api/internal/factory/zoo3093-resume";
       const allowedMethod =
-        (isAdminMediaEligibilityRoute && request.method === "POST") ||
         isExactZooFactoryResumePost ||
+        (isAdminMediaEligibilityRoute && request.method === "POST") ||
         isNativeGalleryControlledPost ||
         isChicagoReviewPost ||
         isInternalIgPublishLeasePost ||
