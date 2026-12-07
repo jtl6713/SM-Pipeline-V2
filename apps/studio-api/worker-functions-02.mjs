@@ -3885,7 +3885,7 @@ export async function maybeHealDraftNarrationVoice(env, record, idea, authorizat
 }
 /*__STUDIO_WORKER_END:maybeHealDraftNarrationVoice__*/
 
-export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false } = {}) {
+export async function createDraftForIdea(env, idea, authorization, input = null, { preferredProfileId = null, directModeLease = false, finishedMaeAuthorized = false } = {}) {
   const now = new Date().toISOString();
   const defaults = productionRequestDefaultsFromIdea(idea);
   // HTML/EZ defaults send Kate. Treat that as unset unless the operator explicitly
@@ -3923,6 +3923,14 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
   }
   if (!String(cleaned.primary_location || "").trim() && defaults.primary_location) {
     cleaned.primary_location = defaults.primary_location;
+  }
+  if (/az-mae-authorized\s*=|az-publish-mode\s*=\s*mae\b/i.test(cleaned.production_notes || "")) {
+    if (!finishedMaeAuthorized || finishedPublishMode(cleaned.production_notes) !== "mae"
+        || f(idea, "Studio_Production_Source") !== "finished_video"
+        || f(idea, "Studio_Production_Mode") !== "automatic")
+      throw new HttpError(403, "MAE upload intent requires the authorized Finished Video intake");
+  } else if (finishedMaeAuthorized) {
+    throw new HttpError(409, "MAE upload intent was lost before draft creation");
   }
   const ideaProfileId = arrayOrEmpty(f(idea, "Content_Profile"))[0];
   let brandId = authorization.brand.record_id;
@@ -4186,7 +4194,7 @@ export async function getOrCreateProductionRequestForIdea(request, env, url, aut
 }
 /*__STUDIO_WORKER_END:getOrCreateProductionRequestForIdea__*/
 
-export async function createProductionRequestFromBody(request, env, authorization, url, ctx = null, { automaticEzIntake = false, automaticEzAcceptId = null, dedicatedVibe = false } = {}) {
+export async function createProductionRequestFromBody(request, env, authorization, url, ctx = null, { automaticEzIntake = false, automaticEzAcceptId = null, dedicatedVibe = false, dedicatedFinishedMae = false } = {}) {
   let payload;
   try { payload = await request.json(); } catch { throw new HttpError(400, "Request body must be valid JSON"); }
   if(automaticEzAcceptId) {
@@ -4218,6 +4226,15 @@ export async function createProductionRequestFromBody(request, env, authorizatio
       return respond(request,env,{ok:true,...receipt},202);
     }catch(error){if(error instanceof HttpError)throw error;throw new HttpError(409,String(error?.message||"Automatic EZ acceptance needs reconciliation"));}
   }
+  const rawFinishedNotes = String(payload?.production_notes || "");
+  if (dedicatedFinishedMae) {
+    if (payload.finished_publish_mode !== "mae" || payload.finished_publish_confirmed !== true
+        || /az-publish-mode\s*=|az-mae-authorized\s*=|az-mae-scheduled\s*=/i.test(rawFinishedNotes))
+      throw new HttpError(400, "Invalid or conflicting MAE upload intent");
+    payload.production_notes = rawFinishedNotes.trim() + "\n\naz-publish-mode=mae; az-mae-authorized=1";
+  } else if (payload?.finished_publish_mode === "mae" || /az-mae-authorized\s*=|az-publish-mode\s*=\s*mae\b/i.test(rawFinishedNotes)) {
+    throw new HttpError(403, "Use the authorized Finished Video MAE intake");
+  }
   const ideaRecordId = String(payload?.idea_record_id || "").trim();
   if (!/^rec[A-Za-z0-9]+$/.test(ideaRecordId)) throw new HttpError(400, "idea_record_id is required");
 
@@ -4230,10 +4247,13 @@ export async function createProductionRequestFromBody(request, env, authorizatio
   const preferredProfileId = requestedProfileId(url, payload);
   if ((automaticEzIntake || dedicatedVibe) && preferredProfileId!==payload.content_profile_id)
     throw new HttpError(409,"Automatic EZ intake profile mismatch");
+  if (dedicatedFinishedMae && (preferredProfileId !== firstLinkedRecordId(f(idea,"Content_Profile"))
+      || payload.content_profile_id !== preferredProfileId))
+    throw new HttpError(409,"Finished Video MAE intake profile mismatch");
   const approvedStory = String(f(idea, "Production_Config_Notes") || "").includes("[story-first.1]")
     ? await verifiedStoryFirstProduction(env, idea) : null;
   let existing;
-  if (automaticEzIntake || dedicatedVibe) {
+  if (automaticEzIntake || dedicatedVibe || dedicatedFinishedMae) {
     let existingId;
     try {
       existingId=automaticEzExistingDraftId(await listSupabaseOpenProductionRequestsForIdea(env,ideaRecordId),idea);
@@ -4242,6 +4262,8 @@ export async function createProductionRequestFromBody(request, env, authorizatio
     if (existingId && existing?.id!==existingId) throw new HttpError(409,"Automatic EZ draft could not be read");
   } else existing=await existingDraftForIdea(env, ideaRecordId, authorization, idea);
   if (existing) {
+    if (dedicatedFinishedMae && finishedPublishMode(f(existing, "Production_Notes")) !== "mae")
+      throw new HttpError(409, "Existing Finished Video request has a different publishing choice");
     if (dedicatedVibe && !verifiedVibeDraftReceipt(existing,idea,payload))
       throw new HttpError(409,"Existing Vibe Cut draft requires reconciliation before reuse");
     if (automaticEzIntake && !verifiedAutomaticEzDraftReceipt(existing,idea,payload))
@@ -4297,7 +4319,14 @@ export async function createProductionRequestFromBody(request, env, authorizatio
       });
     }
   }
-  const created = await createDraftForIdea(env, idea, authorization, input, { preferredProfileId });
+  const created = await createDraftForIdea(env, idea, authorization, input, { preferredProfileId, finishedMaeAuthorized: dedicatedFinishedMae });
+  if (dedicatedFinishedMae) {
+    const saved = await loadAuthorizedProductionRequest(env, created.id, authorization);
+    if (saved?.id !== created.id || finishedPublishMode(f(saved, "Production_Notes")) !== "mae"
+        || firstLinkedRecordId(f(saved, "Idea_Candidate")) !== ideaRecordId)
+      throw new HttpError(409, "Saved MAE intent is not verified; reconcile before uploading");
+    return respond(request, env, { ok:true, created:true, record:mapProductionRequestLight(saved) }, 201);
+  }
   if (dedicatedVibe) {
     const saved=await loadAuthorizedProductionRequest(env,created.id,authorization);
     if (!verifiedVibeDraftReceipt(saved,idea,payload))throw new HttpError(409,"Vibe Cut draft receipt is unverified; reconcile before retrying");
@@ -4597,6 +4626,23 @@ export async function updateProductionRequest(request, env, url, authorization) 
     latestProductionNotes,
     mergeProductionRequestNotes(latestProductionNotes, input.production_notes)
   );
+  const previousMae = finishedPublishMode(latestProductionNotes) === "mae";
+  const nextMae = finishedPublishMode(input.production_notes);
+  const machineMae = /az-mae-authorized\s*=|az-publish-mode\s*=\s*mae\b|az-mae-scheduled\s*=/i;
+  if ((!previousMae && machineMae.test(input.production_notes || ""))
+      || (previousMae && !["mae","legacy"].includes(nextMae))
+      || (previousMae && nextMae === "legacy" && machineMae.test(input.production_notes || "")))
+    throw new HttpError(409, "Finished Video MAE publishing intent is immutable after intake");
+  if (previousMae) {
+    // Edits may omit internal notes but may not choose a different route or
+    // mint a completion receipt. Preserve the authoritative original receipt.
+    const oldReceipt = String(latestProductionNotes).match(/az-mae-scheduled=[^;\s]+/i)?.[0];
+    const incomingReceipt = String(input.production_notes).match(/az-mae-scheduled=[^;\s]+/i)?.[0];
+    if (incomingReceipt && incomingReceipt !== oldReceipt)
+      throw new HttpError(409, "Finished Video MAE scheduling receipt cannot be edited");
+    const clean = String(input.production_notes || "").replace(/az-publish-mode=mae\b|az-mae-authorized=1\b|az-mae-scheduled=[^;\s]+/gi,"").trim();
+    input.production_notes = [clean,"az-publish-mode=mae; az-mae-authorized=1",oldReceipt].filter(Boolean).join("\n");
+  }
   if (studioIsVibeCut(input.production_notes)) {
     input.production_notes = sanitizeVibeCutSourceNotes(input.production_notes);
     // Asynchronous upload/compression and stale open tabs cannot reclassify a
@@ -7842,7 +7888,7 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
     ...(selectedPhotoReview ? reviewSeedFields() : {}),
     ...(function scheduledStamp() {
       if (selectedPhotoReview) return {};
-      if (studioIsAzFinishedVideo(requestRecord) && finishedPublishMode(studioRequestNotesText(requestRecord)) === "immediate") return {};
+      if (studioIsAzFinishedVideo(requestRecord) && ["immediate", "mae"].includes(finishedPublishMode(studioRequestNotesText(requestRecord)))) return {};
       const raw = String(effective.scheduled_at || "").trim();
       if (!raw || Number.isNaN(Date.parse(raw))) return {};
       return { Scheduled_Post_Date: new Date(raw).toISOString() };

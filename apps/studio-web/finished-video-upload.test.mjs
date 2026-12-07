@@ -65,14 +65,14 @@ test("finished-video production player can use the persisted public MP4", () => 
 
 
 
-test("Completed Video offers one all-output Publish Now or normal approval decision", () => {
+test("Completed Video offers one all-output Publish Now or MAE scheduling decision", () => {
   const section = html.slice(html.indexOf('id="azFinishedDrop"'), html.indexOf('id="ezWizard"'));
-  assert.ok(section.includes('name="azFinishedPublishMode" value="approval" checked'));
+  assert.ok(section.includes('name="azFinishedPublishMode" value="mae" checked'));
   assert.ok(section.includes('name="azFinishedPublishMode" value="immediate"'));
   assert.ok(section.includes("Publish Now — All Outputs"));
-  assert.ok(section.includes("Normal Approval"));
+  assert.ok(section.includes("Schedule with MAE"));
   const begin = app.slice(app.indexOf("async function beginAzFinishedVideo"), app.indexOf("function bindAzFinishedDrop"));
-  assert.ok(begin.includes('azFinishedPublishMode() === "immediate" && !window.confirm'));
+  assert.ok(begin.includes('mode === "immediate" && !window.confirm') && begin.includes('mode === "mae" && !window.confirm'));
   assert.ok(app.includes("az-publish-mode="));
   assert.ok(app.includes('if (/az-publish-mode=approval/i.test(notes)) return false;'));
 });
@@ -82,7 +82,7 @@ test("Completed Video publish question is fully inside the panel, never a clippe
   assert.match(block, /<div class="az-publish-choices" role="group" aria-labelledby="azFinishedPublishHeading">/);
   assert.match(block, /<h3 class="az-publish-heading" id="azFinishedPublishHeading">How would you like to publish\?<\/h3>/);
   assert.doesNotMatch(block, /<legend>/);
-  assert.match(block, /name="azFinishedPublishMode" value="approval" checked/);
+  assert.match(block, /name="azFinishedPublishMode" value="mae" checked/);
   assert.match(block, /name="azFinishedPublishMode" value="immediate"/);
 
   const styles = fs.readFileSync(path.join(here, "assets", "finished-upload-contrast-0927.css"), "utf8");
@@ -95,4 +95,13 @@ test("Completed Video title is vivid cyan on the dark upload panel", () => {
   const styles = fs.readFileSync(path.join(here, "assets", "finished-upload-contrast-0927.css"), "utf8");
   assert.match(styles, /#azFinishedDrop > h2\{color:#9be7ff!important/);
   assert.match(styles, /#azFinishedDrop\{background:#101d42/);
+});
+
+test("4296 capture confirmed MAE choice before intake, require Worker support and saved intent", () => {
+  const begin = app.slice(app.indexOf("async function beginAzFinishedVideo"), app.indexOf("function bindAzFinishedDrop"));
+  assert.match(begin,/const mode = azFinishedPublishMode\(\)/);
+  assert.match(begin,/caps\.finished_video_mae_enabled !== true/);
+  assert.match(begin,/lockAzFinishedDefaults\(mode\)/);
+  assert.match(app,/finished_publish_mode:"mae", finished_publish_confirmed:true/);
+  assert.match(app,/azStoredPublishMode\(result\.record\?\.production_notes\) !== mode/);
 });
