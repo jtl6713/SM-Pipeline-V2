@@ -31,3 +31,20 @@ test("exact route allowlist cannot approve, waive, finalize, repair or publish",
  for(const p of [run+"/approvals",run+"/waivers",run+"/finalize","quality-native-repair/run","../operations/publish",run+"/execute/QA-PUBLISH-001"])assert.equal(allowedAgentPath("POST",p),false);
  assert.equal(allowedAgentPath("DELETE",run),false);
 });
+
+
+test("native fetch retains the global receiver; signing-key outages fail closed",async()=>{
+ const original=globalThis.fetch;
+ const token=await make();
+ try{
+  globalThis.fetch=async function(url){
+   assert.equal(this,globalThis);
+   assert.equal(url,"https://token.actions.githubusercontent.com/.well-known/jwks");
+   return Response.json({keys:[jwk]});
+  };
+  assert.equal((await verifyAgentToken(token,{now})).user.record_id,AGENT_ID);
+  globalThis.fetch=async function(){throw new TypeError("transport unavailable");};
+  await assert.rejects(()=>verifyAgentToken(token,{now}),e=>e.status===503);
+  await assert.rejects(()=>verifyAgentToken("not-a-token",{now}),e=>e.status===403);
+ }finally{globalThis.fetch=original;}
+});

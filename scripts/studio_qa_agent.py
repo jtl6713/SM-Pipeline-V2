@@ -1,4 +1,5 @@
 """Submit bounded QA evidence to the canonical Studio API. No DB credentials."""
+import base64
 import hashlib
 import json
 import os
@@ -52,6 +53,28 @@ def load_manifest(path):
         raise ValueError("Unsupported or duplicate test")
     return data
 
+def claim_preflight(value):
+    # Never print the JWT or claims themselves. Worker independently verifies signature.
+    payload = value.split(".")[1]
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    now = int(time.time())
+    checks = {
+        "issuer": claims.get("iss") == "https://token.actions.githubusercontent.com",
+        "audience": claims.get("aud") == "studio-qa-agent",
+        "repository": claims.get("repository") == "jtl6713/SM-Pipeline-V2",
+        "repo_id": claims.get("repository_id") == "1335054031",
+        "owner_id": claims.get("repository_owner_id") == "25847363",
+        "ref": claims.get("ref") == "refs/heads/main",
+        "workflow": claims.get("workflow_ref") == "jtl6713/SM-Pipeline-V2/.github/workflows/studio-qa-agent.yml@refs/heads/main",
+        "trigger": claims.get("event_name") in ("push", "workflow_dispatch"),
+        "run": bool(re.fullmatch(r"\d+", str(claims.get("run_id", "")))),
+        "sha": bool(re.fullmatch(r"[a-f0-9]{40}", str(claims.get("sha", "")))),
+        "time": all(isinstance(claims.get(k), int) for k in ("iat", "nbf", "exp")) and claims["exp"] > now and claims["nbf"] <= now+30 and now-600 <= claims["iat"] <= now+30 and claims["exp"]-claims["iat"] <= 600,
+    }
+    print("OIDC claim preflight:", json.dumps(checks, sort_keys=True), flush=True)
+    if not all(checks.values()):
+        raise RuntimeError("OIDC claim preflight rejected; no QA write attempted")
+
 def token():
     url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
     sep = "&" if "?" in url else "?"
@@ -83,9 +106,21 @@ def main():
                     return result
             except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError) as e:
                 if isinstance(e,urllib.error.HTTPError) and e.code not in (429,500,502,503,504):
-                    raise RuntimeError("QA endpoint rejected request: HTTP "+str(e.code)) from None
+                    category="unclassified"
+                    try:
+                        err=json.loads(e.read(4096)).get("error")
+                        if err in ("Verified Quality Agent workflow required","Quality Agent operation denied","Quality Agent disabled","Quality Agent signing keys unavailable"):
+                            category=err
+                    except (ValueError,AttributeError):
+                        pass
+                    raise RuntimeError("QA endpoint rejected request: HTTP "+str(e.code)+"; "+category) from None
                 if attempt==2: raise RuntimeError("QA endpoint unavailable after bounded retry") from None
                 time.sleep(3*(attempt+1))
+    claim_preflight(token())
+    catalog=call("catalog")
+    if not isinstance(catalog.get("tests"),list) or not catalog["tests"]:
+        raise RuntimeError("Authenticated catalog readback failed")
+    print("Authenticated catalog readback verified",flush=True)
     request=data["request_id"]
     run=data.get("run_id")
     if not run:
