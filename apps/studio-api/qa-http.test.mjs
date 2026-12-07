@@ -54,7 +54,7 @@ function harness(overrides={}){
       ...(body?{body:JSON.stringify(body)}:{})
     });
     return handleQaApi({request,url:new URL(request.url),env:{STUDIO_MEDIA:bucket,...overrides},
-      authorization:{user:{record_id:actor}},qaLedger,clock:now,
+      authorization:typeof actor==="string"?{user:{record_id:actor}}:actor,qaLedger,clock:now,
       respond:(_request,_env,obj,status=200)=>new Response(JSON.stringify(obj),{status}),
       fetchHealth:fetchHealth || (async()=>new Response(JSON.stringify({version:"0.10.764"}),{status:200}))});
   }
@@ -534,4 +534,26 @@ test("QA workload dashboard requires an explicit manual refresh, never auto poll
   assert.match(source,/async function loadWorkload\(/);
   const initial=source.slice(source.indexOf("async function initialize()"),source.indexOf('$("qaSearch")?.addEventListener'));
   assert.doesNotMatch(initial,/loadWorkload\(/);
+});
+
+
+test("agent observations are not human passes, cannot review or finalize, and may not write other runs",async()=>{
+ const h=harness(),agent={user:{record_id:"service:studio-quality-agent"},qaAgent:true,githubRunId:"123",githubSha:"a".repeat(40)};
+ const created=await (await h.call("POST","runs",{client_request_id:"agent-run-12345"},agent)).json();
+ const path="runs/"+created.run.runId;
+ const body={testId:"QA-AUTH-001",status:"Pass",notes:"Observed evidence",evidence:[{kind:"github",reference:"https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/123"}],client_request_id:"agent-event-12345"};
+ await assert.rejects(()=>h.call("POST",path+"/results",{...body,evidence:[]},agent),/require notes and evidence/);
+ const result=await (await h.call("POST",path+"/results",body,agent)).json();
+ assert.equal(result.event.kind,"AutomatedObservation");
+ assert.equal(result.event.payload.requiresHumanApproval,true);
+ assert.equal(result.event.payload.githubRunId,"123");
+ const again=await (await h.call("POST",path+"/results",body,agent)).json();
+ assert.equal(again.reused,true);
+ const gate=await (await h.call("GET",path+"/gate",undefined,agent)).json();
+ assert.ok(gate.gate.pendingHuman.includes("QA-AUTH-001"));
+ for(const route of ["approvals","waivers","finalize"])
+   await assert.rejects(()=>h.call("POST",path+"/"+route,{client_request_id:"agent-forbidden-123"},agent),e=>e.status===403);
+ const human=await (await h.call("POST","runs",{client_request_id:"human-run-12345"})).json();
+ await assert.rejects(()=>h.call("POST","runs/"+human.run.runId+"/results",body,agent),e=>e.status===403);
+ assert.equal(h.rows.get(QA_EVENTS_TABLE).length,1);
 });

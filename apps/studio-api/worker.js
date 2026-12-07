@@ -25,6 +25,7 @@ import {runPreDueCrossingClassify} from "./predue-crossing-classify.mjs";
 import {recordPastDueZeroStreak} from "./past-due-zero-streak.mjs";
 import { exactZooFactoryDrain } from "./issue3093-exact-factory-drain.mjs";
 import { handleQaApi } from "./qa-http.mjs";
+import { handleQaAgentRoute } from "./qa-agent-auth.mjs";
 import { automaticPhotoWaitCreateEnabled, automaticPhotoWaitExistingEnabled } from "./automatic-photo-wait-create.mjs";
 import { automaticEzCreateEnabled, automaticEzIntakeEnabled } from "./automatic-ez-intake.mjs";
 import { storyFirstAutomaticHandoffEnabled } from "./story-first-automatic-handoff.mjs";
@@ -1055,6 +1056,8 @@ export default {
     env = productionModeReleaseEnv(env);
     try {
       const url = new URL(request.url);
+      if (url.pathname.startsWith("/api/internal/qa-agent/"))
+        return await handleQaAgentRoute({request,url,env,respond});
 
       if (request.method === "OPTIONS") {
         return corsPreflight(request, env);
