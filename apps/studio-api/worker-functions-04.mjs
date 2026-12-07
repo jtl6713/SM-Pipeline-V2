@@ -12772,10 +12772,12 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
 
   const blocked = targets.filter((row) => outputAlreadyApprovedForPublishing(row) || Boolean(f(row, "Published_At")));
   if (blocked.length) {
-    throw new HttpError(
+    const rejection = new HttpError(
       409,
       "This content already has an approved, publishing, or published output. Send-back is only available before publishing approval."
     );
+    rejection.factoryRevisionRejectedBeforeWrite = "approved_sibling";
+    throw rejection;
   }
 
   if (producer?.automatic) {
@@ -12901,10 +12903,12 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
   // Duplicate POSTs must not create another render after the request has entered
   // the persisted revision lifecycle. This is an exact replay check, not a
   // semantic duplicate detector for later intentional revisions.
-  if (producer?.automatic && priorFeedback?.instructions === note
-      && /\[factory-producer-revision id=fpr-[a-f0-9]+ state=pending\]/.test(String(f(requestRecord, "Production_Notes") || ""))) {
+  const pendingRevision = String(f(requestRecord, "Production_Notes") || "")
+    .match(/\[factory-producer-revision id=(fpr-[a-f0-9]+) state=pending\]/)?.[1];
+  if (producer?.automatic && priorFeedback?.instructions === note && pendingRevision) {
     return { production_request_id: requestId, already_accepted: true,
-      message: "This Producer revision was already accepted.", producer_queued: true };
+      message: "This Producer revision was already accepted.", producer_queued: true,
+      producer_revision_id: pendingRevision };
   }
   // Never supersede an in-flight Producer job with a second concurrent note.
   // The first request must reach review (or a visible exception) before a new revision.
@@ -13610,7 +13614,15 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
       );
       // factorySendBackContent itself owns the request-level reservation lease.
       // Acquiring it again here deadlocks every natural-language submission.
-      resultExtra = await submitContentRevision();
+      try {
+        resultExtra = await submitContentRevision();
+      } catch (error) {
+        if (error?.factoryRevisionRejectedBeforeWrite === "approved_sibling") {
+          return respond(request, env, {ok:false, error:error.message,
+            error_code:"FACTORY_REVISION_APPROVED_SIBLING", mutation_committed:false}, 409);
+        }
+        throw error;
+      }
       if (resultExtra.producer_queued && !resultExtra.already_accepted && ctx?.waitUntil) {
         ctx.waitUntil(factoryAdvanceProducerRevision(
           env, resultExtra.production_request_id, resultExtra.producer_revision_id, ctx,
