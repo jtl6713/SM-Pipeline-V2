@@ -3307,7 +3307,8 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
         previousIso: existingScheduleIso,
         patchFields: { ...fields, ...preparedHandoff, ...scheduleFields,
           // Publish Now is a two-phase group release: no member dispatches while peers stage.
-          Auto_Publish_Enabled: options.deferPublishUntilGroupRelease !== true },
+          Auto_Publish_Enabled: options.deferPublishUntilGroupRelease !== true,
+          ...(options.deferPublishUntilGroupRelease === true ? { Publish_Status: "Not Ready", Publish_Retry_Eligible: false } : {}) },
       };
     },
     write: async (plan, { signal }) => {
@@ -3563,7 +3564,8 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
     skipSupabaseWriteThrough: true,
     maeSupabaseVerify: true,
     body: JSON.stringify({ fields: { ...fields, ...preparedHandoff, ...scheduleFields,
-      Auto_Publish_Enabled: options.deferPublishUntilGroupRelease !== true }, typecast: true }),
+      Auto_Publish_Enabled: options.deferPublishUntilGroupRelease !== true,
+      ...(options.deferPublishUntilGroupRelease === true ? { Publish_Status: "Not Ready", Publish_Retry_Eligible: false } : {}) }, typecast: true }),
   });
   checkpoint("schedule_write_finished");
   if (!options.skipOccupancyRefresh) studioInvalidateOccupiedScheduleCache();
