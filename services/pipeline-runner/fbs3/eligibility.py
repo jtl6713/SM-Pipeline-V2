@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from fbs1.eligibility import finished_reel_preprovider_staging_failure
 from fbs3.caption import public_mp4_url
 from fbs3.constants import STATUS_PENDING_FINALIZE, STATUS_PROCESSING, STATUS_RETRY_PENDING, STATUS_VIDEO_READY
 from render.fields import field_str
@@ -39,6 +40,10 @@ def create_eligibility_reason(record: dict[str, Any]) -> str | None:
     if _ci(status) == _ci(STATUS_VIDEO_READY) and public_mp4_url(record):
         return None
     if _ci(status) == _ci(STATUS_RETRY_PENDING) and "fbs3" in _ci(field_str(record, "Publish_Error_Stage")):
+        return None
+    # The legacy FBS2 Drive requirement failed before any Graph session existed.
+    # Admit only exact immutable hosted media with explicit proof of that failure.
+    if finished_reel_preprovider_staging_failure(record):
         return None
     if _ci(status) != _ci(STATUS_VIDEO_READY) and _ci(status) != _ci(STATUS_RETRY_PENDING):
         return "slideshow_status_not_ready"
