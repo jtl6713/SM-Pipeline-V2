@@ -93,8 +93,10 @@ test("Stale response cannot overwrite later open editor", () => {
   const end = app.indexOf("  function defaultOutputsForPlatforms(", start);
   const code = app.slice(start, end);
   assert.match(code, /activeProductionRequest\?\.id !== record\.id \|\| revision !== item4WorkspaceRevision\) return/);
-  const contentOpen = app.slice(app.indexOf('target.querySelectorAll("[data-content-request]")'),app.indexOf('target.querySelectorAll("[data-content-pipeline]")'));
-  assert.match(contentOpen, /result\?\.record\?\.id === requestId && activeProductionRequest\?\.id === requestId/);
+  const contentOpen = app.slice(app.indexOf("function renderContentItemsTable("), app.indexOf("async function loadIdeas("));
+  assert.doesNotMatch(contentOpen, /data-content-request|populateProductionRequestForm|loadItem4Workspace/);
+  const diagnosticRefresh = app.slice(app.indexOf("async function refreshProductionContent("), app.indexOf("async function refreshProductionPage("));
+  assert.match(diagnosticRefresh, /if \(profile !== selectedProfileId \|\| studioPage !== "outputs"\) return/);
   const draftOpen = app.slice(app.indexOf('async function loadProductionRequests('), app.indexOf('function ideaStructureLabel('));
   assert.match(draftOpen,/fresh\?\.record\?\.id === record\.id && activeProductionRequest\?\.id === record\.id/);
 });

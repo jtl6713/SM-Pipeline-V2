@@ -7,18 +7,18 @@ import path from "node:path";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appPath = path.join(here, "assets", "app-item4-1008.js");
 
-test("In-production Open request paints workspace before waiting on Airtable", async () => {
+test("Operational Find outputs navigates immediately without hydrating a Production editor", async () => {
   const app = await readFile(appPath, "utf8");
-  assert.match(app, /data-content-request/);
-  assert.match(app, /fields=light/);
-  assert.match(app, /Instant paint like Draft → Continue/);
-  assert.match(app, /populateProductionRequestForm\(stub\)/);
-  assert.match(app, /showProductionRequestWorkspace\(\)/);
-  // Must not await a fat GET before the first workspace paint.
-  assert.doesNotMatch(
-    app,
-    /data-content-request[\s\S]{0,400}await api\(`\/api\/production-requests\/\$\{encodeURIComponent\(requestId\)\}`\)/,
-  );
+  const start = app.indexOf("function renderContentItemsTable(");
+  const end = app.indexOf("async function loadIdeas(", start);
+  assert.ok(start >= 0 && end > start);
+  const table = app.slice(start, end);
+  assert.match(table, /data-content-pipeline/);
+  assert.match(table, /String\(r\.content_id \|\| ""\)/);
+  assert.match(table, /const contentNumber = String\(button\.dataset\.contentPipeline \|\| ""\)\.trim\(\)/);
+  assert.match(table, /input\.value = contentNumber/);
+  assert.match(table, /input\.dispatchEvent\(new Event\("input", \{ bubbles: true \}\)\)/);
+  assert.doesNotMatch(table, /data-content-request|populateProductionRequestForm|loadItem4Workspace|await api/);
 });
 
 test("Item4 Airtable cooldown is transient and does not imply photos were deleted", async () => {

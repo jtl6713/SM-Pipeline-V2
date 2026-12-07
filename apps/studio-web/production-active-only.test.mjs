@@ -97,8 +97,9 @@ test("Factory returned Chicago River Draft remains visible with its promoted con
   assert.match(source, /r\.revision_open === true \|\| String\(r\.status \|\| ""\)\.toLowerCase\(\) === "promoted" \? "Revise"/);
 });
 
-test("Draft list uses eligibility guard, collapses empty section, retains errors", () => {
-  assert.match(source, /records\.filter\(productionRequestIsOpenDraft\)/);
+test("Draft list uses canonical manual eligibility guard, collapses empty section, retains errors", () => {
+  assert.match(source, /result\?\.production_mode_scope !== "manual"/);
+  assert.match(source, /result\.records\.filter\(record => record\.production_mode === "manual" && record\.production_source === "idea" && productionRequestIsOpenDraft\(record\)\)/);
   assert.match(source, /if \(listPanel\) listPanel\.hidden = !drafts\.length/);
   assert.match(source, /if \(listPanel\) listPanel\.hidden = false/);
   const draftList = source.slice(source.indexOf("  async function loadProductionRequests("), source.indexOf("  function ideaStructureLabel("));
@@ -130,8 +131,8 @@ test("Home eligibility wins over stale Production stage and private revision out
   }), true, "output proof wins over stale complete parent badge");
 });
 
-test("Production summary explains Home output counts separately from parent content rows", () => {
+test("Pipeline operational summary explains Home output counts separately from parent content rows", () => {
   assert.match(source, /production-active-summary/);
-  assert.match(source, /Home counts outputs; Production groups them by piece/);
+  assert.match(source, /Home counts outputs; operational diagnostics group them by piece/);
   assert.match(source, /r\.production_active_output_count,\s*r\.production_diagnostics,\s*r\.lifecycle_complete/);
 });
