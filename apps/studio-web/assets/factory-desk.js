@@ -4551,9 +4551,17 @@
         setStatus("Review notes saved. Open the returned item in Production for changes.");
       }
     } catch (err) {
-      if (tracked) window.StudioFactoryProducerProgress?.uncertain({
-        requestId: trackingRequestId, title: pending.title, message: err?.message || String(err),
-      });
+      if (tracked) {
+        const progress = window.StudioFactoryProducerProgress;
+        const message = err?.message || String(err);
+        // Only the explicit pre-mutation server guard is a definitive rejection.
+        // Other errors can occur after a write; retain ambiguous-commit protection.
+        const rejectedBeforeWrite = err?.status === 409 && message ===
+          "This content already has an approved, publishing, or published output. Send-back is only available before publishing approval.";
+        const update = {requestId: trackingRequestId, title: pending.title, message};
+        if (rejectedBeforeWrite && progress?.reject) progress.reject(update);
+        else progress?.uncertain(update);
+      }
       if (submit) { submit.disabled = false; submit.textContent = ["return_to_review","start_render_review"].includes(pending.payload?.action) ? "Send to Post Production Edits" : pending.payload?.action === "request_changes_content" ? "Submit to Producer" : "Send back with notes"; }
       if (error) { error.hidden = false; error.textContent = String(err?.message || err); }
       setStatus("Could not send back: " + (err?.message || err), true);
