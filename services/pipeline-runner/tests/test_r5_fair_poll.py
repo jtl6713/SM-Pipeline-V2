@@ -97,3 +97,39 @@ def test_exact_replay_skips_already_finalized_media(monkeypatch):
     assert result["reason"]=="r5_already_finalized"
     remotion.assert_not_called()
     client.update_record.assert_not_called()
+
+
+def test_exact_completion_cannot_recover_or_mutate_wrong_job(monkeypatch):
+    row={"id":"recTest","fields":{"Remotion_Job_ID":"job-existing","Remotion_Status_URL":"https://render.chicagoshining.com/status/job-existing",
+          "Render_Status":"Rendering","Output_Status":"In Production"}}
+    client=Mock()
+    client.get_record.return_value=row
+    remote=Mock()
+    monkeypatch.setattr(processor,"RemotionClient",remote)
+    result=processor._process_one_output(client,row,expected_existing_job_id="job-different")
+    assert result["reason"]=="r5_exact_completion_precondition_changed"
+    remote.assert_not_called()
+    client.update_record.assert_not_called()
+
+
+def test_exact_completion_provider_failed_cannot_write_or_launch(monkeypatch):
+    row={"id":"recTest","fields":{"Remotion_Job_ID":"job-existing","Remotion_Status_URL":"https://render.chicagoshining.com/status/job-existing",
+          "Render_Status":"Rendering","Output_Status":"In Production"}}
+    client=Mock()
+    client.get_record.return_value=row
+    monkeypatch.setattr(processor,"get_render_server_url",lambda _:"https://render.chicagoshining.com")
+    remote=Mock()
+    remote.get_status.return_value={"status":"failed","jobId":"job-existing"}
+    monkeypatch.setattr(processor,"RemotionClient",lambda _:remote)
+    result=processor._process_one_output(client,row,expected_existing_job_id="job-existing")
+    assert result["reason"]=="r5_exact_terminal_completion_unverified"
+    client.update_record.assert_not_called()
+    remote.download_render.assert_not_called()
+
+
+def test_exact_completion_refuses_approved_or_published_state():
+    row={"id":"recTest","fields":{"Remotion_Job_ID":"job-existing","Remotion_Status_URL":"https://render.chicagoshining.com/status/job-existing",
+         "Render_Status":"Rendering","Output_Status":"In Production"}}
+    assert processor._exact_existing_completion_allowed(row,"job-existing")
+    for field,value in (("Review_Status","Approved"),("Auto_Publish_Enabled",True),("Platform_Post_ID","x"),("Final_File_URL","x")):
+        assert not processor._exact_existing_completion_allowed({"fields":{**row["fields"],field:value}},"job-existing")

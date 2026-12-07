@@ -288,18 +288,41 @@ def process_one_output(
     output: dict[str, Any],
     *,
     dry_run: bool = False,
+    expected_existing_job_id: str | None = None,
 ) -> dict[str, Any]:
     from studio_produce import workload_governor as governor
+    kwargs = {"dry_run": dry_run}
+    if expected_existing_job_id is not None:
+        kwargs["expected_existing_job_id"] = expected_existing_job_id
+        if not governor.enabled() and not dry_run:
+            return {"processed":False,"reason":"r5_governor_required","output_record_id":output["id"]}
     if dry_run or not governor.enabled():
-        return _process_one_output(client, output, dry_run=dry_run)
+        return _process_one_output(client, output, **kwargs)
     try:
         # Shared by exact, batch and producer R5 calls. No competing
         # finalizer may upload while this one owns the harvest slot.
         with governor.resource_slot("r5_harvest", key=output["id"], limit=1, wait_seconds=0):
-            return _process_one_output(client, output, dry_run=False)
+            return _process_one_output(client, output, **kwargs)
     except governor.AdmissionDeferred:
         return {"processed": False, "reason": "r5_harvest_capacity_deferred",
                 "output_record_id": output["id"]}
+
+
+def _exact_existing_completion_allowed(output: dict[str, Any], job_id: str) -> bool:
+    """Conservative authority for a recovery command; never an approval gate."""
+    from render.fields import field
+    return (
+        field_str(output, "Remotion_Job_ID") == job_id
+        and field_str(output, "Remotion_Status_URL") == f"https://render.chicagoshining.com/status/{job_id}"
+        and field_str(output, "Render_Status") == "Rendering"
+        and field_str(output, "Output_Status") == "In Production"
+        and field_str(output, "Review_Status") not in {"Approved", "Final Approved"}
+        and field(output, "Auto_Publish_Enabled") is not True
+        and not any(field_str(output, name) for name in (
+            "Final_File_URL", "Studio_Preview_URL", "Production_Approved_At",
+            "Published_At", "Platform_Post_URL", "Platform_Post_ID", "Publish_Started_At",
+            "Studio_Publish_Dispatch_At", "Publish_Locked_At"))
+    )
 
 
 def _process_one_output(
@@ -307,6 +330,7 @@ def _process_one_output(
     output: dict[str, Any],
     *,
     dry_run: bool = False,
+    expected_existing_job_id: str | None = None,
 ) -> dict[str, Any]:
     status_url = field_str(output, "Remotion_Status_URL")
     if not status_url:
@@ -341,6 +365,11 @@ def _process_one_output(
             and (source_receipt(current) != source_receipt(output) or render_receipt(current) != render_receipt(output))):
         return {"processed": False, "reason": "stale_render_completion", "output_record_id": output["id"]}
     output = current
+    if expected_existing_job_id is not None and (
+            expected_selected_identity is not None
+            or not _exact_existing_completion_allowed(output, expected_existing_job_id)):
+        return {"processed":False,"reason":"r5_exact_completion_precondition_changed",
+                "output_record_id":output["id"]}
     # An exact replay must not upload a previously finalized artifact again.
     if (field_str(output, "Render_Status") == "Rendered"
             and field_str(output, "Final_File_URL")
@@ -433,6 +462,10 @@ def _process_one_output(
         "make_scenario_name": MAKE_SCENARIO_NAME,
     }
 
+    if expected_existing_job_id is not None and (
+            route != "complete" or payload.get("jobId") != expected_existing_job_id):
+        return {"processed":False,"reason":"r5_exact_terminal_completion_unverified",**preview}
+
     if dry_run:
         return {"processed": False, "dry_run": True, **preview}
 
@@ -506,6 +539,13 @@ def _process_one_output(
         if uncertain is not None:
             return uncertain
     else:
+        if expected_existing_job_id is not None:
+            current, stale_error = _current_or_stale(
+                client, output["id"], expected_job_id=expected_job_id,
+                expected_status_url=expected_status_url,
+                expected_selected_identity=expected_selected_identity)
+            if stale_error or not _exact_existing_completion_allowed(current, expected_existing_job_id):
+                return {"processed":False,"reason":"r5_exact_completion_precondition_changed",**preview}
         client.update_record(
             PLATFORM_OUTPUTS_TABLE,
             output["id"],
@@ -711,6 +751,9 @@ def _process_one_output(
                         "error": str(exc), "drive_file_id": file_id,
                         "orphan_preview_key": preview_key, **preview}
         else:
+            if expected_existing_job_id is not None and not _exact_existing_completion_allowed(current, expected_existing_job_id):
+                return {"processed":False,"reason":"r5_exact_completion_precondition_changed",
+                        "drive_file_id":file_id,"orphan_preview_key":preview_key,**preview}
             client.update_record(
                 PLATFORM_OUTPUTS_TABLE,
                 output["id"],
@@ -961,7 +1004,13 @@ def process_batch(
     test_run_id: str | None = None,
     max_runs: int = MAX_RECORDS,
     dry_run: bool = False,
+    expected_existing_job_id: str | None = None,
 ) -> list[dict[str, Any]]:
+    if expected_existing_job_id is not None:
+        import re
+        if (not output_record_id or test_run_id or max_runs != 1
+                or not re.fullmatch(r"job-[A-Za-z0-9-]{8,120}", expected_existing_job_id)):
+            raise ValueError("exact production completion requires one output and valid existing job")
     from studio_produce import workload_governor as governor
     client = AirtableClient()
 
@@ -976,7 +1025,10 @@ def process_batch(
                      "make_scenario_id": MAKE_SCENARIO_ID}]
         results = []
         for row in outputs:
-            result = process_one_output(client, row, dry_run=dry_run)
+            kwargs = {"dry_run": dry_run}
+            if expected_existing_job_id is not None:
+                kwargs["expected_existing_job_id"] = expected_existing_job_id
+            result = process_one_output(client, row, **kwargs)
             results.append(result)
             if cursor is not None and not dry_run:
                 if result.get("reason") == "r5_harvest_capacity_deferred":
