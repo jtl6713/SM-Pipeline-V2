@@ -1035,4 +1035,6 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 
 2026-12-07 UTC — UI 0.6.1151-admin-media-eligibility: move restricted asset review from Ideas to Global Admin; authorized audited Eligible action and protected original review.
 
-2026-12-07 UTC — #4278 UI 0.6.1152-bottom-save-4278: direct bottom Save click and immediate verified media-first save/repaint, even if separate settings validation fails. Preserve existing candidate and production safeguards. Protected Pages release and independent live button acceptance required.
+2026-12-07 UTC — UI 0.6.1152-candidate-listener-fairness: keep actual assigned counts distinct from scan status and suggest Find images now for overdue or matched listeners.
+
+2026-12-07 UTC — #4278 UI 0.6.1153-bottom-save-4278: direct bottom Save click and immediate verified media-first save/repaint, even if separate settings validation fails. Preserve candidate listener fairness, existing candidate and production safeguards. Protected Pages release and independent live button acceptance required.

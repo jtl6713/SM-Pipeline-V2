@@ -222,12 +222,25 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     "&status=in.(Generated,Sent%20for%20Review,Tune%20Requested,On%20Hold)" +
     "&select=" + candidateSelect(env) + "&order=updated_at.asc&limit=100");
   if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
+  const maxRank = Math.min(2,Math.max(0,Number(limit)||0));
+  if (!maxRank) return {scanned:0,errors:0};
+  const lastScan = row => {
+    const value=Date.parse(candidateWatchState(row.payload).last_scan_at || "");
+    return Number.isFinite(value)?value:-Infinity;
+  };
+  // A title edit, media save or unrelated timestamp must not reset queue priority.
+  // Exclude non-listening and non-candidate rows before allocating scan capacity.
   const due = rows.filter(row=>{
     const watch = candidateWatchState(row.payload);
-    return row.payload?.Studio_Selected_VO_Pending?.status !== "queued" && watch.enabled && (!watch.last_scan_at || now-Date.parse(watch.last_scan_at)>=300000);
-  }).slice(0,Math.min(2,Math.max(0,Number(limit)||0)));
-  let scanned=0, errors=0;
-  for(const row of due) {
+    const fields = airtableShapedIdeaFromSupabase(row).fields;
+    return watch.enabled && now-lastScan(row)>=300000 &&
+      candidateMediaEligible(fields) && candidatePhotoWatchEligible(fields) && Boolean(row.updated_at);
+  }).sort((a,b)=>lastScan(a)-lastScan(b)||String(a.airtable_record_id).localeCompare(String(b.airtable_record_id)));
+  let scanned=0, errors=0, ranked=0;
+  // Bound authority checks as well as expensive rankings. Locked or already
+  // owned requests do not consume a rank slot.
+  for(const row of due.slice(0,8)) {
+    if(ranked>=maxRank)break;
     const record=airtableShapedIdeaFromSupabase(row), fields=record.fields;
     if(!candidateMediaEligible(fields) || !candidatePhotoWatchEligible(fields) || !row.updated_at) continue;
     const profileId=arr(fields.Content_Profile)[0];
@@ -243,6 +256,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     const current=candidateWatchState(fields);
     let matchIds=[],status="waiting";
     try {
+      ranked++;
       const matches=await rank(record);
       matchIds=[...new Set(arr(matches).filter(m=>m?.confidence==="high" &&
         arr(m.record?.fields?.Content_Profile)[0]===profileId &&
@@ -257,11 +271,13 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   return {scanned,errors};
 }
 
-/** The existing asset-maintenance cadence owns the guarded scanner; normal
- * scheduling uses only the existing five-minute trigger. No new cron or
- * publishing permissions. The two paths are mutually exclusive. */
-export function shouldRunCandidateMediaWatchCron({cron,minute,guarded,maintenance,paused,source,phase6,configured,circuitOpen,disabled}={}) {
+/** Suggestion-only discovery uses the existing minute trigger after the
+ * verified outage-resume watermark. Never re-enable the broad legacy publisher.
+ * During an active outage retain the original restricted asset lane. */
+export function shouldRunCandidateMediaWatchCron({cron,minute,guarded,maintenance,paused,source,phase6,configured,circuitOpen,disabled,outageActive=true}={}) {
   if (paused || circuitOpen || disabled || !configured || source!=="supabase" || phase6!=="supabase") return false;
-  if (cron!=="*/5 * * * *" || !Number.isInteger(minute) || minute<0 || minute>59 || minute%5!==0) return false;
+  if (!Number.isInteger(minute) || minute<0 || minute>59) return false;
+  if (outageActive===false) return cron==="* * * * *" && typeof guarded==="boolean";
+  if (cron!=="*/5 * * * *" || minute%5!==0) return false;
   return guarded===true ? maintenance==="assets" : guarded===false;
 }
