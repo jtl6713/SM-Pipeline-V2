@@ -2447,6 +2447,10 @@ export default {
             authorization.permissions?.ideas_create === true && authorization.permissions?.production_configure === true,
           existing_idea_mode_transition_enabled: ideaModeTransitionEnabled(env,authorization),
           finished_video_transport_enabled: dedicatedProductionRoutesEnabled(env),
+          finished_video_mae_enabled: dedicatedProductionRoutesEnabled(env)
+            && authorization.permissions?.production_configure === true
+            && authorization.permissions?.outputs_review === true
+            && (authorization.permissions?.publishing_control === true || authorization.permissions?.tenant_admin === true),
           automatic_photo_wait_create_enabled: automaticPhotoWaitCreateEnabled(env, authorization),
           automatic_photo_wait_existing_enabled: automaticPhotoWaitExistingEnabled(env, authorization),
           automatic_ez_idea_create_enabled: automaticEzCreateEnabled(env,authorization),
@@ -4243,6 +4247,17 @@ export default {
         if (request.method === "POST") {
           assertWriteRequest(request, env);
           requirePermission(authorization, "production_configure");
+          if (dedicatedRoute?.kind==="finished_create") {
+            const input = await request.clone().json();
+            if (input.finished_publish_mode === "mae") {
+              requirePermission(authorization, "outputs_review");
+              requireAnyPermission(authorization, ["publishing_control", "tenant_admin"]);
+              if (input.finished_publish_confirmed !== true) throw new HttpError(400, "Explicit MAE scheduling confirmation required");
+              if (!env.STUDIO_MEDIA) throw new HttpError(503, "Finished Video intake lock unavailable");
+              return withOutputApprovalLock(env.STUDIO_MEDIA, input.idea_record_id,
+                ()=>createProductionRequestFromBody(request,env,authorization,url,ctx,{dedicatedFinishedMae:true}));
+            }
+          }
           if (dedicatedRoute?.kind==="vibe_create") {
             if (!env.STUDIO_MEDIA)throw new HttpError(503,"Dedicated Vibe Cut intake lock unavailable");
             const ideaId=(await request.clone().json()).idea_record_id;
