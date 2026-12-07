@@ -40,3 +40,12 @@ test('reload checks profile, exact request, exact output, and does not trust cac
   assert.match(js,/\.\.\.saved, verified: false, checkedAt: null/);
   assert.match(js,/generation !== azStatusPollGeneration/);
 });
+
+test('4296 MAE progress requires a real booked date and keeps old approval distinct',()=>{
+  assert.equal(ctx.azStoredPublishMode('origin=az-finished-video; az-publish-mode=mae; az-mae-authorized=1'),'mae');
+  assert.equal(ctx.azStoredPublishMode('az-publish-mode=mae'),'invalid');
+  assert.equal(ctx.azStoredPublishMode('az-publish-mode=mae; az-mae-authorized=1; az-publish-mode=immediate'),'invalid');
+  assert.equal(ctx.azDestinationStatus({studio_state:'Ready for Review'},'mae'),'Preparing for MAE scheduling');
+  assert.equal(ctx.azDestinationStatus({studio_state:'Scheduled'},'mae'),'Awaiting verified schedule');
+  assert.equal(ctx.azDestinationStatus({studio_state:'Scheduled',scheduled_post_date:'2027-01-01T16:00:00Z'},'mae'),'Scheduled');
+});

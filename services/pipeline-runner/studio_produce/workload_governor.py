@@ -319,6 +319,93 @@ def is_database_overload(error: BaseException) -> bool:
     ))
 
 
+DATABASE_PROBE_SCOPE = "database_recovery_probe"
+DATABASE_PROBE_KEY = "singleton"
+DATABASE_PROBE_LEASE_SECONDS = 120
+
+
+def _database_probe_active(db, now):
+    return bool(db.execute("""SELECT 1 FROM resource_leases
+        WHERE scope=? AND lease_key=? AND lease_until>?""",
+        (DATABASE_PROBE_SCOPE, DATABASE_PROBE_KEY, now)).fetchone())
+
+
+def claim_idle_database_probe():
+    """A cooled circuit may recover without a business job. Single flight,
+    fenced against Worker/Python admission and the exact outage epoch."""
+    if not enabled() or recovery_read_only_active():
+        return None
+    with _connect() as db:
+        _transaction(db)
+        now = time.time()
+        row = db.execute("SELECT until_at FROM governor_control WHERE name='database'").fetchone()
+        if (not row or float(row[0]) > now or recovery_read_only_active()
+                or smv1_maintenance_active(db) or _database_probe_active(db, now)
+                or db.execute("SELECT 1 FROM producer_jobs WHERE state='running' AND lease_until>?", (now,)).fetchone()
+                or db.execute("SELECT 1 FROM resource_leases WHERE scope='worker_heavy' AND lease_until>?", (now,)).fetchone()):
+            db.commit()
+            return None
+        epoch = float(row[0])
+        token = uuid.uuid4().hex
+        db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until<=?",
+                   (DATABASE_PROBE_SCOPE, DATABASE_PROBE_KEY, now))
+        claimed = db.execute("INSERT OR IGNORE INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                             (DATABASE_PROBE_SCOPE, DATABASE_PROBE_KEY, token, now + DATABASE_PROBE_LEASE_SECONDS)).rowcount
+        db.commit()
+        return (epoch, token) if claimed else None
+
+
+def _finish_idle_database_probe(epoch, token, *, verified):
+    """Never close or extend a new outage from a stale probe; preserve parked jobs."""
+    with _connect() as db:
+        _transaction(db)
+        now = time.time()
+        owner = db.execute("""SELECT 1 FROM resource_leases WHERE scope=?
+            AND lease_key=? AND token=? AND lease_until>?""",
+            (DATABASE_PROBE_SCOPE, DATABASE_PROBE_KEY, token, now)).fetchone()
+        changed = False
+        if owner and not recovery_read_only_active() and not smv1_maintenance_active(db):
+            if verified:
+                changed = bool(db.execute("DELETE FROM governor_control WHERE name='database' AND until_at=? AND until_at<=?",
+                                          (epoch, now)).rowcount)
+            else:
+                # Bound retries even for malformed/forbidden probe responses.
+                db.execute("UPDATE governor_control SET until_at=? WHERE name='database' AND until_at=?",
+                           (now + 90, epoch))
+        db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND token=?",
+                   (DATABASE_PROBE_SCOPE, DATABASE_PROBE_KEY, token))
+        db.commit()
+        return changed
+
+
+def run_idle_database_probe():
+    """Actual canonical REST write then independent read, only a fixed QA
+    singleton, never an Idea, production request, artifact or provider."""
+    claim = claim_idle_database_probe()
+    if claim is None:
+        return False
+    epoch, token = claim
+    verified = False
+    try:
+        from config import load_settings
+        from supabase_pipeline import _rest, supabase_configured, studio_write_source
+        settings = load_settings()
+        if not supabase_configured(settings) or studio_write_source(settings) != "supabase":
+            raise RuntimeError("canonical probe authority unavailable")
+        path = "studio_runner_database_probe?id=eq.1&select=id,nonce"
+        written = _rest(settings, path, "PATCH", {"nonce": token}, prefer="return=representation")
+        expected = [{"id": 1, "nonce": token}]
+        if written == expected:
+            verified = _rest(settings, path, "GET") == expected
+    except Exception:
+        # No raw HTTP details, credentials, URLs or payloads in the log.
+        logger.warning("idle database recovery probe unavailable; retaining circuit")
+    closed = _finish_idle_database_probe(epoch, token, verified=verified)
+    if closed:
+        logger.info("idle database recovery probe verified canonical write/readback; circuit closed")
+    return True
+
+
 def claim_next() -> tuple[str, str] | None:
     """Atomic FIFO by runnable time, retaining original enqueue age and fencing."""
     # The HTTP recovery gate does not protect the autonomous dispatcher.
@@ -337,7 +424,7 @@ def claim_next() -> tuple[str, str] | None:
                 consecutive_yields=consecutive_yields+1, available_at=?
             WHERE state='running' AND lease_until < ?""",
             (MAX_CONSECUTIVE_YIELDS, now + 60, now))
-        if circuit_open(db) or smv1_maintenance_active(db):
+        if circuit_open(db) or smv1_maintenance_active(db) or _database_probe_active(db, now):
             db.commit()
             return None
         # Worker autonomous ready-production and Python producers share the
@@ -424,7 +511,7 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool) -> tuple
     with _connect() as db:
         _transaction(db)
         now = time.time()
-        if recovery_read_only_active() or smv1_maintenance_active(db):
+        if recovery_read_only_active() or smv1_maintenance_active(db) or _database_probe_active(db, now):
             db.commit()
             return False, False
         outage = db.execute("SELECT until_at FROM governor_control WHERE name='database'").fetchone()
@@ -963,6 +1050,9 @@ def ensure_dispatcher(worker: Callable[[str, str], None]) -> None:
         def _dispatch() -> None:
             while True:
                 try:
+                    # Probe after cooldown even when all real jobs are parked.
+                    # The same durable lease excludes concurrent heavy admission.
+                    run_idle_database_probe()
                     claim = claim_next()
                     if claim:
                         request_id, token = claim

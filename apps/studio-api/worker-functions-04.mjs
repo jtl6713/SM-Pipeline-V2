@@ -357,6 +357,7 @@ import {
   globalAutomaticIdeaBudget,
   autonomousIdeasForOutputDeficit,
   autonomousDailyIdeaBudget,
+  loadVerifiedAutonomousCityScores,
   AUTONOMOUS_LIBRARY_SCAN_CAP,
   AUTONOMOUS_HOUR_ASSET_DRAIN,
   AUTONOMOUS_OPEN_IDEAS_CAP,
@@ -3164,22 +3165,17 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
     owner_operation_id: operationId,
     factory_batch_id: factoryBatchId,
   }, {
-    // This callback is not used because the caller only enters this helper when
-    // the feature flag is enabled. It exists as a defensive fallback.
+    // Defensive fallback: this path requires atomic scheduling.
     legacy: async () => {
       throw new HttpError(503, "Atomic schedule transaction unexpectedly fell back to legacy mode");
     },
     plan: async ({ occupied_reservations: durableReservations }) => {
       checkpoint("slot_search_started");
-      // Commit-time source of truth: never trust Approve All / Factory batch
-      // occupancy snapshots here. Force the shared cache cold, then re-read.
-      studioInvalidateOccupiedScheduleCache();
-      // Profile/platform is the atomic lock lane. Keep all output types.
-      // Server-side filtering cuts unrelated Airtable rows from this strict,
-      // lock-held read without trusting a stale occupancy cache.
-      const occupied = await studioOccupiedSchedulesOrEmpty(env, {
-        excludeIds: [id],
-        profile, platform, requireComplete: true });
+      // Fresh occupancy except for fenced immediate release.
+      const heldNow = publishNowImmediate && options.deferPublishUntilGroupRelease === true;
+      if (!heldNow) studioInvalidateOccupiedScheduleCache();
+      const occupied = heldNow ? {} : await studioOccupiedSchedulesOrEmpty(env, {
+        excludeIds: [id], profile, platform, requireComplete: true });
       const laneOccupied = studioOccupiedForLane(occupied, platform, outputType).slice();
       const platformOccupied = studioOccupiedForPlatform(occupied, platform).slice();
 
@@ -3271,8 +3267,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
         { ...(payload || {}), scheduled_post_date: requestedRaw, timezone: timeZone },
         record,
         {
-          // The candidate above already preserves output-type sequencing; final
-          // collision validation is platform-wide.
+          // Final collision validation is platform-wide.
           occupiedMs: storyCompanion ? [] : platformLane,
           exactOverride,
           storyCompanion,
@@ -3284,6 +3279,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
         scheduleFields.Scheduled_Post_Date || f(record, "Scheduled_Post_Date") || ""
       ).trim();
       if (!scheduledIso) throw new HttpError(409, "Scheduling did not produce a verifiable publication time");
+      if(options.requireFutureSchedule&&(publishNowImmediate||!(Date.parse(scheduledIso)>Date.now())))throw new HttpError(409,"MAE requires a future slot");
 
       const fields = {
         Review_Status: "Approved",
@@ -3315,7 +3311,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
       const written = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, prepared.id || id, {
         method: "PATCH",
         signal,
-        // afterCommit owns the one Supabase mirror outside the scheduling lock.
+        // afterCommit owns the post-commit synchronization outside the lock.
         skipSupabaseWriteThrough: true,
         maeSupabaseVerify: true,
         body: JSON.stringify({ fields: plan.patchFields, typecast: true }),
@@ -3333,12 +3329,12 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
         || ""
       ).trim();
       if (!storedIso || Number.isNaN(Date.parse(storedIso))) {
-        throw new HttpError(503, "Airtable schedule write could not be verified");
+        throw new HttpError(503, "Supabase schedule write could not be verified");
       }
       const expectedMs = Date.parse(plan.selectedIso);
       const storedMs = Date.parse(storedIso);
       if (!Number.isFinite(expectedMs) || !Number.isFinite(storedMs) || expectedMs !== storedMs) {
-        throw new HttpError(503, "Airtable stored schedule does not match the reserved MAE slot");
+        throw new HttpError(503, "Supabase stored schedule does not match the reserved MAE slot");
       }
       checkpoint("schedule_verify_finished");
       return new Date(storedMs).toISOString();
@@ -3359,9 +3355,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
   });
 
   if (result?.already_committed) {
-    // Idempotent retry after a prior verified commit: return the authoritative
-    // row only when it still proves this approval is committed. A stale
-    // reservation from an older review cycle must never silently approve.
+    // Retry requires a current authoritative approval receipt.
     const authoritative = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, prepared.id || id);
     const approved = String(f(authoritative, "Review_Status") || "").trim() === "Approved"
       || String(f(authoritative, "Output_Status") || "").trim() === "Approved for Publishing";
@@ -3427,6 +3421,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
       });
     }
   }
+  if(options.requireFutureSchedule)throw new HttpError(503,"MAE lane unavailable");
   checkpoint("slot_search_started");
   const platform = String(f(record, "Platform") || "").trim();
   const outputType = String(f(record, "Studio_Output_Type") || f(record, "Format") || "").trim();
@@ -3877,7 +3872,7 @@ export async function studioAtomicApplyScheduleRegenEntry(env, {
     write: async (plan, { signal }) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, outputId, {
       method: "PATCH",
       signal,
-      // afterCommit owns the one Supabase mirror outside the scheduling lock.
+      // afterCommit owns the post-commit synchronization outside the lock.
       skipSupabaseWriteThrough: true,
       maeSupabaseVerify: true,
       body: JSON.stringify({ fields: plan.patchFields, typecast: true }),
@@ -9489,6 +9484,8 @@ export async function studioIdeaStartPhotoListening(env, authorization, createdI
     try {
       let idea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaId);
       if (exploreIdeaNeedsApproval({
+        productionMode: f(idea, "Studio_Production_Mode"),
+        productionSource: f(idea, "Studio_Production_Source"),
         sourcingMode: f(idea, "Asset_Sourcing_Mode"),
         candidateStatus: f(idea, "Candidate_Status"),
       })) continue;
@@ -14040,6 +14037,8 @@ function readyProductionExistingDraftEligible(idea, requestRecord) {
 function readyProductionIdeaEligible(idea, requestRecord = null, env = null) {
   if (!idea?.id || isExplicitManualIdea(idea)) return false;
   if (exploreIdeaNeedsApproval({
+    productionMode: f(idea, "Studio_Production_Mode"),
+    productionSource: f(idea, "Studio_Production_Source"),
     sourcingMode: f(idea, "Asset_Sourcing_Mode"),
     candidateStatus: f(idea, "Candidate_Status"),
   })) return false;
@@ -14101,8 +14100,7 @@ async function discoverAssetReadyProductionDrafts(env, { limit = 120 } = {}) {
     limit: Math.max(1, Math.min(150, Number(limit) || 120)),
     sortField: "Created_At",
     sortDirection: "asc",
-    // Authoritative reciprocal Idea gate runs before enqueue; the Airtable
-    // query itself can include older Approved drafts without origin stamps.
+    // Recheck reciprocal Idea before enqueue; older Approved drafts may lack origin stamps.
     filterFormula: "AND({Test_Run_ID}=BLANK(),{Active}=1,OR({Request_Status}='Draft',{Request_Status}='Ready',{Request_Status}='Submitted'),{Studio_Master_Asset_Status}='Ready',{Studio_Master_Asset_Count}>0)",
     fields: [
       "Idea_Candidate",
@@ -14117,9 +14115,7 @@ async function discoverAssetReadyProductionDrafts(env, { limit = 120 } = {}) {
 }
 
 async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
-  // Prioritize newly verified uploads without displacing the oldest first
-  // autonomous/photo-ready backfill. A reciprocal Idea + verified original
-  // still gates every claim before any write or work is started.
+  // Prioritize verified uploads alongside oldest-first backfill; require reciprocal Idea and verified original before claims.
   return listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit: Math.max(1, Math.min(25, Number(limit) || 25)),
     sortField: "Updated_At",
@@ -15812,6 +15808,8 @@ export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } 
       promoted: Boolean(String(f(idea, "Promoted_Content_Record_ID") || "").trim()),
       candidate_status: String(f(idea, "Candidate_Status") || "").trim(),
       sourcing_mode: String(f(idea, "Asset_Sourcing_Mode") || "").trim(),
+      production_mode: f(idea, "Studio_Production_Mode"),
+      production_source: f(idea, "Studio_Production_Source"),
       already_autonomous: isAutonomousOrigin(draft ? f(draft, "Production_Notes") : ""),
       draft,
       matched_ids: ideaMatchedMediaIds(idea),
@@ -15822,17 +15820,19 @@ export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } 
   const max = Math.max(1, Number(limit) || 8);
   for (const idea of dailyIdeasReadyToProduce(plain.filter((row) =>
     !exploreIdeaNeedsApproval({
+      productionMode: row.production_mode,
+      productionSource: row.production_source,
       sourcingMode: row.sourcing_mode,
       candidateStatus: row.candidate_status,
     })
   ), enabledIds)) {
     if (adopted.length >= max) break;
-    // Legacy projected lists omit newer sourcing fields. Refresh the exact
-    // candidate when mode is missing rather than adding an unsupported field
-    // to the lean projection (which can make the entire queue HTTP 422).
+    // Refresh incomplete legacy projections instead of adding unsupported fields (HTTP 422).
     if (!idea.sourcing_mode || productionModeRoutingEnabled(env)) {
       const liveIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id).catch(() => null);
       if (!liveIdea || isExplicitManualIdea(liveIdea) || exploreIdeaNeedsApproval({
+        productionMode: f(liveIdea, "Studio_Production_Mode"),
+        productionSource: f(liveIdea, "Studio_Production_Source"),
         sourcingMode: f(liveIdea, "Asset_Sourcing_Mode"),
         candidateStatus: f(liveIdea, "Candidate_Status"),
       })) continue;
@@ -16259,6 +16259,7 @@ export async function countAutonomousOpenIdeas(env, { cap = AUTONOMOUS_OPEN_IDEA
 /*__STUDIO_WORKER_END:countAutonomousOpenIdeas__*/
 
 export async function fillAutonomousCityIdeas(env, authorization, {
+  ctx = null,
   chicago,
   slot,
   profileId,
@@ -16296,6 +16297,12 @@ export async function fillAutonomousCityIdeas(env, authorization, {
     refill: refillScores ? Object.values(refillScores) : null,
   });
   let created = 0;
+  const receipts = [];
+  let failures = 0, unresolved = 0, errorClass = null;
+  const recordFailure = error => {
+    failures++;
+    errorClass = ["TypeError","ReferenceError","SyntaxError","RangeError","HttpError"].includes(error?.name) ? error.name : "Error";
+  };
   const persist = async (status, skipReason) => {
     saved = await studioSaveAutonomousLastRun(env, {
       status,
@@ -16308,6 +16315,8 @@ export async function fillAutonomousCityIdeas(env, authorization, {
       ideas_per_hour: hourGoal,
       open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
       ideas_created_this_pass: created,
+      hour_creation_receipts: {[profileId]:receipts},
+      hour_profile_failures: {[profileId]:{attempts:failures,unresolved,error_class:errorClass}},
       refill_profile_id: profileId,
       scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
       scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
@@ -16331,6 +16340,7 @@ export async function fillAutonomousCityIdeas(env, authorization, {
       catalog = await harvestAutonomousLibraryCatalog(env, "", profileId);
     } catch (retryError) {
       console.warn("autonomous library catalog retry failed", profileId, retryError);
+      recordFailure(retryError); unresolved++;
       catalog = [];
     }
   }
@@ -16348,10 +16358,16 @@ export async function fillAutonomousCityIdeas(env, authorization, {
     };
     let idea = null;
     let requestRecord = null;
-    let savedThis = false;
+    let savedThis = false, duplicate = false;
     for (let attempt = 0; attempt < 3 && !savedThis; attempt += 1) {
       try {
-        if (!idea) idea = await createAutonomousIdea(env, profile, pick, ctx);
+        if (!idea) {
+          idea = await createAutonomousIdea(env, profile, pick, ctx);
+          if (!idea?.id) { idea = null; throw new Error("Idea creation receipt missing"); }
+          count++; created++; counts[profileId] = count;
+          receipts.push(idea.id);
+          await persist("producing", null);
+        }
         if ((pick.media_asset_ids || []).length) {
           if (!requestRecord) {
             const defaults = productionRequestDefaultsFromIdea(idea);
@@ -16383,13 +16399,11 @@ export async function fillAutonomousCityIdeas(env, authorization, {
               production_notes: `origin=autonomous cited_trend=${pick.cited_trend || ""}`.slice(0, 3000),
               primary_location: pick.primary_location || defaults.primary_location,
             }, env);
-            requestRecord = await createDraftForIdea(env, idea, authorization, input);
+            requestRecord = await existingDraftForIdea(env, idea.id, authorization)
+              || await createDraftForIdea(env, idea, authorization, input);
           }
           await attachItem4LibraryAssetIds(env, requestRecord.id, pick.media_asset_ids, authorization);
         }
-        count += 1;
-        created += 1;
-        counts[profileId] = count;
         saved = await studioSaveAutonomousLastRun(env, {
           status: "producing",
           skip_reason: null,
@@ -16403,26 +16417,32 @@ export async function fillAutonomousCityIdeas(env, authorization, {
           ideas_per_hour: hourGoal,
           open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
           ideas_created_this_pass: created,
+          hour_creation_receipts: {[profileId]:receipts},
           refill_profile_id: profileId,
           scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
           scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
         });
         savedThis = true;
       } catch (error) {
-        if (error?.status === 409 && /already used within 365 days/.test(String(error?.message || ""))) {
+        if (!idea && error?.status === 409 && /already used within 365 days/.test(String(error?.message || ""))) {
+          duplicate = true;
           console.warn("autonomous hour skipped repeat subject", profileId, pick.candidate_title);
           break;
         }
-        console.warn("autonomous hour idea failed", profileId, attempt, error);
+        recordFailure(error);
+        console.warn("autonomous hour idea failed", profileId, attempt, errorClass);
       }
     }
+    if (!savedThis && !duplicate) unresolved++;
   }
-  await persist(created ? "producing" : "skipped", created ? null : "hour_create_short");
+  await persist(unresolved ? "failed" : created ? "producing" : "skipped",
+    unresolved ? "hour_creation_failed" : created ? null : "hour_create_short");
   return { created_count: created, last: saved, counts, skips, stop: false };
 }
 /*__STUDIO_WORKER_END:fillAutonomousCityIdeas__*/
 
 export async function fillAutonomousScheduledHour(env, authorization, {
+  ctx = null,
   chicago,
   slot,
   last,
@@ -16450,27 +16470,16 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     });
     return { terminal: true, created_count: 0, last: saved, result: saved };
   }
-  // The 1,000-output target applies to EACH enabled city, not a combined
-  // four-city inventory and not the legacy shared 500-output setting.
-  // Use a verified Supabase-backed Home snapshot/summary; stale, incomplete,
-  // or legacy rows must fail closed rather than create duplicate ideas.
-  const refillMeta = await studioLoadAutonomousRefillScores(env, profiles, {
-    target: AUTONOMOUS_SCHEDULED_TARGET,
-  });
-  const verifiedScores = refillMeta?.scores || {};
-  const complete = (refillMeta?.source === "durable_summary"
-    || refillMeta?.source === "snapshot" || refillMeta?.source === "live")
-    && profiles.every((profile) => verifiedScores[profile.id]?.ready_inventory_verified === true);
-  if (!complete) {
-    console.warn("Hourly per-profile ready inventory is unavailable; creating nothing");
+  const {scores: verifiedScores, unavailable} = await loadVerifiedAutonomousCityScores(
+    (rows, opts) => studioLoadAutonomousRefillScores(env, rows, opts), profiles, AUTONOMOUS_SCHEDULED_TARGET);
+  profiles = profiles.filter(p => verifiedScores[p.id]);
+  if (unavailable.length) console.warn("Hourly inventory unavailable", unavailable);
+  if (!profiles.length) {
     const saved = await studioSaveAutonomousLastRun(env, {
-      status: "skipped", skipped: "global_inventory_unavailable",
-      skip_reason: "global_inventory_unavailable", slot,
-      chicago_date: chicago.date, chicago_hour: chicago.hour,
-      scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
-      refill_source: refillMeta?.source || "missing",
+      status: "failed", skip_reason: "global_inventory_unavailable", slot,
+      chicago_date: chicago.date, chicago_hour: chicago.hour, unavailable,
     });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
+    return {terminal:false, created_count:0, last:saved, result:saved};
   }
   const globalInventory = {
     target: AUTONOMOUS_SCHEDULED_TARGET,
@@ -16480,72 +16489,39 @@ export async function fillAutonomousScheduledHour(env, authorization, {
   };
   if (globalInventory.remaining_ideas <= 0) {
     const saved = await studioSaveAutonomousLastRun(env, {
-      status: "skipped", skipped: "global_idea_target_met",
-      skip_reason: "global_idea_target_met", slot,
-      chicago_date: chicago.date, chicago_hour: chicago.hour,
+      status: unavailable.length ? "failed" : "skipped",
+      skip_reason: unavailable.length ? "profile_inventory_unavailable" : "global_idea_target_met",
+      unavailable, slot, chicago_date: chicago.date, chicago_hour: chicago.hour,
       global_pipeline_load: globalInventory.load,
       per_profile_target: globalInventory.target,
     });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
+    return { terminal: unavailable.length === 0, created_count: 0, last: saved, result: saved };
   }
-  // Bound the number of ideas by the SUM of the actual per-city deficits,
-  // never by a shared aggregate ceiling (another city may be above 1,000).
-  const loadedScores = refillMeta?.scores || {};
-  const scoreCount = Object.keys(loadedScores).length;
-  let refillScores = null;
-  if (!scoreCount || refillMeta?.source === "error" || refillMeta?.source === "empty") {
-    console.warn("autonomous refill scores unavailable; harvesting without target gate", refillMeta?.source || "missing");
-  } else {
-    refillScores = loadedScores;
-  }
-  const needing = refillScores ? autonomousProfilesNeedingRefill(profiles, refillScores) : (profiles || []);
-  if (refillScores && !needing.length) {
-    const bands = Object.values(refillScores).map((row) => row?.band);
-    const skipReason = bands.length && bands.every((band) => band === "skip")
-      ? "scheduled_over_1009"
-      : "scheduled_target_met";
-    if (sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
-      return { terminal: true, created_count: 0, last, result: last };
-    }
-    const saved = await studioSaveAutonomousLastRun(env, {
-      skipped: skipReason,
-      chicago_date: chicago.date,
-      chicago_hour: chicago.hour,
-      slot,
-      status: "skipped",
-      skip_reason: skipReason,
-      scheduled_target: globalInventory.target,
-      scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
-      ideas_per_hour: AUTONOMOUS_IDEAS_PER_HOUR,
-      refill: Object.values(refillScores),
-      refill_source: refillMeta?.source || null,
-    });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
-  }
-  const open = refillScores
-    ? autonomousRefillProfilesStillOpen(profiles, refillScores, last, slot)
-    : (profiles || []).filter((row) => autonomousProfileHourOpen(last, slot, row?.id));
+  const refillScores = verifiedScores;
+  const needing = autonomousProfilesNeedingRefill(profiles, refillScores);
+  const open = autonomousRefillProfilesStillOpen(profiles, refillScores, last, slot);
   if (!open.length) {
     const exhausted = needing.length > 0 && needing.every((row) => sameSlot && last?.hour_profile_skip?.[row.id]);
     const skipReason = exhausted ? "no_distinct_subject" : "hour_quota_met";
-    if (sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
+    if (!unavailable.length && sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
       return { terminal: true, created_count: 0, last, result: last };
     }
     const saved = await studioSaveAutonomousLastRun(env, {
-      skipped: skipReason,
+      unavailable,
+      skipped: unavailable.length ? null : skipReason,
       chicago_date: chicago.date,
       chicago_hour: chicago.hour,
       slot,
-      status: "skipped",
-      skip_reason: skipReason,
+      status: unavailable.length ? "failed" : "skipped",
+      skip_reason: unavailable.length ? "profile_inventory_unavailable" : skipReason,
       scheduled_target: globalInventory.target,
       ideas_per_hour: AUTONOMOUS_IDEAS_PER_HOUR,
-      hour_complete: skipReason === "hour_quota_met",
+      hour_complete: !unavailable.length && skipReason === "hour_quota_met",
       ideas_by_profile: sameSlot ? (last?.ideas_by_profile || {}) : {},
       hour_profile_skip: sameSlot ? (last?.hour_profile_skip || {}) : {},
       refill: refillScores ? Object.values(refillScores) : null,
     });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
+    return { terminal: unavailable.length === 0, created_count: 0, last: saved, result: saved };
   }
   const picked = pickAutonomousRefillProfile(open, refillScores) || open[0];
   const order = autonomousProfileHarvestOrder(open, picked?.id, refillScores);
@@ -16553,6 +16529,7 @@ export async function fillAutonomousScheduledHour(env, authorization, {
   const skips = sameSlot && last?.hour_profile_skip ? { ...last.hour_profile_skip } : {};
   let createdCount = 0;
   let workingLast = last;
+  const failedProfiles = [];
   for (const candidate of order) {
     const createBudget = Math.min(
       autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount),
@@ -16562,7 +16539,9 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     if (!candidate?.id || !autonomousProfileHourOpen({ slot, ideas_by_profile: counts, hour_profile_skip: skips }, slot, candidate.id)) {
       continue;
     }
-    const outcome = await fillAutonomousCityIdeas(env, authorization, {
+    let outcome;
+    try { outcome = await fillAutonomousCityIdeas(env, authorization, {
+      ctx,
       chicago,
       slot,
       profileId: candidate.id,
@@ -16571,20 +16550,29 @@ export async function fillAutonomousScheduledHour(env, authorization, {
       preferredSubject,
       refillScores,
       createBudget,
-    });
+    }); } catch (error) {
+      failedProfiles.push(candidate.id);
+      workingLast = await studioSaveAutonomousLastRun(env, {slot, status:"failed",
+        skip_reason:"hour_city_failed", refill_profile_id:candidate.id,
+        hour_profile_failures:{[candidate.id]:{attempts:1,unresolved:1,error_class:"Error"}},
+        ideas_by_profile:counts, hour_profile_skip:skips});
+      continue;
+    }
+    if (outcome.last?.status === "failed") failedProfiles.push(candidate.id);
     workingLast = outcome.last || workingLast;
     createdCount += outcome.created_count || 0;
     if (outcome.stop || autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0) break;
   }
-  const stillOpen = refillScores
-    ? autonomousRefillProfilesStillOpen(profiles, refillScores, workingLast, slot)
-    : (profiles || []).filter((row) => autonomousProfileHourOpen(workingLast, slot, row?.id));
-  // Cap may leave per-city hour quotas open; still treat the hour as done so
-  // the scheduled-target refill cannot keep minting past 50 open ideas.
+  if (unavailable.length || failedProfiles.length) workingLast = await studioSaveAutonomousLastRun(env, {
+    ...workingLast, status: "failed",
+    skip_reason: unavailable.length ? "profile_inventory_unavailable" : "hour_creation_failed", unavailable, failed_profiles:failedProfiles, hour_complete: false,
+  });
+  const stillOpen = autonomousRefillProfilesStillOpen(profiles, refillScores, workingLast, slot);
+  // Preserve the global open-Idea cap.
   const cappedOut = (openIdeasRoom > 0 && autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0)
     || createdCount >= globalInventory.remaining_ideas;
   return {
-    terminal: stillOpen.length === 0 || cappedOut,
+    terminal: unavailable.length === 0 && failedProfiles.length === 0 && (stillOpen.length === 0 || cappedOut),
     created_count: createdCount,
     last: workingLast,
     result: workingLast,
@@ -16830,17 +16818,15 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
     return result;
   }
 
-  // Top of the Chicago hour only: up to 10 ideas per city under 1,000
-  // approved unpublished outputs, even when a subject is in flight. When open ideas are
-  // already at/over the cap (20), skip create and drain up to 20 asset-ready
-  // drafts toward Ready for Review instead. :05 and :30 ticks resume one draft.
-  // Each profile at or above 1,000 holds or skips independently.
+  // Hourly: up to 10 ideas per city below 1,000 approved unpublished outputs.
+  // At cap, drain asset-ready drafts; :05/:30 resume one draft. Cities qualify independently.
   if (harvestThisHour) {
     const openIdeasCount = await countAutonomousOpenIdeas(env);
     const skipCreate = autonomousOpenIdeasAtCap(openIdeasCount);
     let hourPass = null;
     if (!skipCreate) {
       hourPass = await fillAutonomousScheduledHour(env, authorization, {
+        ctx,
         chicago,
         slot,
         last,
@@ -17276,8 +17262,7 @@ export async function executeStudioDailyIdeas(env, ctx, options = {}) {
   const lastDaily = await studioSettingsByName(env, STUDIO_I1_LAST_DAILY_SETTING);
   const lastDate = String(f(lastDaily, "Setting_Value") || "").trim();
   if (!options.force && options.scheduled) {
-    const cron = String(options.cron || "");
-    const inWindow = chicago.hour === 1 || cron === "0 6 * * *";
+    const inWindow = chicago.hour === 1;
     if (!inWindow) return { skipped: "outside_chicago_1am_window", chicago_date: chicago.date, chicago_hour: chicago.hour };
     if (lastDate === chicago.date) return { skipped: "already_ran_today", chicago_date: chicago.date };
   }
@@ -17289,32 +17274,11 @@ export async function executeStudioDailyIdeas(env, ctx, options = {}) {
     return { skipped: "no_enabled_profiles", chicago_date: chicago.date, profiles: [] };
   }
 
-  // Nightly I1 and hourly idea refill use the same 1,000-per-city target.
-  // A surplus in Chicago cannot suppress an eligible deficit in Miami.
-  // Missing/stale canonical ready inventory blocks unattended generation.
   let refillScores = null;
+  let unavailable = [];
   if (options.scheduled) {
-    const refill = await studioLoadAutonomousRefillScores(env, profiles, {
-      target: AUTONOMOUS_SCHEDULED_TARGET,
-    });
-    const scores = refill?.scores || {};
-    if (!["durable_summary", "snapshot", "live"].includes(refill?.source)
-      || profiles.some((profile) => scores[profile.id]?.ready_inventory_verified !== true)) {
-      console.warn("Overnight per-profile ready inventory unavailable; generation blocked");
-      return {
-        started: false, skipped: "global_inventory_unavailable",
-        chicago_date: chicago.date, runs: [],
-        errors: ["Authoritative 1,000-per-city ready inventory unavailable"],
-      };
-    }
-    refillScores = scores;
-    if (!profiles.some((profile) => scores[profile.id].needed)) {
-      await studioUpsertSetting(env, STUDIO_I1_LAST_DAILY_SETTING, chicago.date,
-        "Overnight I1 skipped: each profile has at least 1,000 approved ready outputs")
-        .catch((error) => console.warn("Daily target stamp unavailable", error));
-      return { started: false, skipped: "global_idea_target_met", chicago_date: chicago.date,
-        runs: [], per_profile_target: AUTONOMOUS_SCHEDULED_TARGET };
-    }
+    ({scores:refillScores, unavailable} = await loadVerifiedAutonomousCityScores(
+      (rows, opts) => studioLoadAutonomousRefillScores(env, rows, opts), profiles, AUTONOMOUS_SCHEDULED_TARGET));
   }
 
   let authorization = options.authorization;
@@ -17326,6 +17290,10 @@ export async function executeStudioDailyIdeas(env, ctx, options = {}) {
   const skipped = [];
   const errors = [];
   for (const profile of profiles) {
+    if (unavailable.includes(profile.id)) {
+      errors.push({profile_id:profile.id,error:"Authoritative ready inventory unavailable"});
+      continue;
+    }
     const requested = Math.max(1, Math.min(10, Number(profile.daily_idea_limit) || 5));
     const count = options.scheduled
       ? autonomousDailyIdeaBudget(refillScores?.[profile.id], requested, AUTONOMOUS_SCHEDULED_TARGET)

@@ -1,6 +1,7 @@
 // Admin-only QA Test Center HTTP service. Canonical run/event writes append to Supabase.
 // This module has no production-output mutation, scheduling or publishing imports.
 import {QA_CATALOG} from "./qa-catalog.mjs";
+import {requiredQaCases,qaAdvisoryResults} from "./qa-release-policy.mjs";
 import {validateManualResult,SAFE_ASSERTIONS} from "./qa-test-core.mjs";
 import {executeQaAssertion} from "./qa-registry.mjs";
 import {withQaIdempotencyLock} from "./qa-idempotency-lock.mjs";
@@ -132,7 +133,9 @@ export function computeQaGate(tests,events){
     if(event.kind==="Waiver")waivers.push(event);
   }
   const passed=[],failed=[],blocked=[],pendingHuman=[];
-  for(const t of tests){
+  const requiredCases=requiredQaCases(tests);
+  const advisory=qaAdvisoryResults(tests,latest,e=>e?.payload?.status);
+  for(const t of requiredCases){
     const e=latest.get(t.id);
     if(!e||!["Pass","Fail","Blocked","Error","Needs Review"].includes(e.payload?.status)){blocked.push(t.id);continue;}
     if(e.payload.status==="Fail"){failed.push(t.id);continue;}
@@ -151,10 +154,10 @@ export function computeQaGate(tests,events){
     passed.push(t.id);
   }
   // Waivers are visible but never automatically turn an untested release green.
-  return {ready:passed.length===tests.length,decision:failed.length?"Reject":
+  return {ready:requiredCases.length>0&&passed.length===requiredCases.length,decision:failed.length?"Reject":
     blocked.length?"Incomplete":pendingHuman.length?"Needs human approval":
-    passed.length===tests.length?"Ready":"Incomplete",
-    total:tests.length,passed,failed,blocked,pendingHuman,waivers:waivers.map(x=>({
+    requiredCases.length>0&&passed.length===requiredCases.length?"Ready":"Incomplete",
+    total:requiredCases.length,catalogTotal:tests.length,advisory,passed,failed,blocked,pendingHuman,waivers:waivers.map(x=>({
       testId:x.testId,reason:x.payload?.reason,expiresAtUtc:x.payload?.expiresAtUtc,actorId:x.actorId
     }))};
 }
@@ -180,6 +183,7 @@ export function compareQaRunResults(baselineEvents,currentEvents){
 export async function handleQaApi({request,url,env,authorization,qaLedger=null,respond,
   clock=()=>new Date(),fetchHealth=(...args)=>globalThis.fetch(...args)}){
   const actor=trustedActor(authorization);
+  const agent=authorization?.qaAgent===true;
   const send=(body,status=200)=>respond(request,env,body,status);
   const pathname=url.pathname;
   const apiPrefix="/api/admin/qa/";
@@ -363,6 +367,9 @@ export async function handleQaApi({request,url,env,authorization,qaLedger=null,r
   if(!match)throw error(404,"Unknown QA endpoint");
   const runId=checkRunId(match[1]),operation=match[2]||"",testToExecute=match[3];
   const run=exposeRun(await runRow(runId));
+  if(agent && request.method==="POST" && (run.createdBy!==actor ||
+      !(operation==="results" || operation.startsWith("execute/"))))
+    throw error(403,"QA agent may only record observations on its own runs");
   if(!operation&&request.method==="GET"){
     const events=await history(runId);
     const finished=events.filter(x=>x.kind==="RunFinalized");
@@ -439,9 +446,14 @@ export async function handleQaApi({request,url,env,authorization,qaLedger=null,r
   if(operation==="results"){
     let result;
     try{result=validateManualResult(body);}catch(e){throw error(400,String(e?.message||"Invalid manual result"));}
-    testId=result.testId;exactTest(testId);kind="ManualResult";
-    payload={executionId:"qaex-"+crypto.randomUUID(),status:result.status,source:"manual",
-      notes:result.notes,evidence:result.evidence,catalogVersion:QA_CATALOG.catalogVersion};
+    testId=result.testId;exactTest(testId);
+    if(agent && (!result.notes || !result.evidence.length))
+      throw error(400,"Agent observations require notes and evidence references");
+    kind=agent?"AutomatedObservation":"ManualResult";
+    payload={executionId:"qaex-"+crypto.randomUUID(),status:result.status,source:agent?"automated":"manual",
+      notes:result.notes,evidence:result.evidence,catalogVersion:QA_CATALOG.catalogVersion,
+      ...(agent?{requiresHumanApproval:true,assertionVersion:"qa-agent-external-v1",
+        githubRunId:authorization.githubRunId,githubSha:authorization.githubSha}: {})};
   }else if(operation.startsWith("execute/")){
     testId=testToExecute;exactTest(testId);
     const enabled=new Set(["QA-DIAG-001","QA-CAT-001","QA-AT-001"]);
@@ -488,7 +500,8 @@ export async function handleQaApi({request,url,env,authorization,qaLedger=null,r
       evidence:evaluated.evidence?[evaluated.evidence]:[],
       startedAtUtc:evaluated.startedAtUtc,finishedAtUtc:evaluated.finishedAtUtc,
       catalogVersion:QA_CATALOG.catalogVersion,assertionVersion:"qa-registry-v2",
-      requiresHumanApproval:true};
+      requiresHumanApproval:true,
+      ...(agent?{githubRunId:authorization.githubRunId,githubSha:authorization.githubSha}: {})};
   }else if(operation==="finalize"){
     const decision=required(body.decision,"release decision",20);
     if(!["Approved","Rejected","Incomplete"].includes(decision))

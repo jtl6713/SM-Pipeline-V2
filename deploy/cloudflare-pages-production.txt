@@ -1026,3 +1026,21 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-12-06 UTC — #3334 protected Studio UI 0.6.1141 release of merged #4073 381606f85dcae177952b82dbfa4cc649f0bf46f8; 32/32 exact-head checks and 7/7 main push workflows passed. Merge only after protected Worker deployment 47596917553 succeeds including active-source and runtime verification. Show assigned-photo count, durable queue age/attempt/admission diagnostics and suspended listening while queued; preserve selection, shared governor, hold, and final approval fences. No Geneva mutation or publication. Verify live custom-domain UI version and authenticated read-only acceptance.
 2026-12-06 UTC — #3334 Studio UI 0.6.1142-three-column-ideas: owner-approved Idea/Status/Actions list, populated type/platform details inside disclosure; production configuration remains in Manage. Existing queue/assigned photos/actions intact. UI-only release; verify authenticated custom-domain version and build. No production data mutation.
 2026-12-06 UTC — #4090 protected Pages activation UI 0.6.1143-selected-photo-recovery from merged #4105; require same-commit verified Worker and custom-domain build/asset identity. Show next retry, saved prepared count and technical exhaustion. No approval or publication bypass; live acceptance separate.
+
+2026-12-07 UTC — #4208 UI 0.6.1145-finished-progress-4208: keep exact Finished Video requests out of ordinary Production editor; dedicated read-only saved progress reopening, no manual approval or upload replay, preserve compressed original size in verification. Protected Pages deployment; live custom-domain verification required.
+
+2026-12-07 UTC — #4273 UI 0.6.1149-idea-prepare-4273: shared Manage preparation decision, explicit saved-photo automatic intake; protected deployment and real Factory acceptance required.
+
+2026-12-07 UTC — #4278 UI 0.6.1150-candidate-media-save-4278: verified candidate selection save from general Manage form, including removals and explicit empty selections. Protected Pages deployment and authenticated readback required; no promotion, approval, schedule or publish changes.
+
+2026-12-07 UTC — UI 0.6.1151-admin-media-eligibility: move restricted asset review from Ideas to Global Admin; authorized audited Eligible action and protected original review.
+
+2026-12-07 UTC — UI 0.6.1152-candidate-listener-fairness: keep actual assigned counts distinct from scan status and suggest Find images now for overdue or matched listeners.
+
+2026-12-07 UTC — #4278 UI 0.6.1153-bottom-save-4278: direct bottom Save click and immediate verified media-first save/repaint, even if separate settings validation fails. Preserve candidate listener fairness, existing candidate and production safeguards. Protected Pages release and independent live button acceptance required.
+
+2026-12-07 UTC — #4296 UI 0.6.1160-finished-mae-4296: explicit confirmed MAE scheduling or Publish Now; retain exact saved request and per-destination confirmed schedule dates. Protected deployment and live custom-domain verification required.
+
+2026-12-07 UTC — #4272 UI 0.6.1161-idea-photos-ready-4272: informational Photos ready label; preserve current Prepare-to-Review and explicit eligible Manual Production behavior. Protected Pages release and actual custom-domain verification required.
+
+2026-12-07 UTC — #4273 Pages UI 0.6.1162-production-boundary-4273: manual-only editor and independent Pipeline production diagnostics with exact content search. Protected live version and Worker contract verification required. No approval, scheduling or publishing side effects.

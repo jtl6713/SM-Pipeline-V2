@@ -1,0 +1,201 @@
+# Autonomous Home Past Due sweep — no Joseph poke required.
+# Discovers due Approved tips and publishes via runner pulses / Graph Stories.
+# 2026-12-06d: continue clears incomplete V2 selected_assets, AP3C before parent, AP5C.
+# 2026-12-07: pulse IG/FB Reels; continue ttd1-3 + fbs3/fbs4; dual cron (GH schedule was push-only).
+name: Home Past Due autonomous sweep
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/home-pastdue-autonomous-sweep-975a.yml'
+      - 'repair/scripts/home-pastdue-auto-pulse-20261206.ps1'
+      - 'repair/scripts/home-pastdue-auto-fbstory-20261206.ps1'
+      - 'repair/scripts/home-pastdue-auto-continue-20261206.ps1'
+      - 'repair/scripts/home-pastdue-auto-reels-continue-20261206.ps1'
+permissions:
+  contents: read
+concurrency:
+  group: home-pastdue-autonomous-sweep-975a
+  cancel-in-progress: false
+jobs:
+  sweep:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve Ops token
+        id: ops
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE=https://ops.chicagoshining.com
+          OPS_TOKEN=''
+          for retry in $(seq 1 4); do
+            for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+              [[ -n "$candidate" ]] || continue
+              code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+              if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+                echo "::add-mask::$candidate"
+                OPS_TOKEN="$candidate"
+                break 2
+              fi
+            done
+            [[ "$retry" == 4 ]] || sleep 15
+          done
+          [[ -n "$OPS_TOKEN" ]] || { echo 'Ops auth unverified'; exit 1; }
+          echo "token=$OPS_TOKEN" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+      - name: Speakeasy pulse Story/YT/TT/Carousel/Reels
+        id: pulse
+        continue-on-error: true
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = pathlib.Path('repair/scripts/home-pastdue-auto-pulse-20261206.ps1').read_text()
+          payload = json.dumps({'command': ps, 'confirm': True})
+          assert len(payload) < 8000, len(payload)
+          pathlib.Path('/tmp/request.json').write_text(payload)
+          print('payload_bytes', len(payload))
+          PY
+          job=''
+          for attempt in $(seq 1 30); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 300); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 80 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_PD_PULSE=' | tail -1 | sed 's/^HOME_PD_PULSE=//' || true)
+          echo "$line" | jq '{ok,count,results}' || echo "$line"
+          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
+      - name: Speakeasy Graph Facebook Stories
+        id: fbstory
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = pathlib.Path('repair/scripts/home-pastdue-auto-fbstory-20261206.ps1').read_text()
+          payload = json.dumps({'command': ps, 'confirm': True})
+          assert len(payload) < 8000, len(payload)
+          pathlib.Path('/tmp/request.json').write_text(payload)
+          print('payload_bytes', len(payload))
+          PY
+          job=''
+          for attempt in $(seq 1 30); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 300); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 80 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_PD_FB=' | tail -1 | sed 's/^HOME_PD_FB=//' || true)
+          echo "$line" | jq '{ok,count,results}' || echo "$line"
+          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
+      - name: Speakeasy continue YT stamp + carousel AP2C-AP5C
+        id: cont
+        continue-on-error: true
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = pathlib.Path('repair/scripts/home-pastdue-auto-continue-20261206.ps1').read_text()
+          payload = json.dumps({'command': ps, 'confirm': True})
+          assert len(payload) < 8000, len(payload)
+          pathlib.Path('/tmp/request.json').write_text(payload)
+          print('payload_bytes', len(payload))
+          PY
+          job=''
+          for attempt in $(seq 1 30); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 300); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 100 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_PD_CONT=' | tail -1 | sed 's/^HOME_PD_CONT=//' || true)
+          echo "$line" | jq '{ok,count,results}' || echo "$line"
+          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
+      - name: Speakeasy continue IG/FB Reels + TikTok ttd1-3
+        id: reels
+        continue-on-error: true
+        shell: bash
+        env:
+          OPS_TOKEN: ${{ steps.ops.outputs.token }}
+          BASE: ${{ steps.ops.outputs.base }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, pathlib
+          ps = pathlib.Path('repair/scripts/home-pastdue-auto-reels-continue-20261206.ps1').read_text()
+          payload = json.dumps({'command': ps, 'confirm': True})
+          assert len(payload) < 8000, len(payload)
+          pathlib.Path('/tmp/request.json').write_text(payload)
+          print('payload_bytes', len(payload))
+          PY
+          job=''
+          for attempt in $(seq 1 30); do
+            code=$(curl -sS --max-time 30 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $OPS_TOKEN" -H 'Content-Type: application/json' --data-binary @/tmp/request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then job=$(jq -er '.job.id // .jobId' /tmp/start.json); break; fi
+            [[ "$code" == 409 ]] || { echo "shell admission failed ($code)"; cat /tmp/start.json; exit 1; }
+            sleep 10
+          done
+          test -n "$job"
+          for attempt in $(seq 1 300); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_TOKEN" "$BASE/api/jobs/$job" -o /tmp/status.json
+            state=$(jq -r '.job.status' /tmp/status.json)
+            [[ "$state" == ok || "$state" == failed ]] && break
+            sleep 5
+          done
+          jq -r '.job.log // ""' /tmp/status.json | tail -n 100 | sed -E 's#[A-Za-z0-9_./+=-]{28,}#[redacted]#g' || true
+          line=$(jq -r '.job.log // ""' /tmp/status.json | grep '^HOME_PD_REELS=' | tail -1 | sed 's/^HOME_PD_REELS=//' || true)
+          echo "$line" | jq '{ok,count,results}' || echo "$line"
+          [[ "$(jq -r '.job.status' /tmp/status.json)" == ok ]]
+      - name: Require at least one Speakeasy path ok
+        shell: bash
+        run: |
+          set -euo pipefail
+          # FB Story step is required; pulse/continue/reels may no-op when inventory empty.
+          [[ "${{ steps.fbstory.outcome }}" == "success" ]]

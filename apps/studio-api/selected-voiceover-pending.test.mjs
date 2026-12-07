@@ -183,3 +183,14 @@ test("#4090 stale retry outcome cannot overwrite another cron result",async()=>{
  const result=await runSelectedVoPending({}, {rest,shape:()=>idea,authorize:async()=>authorization,execute:async()=>{throw Object.assign(Error("unavailable"),{status:503});}});
  assert.equal(result.status,"changed");assert.equal(writes,0);
 });
+
+test("#4273 explicit saved photo wait and durable intent are committed atomically",async()=>{
+ const row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",status:"Generated",payload:{Studio_Photo_Wait_Status:"Waiting",Production_Config_Notes:"preserve"},updated_at:intent.queued_at,production_mode:null,production_source:null};
+ let calls=0;
+ const rest=async(env,path,opts)=>{calls++;assert.match(path,/updated_at=eq/);assert.equal(opts.body.payload.Studio_Photo_Wait_Status,"Not Needed");assert.equal(opts.body.payload.Production_Config_Notes,"preserve");return [{...row,...opts.body}];};
+ const result=await writeSelectedVoIntent({},rest,row,intent,{releasePhotoWait:true});
+ assert.equal(result.payload[SELECTED_VO_PENDING].id,intent.id);assert.equal(result.status,"Generated");assert.equal(calls,1);
+ await assert.rejects(()=>writeSelectedVoIntent({},rest,{...row,payload:{...row.payload,[SELECTED_VO_PENDING]:intent}},intent,{releasePhotoWait:true}),/Photo wait changed/);
+ assert.equal(calls,1);
+ await assert.rejects(()=>writeSelectedVoIntent({},async()=>[{...row,payload:{...row.payload,[SELECTED_VO_PENDING]:intent}}],row,intent,{releasePhotoWait:true}),/changed while saving/);
+});

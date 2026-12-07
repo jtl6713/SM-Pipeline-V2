@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   buildIdeaLibraryKeys,
+  exploreIdeaNeedsApproval,
   photoMatchSkippableOverlayReview,
   ideaAutoListenContentType,
   ideaLibraryFilterKeys,
@@ -691,4 +692,16 @@ test("photo matcher skips only explicit per-asset third-party overlay holds", ()
   assert.equal(photoMatchSkippableOverlayReview({ status: 503, message: "Asset held for third-party overlay review" }), false);
   assert.equal(photoMatchSkippableOverlayReview({ status: 422, message: "Watermark runner unreachable" }), false);
   assert.equal(photoMatchSkippableOverlayReview(null), false);
+});
+
+
+test("Explore sourcing does not impose intermediate approval on canonical automatic ordinary Ideas", () => {
+  const explore = { sourcingMode: "Explore", candidateStatus: "Generated" };
+  assert.equal(exploreIdeaNeedsApproval({ ...explore, productionMode: "automatic", productionSource: "idea" }), false);
+  assert.equal(exploreIdeaNeedsApproval({ ...explore, productionMode: "manual", productionSource: "idea" }), true);
+  assert.equal(exploreIdeaNeedsApproval(explore), true);
+  assert.equal(exploreIdeaNeedsApproval({ ...explore, productionMode: "automatic" }), true);
+  assert.equal(exploreIdeaNeedsApproval({ ...explore, productionMode: "automatic", productionSource: "script_a_short" }), true);
+  assert.equal(exploreIdeaNeedsApproval({ ...explore, candidateStatus: "Approved" }), false);
+  assert.equal(exploreIdeaNeedsApproval({ sourcingMode: "Balanced", candidateStatus: "Generated" }), false);
 });

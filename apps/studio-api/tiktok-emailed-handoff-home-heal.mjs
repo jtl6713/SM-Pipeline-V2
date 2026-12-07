@@ -13,7 +13,10 @@
  * Schedule-only / provider-free: stamp the typed handoff status when needed,
  * dirty the Home ledger for those record IDs, never publish or fabricate receipts.
  */
-import { TIKTOK_EMAILED_DRAFT_STATUSES } from "./tiktok-emailed-handoff.mjs";
+import {
+  normalizeTikTokDraftStatus,
+  TIKTOK_EMAILED_DRAFT_STATUSES,
+} from "./tiktok-emailed-handoff.mjs";
 import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 
 export const TIKTOK_HANDOFF_HOME_HEAL_RECEIPT = "Studio_TikTok_Handoff_Home_Heal_v1";
@@ -21,9 +24,15 @@ export const TIKTOK_HANDOFF_HOME_PAST_DUE_IDS = Object.freeze([
   "recy41joHL5enUn3H", // LA 6305
   "recT4W9doHsBnKJaq", // Miami 7245
   "recHPhtzbEP1GXHYR", // NYC 7731
+  "reczA3N29efE1nfyt", // Miami 7227 — emailed handoff mojibake dash
+  "recs8l0MvYBsEhmn8", // NYC 7590 — emailed handoff mojibake dash
 ]);
 
 const DELIVERED = TIKTOK_EMAILED_DRAFT_STATUSES[0];
+const DELIVERED_ASCII = normalizeTikTokDraftStatus(DELIVERED);
+const DELIVERED_KEYS = Object.freeze(
+  TIKTOK_EMAILED_DRAFT_STATUSES.map((status) => normalizeTikTokDraftStatus(status)),
+);
 
 function bagOf(row) {
   const bag = row?.error_messages;
@@ -42,6 +51,10 @@ function typedStatus(row) {
   return String(row?.tiktok_draft_status || "").trim();
 }
 
+function handoffStatus(status) {
+  return DELIVERED_KEYS.includes(normalizeTikTokDraftStatus(status));
+}
+
 /** True when an overdue TikTok has durable inbox email proof but is not yet a Home handoff. */
 export function tiktokHandoffHomeHealCandidate(row, nowMs = Date.now()) {
   if (!row || row.platform !== "TikTok") return false;
@@ -53,7 +66,7 @@ export function tiktokHandoffHomeHealCandidate(row, nowMs = Date.now()) {
   if (!Number.isFinite(due) || due > nowMs) return false;
   if (!emailOf(row) || !draftIdOf(row)) return false;
   const status = typedStatus(row);
-  if (TIKTOK_EMAILED_DRAFT_STATUSES.includes(status)) {
+  if (handoffStatus(status)) {
     // Already stamped — still dirty the Home ledger so Past Due drops.
     return true;
   }
@@ -65,7 +78,7 @@ export function tiktokHandoffHomeHealPatch(row, nowMs = Date.now()) {
   const bag = bagOf(row);
   const email = emailOf(row);
   const status = typedStatus(row);
-  const needsStamp = !TIKTOK_EMAILED_DRAFT_STATUSES.includes(status);
+  const needsStamp = !handoffStatus(status);
   const nextBag = {
     ...bag,
     TikTok_Draft_Email_Sent_At: email,
@@ -113,7 +126,8 @@ async function loadHandoffRows(env, { due, select, limit, allow }) {
       + "&error_messages->>TikTok_Draft_Email_Sent_At=not.is.null"
       + "&error_messages->>TikTok_Draft_Publish_ID=not.is.null"
       + "&or=(tiktok_draft_status.is.null,tiktok_draft_status.eq.,"
-      + "tiktok_draft_status.eq." + encodeURIComponent(DELIVERED) + ")"
+      + "tiktok_draft_status.eq." + encodeURIComponent(DELIVERED) + ","
+      + "tiktok_draft_status.eq." + encodeURIComponent(DELIVERED_ASCII) + ")"
       + "&select=" + select
       + "&order=scheduled_post_date.asc&limit=" + open);
     if (!Array.isArray(discovered)) throw new Error("tiktok_handoff_home_heal_discovery_unavailable");

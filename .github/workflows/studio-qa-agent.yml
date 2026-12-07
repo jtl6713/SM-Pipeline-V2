@@ -1,0 +1,77 @@
+name: Studio Quality Agent evidence
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/qa-test-center/agent-requests/*.json'
+  workflow_dispatch:
+    inputs:
+      manifest:
+        description: 'Exact reviewed QA request filename (including .json)'
+        required: true
+        type: string
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: studio-qa-agent-production
+  cancel-in-progress: false
+jobs:
+  record:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BRIDGE: chicagoshining-studio-qa-agent
+      MANIFEST_INPUT: ${{ inputs.manifest || '' }}
+      BEFORE: ${{ github.event.before || '' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve one reviewed immutable evidence manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            mapfile -t files < <(git diff --name-status "$BEFORE" "$GITHUB_SHA" -- docs/qa-test-center/agent-requests/)
+            [[ ${#files[@]} -eq 1 && "${files[0]}" == $'A\t'* ]]
+            manifest="${files[0]#*$'\t'}"
+          else
+            [[ "$MANIFEST_INPUT" =~ ^[a-z0-9][a-z0-9-]{2,79}\.json$ ]]
+            manifest="docs/qa-test-center/agent-requests/$MANIFEST_INPUT"
+          fi
+          [[ "$manifest" =~ ^docs/qa-test-center/agent-requests/[a-z0-9][a-z0-9-]{2,79}\.json$ && -f "$manifest" && ! -L "$manifest" ]]
+          python -c 'import sys; from scripts.studio_qa_agent import load_manifest; load_manifest(sys.argv[1])' "$manifest"
+          printf 'QA_MANIFEST=%s\n' "$manifest" >> "$GITHUB_ENV"
+      - name: Open ephemeral service-binding transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          nonce=$(openssl rand -hex 32)
+          echo "::add-mask::$nonce"
+          printf 'QA_TRANSPORT_NONCE=%s\n' "$nonce" >> "$GITHUB_ENV"
+          jq -n --arg nonce "$nonce" '{main_module:"worker.js",compatibility_date:"2026-08-02",bindings:[{type:"service",name:"STUDIO_API",service:"chicagoshining-studio-api"},{type:"secret_text",name:"QA_TRANSPORT_NONCE",text:$nonce}]}' >/tmp/qa-metadata.json
+          curl -fsS -X PUT "$API/workers/scripts/$BRIDGE/content" -H "$AUTH" -F 'metadata=@/tmp/qa-metadata.json;type=application/json' -F 'worker.js=@scripts/studio-qa-agent-bridge.mjs;type=application/javascript+module;filename=worker.js' | jq -e '.success==true' >/dev/null
+          curl -fsS -X POST "$API/workers/scripts/$BRIDGE/subdomain" -H "$AUTH" -H 'Content-Type: application/json' --data '{"enabled":true,"previews_enabled":false}' | jq -e '.success==true' >/dev/null
+          subdomain=$(curl -fsS "$API/workers/subdomain" -H "$AUTH" | jq -er '.result.subdomain')
+          [[ "$subdomain" =~ ^[a-z0-9-]+$ ]]
+          printf 'QA_BRIDGE_ORIGIN=https://%s.%s.workers.dev\n' "$BRIDGE" "$subdomain" >> "$GITHUB_ENV"
+      - name: Record and independently read back QA results
+        shell: bash
+        run: python scripts/studio_qa_agent.py "$QA_MANIFEST"
+      - name: Remove ephemeral transport
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          code=$(curl -sS -o /tmp/qa-delete.json -w '%{http_code}' -X DELETE "$API/workers/scripts/$BRIDGE" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
+          if [[ "$code" == 404 ]]; then exit 0; fi
+          [[ "$code" == 200 ]]
+          jq -e '.success==true' /tmp/qa-delete.json >/dev/null

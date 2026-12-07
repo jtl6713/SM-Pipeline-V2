@@ -5,12 +5,16 @@ import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
-import { supabaseRest, listSupabaseContentPlatformOutputs } from "./supabase-pipeline-reads.mjs";
+import { supabaseRest, listSupabaseContentPlatformOutputs, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
+import { stageFinishedVideoGroupMember, finishedVideoStageReceipt } from "./az-finished-staging.mjs";
+import { finishedReservationRecoveryError, recoverFinishedVideoReservation } from "./az-finished-reservation-recovery.mjs";
+import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
-import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
+import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch, scanCandidateMediaWatches } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
-import { windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
+import { runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
+import { windowsOutageState, windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
 import { newIdeaProductionCapture } from "./production-mode-capture.mjs";
 import { dedicatedVibeIntakeEnabled, verifiedVibeRequest, vibeRequestOperationAllowed } from "./vibe-dedicated-intake.mjs";
 import { vibeIdeaIntakeIdentity } from "./vibe-idea-idempotency.mjs";
@@ -3017,6 +3021,8 @@ export function selectedVisualClips(record) {
   // #4038: NYC 10906/10918 Past Due carousels stamp Selected_Clip_N_URL without
   // Selected_Assets_JSON. AP0C "no C9 final slides" needs those URLs to seed
   // Carousel Slides before the Graph package can build.
+  // Desk heal must also project typed selected_assets into Selected_Assets_JSON
+  // (NYC 10904: bag Clip_N stops at 3 while typed lettered set has 4).
   const clips = [];
   for (let i = 1; i <= 20; i += 1) {
     const url = String(f(record, `Selected_Clip_${i}_URL`) || f(record, `Clip_${i}_URL`) || "").trim();
@@ -4388,6 +4394,24 @@ export function cleanIdeaCreatePayload(payload) {
 }
 /*__STUDIO_WORKER_END:cleanIdeaCreatePayload__*/
 
+// Exact first discovery shares the scheduler lease; a committed enable/create
+// remains successful when capacity or the canonical circuit defers discovery.
+async function initialCandidateWatchScan(env, ideaId, profileId) {
+  const healthy=()=>!windowsOutageState().active && !windowsOutageProductionPaused()
+    && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
+    && studioSupabaseConfigured(env) && !supabaseCircuitOpen()
+    && env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED!=="true";
+  if (!env.STUDIO_MEDIA || !healthy()) return {status:"deferred"};
+  try {
+    return await runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
+      rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
+      initialIdeaId:ideaId,initialProfileId:profileId,limit:1,healthy,
+    }),{healthy});
+  } catch {
+    return {status:"deferred"};
+  }
+}
+
 export async function createIdea(request, env, authorization, ctx = null) {
   let payload;
   try {
@@ -4531,12 +4555,9 @@ export async function createIdea(request, env, authorization, ctx = null) {
     : await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, "", {
         method: "POST", body: JSON.stringify({ fields, typecast: false }),
       });
-  // Start the suggestion-only watch immediately for a newly enabled Idea.
-  // Never convert a committed creation into a failure if discovery is unavailable.
-  if (ctx?.waitUntil && candidateWatchState(created.fields).enabled) {
-    ctx.waitUntil(setCandidateMediaWatch(env,{ideaId:created.id,profileId:profile.id,enabled:true},{
-      rank: idea => rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
-    }).catch(error=>console.warn("New Idea candidate watch initial scan deferred",created.id,error?.name||"Error")));
+  // New ordinary candidate watches get an exact initial suggestion scan.
+  if (ctx?.waitUntil && candidateWatchState(created.fields).enabled && candidatePhotoWatchEligible(created.fields)) {
+    ctx.waitUntil(initialCandidateWatchScan(env,created.id,profile.id));
   }
   // Never convert a successful Idea create into a 500 merely because image
   // matching fails. Cron's Waiting scan owns bounded retries.
@@ -4676,10 +4697,14 @@ export async function updateIdea(request, env, url, authorization) {
     const profileId = String(payload.content_profile_id || "");
     const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
     if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
-    const saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch}, {
-      rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}),
-    });
-    return respond(request, env, {ok: true, candidate_media_only: true, record: mapIdea(saved)});
+    let saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch});
+    let initialScanStatus = "not_requested";
+    if (payload.candidate_media_watch === true && !candidateWatchState(saved.fields).last_scan_at) {
+      const initial = await initialCandidateWatchScan(env,recordId,profileId);
+      if (initial.result?.record) saved=initial.result.record;
+      initialScanStatus = initial.result?.scanned ? (initial.result.errors?"error":"scanned") : "deferred";
+    }
+    return respond(request, env, {ok: true, candidate_media_only: true, initial_scan_status:initialScanStatus, record: mapIdea(saved)});
   }
   if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_selection")) {
     const profileId = String(payload.content_profile_id || "");
@@ -4731,6 +4756,18 @@ export async function updateIdea(request, env, url, authorization) {
     );
   } catch (error) {
     throw new HttpError(400, error instanceof Error ? error.message : "Invalid production options");
+  }
+  // Candidate settings are not a media-selection operation. Never clear
+  // matched links or restart acquisition merely because the form saved its
+  // image-mode defaults. The scoped candidate media action owns replacement.
+  if (candidateMediaEligible(record.fields) &&
+      !Object.hasOwn(payload, "library_asset_ids") &&
+      !arrayOrEmpty(f(record, "Production Requests")).length &&
+      (f(record, "Studio_Candidate_Manual_Selection") === true ||
+       arrayOrEmpty(f(record, "Studio_Matched_Media_Assets")).length)) {
+    delete productionFields.Studio_Matched_Media_Assets;
+    delete productionFields.Studio_Photo_Match_JSON;
+    delete productionFields.Studio_Photo_Wait_Status;
   }
   const vibeCut = isVibeCutNotes(f(record, "Idea_Summary"))
     || String(payload?.input_kind || "").trim() === "vibe-cut";
@@ -8114,16 +8151,19 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
 }
 /*__STUDIO_WORKER_END:getIdeaLibrarySuggestions__*/
 
-export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId) {
+export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId,adminProfileId=null) {
   if (!ownerMayOverride(authorization)) throw new HttpError(403,"Owner permission required");
   if (!studioSupabaseConfigured(env) || studioWriteSource(env)!=="supabase" || studioPhase6WriteSource(env)!=="supabase")
     throw new HttpError(503,"Existing photo override requires canonical Supabase storage");
-  const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
-  const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
-  const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
-  if (!idea || idea.id!==ideaId || !profileId ||
-      firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
-    throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  let profileId=adminProfileId;
+  if(!adminProfileId){
+    const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
+    const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+    profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+    if (!idea || idea.id!==ideaId || !profileId ||
+        firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
+      throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  }
   const profile=await resolveWorkingContentProfile(env,authorization,profileId);
   if(!profile || profile.id!==profileId)throw new HttpError(403,"Asset profile unavailable");
   const loadOriginal=async row=>{
@@ -11584,9 +11624,10 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   if (!studioIsAzFinishedVideo(requestRecord)) return { skipped: "not_az" };
   const publishMode = finishedPublishMode(studioRequestNotesText(requestRecord));
   if (publishMode === "approval") return { waiting: "manual_approval", production_request_id: requestId };
+  if (publishMode === "invalid") return { waiting: "publishing_intent_unverified", production_request_id: requestId };
   const markGroupReleased = async () => {
     // This durable receipt drives Home upload progress without polling all
-    // Platform Outputs every four seconds. Only write after Airtable group release.
+    // Platform Outputs every four seconds. Only write after canonical Supabase group release.
     const current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
     const notes = String(f(current, "Production_Notes") || "");
     if (/az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes)) return;
@@ -11616,7 +11657,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   // Publish Now must never use the broad content-item fallback, which can see
   // unrelated or disabled siblings. Require exact enabled PRO -> PO links.
   let outputs;
-  if (publishMode === "immediate") {
+  if (publishMode === "immediate" || publishMode === "mae") {
     const proRows = (await outputRowsForProductionRequest(env, requestId, { includeInactive: true }))
       .filter((row) => Boolean(f(row, "Enabled")));
     const horizontal = isHorizontalFinishedAspect(studioRequestNotesText(requestRecord));
@@ -11675,12 +11716,84 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
   const verifiedPublished = row => String(f(row, "Output_Status") || "").trim() === "Published"
     && String(f(row, "Publish_Status") || "").trim() === "Published"
     && Number.isFinite(Date.parse(String(f(row, "Published_At") || "")))
-    && Boolean(String(f(row, "Platform_Post_URL") || "").trim());
+    && Boolean(String(f(row, "Platform_Post_URL") || f(row, "Platform_Post_ID") || "").trim());
+  if (publishMode === "mae") {
+    // The exact enabled family and reciprocal links were checked above. Use
+    // only the existing atomic scheduler; never fall through to legacy AZ.
+    const source = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
+    const master = item4NormalizeFinishedPlayUrl(source && item4FinishedMasterPlayUrl(source, requestRecord));
+    if (!item4UrlIsPublicPublishCdn(master) || outputs.some(row =>
+      !item4FinishedPlayUrlEquivalent(f(row, "Final_File_URL"), master)
+      || !item4FinishedPlayUrlEquivalent(f(row, "Publish_Asset_URL"), master)
+      || String(f(row, "Composition_ID") || "").trim()
+      || String(f(row, "Remotion_Job_ID") || "").trim()))
+      return { waiting: "mae_preflight", reason: "shared_original_master_not_verified" };
+    const provenance = "Finished Video MAE authorization " + requestId;
+    const booked = row => !f(row, "Do_Not_Publish")
+      && String(f(row, "Review_Status") || "") === "Approved"
+      && String(f(row, "Output_Status") || "") === "Approved for Publishing"
+      && f(row, "Auto_Publish_Enabled") === true
+      && String(f(row, "Publish_Method") || "") === "Automated"
+      && String(f(row, "Review_Notes") || "").includes(provenance)
+      && Number.isFinite(Date.parse(String(f(row, "Scheduled_Post_Date") || f(row, "Studio_Scheduled_At") || f(row, "YouTube_Scheduled_Publish_At") || "")))
+      && ["Ready to Schedule","Ready to Publish","Publishing"].includes(String(f(row, "Publish_Status") || ""));
+    const complete = row => verifiedPublished(row) || booked(row);
+    const pending = outputs.filter(row => !complete(row));
+    const family = finishedPublishPreflight(outputs.map(row => ({
+      platform: f(row, "Platform"), output_type: studioOutputTypeLabel(row),
+      ready: complete(row) || (!item4PlatformOutputHasPublishedIdentity(row)
+        && !azOutputQueueBlockers(row).length && studioOutputReadyForPublishApproval(row)),
+    })), { notes: studioRequestNotesText(requestRecord) });
+    if (!family.ok) {
+      const metadataMissing = pending.some(row => azOutputQueueBlockers(row).some(reason => ["caption","cover"].includes(reason)));
+      if (metadataMissing && !family.missing.length && !family.duplicates.length && !family.unsupported.length
+          && !pending.some(row => Boolean(f(row, "Do_Not_Publish")))) {
+        try { await enqueueStudioProductionJob(env, requestId, { resume: true }); } catch {}
+      }
+      return { waiting: "mae_preflight", reason: "destination_not_ready", metadata_missing: metadataMissing, blocked: family.blocked, missing: family.missing };
+    }
+    if (!pending.length) {
+      const latest = await finishedVideoCanonicalRead(env, "Production Requests", requestId);
+      if (latest?.id !== requestId) return { waiting:"mae_preflight",reason:"canonical_request_readback_unverified" };
+      const notes = String(f(latest, "Production_Notes") || "");
+      if (finishedPublishMode(notes) !== "mae") return { waiting: "publishing_intent_unverified" };
+      if (!/az-mae-scheduled=\d{4}-\d{2}-\d{2}T/.test(notes)) {
+        const marker = "\n\naz-mae-scheduled=" + new Date().toISOString();
+        await item4UpdateRequestState(env, requestId, { Production_Notes: notes.slice(0, 10000-marker.length)+marker });
+      }
+      return { ok:true, skipped:"already_queued", scheduled_count:outputs.length };
+    }
+    const row = pending.sort((a,b) => Number(studioAzIsStory(studioOutputTypeLabel(a))) - Number(studioAzIsStory(studioOutputTypeLabel(b))))[0];
+    const profile = await item4ProductionProfileRecord(env, requestRecord);
+    if (!profile?.id || outputs.some(output => {
+      const owner = arrayOrEmpty(f(output,"Content_Profile"));
+      return owner.length !== 1 || owner[0] !== profile.id;
+    })) return { waiting:"mae_preflight",reason:"profile_unverified" };
+    try {
+      await approveOutputRecordForPublishing(env,row,provenance,new Date().toISOString(),{},
+        { profile, recheckBestSlot:true, requireFutureSchedule:true, siblingRows:outputs });
+    } catch (error) {
+      if (!finishedReservationRecoveryError(error)) throw error;
+      const recovery = await recoverFinishedVideoReservation(env,{profileId:profile.id,platform:f(row,"Platform"),error});
+      return { waiting:"schedule_reservation_recovery",reason:recovery.status,output_id:row.id };
+    }
+    const saved = await finishedVideoCanonicalRead(env, "Platform Outputs", row.id);
+    if (saved?.id !== row.id || !complete(saved)) return { waiting:"mae_preflight",reason:"schedule_readback_unverified",output_id:row.id };
+    return { ok:true, waiting:"mae_schedule",scheduled_count:outputs.length-pending.length+1,remaining:pending.length-1 };
+  }
+  // Staging is a durable pre-release receipt, not a scheduled approval.
+  // Its exact request identity prevents a prior review cycle or another
+  // request's approval from authorizing a new upload.
+  const isStaged = row => finishedVideoStageReceipt(f(row, "Review_Notes"), requestId)
+    && String(f(row, "Output_Status") || "").trim() === "Ready for Review"
+    && f(row, "Auto_Publish_Enabled") === false
+    && !String(f(row, "Scheduled_Post_Date") || f(row, "Studio_Scheduled_At") || f(row, "YouTube_Scheduled_Publish_At") || "").trim()
+    && !azOutputQueueBlockers(row).length
+    && studioOutputReadyForPublishApproval(row);
   let releasable = outputs;
   if (publishMode === "immediate") {
     releasable = outputs.filter(row => !verifiedPublished(row));
-    // Only the fully approved, batch-released group may reach the publisher.
-    // A partial release is quarantined for review rather than releasing peers.
+    // Unexplained arms fail closed; only an attributable prior release may resume.
     const committed = (row) => String(f(row, "Review_Status") || "").trim() === "Approved"
       && ["Approved for Publishing", "Published"].includes(String(f(row, "Output_Status") || "").trim());
     const source = item4AssetManifest(requestRecord).find(item4LooksLikeVideoAsset);
@@ -11695,18 +11808,38 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       || String(f(row, "Remotion_Job_ID") || "").trim())) {
       return { waiting: "publish_now_preflight", reason: "shared_original_master_not_verified", production_request_id: requestId };
     }
-    // A provider identity without a verified terminal receipt is not safe to replay.
-    if (releasable.some(row => item4PlatformOutputHasPublishedIdentity(row)
-        || String(f(row, "Publish_Status") || "").trim() === "Publishing")) {
+    // A previously armed exact sibling is owned by its existing publisher.
+    // A partial release must not strand all other siblings indefinitely, nor
+    // reset or re-arm a provider attempt. Only the exact group's own durable
+    // approval provenance is accepted for partial continuation.
+    const armed = releasable.filter(row => f(row, "Auto_Publish_Enabled") === true);
+    if (armed.some(row => !committed(row))) return { waiting: "publish_now_preflight",
+      reason: "partial_group_release", production_request_id: requestId, armed_count: armed.length };
+    const ownedArmed = row => {
+      const notes = String(f(row, "Review_Notes") || "");
+      const status = String(f(row, "Publish_Status") || "").trim();
+      return !f(row, "Do_Not_Publish") && !/failed|error|cancel/i.test(status)
+        && /az-publish-mode=immediate/i.test(String(f(row, "Output_Notes") || ""))
+        && (finishedVideoStageReceipt(notes, requestId)
+          || (notes.includes("all-outputs Publish Now") && notes.includes("Studio Pipeline approved for publishing at")));
+    };
+    if (releasable.some(row => (!armed.includes(row) || !ownedArmed(row)) && (item4PlatformOutputHasPublishedIdentity(row)
+        || String(f(row, "Publish_Status") || "").trim() === "Publishing"))) {
       return { waiting: "publish_now_preflight", reason: "provider_identity_requires_reconciliation", production_request_id: requestId };
     }
-    const armedCount = releasable.filter((row) => committed(row) && f(row, "Auto_Publish_Enabled") === true).length;
+    if (armed.length && armed.length !== releasable.length && armed.some(row => !ownedArmed(row))) {
+      return { waiting: "publish_now_preflight", reason: "partial_group_release",
+        production_request_id: requestId, armed_count: armed.length, expected: releasable.length, cover, finals };
+    }
+    // Preserve prior complete-release recovery; for partial groups require the
+    // exact owned receipt above and never write the already armed member.
+    const armedCount = armed.length;
     if (armedCount === releasable.length) {
+      if (armed.some(row => f(row, "Do_Not_Publish"))) return { waiting: "publish_now_preflight", reason: "armed_output_held" };
       await markGroupReleased();
       return { skipped: "already_queued", count: outputs.length, verified_published: outputs.length - releasable.length, cover, finals };
     }
-    if (armedCount > 0) return { waiting: "publish_now_preflight", reason: "partial_group_release",
-      production_request_id: requestId, armed_count: armedCount, expected: releasable.length, cover, finals };
+    const ownedArmedIds = new Set(armed.map(row => row.id));
     const family = finishedPublishPreflight(outputs.map((row) => {
       const review = String(f(row, "Review_Status") || "").trim();
       const status = String(f(row, "Output_Status") || "").trim();
@@ -11716,7 +11849,8 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       return {
         platform: f(row, "Platform"),
         output_type: studioOutputTypeLabel(row),
-        ready: verifiedPublished(row) || (!azOutputQueueBlockers(row).length && (alreadyCommitted || studioOutputReadyForPublishApproval(row))),
+        ready: verifiedPublished(row) || ownedArmedIds.has(row.id)
+          || (!azOutputQueueBlockers(row).length && (alreadyCommitted || studioOutputReadyForPublishApproval(row))),
       };
     }), { notes: studioRequestNotesText(requestRecord) });
     if (!family.ok) {
@@ -11733,6 +11867,7 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
         missing: family.missing, blocked: family.blocked, duplicates: family.duplicates,
         unsupported: family.unsupported, preparation, metadata_missing: metadataMissing, cover, finals };
     }
+    releasable = releasable.filter(row => !ownedArmedIds.has(row.id));
   }
   const pending = releasable.filter((row) => {
     const review = String(f(row, "Review_Status") || "").trim();
@@ -11740,6 +11875,28 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
     if (review === "Approved" || status === "Approved for Publishing") return false;
     return true;
   });
+  // The exact full family must carry technical staging receipts before
+  // any new due-time reservation. The existing reservation authority below
+  // remains the only owner of actual approval and schedule mutations.
+  if (publishMode === "immediate") {
+    const unstaged = pending.filter(row => !isStaged(row));
+    if (unstaged.length) {
+      const row = unstaged.find(row => studioOutputReadyForPublishApproval(row) && !azOutputQueueBlockers(row).length);
+      if (!row) return { waiting: "publish_now_preflight", reason: "unstaged_output_not_ready" };
+      await stageFinishedVideoGroupMember({
+        requestId, outputId: row.id,
+        read: id => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id),
+        patch: (id, fields) => airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id, {
+          method: "PATCH", body: JSON.stringify({ fields, typecast: true }),
+        }),
+        lock: (id, execute) => withOutputApprovalLock(env.STUDIO_MEDIA, id, execute),
+        ready: output => studioOutputReadyForPublishApproval(output) && !azOutputQueueBlockers(output).length
+          && !item4PlatformOutputHasPublishedIdentity(output),
+      });
+      return { ok: true, waiting: "group_stage", staged_count: 1, remaining_stage: unstaged.length - 1,
+        production_request_id: requestId, cover, finals };
+    }
+  }
   if (!pending.length) {
     if (publishMode !== "immediate") return { skipped: "already_queued", count: outputs.length, cover, finals };
     // All six vertical destinations (or the one horizontal destination) are
@@ -11869,11 +12026,31 @@ export async function azAutoApproveIfReady(env, requestId, options = {}) {
       };
     });
     const immediate = publishMode === "immediate";
-    const updated = await approveOutputRecordForPublishing(env, row,
-      immediate ? "Completed Video — all-outputs Publish Now" : "AZ finished-video auto-queue", stamp, {
-      ...(immediate ? { scheduled_post_date: "immediate", publish_now: true } : (iso ? { scheduled_post_date: iso } : {})),
-      timezone: timeZone,
-    }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false, deferPublishUntilGroupRelease: true } : {}) });
+    let updated;
+    try {
+      updated = await approveOutputRecordForPublishing(env, row,
+        immediate ? "Completed Video — all-outputs Publish Now" : "AZ finished-video auto-queue", stamp, {
+        ...(immediate ? { scheduled_post_date: "immediate", publish_now: true } : (iso ? { scheduled_post_date: iso } : {})),
+        timezone: timeZone,
+      }, { occupiedMs, timeZone, extraSiblings, ...(immediate ? { recheckBestSlot: false, deferPublishUntilGroupRelease: true } : {}) });
+    } catch (error) {
+      // The guarded scheduler never reaches the legacy reservation QA sweep.
+      // Recover only the actual fenced lane owner; never retry approval in the
+      // same tick or fabricate a schedule/approval/provider receipt.
+      if (!immediate || !finishedReservationRecoveryError(error)) throw error;
+      const profileId = occupancyProfile?.id || studioFirstLinkedId(f(row,"Content_Profile"));
+      const recovery = await recoverFinishedVideoReservation(env,{profileId,platform,error});
+      return { waiting:"schedule_reservation_recovery",reason:recovery.status,
+        production_request_id:requestId,output_id:row.id,
+        reservation_error_code:error.code,approved_count:approved.length };
+    }
+    if (immediate) {
+      const staged = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, row.id);
+      if (staged?.id !== row.id || f(staged, "Review_Status") !== "Approved"
+          || f(staged, "Output_Status") !== "Approved for Publishing" || f(staged, "Auto_Publish_Enabled") !== false)
+        return { waiting: "publish_now_preflight", reason: "staged_approval_readback_mismatch",
+          production_request_id: requestId, output_id: row.id };
+    }
     const bookedRaw = String(f(updated, "Scheduled_Post_Date") || iso || "").trim();
     const booked = studioScheduleMs(bookedRaw) ?? Date.parse(bookedRaw);
     if (Number.isFinite(booked) && !isStory) {
@@ -12062,8 +12239,8 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
     const notes = studioRequestNotesText(record);
     if (!["Draft","Ready","Submitted","Promoted"].includes(String(f(record,"Request_Status") || ""))
         || String(f(record,"Test_Run_ID") || "").trim()
-        || !["approval","immediate"].includes(finishedPublishMode(notes))
-        || /az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes))
+        || !["approval","immediate","mae"].includes(finishedPublishMode(notes))
+        || /(?:az-publish-now-released|az-mae-scheduled)=\d{4}-\d{2}-\d{2}T/.test(notes))
       return { skipped: "guarded_request_no_longer_eligible", production_request_id: requestId };
   }
   let auth = authorization;
@@ -12179,7 +12356,7 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
   // all destination identities, metadata, review readiness and provider state.
   // Do not repeat media preparation unless that preflight actually needs it.
   if (phase === "auto" && options.guarded === true && status === "Promoted"
-      && finishedPublishMode(studioRequestNotesText(record)) === "immediate") {
+      && ["immediate","mae"].includes(finishedPublishMode(studioRequestNotesText(record)))) {
     const approval = await azAutoApproveIfReady(env, requestId, {
       skipCover: true, skipFinals: true, approveLimit: 1, canonicalGroupRead: true,
     });
@@ -12233,6 +12410,8 @@ export async function advanceAzFinishedVideo(env, requestId, authorization, ctx 
     });
     if (
       Number(approveFirst?.approved_count || 0) > 0
+      || Number(approveFirst?.staged_count || 0) > 0
+      || Number(approveFirst?.released_count || 0) > 0
       || approveFirst?.skipped === "already_queued"
       || approveFirst?.skipped === "mains_queued"
     ) {
@@ -12362,16 +12541,22 @@ export async function resumeAzFinishedVideoRequests(env, ctx = null, options = {
       return studioIsAzFinishedVideo(row)
         && ["Draft", "Ready", "Submitted", "Promoted"].includes(String(f(row, "Request_Status") || ""))
         && !String(f(row, "Test_Run_ID") || "").trim()
-        && ["immediate", "approval"].includes(finishedPublishMode(notes))
-        && !/az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(notes);
+        && ["immediate", "approval", "mae"].includes(finishedPublishMode(notes))
+        && !/(?:az-publish-now-released|az-mae-scheduled)=\d{4}-\d{2}-\d{2}T/.test(notes);
     });
     // Immediate work is eligible first. Rotate the bounded group across ticks
     // rather than letting one waiting request starve all other uploads.
     const immediate = rows.filter(row => finishedPublishMode(studioRequestNotesText(row)) === "immediate");
-    if (immediate.length) rows = immediate;
+    const mae = rows.filter(row => finishedPublishMode(studioRequestNotesText(row)) === "mae");
+    if (immediate.length && mae.length) {
+      const tick = Number(options.scheduledTime);
+      rows = Math.floor((Number.isFinite(tick) ? tick : 0) / 60000) % 2 ? mae : immediate;
+    } else if (immediate.length) rows = immediate;
+    else if (mae.length) rows = mae;
     if (rows.length) {
       const tick = Number(options.scheduledTime);
-      const index = Number.isFinite(tick) && tick > 0 ? Math.floor(tick / 60000) % rows.length : 0;
+      const index = Number.isFinite(tick) && tick > 0
+        ? Math.floor(tick / (immediate.length && mae.length ? 120000 : 60000)) % rows.length : 0;
       rows = [rows[index]];
     }
   }
@@ -12383,7 +12568,9 @@ export async function resumeAzFinishedVideoRequests(env, ctx = null, options = {
     try {
       results.push(await advanceAzFinishedVideo(env, row.id, auth, ctx, { guarded }));
     } catch (error) {
-      results.push({ id: row.id, error: error instanceof Error ? error.message : String(error) });
+      results.push({ id: row.id, error: error instanceof Error ? error.message : String(error),
+        error_code: /^[a-zA-Z0-9_]{1,80}$/.test(String(error?.code||"")) ? error.code : null,
+        reservation_phase: /^[a-z_]{1,30}$/.test(String(error?.schedule_reservation_phase||"")) ? error.schedule_reservation_phase : null });
     }
   }
   return { resumed: results.length, results };

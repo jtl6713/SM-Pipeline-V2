@@ -369,7 +369,7 @@ def worker_shared_workload_lease():
     action = payload.get("action")
     idea_id = payload.get("idea_id")
     token = payload.get("token")
-    if (action not in {"claim", "claim_selected_vo", "confirm_selected_vo", "renew", "release"}
+    if (action not in {"claim", "claim_selected_vo", "confirm_selected_vo", "claim_selected_photo_fanout", "confirm_selected_photo_fanout", "renew", "release"}
             or not isinstance(idea_id, str)
             or not re.fullmatch(r"rec[A-Za-z0-9]{14}", idea_id)
             or not isinstance(token, str)
@@ -382,8 +382,14 @@ def worker_shared_workload_lease():
         recovery_probe = False
         if action == "claim":
             granted = workload_governor.claim_worker_heavy(idea_id, token)
-        elif action == "claim_selected_vo":
+        elif action in {"claim_selected_vo", "claim_selected_photo_fanout"}:
+            # Same single SQLite probe slot, same cap, Python priority and epoch.
             granted, recovery_probe = workload_governor.claim_selected_vo_heavy(idea_id, token)
+        elif action == "confirm_selected_photo_fanout":
+            from studio_produce.selected_photo_fanout_probe import confirm_fanout_checkpoint
+            epoch = workload_governor.selected_vo_probe_epoch(idea_id, token)
+            granted = (epoch is not None and confirm_fanout_checkpoint(settings, idea_id, token, epoch)
+                       and workload_governor.confirm_selected_vo_probe(idea_id, token, epoch))
         elif action == "confirm_selected_vo":
             epoch = workload_governor.selected_vo_probe_epoch(idea_id, token)
             granted = False

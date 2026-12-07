@@ -4,6 +4,10 @@
  * A confirmed I4 Idea and its single parent Content Item are the authority.
  * Never infer an owner from title, profile, similar assets, or a stale job.
  */
+import { selectedPhotoReviewFanout } from "./selected-photo-fanout-review.mjs";
+import { selectedVoDeliveryIdentity, selectedVoMarkerMatches, selectedVoManifestMatches, exactSelectedVoIds } from "./selected-voiceover-intake.mjs";
+import { windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
+
 const validId = (id) => /^rec[A-Za-z0-9]{14}$/.test(String(id || ""));
 const ids = (xs) => (Array.isArray(xs) ? xs : [])
   .map(x => String(x?.id || x || "").trim()).filter(validId);
@@ -113,4 +117,81 @@ export function verifySubmittedAutonomousOrphan({
     safe: true, reason: "uniquely_confirmed_autonomous_i4",
     parentId, repairLink: requestParents.length === 0, repairParentOwner: owners.length === 0,
   };
+}
+
+/** Guarded production-only recovery: no new request, Idea or parent; no
+ * retired, held, superseded, manual, unversioned or ambiguous ownership.
+ * Input must be fresh canonical typed rows acquired under the shared lease.
+ */
+export function guardedSelectedPhotoRecoveryEligible({ request, idea, parent }) {
+  const bag = request?.publish_status || {};
+  const fields = idea?.payload || {};
+  const job = request?.production_job;
+  const receipt = fields.Studio_Selected_VO_Receipt;
+  const identity = job?.selected_photo_identity;
+  const notes = request?.production_notes;
+  if (!validId(request?.airtable_record_id) || windowsOutageRetiredRequest(request.airtable_record_id)
+      || bag.Active !== true || bag.Test_Run_ID || request.request_status !== "Submitted"
+      || !selectedPhotoReviewFanout(notes, request.request_status)
+      || String(notes).split(/\r?\n/).some(line => /^\[factory-(?:revision-open|producer-revision)/.test(line.trim()))
+      || job?.step !== "stamp" || !job.job_id || job.heal?.recovery_class === "review_required"
+      || job.heal?.selected_photo_escalation || !identity
+      || !idea?.id || request.idea_candidate_id !== idea.id || !idea.content_profile_id
+      || !validId(idea.airtable_record_id) || idea.status !== "Promoted"
+      || idea.production_mode === "manual" || fields.Studio_Production_Mode === "manual"
+      || (idea.production_source && idea.production_source !== "idea")
+      || (fields.Studio_Production_Source && fields.Studio_Production_Source !== "idea")
+      || fields.Studio_Hold_At || fields.Test_Run_ID
+      || !["", "Not Needed"].includes(String(fields.Studio_Photo_Wait_Status || ""))
+      || !parent?.id || !validId(parent.airtable_record_id) || parent.production_request_id !== request.id
+      || parent.content_profile_id !== idea.content_profile_id || parent.content_status === "Archived"
+      || (request.promoted_content_item_id && request.promoted_content_item_id !== parent.id)
+      || fields.Promoted_Content_Record_ID !== parent.airtable_record_id
+      || ids(fields["Content Items"]).length !== 1 || ids(fields["Content Items"])[0] !== parent.airtable_record_id
+      || ids(fields["Production Requests"]).length !== 1 || ids(fields["Production Requests"])[0] !== request.airtable_record_id
+      || ids(parent.extras?.Source_Candidate).length !== 1 || ids(parent.extras?.Source_Candidate)[0] !== idea.airtable_record_id
+      || request.master_asset_status !== "Ready" || request.output_plan_status !== "Ready" || request.variant_status !== "Ready") return false;
+  try {
+    const delivery = selectedVoDeliveryIdentity(fields);
+    const selected = exactSelectedVoIds(fields, receipt?.selected_ids);
+    return Boolean(delivery && delivery.production_request_id === request.airtable_record_id
+      && identity.production_request_id === request.airtable_record_id
+      && identity.selection_revision === delivery.selection_revision
+      && selected.join(",") === receipt.selected_ids.join(",")
+      && Array.isArray(identity.selected_ids) && identity.selected_ids.join(",") === selected.join(",")
+      && String(notes).split(/\r?\n/).filter(line=>line.trim().startsWith("[selected-vo-revision.1]")).length === 1
+      && String(notes).split(/\r?\n/).some(line=>line.trim() === "[selected-vo-revision.1] " + delivery.selection_revision)
+      && selectedVoMarkerMatches(notes, selected)
+      && selectedVoManifestMatches(request.master_assets, selected));
+  } catch (_) { return false; }
+}
+
+/** One fenced, token-bound recovery checkpoint using the existing job CAS.
+ * Do not advance the producer step, attempt, percent or original progress clock.
+ * Fanout requires separate independent Runner confirmation of this receipt. */
+export async function commitGuardedFanoutProbe({request,idea,parent,token,rest,clock=()=>new Date()}) {
+  if (!guardedSelectedPhotoRecoveryEligible({request,idea,parent}) ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(token))
+    throw new Error("Guarded fanout probe identity changed");
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token));
+  const tokenSha256=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+  const proof={schema:"studio.selected-photo.fanout-recovery-probe.1",token_sha256:tokenSha256,
+    idea_id:idea.airtable_record_id,request_id:request.airtable_record_id,parent_id:parent.airtable_record_id,
+    profile_id:idea.content_profile_id,job_id:request.production_job.job_id,
+    selection_revision:request.production_job.selected_photo_identity.selection_revision,
+    confirmed_at:clock().toISOString()};
+  const next={...request.production_job,fanout_recovery_probe:proof};
+  const rows=await rest("rpc/studio_4090_selected_photo_job_cas",{
+    method:"POST",headers:{Prefer:"return=representation"},
+    body:{p_request_id:request.id,p_expected_notes:request.production_notes,
+      p_expected_job:request.production_job,p_expected_idea_id:idea.id,
+      p_expected_profile_id:idea.content_profile_id,p_expected_receipt:idea.payload.Studio_Selected_VO_Receipt,
+      p_next_job:next},
+  });
+  const canonical=value=>Array.isArray(value)?value.map(canonical):
+    value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+  if (!Array.isArray(rows)||rows.length!==1||rows[0].request_id!==request.id||
+      !rows[0].updated_at||JSON.stringify(canonical(rows[0].production_job))!==JSON.stringify(canonical(next)))
+    throw new Error("Guarded fanout probe checkpoint unverified");
+  return proof;
 }

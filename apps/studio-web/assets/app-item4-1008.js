@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1144-finished-upload-4207";
+  const BUILD_ID = "item4-0.6.1162-production-boundary-4273";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -739,6 +739,13 @@
 
   function applyStudioProfile(profile, { reload = false } = {}) {
     if (!profile) return;
+    if (selectedProfileId && selectedProfileId !== profile.id
+        && (azStartingTransport || (azUploadProgress?.intakeActive === true && (ezStarting || item4Uploading || !azUploadProgress.verified)))) {
+      const select = $("studioProfileSelect");
+      if (select) select.value = selectedProfileId;
+      setAzFinishedMessage("Keep the selected profile until the upload has been confirmed.", "error-text");
+      return;
+    }
     if (selectedProfileId !== profile.id) {
       pipelineManualAllProfiles = false;
       pipelineOwnerActionRequestGeneration += 1;
@@ -3689,7 +3696,7 @@
     if ($("promoteCarouselMaxWrap")) $("promoteCarouselMaxWrap").hidden = !range;
     if ($("promotePhotoWaitHint")) $("promotePhotoWaitHint").hidden = !wait.waits;
     const promoteButton = $("promoteIdeaButton");
-    if (promoteButton && !ideaIsPromoted(activeIdea) && !activeIdea?.is_on_hold && !ideaPhotoWaitActive(activeIdea)) {
+    if (promoteButton && !promoteButton.hidden && !ideaIsPromoted(activeIdea) && !activeIdea?.is_on_hold && !ideaPhotoWaitActive(activeIdea)) {
       promoteButton.textContent = wait.waits ? "Listen for photos" : "Promote to production";
     }
     if (wait.image_mode === "Wait for matching photos" && $("promoteCarouselSlideMode")) {
@@ -3904,6 +3911,47 @@
   function candidateMediaUiAllowed(idea) { return idea?.candidate_media_editable === true && !ideaHasProductionRequest(idea); }
   let candidateMediaBusy = false;
   const selectedVoInFlight = new Set();
+  const prepareReviewInFlight = new Set();
+  // One decision for both the Manage display and click. Waiting is an
+  // acquisition state, not a veto on explicitly confirmed saved photos.
+  function prepareReviewState(idea) {
+    const deny = reason => ({route: "", reason});
+    if (!idea?.id || ideaIsPromoted(idea)) return deny("This Idea is no longer available for preparation.");
+    if (idea.is_on_hold) return deny("Release the lifecycle hold before preparing.");
+    if (idea.production_mode === "manual") return deny("Manual Production requires intermediate review in Production.");
+    if (idea.selected_vo_pending?.status === "queued" || selectedVoInFlight.has(idea.id) || prepareReviewInFlight.has(idea.id))
+      return deny("Preparation is already queued or running. Check the existing progress.");
+    if (ideaHasProductionRequest(idea)) return deny("An existing Production request owns this Idea. Check its progress.");
+    if (candidateMediaBusy) return deny("Wait for the selected media save to finish.");
+    const wait = String(idea.photo_wait_status || "").trim();
+    const contentType = $("promoteContentType")?.value || idea.content_type || "";
+    const vo = $("promoteVoiceover")?.value || idea.include_voiceover || "Yes";
+    const ids = automaticSelectedVoIds(idea);
+    const savedPhotoCandidate = automaticSelectedVoCandidate({...idea, photo_wait_status: "Not Needed"});
+    if (savedPhotoCandidate && contentType === "Vertical Short Video" && vo !== "No"
+        && ["", "Not Needed", "Waiting", "Ready"].includes(wait)) {
+      if (ids.length < 2 || ids.length > 10) return deny("Save 2–10 assigned photos before preparing a narrated video.");
+      return {route:"selected-vo", ids, releasePhotoWait:wait === "Waiting" || wait === "Ready"};
+    }
+    if (!ideaCanPromote(idea)) return deny("Photo acquisition is still active. Confirm saved photos for a narrated video, or use the appropriate production workflow.");
+    if (!ideaLibraryIdsFromIdea(idea).length && !ideaLibrarySelected?.size)
+      return deny("Save assigned media before preparing.");
+    return {route:"legacy"};
+  }
+  function syncPrepareReviewControl(idea) {
+    const button = $("prepareIdeaToReviewButton"), hint = $("prepareIdeaToReviewHint");
+    if (!button) return;
+    const state = prepareReviewState(idea);
+    button.hidden = !idea?.id || ideaIsPromoted(idea);
+    button.disabled = !state.route;
+    button.textContent = (selectedVoInFlight.has(idea?.id) || prepareReviewInFlight.has(idea?.id)) ? "Preparing…" : "Prepare to Ready for Review";
+    if (hint) {
+      hint.hidden = button.hidden;
+      hint.textContent = state.reason || (state.route === "selected-vo"
+        ? "Uses all " + state.ids.length + " saved photos in order, writes narration and prepares the outputs for Approval Factory. Nothing publishes."
+        : "Prepares the selected production package for review. Nothing publishes.");
+    }
+  }
   function automaticSelectedVoCandidate(idea) {
     return ordinaryEditorGuardActive && idea?.candidate_media_editable === true &&
       !idea?.is_on_hold && !ideaIsPromoted(idea) && idea?.production_mode !== "manual" &&
@@ -3934,10 +3982,14 @@
     const count = automaticSelectedVoIds(idea).length;
     return automaticSelectedVoCandidate(idea) && idea?.selected_vo_pending?.status !== "queued" && count >= 2 && count <= 10;
   }
-  async function createAutomaticSelectedVo(idea) {
-    const button = $("createIdeaTimelineButton");
-    if (!automaticSelectedVoEligible(idea) || selectedVoInFlight.has(idea.id)) return;
-    const ids = automaticSelectedVoIds(idea);
+  async function createAutomaticSelectedVo(idea, {fromPrepare = false} = {}) {
+    const button = $(fromPrepare ? "prepareIdeaToReviewButton" : "createIdeaTimelineButton");
+    const state = fromPrepare ? prepareReviewState(idea) : null;
+    if (fromPrepare ? state.route !== "selected-vo" : !automaticSelectedVoEligible(idea) || selectedVoInFlight.has(idea.id)) {
+      if (fromPrepare) setManageMessage(state.reason || "Preparation is not available.", "error-text");
+      return;
+    }
+    const ids = fromPrepare ? state.ids : automaticSelectedVoIds(idea);
     if (!window.confirm("Create a narrated video using all " + ids.length + " saved photos? Studio will prepare it automatically for Approval Factory. Nothing publishes.")) return;
     selectedVoInFlight.add(idea.id);
     if (button) { button.disabled = true; button.textContent = "Creating voiceover…"; }
@@ -3945,7 +3997,8 @@
     try {
       const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}/timed-script`, {
         method: "POST",
-        body: JSON.stringify({create_voiceover_timeline: true, automatic_selected_media: true, library_asset_ids: ids}),
+        body: JSON.stringify({create_voiceover_timeline: true, automatic_selected_media: true, library_asset_ids: ids,
+          ...(state?.releasePhotoWait ? {accept_saved_photo_wait: true} : {})}),
         timeoutMs: 150000, retries: 0,
       });
       if (result?.automatic_selected_media !== true || result?.queued !== true ||
@@ -3961,8 +4014,11 @@
       else setIdeasAutonomousMessage(error.message || "Voiceover handoff not confirmed. Reopen Manage before retrying.", "error-text");
     } finally {
       selectedVoInFlight.delete(idea.id);
-      if (button) button.textContent = "Create VO timeline";
-      if (activeIdea?.id === idea.id) syncOrdinaryIdeaModeControls(activeIdea);
+      if (button && !fromPrepare) button.textContent = "Create VO timeline";
+      if (activeIdea?.id === idea.id) {
+        syncOrdinaryIdeaModeControls(activeIdea);
+        if (fromPrepare) syncPrepareReviewControl(activeIdea);
+      }
     }
   }
   function syncOrdinaryIdeaModeControls(idea) {
@@ -4011,6 +4067,25 @@
       const control = $(id);
       if (control) { control.hidden = true; control.disabled = true; }
     }
+  }
+
+  // Readiness is information, not an additional promotion action.
+  // Preserve the explicit Manual Production route when it is actually eligible.
+  function syncIdeaPhotosReadyStatus(idea, hasPhotos) {
+    const ready = !ideaIsPromoted(idea) && !idea?.is_on_hold
+      && String(idea?.photo_wait_status || "").trim() !== "Waiting"
+      && (String(idea?.photo_wait_status || "").trim() === "Ready" || hasPhotos);
+    const status = $("ideaPhotosReadyStatus");
+    const promote = $("promoteIdeaButton");
+    const manualAction = idea?.production_mode === "manual" && ideaCanPromote(idea)
+      && !ideaHasProductionRequest(idea);
+    if (status) status.hidden = !ready;
+    if (promote) {
+      promote.hidden = ready && !manualAction;
+      promote.disabled = promote.hidden || !ideaCanPromote(idea);
+      if (ready && manualAction) promote.textContent = "Promote to production";
+    }
+    return ready;
   }
 
   function updateIdeaDrawer(idea) {
@@ -4160,8 +4235,6 @@
         || String(idea?.photo_wait_status || "") === "Ready";
       openProd.hidden = promoted || !canOpenStoryOrDraft;
     }
-    const prepareBtn = $("prepareIdeaToReviewButton");
-    const prepareHint = $("prepareIdeaToReviewHint");
     const hasPhotos = Boolean(
       (Array.isArray(idea?.matched_media_asset_links) && idea.matched_media_asset_links.length)
       || (Array.isArray(idea?.photo_match?.selected) && idea.photo_match.selected.length)
@@ -4170,12 +4243,8 @@
       || storyFirstAssignedIds(idea).length
       || String(idea?.photo_wait_status || "") === "Ready"
     );
-    const canPrepare = !promoted && !idea?.is_on_hold && promotable && hasPhotos;
-    if (prepareBtn) {
-      prepareBtn.hidden = !canPrepare;
-      prepareBtn.disabled = !canPrepare;
-    }
-    if (prepareHint) prepareHint.hidden = !canPrepare;
+    const photosReady = syncIdeaPhotosReadyStatus(idea, hasPhotos);
+    syncPrepareReviewControl(idea);
 
     if (ideaIsPromoted(idea)) {
       $("promoteIdeaButton").textContent = "Already promoted";
@@ -4188,11 +4257,11 @@
       const max = Number(idea?.carousel_slide_count_max || 0);
       $("promoteIdeaButton").textContent = "Listening for photos";
       setManageMessage(`Listening in the Studio media library. ${min ? `${high} / ${min}` : `${high}`} high-confidence matches so far. Automatic matching runs every 5 minutes; use Find images now for an immediate scan. Studio will use up to ${max || "?"} photos, then you can edit the selected assets and set production rules.`, "");
-    } else if (String(idea?.photo_wait_status || "") === "Ready" || hasPhotos) {
-      $("promoteIdeaButton").textContent = "Photos ready";
+    } else if (photosReady) {
       const count = Array.isArray(idea?.matched_media_asset_links) ? idea.matched_media_asset_links.length : (idea?.photo_match?.selected?.length || ideaLibrarySelected?.size || 0);
       setManageMessage(`${count || "Matched"} photo${count === 1 ? "" : "s"} attached. Use Prepare to Ready for Review for one-click plan + frames + produce, or Open Production to edit rules first.`, "success");
     } else if (idea?.status === "Approved") {
+      syncPromotionPanels();
       setManageMessage("This idea is approved but not yet linked to a content item. Use Promote to production to retry.", "");
     } else {
       syncPromotionPanels();
@@ -4293,13 +4362,40 @@
       || draft.summary !== String(idea.summary || "").trim();
   }
 
+  function sameOrderedIdeaMedia(left, right) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+      && left.every((id, index) => id === right[index]);
+  }
+
+  function managedCandidateMediaDirty(idea = activeIdea) {
+    return candidateMediaUiAllowed(idea) && ideaLibraryPickerTouched
+      && !sameOrderedIdeaMedia([...ideaLibrarySelected], idea.library_asset_ids || []);
+  }
+
+  async function commitManagedCandidateSelection(idea, selected) {
+    const profileId = idea.content_profile_links?.[0];
+    if (!profileId || !candidateMediaUiAllowed(idea) || idea.selected_vo_pending?.status === "queued")
+      throw new Error("Media selection is not editable now. No selection was saved.");
+    const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}`, {
+      method: "PATCH", retries: 0,
+      body: JSON.stringify({candidate_media_selection: selected, expected_media_ids: idea.library_asset_ids || [], content_profile_id: profileId}),
+    });
+    if (result?.candidate_media_only !== true || result.record?.id !== idea.id
+        || !sameOrderedIdeaMedia(selected, result.record.library_asset_ids))
+      throw new Error("Media selection save could not be verified. Reopen Manage to check the saved selection.");
+    return result.record;
+  }
+
   async function saveManagedIdeaIdentity({ quiet = false, reloadList = true, forceProduction = false } = {}) {
     const idea = activeIdea;
     if (!idea?.id || !ideaCanModify(idea)) return idea || null;
     flushIdeaManageInputs();
     const identityDirty = managedIdeaDraftDirty(idea);
     const productionDirty = managedIdeaProductionDirty(idea);
-    if (!identityDirty && !productionDirty && !forceProduction) return idea;
+    const selectionDirty = managedCandidateMediaDirty(idea);
+    const selection = selectionDirty ? [...ideaLibrarySelected] : null;
+    if (!identityDirty && !productionDirty && !forceProduction && !selectionDirty) return idea;
+    if (candidateMediaBusy) throw new Error("Media changes are already saving.");
     const draft = managedIdeaDraft();
     if (!draft.title) {
       const error = new Error("Idea title is required.");
@@ -4307,18 +4403,55 @@
       throw error;
     }
     const production = managedIdeaProductionPayload();
-    const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        ...draft,
-        ...production,
-        save_production_config: true,
-      }),
-    });
-    const merged = mergeIdeaProduction(result.record || idea, production);
-    activeIdea = merged;
-    if (reloadList) await Promise.all([loadIdeas(), loadDashboard()]);
-    return merged;
+    const profile = selectedProfileId;
+    if (selectionDirty) { candidateMediaBusy = true; syncIdeaLibraryContinue(); }
+    try {
+      let merged = idea;
+      if (selectionDirty) {
+        // Commit exactly the same scoped request as the picker first. A
+        // settings-validation error or slow dashboard refresh must not mask
+        // a successful media write or prevent it from reaching the server.
+        merged = await commitManagedCandidateSelection(idea, selection);
+        if (selectedProfileId !== profile || activeIdea?.id !== idea.id)
+          throw new Error("Idea changed during save. Reopen Manage to verify.");
+        ideaAssignedAssetLoadSequence += 1;
+        ideaAssignedMediaLoading = false;
+        ideaAssignedMediaMetadata = new Map(ideaLibraryPickerItems.filter(item => selection.includes(item.id)).map(item => [item.id, item]));
+        ideaAssignedDraftAssets = [];
+        activeIdea = merged;
+        renderIdeaMatchedPhotos(merged);
+        refreshIdeaListRow(merged);
+        setManageMessage(`Media saved. ${selection.length} assigned. Saving any other changes…`, "success");
+      }
+      if (identityDirty || productionDirty || (forceProduction && !selectionDirty)) {
+        try {
+          const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}`, {
+            method: "PATCH", retries: 0,
+            body: JSON.stringify({...draft, ...production, save_production_config: true}),
+          });
+          if (!result?.record || result.record.id !== idea.id)
+            throw new Error("Settings save could not be verified.");
+          if (selectionDirty && !sameOrderedIdeaMedia(selection, result.record.library_asset_ids))
+            throw new Error("Settings response does not match the verified media selection.");
+          merged = mergeIdeaProduction(result.record, production);
+        } catch (error) {
+          if (selectionDirty) throw new Error(`Media saved (${selection.length} assigned), but other changes could not be confirmed: ${error.message}`);
+          throw error;
+        }
+      }
+      if (selectedProfileId !== profile || activeIdea?.id !== idea.id)
+        throw new Error("Idea changed during save. Reopen Manage to verify.");
+      if (selectionDirty) {
+        updateIdeaDrawer(merged);
+        refreshIdeaListRow(merged);
+      } else {
+        activeIdea = merged;
+      }
+      if (reloadList) void Promise.allSettled([loadIdeas(), loadDashboard()]);
+      return merged;
+    } finally {
+      if (selectionDirty) { candidateMediaBusy = false; syncIdeaLibraryContinue(); }
+    }
   }
 
   async function openIdeaDrawer(idea, { focusPromote = false } = {}) {
@@ -4355,8 +4488,12 @@
     setTimeout(() => {
       if (focusPromote) {
         $("ideaLibraryPromote")?.setAttribute("open", "");
-        $("promoteIdeaButton")?.focus();
-        $("promoteIdeaButton")?.scrollIntoView({ block: "center", behavior: "smooth" });
+        const prepare = $("prepareIdeaToReviewButton");
+        const promotionTarget = $("promoteIdeaButton")?.hidden
+          ? (prepare && !prepare.hidden && !prepare.disabled ? prepare : $("ideaPhotosReadyStatus"))
+          : $("promoteIdeaButton");
+        promotionTarget?.focus();
+        promotionTarget?.scrollIntoView({ block: "center", behavior: "smooth" });
         return;
       }
       $("editIdeaTitle").focus();
@@ -4365,7 +4502,7 @@
 
   async function closeIdeaDrawer({ save = true, resumePhotoListening = true } = {}) {
     if (ideaDirectUploadBusy || candidateMediaBusy) { setManageMessage("Media changes are still saving. Keep this panel open until confirmation.", ""); return false; }
-    if (save && activeIdea?.id && ideaCanModify(activeIdea) && (managedIdeaDraftDirty() || managedIdeaProductionDirty())) {
+    if (save && activeIdea?.id && ideaCanModify(activeIdea) && (managedIdeaDraftDirty() || managedIdeaProductionDirty() || managedCandidateMediaDirty())) {
       try {
         await saveManagedIdeaIdentity({ quiet: true, reloadList: true });
       } catch (error) {
@@ -4396,11 +4533,12 @@
     return record;
   }
 
-  $("ideaEditForm").addEventListener("submit", async (event) => {
+  async function handleManagedIdeaSave(event) {
     event.preventDefault();
     if (!activeIdea?.id) return;
 
     const button = $("saveIdeaButton");
+    if (button.disabled || candidateMediaBusy) return;
     button.disabled = true;
     button.textContent = "Saving…";
     setManageMessage();
@@ -4422,15 +4560,19 @@
           renderIdeaLibraryPicker();
         }
       }
-      const kept = ideaLibrarySelected.size;
-      setManageMessage(kept ? `Changes saved. ${kept} media item${kept === 1 ? "" : "s"} still selected.` : "Changes saved.", "success");
+      const kept = candidateMediaUiAllowed(record) ? (record.library_asset_ids || []).length : ideaLibrarySelected.size;
+      setManageMessage(candidateMediaUiAllowed(record) ? `Changes saved. ${kept} assigned media item${kept === 1 ? "" : "s"}.` : (kept ? `Changes saved. ${kept} media item${kept === 1 ? "" : "s"} still selected.` : "Changes saved."), "success");
     } catch (e) {
       setManageMessage(e.message, "error-text");
     } finally {
       button.disabled = !ideaCanModify(activeIdea);
       button.textContent = "Save changes";
     }
-  });
+  }
+  // Explicit click avoids native form validation on unrelated hidden
+  // promotion controls suppressing the media-save action entirely.
+  $("saveIdeaButton").addEventListener("click", handleManagedIdeaSave);
+  $("ideaEditForm").addEventListener("submit", handleManagedIdeaSave);
 
   $("holdIdeaButton").addEventListener("click", async () => {
     if (!activeIdea?.id) return;
@@ -4484,7 +4626,8 @@
   });
 
 
-  $("promoteContentType").addEventListener("change", syncPromotionPanels);
+  $("promoteContentType").addEventListener("change", () => { syncPromotionPanels(); if (activeIdea) syncPrepareReviewControl(activeIdea); });
+  $("promoteVoiceover")?.addEventListener("change", () => { if (activeIdea) syncPrepareReviewControl(activeIdea); });
   $("promoteCarouselSlideMode")?.addEventListener("change", syncPromotionPanels);
   $("promoteCarouselImageMode")?.addEventListener("change", syncPromotionPanels);
   ["promoteVoiceover", "promoteVideoDuration"].forEach((id) => {
@@ -4832,7 +4975,17 @@
   });
 
   $("prepareIdeaToReviewButton")?.addEventListener("click", async () => {
-    if (!activeIdea?.id || !ideaCanPromote(activeIdea)) return;
+    const idea = activeIdea;
+    const state = prepareReviewState(idea);
+    if (!state.route) {
+      setManageMessage(state.reason, "error-text");
+      syncPrepareReviewControl(idea);
+      return;
+    }
+    if (state.route === "selected-vo") {
+      await createAutomaticSelectedVo(idea, {fromPrepare: true});
+      return;
+    }
     flushIdeaManageInputs();
     const contentType = $("promoteContentType")?.value || activeIdea.content_type || "";
     const platforms = selectedPromotionPlatforms();
@@ -4846,9 +4999,7 @@
     }
     const libraryIds = ideaLibrarySelected?.size
       ? [...ideaLibrarySelected]
-      : (Array.isArray(activeIdea.matched_media_asset_links)
-        ? activeIdea.matched_media_asset_links.map((row) => row?.id || row).filter(Boolean)
-        : []);
+      : ideaLibraryIdsFromIdea(idea);
     if (!libraryIds.length && String(activeIdea.photo_wait_status || "") !== "Ready") {
       setManageMessage("Attach library photos before Prepare to Ready for Review.", "error-text");
       return;
@@ -4859,14 +5010,13 @@
     );
     if (!confirmed) return;
     const button = $("prepareIdeaToReviewButton");
-    if (button) {
-      button.disabled = true;
-      button.textContent = "Preparing…";
-    }
+    prepareReviewInFlight.add(idea.id);
+    syncPrepareReviewControl(idea);
     setManageMessage("Preparing timeline, frames, and production…", "");
     try {
-      await saveManagedIdeaIdentity({ quiet: true, reloadList: false, forceProduction: true });
-      const result = await api(`/api/ideas/${encodeURIComponent(activeIdea.id)}/prepare-to-review`, {
+      const saved = await saveManagedIdeaIdentity({ quiet: true, reloadList: false, forceProduction: true });
+      if (activeIdea?.id !== idea.id || saved?.id !== idea.id) throw new Error("Idea changed. Reopen Manage before preparing.");
+      const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}/prepare-to-review`, {
         method: "POST",
         body: JSON.stringify({
           content_type: contentType,
@@ -4879,6 +5029,7 @@
           library_asset_ids: libraryIds,
         }),
       });
+      if (activeIdea?.id !== idea.id) return;
       setManageMessage(result.message || "Preparation started. Watch the Operations Queue.", "success");
       await Promise.all([loadIdeas(), loadDashboard(), loadProductionRequests()]);
       showStudioPage("operations");
@@ -4886,15 +5037,13 @@
     } catch (error) {
       setManageMessage(error.message || "Could not prepare this idea for review.", "error-text");
     } finally {
-      if (button) {
-        button.disabled = false;
-        button.textContent = "Prepare to Ready for Review";
-      }
+      prepareReviewInFlight.delete(idea.id);
+      if (activeIdea?.id === idea.id) syncPrepareReviewControl(activeIdea);
     }
   });
 
   $("promoteIdeaButton").addEventListener("click", async () => {
-    if (!activeIdea?.id || !ideaCanPromote(activeIdea)) return;
+    if ($("promoteIdeaButton").hidden || !activeIdea?.id || !ideaCanPromote(activeIdea)) return;
     flushIdeaManageInputs();
 
     const contentType = $("promoteContentType").value;
@@ -5728,7 +5877,7 @@
       ingesting: "Uploading video", saving: "Verifying saved video",
       compressing: "Compressing and validating video", "cover/caption": "Preparing covers, captions and outputs",
       "group-release": "Validating all publishing destinations", queued: "Accepted for publishing — not yet confirmed published",
-      approval: "Awaiting normal approval", scheduled: "Scheduled — not yet published",
+      approval: "Awaiting normal approval", "mae-scheduling": "Scheduling with MAE", scheduled: "Scheduled — not yet published",
       error: "Needs attention", reconnecting: "Reconnecting — last confirmed upload status retained",
       published: "All destinations published", "draft-delivered": "Publishing complete; TikTok draft requires manual action",
       publishing: "Publishing / awaiting destination confirmation",
@@ -5773,10 +5922,10 @@
     const linked = rows.every(row => row.platform_output_exists === true
       || (Array.isArray(row.platform_output_links) && row.platform_output_links.length === 1));
     if (!linked) return "cover/caption";
-    return mode === "immediate" ? "group-release" : "cover/caption";
+    return mode === "immediate" ? "group-release" : mode === "mae" ? "mae-scheduling" : "cover/caption";
   }
 
-  function azDestinationStatus(row) {
+  function azDestinationStatus(row, mode = "approval") {
     if (!row) return "Awaiting output confirmation";
     const state = String(row.studio_state || "").trim();
     const publish = String(row.publish_status || "").trim();
@@ -5784,11 +5933,24 @@
     if (state === "Failed" || publish === "Failed") return "Needs attention";
     if (row.do_not_publish || state === "Skipped") return "Held / skipped";
     if (String(row.platform || "").toLowerCase() === "tiktok" && /draft delivered|manual action/i.test(state + " " + String(row.tiktok_draft_status || ""))) return "TikTok draft / manual action";
-    if (state === "Scheduled") return "Scheduled";
-    if (state === "Ready for Review") return "Awaiting approval";
+    if (state === "Scheduled") return mode !== "mae" || azScheduleStamp(row) ? "Scheduled" : "Awaiting verified schedule";
+    if (state === "Ready for Review") return mode === "mae" ? "Preparing for MAE scheduling" : "Awaiting approval";
     if (state === "Approved" || publish === "Ready to Schedule") return "Approved — awaiting scheduling";
     if (/uploading|publishing|platform processing/i.test(state + " " + publish)) return "Publishing";
     return "Preparing / awaiting confirmation";
+  }
+
+  function azScheduleStamp(row) {
+    const iso = String(row?.scheduled_post_date || row?.studio_scheduled_at || row?.youtube_scheduled_publish_at || row?.scheduled_at || "");
+    return Number.isFinite(Date.parse(iso)) ? iso : "";
+  }
+
+  function azStoredPublishMode(notes) {
+    const values = [...new Set([...String(notes || "").matchAll(/(?:^|[;\n])\s*az-publish-mode=([^;\s.]+)/gi)].map(m => m[1].toLowerCase()))];
+    if (!values.length) return "approval";
+    if (values.length !== 1 || !["approval","immediate","mae"].includes(values[0])) return "invalid";
+    if (values[0] === "mae" && !/(?:^|[;\n])\s*az-mae-authorized=1(?=[;\s.]|$)/i.test(String(notes || ""))) return "invalid";
+    return values[0];
   }
 
   async function pollAzFinishedProgress(generation = azStatusPollGeneration) {
@@ -5810,12 +5972,21 @@
       const parent = result.production_request;
       if (parent?.id !== id || !/origin=az-finished-video|az-auto-queue=1/i.test(String(parent.production_notes || ""))) throw new Error("Finished Video request identity not confirmed");
       const source = azVerifiedUpload(workspace);
-      if (source && source.name === tracking.name && (!source.size_bytes || Number(source.size_bytes) === tracking.size)) {
+      const sourceSize = Number(source?.original_size_bytes || source?.size_bytes || 0);
+      // Exact authorized saved-request navigation can recover the source
+      // identity, but only after the server confirms this request's upload.
+      if (source && tracking.reopened === true && !tracking.name) {
+        tracking.name = String(source.name || "");
+        tracking.size = sourceSize;
+      }
+      if (source && source.name === tracking.name && (!sourceSize || sourceSize === tracking.size)) {
         tracking.verified = true;
         tracking.sent = tracking.size;
       }
       tracking.checkedAt = Date.now();
-      const mode = /az-publish-mode=immediate/i.test(String(parent.production_notes || "")) ? "immediate" : "approval";
+      const mode = azStoredPublishMode(parent.production_notes);
+      if (mode === "invalid" || (tracking.mode && tracking.mode !== mode)) throw new Error("Saved publishing intent is not verified");
+      tracking.mode = mode;
       const released = /az-publish-now-released=\d{4}-\d{2}-\d{2}T/.test(String(parent.production_notes || ""));
       const rows = (Array.isArray(result.records) ? result.records : []).filter(row => row.enabled !== false && row.active !== false);
       let stage = azProgressStage(workspace, rows, mode, released);
@@ -5833,20 +6004,30 @@
               if (data?.output?.id === links[0]) detail = data.output;
             } catch {}
           }
-          statuses.push({ name: [row.platform, row.output_type].filter(Boolean).join(" · "), status: azDestinationStatus(detail) });
+          const status = azDestinationStatus(detail, mode);
+          const iso = status === "Scheduled" ? azScheduleStamp(detail) : "";
+          let dateLabel = "";
+          if (iso) {
+            try { dateLabel = new Intl.DateTimeFormat("en-US", { dateStyle:"medium", timeStyle:"short", timeZone:workingStudioTimeZone() }).format(new Date(iso)); }
+            catch { dateLabel = iso; }
+          }
+          statuses.push({ name: [row.platform, row.output_type].filter(Boolean).join(" · "), status, dateLabel });
         }
       }
       if (!current()) return;
       const states = statuses.map(row => row.status);
-      if (states.length && states.every(s => s === "Published")) stage = "published";
-      else if (states.length && states.every(s => s === "Published" || s === "TikTok draft / manual action")) stage = "draft-delivered";
-      else if (states.includes("Needs attention")) stage = "error";
-      else if (states.length && states.every(s => s === "Scheduled" || s === "Published")) stage = "scheduled";
+      const expected = /source-aspect=horizontal/i.test(String(parent.production_notes || "")) ? 1 : 6;
+      const links = rows.flatMap(row=>Array.isArray(row.platform_output_links) && row.platform_output_links.length===1 ? row.platform_output_links : []);
+      const completeFamily = rows.length===expected && links.length===expected && new Set(links).size===expected && states.length===expected;
+      if (completeFamily && states.every(s => s === "Published")) stage = "published";
+      else if (completeFamily && states.every(s => s === "Published" || s === "TikTok draft / manual action")) stage = "draft-delivered";
+      else if (states.includes("Needs attention") || states.includes("Held / skipped")) stage = "error";
+      else if (mode !== "immediate" && completeFamily && states.every(s => s === "Scheduled" || s === "Published")) stage = "scheduled";
       else if (states.includes("Publishing") || states.includes("Published") || states.includes("TikTok draft / manual action")) stage = "publishing";
       else if (mode === "approval" && states.length && states.every(s => s === "Awaiting approval")) stage = "approval";
       $("azFinishedDestinations").replaceChildren(...statuses.map(row => {
         const line = document.createElement("li");
-        line.textContent = row.name + " — " + row.status;
+        line.textContent = row.name + " — " + row.status + (row.dateLabel ? " · " + row.dateLabel : "");
         return line;
       }));
       rememberAzProgressRequest(id);
@@ -5858,6 +6039,8 @@
       } else if (stage === "compressing") setAzFinishedMessage(item4CompressionProgressLabel(workspace));
       else if (stage === "approval") setAzFinishedMessage("Ready for normal Approval. Review in Pipeline; MAE schedules after approval. " + note, "success");
       else if (stage === "group-release") setAzFinishedMessage("No output dispatches until the complete Publish Now group is released. " + note);
+      else if (stage === "mae-scheduling") setAzFinishedMessage("MAE is reserving available publishing times. " + note);
+      else if (stage === "scheduled") setAzFinishedMessage("All applicable destinations have confirmed schedules or publication receipts. " + note, "success");
       else if (stage === "published") setAzFinishedMessage("All applicable destinations confirmed published.", "success");
       else if (stage === "draft-delivered") setAzFinishedMessage("TikTok draft delivered. Complete it in TikTok; other destinations are published.", "success");
       else setAzFinishedMessage(note);
@@ -5892,7 +6075,7 @@
       const saved = JSON.parse(localStorage.getItem(azProgressStorageKey()) || "null");
       if (saved?.profile === selectedProfileId && /^rec[A-Za-z0-9]{14}$/.test(String(saved.requestId || ""))) {
         // The cache is a pointer only, never proof of a durable upload.
-        azUploadProgress = { ...saved, verified: false, checkedAt: null };
+        azUploadProgress = { ...saved, verified: false, checkedAt: null, intakeActive:false };
         $("azFinishedDrop")?.classList.add("is-busy");
         setAzFinishedProgress("reconnecting");
         startAzFinishedProgressPolling();
@@ -6940,6 +7123,13 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function showProductionRequestWorkspace() {
+    // Finished Video has its own authorized transport and Home progress.
+    // A delayed hydrate must never reveal the ordinary manual editor.
+    if (/origin=az-finished-video/i.test(String(activeProductionRequest?.production_notes || ""))) {
+      const workspace = $("productionRequestWorkspace");
+      if (workspace) workspace.hidden = true;
+      return false;
+    }
     ezEntryPath = "configure";
     setPageContentSimple(false);
     hideEzFrontDoor();
@@ -8982,12 +9172,17 @@ function timedScriptAssetLabel(asset, index) {
           activeIdea.production_source !== "finished_video")
         throw new Error("Finished Video Idea routing is not verified. Reconcile the saved Idea before retrying.");
       const profile = selectedProfileId;
+      const mode = azUploadProgress?.mode;
+      if (!["mae","immediate"].includes(mode) || azUploadProgress?.profile !== profile)
+        throw new Error("Finished Video publishing choice is not confirmed.");
       const result = await api("/api/finished-video/production-requests", {
-        method: "POST", body: JSON.stringify({ idea_record_id: ideaId, ...payload }),
+        method: "POST", body: JSON.stringify({ idea_record_id: ideaId, ...payload,
+          ...(mode === "mae" ? { content_profile_id:profile, finished_publish_mode:"mae", finished_publish_confirmed:true } : {}) }),
         retries: 0,
       });
       if (!/^rec[A-Za-z0-9]{14}$/.test(String(result.record?.id || "")) ||
-          ideaIdFromRequest(result.record) !== ideaId || selectedProfileId !== profile)
+          ideaIdFromRequest(result.record) !== ideaId || selectedProfileId !== profile
+          || azStoredPublishMode(result.record?.production_notes) !== mode)
         throw new Error("Finished Video request was not confirmed. Check the saved Idea before retrying.");
       azDedicatedRequests.set(result.record.id, profile);
       return result;
@@ -10611,6 +10806,7 @@ function timedScriptAssetLabel(asset, index) {
   function failAzFinishedIngest(message) {
     if (!ezIsAzFinishedPath()) return;
     stopAzFinishedProgressPolling();
+    if (azUploadProgress) azUploadProgress.intakeActive = false;
     setAzFinishedProgress(azUploadProgress ? "error" : "");
     setAzFinishedMessage(message || "Could not start this upload.", "error-text");
     $("azFinishedDrop")?.classList.remove("is-busy");
@@ -10683,6 +10879,11 @@ function timedScriptAssetLabel(asset, index) {
       }
     }
     if (activeProductionRequest?.id && nextFiles.length) {
+      if (azFinishedPath && azUploadProgress?.intakeActive && (azUploadProgress.requestId !== activeProductionRequest.id
+          || azStoredPublishMode(activeProductionRequest.production_notes) !== azUploadProgress.mode)) {
+        failAzFinishedIngest("Existing Finished Video request does not match this upload. Reconcile it before uploading.");
+        return false;
+      }
       if (azFinishedPath && azDedicatedTransport &&
           azDedicatedRequests.get(activeProductionRequest.id) !== selectedProfileId) {
         failAzFinishedIngest("Existing request is not verified for this Finished Video intake. Reopen or reconcile it before uploading.");
@@ -10956,10 +11157,10 @@ function timedScriptAssetLabel(asset, index) {
 
   function azFinishedPublishMode() {
     return document.querySelector('input[name="azFinishedPublishMode"]:checked')?.value === "immediate"
-      ? "immediate" : "approval";
+      ? "immediate" : "mae";
   }
 
-  function lockAzFinishedDefaults() {
+  function lockAzFinishedDefaults(mode) {
     if ($("ezAudioVoiceover")) $("ezAudioVoiceover").value = "No";
     if ($("ezAudioMusic")) $("ezAudioMusic").value = "No";
     if ($("ezThumbnail")) $("ezThumbnail").value = "Yes";
@@ -10992,11 +11193,9 @@ function timedScriptAssetLabel(asset, index) {
       if ($("prPrimaryLocation")) $("prPrimaryLocation").value = location;
       primaryLocationUserEdited = true;
     }
-    const notes = String($("azFinishedNotes")?.value || "")
-      .replace(/(?:^|\n)\s*az-publish-mode=(?:approval|immediate)[^\n]*/gi, "").trim();
-    // Persist the operator decision on the canonical Production Request before upload.
-    // The Worker uses it to bypass MAE only for an explicitly confirmed all-output send.
-    const modeNotes = [notes, `az-publish-mode=${azFinishedPublishMode()}`].filter(Boolean).join("\n\n");
+    const notes = String($("azFinishedNotes")?.value || "").trim();
+    // MAE authorization is minted by the dedicated server route, never by free-form notes.
+    const modeNotes = [notes, mode === "immediate" ? "az-publish-mode=immediate" : ""].filter(Boolean).join("\n\n");
     if ($("ezProductionNotes")) $("ezProductionNotes").value = modeNotes;
     if ($("prProductionNotes")) $("prProductionNotes").value = modeNotes;
     ezDirty.add("ezProductionNotes");
@@ -11022,7 +11221,17 @@ function timedScriptAssetLabel(asset, index) {
       );
       return;
     }
-    if (azFinishedPublishMode() === "immediate" && !window.confirm(
+    const mode = azFinishedPublishMode();
+    const profile = selectedProfileId;
+    if (/az-publish-mode\s*=|az-mae-authorized\s*=|az-mae-scheduled\s*=|az-publish-now-released\s*=/i.test(String($("azFinishedNotes")?.value || ""))) {
+      setAzFinishedMessage("Publishing choices cannot be supplied in production notes. Select an option above.", "error-text");
+      return;
+    }
+    if (mode === "mae" && !window.confirm("Schedule ALL eligible outputs using MAE for the selected Shining profile after validation? This authorizes scheduling and publication at the reserved times without another approval.")) {
+      setAzFinishedMessage("MAE scheduling cancelled. No video was uploaded.");
+      return;
+    }
+    if (mode === "immediate" && !window.confirm(
       "Publish Now to ALL eligible outputs for the selected Shining profile once every destination is ready? " +
       "Vertical video includes Reels, Stories, YouTube Short and TikTok draft. " +
       "Horizontal video uses YouTube Standard. No individual outputs can be selected. "
@@ -11034,11 +11243,12 @@ function timedScriptAssetLabel(asset, index) {
     // Resolve transport before creating any Idea or starting any upload.
     azStartingTransport = true;
     try {
-      const profile = selectedProfileId;
       const caps = await api("/api/production-mode/capabilities", { timeoutMs: 8000, retries: 0 });
       if (caps?.ok !== true || profile !== selectedProfileId)
         throw new Error("Finished Video routing could not be verified for this profile.");
       azDedicatedTransport = caps.finished_video_transport_enabled === true;
+      if (mode === "mae" && (!azDedicatedTransport || caps.finished_video_mae_enabled !== true))
+        throw new Error("MAE scheduling is not available for this upload. Nothing was uploaded.");
       if (!azDedicatedTransport && caps.ordinary_editor_boundary_enabled === true)
         throw new Error("Finished Video intake is not enabled. Nothing was uploaded.");
     } catch (error) {
@@ -11048,7 +11258,7 @@ function timedScriptAssetLabel(asset, index) {
       azStartingTransport = false;
     }
     stopAzFinishedProgressPolling();
-    azUploadProgress = { profile: selectedProfileId, name: video.name, size: bytes, sent: 0, verified: false, requestId: null, dedicated: azDedicatedTransport };
+    azUploadProgress = { profile, mode, intakeActive:true, name: video.name, size: bytes, sent: 0, verified: false, requestId: null, dedicated: azDedicatedTransport };
     $("azFinishedDestinations")?.replaceChildren();
     azFinishedPath = true;
     azFinishedGroupReleased = false;
@@ -11057,8 +11267,17 @@ function timedScriptAssetLabel(asset, index) {
     setAzFinishedMessage(bytes > ITEM4_DIRECT_UPLOAD_MAX_BYTES
       ? "Uploading in parts. Studio will compress afterward if needed…"
       : "Uploading your finished video…");
+    try {
+    // A new, confirmed drop is a new request. Discard only local editor state;
+    // never attach another file to the previous saved Finished Video request.
+    if (activeProductionRequest?.id) leaveProductionWorkspace();
+    activeIdea = null;
     const helpers = ezPlanApi();
     const aspectBundle = await aspectPlanFromVideoFiles(videos);
+    if (selectedProfileId !== profile || azUploadProgress?.profile !== profile) {
+      failAzFinishedIngest("The selected profile changed. Nothing was uploaded.");
+      return;
+    }
     if (aspectBundle) applyAspectPlanToWizardState(aspectBundle);
     const aspectPlatforms = aspectBundle?.plan?.platforms?.length
       ? [...aspectBundle.plan.platforms]
@@ -11074,9 +11293,8 @@ function timedScriptAssetLabel(asset, index) {
       sourceVideoHeight: aspectBundle?.height,
     };
     applyEzWizardAnswersToIntake();
-    lockAzFinishedDefaults();
+    lockAzFinishedDefaults(mode);
     ezAutoPlanAfterUpload = false;
-    try {
       const started = await startEzProduction({ files: videos.slice(0, 1), preserveOversizedNotice: true });
       if (!started || !activeProductionRequest?.id) {
         const visibleError = String($("azFinishedMessage")?.textContent || "").trim();
@@ -11090,6 +11308,11 @@ function timedScriptAssetLabel(asset, index) {
       startAzFinishedProgressPolling();
     } catch (error) {
       failAzFinishedIngest(error.message || "Could not start publish.");
+    } finally {
+      if (azUploadProgress?.profile === profile) {
+        azUploadProgress.intakeActive = false;
+        if (azUploadProgress.requestId) rememberAzProgressRequest(azUploadProgress.requestId);
+      }
     }
   }
 
@@ -13309,6 +13532,12 @@ function timedScriptAssetLabel(asset, index) {
 
   function startItem4MasterPolling() {
     stopItem4MasterPolling();
+    if (/origin=az-finished-video/i.test(String(activeProductionRequest?.production_notes || ""))) {
+      if (azUploadProgress?.profile === selectedProfileId && azUploadProgress?.requestId === activeProductionRequest.id) {
+        startAzFinishedProgressPolling();
+      }
+      return;
+    }
     item4MasterPollStartedAt = Date.now();
     item4MasterExtraWindows = 0;
     item4MasterPollTimer = setTimeout(pollItem4MasterAssets, 800);
@@ -13746,10 +13975,11 @@ function timedScriptAssetLabel(asset, index) {
     if (!record?.id) return;
     const revision = item4WorkspaceRevision;
     const sequence = ++item4WorkspaceLoadSequence;
+    const finished = /origin=az-finished-video/i.test(String(record.production_notes || ""));
     try {
       // The photo-listening stop is housekeeping, not a prerequisite to opening
       // a saved production request. A failed/slow POST must never strand the editor.
-      if (item4WorkspaceRequestId !== record.id && !/ez-photo-wait=off/i.test(String(record.production_notes || ""))) {
+      if (!finished && item4WorkspaceRequestId !== record.id && !/ez-photo-wait=off/i.test(String(record.production_notes || ""))) {
         Promise.resolve().then(() => stopIdeaPhotoListeningAfterProductionOpen(ideaIdFromRequest(record))).catch((error) => {
           console.warn("Production photo-listening stop deferred without blocking editor", error);
         });
@@ -13757,8 +13987,9 @@ function timedScriptAssetLabel(asset, index) {
       // Ready drafts use the lightweight snapshot even with zero masters so a
       // Phase 6 SoR hollow row (or AI-only draft) cannot spin the heavy
       // reconcile path into a mobile "Still loading" loop.
-      const snapshotReady = String(record.status || "") === "Ready";
-      const item4Path = `/api/production-requests/${encodeURIComponent(record.id)}/item4`;
+      const snapshotReady = finished || String(record.status || "") === "Ready";
+      const dedicated = finished && azDedicatedRequests.get(record.id) === selectedProfileId;
+      const item4Path = `${dedicated ? "/api/finished-video/production-requests/" : "/api/production-requests/"}${encodeURIComponent(record.id)}/item4`;
       // Snapshot is a read-only, authoritative saved-state view. A Ready draft
       // should not need expensive variant reconciliation simply to reopen.
       const incoming = await api(snapshotReady ? `${item4Path}?snapshot=1` : item4Path);
@@ -16060,6 +16291,8 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function populateProductionRequestForm(record, { reveal = true } = {}) {
+    // Hydrate internal upload state, not the manual editor or its conversation.
+    if (/origin=az-finished-video/i.test(String(record?.production_notes || ""))) reveal = false;
     const changingRequest = clearProductionMediaOnRequestChange(record);
     // Never carry the previous Ideas drawer's identity, script, or location into
     // the new request. Keep it only when the linked Idea_Candidate actually matches.
@@ -16486,10 +16719,59 @@ function timedScriptAssetLabel(asset, index) {
     }
   }
 
+  function openSavedFinishedVideoProgress(record, dedicated, profile) {
+    if (!/^rec[A-Za-z0-9]{14}$/.test(String(record?.id || "")) ||
+        !/origin=az-finished-video/i.test(String(record.production_notes || "")) || profile !== selectedProfileId)
+      throw new Error("Finished Video request identity could not be verified.");
+    if (item4Uploading || ezStarting || azStartingTransport ||
+        ($("azFinishedDrop")?.classList.contains("is-busy") && azUploadProgress?.requestId !== record.id))
+      throw new Error("Another Finished Video upload is active.");
+    stopAzFinishedProgressPolling();
+    const source = azVerifiedUpload({assets: record.studio_master_assets || []});
+    azUploadProgress = {
+      profile, requestId: record.id, dedicated, reopened: true,
+      name: String(source?.name || ""),
+      size: Number(source?.original_size_bytes || source?.size_bytes || 0),
+      sent: 0, verified: false, checkedAt: null,
+    };
+    rememberAzProgressRequest(record.id);
+    $("productionRequestWorkspace").hidden = true;
+    $("azFinishedDestinations")?.replaceChildren();
+    $("azFinishedDrop")?.classList.add("is-busy");
+    setAzFinishedProgress("reconnecting");
+    setAzFinishedMessage("Checking this saved video and its destinations. Do not upload a duplicate.");
+    showEzPathPanel("completed");
+    return true;
+  }
+
   window.StudioOpenProductionRequestById = async function StudioOpenProductionRequestById(requestId) {
     const id = String(requestId || "").trim();
     if (!/^rec[A-Za-z0-9]+$/.test(id)) throw new Error("Production Request ID is missing.");
-    const record = await fetchFullProductionRequest(id);
+    const profile = selectedProfileId;
+    let record;
+    let dedicated = azDedicatedRequests.get(id) === profile ||
+      (azUploadProgress?.requestId === id && azUploadProgress?.profile === profile && azUploadProgress?.dedicated === true);
+    const loadDedicated = async () => {
+      const result = await api(`/api/finished-video/production-requests/${encodeURIComponent(id)}`, {timeoutMs: 12000, retries: 0});
+      if (result?.record?.id !== id || !/origin=az-finished-video/i.test(String(result.record.production_notes || "")))
+        throw new Error("Finished Video request identity could not be verified.");
+      return result.record;
+    };
+    if (dedicated) record = await loadDedicated();
+    else {
+      try { record = await fetchFullProductionRequest(id); }
+      catch (error) {
+        // The ordinary editor correctly rejects dedicated/automatic work.
+        // Try only the exact read-only Finished Video endpoint; its canonical
+        // tenant/source guard must succeed. Never retry an editor mutation.
+        if (!/Ordinary Production is available only/i.test(String(error?.message || ""))) throw error;
+        record = await loadDedicated();
+        dedicated = true;
+      }
+    }
+    if (profile !== selectedProfileId) throw new Error("Profile changed. Reopen this request.");
+    if (/origin=az-finished-video/i.test(String(record?.production_notes || "")))
+      return openSavedFinishedVideoProgress(record, dedicated, profile);
     if (record.revision_open === true || ["Draft", "Ready"].includes(String(record.status || ""))) {
       item4PromotedRequestIds.delete(String(record.id));
     }
@@ -16572,7 +16854,7 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   function restoreIdeaLibraryPickerAfterDrawerUpdate(idea, preserved) {
-    const persisted = ideaLibraryIdsFromIdea(idea);
+    const persisted = candidateMediaUiAllowed(idea) ? (idea.library_asset_ids || []) : ideaLibraryIdsFromIdea(idea);
     if (preserved) {
       // While Manage Idea is open, the operator's current checks are authoritative.
       // Do not union the server's previously matched ids back in: that resurrects
@@ -16764,31 +17046,32 @@ function timedScriptAssetLabel(asset, index) {
     if (button) {
       const candidate = candidateMediaUiAllowed(activeIdea);
       button.textContent = candidate ? "Save selection to Idea" : "Continue to Production";
-      button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || samePlatformList([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
+      button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || sameOrderedIdeaMedia([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
     }
     const selectNone = $("ideaLibrarySelectNone");
-    if (selectNone) selectNone.checked = ideaLibrarySelected.size === 0;
+    if (selectNone) { selectNone.checked = ideaLibrarySelected.size === 0; selectNone.disabled = candidateMediaBusy; }
   }
 
-  async function finishPreparedExistingIdeaPhoto(item, button) {
+  async function finishPreparedExistingIdeaPhoto(item, button, adminProfileId = "") {
     const ideaId=activeIdea?.id;
-    if(!ideaId||!item?.override_resume_asset_id)return;
+    if((!adminProfileId&&!ideaId)||!item?.override_resume_asset_id)return;
     button.disabled=true;
     try {
-      const path="/api/ideas/"+encodeURIComponent(ideaId)+"/library-overlay-override/"+encodeURIComponent(item.override_resume_asset_id);
+      const path=adminProfileId ? "/api/operations/media-eligibility/"+encodeURIComponent(item.override_resume_asset_id)+"/overlay?profile_id="+encodeURIComponent(adminProfileId) : "/api/ideas/"+encodeURIComponent(ideaId)+"/library-overlay-override/"+encodeURIComponent(item.override_resume_asset_id);
       const result=await api(path,{method:"POST",retries:1,body:JSON.stringify({resume_prepared:true})});
-      if(activeIdea?.id===ideaId){
+      if(adminProfileId){await loadAdminMediaEligibility();$("adminMediaEligibilityStatus").textContent=result.message||"Prepared override saved.";}
+      else if(activeIdea?.id===ideaId){
         setManageMessage(result.message||"Prepared override saved.");
         await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
       }
-    } catch(error){setManageMessage(error?.message||"Prepared override could not be confirmed","error-text");}
+    } catch(error){if(adminProfileId)$("adminMediaEligibilityStatus").textContent=error?.message||"Prepared override could not be confirmed";else setManageMessage(error?.message||"Prepared override could not be confirmed","error-text");}
     finally{button.disabled=false;}
   }
 
-  async function reviewAndOverrideExistingIdeaPhoto(item, button) {
+  async function reviewAndOverrideExistingIdeaPhoto(item, button, adminProfileId = "") {
     const ideaId = activeIdea?.id;
-    if (!ideaId || !item?.override_asset_id || !item?.override_revision) return;
-    const path = "/api/ideas/" + encodeURIComponent(ideaId) + "/library-overlay-override/" + encodeURIComponent(item.override_asset_id);
+    if ((!adminProfileId && !ideaId) || !item?.override_asset_id || !item?.override_revision) return;
+    const path = adminProfileId ? "/api/operations/media-eligibility/"+encodeURIComponent(item.override_asset_id)+"/overlay?profile_id="+encodeURIComponent(adminProfileId) : "/api/ideas/" + encodeURIComponent(ideaId) + "/library-overlay-override/" + encodeURIComponent(item.override_asset_id);
     button.disabled = true;
     let imageUrl = "";
     let dialog;
@@ -16818,14 +17101,14 @@ function timedScriptAssetLabel(asset, index) {
       await new Promise(resolve=>{
         dialog.addEventListener("close",resolve,{once:true});
         confirm.addEventListener("click",async()=>{
-          if(activeIdea?.id!==ideaId||!rights.checked||reason.value.trim().length<8){status.textContent="Reopen the Idea to review this asset.";return;}
+          if((adminProfileId?selectedProfileId!==adminProfileId:activeIdea?.id!==ideaId)||!rights.checked||reason.value.trim().length<8){status.textContent="Reopen the Idea to review this asset.";return;}
           confirm.disabled=true;cancel.disabled=true;reason.disabled=true;rights.disabled=true;
           status.textContent="Preparing the verified original…";
           const guard=e=>e.preventDefault();dialog.addEventListener("cancel",guard);
           try {
             const result=await api(path,{method:"POST",retries:1,timeoutMs:180000,body:JSON.stringify({confirmed:true,rights_confirmed:true,reason:reason.value.trim(),expected_revision:item.override_revision,source_sha256:digest})});
             status.textContent=result.message || "Override saved; classification pending.";
-            if(activeIdea?.id===ideaId)await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
+            if(adminProfileId)await loadAdminMediaEligibility();else if(activeIdea?.id===ideaId)await loadIdeaLibrarySuggestions(String($("ideaLibrarySearch")?.value||""));
           } catch(error) {
             status.textContent=(error?.message||"Override could not be confirmed") + " Refresh the search to check the saved state; do not repeat an unconfirmed preparation.";
           } finally {
@@ -16835,7 +17118,7 @@ function timedScriptAssetLabel(asset, index) {
         dialog.showModal();
       });
     } catch(error) {
-      setManageMessage(error?.message||"Unable to review the original","error-text");
+      if(adminProfileId)$("adminMediaEligibilityStatus").textContent=error?.message||"Unable to review the original";else setManageMessage(error?.message||"Unable to review the original","error-text");
     } finally {
       dialog?.remove();if(imageUrl)URL.revokeObjectURL(imageUrl);button.disabled=false;
     }
@@ -16856,12 +17139,6 @@ function timedScriptAssetLabel(asset, index) {
       "data-library-id",
       { flat: operatorSearch }
     );
-    if (operatorSearch && ideaLibraryRestrictionPack?.items?.length) {
-      const restricted = ideaLibraryRestrictionPack.items;
-      grid.insertAdjacentHTML("afterbegin", `<div class="idea-library-block"><p class="idea-library-section">Restricted matches — unavailable for selection</p><ul>${restricted.map((item,i) => `<li>${escapeHtml(String(item.name || "Unnamed asset"))}: ${escapeHtml((Array.isArray(item.reasons) ? item.reasons : []).join("; ") || "Review required")} ${item.override_resume_asset_id ? `<button type="button" data-overlay-finish-index="${i}">Finish prepared override</button>` : item.override_pending ? `<span>Override preparation unconfirmed — review required</span>` : item.override_asset_id ? `<button type="button" data-overlay-review-index="${i}">Review / Override</button>` : ""}</li>`).join("")}</ul></div>`);
-      grid.querySelectorAll("[data-overlay-review-index]").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();void reviewAndOverrideExistingIdeaPhoto(restricted[Number(button.dataset.overlayReviewIndex)],button);}));
-      grid.querySelectorAll("[data-overlay-finish-index]").forEach(button=>button.addEventListener("click",event=>{event.stopPropagation();void finishPreparedExistingIdeaPhoto(restricted[Number(button.dataset.overlayFinishIndex)],button);}));
-    }
     if (hint) {
       const checked = ideaLibrarySelected.size;
       const suggested = ideaLibrarySuggestedIds.size;
@@ -16872,11 +17149,6 @@ function timedScriptAssetLabel(asset, index) {
           : (suggested
             ? `${suggested} suggested. ${checked} checked. Uncheck to drop, search to add.`
             : `No place match yet. ${checked} checked. Search the Drive library and check photos or clips to add.`));
-      if (operatorSearch && ideaLibraryRestrictionPack) {
-        const pack = ideaLibraryRestrictionPack;
-        const truncated = pack.mayBeTruncated || pack.selectableCount > ideaLibraryPickerItems.length || pack.count > pack.items.length;
-        hint.textContent = `${ideaLibraryPickerItems.length} selectable · ${pack.items.length} restricted shown for “${searchValue}”. ${checked} checked.${truncated ? " Results may be incomplete; narrow your search." : ""}`;
-      }
     }
     syncIdeaLibraryContinue();
     item4BindClipPlayers(grid);
@@ -16915,17 +17187,17 @@ function timedScriptAssetLabel(asset, index) {
       ? new Set()
       : new Set(suggested.map((item) => item.id).filter(Boolean));
     ideaLibraryPickerItems = quoted.items;
-    ideaLibraryRestrictionPack = operatorSearch ? (ideaPack.restrictions || null) : null;
+    ideaLibraryRestrictionPack = null; // Restricted media is reviewed only in Global Admin.
     ideaLibrarySelected = seedLibrarySelection(
       ideaLibrarySelected,
       (operatorSearch || quoted.phrase) ? [] : suggested,
-      ideaLibrarySeeded ? [] : ideaLibraryIdsFromIdea(activeIdea),
+      ideaLibrarySeeded ? [] : (candidateMediaUiAllowed(activeIdea) ? (activeIdea.library_asset_ids || []) : ideaLibraryIdsFromIdea(activeIdea)),
       libraryPickerMaxCount(),
       !candidateMediaUiAllowed(activeIdea) && !ideaLibrarySeeded && !operatorSearch
     );
     ideaLibrarySeeded = true;
     renderIdeaLibraryPicker();
-    if (!ideaLibraryPickerItems.length && !ideaLibraryRestrictionPack?.items?.length) {
+    if (!ideaLibraryPickerItems.length) {
       const detail = suggestionError?.message || browseError?.message || (q
         ? `No classified Drive photos or clips matched “${q}”.`
         : "No classified Drive photos or clips were returned for this profile.");
@@ -17639,6 +17911,7 @@ function timedScriptAssetLabel(asset, index) {
   });
 
   $("ideaLibrarySelectNone")?.addEventListener("change", (event) => {
+    if (candidateMediaBusy) { event.target.checked = ideaLibrarySelected.size === 0; return; }
     if (!event.target.checked) {
       // This control is an action/state indicator, not an inverse "select all".
       // Unchecking it while already empty should not select anything.
@@ -17652,6 +17925,7 @@ function timedScriptAssetLabel(asset, index) {
 
   $("ideaLibraryGrid")?.addEventListener("click", (event) => {
     if (event.target.closest("[data-item4-play], video, .item4-clip-duration")) return;
+    if (candidateMediaBusy) return;
     const card = event.target.closest("[data-library-id]");
     if (!card) return;
     const id = String(card.dataset.libraryId || "").trim();
@@ -17682,11 +17956,20 @@ function timedScriptAssetLabel(asset, index) {
     candidateMediaBusy=true;
     syncIdeaLibraryContinue();
     try {
-      const result=await api(`/api/ideas/${encodeURIComponent(idea.id)}`,{method:"PATCH",body:JSON.stringify({...fields,content_profile_id:profileId}),retries:0});
-      if (result?.candidate_media_only!==true || result.record?.id!==idea.id) throw Error("Candidate save not verified; reopen Manage.");
+      let record;
+      if (Object.prototype.hasOwnProperty.call(fields, "candidate_media_selection")) {
+        record = await commitManagedCandidateSelection(idea, fields.candidate_media_selection);
+      } else {
+        const result=await api(`/api/ideas/${encodeURIComponent(idea.id)}`,{method:"PATCH",body:JSON.stringify({...fields,content_profile_id:profileId}),retries:0});
+        if (result?.candidate_media_only!==true || result.record?.id!==idea.id) throw Error("Candidate save not verified; reopen Manage.");
+        record = result.record;
+      }
       if (selectedProfileId!==profile || activeIdea?.id!==idea.id) return;
-      if (fields.candidate_media_selection && !samePlatformList(fields.candidate_media_selection,result.record.library_asset_ids)) throw Error("Selection readback mismatch; reopen Manage.");
-      updateIdeaDrawer(result.record); refreshIdeaListRow(result.record);
+      if (Object.prototype.hasOwnProperty.call(fields, "candidate_media_selection")) {
+        ideaAssignedMediaMetadata = new Map(ideaLibraryPickerItems.filter(item => record.library_asset_ids.includes(item.id)).map(item => [item.id, item]));
+        ideaAssignedDraftAssets = [];
+      }
+      updateIdeaDrawer(record); refreshIdeaListRow(record);
       setManageMessage(message,"success");
     } catch(error) { if (selectedProfileId===profile && activeIdea?.id===idea.id) setManageMessage(error.message || "Candidate save failed; reopen Manage to verify.","error-text"); }
     finally { candidateMediaBusy=false; syncIdeaLibraryContinue(); if (candidateMediaUiAllowed(activeIdea) && $("watchIdeaPhotosButton")) $("watchIdeaPhotosButton").disabled=activeIdea?.selected_vo_pending?.status === "queued"; }
@@ -18428,8 +18711,13 @@ function timedScriptAssetLabel(asset, index) {
     if (silent && item4Uploading) return;
     if (!silent) target.innerHTML = '<div class="empty production-empty"><strong>Loading drafts…</strong></div>';
     try {
-      const { records = [] } = await api("/api/production-requests?limit=100");
-      const drafts = records.filter(productionRequestIsOpenDraft);
+      const profile = selectedProfileId;
+      const result = await api("/api/production-requests?limit=100");
+      if (profile !== selectedProfileId) return;
+      if (result?.production_mode_scope !== "manual" || !Array.isArray(result.records)) {
+        throw new Error("Manual Production authority could not be verified. No requests were opened.");
+      }
+      const drafts = result.records.filter(record => record.production_mode === "manual" && record.production_source === "idea" && productionRequestIsOpenDraft(record));
       if (listPanel) listPanel.hidden = !drafts.length;
       if (!drafts.length) {
         target.innerHTML = "";
@@ -18683,7 +18971,11 @@ function timedScriptAssetLabel(asset, index) {
     if (!ideaInlineWatchAllowed(idea)) return candidateMediaUiAllowed(idea) ? assigned : "";
     const enabled = idea.candidate_media_watch?.enabled === true;
     const busy = ideaRowWatchInFlight.has(idea.id);
-    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button>${assigned}</div>`;
+    const watch=idea.candidate_media_watch||{};
+    const scanTime=Date.parse(watch.last_scan_at||"");
+    const scanLabel=!Number.isFinite(scanTime)?"Awaiting first scan":Date.now()-scanTime>30*60000?"Scan overdue · Find images now":watch.status==="error"?"Last scan failed · Find images now":watch.status==="matches"?"Suggestions available · Find images now":"No high-confidence suggestions in last scan";
+    const detail=enabled?`<div class="subtle" title="${escapeHtml(watch.last_scan_at||"")}">${escapeHtml(scanLabel)}</div>`:"";
+    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button>${assigned}${detail}</div>`;
   }
   async function toggleIdeaWatchFromRow(ideaId, button) {
     const idea = ideaFromCache(ideaId);
@@ -19085,26 +19377,22 @@ function timedScriptAssetLabel(asset, index) {
     return `<details class="production-output-diagnostics"${needsAttention ? " open" : ""}><summary>Why these outputs remain in production (${escapeHtml(String(d.remaining))})</summary><div class="production-diagnostic-items">${d.outputs.map(o => {
       const number = o.output_number == null ? "" : ` #${escapeHtml(String(o.output_number))}`;
       const owner = o.owner === "user" ? "User action required" : "System responsibility — no user action";
-      return `<div class="production-diagnostic-item"><strong>${escapeHtml(o.platform || "Platform")} ${escapeHtml(o.output_type || "Output")}${number}</strong> · ${escapeHtml(labels[o.state] || "Needs verification")}<div>${escapeHtml(o.reason || "Reason unavailable")}</div><div class="subtle"><strong>${owner}</strong> · ${escapeHtml(o.next_action || "Open the request for details.")}</div></div>`;
+      const recorded = o.recorded_job_at ? `<div class="subtle">Job recorded ${escapeHtml(dateValue(o.recorded_job_at))} · live renderer activity not verified</div>` : "";
+      return `<div class="production-diagnostic-item"><strong>${escapeHtml(o.platform || "Platform")} ${escapeHtml(o.output_type || "Output")}${number}</strong> · ${escapeHtml(labels[o.state] || "Needs verification")}<div>${escapeHtml(o.reason || "Reason unavailable")}</div>${recorded}<div class="subtle"><strong>${owner}</strong> · ${escapeHtml(o.next_action || "Inspect output details in Pipeline.")}</div></div>`;
     }).join("")}</div></details>`;
   }
 
   function renderContentItemsTable(target, records) {
     if (!target) return;
     if (!records.length) {
-      target.innerHTML = '<div class="empty"><strong>No content items are currently in production.</strong><br><span class="subtle">Studio is connected; new promoted ideas will appear here as production begins.</span></div>';
+      target.innerHTML = '<div class="empty"><strong>No content items are currently in production.</strong><br><span class="subtle">Studio is connected; automatic and manual work appears here while processing.</span></div>';
       return;
     }
     const sorted = sortedContentRecords(records);
     target.innerHTML = `<table class="data-table content-table"><thead><tr>${contentSortHeader("content", "Content")}${contentSortHeader("stage", "Studio stage")}${contentSortHeader("assets", "Assets")}${contentSortHeader("render", "Render")}${contentSortHeader("review", "Review")}${contentSortHeader("outputs", "Outputs")}<th>Open</th></tr></thead><tbody>${sorted.map((r) => {
-      const requestId = Array.isArray(r.production_request_links) ? String(r.production_request_links[0] || "") : "";
       const outputCount = Array.isArray(r.output_links) ? r.output_links.length : 0;
-      const action = requestId
-        ? `<button type="button" class="manage-button" data-content-request="${escapeHtml(requestId)}" data-content-id="${escapeHtml(r.id)}">Open request</button>`
-        : outputCount
-          ? `<button type="button" class="manage-button" data-content-pipeline="${escapeHtml(r.id)}">Open pipeline</button>`
-          : "—";
-      return `<tr><td><div class="title-cell">${value(r.title)}</div><div class="subtle">Content ${value(r.content_id)} · ${value(r.content_type)}${r.created_at ? ` · Created ${dateValue(r.created_at)}` : ""}</div></td><td>${badge(r.production_diagnostics?.counts?.blocked ? "Blocked" : r.production_diagnostics?.counts?.reconcile ? "Needs Attention" : r.production_diagnostics?.counts?.queued && !r.production_diagnostics?.counts?.submitted ? "Queued" : r.production_diagnostics?.counts?.submitted ? "Render job recorded" : r.production_diagnostics ? "Preparing" : r.studio_stage)}</td><td>${value(r.asset_match_status)}</td><td>${value(contentRenderLabel(r))}${productionDiagnosticMarkup(r)}</td><td>${value(r.review_status || r.carousel_review_status)}</td><td>${r.production_diagnostics ? `<strong>${escapeHtml(String(r.production_diagnostics.remaining))} remaining</strong><div class="subtle">${escapeHtml(String(r.production_diagnostics.total))} total · ${escapeHtml(String(r.production_diagnostics.outside_production))} outside Production</div>` : outputCount}</td><td>${action}</td></tr>`;
+      const action = outputCount ? `<button type="button" class="manage-button" data-content-pipeline="${escapeHtml(String(r.content_id || ""))}">Find outputs</button>` : "—";
+      return `<tr><td><div class="title-cell">${value(r.title)}</div><div class="subtle">Content ${value(r.content_id)} · ${value(r.content_type)}${r.created_at ? ` · Created ${dateValue(r.created_at)}` : ""}</div></td><td>${badge(r.production_diagnostics?.counts?.blocked ? "Blocked" : r.production_diagnostics?.counts?.reconcile ? "Needs Attention" : r.production_diagnostics?.counts?.queued && !r.production_diagnostics?.counts?.submitted ? "Queued" : r.production_diagnostics?.counts?.submitted ? "Render job recorded" : r.production_diagnostics ? "Preparing" : r.studio_stage)}</td><td>${value(r.asset_match_status)}</td><td>${value(contentRenderLabel(r))}${productionDiagnosticMarkup(r)}</td><td>${r.production_diagnostics?.remaining > 0 ? "Unfinished outputs" : value(r.review_status || r.carousel_review_status)}</td><td>${r.production_diagnostics ? `<strong>${escapeHtml(String(r.production_diagnostics.remaining))} remaining</strong><div class="subtle">${escapeHtml(String(r.production_diagnostics.total))} total · ${escapeHtml(String(r.production_diagnostics.outside_production))} outside Production</div>` : outputCount}</td><td>${action}</td></tr>`;
     }).join("")}</tbody></table>`;
     target.querySelectorAll("[data-content-sort]").forEach((button) => {
       button.addEventListener("click", (event) => {
@@ -19119,81 +19407,16 @@ function timedScriptAssetLabel(asset, index) {
         renderContentItemsTable(target, records);
       });
     });
-    target.querySelectorAll("[data-content-request]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const requestId = String(button.dataset.contentRequest || "");
-        const contentId = String(button.dataset.contentId || "");
-        if (!requestId) return;
-        const content = (productionContentRecords || []).find((row) => String(row?.id || "") === contentId) || null;
-        const idleText = button.textContent || "Open request";
-        button.disabled = true;
-        button.textContent = "Opening…";
-        // Instant paint like Draft → Continue. Never block the first frame on a
-        // fat Production Request GET (multi-MB asset/plan JSON can hang / 429).
-        const stub = {
-          id: requestId,
-          requested_title: content?.title || "Untitled piece",
-          status: "Promoted",
-          content_type: content?.content_type || "",
-          platforms: [],
-          production_notes: "",
-          promoted_content_item_links: contentId ? [contentId] : [],
-        };
-        ezEntryPath = "configure";
-        populateProductionRequestForm(stub);
-        showProductionRequestWorkspace();
-        $("productionRequestWorkspace")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        setRequestMessage("Opening request… loading the latest details.", "success");
-        setProductionLiveHint("Opening request…");
-
-        (async () => {
-          let fullRecord = stub;
-          try {
-            const result = await api(
-              `/api/production-requests/${encodeURIComponent(requestId)}?fields=light`,
-              { timeoutMs: 12000, retries: 0 },
-            );
-            if (result?.record?.id === requestId && activeProductionRequest?.id === requestId) {
-              fullRecord = result.record;
-              populateProductionRequestForm(fullRecord);
-              showProductionRequestWorkspace();
-            }
-          } catch (error) {
-            console.warn("production request light open timed out; keeping stub workspace open", error);
-          }
-
-          if (activeProductionRequest?.id !== requestId) return;
-          const hydration = await Promise.allSettled([
-            loadProductionRequestOutputs(fullRecord),
-            loadItem4Workspace(fullRecord),
-          ]);
-          if (activeProductionRequest?.id !== requestId) return;
-          const failed = hydration.filter((entry) => entry.status === "rejected");
-          if (failed.length) {
-            setRequestMessage(
-              `Request opened. ${failed.length} background section${failed.length === 1 ? "" : "s"} could not refresh yet; use Refresh if something looks incomplete.`,
-              "error-text",
-            );
-          } else {
-            setRequestMessage("Request opened.", "success");
-          }
-          setProductionLiveHint(productionPageActive() ? "Live · request open" : "Open Production to watch live updates");
-          if (button.isConnected) {
-            button.disabled = false;
-            button.textContent = idleText;
-          }
-        })().catch((error) => {
-          setRequestMessage(error?.message || "Could not open this Production Request.", "error-text");
-          setProductionLiveHint(error?.message || "Could not open this Production Request.");
-          if (button.isConnected) {
-            button.disabled = false;
-            button.textContent = idleText;
-          }
-        });
-      });
-    });
     target.querySelectorAll("[data-content-pipeline]").forEach((button) => {
-      button.addEventListener("click", () => switchToPage("outputs"));
+      button.addEventListener("click", () => {
+        const contentNumber = String(button.dataset.contentPipeline || "").trim();
+        const input = $("pipelineQuickSearch");
+        if (input && /^\d+$/.test(contentNumber)) {
+          input.value = contentNumber;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        $("pipelineContentListPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
     });
   }
 
@@ -19322,7 +19545,9 @@ function timedScriptAssetLabel(asset, index) {
     const target = $("contentList");
     if (!target) return;
     if (!silent) target.innerHTML = '<div class="empty production-empty"><strong>Loading in-production items…</strong></div>';
-    const { records = [] } = await api("/api/content?limit=100");
+    const profile = selectedProfileId;
+    const { records = [] } = await api("/api/content?scope=operations&limit=100");
+    if (profile !== selectedProfileId || studioPage !== "outputs") return;
     const active = records.filter(productionContentNeedsWork);
     const unchanged = silent && target.querySelector("table") && productionContentFingerprint(active) === productionContentFingerprint(productionContentRecords);
     productionContentRecords = active;
@@ -19344,7 +19569,7 @@ function timedScriptAssetLabel(asset, index) {
     );
     if (active.some(item => Number.isFinite(Number(item.production_active_output_count)))) {
       target.insertAdjacentHTML("afterbegin",
-        `<p class="subtle production-active-summary"><strong>${outputCount} output${outputCount === 1 ? "" : "s"} in production</strong> across ${active.length} content piece${active.length === 1 ? "" : "s"}. Home counts outputs; Production groups them by piece.</p>`
+        `<p class="subtle production-active-summary"><strong>${outputCount} output${outputCount === 1 ? "" : "s"} in production</strong> across ${active.length} content piece${active.length === 1 ? "" : "s"}. Home counts outputs; operational diagnostics group them by piece.</p>`
       );
     }
     target.scrollTop = scrollTop;
@@ -19355,10 +19580,7 @@ function timedScriptAssetLabel(asset, index) {
     productionPollInFlight = true;
     if (!silent) setProductionLiveHint("Refreshing…");
     try {
-      await Promise.all([
-        loadProductionRequests({ silent }),
-        refreshProductionContent({ silent }),
-      ]);
+      await loadProductionRequests({ silent });
       if (productionPageActive() && !document.hidden) setProductionLiveHint("Live · refreshed just now");
     } catch (e) {
       if (!silent) {
@@ -26379,9 +26601,26 @@ function timedScriptAssetLabel(asset, index) {
   }
 
   async function loadOutputs() {
+    const diagnostics = $("pipelineProductionDiagnostics");
+    const target = $("contentList");
+    if (target) target.innerHTML = '<div class="empty">Expand to inspect current production work.</div>';
+    productionContentRecords = [];
     await refreshPipelineOutputs({ silent: false });
+    if (diagnostics?.open) void loadOperationalProductionDiagnostics();
     schedulePipelinePoll();
   }
+
+  async function loadOperationalProductionDiagnostics() {
+    if (studioPage !== "outputs") return;
+    try { await refreshProductionContent({ silent: false }); }
+    catch (error) {
+      if (studioPage === "outputs" && $("contentList")) $("contentList").innerHTML = `<div class="error">${escapeHtml(error?.message || "Production diagnostics unavailable")}</div>`;
+    }
+  }
+  $("pipelineProductionDiagnostics")?.addEventListener("toggle", () => {
+    if ($("pipelineProductionDiagnostics")?.open) void loadOperationalProductionDiagnostics();
+  });
+  $("refreshOperationalProduction")?.addEventListener("click", () => void loadOperationalProductionDiagnostics());
 
   function setMusicUploadMessage(text, className = "") {
     const node = $("musicUploadMessage");
@@ -28503,6 +28742,7 @@ function timedScriptAssetLabel(asset, index) {
       if (operationsControlTab === "queue") loadOperationsQueue().catch(() => {});
       else stopOperationsQueuePoll();
       if (operationsControlTab === "profiles") loadOperationsProfilesPanel().catch(() => {});
+      if (operationsControlTab === "global") loadAdminMediaEligibility().catch(() => {});
     }
     if (!options.skipHash) {
       const nextHash = operationsHashFor(agent ? "agent" : "control", agent ? operationsAgentTab : operationsControlTab);
@@ -28511,6 +28751,64 @@ function timedScriptAssetLabel(asset, index) {
       if (current !== next) history.replaceState(null, "", nextHash || (location.pathname + location.search));
     }
   }
+
+  let adminMediaSeq=0,adminMediaOffset=0,adminMediaProfile="";
+  async function loadAdminMediaEligibility(more=false) {
+    const rows=$("adminMediaEligibilityRows"),status=$("adminMediaEligibilityStatus"),next=$("adminMediaEligibilityMore");
+    if(!rows||!status||!next)return;
+    const profile=String(selectedProfileId||"");
+    if(!profile){status.textContent="Select a Content Profile in the Studio header.";return;}
+    if(!more||profile!==adminMediaProfile){adminMediaOffset=0;rows.replaceChildren();}
+    adminMediaProfile=profile;
+    const seq=++adminMediaSeq,offset=adminMediaOffset;
+    next.hidden=true;status.textContent="Loading restricted assets for the selected Content Profile…";
+    try{
+      const params=new URLSearchParams({profile_id:profile,offset:String(offset),q:String($("adminMediaEligibilitySearch")?.value||"").trim()});
+      const result=await api("/api/operations/media-eligibility?"+params,{retries:0});
+      if(seq!==adminMediaSeq||profile!==selectedProfileId)return;
+      if(result.profile_id!==profile||!Array.isArray(result.records))throw Error("Media inventory not verified.");
+      for(const item of result.records){
+        const tr=document.createElement("tr");
+        const cell=()=>{const td=document.createElement("td");tr.appendChild(td);return td;};
+        const title=cell();title.textContent=item.name+" ("+item.media_class+")";
+        const preview=cell();
+        if(item.preview_available){
+          const a=document.createElement("a");
+          a.href=apiBase+"/api/media-assets/"+encodeURIComponent(item.id)+(item.media_class==="Video"?"/stream":"/preview")+"?profile="+encodeURIComponent(profile);
+          a.target="_blank";a.rel="noopener";a.textContent="Preview";preview.appendChild(a);
+        }else preview.textContent="Unavailable";
+        cell().textContent=item.reasons.join("; ");
+        const action=cell();
+        if(item.action==="eligible"||item.action==="overlay"||item.action==="overlay_resume"){
+          const button=document.createElement("button");button.type="button";button.className="secondary-button";
+          button.textContent=item.action==="overlay_resume"?"Finish prepared review":"Eligible";
+          action.appendChild(button);
+          button.addEventListener("click",async()=>{
+            if(selectedProfileId!==profile){status.textContent="Profile changed. Refresh the list.";return;}
+            if(item.action==="overlay"){await reviewAndOverrideExistingIdeaPhoto(item,button,profile);return;}
+            if(item.action==="overlay_resume"){await finishPreparedExistingIdeaPhoto(item,button,profile);return;}
+            const reason=window.prompt("Explain why this classification is incorrect (at least 12 characters).");
+            if(reason===null)return;
+            if(reason.trim().length<12||reason.trim().length>500){status.textContent="Enter a reason of 12–500 characters.";return;}
+            if(!window.confirm("Mark "+item.name+" Eligible? Confirm you reviewed the original, have permission to use it, and disagree with the classification. This affects future selection; nothing publishes."))return;
+            button.disabled=true;
+            try{
+              const saved=await api("/api/operations/media-eligibility/"+encodeURIComponent(item.id)+"/eligible?profile_id="+encodeURIComponent(profile),{method:"POST",retries:0,body:JSON.stringify({confirm_id:item.id,revision:item.revision,reason:reason.trim(),rights_confirmed:true})});
+              if(saved?.eligible!==true||saved.id!==item.id)throw Error("Eligibility save not verified. Refresh before retrying.");
+              if(selectedProfileId===profile){await loadAdminMediaEligibility();status.textContent="Eligibility saved and verified for "+item.name+". Refresh Ideas to select it.";}
+            }catch(error){status.textContent=error.message||"Could not verify eligibility change.";button.disabled=false;}
+          });
+        }else action.textContent=item.block_reason||"Requires original workflow review";
+        rows.appendChild(tr);
+      }
+      adminMediaOffset=result.next_offset;
+      next.hidden=!result.has_more;
+      status.textContent=rows.children.length?rows.children.length+" restricted assets shown for this profile.":result.has_more?"No restrictions on this page; load more.":"No restricted assets found.";
+    }catch(error){if(seq===adminMediaSeq)status.textContent=error.message||"Could not load restricted media.";}
+  }
+  $("adminMediaEligibilityRefresh")?.addEventListener("click",()=>loadAdminMediaEligibility());
+  $("adminMediaEligibilityMore")?.addEventListener("click",()=>loadAdminMediaEligibility(true));
+  $("adminMediaEligibilitySearch")?.addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();loadAdminMediaEligibility();}});
 
   async function patchOperationsDeskMode(rawMode) {
     const mode = String(rawMode || "").trim();

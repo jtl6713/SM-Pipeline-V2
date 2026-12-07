@@ -78,6 +78,14 @@ const response = (value) => {
   return !["", "null", "{}", "[]"].includes(String(value).trim());
 };
 
+/** Finished Video Publish Now is immutable intent, not an ordinary MAE booking. */
+export function finishedVideoPublishNow(entry) {
+  const notes = String(bagOf(entry).Output_Notes || entry?.record?.fields?.Output_Notes || "");
+  return /\borigin=az-finished-video\b/i.test(notes)
+    && /\bez-input=finished-video\b/i.test(notes)
+    && /\baz-publish-mode=immediate\b/i.test(notes);
+}
+
 function hasConfirmedRemote(entry) {
   const row = entry?.row || {};
   const fields = entry?.record?.fields || {};
@@ -174,6 +182,13 @@ export function calendarPastDueMaeEvidence(entry, nowMs = Date.now()) {
   if (!Number.isFinite(due) || !Number.isFinite(nowMs) || due > nowMs) return null;
   if (nowMs - due > CALENDAR_PAST_DUE_LOOKBACK_MS) return null;
   if (hasConfirmedRemote(entry)) return null;
+  const finishedNow = finishedVideoPublishNow(entry);
+  // Publish Now never enters future MAE or clears an in-flight provider attempt.
+  // A committed, already armed row belongs to native dispatch, not calendar repair.
+  if (finishedNow && (row.publish_status === "Publishing"
+      || ["Publish_Locked_By", "Publish_Locked_At", "FB_Slideshow_Meta_Upload_URL"].some(
+        key => present(entry?.record?.fields?.[key]) || present(bagOf(entry)[key]))
+      || !calendarPastDueHealthyForImmediate(entry))) return null;
   // Already committed on this path for the current due — do not thrash
   // unless soft scratch remains (noop MAE left IG/FB stage keys that still
   // block assessFresh / gallery AP0C readiness).
@@ -182,7 +197,7 @@ export function calendarPastDueMaeEvidence(entry, nowMs = Date.now()) {
   if (prior?.state === "committed"
       && Date.parse(String(prior.scheduled_for || "")) === due
       && prior.output_record_id === row.airtable_record_id
-      && !soft) {
+      && (finishedNow ? row.publish_status !== "Ready to Schedule" : !soft)) {
     return null;
   }
   const render = String(row.render_status || "");
