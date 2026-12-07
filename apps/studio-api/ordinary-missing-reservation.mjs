@@ -456,6 +456,10 @@ async function alignCalendarPastDueAlreadyCommitted(env, entry, {
     ...(resetPublishStatus
       ? { publish_status: galleryImmediate ? "Ready to Publish" : "Ready to Schedule" }
       : {}),
+    // Match the normal calendar commit for a finished Reel: its stale column
+    // must not prevent native dispatch after the already-committed repair.
+    ...(immediateFinished && clearStaleRemotes && row.platform_output_type === "Facebook Reel"
+      ? { fb_publish_status: "Ready for Assets" } : {}),
   };
   const selector = "platform_outputs?id=eq." + encodeURIComponent(row.id)
     + "&airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id)
