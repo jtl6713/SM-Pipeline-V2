@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { readStudioWorkerSource } from "../studio-api/worker-source-reader.mjs";
 
@@ -150,4 +151,41 @@ test("Entering Production closes Manage Idea without resuming automatic photo li
 test("Find images now is immediately visible beside the listening control", () => {
   assert.match(html, /id="watchIdeaPhotosButton"[\s\S]*?id="matchIdeaPhotosButton"[^>]*>Find images now</);
   assert.match(app, /Automatic matching runs every 5 minutes/);
+});
+
+
+test("Photos ready is status text; automatic preparation and eligible manual promotion remain independent", () => {
+  assert.match(html, /<p id="ideaPhotosReadyStatus" class="subtle" role="status" tabindex="-1" hidden><strong>✓ Photos ready<\/strong><\/p>/);
+  assert.doesNotMatch(app, /\$\("promoteIdeaButton"\)\.textContent = "Photos ready"/);
+  assert.match(app, /const photosReady = syncIdeaPhotosReadyStatus\(idea, hasPhotos\);\s*syncPrepareReviewControl\(idea\)/);
+  assert.match(app, /if \(\$\("promoteIdeaButton"\)\.hidden \|\| !activeIdea\?\.id/);
+  const start = app.indexOf("function syncIdeaPhotosReadyStatus(");
+  const end = app.indexOf("function updateIdeaDrawer(", start);
+  assert.ok(start >= 0 && end > start);
+  const status = {hidden:true}, promote = {hidden:false,disabled:false};
+  const context = {
+    $: id => id === "ideaPhotosReadyStatus" ? status : promote,
+    ideaIsPromoted: idea => idea.status === "Promoted",
+    ideaHasProductionRequest: idea => Boolean(idea.production_request_id),
+    ideaCanPromote: idea => !idea.is_on_hold && idea.status !== "Promoted" && !["Ready","Waiting"].includes(idea.photo_wait_status) && idea.selected_vo_pending?.status !== "queued",
+  };
+  vm.createContext(context);
+  vm.runInContext(app.slice(start,end),context);
+  for (const [idea,hasPhotos,ready,hide] of [
+    [{status:"Generated"},true,true,true],
+    [{status:"Generated",photo_wait_status:"Ready"},false,true,true],
+    [{status:"Generated",photo_wait_status:"Waiting"},true,false,false],
+    [{status:"Generated",is_on_hold:true},true,false,false],
+    [{status:"Promoted"},true,false,false],
+    [{status:"Generated",production_mode:"manual"},true,true,false],
+    [{status:"Generated",production_mode:"manual",production_request_id:"existing"},true,true,true],
+    [{status:"Generated",selected_vo_pending:{status:"queued"}},true,true,true],
+    [{status:"Generated"},false,false,false],
+  ]) {
+    assert.equal(context.syncIdeaPhotosReadyStatus(idea,hasPhotos),ready);
+    assert.equal(status.hidden,!ready);
+    assert.equal(promote.hidden,hide);
+    assert.equal(promote.disabled,hide || !context.ideaCanPromote(idea));
+    if (ready && !hide) assert.equal(promote.textContent,"Promote to production");
+  }
 });
