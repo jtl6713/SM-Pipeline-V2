@@ -1,0 +1,98 @@
+"""Hermetic lost acknowledgement and isolated shared-render contracts."""
+from copy import deepcopy
+import unittest
+from render.scoped_mix_4324 import KEY, launch_scoped_mix, isolated
+
+REV = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+ID = "rec11111111111111"
+JOB = "job-20261207123456-aaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+
+class FakeRenderer:
+    def __init__(self):
+        self.calls = []
+        self.lose_ack = True
+
+    def selected_photo_admission_ready(self):
+        return True
+
+    def post_selected_photo_render(self, body, claim):
+        self.calls.append((deepcopy(body), claim))
+        if self.lose_ack:
+            self.lose_ack = False
+            raise TimeoutError("lost acknowledgement after acceptance")
+        return {"jobId": JOB, "statusUrl": "http://127.0.0.1:3333/status/" + JOB,
+                "renderUrl": "http://127.0.0.1:3333/out/managed-v1-" + JOB + "-" + "c"*32 + ".mp4"}
+
+
+class ScopedMixTests(unittest.TestCase):
+    def setUp(self):
+        self.row = {"id": "uuid", "airtable_record_id": ID, "render_status": "Ready for Render",
+                    "do_not_publish": True, "publish_hold_source": "factory-scoped-mix-4324",
+                    "publish_status": "Not Ready", "auto_publish_enabled": False,
+                    "output_filename": "studio-mix.mp4", "error_messages": {KEY: {"revision_id": REV, "state": "accepted"}}}
+        self.receipt = {"revision_id": REV, "output_id": "uuid", "output_record_id": ID, "state": "accepted",
+                        "mix": {"music": .5, "ducked": .1, "voice": .8, "ducking": True, "fade": 6}}
+        self.payload = {"filename": "studio-mix.mp4", "music": {"url": "test-music"},
+                        "voiceover": {"url": "test-voice", "volume": 1}}
+        self.renderer = FakeRenderer()
+        self.phases = []
+
+    def output(self):
+        return {"id": ID, "fields": deepcopy(self.row["error_messages"])}
+
+    def commit(self, _client, revision, row, phase, payload, response=None):
+        assert revision == REV and row == self.row
+        self.phases.append(phase)
+        if phase == "claim":
+            self.receipt.update(state="claimed", payload=deepcopy(payload))
+            self.row["error_messages"][KEY]["state"] = "claimed"
+        elif phase == "attach":
+            assert payload == self.receipt["payload"] and response["jobId"] == JOB
+            self.receipt.update(state="attached", job_id=JOB)
+            self.row.update(remotion_job_id=JOB, render_status="Rendering")
+            self.row["error_messages"][KEY].update(state="attached", job_id=JOB)
+
+    def launch(self, payload=None):
+        return launch_scoped_mix(None, self.renderer, self.output(), payload,
+                                 rest_output=lambda *_: deepcopy(self.row),
+                                 rest_receipt=lambda *_: deepcopy(self.receipt), commit=self.commit)
+
+    def test_lost_provider_ack_reuses_same_claim_and_payload(self):
+        assert not self.launch(self.payload)["processed"]
+        assert self.phases == ["claim"]
+        assert self.receipt["state"] == "claimed"
+        assert self.launch()["processed"]
+        assert self.phases == ["claim", "attach"]
+        assert self.renderer.calls[0] == self.renderer.calls[1]
+        assert self.renderer.calls[1][0]["music"]["duckingMultiplier"] == .2
+        assert self.renderer.calls[1][0]["voiceover"]["volume"] == .8
+        assert not self.launch()["processed"]
+        assert len(self.renderer.calls) == 2
+
+    def test_wrong_owner_or_released_hold_never_calls_provider(self):
+        self.row["do_not_publish"] = False
+        assert not self.launch(self.payload)["processed"]
+        self.row["do_not_publish"] = True
+        self.receipt["output_id"] = "wrong"
+        assert not self.launch(self.payload)["processed"]
+        assert not self.renderer.calls
+
+    def test_completed_revision_stays_isolated_from_old_shared_plans(self):
+        from studio_produce.shared_render import is_shared_render_eligible, propagate_render_result
+        output = {"id": ID, "fields": {"Aspect_Ratio": "9:16", "Studio_Output_Type": "Reel",
+                   "Render_Status": "Rendered", "Composition_ID": "studio", KEY: {"revision_id": REV, "state": "completed"}}}
+        assert isolated(output)
+        assert not is_shared_render_eligible(output)
+        class Client:
+            def get_record(self, *_):
+                return output
+            def update_record(self, *_args, **_kwargs):
+                raise AssertionError("shared plan may not mutate isolated output")
+        sibling = {"id": "rec22222222222222", "fields": {}}
+        assert propagate_render_result(Client(), output, [sibling["id"]]) == []
+        assert propagate_render_result(Client(), sibling, [output["id"]]) == []
+
+
+if __name__ == "__main__":
+    unittest.main()
