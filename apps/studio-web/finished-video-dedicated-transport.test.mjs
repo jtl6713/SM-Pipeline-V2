@@ -42,7 +42,13 @@ test("dedicated creation requires canonical finished source and verified request
 });
 test("Finished Video preserves explicit Publish Now confirmation before capability check and upload",()=>{
   const begin=app.slice(app.indexOf("async function beginAzFinishedVideo("),app.indexOf("function bindAzFinishedDrop("));
-  assert.match(begin,/azFinishedPublishMode\(\) === "immediate" && !window\.confirm/);
+  assert.match(begin,/const mode = azFinishedPublishMode\(\)/);
+  assert.match(begin,/mode === "immediate" && !window\.confirm/);
+  assert.match(begin,/mode === "mae" && !window\.confirm/);
+  assert.match(begin,/caps\.finished_video_mae_enabled !== true/);
+  assert.match(begin,/lockAzFinishedDefaults\(mode\)/);
+  assert.ok(begin.indexOf('mode === "immediate" && !window.confirm') < begin.indexOf("/api/production-mode/capabilities"));
+  assert.ok(begin.indexOf('mode === "mae" && !window.confirm') < begin.indexOf("/api/production-mode/capabilities"));
   assert.match(begin,/caps\.finished_video_transport_enabled === true/);
   assert.match(begin,/!azDedicatedTransport && caps\.ordinary_editor_boundary_enabled === true/);
   assert.ok(begin.indexOf("window.confirm")<begin.indexOf("/api/production-mode/capabilities"));
