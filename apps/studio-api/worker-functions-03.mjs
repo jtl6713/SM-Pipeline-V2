@@ -1786,6 +1786,9 @@ export async function listContent(request, env, url, authorization) {
       profile: mapStudioContentProfile(profile), read_source: "supabase",
     });
   }
+  if (studioContentReadSource(env) !== "supabase") {
+    throw new HttpError(503, "Canonical production diagnostics unavailable");
+  }
   const limit = clampLimit(url);
   const payload = await studioReadCoalesce(`content-operations:${profile.id}:${limit}`, 25000, async () => {
   if (studioContentReadSource(env) === "supabase") {
