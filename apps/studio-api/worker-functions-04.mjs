@@ -16477,57 +16477,33 @@ export async function fillAutonomousScheduledHour(env, authorization, {
       global_pipeline_load: globalInventory.load,
       per_profile_target: globalInventory.target,
     });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
+    return { terminal: unavailable.length === 0, created_count: 0, last: saved, result: saved };
   }
   const refillScores = verifiedScores;
-  const needing = refillScores ? autonomousProfilesNeedingRefill(profiles, refillScores) : (profiles || []);
-  if (refillScores && !needing.length) {
-    const bands = Object.values(refillScores).map((row) => row?.band);
-    const skipReason = bands.length && bands.every((band) => band === "skip")
-      ? "scheduled_over_1009"
-      : "scheduled_target_met";
-    if (sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
-      return { terminal: true, created_count: 0, last, result: last };
-    }
-    const saved = await studioSaveAutonomousLastRun(env, {
-      skipped: skipReason,
-      chicago_date: chicago.date,
-      chicago_hour: chicago.hour,
-      slot,
-      status: "skipped",
-      skip_reason: skipReason,
-      scheduled_target: globalInventory.target,
-      scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
-      ideas_per_hour: AUTONOMOUS_IDEAS_PER_HOUR,
-      refill: Object.values(refillScores),
-      unavailable,
-    });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
-  }
-  const open = refillScores
-    ? autonomousRefillProfilesStillOpen(profiles, refillScores, last, slot)
-    : (profiles || []).filter((row) => autonomousProfileHourOpen(last, slot, row?.id));
+  const needing = autonomousProfilesNeedingRefill(profiles, refillScores);
+  const open = autonomousRefillProfilesStillOpen(profiles, refillScores, last, slot);
   if (!open.length) {
     const exhausted = needing.length > 0 && needing.every((row) => sameSlot && last?.hour_profile_skip?.[row.id]);
     const skipReason = exhausted ? "no_distinct_subject" : "hour_quota_met";
-    if (sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
+    if (!unavailable.length && sameSlot && last?.status === "skipped" && last?.skip_reason === skipReason) {
       return { terminal: true, created_count: 0, last, result: last };
     }
     const saved = await studioSaveAutonomousLastRun(env, {
-      skipped: skipReason,
+      unavailable,
+      skipped: unavailable.length ? null : skipReason,
       chicago_date: chicago.date,
       chicago_hour: chicago.hour,
       slot,
-      status: "skipped",
-      skip_reason: skipReason,
+      status: unavailable.length ? "failed" : "skipped",
+      skip_reason: unavailable.length ? "profile_inventory_unavailable" : skipReason,
       scheduled_target: globalInventory.target,
       ideas_per_hour: AUTONOMOUS_IDEAS_PER_HOUR,
-      hour_complete: skipReason === "hour_quota_met",
+      hour_complete: !unavailable.length && skipReason === "hour_quota_met",
       ideas_by_profile: sameSlot ? (last?.ideas_by_profile || {}) : {},
       hour_profile_skip: sameSlot ? (last?.hour_profile_skip || {}) : {},
       refill: refillScores ? Object.values(refillScores) : null,
     });
-    return { terminal: true, created_count: 0, last: saved, result: saved };
+    return { terminal: unavailable.length === 0, created_count: 0, last: saved, result: saved };
   }
   const picked = pickAutonomousRefillProfile(open, refillScores) || open[0];
   const order = autonomousProfileHarvestOrder(open, picked?.id, refillScores);
@@ -16559,9 +16535,11 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     createdCount += outcome.created_count || 0;
     if (outcome.stop || autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0) break;
   }
-  const stillOpen = refillScores
-    ? autonomousRefillProfilesStillOpen(profiles, refillScores, workingLast, slot)
-    : (profiles || []).filter((row) => autonomousProfileHourOpen(workingLast, slot, row?.id));
+  if (unavailable.length) workingLast = await studioSaveAutonomousLastRun(env, {
+    ...workingLast, status: createdCount ? "producing" : "failed",
+    skip_reason: "profile_inventory_unavailable", unavailable, hour_complete: false,
+  });
+  const stillOpen = autonomousRefillProfilesStillOpen(profiles, refillScores, workingLast, slot);
   // Preserve the global open-Idea cap.
   const cappedOut = (openIdeasRoom > 0 && autonomousOpenIdeasCreateBudget(openIdeasCount, createdCount) <= 0)
     || createdCount >= globalInventory.remaining_ideas;
