@@ -78,6 +78,16 @@ def test_waiting_queue_with_remotion_job_requires_existing_job_reconciliation():
     assert not waiting_on_existing_render_job(
         {"fields": {**queued["fields"], "Remotion_Status_URL": ""}}
     )
-    assert not waiting_on_existing_render_job(
+    # A stale ready label cannot authorize a duplicate job submission.
+    assert waiting_on_existing_render_job(
         {"fields": {**queued["fields"], "Render_Status": "Ready for Render"}}
+    )
+    assert not waiting_on_existing_render_job(
+        {"fields": {**queued["fields"], "Render_Status": "Rendered"}}
+    )
+    assert not waiting_on_existing_render_job(
+        {"fields": {**queued["fields"], "Render_Status": "Ready for Render", "Remotion_Job_ID": ""}}
+    )
+    assert not waiting_on_existing_render_job(
+        {"fields": {**queued["fields"], "Render_Status": "Ready for Render", "Remotion_Status_URL": ""}}
     )

@@ -214,15 +214,22 @@ export async function setCandidateMediaWatch(env, {ideaId,profileId,enabled}, de
  * photo-wait state. It never creates drafts, links assets, or enqueues work.
  * A changed/stopped watch wins over any earlier scan via the revision fence.
  */
-export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()}={},deps={}) {
-  if (!candidateStorageAvailable(env)) return {scanned:0};
+export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now(),initialIdeaId=null,initialProfileId=null,minuteCadence=false,healthy=()=>true}={},deps={}) {
+  if (!candidateStorageAvailable(env) || !healthy()) return {scanned:0};
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
-  const rows = await rest(env,"idea_candidates?payload->Studio_Candidate_Photo_Watch->>enabled=eq.true" +
+  const exact = initialIdeaId !== null || initialProfileId !== null;
+  if (exact && (!ID.test(initialIdeaId || "") || !ID.test(initialProfileId || "")))
+    throw fail(400,"Exact Idea and profile required for initial scan");
+  const profileUuid = exact ? await resolveProfile(env,initialProfileId) : null;
+  if (exact && !profileUuid) throw fail(403,"Idea profile not available");
+  const scope = exact ? "&airtable_record_id=eq."+encodeURIComponent(initialIdeaId)+"&content_profile_id=eq."+encodeURIComponent(profileUuid) : "";
+  const rows = await rest(env,"idea_candidates?payload->Studio_Candidate_Photo_Watch->>enabled=eq.true" + scope +
     "&status=in.(Generated,Sent%20for%20Review,Tune%20Requested,On%20Hold)" +
-    "&select=" + candidateSelect(env) + "&order=updated_at.asc&limit=100");
+    "&select=" + candidateSelect(env) + (exact?"&limit=2":"&order=updated_at.asc&limit=100"));
   if (!Array.isArray(rows)) throw fail(503,"Candidate listener inventory unavailable");
-  const maxRank = Math.min(2,Math.max(0,Number(limit)||0));
+  if (exact && (rows.length > 1 || rows.some(row=>row.airtable_record_id!==initialIdeaId || row.content_profile_id!==profileUuid))) throw fail(409,"Initial scan identity could not be verified");
+  const maxRank = Math.min(exact?1:2,Math.max(0,Number(limit)||0));
   if (!maxRank) return {scanned:0,errors:0};
   const lastScan = row => {
     const value=Date.parse(candidateWatchState(row.payload).last_scan_at || "");
@@ -233,14 +240,14 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
   const due = rows.filter(row=>{
     const watch = candidateWatchState(row.payload);
     const fields = airtableShapedIdeaFromSupabase(row).fields;
-    return watch.enabled && now-lastScan(row)>=300000 &&
+    return watch.enabled && (exact ? !watch.last_scan_at : now-lastScan(row)>=(minuteCadence?60000:300000)) &&
       candidateMediaEligible(fields) && candidatePhotoWatchEligible(fields) && Boolean(row.updated_at);
   }).sort((a,b)=>lastScan(a)-lastScan(b)||String(a.airtable_record_id).localeCompare(String(b.airtable_record_id)));
-  let scanned=0, errors=0, ranked=0;
+  let scanned=0, errors=0, ranked=0, initialRecord=null;
   // Bound authority checks as well as expensive rankings. Locked or already
   // owned requests do not consume a rank slot.
   for(const row of due.slice(0,8)) {
-    if(ranked>=maxRank)break;
+    if(ranked>=maxRank || !healthy())break;
     const record=airtableShapedIdeaFromSupabase(row), fields=record.fields;
     if(!candidateMediaEligible(fields) || !candidatePhotoWatchEligible(fields) || !row.updated_at) continue;
     const profileId=arr(fields.Content_Profile)[0];
@@ -256,6 +263,7 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     const current=candidateWatchState(fields);
     let matchIds=[],status="waiting";
     try {
+      if (!healthy()) break;
       ranked++;
       const matches=await rank(record);
       matchIds=[...new Set(arr(matches).filter(m=>m?.confidence==="high" &&
@@ -264,11 +272,13 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
       if(matchIds.length) status="matches";
     } catch {status="error";errors++;}
     try {
-      await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest);
+      if (!healthy()) break;
+      const saved=await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest);
+      if (exact) initialRecord=saved;
       scanned++;
     } catch {errors++;} // stale/ambiguous write: never retry the mutation
   }
-  return {scanned,errors};
+  return exact ? {scanned,errors,record:initialRecord} : {scanned,errors};
 }
 
 /** Suggestion-only discovery uses the existing minute trigger after the
