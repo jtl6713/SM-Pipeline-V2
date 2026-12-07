@@ -36,7 +36,7 @@ jobs:
           node --check apps/studio-web/assets/qa-test-center.js
           node --check apps/studio-web/qa-test-center.browser.mjs
       - name: Execute QA governance and automation contract tests
-        run: node --test apps/studio-api/qa-test-core.test.mjs apps/studio-api/qa-governance.test.mjs apps/studio-api/qa-registry.test.mjs apps/studio-api/qa-airtable-ledger.test.mjs apps/studio-api/qa-http.test.mjs
+        run: node --test apps/studio-api/qa-test-core.test.mjs apps/studio-api/qa-governance.test.mjs apps/studio-api/qa-registry.test.mjs apps/studio-api/qa-airtable-ledger.test.mjs apps/studio-api/qa-http.test.mjs apps/studio-api/qa-agent-auth.test.mjs
       - name: Validate catalog schema basics
         run: |
           node --input-type=module -e "
