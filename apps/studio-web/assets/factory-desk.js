@@ -800,6 +800,8 @@
           : `Factory desk failed (${response.status})`);
       const error = new Error(message);
       error.status = response.status;
+      error.errorCode = body?.error_code;
+      error.mutationCommitted = body?.mutation_committed;
       error.retryAfterSeconds = Number(response.headers.get("Retry-After") || 0) || 0;
       throw error;
     }
@@ -4556,8 +4558,10 @@
         const message = err?.message || String(err);
         // Only the explicit pre-mutation server guard is a definitive rejection.
         // Other errors can occur after a write; retain ambiguous-commit protection.
-        const rejectedBeforeWrite = err?.status === 409 && message ===
-          "This content already has an approved, publishing, or published output. Send-back is only available before publishing approval.";
+        const rejectedBeforeWrite = err?.status === 409 && (
+          (err.errorCode === "FACTORY_REVISION_APPROVED_SIBLING" && err.mutationCommitted === false) ||
+          (!err.errorCode && message === "This content already has an approved, publishing, or published output. Send-back is only available before publishing approval.")
+        );
         const update = {requestId: trackingRequestId, title: pending.title, message};
         if (rejectedBeforeWrite && progress?.reject) progress.reject(update);
         else progress?.uncertain(update);
