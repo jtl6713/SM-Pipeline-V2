@@ -55,13 +55,13 @@ test("legacy global settings coexist with an independent 1K per-city automated r
   assert.match(helper, /refill.source !== "live"/);
   assert.match(helper, /globalIdeaPipelineLoad/);
   const daily = workerSource.slice(workerSource.indexOf("async function executeStudioDailyIdeas("), workerSource.indexOf("async function runStudioDailyIdeas("));
-  assert.match(daily, /studioLoadAutonomousRefillScores\(env, profiles/);
+  assert.match(daily, /loadVerifiedAutonomousCityScores\(/);
   assert.match(daily, /autonomousDailyIdeaBudget\(refillScores\?\.\[profile\.id\]/);
   const hourly = workerSource.slice(workerSource.indexOf("async function fillAutonomousScheduledHour("), workerSource.indexOf("async function executeStudioAutonomousProduce("));
-  assert.match(hourly, /studioLoadAutonomousRefillScores\(env, profiles/);
+  assert.match(hourly, /loadVerifiedAutonomousCityScores\(/);
   assert.match(hourly, /globalInventory.remaining_ideas - createdCount/);
   assert.match(hourly, /estimated_ideas_needed/);
-  assert.match(hourly, /ready_inventory_verified === true/);
+  assert.match(hourly, /profiles = profiles\.filter\(p => verifiedScores\[p\.id\]\)/);
   assert.match(hourly, /global_inventory_unavailable/);
   assert.match(hourly, /global_idea_target_met/);
 });
