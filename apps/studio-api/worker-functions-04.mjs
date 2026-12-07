@@ -14099,8 +14099,7 @@ async function discoverAssetReadyProductionDrafts(env, { limit = 120 } = {}) {
     limit: Math.max(1, Math.min(150, Number(limit) || 120)),
     sortField: "Created_At",
     sortDirection: "asc",
-    // Authoritative reciprocal Idea gate runs before enqueue; the Airtable
-    // query itself can include older Approved drafts without origin stamps.
+    // Recheck reciprocal Idea before enqueue; older Approved drafts may lack origin stamps.
     filterFormula: "AND({Test_Run_ID}=BLANK(),{Active}=1,OR({Request_Status}='Draft',{Request_Status}='Ready',{Request_Status}='Submitted'),{Studio_Master_Asset_Status}='Ready',{Studio_Master_Asset_Count}>0)",
     fields: [
       "Idea_Candidate",
@@ -14115,9 +14114,7 @@ async function discoverAssetReadyProductionDrafts(env, { limit = 120 } = {}) {
 }
 
 async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
-  // Prioritize newly verified uploads without displacing the oldest first
-  // autonomous/photo-ready backfill. A reciprocal Idea + verified original
-  // still gates every claim before any write or work is started.
+  // Prioritize verified uploads alongside oldest-first backfill; require reciprocal Idea and verified original before claims.
   return listRecords(env, PRODUCTION_REQUEST_TABLE, {
     limit: Math.max(1, Math.min(25, Number(limit) || 25)),
     sortField: "Updated_At",
@@ -15829,9 +15826,7 @@ export async function adoptNextReadyDailyIdea(env, authorization, { limit = 8 } 
     })
   ), enabledIds)) {
     if (adopted.length >= max) break;
-    // Legacy projected lists omit newer sourcing fields. Refresh the exact
-    // candidate when mode is missing rather than adding an unsupported field
-    // to the lean projection (which can make the entire queue HTTP 422).
+    // Refresh incomplete legacy projections instead of adding unsupported fields (HTTP 422).
     if (!idea.sourcing_mode || productionModeRoutingEnabled(env)) {
       const liveIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, idea.id).catch(() => null);
       if (!liveIdea || isExplicitManualIdea(liveIdea) || exploreIdeaNeedsApproval({
@@ -16454,10 +16449,7 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     });
     return { terminal: true, created_count: 0, last: saved, result: saved };
   }
-  // The 1,000-output target applies to EACH enabled city, not a combined
-  // four-city inventory and not the legacy shared 500-output setting.
-  // Use a verified Supabase-backed Home snapshot/summary; stale, incomplete,
-  // or legacy rows must fail closed rather than create duplicate ideas.
+  // Target 1,000 per city; require verified Supabase Home inventory, failing closed on stale/incomplete data.
   const refillMeta = await studioLoadAutonomousRefillScores(env, profiles, {
     target: AUTONOMOUS_SCHEDULED_TARGET,
   });
@@ -16492,8 +16484,7 @@ export async function fillAutonomousScheduledHour(env, authorization, {
     });
     return { terminal: true, created_count: 0, last: saved, result: saved };
   }
-  // Bound the number of ideas by the SUM of the actual per-city deficits,
-  // never by a shared aggregate ceiling (another city may be above 1,000).
+  // Bound creation by summed city deficits, never a shared inventory ceiling.
   const loadedScores = refillMeta?.scores || {};
   const scoreCount = Object.keys(loadedScores).length;
   let refillScores = null;
@@ -16834,11 +16825,8 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
     return result;
   }
 
-  // Top of the Chicago hour only: up to 10 ideas per city under 1,000
-  // approved unpublished outputs, even when a subject is in flight. When open ideas are
-  // already at/over the cap (20), skip create and drain up to 20 asset-ready
-  // drafts toward Ready for Review instead. :05 and :30 ticks resume one draft.
-  // Each profile at or above 1,000 holds or skips independently.
+  // Hourly: up to 10 ideas per city below 1,000 approved unpublished outputs.
+  // At cap, drain asset-ready drafts; :05/:30 resume one draft. Cities qualify independently.
   if (harvestThisHour) {
     const openIdeasCount = await countAutonomousOpenIdeas(env);
     const skipCreate = autonomousOpenIdeasAtCap(openIdeasCount);
