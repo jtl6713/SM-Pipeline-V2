@@ -16297,6 +16297,12 @@ export async function fillAutonomousCityIdeas(env, authorization, {
     refill: refillScores ? Object.values(refillScores) : null,
   });
   let created = 0;
+  const receipts = [];
+  let failures = 0, errorClass = null;
+  const recordFailure = error => {
+    failures++;
+    errorClass = ["TypeError","ReferenceError","SyntaxError","RangeError","HttpError"].includes(error?.name) ? error.name : "Error";
+  };
   const persist = async (status, skipReason) => {
     saved = await studioSaveAutonomousLastRun(env, {
       status,
@@ -16309,6 +16315,8 @@ export async function fillAutonomousCityIdeas(env, authorization, {
       ideas_per_hour: hourGoal,
       open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
       ideas_created_this_pass: created,
+      hour_creation_receipts: {[profileId]:receipts},
+      hour_profile_failures: {[profileId]:{attempts:failures,error_class:errorClass}},
       refill_profile_id: profileId,
       scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
       scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
@@ -16332,6 +16340,7 @@ export async function fillAutonomousCityIdeas(env, authorization, {
       catalog = await harvestAutonomousLibraryCatalog(env, "", profileId);
     } catch (retryError) {
       console.warn("autonomous library catalog retry failed", profileId, retryError);
+      recordFailure(retryError);
       catalog = [];
     }
   }
@@ -16352,7 +16361,13 @@ export async function fillAutonomousCityIdeas(env, authorization, {
     let savedThis = false;
     for (let attempt = 0; attempt < 3 && !savedThis; attempt += 1) {
       try {
-        if (!idea) idea = await createAutonomousIdea(env, profile, pick, ctx);
+        if (!idea) {
+          idea = await createAutonomousIdea(env, profile, pick, ctx);
+          if (!idea?.id) throw new Error("Idea creation receipt missing");
+          count++; created++; counts[profileId] = count;
+          receipts.push(idea.id);
+          await persist("producing", null);
+        }
         if ((pick.media_asset_ids || []).length) {
           if (!requestRecord) {
             const defaults = productionRequestDefaultsFromIdea(idea);
@@ -16384,13 +16399,11 @@ export async function fillAutonomousCityIdeas(env, authorization, {
               production_notes: `origin=autonomous cited_trend=${pick.cited_trend || ""}`.slice(0, 3000),
               primary_location: pick.primary_location || defaults.primary_location,
             }, env);
-            requestRecord = await createDraftForIdea(env, idea, authorization, input);
+            requestRecord = await existingDraftForIdea(env, idea.id, authorization)
+              || await createDraftForIdea(env, idea, authorization, input);
           }
           await attachItem4LibraryAssetIds(env, requestRecord.id, pick.media_asset_ids, authorization);
         }
-        count += 1;
-        created += 1;
-        counts[profileId] = count;
         saved = await studioSaveAutonomousLastRun(env, {
           status: "producing",
           skip_reason: null,
@@ -16404,21 +16417,24 @@ export async function fillAutonomousCityIdeas(env, authorization, {
           ideas_per_hour: hourGoal,
           open_ideas_cap: AUTONOMOUS_OPEN_IDEAS_CAP,
           ideas_created_this_pass: created,
+          hour_creation_receipts: {[profileId]:receipts},
           refill_profile_id: profileId,
           scheduled_target: AUTONOMOUS_SCHEDULED_TARGET,
           scheduled_skip_above: AUTONOMOUS_SCHEDULED_SKIP_ABOVE,
         });
         savedThis = true;
       } catch (error) {
-        if (error?.status === 409 && /already used within 365 days/.test(String(error?.message || ""))) {
+        if (!idea && error?.status === 409 && /already used within 365 days/.test(String(error?.message || ""))) {
           console.warn("autonomous hour skipped repeat subject", profileId, pick.candidate_title);
           break;
         }
-        console.warn("autonomous hour idea failed", profileId, attempt, error);
+        recordFailure(error);
+        console.warn("autonomous hour idea failed", profileId, attempt, errorClass);
       }
     }
   }
-  await persist(created ? "producing" : "skipped", created ? null : "hour_create_short");
+  await persist(failures ? "failed" : created ? "producing" : "skipped",
+    failures ? "hour_creation_failed" : created ? null : "no_distinct_subject");
   return { created_count: created, last: saved, counts, skips, stop: false };
 }
 /*__STUDIO_WORKER_END:fillAutonomousCityIdeas__*/
