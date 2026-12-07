@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1161-production-boundary-4273";
+  const BUILD_ID = "item4-0.6.1162-production-boundary-4273";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3696,7 +3696,7 @@
     if ($("promoteCarouselMaxWrap")) $("promoteCarouselMaxWrap").hidden = !range;
     if ($("promotePhotoWaitHint")) $("promotePhotoWaitHint").hidden = !wait.waits;
     const promoteButton = $("promoteIdeaButton");
-    if (promoteButton && !ideaIsPromoted(activeIdea) && !activeIdea?.is_on_hold && !ideaPhotoWaitActive(activeIdea)) {
+    if (promoteButton && !promoteButton.hidden && !ideaIsPromoted(activeIdea) && !activeIdea?.is_on_hold && !ideaPhotoWaitActive(activeIdea)) {
       promoteButton.textContent = wait.waits ? "Listen for photos" : "Promote to production";
     }
     if (wait.image_mode === "Wait for matching photos" && $("promoteCarouselSlideMode")) {
@@ -4069,6 +4069,25 @@
     }
   }
 
+  // Readiness is information, not an additional promotion action.
+  // Preserve the explicit Manual Production route when it is actually eligible.
+  function syncIdeaPhotosReadyStatus(idea, hasPhotos) {
+    const ready = !ideaIsPromoted(idea) && !idea?.is_on_hold
+      && String(idea?.photo_wait_status || "").trim() !== "Waiting"
+      && (String(idea?.photo_wait_status || "").trim() === "Ready" || hasPhotos);
+    const status = $("ideaPhotosReadyStatus");
+    const promote = $("promoteIdeaButton");
+    const manualAction = idea?.production_mode === "manual" && ideaCanPromote(idea)
+      && !ideaHasProductionRequest(idea);
+    if (status) status.hidden = !ready;
+    if (promote) {
+      promote.hidden = ready && !manualAction;
+      promote.disabled = promote.hidden || !ideaCanPromote(idea);
+      if (ready && manualAction) promote.textContent = "Promote to production";
+    }
+    return ready;
+  }
+
   function updateIdeaDrawer(idea) {
     const sameIdea = Boolean(activeIdea?.id && idea?.id && activeIdea.id === idea.id);
     const picker = $("ideaLibraryPicker");
@@ -4224,6 +4243,7 @@
       || storyFirstAssignedIds(idea).length
       || String(idea?.photo_wait_status || "") === "Ready"
     );
+    const photosReady = syncIdeaPhotosReadyStatus(idea, hasPhotos);
     syncPrepareReviewControl(idea);
 
     if (ideaIsPromoted(idea)) {
@@ -4237,11 +4257,11 @@
       const max = Number(idea?.carousel_slide_count_max || 0);
       $("promoteIdeaButton").textContent = "Listening for photos";
       setManageMessage(`Listening in the Studio media library. ${min ? `${high} / ${min}` : `${high}`} high-confidence matches so far. Automatic matching runs every 5 minutes; use Find images now for an immediate scan. Studio will use up to ${max || "?"} photos, then you can edit the selected assets and set production rules.`, "");
-    } else if (String(idea?.photo_wait_status || "") === "Ready" || hasPhotos) {
-      $("promoteIdeaButton").textContent = "Photos ready";
+    } else if (photosReady) {
       const count = Array.isArray(idea?.matched_media_asset_links) ? idea.matched_media_asset_links.length : (idea?.photo_match?.selected?.length || ideaLibrarySelected?.size || 0);
       setManageMessage(`${count || "Matched"} photo${count === 1 ? "" : "s"} attached. Use Prepare to Ready for Review for one-click plan + frames + produce, or Open Production to edit rules first.`, "success");
     } else if (idea?.status === "Approved") {
+      syncPromotionPanels();
       setManageMessage("This idea is approved but not yet linked to a content item. Use Promote to production to retry.", "");
     } else {
       syncPromotionPanels();
@@ -4468,8 +4488,12 @@
     setTimeout(() => {
       if (focusPromote) {
         $("ideaLibraryPromote")?.setAttribute("open", "");
-        $("promoteIdeaButton")?.focus();
-        $("promoteIdeaButton")?.scrollIntoView({ block: "center", behavior: "smooth" });
+        const prepare = $("prepareIdeaToReviewButton");
+        const promotionTarget = $("promoteIdeaButton")?.hidden
+          ? (prepare && !prepare.hidden && !prepare.disabled ? prepare : $("ideaPhotosReadyStatus"))
+          : $("promoteIdeaButton");
+        promotionTarget?.focus();
+        promotionTarget?.scrollIntoView({ block: "center", behavior: "smooth" });
         return;
       }
       $("editIdeaTitle").focus();
@@ -5019,7 +5043,7 @@
   });
 
   $("promoteIdeaButton").addEventListener("click", async () => {
-    if (!activeIdea?.id || !ideaCanPromote(activeIdea)) return;
+    if ($("promoteIdeaButton").hidden || !activeIdea?.id || !ideaCanPromote(activeIdea)) return;
     flushIdeaManageInputs();
 
     const contentType = $("promoteContentType").value;
