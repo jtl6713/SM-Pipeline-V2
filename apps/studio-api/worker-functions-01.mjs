@@ -3019,6 +3019,8 @@ export function selectedVisualClips(record) {
   // #4038: NYC 10906/10918 Past Due carousels stamp Selected_Clip_N_URL without
   // Selected_Assets_JSON. AP0C "no C9 final slides" needs those URLs to seed
   // Carousel Slides before the Graph package can build.
+  // Desk heal must also project typed selected_assets into Selected_Assets_JSON
+  // (NYC 10904: bag Clip_N stops at 3 while typed lettered set has 4).
   const clips = [];
   for (let i = 1; i <= 20; i += 1) {
     const url = String(f(record, `Selected_Clip_${i}_URL`) || f(record, `Clip_${i}_URL`) || "").trim();

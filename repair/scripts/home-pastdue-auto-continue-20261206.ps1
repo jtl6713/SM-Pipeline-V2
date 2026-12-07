@@ -43,8 +43,17 @@ foreach($row in $cars){
  $id=[string]$row.airtable_record_id;$n=[int]$row.output_number
  try{
   $sa=$row.selected_assets;$clips=@();if($sa -and $sa.selected_clips){$clips=@($sa.selected_clips)}
-  $err=[string](Bag $row).IG_Carousel_Error_Message
-  if($clips.Count -ge 2 -and $err -match 'native_ig_gallery_manifest_incomplete'){
+  $bag0=Bag $row;$err=[string]$bag0.IG_Carousel_Error_Message;$st0=[string]$row.ig_carousel_status
+  # NYC 10904: Speakeasy raw AP0C fails "no C9 final slides" while lettered CDN
+  # clips already sit on selected_assets. Rearm for Worker pulseAp0cSlides.
+  if($clips.Count -ge 2 -and ($err -match 'no C9 final slides' -or ($st0 -eq 'Retry Pending' -and $err -match 'AP0C'))){
+   $i=1;foreach($c in $clips){$u=[string]$c.url;if(-not $u){$u=[string]$c.src};if($u){$bag0.("Selected_Clip_${i}_URL")=$u;$bag0.("Clip_${i}_URL")=$u;if($c.media_asset_record_id){$bag0.("Selected_Clip_${i}_Media_Asset_ID")=[string]$c.media_asset_record_id};$i++}}
+   $bag0.IG_Carousel_Error_Message='';$bag0.IG_Carousel_Error_Stage='';$bag0.Publish_Error_Message='';$bag0.Publish_Error_Stage=''
+   $bag0.Studio_Publish_Dispatch_Note='home-pd-cont:rearm-ap0c-c9';$bag0.Publish_Method='Automated';$bag0.Publish_Attempt_Count=0
+   PatchJson $id @{ig_carousel_status='Ready for Asset Prep';publish_status='Ready to Publish';auto_publish_enabled=$true;publish_method='Automated';publish_retry_eligible=$true;publish_next_retry_at=$null;do_not_publish=$false;updated_at=(Get-Date).ToUniversalTime().ToString('o');error_messages=$bag0}
+   [void]$out.Add(@{n=$n;action='rearm_ap0c_c9'});[void]$out.Add((Pulse 'ap0c' $id));Start-Sleep 4
+  }
+  elseif($clips.Count -ge 2 -and $err -match 'native_ig_gallery_manifest_incomplete|native_ig_gallery_original_source_mismatch'){
    $fb=[pscustomobject]@{authority='home-pd-legacy-lettered-fallback';source='pastdue-auto-continue';version=1}
    $bag=Bag $row;$bag.Selected_Assets_JSON=(($fb|ConvertTo-Json -Compress)|Out-String).Trim()
    $bag.IG_Carousel_Error_Message='';$bag.IG_Carousel_Error_Stage='';$bag.Publish_Error_Message='';$bag.Publish_Error_Stage=''
