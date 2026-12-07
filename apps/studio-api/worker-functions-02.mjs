@@ -3908,7 +3908,7 @@ export async function createDraftForIdea(env, idea, authorization, input = null,
   // An explicit draft payload may override defaults; never let that silently
   // drop the Idea's original human creative direction.
   cleaned.production_notes = mergeIdeaProducerDirection(cleaned.production_notes, f(idea, "Idea_Summary"));
-  if ((/\baz-mae-(?:authorized|scheduled)\s*=/i.test(cleaned.production_notes) || finishedPublishMode(cleaned.production_notes)==="mae")
+  if (/\baz-(?:mae-(?:authorized|scheduled)\s*=|publish-mode\s*=\s*mae\b)/i.test(cleaned.production_notes)
       && (!authorizedFinishedMae || !finishedMaeAuthorized(cleaned.production_notes)))
     throw new HttpError(403,"MAE scheduling requires an explicitly authorized finished-video intake");
   if (authorizedFinishedMae && (!finishedMaeAuthorized(cleaned.production_notes) || /\baz-mae-scheduled\s*=/i.test(cleaned.production_notes)))
@@ -4228,7 +4228,8 @@ export async function createProductionRequestFromBody(request, env, authorizatio
   if (!/^rec[A-Za-z0-9]+$/.test(ideaRecordId)) throw new HttpError(400, "idea_record_id is required");
 
   let idea = await loadAuthorizedIdea(env, ideaRecordId, authorization);
-  const incomingMode=finishedPublishMode(payload?.production_notes);
+  const incomingMode=/\baz-publish-mode\s*=/i.test(String(payload?.production_notes||""))
+    ? finishedPublishMode(payload.production_notes) : "legacy";
   const authorizedFinishedMae=incomingMode==="mae" && dedicatedFinished &&
     payload?.finished_video_publish_intent==="mae" && authorization?.permissions?.outputs_review===true &&
     f(idea,"Studio_Production_Mode")==="automatic" && f(idea,"Studio_Production_Source")==="finished_video";
@@ -4634,13 +4635,20 @@ export async function updateProductionRequest(request, env, url, authorization) 
     latestProductionNotes,
     mergeProductionRequestNotes(latestProductionNotes, input.production_notes)
   );
-  const existingMae=finishedMaeAuthorized(latestProductionNotes);
-  const nextMae=finishedMaeAuthorized(input.production_notes);
-  if (existingMae!==nextMae || finishedPublishMode(input.production_notes)==="invalid"
-      || (finishedPublishMode(input.production_notes)==="mae" && !existingMae)
-      || (!existingMae && /\baz-mae-(?:authorized|scheduled)\s*=/i.test(input.production_notes))
-      || /\baz-mae-scheduled\s*=/i.test(input.production_notes)!==/\baz-mae-scheduled\s*=/i.test(latestProductionNotes))
-    throw new HttpError(409,"Finished Video publishing intent cannot be changed after intake");
+  const reservedMae=/\baz-(?:mae-(?:authorized|scheduled)\s*=|publish-mode\s*=\s*mae\b)/i;
+  if (reservedMae.test(latestProductionNotes) || reservedMae.test(input.production_notes)) {
+    const existingMae=finishedMaeAuthorized(latestProductionNotes);
+    const requestedMode=finishedPublishMode(input.production_notes);
+    if (!existingMae || !["mae","legacy"].includes(requestedMode))
+      throw new HttpError(409,"Finished Video publishing intent cannot be changed after intake");
+    // Only the saved server receipt can authorize scheduling. A stale browser
+    // may omit it, but cannot introduce or change its mode or completion marker.
+    const completion=String(latestProductionNotes).match(/(?:^|\n)\s*(az-mae-scheduled=\d{4}-\d{2}-\d{2}T[^\s;]+)/i)?.[1];
+    const userNotes=String(input.production_notes||"").replace(/\baz-(?:publish-mode|mae-authorized|mae-scheduled)\s*=\s*[^;\s]*/gi,"").trim();
+    input.production_notes=["az-publish-mode=mae; az-mae-authorized=1",userNotes,completion].filter(Boolean).join("\n\n");
+    if(!finishedMaeAuthorized(input.production_notes))
+      throw new HttpError(409,"Finished Video MAE origin could not be preserved");
+  }
   if (studioIsVibeCut(input.production_notes)) {
     input.production_notes = sanitizeVibeCutSourceNotes(input.production_notes);
     // Asynchronous upload/compression and stale open tabs cannot reclassify a

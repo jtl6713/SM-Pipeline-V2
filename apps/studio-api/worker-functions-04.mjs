@@ -3136,11 +3136,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
       && !markerIso);
   const existingNotes = String(f(record, "Review_Notes") || "").trim();
   const prepared = await studioEnsureNativePublishSlides(env, record);
-  // The cycle identity must be stable across retries of one approval attempt,
-  // but must change after a send-back even when the same finished file is reused.
-  // Factory send-back stamps Review_Decision_At, so combining it with the
-  // render/file identity prevents an old committed reservation from short-
-  // circuiting a legitimate later re-approval.
+  // Stable per approval cycle; the artifact and send-back decision fence stale reservations.
   const approvalArtifact = String(
     f(record, "Final_File_ID")
     || f(record, "Remotion_Job_ID")
@@ -3164,15 +3160,13 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
     owner_operation_id: operationId,
     factory_batch_id: factoryBatchId,
   }, {
-    // This callback is not used because the caller only enters this helper when
-    // the feature flag is enabled. It exists as a defensive fallback.
+    // Atomic authority must never fall back to legacy.
     legacy: async () => {
       throw new HttpError(503, "Atomic schedule transaction unexpectedly fell back to legacy mode");
     },
     plan: async ({ occupied_reservations: durableReservations }) => {
       checkpoint("slot_search_started");
-      // Scheduled approvals require fresh occupancy. Explicit group Publish Now
-      // already ignores MAE slots; keep its reservation fence without the scan.
+      // Fresh occupancy except explicit held Publish Now (still fenced).
       const heldNow = publishNowImmediate && options.deferPublishUntilGroupRelease === true;
       if (!heldNow) studioInvalidateOccupiedScheduleCache();
       const occupied = heldNow ? {} : await studioOccupiedSchedulesOrEmpty(env, {
@@ -3358,9 +3352,7 @@ async function studioApproveOutputRecordAtomic(env, record, note, stamp, payload
   });
 
   if (result?.already_committed) {
-    // Idempotent retry after a prior verified commit: return the authoritative
-    // row only when it still proves this approval is committed. A stale
-    // reservation from an older review cycle must never silently approve.
+    // Reuse only an authoritative booking for this approval cycle.
     const authoritative = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, prepared.id || id);
     const approved = String(f(authoritative, "Review_Status") || "").trim() === "Approved"
       || String(f(authoritative, "Output_Status") || "").trim() === "Approved for Publishing";
@@ -3389,9 +3381,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   checkpoint("approval_lease_wait_started");
   return withOutputApprovalLock(env.STUDIO_MEDIA, id, async () => {
   checkpoint("approval_lease_acquired");
-  // Re-read under the shared output lease. Pipeline, single
-  // Approve, and Factory batch cannot concurrently commit two approvals for
-  // the same record. Never trust a caller's earlier Ready for Review snapshot.
+  // Re-read under the shared lease; never trust a stale approval snapshot.
   const current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
   const currentOutput = String(f(current, "Output_Status") || "").trim();
   const currentPublish = String(f(current, "Publish_Status") || "").trim();
@@ -3452,11 +3442,7 @@ export async function approveOutputRecordForPublishing(env, existing, note, stam
   const publishNowImmediate = Boolean(
     payload?.publish_now === true || rawIn.toLowerCase() === "immediate"
   );
-  // Manual override and Publish Now keep exact operator intent. Factory Approve,
-  // Pipeline Approve, and Approve All set recheckBestSlot so scheduling happens
-  // at click time from the centralized MAE-first / balanced-overflow engine.
-  // A blank Scheduled_Post_Date is what Make and the worker treat as due, so
-  // writing nothing publishes the post immediately.
+  // Preserve explicit override/Publish Now. Other approvals recheck central MAE; a blank clock means due.
   const recheckBestSlot = options.recheckBestSlot === true
     || (options.recheckBestSlot !== false
       && !publishNowImmediate
