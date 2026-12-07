@@ -1,0 +1,8 @@
+{
+  "request_id": "quality-agent-transport-v2-20261207",
+  "execute": [
+    "QA-CAT-001",
+    "QA-AT-001",
+    "QA-DIAG-001"
+  ]
+}
