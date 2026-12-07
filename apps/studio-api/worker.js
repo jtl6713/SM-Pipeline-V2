@@ -33,6 +33,8 @@ import { dedicatedProductionRoute, dedicatedProductionRoutesEnabled, dedicatedRo
 import { dedicatedVibeIntakeEnabled } from "./vibe-dedicated-intake.mjs";
 import {readFactoryReviewResolve,readFactoryReviewResolveReceipt} from "./factory-review-resolve.mjs";
 import { handleAdminPublishingHolds } from "./admin-publishing-holds.mjs";
+import { handleAdminMediaEligibility } from "./admin-media-eligibility.mjs";
+import { ideaLibraryRejectReason as adminMediaRejectReason } from "./worker-functions-01.mjs";
 import { supabaseRest as adminHoldSupabaseRest, supabaseCircuitOpen as recoverySupabaseCircuitOpen } from "./supabase-pipeline-reads.mjs";
 import {
   shouldRunQualityFactoryHandoffCron,
@@ -1149,6 +1151,7 @@ export default {
       const isOperationsProfilesListRoute = url.pathname === "/api/operations/profiles";
       const isOperationsCreativeRoute = /^\/api\/operations\/profiles\/rec[A-Za-z0-9]+\/creative$/.test(url.pathname);
       const isOperationsGlobalCreativeRoute = url.pathname === "/api/operations/owner-global-creative";
+      const isAdminMediaEligibilityRoute = url.pathname === "/api/operations/media-eligibility" || /^\/api\/operations\/media-eligibility\/rec[A-Za-z0-9]{14}\/(eligible|overlay)$/.test(url.pathname);
       const isAdminPublishingHoldsRoute = url.pathname === "/api/operations/publishing-holds" ||
         /^\/api\/operations\/publishing-holds\/rec[A-Za-z0-9]{14}\/release$/.test(url.pathname);
       const isOperationsQueueRoute = url.pathname === "/api/operations/queue";
@@ -1344,6 +1347,7 @@ export default {
         url.pathname === "/api/internal/factory/zoo3093-resume";
       const allowedMethod =
         isExactZooFactoryResumePost ||
+        (isAdminMediaEligibilityRoute && request.method === "POST") ||
         isNativeGalleryControlledPost ||
         isChicagoReviewPost ||
         isInternalIgPublishLeasePost ||
@@ -1503,7 +1507,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1175-candidate-selection-4278",
+          version: "0.10.1176-candidate-selection-4278",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -3672,6 +3676,17 @@ export default {
           return await mutateFactoryDesk(request, env, authorization, ctx);
         }
         throw new HttpError(405, "Method not allowed");
+      }
+
+      if (isAdminMediaEligibilityRoute) {
+        requirePermission(authorization,"tenant_admin");
+        if(request.method==="POST")assertWriteRequest(request,env);
+        if(!studioSupabaseConfigured(env)||studioWriteSource(env)!=="supabase"||studioPhase6WriteSource(env)!=="supabase")throw new HttpError(503,"Media eligibility requires canonical Supabase storage");
+        const profileId=String(url.searchParams.get("profile_id")||"");
+        if(!/^rec[A-Za-z0-9]{14}$/.test(profileId)||!(await reviewAuthorizedProfiles(env,authorization)).some(p=>p.id===profileId))throw new HttpError(403,"Select an authorized Content Profile");
+        const overlay=/^\/api\/operations\/media-eligibility\/(rec[A-Za-z0-9]{14})\/overlay$/.exec(url.pathname);
+        if(overlay)return reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,null,overlay[1],profileId);
+        return await handleAdminMediaEligibility({request,url,env,authorization,profileId,rest:adminHoldSupabaseRest,reject:adminMediaRejectReason,respond:(data,status)=>respond(request,env,data,status)});
       }
 
       if (isAdminPublishingHoldsRoute) {

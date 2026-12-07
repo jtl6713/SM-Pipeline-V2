@@ -8119,16 +8119,19 @@ export async function getIdeaLibrarySuggestions(request, env, url, authorization
 }
 /*__STUDIO_WORKER_END:getIdeaLibrarySuggestions__*/
 
-export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId) {
+export async function reviewOrOverrideExistingIdeaPhoto(request,env,url,authorization,ideaId,assetId,adminProfileId=null) {
   if (!ownerMayOverride(authorization)) throw new HttpError(403,"Owner permission required");
   if (!studioSupabaseConfigured(env) || studioWriteSource(env)!=="supabase" || studioPhase6WriteSource(env)!=="supabase")
     throw new HttpError(503,"Existing photo override requires canonical Supabase storage");
-  const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
-  const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
-  const profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
-  if (!idea || idea.id!==ideaId || !profileId ||
-      firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
-    throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  let profileId=adminProfileId;
+  if(!adminProfileId){
+    const authorized=await loadAuthorizedIdea(env,ideaId,authorization);
+    const idea=await candidateMediaCanonicalRead(env,env.AIRTABLE_IDEA_TABLE_ID,ideaId);
+    profileId=firstLinkedRecordId(f(idea,"Content_Profile"));
+    if (!idea || idea.id!==ideaId || !profileId ||
+        firstLinkedRecordId(f(authorized,"Content_Profile"))!==profileId || !candidateMediaEligible(idea.fields))
+      throw new HttpError(409,"Reopen this Idea before reviewing its media");
+  }
   const profile=await resolveWorkingContentProfile(env,authorization,profileId);
   if(!profile || profile.id!==profileId)throw new HttpError(403,"Asset profile unavailable");
   const loadOriginal=async row=>{
