@@ -1,6 +1,6 @@
 # Autonomous Home Past Due sweep — no Joseph poke required.
 # Discovers due Approved tips and publishes via runner pulses / Graph Stories.
-# 2026-12-06c: continue step stamps YT video ids + finishes IG carousels.
+# 2026-12-06d: continue clears incomplete V2 selected_assets, AP3C before parent, AP5C.
 name: Home Past Due autonomous sweep
 on:
   schedule:
