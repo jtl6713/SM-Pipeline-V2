@@ -34,7 +34,7 @@ from fbs1.constants import (
     STATUS_STAGING,
     STATUS_VIDEO_READY,
 )
-from fbs1.eligibility import drive_final_file_id, poll_eligibility_reason, stage_eligibility_reason
+from fbs1.eligibility import drive_final_file_id, hosted_finished_reel_url, poll_eligibility_reason, stage_eligibility_reason
 from integrations.google_drive import GoogleDriveClient
 from item4.settings import PipelineSettings
 from render.fields import field, field_str
@@ -322,6 +322,31 @@ def _store_rendered_mp4(
 
 
 def _process_stage(client: AirtableClient, output: dict[str, Any], preview: dict[str, Any]) -> dict[str, Any]:
+    # Finished uploads already have the exact public MP4. Do not re-render,
+    # download from Drive, or restage a second object.
+    existing = hosted_finished_reel_url(output)
+    if existing and stage_eligibility_reason(output) is None:
+        client.update_record(
+            PLATFORM_OUTPUTS_TABLE,
+            output["id"],
+            {
+                "Publish_Status": PUBLISH_STATUS_READY,
+                "FB_Publish_Status": FB_PUBLISH_READY,
+                "Publish_Asset_URL": existing,
+                "FB_Slideshow_Public_URL": existing,
+                "Publish_Asset_Host": "Cloudflare R2",
+                "FB_Slideshow_Status": STATUS_VIDEO_READY,
+                "Publish_Error_Stage": "",
+                "Publish_Error_Message": "",
+                "Publish_Next_Retry_At": None,
+                "Publish_Retry_Eligible": False,
+                "Publish_Asset_Ready_At": iso_utc(),
+                "FB_Slideshow_Error_Message": "",
+                "Publish_Asset_Error_Message": "",
+            },
+            typecast=True,
+        )
+        return {"processed": True, "public_url": existing, "reused_finished_asset": True, **preview}
     now = iso_utc()
     attempt = (parse_int(field(output, "Publish_Attempt_Count"), 0) or 0) + 1
     client.update_record(
