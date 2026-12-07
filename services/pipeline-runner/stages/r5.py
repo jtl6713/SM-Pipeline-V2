@@ -15,11 +15,18 @@ def run(request: StageRequest) -> StageResult:
 
     settings = load_settings()
     try:
+        kwargs = {}
+        if "expected_existing_job_id" in request.extra:
+            expected = request.extra["expected_existing_job_id"]
+            if not isinstance(expected, str):
+                raise ValueError("expected_existing_job_id must be a string")
+            kwargs["expected_existing_job_id"] = expected
         runs = process_batch(
             output_record_id=output_record_id,
             test_run_id=test_run_id,
             max_runs=max_runs,
             dry_run=dry_run,
+            **kwargs,
         )
     except Exception as exc:
         return StageResult(

@@ -195,3 +195,24 @@ test("listener prioritizes oldest scans over unrelated row edits and retains sug
  assert.equal(result.scanned,2);assert.equal(result.errors,0);
  assert.ok(rows.every(row=>!row.payload.Studio_Matched_Media_Assets));
 });
+
+
+test("exact initial listener scans only the requested profile Idea and never repeats a recorded first scan",async()=>{
+  const profile="recChicago",uuid="profile",now=Date.parse("2026-12-07T10:00:00Z");
+  const make=id=>({airtable_record_id:id,content_profile_id:uuid,status:"Generated",production_mode:"manual",production_source:"idea",updated_at:"2026-12-07T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:"Generated",Production_Content_Type:"Carousel",Studio_Candidate_Photo_Watch:{enabled:true,status:"waiting",match_ids:[],last_scan_at:null}}});
+  let row=make("recExact");const other=make("recOlder"),calls=[];
+  const deps={resolveProfile:async()=>uuid,openRequests:async()=>[],rest:async(_env,url,opts={})=>{
+    assert.ok(url.includes("airtable_record_id=eq.recExact") && url.includes("content_profile_id=eq.profile"));
+    if(opts.method==="PATCH")row={...row,...opts.body};
+    return [structuredClone(row)];
+  }};
+  const options={now,initialIdeaId:"recExact",initialProfileId:profile,rank:async idea=>{calls.push(idea.id);return [];}};
+  const first=await scanCandidateMediaWatches(env,options,deps);
+  assert.equal(first.scanned,1);
+  assert.equal(candidateWatchState(first.record.fields).last_scan_at,new Date(now).toISOString());
+  assert.deepEqual(calls,["recExact"]);
+  assert.equal((await scanCandidateMediaWatches(env,options,deps)).scanned,0);
+  assert.equal((await scanCandidateMediaWatches(env,{...options,healthy:()=>false},deps)).scanned,0);
+  assert.equal(other.payload.Studio_Candidate_Photo_Watch.last_scan_at,null);
+  await assert.rejects(scanCandidateMediaWatches(env,options,{...deps,rest:async()=>[other]}),/identity/);
+});

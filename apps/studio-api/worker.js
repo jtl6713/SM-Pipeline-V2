@@ -1511,7 +1511,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1193-factory-revision-4324",
+          version: "0.10.1194-factory-revision-4324",
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4896,10 +4896,20 @@ export default {
       circuitOpen: recoverySupabaseCircuitOpen(),
       disabled: env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED === "true",
     })) {
-      ctx.waitUntil(scanCandidateMediaWatches(env, {
-        rank: idea => rankStillsForIdeaPhotoWait(env, idea, {candidateOnly:true}), limit: collectorCron==="* * * * *"?2:1,
-      }).then(result => console.info("CANDIDATE_MEDIA_WATCH_3334", JSON.stringify(result)))
-        .catch(() => console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
+      const candidateWatchHealthy=()=>shouldRunCandidateMediaWatchCron({
+        cron:collectorCron,minute:collectorMinute,guarded:windowsOutageGuardedScheduler(),
+        maintenance:windowsOutageMaintenancePlan(collectorCron,scheduledAt),outageActive:windowsOutageState().active,
+        paused:windowsOutageProductionPaused(),source:studioWriteSource(env),phase6:studioPhase6WriteSource(env),
+        configured:studioSupabaseConfigured(env),circuitOpen:recoverySupabaseCircuitOpen(),
+        disabled:env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED==="true",
+      });
+      if (env.STUDIO_MEDIA && candidateWatchHealthy()) ctx.waitUntil(
+        runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
+          rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
+          limit:collectorCron==="* * * * *"?2:1,minuteCadence:collectorCron==="* * * * *",healthy:candidateWatchHealthy,
+        }),{healthy:candidateWatchHealthy})
+        .then(result=>console.info("CANDIDATE_MEDIA_WATCH_3334",JSON.stringify(result)))
+        .catch(()=>console.warn("CANDIDATE_MEDIA_WATCH_3334 unavailable")));
     }
     // #3334: durable explicitly requested selected-photo VO intake. One
     // candidate per minute; the existing Runner lease gates all heavy work.

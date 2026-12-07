@@ -405,3 +405,51 @@ def test_exact_storage_scope_excludes_all_four_approved_siblings(monkeypatch):
     rows[0]["fields"]["Output_Status"] = "Ready for Review"
     with pytest.raises(steps.StepBlocked, match="approved sibling"):
         steps._verified_story_recovery_scope(ctx)
+
+
+def test_admitted_job_never_becomes_a_shared_sibling_and_is_polled_first():
+    from studio_produce.shared_render import sort_outputs_for_shared_render
+
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    ig = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel",
+                 Output_ID="1", **common)
+    fb = _output(id="recFB", Platform="Facebook", Studio_Output_Type="Reel",
+                 Output_ID="2", **common)
+    active = _output(id="recTT", Platform="TikTok", Studio_Output_Type="Video Draft",
+                     Output_ID="3", Render_Status="Rendering", Remotion_Job_ID="job-existing",
+                     Remotion_Status_URL="https://render.example/status/job-existing", **common)
+    rows = [ig, fb, active]
+    plan = build_shared_render_plan(rows)
+    assert plan["recTT"]["role"] == "solo"
+    assert plan["recIG"]["sibling_ids"] == ["recFB"]
+    assert sort_outputs_for_shared_render(rows, plan)[0]["id"] == "recTT"
+    active["fields"].update(Render_Status="Rendered", Final_File_URL="https://example.com/complete.mp4")
+    assert build_shared_render_plan(rows)["recTT"]["role"] == "sibling"
+
+
+def test_live_job_or_partial_identity_prevents_shared_propagation():
+    from unittest.mock import Mock
+    from studio_produce.shared_render import propagate_render_result
+
+    source = _output(id="recSource", Final_File_URL="https://example.com/complete.mp4")
+    rows = {
+        "recActive": _output(id="recActive", Render_Status="Rendering", Remotion_Job_ID="job-owned"),
+        "recPartial": _output(id="recPartial", Render_Status="Waiting in Render Queue",
+                              Remotion_Status_URL="https://render.example/status/job-owned"),
+        "recPending": _output(id="recPending", Render_Status="Waiting in Render Queue"),
+    }
+    client = Mock()
+    client.get_record.side_effect = lambda _table, ident: rows[ident]
+    assert propagate_render_result(client, source, list(rows)) == ["recPending"]
+    assert client.update_record.call_count == 1
+    assert client.update_record.call_args.args[1] == "recPending"
+
+
+def test_ready_queue_label_with_existing_job_reconciles_before_r4():
+    from studio_produce.steps import waiting_on_existing_render_job
+
+    for status in ("Ready for Render", "Waiting in Render Queue"):
+        row = _output(id="recActive", Render_Status=status, Remotion_Job_ID="job-owned",
+                      Remotion_Status_URL="https://render.example/status/job-owned")
+        assert waiting_on_existing_render_job(row)

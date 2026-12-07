@@ -11,9 +11,10 @@ import { finishedReservationRecoveryError, recoverFinishedVideoReservation } fro
 import { withOutputApprovalLock } from "./output-approval-lease.mjs";
 import { selectedPhotoProducerVersioned, selectedPhotoWatchdog, commitSelectedPhotoProducerCheckpoint } from "./selected-photo-producer-watchdog.mjs";
 import { repairApprovedPhotoRoute } from "./quality-approved-photo-route-repair.mjs";
-import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch } from "./idea-candidate-media.mjs";
+import { candidateMediaEligible, candidateRequiresNewMedia, candidateAssetIsNew, commitCandidateMedia, candidateWatchState, setCandidateMediaWatch, scanCandidateMediaWatches } from "./idea-candidate-media.mjs";
 import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-pipeline-reads.mjs";
-import { windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
+import { runNormalCapacityMaintenance } from "./normal-capacity-maintenance.mjs";
+import { windowsOutageState, windowsOutageProductionPaused, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
 import { newIdeaProductionCapture } from "./production-mode-capture.mjs";
 import { dedicatedVibeIntakeEnabled, verifiedVibeRequest, vibeRequestOperationAllowed } from "./vibe-dedicated-intake.mjs";
 import { vibeIdeaIntakeIdentity } from "./vibe-idea-idempotency.mjs";
@@ -622,6 +623,7 @@ import {
 } from "./worker-functions-02.mjs";
 import {
   matchNewlyCreatedIdeaPhotos,
+  rankStillsForIdeaPhotoWait,
   respondStudioMappedList,
   libraryProfileScopeFormula,
   resolveLibraryScopeProfileId,
@@ -4392,6 +4394,24 @@ export function cleanIdeaCreatePayload(payload) {
 }
 /*__STUDIO_WORKER_END:cleanIdeaCreatePayload__*/
 
+// Exact first discovery shares the scheduler lease; a committed enable/create
+// remains successful when capacity or the canonical circuit defers discovery.
+async function initialCandidateWatchScan(env, ideaId, profileId) {
+  const healthy=()=>!windowsOutageState().active && !windowsOutageProductionPaused()
+    && studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase"
+    && studioSupabaseConfigured(env) && !supabaseCircuitOpen()
+    && env.STUDIO_CANDIDATE_MEDIA_WATCH_DISABLED!=="true";
+  if (!env.STUDIO_MEDIA || !healthy()) return {status:"deferred"};
+  try {
+    return await runNormalCapacityMaintenance(env.STUDIO_MEDIA,"candidate-media-watch",()=>scanCandidateMediaWatches(env,{
+      rank:idea=>rankStillsForIdeaPhotoWait(env,idea,{candidateOnly:true}),
+      initialIdeaId:ideaId,initialProfileId:profileId,limit:1,healthy,
+    }),{healthy});
+  } catch {
+    return {status:"deferred"};
+  }
+}
+
 export async function createIdea(request, env, authorization, ctx = null) {
   let payload;
   try {
@@ -4535,6 +4555,10 @@ export async function createIdea(request, env, authorization, ctx = null) {
     : await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, "", {
         method: "POST", body: JSON.stringify({ fields, typecast: false }),
       });
+  // New ordinary candidate watches get an exact initial suggestion scan.
+  if (ctx?.waitUntil && candidateWatchState(created.fields).enabled && candidatePhotoWatchEligible(created.fields)) {
+    ctx.waitUntil(initialCandidateWatchScan(env,created.id,profile.id));
+  }
   // Never convert a successful Idea create into a 500 merely because image
   // matching fails. Cron's Waiting scan owns bounded retries.
   const modeVerified=requestedProductionMode!=="manual"||
@@ -4673,8 +4697,14 @@ export async function updateIdea(request, env, url, authorization) {
     const profileId = String(payload.content_profile_id || "");
     const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
     if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
-    const saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch});
-    return respond(request, env, {ok: true, candidate_media_only: true, record: mapIdea(saved)});
+    let saved = await setCandidateMediaWatch(env, {ideaId: recordId, profileId, enabled: payload.candidate_media_watch});
+    let initialScanStatus = "not_requested";
+    if (payload.candidate_media_watch === true && !candidateWatchState(saved.fields).last_scan_at) {
+      const initial = await initialCandidateWatchScan(env,recordId,profileId);
+      if (initial.result?.record) saved=initial.result.record;
+      initialScanStatus = initial.result?.scanned ? (initial.result.errors?"error":"scanned") : "deferred";
+    }
+    return respond(request, env, {ok: true, candidate_media_only: true, initial_scan_status:initialScanStatus, record: mapIdea(saved)});
   }
   if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_selection")) {
     const profileId = String(payload.content_profile_id || "");

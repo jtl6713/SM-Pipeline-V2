@@ -1268,7 +1268,7 @@ def _requeue_failed_render(client: AirtableClient, output_id: str) -> None:
 def waiting_on_existing_render_job(output: dict[str, Any]) -> bool:
     """A queued label must not cause a second R4 launch for a known Remotion job."""
     return (
-        field_str(output, "Render_Status") == "Waiting in Render Queue"
+        field_str(output, "Render_Status") in {"Ready for Render", "Waiting in Render Queue"}
         and bool(field_str(output, "Remotion_Job_ID"))
         and bool(field_str(output, "Remotion_Status_URL"))
     )
@@ -1746,6 +1746,11 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 remaining.append(fresh["id"])
                 continue
             if render_status in {"Ready for Render", "Waiting in Render Queue"}:
+                # A partial provider identity is not authority to launch a
+                # replacement. Preserve it for exact reconciliation by QA.
+                if field_str(fresh, "Remotion_Job_ID") or field_str(fresh, "Remotion_Status_URL"):
+                    remaining.append(fresh["id"])
+                    continue
                 if busy_rendering or started_r4:
                     if render_status != "Waiting in Render Queue":
                         client.update_record(
