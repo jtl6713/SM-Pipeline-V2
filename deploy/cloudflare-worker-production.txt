@@ -2150,3 +2150,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4278 Worker 0.10.1176-candidate-selection-4278: exact candidate media replacement, legacy acquisition wait retirement and stale generic write fence. Preserve #4273, admin media eligibility, authorization, mode, lifecycle and publisher gates; protected Worker deployment and authenticated canonical selection readback required.
 
 2026-12-07 UTC — Worker 0.10.1177-nyc-10904-ap0c-assets: desk heal projects typed selected_assets for AP0C/AP1C/FB0 so pulseAp0cSlides can materialize C9 from lettered sets (NYC Flatiron 10904); Speakeasy continue rearms no-C9 / original_source_mismatch.
+
+2026-12-07 UTC — Worker 0.10.1178-candidate-listener-fairness: bounded suggestion-only minute scans after outage resume, oldest scan priority, preserve acquisition and production safety fences.
