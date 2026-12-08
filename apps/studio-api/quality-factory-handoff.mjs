@@ -126,12 +126,14 @@ export function newStoryRenderReceiptIssue(row) {
   const narration=jsonObject(bag?.Studio_Story_Voiceover_Receipt_JSON);
   const p=jsonObject(bag?.Studio_Media_Contract_Receipt_JSON);
   const c=p?.contract, e=p?.encoded, r2=p?.r2_preview_proof;
+  const driveId=str(bag?.Final_File_ID);
   if(!p || p.version!==1 || !sha256(p.sha256)
       || !Number.isSafeInteger(p.size_bytes) || p.size_bytes<=0
       || !nonempty(row.remotion_job_id) || p.job_id!==row.remotion_job_id
       || !publicCdn(row.studio_preview_url) || p.preview_url!==row.studio_preview_url
-      || !nonempty(row.final_file_id) || p.drive_file_id!==row.final_file_id
-      || !str(row.final_file_url).includes("/"+row.final_file_id+"/")
+      || !driveId || p.drive_file_id!==driveId
+      || !str(row.final_file_url).includes("/"+driveId+"/")
+      || r2?.key!==bag?.Studio_Preview_R2_Key
       || r2?.schema!=="studio.r2-render-preview.1"
       || r2.sha256!==p.sha256 || r2.size_bytes!==p.size_bytes
       || !str(r2.key).startsWith("studio/previews/"+row.airtable_record_id+"/")
@@ -177,7 +179,7 @@ async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
   if(ids.length>192 || !ids.every(rec) || !parents.every(uuid) || !profiles.every(uuid)) return unavailable();
   try {
     const [details,owners,config]=await Promise.all([
-      read("platform_outputs?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,content_item_id,content_profile_id,created_at,output_status,review_status,publish_status,render_status,output_filename,studio_output_type,studio_effective_voiceover_mode,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,test_run_id,error_messages,remotion_job_id,render_total_frames,studio_preview_url,final_file_url,final_file_id&limit="+(ids.length+1)),
+      read("platform_outputs?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,content_item_id,content_profile_id,created_at,output_status,review_status,publish_status,render_status,output_filename,studio_output_type,studio_effective_voiceover_mode,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,test_run_id,error_messages,remotion_job_id,render_total_frames,studio_preview_url,final_file_url&limit="+(ids.length+1)),
       read("content_items?id=in.("+parents.join(",")+")&select=id,airtable_record_id,content_profile_id&limit="+(parents.length+1)),
       read("content_profiles?id=in.("+profiles.join(",")+")&select=id,platform_setup&limit="+(profiles.length+1)),
     ]);
