@@ -1059,3 +1059,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-08 UTC — #4361 UI 0.6.1170-idea-photo-requirements: show assigned photos versus canonical acquisition minimum and remaining count in Ideas list and Manage; require same-commit verified Worker before Pages. No readiness or lifecycle mutation.
 
 2026-12-08 UTC — #4363 UI 0.6.1172-idea-mixed-media-progress: workflow and supported media displayed inline and in Manage, preserve Home parity. Require exact same-commit verified Worker before Pages.
+
+2026-12-08 UTC — UI 0.6.1173-idea-acquisition-workflow: expose verified still-photo acquisition and planned narration on legacy Ideas with no configured production route. UI-only; deployed #4364 Worker contract unchanged. No record, mode, hold, approval, or publishing mutations.

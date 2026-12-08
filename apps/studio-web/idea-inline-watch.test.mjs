@@ -123,3 +123,17 @@ test("Ideas workflow labels distinguish mode, saved route, and accepted media wi
   assert.match(app,/workflow\.textContent = ideaWorkflowDescription\(idea\)/);
   assert.match(readFileSync(new URL("./index.html",import.meta.url),"utf8"),/id="ideaWorkflowSummary"/);
 });
+
+
+test("legacy Woodstock and Frankfort photo briefs show required media without inventing a production route",()=>{
+  const f=fixture();
+  const idea={production_mode:null,production_source:null,content_type:null,production_request_id:null,candidate_media_requires_new:true,required_new_image_count:8,summary:"Acquire exactly eight new photographs. Create original narration, captions and storytelling later."};
+  const label=f.ctx.ideaWorkflowDescription;
+  assert.equal(label(idea),"Photo acquisition + narration planned · Required media: Stills only · Production mode not selected · Production workflow not selected");
+  assert.match(label({...idea,library_asset_ids:["recClip"],library_asset_kinds:{recClip:"clip"}}),/Saved clips do not count toward the photo requirement/);
+  assert.match(label({...idea,summary:"Acquire photos"}),/^Photo acquisition planned/);
+  assert.match(label({...idea,production_mode:"manual",production_source:"idea"}),/Manual mode · Production workflow not selected/);
+  assert.match(label({...idea,production_notes:"ez-input=photos-and-clips"}),/Accepts: Stills and video clips/);
+  assert.match(label({...idea,required_new_image_count:null}),/Accepts: Not verified/);
+  assert.match(label({...idea,production_request_id:"recDraft"}),/Accepts: Not verified/);
+});
