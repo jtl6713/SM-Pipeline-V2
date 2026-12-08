@@ -58,3 +58,14 @@ test("Idea photo requirement Pages waits for exact Worker deployment", () => {
   assert.match(section,/production\/studio-api-worker/);
   assert.match(section,/Exact Worker deployment not verified; refusing Pages upload/);
 });
+
+
+test("Mixed-media Ideas release requires the exact Worker before Pages", () => {
+  const guard=workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const upload=workflow.indexOf("Deploy staged files to existing Pages production branch");
+  assert.ok(guard>=0 && upload>guard);
+  const section=workflow.slice(guard,upload);
+  assert.equal(section.split(String.raw`0\.6\.1172-idea-mixed-media-progress`).length,3);
+  assert.match(section,/production\/studio-api-worker/);
+  assert.match(section,/Exact Worker deployment not verified; refusing Pages upload/);
+});

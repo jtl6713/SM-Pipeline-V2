@@ -253,9 +253,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override|0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements' apps/studio-web/index.html; then exit 0; fi
+          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override|0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress' apps/studio-web/index.html; then exit 0; fi
           attempts=60
-          if grep -Eq '0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements' apps/studio-web/index.html; then attempts=300; fi
+          if grep -Eq '0\.6\.1164-scoped-mix-4324|0\.6\.1166-factory-reconcile-2847|0\.6\.1170-idea-photo-requirements|0\.6\.1172-idea-mixed-media-progress' apps/studio-web/index.html; then attempts=300; fi
           for attempt in $(seq 1 "$attempts"); do
             state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
               --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
