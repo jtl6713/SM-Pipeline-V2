@@ -2510,7 +2510,10 @@ export function normalizedOutputState(record) {
     // Remotion failures (delayRender, exit code, Chrome) while still in produce.
     const stillInProduce = output.includes("in production") || output.includes("rendering");
     const queuedOrReady = render.includes("ready for render") || render.includes("waiting in render queue");
-    if (!outputDead && !publishDead && stillInProduce && isRealRemotionRetryFailure(record, f)) {
+    const storyRender = /story/i.test(text("Studio_Output_Type") || text("Platform_Output_Type") || text("Format"));
+    // An old failure alone never proves a Story retry is running. The normal
+    // active render/queue labels describe genuine newly admitted work.
+    if (!storyRender && !outputDead && !publishDead && stillInProduce && isRealRemotionRetryFailure(record, f)) {
       return "Trying Again";
     }
     if (!outputDead && !publishDead && queuedOrReady) {
