@@ -373,7 +373,9 @@ def _prepare_finished_captions(client: AirtableClient, request: dict[str, Any],
                 from sai1.processor import process_request
                 themes = (process_request(title=title, covered_text="(none)", needed=0,
                                           total=1, market=market).get("themes") or {})
-    apply_caption(client, parent, targets, themes, market="" if caption_locked(request) else studio_market_for_request(client, request, parent))
+    # Finished-video caption repair has its own exact metadata eligibility;
+    # do not apply generated-render ownership restrictions to imported bytes.
+    apply_caption(client, parent, targets, themes)
     if any(not field_str(client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]), "Output_Caption").strip()
            for row in targets):
         raise StepWait("Waiting for finished-video caption preparation")
@@ -828,7 +830,7 @@ def step_themes(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 market=studio_market_for_request(client, request, parent),
             )
             themes = result.get("themes") or {}
-            apply_caption(client, parent, ctx["outputs"], themes, market=studio_market_for_request(client, request, parent))
+            apply_caption(client, parent, ctx["outputs"], themes)
             parent = client.get_record(CONTENT_ITEMS_TABLE, parent["id"])
             ctx["parent"] = parent
         from studio_produce.thumbnail import ensure_platform_thumbnails
