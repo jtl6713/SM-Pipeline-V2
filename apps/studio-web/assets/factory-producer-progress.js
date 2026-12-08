@@ -212,6 +212,7 @@
   }
   function escalateUnconfirmed(row) {
     if (!unconfirmedStatus(row.status) || Date.now()-row.started_at < UNCONFIRMED_LIMIT_MS) return;
+    checkedExpired.add(row.request_id);
     row.status = "unconfirmed_expired";row.phase = 0;
     row.detail = "Automatic receipt checks ended after 15 minutes without confirmation. No retry was submitted. Open Production to reconcile the exact request, or use Check status to check again.";
     row.error = "";

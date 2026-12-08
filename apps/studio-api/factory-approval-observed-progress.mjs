@@ -6,6 +6,7 @@
  * without rewriting R2 or repeating approval/scheduling/publishing.
  */
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
+import { supabaseRest, studioSupabaseConfigured } from "./supabase-pipeline-reads.mjs";
 
 const OUTPUT_ID = /^rec[A-Za-z0-9]{14}$/;
 const APPROVED_STATUS = new Set(["Approved for Publishing", "Scheduled", "Published"]);
@@ -105,4 +106,27 @@ export function factoryReceiptOnlyCompletedGroup(requestId, expectedIds, actorId
     canonical_receipt_only:true,progress_verification:{status:"verified",
       source:"exact_original_request_supabase_receipts_without_r2_claim",
       approved_item_ids:items.map(item=>item.id)}};
+}
+
+
+export async function factoryCanonicalCompletedReceiptRead(env,requestId,rawIds,actorId,resolveProfile) {
+  const ids=String(rawIds||"").split(",").filter(Boolean);
+  if (!ids.length || ids.length>20 || new Set(ids).size!==ids.length ||
+      ids.some(id=>!OUTPUT_ID.test(id)) || !OUTPUT_ID.test(String(actorId||"")) ||
+      !studioSupabaseConfigured(env)) return null;
+  try {
+    const rows=await supabaseRest(env,
+      "platform_outputs?error_messages->SM_Factory_Supabase_Approval_Receipt->>request_id=eq."+encodeURIComponent(requestId)+
+      "&select=airtable_record_id,output_number,output_status,review_status,platform,studio_output_type,output_title,approval_receipt:error_messages->SM_Factory_Supabase_Approval_Receipt&limit=21");
+    const completed=factoryReceiptOnlyCompletedGroup(requestId,ids,actorId,rows);
+    if (!completed) return null;
+    for (const profileId of completed.profile_ids) {
+      const allowed=await resolveProfile(profileId);
+      if (allowed?.id!==profileId) return null;
+    }
+    return {ok:true,scope:"all",exact_request_id:requestId,batches:[completed]};
+  } catch(error) {
+    console.warn("Factory canonical approval progress unavailable",String(error?.name||"Error"));
+    return null;
+  }
 }
