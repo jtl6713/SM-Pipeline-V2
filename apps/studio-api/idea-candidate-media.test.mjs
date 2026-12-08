@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {assertCandidateSelectionWrite} from "./idea-photo-wait.mjs";
-import {candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
+import {candidateMediaEligible,candidateWatchAssignmentPatch,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
 for(const profile of ["recChicago","recLA","recMiami","recNewYork"]) {
   for(const mode of ["manual","automatic"]) test(profile+" "+mode+" held candidate media is independent of lifecycle",()=>{
     const fields={Candidate_Status:"On Hold",Studio_Production_Source:"idea",Studio_Production_Mode:mode,Content_Profile:[profile],Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"owner brief"};
@@ -215,4 +215,44 @@ test("exact initial listener scans only the requested profile Idea and never rep
   assert.equal((await scanCandidateMediaWatches(env,{...options,healthy:()=>false},deps)).scanned,0);
   assert.equal(other.payload.Studio_Candidate_Photo_Watch.last_scan_at,null);
   await assert.rejects(scanCandidateMediaWatches(env,options,{...deps,rest:async()=>[other]}),/identity/);
+});
+
+
+test("new-photo acquisition listener attaches existing eligible uploads and later additions, not held or wrong-location assets",()=>{
+  const profile="recChicago";
+  const fields={Candidate_Title:"Woodstock",Idea_Summary:"Shining Beyond Downtown",Candidate_Status:"Generated",Primary_Location:"Woodstock",Asset_Readiness:"Needs new media",Asset_Sourcing_Mode:"explore",Required_New_Image_Count:2,Create_Date:"2026-11-26T00:00:00Z",Studio_Candidate_Photo_Watch:{enabled:true},Content_Profile:[profile]};
+  const match=(id,overrides={})=>({id,confidence:"high",record:{id,fields:{Content_Profile:[profile],Location:"Woodstock, Illinois",Intake_Date:"2026-12-07T00:00:00Z",Media_Class:"Image",Asset_Role:"Raw Photo",Asset_Status:"Available",Active:true,Do_Not_Use:false,Rights_Status:"Owned",Classification_Status:"Classified",Raw_Source_Eligibility:"Eligible","Google Drive File ID":id,Exclusion_Reasons:[],...overrides}}});
+  const a=match("recA"),b=match("recB");
+  const rejected=[match("recWrong",{Location:"Lockport, Illinois"}),match("recLow",{Exclusion_Reasons:["Low Quality"]}),match("recHeld",{Do_Not_Use:true}),match("recOld",{Intake_Date:"2026-11-25T00:00:00Z"}),match("recOther",{Content_Profile:["recOther"]}),match("recUnclassified",{Classification_Status:"Needs Classification"}),match("recDuplicate",{"Google Drive File ID":"recA"})];
+  const first=candidateWatchAssignmentPatch(fields,[a,...rejected],profile);
+  assert.deepEqual(candidateMediaIds({...fields,...first}),["recA"]);
+  assert.deepEqual(first.Studio_Candidate_Auto_Assigned_Ids,["recA"]);
+  assert.equal(first.Studio_Photo_Wait_Status,"Not Needed");
+  assert.equal(first.Asset_Readiness,undefined);
+  assert.equal(first.Candidate_Status,undefined);
+  const second=candidateWatchAssignmentPatch({...fields,...first},[a,b,match("recC")],profile);
+  assert.deepEqual(second.Studio_Matched_Media_Assets,["recA","recB"]);
+  assert.deepEqual(candidateWatchAssignmentPatch({...fields,...second},[a,b],profile),{});
+  assert.deepEqual(candidateWatchAssignmentPatch({...fields,...first},[b],profile),{});
+  const owner=candidateMediaPatch({...fields,...first},[]);
+  assert.equal(owner.Studio_Candidate_Auto_Assigned_Ids,null);
+  assert.deepEqual(candidateWatchAssignmentPatch({...fields,...owner},[a,b],profile),{});
+  assert.deepEqual(candidateWatchAssignmentPatch({...fields,Candidate_Status:"On Hold"},[a],profile),{});
+  assert.deepEqual(candidateWatchAssignmentPatch({...fields,Studio_Candidate_Photo_Watch:{enabled:false}},[a],profile),{});
+  assert.deepEqual(candidateWatchAssignmentPatch({...fields,Required_New_Image_Count:undefined},[a],profile),{});
+});
+test("listener persists assignment and discovery in the same revision-fenced write",async()=>{
+  const profile="recChicago",uuid="profile",ideaId="recIdea",now=Date.parse("2026-12-08T12:00:00Z");
+  let row={airtable_record_id:ideaId,content_profile_id:uuid,status:"Generated",production_mode:null,production_source:null,updated_at:"2026-12-07T00:00:00Z",created_at:"2026-11-26T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Title:"Lockport",Idea_Summary:"Shining Beyond Downtown",Candidate_Status:"Generated",Primary_Location:"Lockport",Asset_Readiness:"Needs new media",Asset_Sourcing_Mode:"explore",Required_New_Image_Count:8,Studio_Candidate_Photo_Watch:{enabled:true}}};
+  const deps={resolveProfile:async()=>uuid,openRequests:async()=>[],rest:async(_env,url,opts={})=>{
+    if(opts.method==="PATCH"){assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));row={...row,...opts.body};}
+    return [structuredClone(row)];
+  }};
+  const result=await scanCandidateMediaWatches(env,{now,rank:async()=>[{id:"recPhoto",confidence:"high",record:{id:"recPhoto",fields:{Content_Profile:[profile],Location:"Lockport, Illinois",Intake_Date:"2026-12-07T00:00:00Z",Media_Class:"Image",Asset_Role:"Raw Photo",Asset_Status:"Available",Active:true,Do_Not_Use:false,Rights_Status:"Owned",Classification_Status:"Classified",Raw_Source_Eligibility:"Eligible","Google Drive File ID":"drive",Exclusion_Reasons:[]}}}]},deps);
+  assert.equal(result.errors,0);
+  assert.equal(result.scanned,1);
+  assert.deepEqual(row.payload.Studio_Matched_Media_Assets,["recPhoto"]);
+  assert.deepEqual(row.payload.Studio_Candidate_Photo_Watch.match_ids,["recPhoto"]);
+  assert.equal(row.payload.Asset_Readiness,"Needs new media");
+  assert.equal(row.status,"Generated");
 });
