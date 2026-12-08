@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {assertCandidateSelectionWrite} from "./idea-photo-wait.mjs";
-import {candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
+import {enrichIdeaAssignedMediaKinds,candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
 for(const profile of ["recChicago","recLA","recMiami","recNewYork"]) {
   for(const mode of ["manual","automatic"]) test(profile+" "+mode+" held candidate media is independent of lifecycle",()=>{
     const fields={Candidate_Status:"On Hold",Studio_Production_Source:"idea",Studio_Production_Mode:mode,Content_Profile:[profile],Studio_Photo_Wait_Status:"Not Needed",Production_Config_Notes:"owner brief"};
@@ -254,4 +254,20 @@ test("listener persists auto assignments in the same fenced scan write without c
   assert.deepEqual(row.payload.Studio_Matched_Media_Assets,["recPhoto"]);
   assert.deepEqual(row.payload.Studio_Candidate_Auto_Assigned_Ids,["recPhoto"]);
   assert.equal(row.payload.Asset_Readiness,"Needs new media");assert.equal(row.status,"Generated");assert.equal(row.production_mode,null);
+});
+
+test("assigned kinds are batched from exact profile catalog IDs, never inferred from suggestions",async()=>{
+  const profile="recChicago";
+  const ideas=[{library_asset_ids:["recPhoto","recClip","recOther","recWrong","recMissing","recPhoto"],content_profile_links:[profile],candidate_media_watch:{match_ids:["recSuggestion"]}}];
+  let calls=0;
+  const rows=await enrichIdeaAssignedMediaKinds({},ideas,{list:async(_env,{ids})=>{
+    calls++;
+    assert.deepEqual(ids,["recPhoto","recClip","recOther","recWrong","recMissing"]);
+    const make=(id,Media_Class,p=profile)=>({id,fields:{Content_Profile:[p],Media_Class}});
+    return {records:[make("recPhoto","Image"),make("recClip","Video"),make("recOther","Graphic"),make("recWrong","Image","recOtherProfile"),make("recSuggestion","Image")]};
+  }});
+  assert.equal(calls,1);
+  assert.deepEqual(rows[0].library_asset_kinds,{recPhoto:"photo",recClip:"clip",recOther:"other"});
+  assert.deepEqual(rows[0].library_asset_ids,ideas[0].library_asset_ids);
+  assert.deepEqual((await enrichIdeaAssignedMediaKinds({},ideas,{list:async()=>{throw Error("catalog unavailable");}}))[0].library_asset_kinds,{});
 });
