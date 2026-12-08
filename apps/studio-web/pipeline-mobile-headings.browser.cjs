@@ -146,30 +146,39 @@ const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
         }
         console.log('PASS ' + name + ' ' + width +
           'px: Ideas quantity, quality, and Generate button grouped and responsive');
-        // Render the actual production workflow component with deterministic Idea
-        // fixtures. Verify visible separate rows and real icon geometry, not just strings.
-        const appSource = fs.readFileSync(path.join(root, 'assets', 'app-item4-1008.js'), 'utf8');
-        const extract = (a,b) => {const x=appSource.indexOf(a),y=appSource.indexOf(b,x);assert.ok(x>=0&&y>x);return appSource.slice(x,y);};
-        const ctx = require('node:vm').createContext({escapeHtml:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'), ordinaryEditorGuardActive:true,ideaIsPromoted:()=>false,ideaHasProductionRequest:()=>false});
-        require('node:vm').runInContext(extract('  function ideaPhotoRequirement(', '  function ideaInlineWatchHtml(')+extract('  function automaticSelectedVoCandidate(', '  // The API maps this field')+extract('  function ideaWorkflowPresentation(', '  function ideaRowHtml('),ctx);
-        const base={production_mode:null,production_source:null,content_type:null,status:'Generated',candidate_media_editable:true,candidate_media_requires_new:true,required_new_image_count:8,photo_wait_status:'Not Needed',summary:'Create original narration.',library_asset_ids:['rec1','rec2','rec3'],library_asset_kinds:{rec1:'photo',rec2:'photo',rec3:'photo'}};
-        const fixtures=[base,{...base,production_mode:'manual',production_notes:'ez-input=photos-and-clips'},{...base,production_mode:'manual',production_notes:'ez-input=video-clips'}];
-        const markup='<table class="data-table idea-table"><tbody>'+fixtures.map((idea,i)=>'<tr data-idea-row="fixture'+i+'"><td><div class="title-cell">Idea '+i+'</div>'+ctx.ideaWorkflowMarkup(idea)+'</td><td>Status</td><td>Actions</td></tr>').join('')+'</tbody></table>';
+        // Render the actual Ideas row. The fixture is read-only; native disclosure is real.
+        const appSource=fs.readFileSync(path.join(root,'assets','app-item4-1008.js'),'utf8');
+        const extract=(a,b)=>{const x=appSource.indexOf(a),y=appSource.indexOf(b,x);assert.ok(x>=0&&y>x);return appSource.slice(x,y);};
+        const escapeHtml=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+        const ctx=require('node:vm').createContext({escapeHtml,value:escapeHtml,dateValue:String,badge:s=>'<span class="badge">'+escapeHtml(s)+'</span>',ordinaryEditorGuardActive:true,ideaIsPromoted:()=>false,ideaHasProductionRequest:()=>false,ideaCanModify:()=>true,ideaCanPromote:()=>true,ideaShowPromoteAction:()=>false,ideaDraftNeedsTimeline:()=>false,ideaTimelineRowButtonLabel:()=>'Create VO timeline',ideaInlineDeleteAllowed:()=>true,ideaInlineModeAllowed:()=>false,ideaInlineModeHtml:()=>'',ideaRowDeletesInFlight:new Set(),candidateMediaUiAllowed:i=>i?.candidate_media_editable===true,ideaRowWatchInFlight:new Set(),ideaInlineWatchAllowed:i=>i?.candidate_photo_watch_eligible===true});
+        require('node:vm').runInContext(extract('  function ideaPhotoRequirement(', '  async function toggleIdeaWatchFromRow(')+extract('  function automaticSelectedVoCandidate(', '  // The API maps this field')+extract('  function ideaStatusLabel(', '  function ideaIsPromoted(')+extract('  const expandedIdeaDetails = new Set();','  function upsertIdeaInCache('),ctx);
+        const base={id:'fixture0',candidate_id:2528,title:'Lockport: The Canal That Transformed Chicago',production_mode:null,production_source:null,content_type:null,status:'Generated',candidate_media_editable:true,candidate_media_requires_new:true,required_new_image_count:8,photo_wait_status:'Not Needed',summary:'Create original narration. Explore the region’s transportation history.',library_asset_ids:['rec1','rec2','rec3'],library_asset_kinds:{rec1:'photo',rec2:'photo',rec3:'photo'},candidate_photo_watch_eligible:true,content_profile_links:['recChicago'],candidate_media_watch:{enabled:true,status:'matches',last_scan_at:new Date().toISOString()}};
+        const fixtures=[base,{...base,id:'fixture1',candidate_id:2530,title:'Mixed media example',production_mode:'manual',production_notes:'ez-input=photos-and-clips'},{...base,id:'fixture2',candidate_id:2531,title:'Clips example',production_mode:'manual',production_notes:'ez-input=video-clips'}];
+        const markup='<table class="data-table idea-table"><tbody>'+fixtures.map(i=>ctx.ideaRowHtml(i)).join('')+'</tbody></table>';
         await page.locator('#ideasList').evaluate((el,html)=>{el.innerHTML=html;},markup);
         for(const [i,expected] of ['stills','mixed','clips'].entries()){
-          const host=page.locator('[data-idea-row="fixture'+i+'"] .idea-workflow-summary');
-          const workflow=host.locator('.idea-workflow-name'),media=host.locator('.idea-workflow-media'),progress=host.locator('.idea-workflow-progress');
+          const row=page.locator('[data-idea-row="fixture'+i+'"]'),host=row.locator('.idea-workflow-summary');
+          const workflow=host.locator('.idea-workflow-name'),media=host.locator('.idea-workflow-media'),progress=host.locator('.idea-media-collection');
           assert.ok(await workflow.isVisible()&&await media.isVisible()&&await progress.isVisible());
           assert.equal(await media.getAttribute('data-media-capability'),expected);
-          assert.equal(await media.locator('svg').count(),expected==='mixed'?2:1);
+          assert.equal(await media.locator('svg').count(),2);
+          assert.equal(await media.locator('[data-supported=true]').count(),expected==='mixed'?2:1);
           for(const icon of await media.locator('svg').all()){const b=await icon.boundingBox();assert.ok(b&&b.width>=18&&b.height>=18);}
           const w=await workflow.boundingBox(),m=await media.boundingBox(),p=await progress.boundingBox();
-          assert.ok(m.y>=w.y+w.height-1&&p.y>=m.y+m.height-1,'workflow, media, progress must be on separate rows');
-          assert.ok([w,m,p].every(b=>b.x>=-1&&b.x+b.width<=width+1),'workflow rows fit viewport');
+          assert.ok(m.y>=w.y+w.height-1&&p.y>=m.y+m.height-1,'workflow, media, progress separate');
+          assert.ok([w,m,p].every(b=>b.x>=-1&&b.x+b.width<=width+1),'workflow fits viewport');
+          const meter=row.locator('progress');assert.equal(await meter.getAttribute('value'),'3');assert.equal(await meter.getAttribute('max'),'8');
+          assert.ok(await row.locator('[data-idea-watch]').isVisible());
+          const more=row.locator('.idea-more-actions > summary'),del=row.locator('[data-idea-delete]');
+          assert.ok(await more.isVisible());assert.equal(await del.isVisible(),false);
+          const mb=await more.boundingBox();assert.ok(mb.width>=44&&mb.height>=44);
+          await more.click();assert.ok(await del.isVisible());assert.ok(await row.locator('.idea-more-panel [data-idea-id]').isVisible());
+          await more.click();assert.equal(await del.isVisible(),false);
+          if(width<=900){assert.ok(await row.locator('.idea-card-meta').isVisible());assert.equal(await row.locator('.idea-row-status .idea-lifecycle-status').isVisible(),false);}
         }
         await page.locator('#ideaWorkflowSummary').evaluate((el,html)=>{el.innerHTML=html;},ctx.ideaWorkflowMarkup(base));
         assert.equal(await page.locator('#ideaWorkflowSummary [data-media-icon="stills"]').count(),1);
-        console.log('PASS '+name+' '+width+'px: Ideas workflow/media icons and progress visibly separate');
+        console.log('PASS '+name+' '+width+'px: actual Ideas cards, compatibility, meter and disclosure');
         await page.close();
       }
     } finally { await browser.close(); }

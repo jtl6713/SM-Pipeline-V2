@@ -43,14 +43,14 @@ const render = (overrides = {}) => ideaRowHtml({
 });
 
 test("Ideas page shows numeric Candidate_ID before the actual title", () => {
-  assert.match(render(), /class="title-cell">2000 – Marina City Reflections<\/div>/);
+  assert.match(render(), /class="title-cell"><span class="idea-desktop-id">2000 – <\/span>Marina City Reflections<\/div>/);
   assert.match(render({ candidate_id: "2001", title: "River Bridge Lift" }),
-    /class="title-cell">2001 – River Bridge Lift<\/div>/);
+    /class="title-cell"><span class="idea-desktop-id">2001 – <\/span>River Bridge Lift<\/div>/);
 });
 
 test("Listed and freshly updated Ideas use the same title formatter", () => {
   assert.match(render({ is_on_hold: true, photo_wait_status: "Waiting" }),
-    /class="title-cell">2000 – Marina City Reflections <span class="subtle">\(Listening for photos\)<\/span><\/div>/);
+    /class="title-cell"><span class="idea-desktop-id">2000 – <\/span>Marina City Reflections <span class="subtle">\(Listening for photos\)<\/span><\/div>/);
   assert.match(app, /records\.map\(ideaRowHtml\)/);
   assert.match(app, /holder\.innerHTML = ideaRowHtml\(next\)/);
 });
@@ -64,7 +64,7 @@ test("No Airtable record GUID is displayed as a title if the numeric ID is absen
 
 test("Idea title remains HTML escaped", () => {
   assert.match(render({ title: "<script>alert(1)</script>" }),
-    /class="title-cell">2000 – &lt;script&gt;alert\(1\)&lt;\/script&gt;<\/div>/);
+    /class="title-cell"><span class="idea-desktop-id">2000 – <\/span>&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/div>/);
 });
 
 test("Studio cache-bust agrees with the updated Ideas JS release", () => {

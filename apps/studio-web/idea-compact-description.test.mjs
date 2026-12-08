@@ -12,7 +12,8 @@ assert.ok(start >= 0 && end > start && bindStart >= 0 && bindEnd > bindStart);
 function fixture() {
   const escapeHtml = s => String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
   const context = vm.createContext({escapeHtml, value: (s, f="—") => escapeHtml(s || f), dateValue: () => "Dec 5", ideaShowPromoteAction: () => true, candidateMediaUiAllowed: () => true, ideaIsPromoted: () => false, ideaDraftNeedsTimeline: () => false, ideaTimelineRowButtonLabel: () => "Create VO timeline", ideaInlineDeleteAllowed: () => true, ideaRowDeletesInFlight: new Set(), ideaInlineModeHtml: () => "Mode", ideaInlineModeAllowed: () => false, badge: s => s, ideaStatusLabel: () => "Ready to produce", ideaStructureLabel: () => "AI / default", ideaProductionLabel: () => "VO / Music", join: () => "Platforms", ideaInlineWatchHtml: () => "Listen for photos: On · 3 matching photos"});
-  vm.runInContext(app.slice(start,end) + app.slice(bindStart,bindEnd), context);
+  const photoStart=app.indexOf("  function ideaPhotoRequirement("),photoEnd=app.indexOf("  function ideaInlineWatchHtml(",photoStart);
+  vm.runInContext(app.slice(photoStart,photoEnd)+app.slice(start,end) + app.slice(bindStart,bindEnd), context);
   return context;
 }
 test("long idea defaults closed, exposes only a 100-character preview, and retains full escaped details", () => {
@@ -25,7 +26,8 @@ test("long idea defaults closed, exposes only a 100-character preview, and retai
   assert.match(html, /Created Dec 5/);
   assert.match(html, /Historic storefront/);
   const after = html.split("</details>")[1];
-  for (const text of ["Ready to produce","Manage","Listen for photos: On","3 matching photos","Find images now","Delete","Promote","Add media / pre-production"]) assert.ok(after.includes(text), text);
+  for (const text of ["Ready to produce","Manage","Find media","Delete","Promote","Add media / pre-production"]) assert.ok(after.includes(text), text);
+  assert.match(html.split("</details>")[0],/Listen for photos: On · 3 matching photos/);
 });
 test("native toggle persists only that idea across row refresh and supports collapse", () => {
   const c = fixture();

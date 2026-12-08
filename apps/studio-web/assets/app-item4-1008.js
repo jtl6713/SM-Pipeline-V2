@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1176-idea-media-visual-layout";
+  const BUILD_ID = "item4-0.6.1177-ideas-compact-cards";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -19040,7 +19040,7 @@ function timedScriptAssetLabel(asset, index) {
       (other?" · "+other+" other media":"")+
       (unknown?" · "+unknown+" unverified asset"+(unknown===1?"":"s"):"");
   }
-  function ideaInlineWatchHtml(idea, {showProgress=true}={}) {
+  function ideaInlineWatchHtml(idea, {showProgress=true, compact=false}={}) {
     const assigned = showProgress ? `<div class="subtle">${escapeHtml(ideaPhotoProgressText(idea))}</div>` : "";
     if (idea?.selected_vo_pending?.status === "queued")
       return `<div class="idea-inline-watch">${assigned}<div class="subtle">Photo listening suspended</div></div>`;
@@ -19051,7 +19051,7 @@ function timedScriptAssetLabel(asset, index) {
     const scanTime=Date.parse(watch.last_scan_at||"");
     const scanLabel=!Number.isFinite(scanTime)?"Awaiting first scan":Date.now()-scanTime>30*60000?"Scan overdue · Find images now":watch.status==="error"?"Last scan failed · Find images now":watch.status==="matches"?"Suggestions available · Find images now":"No high-confidence suggestions in last scan";
     const detail=enabled?`<div class="subtle" title="${escapeHtml(watch.last_scan_at||"")}">${escapeHtml(scanLabel)}</div>`:"";
-    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button>${assigned}${detail}</div>`;
+    return `<div class="idea-inline-watch"><button type="button" class="manage-button idea-watch-switch" role="switch" aria-label="Listen for photos" aria-checked="${enabled}" data-idea-watch="${escapeHtml(idea.id)}"${busy ? " disabled" : ""}>${busy ? "Saving…" : compact ? (enabled ? "● Listening" : "Listen for photos") : enabled ? "Listen for photos: On" : "Listen for photos: Off"}</button>${assigned}${detail}</div>`;
   }
   async function toggleIdeaWatchFromRow(ideaId, button) {
     const idea = ideaFromCache(ideaId);
@@ -19171,20 +19171,33 @@ function timedScriptAssetLabel(asset, index) {
     };
     return '<svg class="idea-media-icon" data-media-icon="'+kind+'" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+paths[kind]+'</svg>';
   }
-  function ideaWorkflowMarkup(idea) {
+  function ideaMediaCollectionMarkup(idea, watchMarkup="") {
+    const {count,clips,other,unknown}=ideaAssignedMediaCounts(idea);
+    const target=ideaPhotoRequirement(idea);
+    const showProgress=Boolean(target || idea?.library_asset_ids?.length || idea?.candidate_media_requires_new);
+    if (!showProgress && !watchMarkup) return "";
+    const verified=Boolean(target && !unknown);
+    const ratio=verified ? count+" / "+(target.exact?target.min:target.min+"–"+target.max) : count+" confirmed still"+(count===1?"":"s");
+    const remaining=verified?Math.max(0,target.min-count):0;
+    const meter=verified?'<progress class="idea-media-meter" aria-label="Assigned photos toward required minimum" value="'+Math.min(count,target.min)+'" max="'+target.min+'"></progress>':"";
+    const detail=unknown?"Photo count unverified":target?(remaining?remaining+" more photo"+(remaining===1?"":"s")+" needed":count>target.max?"Above configured target":"Photo requirement met"):"Photo minimum not set";
+    const counts=[clips?clips+" clip"+(clips===1?"":"s")+" assigned":"",other?other+" other media":"",unknown?unknown+" unverified asset"+(unknown===1?"":"s"):""].filter(Boolean);
+    return '<div class="idea-media-collection">'+(showProgress?'<div class="idea-collection-header"><strong>Media collection</strong><strong class="idea-collection-ratio">'+escapeHtml(ratio)+'</strong></div>'+meter+'<div class="idea-workflow-progress">'+escapeHtml(detail+(counts.length?" · "+counts.join(" · "):""))+'</div>':'')+watchMarkup+'</div>';
+  }
+  function ideaWorkflowMarkup(idea, {watchMarkup=""}={}) {
     const p = ideaWorkflowPresentation(idea);
     const stills = ["Stills only","Stills required","Stills and video clips"].includes(p.media);
     const clips = ["Stills and video clips","Video clips only","Finished video only","Source video only"].includes(p.media);
-    const icons = (stills ? ideaMediaIcon("stills") : "") + (clips ? ideaMediaIcon("clips") : "") +
-      (!stills && !clips ? ideaMediaIcon("unknown") : "");
-    // Acquisition progress belongs next to workflow, above the collapsed brief.
-    // Only use verified canonical saved asset kinds, never suggested matches.
-    const showProgress = Boolean(idea?.required_new_image_count || idea?.library_asset_ids?.length);
-    const progress = showProgress ? '<div class="idea-workflow-progress">'+escapeHtml(ideaPhotoProgressText(idea))+'</div>' : "";
+    const ordinary=["Stills only","Stills and video clips","Video clips only"].includes(p.media);
+    const chip=(kind,label,supported)=>'<span class="idea-media-chip" data-supported="'+(supported?"true":"false")+'" aria-label="'+label+(supported?": supported":": not supported")+'">'+ideaMediaIcon(kind)+'<span>'+label+'</span>'+(!supported?'<span class="idea-chip-cross" aria-hidden="true">×</span>':'')+'</span>';
+    const icons=ordinary?chip("stills","Stills",stills)+chip("clips","Clips",clips):
+      stills||clips?'<span class="idea-media-chip">'+ideaMediaIcon(stills?"stills":"clips")+'<span>'+escapeHtml(p.media)+'</span></span>':'<span class="idea-media-chip idea-media-unknown">'+ideaMediaIcon("unknown")+'<span>'+escapeHtml(p.media)+'</span></span>';
+    const collection=idea?.required_new_image_count || idea?.library_asset_ids?.length || idea?.candidate_media_requires_new || watchMarkup || ideaPhotoRequirement(idea)
+      ? ideaMediaCollectionMarkup(idea,watchMarkup):"";
     return '<div class="idea-workflow-summary" aria-label="Production workflow and media">'+
       '<div class="idea-workflow-name">'+escapeHtml(p.workflow)+(p.available?' <span class="idea-workflow-available">(available)</span>':'')+'</div>'+
-      '<div class="idea-workflow-media" data-media-capability="'+(stills&&clips?"mixed":stills?"stills":clips?"clips":"unknown")+'"><span class="idea-media-icons">'+icons+'</span><span>'+escapeHtml(p.media)+'</span></div>'+
-      progress+(p.detail?'<div class="idea-workflow-progress">'+escapeHtml(p.detail)+'</div>':'')+
+      '<div class="idea-workflow-media" data-media-capability="'+(stills&&clips?"mixed":stills?"stills":clips?"clips":"unknown")+'"><span class="idea-media-icons">'+icons+'</span>'+(ordinary?'<span class="idea-media-caption">'+escapeHtml(p.media)+'</span>':'')+'</div>'+
+      collection+(p.detail?'<div class="idea-workflow-progress">'+escapeHtml(p.detail)+'</div>':'')+
       (p.warning?'<div class="idea-workflow-warning">'+escapeHtml(p.warning)+'</div>':'')+'</div>';
   }
 
@@ -19196,7 +19209,7 @@ function timedScriptAssetLabel(asset, index) {
       || /ez-input=vibe-cut/i.test(String(r?.summary || "") + "\n" + String(r?.production_notes_user || ""));
     const listeningForPhotos = !candidateMediaUiAllowed(r) && !videoRow && String(r?.photo_wait_status || "").trim() === "Waiting";
     const findImages = r.selected_vo_pending?.status !== "queued" && (candidateMediaUiAllowed(r) || listeningForPhotos)
-      ? `<button type="button" class="manage-button find-images-row-button" data-idea-find-images="${escapeHtml(r.id)}">Find images now</button>`
+      ? `<button type="button" class="manage-button find-images-row-button" data-idea-find-images="${escapeHtml(r.id)}">Find media</button>`
       : "";
     const acquisition = r.candidate_media_requires_new === true && !ideaHasProductionRequest(r) && !ideaIsPromoted(r);
     const timeline = r.selected_vo_pending?.status !== "queued" && !r.is_on_hold && (!ideaIsPromoted(r) || ideaDraftNeedsTimeline(r))
@@ -19208,14 +19221,17 @@ function timedScriptAssetLabel(asset, index) {
       ? `<button type="button" class="manage-button" data-idea-delete="${escapeHtml(r.id)}"${ideaRowDeletesInFlight.has(r.id) ? " disabled" : ""}>${ideaRowDeletesInFlight.has(r.id) ? "Deleting…" : "Delete"}</button>`
       : "";
     const numericIdeaId = Number(r?.candidate_id);
-    const ideaIdPrefix = Number.isSafeInteger(numericIdeaId) && numericIdeaId > 0 ? `${numericIdeaId} – ` : "";
-    const title = `${ideaIdPrefix}${value(r.title)}${listeningForPhotos ? ' <span class="subtle">(Listening for photos)</span>' : ""}`;
+    const numericId = Number.isSafeInteger(numericIdeaId) && numericIdeaId > 0 ? numericIdeaId : null;
+    const title = `${numericId ? `<span class="idea-desktop-id">${numericId} – </span>` : ""}${value(r.title)}${listeningForPhotos ? ' <span class="subtle">(Listening for photos)</span>' : ""}`;
     const checklist = Array.isArray(r.required_asset_checklist) ? r.required_asset_checklist.filter(Boolean).slice(0, 3) : [];
     const sourceLabel = { existing: "Existing assets first", balanced: "Balanced mix", explore: "Explore new topics" }[r.asset_sourcing_mode] || "";
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r)}${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r,{showProgress:!Boolean(r?.required_new_image_count || r?.library_asset_ids?.length)})}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
+    const watchMarkup = ideaInlineWatchHtml(r,{showProgress:false,compact:true});
+    const secondary = deleteAction+promote+timeline;
+    const more = secondary ? `<details class="idea-more-actions"><summary aria-label="More actions" title="More actions">⋯</summary><div class="idea-more-panel">${secondary}</div></details>` : "";
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="idea-card-meta">${numericId ? `<span>#${numericId}</span>` : ""}<span class="idea-card-status">${badge(ideaStatusLabel(r))}</span></div><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r,{watchMarkup})}${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${findImages}${more}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
