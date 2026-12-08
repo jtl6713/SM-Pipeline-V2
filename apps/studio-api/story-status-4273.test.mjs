@@ -44,11 +44,11 @@ function fixture() {
     encoded:{duration_seconds:10,encoded_frames:300,width:1080,height:1920,audio_streams:1,peak_db:-4,mean_db:-20},
     r2_preview_proof:{schema:"studio.r2-render-preview.1",key,sha256:sha,size_bytes:bytes.byteLength}};
   const row={airtable_record_id:id,remotion_job_id:job,render_total_frames:300,studio_preview_url:preview,
-    final_file_id:"drive1",final_file_url:"https://drive.google.com/file/d/drive1/view",
+    final_file_url:"https://drive.google.com/file/d/drive1/view",
     created_at:"2026-12-07T00:00:00Z",studio_output_type:"Story",output_filename:"studio-story.mp4",
     studio_effective_voiceover_mode:"Yes",render_status:"Rendered",output_status:"Ready for Review",
     publish_status:"Ready to Publish",review_status:"Review Sent",scheduled_post_date:"2027-01-03T00:00:00Z",
-    error_messages:{Studio_Story_Voiceover_Receipt_JSON:{timeline_frames:300},Studio_Media_Contract_Receipt_JSON:proof}};
+    error_messages:{Final_File_ID:"drive1",Studio_Preview_R2_Key:key,Studio_Story_Voiceover_Receipt_JSON:{timeline_frames:300},Studio_Media_Contract_Receipt_JSON:proof}};
   return {row,proof,bytes,key};
 }
 test("QA validates reserved but unapproved generated Story and independently hashes exact stored bytes",async()=>{
@@ -67,7 +67,7 @@ test("QA rejects missing or inconsistent final proof, job, duration, geometry or
     (r,p)=>{p.job_id="different"},(r,p)=>{p.encoded.duration_seconds=30},
     (r,p)=>{p.encoded.width=1920},(r,p)=>{p.encoded.mean_db=-60},
     (r,p)=>{p.r2_preview_proof.sha256="b".repeat(64)},(r,p)=>{delete r.error_messages.Studio_Media_Contract_Receipt_JSON},
-    (r,p)=>{p.contract.frames=301},(r,p)=>{r.final_file_id="different"}
+    (r,p)=>{p.contract.frames=301},(r,p)=>{r.error_messages.Final_File_ID="different"}
   ]) {
     const {row,proof}=fixture();alter(row,proof);
     assert.equal(newStoryRenderReceiptIssue(row),"new_story_render_receipt_unverified");
