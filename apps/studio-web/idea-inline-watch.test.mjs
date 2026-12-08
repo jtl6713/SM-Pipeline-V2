@@ -103,3 +103,23 @@ test("mixed selection counts photos and clips separately and never treats unknow
   assert.doesNotMatch(f.ctx.ideaInlineWatchHtml(unknown),/minimum count met|more needed/);
   assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:["rec3","rec4"]}),/0 assigned photos \/ 8 required · 8 more needed · 2 clips/);
 });
+
+
+test("Ideas workflow labels distinguish mode, saved route, and accepted media without guessing from assigned clips",()=>{
+  const f=fixture();
+  const label=f.ctx.ideaWorkflowDescription;
+  const base={production_mode:"automatic",production_source:"idea",content_type:"Vertical Short Video",candidate_media_editable:true};
+  assert.match(label(base),/Automatic · Narrated photo video · Accepts: Stills only/);
+  assert.match(label({...base,library_asset_ids:["recClip"],library_asset_kinds:{recClip:"clip"}}),/Saved clips require a clip-capable workflow/);
+  assert.match(label({...base,production_mode:"manual",production_notes:"origin=ez-wizard; ez-input=photos-and-clips"}),/Manual · Photos \+ clips video · Accepts: Stills and video clips/);
+  assert.match(label({...base,production_notes:"ez-input=video-clips"}),/Video clips only/);
+  assert.match(label({...base,production_notes:"ez-input=mixed"}),/Existing \+ AI images · Accepts: Stills only/);
+  assert.match(label({...base,production_source:"vibe_cut"}),/Vibe Cut · Accepts: Source video only/);
+  assert.match(label({...base,production_source:"finished_video"}),/Finished video only/);
+  assert.match(label({...base,production_source:"script_a_short"}),/Scene-specific media/);
+  assert.match(label({...base,production_mode:null,production_request_id:"recDraft"}),/Mode not set · Workflow not set · Accepts: Not verified/);
+  assert.match(label({...base,production_notes:"ez-input=video-clips; ez-input=multiple-photos"}),/Conflicting workflow markers · Accepts: Not verified/);
+  assert.match(app,/idea-workflow-summary.*ideaWorkflowDescription\(r\)/);
+  assert.match(app,/workflow\.textContent = ideaWorkflowDescription\(idea\)/);
+  assert.match(readFileSync(new URL("./index.html",import.meta.url),"utf8"),/id="ideaWorkflowSummary"/);
+});

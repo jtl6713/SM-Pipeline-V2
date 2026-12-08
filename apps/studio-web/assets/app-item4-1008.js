@@ -4120,6 +4120,8 @@
     if (ideaName && !sameIdea) ideaName.value = String(idea?.primary_location || idea?.title || "").replace(/\s+/g," ").trim().slice(0,120);
     if ($("ideaDirectUploadInput")) $("ideaDirectUploadInput").disabled = candidateMediaUiAllowed(idea) ? ideaDirectUploadBusy : ideaIsPromoted(idea) || Boolean(idea?.is_on_hold) || idea?.photo_wait_status === "Not Needed";
     $("ideaDrawerHeading").textContent = idea?.title || "Manage idea";
+    const workflow = $("ideaWorkflowSummary");
+    if (workflow) workflow.textContent = ideaWorkflowDescription(idea);
     $("ideaDetailStatus").innerHTML = badge(ideaStatusLabel(idea));
     $("ideaDetailCandidate").textContent = idea?.candidate_id ? `#${idea.candidate_id}` : idea?.id || "—";
     const ideaCreated = $("ideaDetailCreated");
@@ -19071,6 +19073,43 @@ function timedScriptAssetLabel(asset, index) {
     return `<details class="idea-description-details" data-idea-details="${escapeHtml(key)}"${expandedIdeaDetails.has(key) ? " open" : ""}><summary><span class="subtle idea-description-preview">${escapeHtml(preview)}</span><span class="idea-description-more">Show details</span><span class="idea-description-less">Hide details</span></summary><div class="idea-description-full"><div class="subtle">${value(r.summary, "")}</div>${r.created_at ? `<div class="subtle">Created ${dateValue(r.created_at)}</div>` : ""}${assetPlan}${contentDetails}</div></details>`;
   }
 
+  // Media capability describes the saved workflow, not the assets already
+  // selected. A generic "video" content type alone does not prove clip support.
+  function ideaWorkflowDescription(idea) {
+    const source = idea?.production_source || "";
+    const mode = idea?.production_mode === "automatic" ? "Automatic" : idea?.production_mode === "manual" ? "Manual" : "Mode not set";
+    const notes = String(idea?.production_notes || "") + "\n" + String(idea?.production_notes_user || "") + "\n" + String(idea?.summary || "");
+    const kinds = [...new Set(Array.from(notes.matchAll(/\bez-input=([a-z-]+)\b/gi), m => m[1].toLowerCase()))];
+    const kind = kinds.length === 1 ? kinds[0] : "";
+    const known = {
+      "photos-and-clips": ["Photos + clips video", "Stills and video clips"],
+      "video-clips": ["Video clips", "Video clips only"],
+      "single-photo": ["Single-photo production", "Stills only"],
+      "multiple-photos": ["Photo production", "Stills only"],
+      "single-ai": ["AI image production", "Stills only"],
+      "multiple-ai": ["AI image production", "Stills only"],
+      "mixed": ["Existing + AI images", "Stills only"],
+      "finished-stills": ["Finished stills", "Stills only"],
+      "finished-carousel": ["Finished carousel", "Stills only"],
+      "finished-video": ["Finished video", "Finished video only"],
+      "vibe-cut": ["Vibe Cut", "Source video only"],
+    };
+    let route;
+    if (source === "script_a_short" || idea?.story_first?.scenes?.length) route = ["Script a Short", "Scene-specific media; check storyboard"];
+    else if (source === "vibe_cut") route = known["vibe-cut"];
+    else if (source === "finished_video") route = known["finished-video"];
+    else if (kinds.length > 1) route = ["Conflicting workflow markers", "Not verified"];
+    else if (kind) route = Object.hasOwn(known,kind) ? known[kind] : ["Workflow not recognized", "Not verified"];
+    else if (idea?.selected_vo_pending || (idea?.candidate_media_editable === true && !idea?.production_request_id &&
+      (!source || source === "idea") && idea?.production_mode !== "manual" &&
+      idea?.content_type === "Vertical Short Video" && idea?.include_voiceover !== "No")) route = ["Narrated photo video", "Stills only"];
+    else if (["Photo Set","Carousel","Single Image","Single Photo"].includes(idea?.content_type)) route = [idea.content_type, "Stills only"];
+    else route = [idea?.production_mode === "manual" && source === "idea" ? "Manual Production editor (media type not set)" : "Workflow not set", "Not verified"];
+    const hasClip = Array.isArray(idea?.library_asset_ids) && idea.library_asset_ids.some(id => idea?.library_asset_kinds?.[id] === "clip");
+    const clipGuidance = hasClip && route[1] === "Stills only" ? " · Saved clips require a clip-capable workflow" : "";
+    return mode + " · " + route[0] + " · Accepts: " + route[1] + clipGuidance;
+  }
+
   function ideaRowHtml(r) {
     const promote = ideaShowPromoteAction(r)
       ? `<button type="button" class="manage-button promote-row-button" data-idea-id="${escapeHtml(r.id)}" data-idea-action="promote">Promote</button>`
@@ -19095,7 +19134,7 @@ function timedScriptAssetLabel(asset, index) {
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div>${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div><div class="subtle idea-workflow-summary">${escapeHtml(ideaWorkflowDescription(r))}</div>${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
