@@ -74,25 +74,46 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
         return None
 
+def wait_for_transport(opener, endpoint, *, attempts=20, sleep=time.sleep):
+    # Retry only a read-only probe. Never log a URL, nonce, JWT, redirect
+    # target, exception text, or response body. Diagnostics are bounded.
+    for attempt in range(attempts):
+        reason = "unverified_response"
+        try:
+            with opener.open(endpoint+"/health", timeout=5) as r:
+                if r.headers.get("X-Studio-QA-Transport") == "v2":
+                    try:
+                        if json.load(r).get("ok") is True:
+                            return
+                    except (ValueError, AttributeError):
+                        pass
+                    reason = "invalid_health_payload"
+                else:
+                    reason = "missing_transport_marker"
+        except urllib.error.HTTPError as e:
+            reason = "HTTP_"+str(e.code)
+            e.close()
+        except urllib.error.URLError:
+            reason = "network_error"
+        except TimeoutError:
+            reason = "timeout"
+        print(f"QA transport health attempt {attempt+1}/{attempts}: {reason}", flush=True)
+        if attempt+1 == attempts:
+            raise RuntimeError("QA transport readiness unverified: "+reason)
+        sleep(3)
+
+
 def main():
     data=load_manifest(sys.argv[1])
     origin=os.environ["QA_BRIDGE_ORIGIN"]
     parsed=urllib.parse.urlparse(origin)
-    if parsed.scheme!="https" or not re.fullmatch(r"chicagoshining-studio-qa-agent\.[a-z0-9-]+\.workers\.dev", parsed.netloc) or parsed.path not in ("","/"):
+    if parsed.scheme!="https" or not re.fullmatch(r"chicagoshining-studio-qa-agent-[0-9]{1,20}-[0-9]{1,8}\.[a-z0-9-]+\.workers\.dev", parsed.netloc) or parsed.path not in ("","/"):
         raise ValueError("Invalid bridge origin")
     nonce=os.environ["QA_TRANSPORT_NONCE"]
     if not re.fullmatch(r"[a-f0-9]{64}",nonce): raise ValueError("Invalid transport nonce")
     endpoint=origin.rstrip("/")+"/"+nonce
     opener=urllib.request.build_opener(NoRedirect())
-    # Verify bridge readiness (new deployments can take several seconds).
-    # Never print the nonce, URL, JWT, or arbitrary response body.
-    for attempt in range(8):
-        try:
-            with opener.open(endpoint+"/health",timeout=15) as r:
-                if r.headers.get("X-Studio-QA-Transport")=="v2" and json.load(r).get("ok") is True: break
-        except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError): pass
-        if attempt==7: raise RuntimeError("QA transport readiness unverified")
-        time.sleep(2)
+    wait_for_transport(opener, endpoint)
     print("QA transport ready",flush=True)
     def call(path,body=None):
         raw=json.dumps(body).encode() if body is not None else None
