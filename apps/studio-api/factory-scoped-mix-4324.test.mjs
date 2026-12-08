@@ -62,3 +62,16 @@ test("browser selected mix bypasses group save and uses an exact durable receipt
  assert.match(worker,/STUDIO_SCOPED_MIX_4324_ENABLED/);
  assert.match(worker,/await reconcileScopedMixes\(env\)/);
 });
+
+
+test("protected scoped mix activation requires original deployment receipts and verifies active flag", async () => {
+ const {readFileSync}=await import("node:fs");
+ const workflow=readFileSync(new URL("../../.github/workflows/deploy-cloudflare-worker-production.yml",import.meta.url),"utf8");
+ const manifest=JSON.parse(readFileSync(new URL("../../deploy/factory-scoped-mix-4324.json",import.meta.url),"utf8"));
+ assert.equal(manifest.fresh_human_review_required,true);
+ assert.match(manifest.initial_release,/^[a-f0-9]{40}$/);
+ assert.match(workflow,/Require verified initial scoped mix release before activation/);
+ for(const context of ["production/pipeline-runner","production/studio-api-worker","production/studio-pages"]) assert.ok(workflow.includes(context));
+ assert.ok(workflow.includes("active_vars['STUDIO_SCOPED_MIX_4324_ENABLED']"));
+ assert.ok(workflow.includes("expected['STUDIO_SCOPED_MIX_4324_ENABLED']"));
+});
