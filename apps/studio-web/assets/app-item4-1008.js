@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1174-idea-available-workflow";
+  const BUILD_ID = "item4-0.6.1175-idea-acquisition-readiness";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3502,8 +3502,14 @@
     if (idea?.selected_vo_pending?.status === "queued") return "Queued for production";
     if (idea?.selected_vo_pending?.status === "blocked") return idea.selected_vo_pending.reason === "service_recovery_exhausted" ? "Production recovery needs technical attention" : "Production queue needs review";
     if (String(idea?.photo_wait_status || "") === "Waiting") return "Listening for photos";
-    if (String(idea?.photo_wait_status || "") === "Ready") return "Photos ready";
     const status = String(idea?.status || "").trim();
+    if (idea?.candidate_media_requires_new === true && ["Generated","Sent for Review"].includes(status)) {
+      const acquisition = ideaRequiredPhotoState(idea);
+      if (acquisition === "unverified") return "Photo requirement unverified";
+      if (acquisition === "incomplete") return "Acquiring photos";
+      if (acquisition === "complete") return "Photo requirement met";
+    }
+    if (String(idea?.photo_wait_status || "") === "Ready") return "Photos ready";
     if (status === "Sent for Review" || status === "Generated") return "Ready to produce";
     return status || "Unknown";
   }
@@ -3552,6 +3558,11 @@
   }
 
   function ideaShowPromoteAction(idea) {
+    // The acquisition brief is not permission to use the generic promotion path.
+    // Keep the dedicated selected-photo action inside Manage, including the
+    // existing deliberate owner-confirmed partial selection option.
+    if (idea?.candidate_media_requires_new === true && !ideaHasProductionRequest(idea) &&
+        (ideaRequiredPhotoState(idea) !== "complete" || automaticSelectedVoCandidate(idea))) return false;
     return ideaCanPromote(idea) && !ideaHasProductionRequest(idea);
   }
 
@@ -4082,16 +4093,22 @@
   // Readiness is information, not an additional promotion action.
   // Preserve the explicit Manual Production route when it is actually eligible.
   function syncIdeaPhotosReadyStatus(idea, hasPhotos) {
+    const acquisition = idea?.candidate_media_requires_new === true;
     const ready = !ideaIsPromoted(idea) && !idea?.is_on_hold
       && String(idea?.photo_wait_status || "").trim() !== "Waiting"
-      && (String(idea?.photo_wait_status || "").trim() === "Ready" || hasPhotos);
+      && (acquisition ? ideaRequiredPhotoState(idea) === "complete" :
+        (String(idea?.photo_wait_status || "").trim() === "Ready" || hasPhotos));
     const status = $("ideaPhotosReadyStatus");
     const promote = $("promoteIdeaButton");
     const manualAction = idea?.production_mode === "manual" && ideaCanPromote(idea)
       && !ideaHasProductionRequest(idea);
-    if (status) status.hidden = !ready;
+    if (status) {
+      status.hidden = !ready;
+      status.textContent = acquisition ? "Photo requirement met" : "✓ Photos ready";
+    }
     if (promote) {
-      promote.hidden = ready && !manualAction;
+      promote.hidden = (acquisition && !ideaHasProductionRequest(idea) &&
+        (ideaRequiredPhotoState(idea) !== "complete" || automaticSelectedVoCandidate(idea))) || (ready && !manualAction);
       promote.disabled = promote.hidden || !ideaCanPromote(idea);
       if (ready && manualAction) promote.textContent = "Promote to production";
     }
@@ -18997,13 +19014,22 @@ function timedScriptAssetLabel(asset, index) {
     const exact=positive(idea?.carousel_slide_count);
     return exact ? {min:exact,max:exact,exact:true} : null;
   }
-  function ideaPhotoProgressText(idea) {
+  function ideaAssignedMediaCounts(idea) {
     const ids=Array.isArray(idea?.library_asset_ids) ? [...new Set(idea.library_asset_ids.filter(id=>typeof id==="string"&&id.trim()).map(id=>id.trim()))] : [];
     const kinds=idea?.library_asset_kinds || {};
     const count=ids.filter(id=>kinds[id]==="photo").length;
     const clips=ids.filter(id=>kinds[id]==="clip").length;
     const other=ids.filter(id=>kinds[id]==="other").length;
-    const unknown=ids.length-count-clips-other;
+    return {count,clips,other,unknown:ids.length-count-clips-other};
+  }
+  function ideaRequiredPhotoState(idea) {
+    const target=ideaPhotoRequirement(idea);
+    const {count,unknown}=ideaAssignedMediaCounts(idea);
+    if (!target || unknown) return "unverified";
+    return count < target.min ? "incomplete" : "complete";
+  }
+  function ideaPhotoProgressText(idea) {
+    const {count,clips,other,unknown}=ideaAssignedMediaCounts(idea);
     const target=ideaPhotoRequirement(idea);
     const assigned=count+" assigned photo"+(count===1?"":"s");
     const requirement=target ? (target.exact ? target.min+" required" : "minimum "+target.min+" (target "+target.min+"–"+target.max+")") : "minimum not set";
@@ -19136,8 +19162,11 @@ function timedScriptAssetLabel(asset, index) {
     const findImages = r.selected_vo_pending?.status !== "queued" && (candidateMediaUiAllowed(r) || listeningForPhotos)
       ? `<button type="button" class="manage-button find-images-row-button" data-idea-find-images="${escapeHtml(r.id)}">Find images now</button>`
       : "";
+    const acquisition = r.candidate_media_requires_new === true && !ideaHasProductionRequest(r) && !ideaIsPromoted(r);
     const timeline = r.selected_vo_pending?.status !== "queued" && !r.is_on_hold && (!ideaIsPromoted(r) || ideaDraftNeedsTimeline(r))
-      ? `<button type="button" class="manage-button find-images-row-button" data-idea-timeline="${escapeHtml(r.id)}">${r.asset_readiness === "Needs new media" ? "Add media / pre-production" : ideaTimelineRowButtonLabel(r)}</button>`
+      ? acquisition
+        ? `<button type="button" class="manage-button find-images-row-button" data-idea-id="${escapeHtml(r.id)}">${ideaRequiredPhotoState(r) === "complete" ? "Review media / prepare video" : "Add media / pre-production"}</button>`
+        : `<button type="button" class="manage-button find-images-row-button" data-idea-timeline="${escapeHtml(r.id)}">${r.asset_readiness === "Needs new media" ? "Add media / pre-production" : ideaTimelineRowButtonLabel(r)}</button>`
       : "";
     const deleteAction = ideaInlineDeleteAllowed(r)
       ? `<button type="button" class="manage-button" data-idea-delete="${escapeHtml(r.id)}"${ideaRowDeletesInFlight.has(r.id) ? " disabled" : ""}>${ideaRowDeletesInFlight.has(r.id) ? "Deleting…" : "Delete"}</button>`

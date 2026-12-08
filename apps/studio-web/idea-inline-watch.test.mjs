@@ -156,3 +156,44 @@ test("live legacy Woodstock and Frankfort shape names the available narrated-pho
   assert.ok(list.indexOf("ordinaryEditorGuardActive=caps?.ok===true")>=0);
   assert.ok(list.indexOf("ordinaryEditorGuardActive=caps?.ok===true")<list.indexOf("renderIdeasTable(target, records)"));
 });
+
+
+test("acquisition cards and Manage show truthful photo readiness and never offer generic promotion when short",()=>{
+  const f=fixture();
+  const begin=app.indexOf("  function ideaStatusLabel("),end=app.indexOf("  function ideaIsPromoted(",begin);
+  const promoteBegin=app.indexOf("  function ideaCanPromote("),promoteEnd=app.indexOf("  function ideaIsVibeVideo(",promoteBegin);
+  const readyBegin=app.indexOf("  function syncIdeaPhotosReadyStatus("),readyEnd=app.indexOf("  function updateIdeaDrawer(",readyBegin);
+  const rowBegin=app.indexOf("  function ideaRowHtml("),rowEnd=app.indexOf("  function upsertIdeaInCache(",rowBegin);
+  const controls=new Map();
+  Object.assign(f.ctx,{$:id=>{if(!controls.has(id))controls.set(id,{});return controls.get(id);},
+    ideaCanModify:()=>true,ideaInlineModeAllowed:()=>false,ideaInlineModeHtml:()=>"",ideaInlineDeleteAllowed:()=>true,
+    ideaRowDeletesInFlight:new Set(),ideaDraftNeedsTimeline:()=>false,ideaTimelineRowButtonLabel:()=>"Create VO timeline",
+    badge:String,value:String});
+  vm.runInContext(app.slice(begin,end)+app.slice(promoteBegin,promoteEnd)+app.slice(readyBegin,readyEnd)+app.slice(rowBegin,rowEnd),f.ctx);
+  const base={id:"recIdea",title:"Woodstock",candidate_id:2524,status:"Generated",candidate_media_requires_new:true,candidate_media_editable:true,
+    required_new_image_count:8,photo_wait_status:"Not Needed",summary:"Create original narration.",asset_readiness:"Needs new media"};
+  function withCount(n){const ids=Array.from({length:n},(_,i)=>"rec"+String(i).padStart(14,"0"));return {...base,library_asset_ids:ids,library_asset_kinds:Object.fromEntries(ids.map(id=>[id,"photo"]))};}
+  for(const n of [0,3,7]){
+    const idea=withCount(n);
+    assert.equal(f.ctx.ideaStatusLabel(idea),"Acquiring photos");
+    assert.equal(f.ctx.ideaShowPromoteAction(idea),false);
+    const row=f.ctx.ideaRowHtml(idea);
+    assert.match(row,/Acquiring photos/);assert.doesNotMatch(row,/Ready to produce|data-idea-action="promote"|data-idea-timeline=/);
+    assert.match(row,/data-idea-id="recIdea">Add media \/ pre-production/);
+    assert.equal(f.ctx.syncIdeaPhotosReadyStatus(idea,true),false);
+    assert.equal(f.ctx.$("promoteIdeaButton").hidden,true);
+  }
+  const full=withCount(8);
+  assert.equal(f.ctx.ideaStatusLabel(full),"Photo requirement met");
+  assert.match(f.ctx.ideaRowHtml(full),/Review media \/ prepare video/);
+  assert.equal(f.ctx.syncIdeaPhotosReadyStatus(full,true),true);
+  assert.equal(f.ctx.$("ideaPhotosReadyStatus").textContent,"Photo requirement met");
+  assert.equal(f.ctx.ideaShowPromoteAction(full),false);
+  const mixed={...full,library_asset_kinds:{...full.library_asset_kinds,[full.library_asset_ids[0]]:"clip"}};
+  assert.equal(f.ctx.ideaStatusLabel(mixed),"Acquiring photos");
+  assert.equal(f.ctx.ideaStatusLabel({...full,library_asset_kinds:{}}),"Photo requirement unverified");
+  assert.equal(f.ctx.ideaStatusLabel({...full,is_on_hold:true}),"On Hold");
+  assert.equal(f.ctx.ideaStatusLabel({...full,selected_vo_pending:{status:"queued"}}),"Queued for production");
+  assert.equal(f.ctx.ideaShowPromoteAction({...full,production_mode:"manual"}),true);
+  assert.equal(f.ctx.ideaStatusLabel({...base,candidate_media_requires_new:false}),"Ready to produce");
+});
