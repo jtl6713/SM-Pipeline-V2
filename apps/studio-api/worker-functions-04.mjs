@@ -136,7 +136,7 @@ import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryRev
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
 import { originalFactoryIntent, originalIntentCoversGallery, isOriginalIntentFailure } from "./factory-original-intent.mjs";
-import { factoryObservedApprovalProgress } from "./factory-approval-observed-progress.mjs";
+import { factoryObservedApprovalProgress, factoryCanonicalCompletedReceiptRead } from "./factory-approval-observed-progress.mjs";
 import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discovery.mjs";
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
 import {
@@ -18915,6 +18915,8 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
     const exactRequest = String(url.searchParams.get("request_id") || "").trim();
     if (exactRequest) {
       if (!/^[A-Za-z0-9_-]{12,128}$/.test(exactRequest)) throw new HttpError(400, "Invalid Factory batch ID");
+      const canonical=await factoryCanonicalCompletedReceiptRead(env,exactRequest,url.searchParams.get("expected_ids"),authorization?.user?.record_id,id=>resolveWorkingContentProfile(env,authorization,id));
+      if(canonical)return respond(request,env,canonical);
       const group = await factoryApprovalGroupStatus(env.STUDIO_MEDIA, exactRequest);
       // Read-only canonical receipts may be ahead of R2's asynchronously
       // reconciled child ledger. Keep both sets separate for GUI presentation.

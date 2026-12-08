@@ -2733,8 +2733,11 @@
           const exactParams = new URLSearchParams({
             request_id: row.request_id, fresh: String(now),
           });
-          if (row.group) exactParams.set("scope", "all");
-          else exactParams.set("content_profile_id", row.profile_id);
+          if (row.group) {
+            exactParams.set("scope", "all");
+            if (row.unconfirmed && row.expected_ids?.length)
+              exactParams.set("expected_ids",row.expected_ids.join(","));
+          } else exactParams.set("content_profile_id", row.profile_id);
           const value = await fetchJson(`/api/factory/approval-batches?${exactParams.toString()}`, {
             cache: "no-store", timeoutMs: 12000,
           });

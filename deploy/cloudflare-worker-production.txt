@@ -2209,3 +2209,7 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-08 UTC — Worker 0.10.1200-past-due-surge-harden: Home Past Due surge shapes — clear future IG_Carousel_Next_Retry_At so AP1C is_due; rearm TikTok Photo Set wrongly typed as Video (duration_check); catalog shapes for duplicate slides / native preflight fence / FB photo location mismatch / FB story media verify. No Graph invent.
 
 2026-12-08 UTC — #4324 Worker 0.10.1201-qa-issuer-keys-4324: explicit GitHub OIDC issuer JWKS fetch and sanitized network/HTTP/payload diagnostics; preserve fixed issuer, signature, identity, expiry and route gates. Verify live protected QA evidence readback. No publishing or approval changes.
+
+2026-12-07 CT — #2847 exact original-request canonical approval receipt fallback and historical disposition; Worker 0.10.1201-factory-reconcile-2847. Protected release; no approval, schedule or publishing mutation.
+
+2026-12-08 UTC — Worker 0.10.1202-factory-reconcile-2847: reconcile #4346 with #4324 QA issuer fix; preserve both release histories and same-commit protected Worker/Pages deployment.
