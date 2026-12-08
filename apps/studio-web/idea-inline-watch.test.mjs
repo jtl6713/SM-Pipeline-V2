@@ -57,7 +57,7 @@ test("assigned photos alone drive assigned count; discovery status is separate",
   assert.match(f.ctx.ideaInlineWatchHtml({...fresh,candidate_media_watch:{...fresh.candidate_media_watch,status:"error"}}),/Last scan failed/);
   assert.match(f.ctx.ideaInlineWatchHtml({...fresh,candidate_media_watch:{...fresh.candidate_media_watch,last_scan_at:null}}),/Awaiting first scan/);
   assert.match(f.ctx.ideaInlineWatchHtml({...fresh,library_asset_ids:[]}),/0 assigned photos/);
-  assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:["rec1"]}),/1 assigned photo</);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:["rec1"]}),/1 assigned photo · minimum not set/);
   assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:[],candidate_media_watch:{status:"error"}}),/0 assigned photos/);
 });
 test("queued selected photos suspend the listening switch and reject direct toggle",async()=>{
@@ -66,4 +66,30 @@ test("queued selected photos suspend the listening switch and reject direct togg
   const html=f.ctx.ideaInlineWatchHtml(f.idea);
   assert.match(html,/2 assigned photos/);assert.match(html,/Photo listening suspended/);assert.doesNotMatch(html,/role="switch"/);
   await f.ctx.toggleIdeaWatchFromRow("recIdea",f.button);assert.equal(f.calls.length,1);
+});
+
+test("photo requirement appears inline from canonical acquisition count, independently of suggestions and slide defaults",()=>{
+  const f=fixture();
+  const idea={...f.idea,required_new_image_count:8,candidate_media_requires_new:true,carousel_slide_count:5,library_asset_ids:["rec1","rec2","rec3","rec3"],candidate_media_watch:{enabled:true,match_ids:["rec4","rec5","rec6","rec7","rec8"]}};
+  assert.match(f.ctx.ideaInlineWatchHtml(idea),/3 assigned photos \/ 8 required · 5 more needed/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:[]}),/0 assigned photos \/ 8 required · 8 more needed/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:Array.from({length:8},(_,i)=>"rec"+i)}),/8 assigned photos \/ 8 required · minimum count met/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,required_new_image_count:"8"}),/8 required/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,required_new_image_count:null}),/3 assigned photos · minimum not set/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,candidate_media_watch:{enabled:false}}),/8 required/);
+});
+test("photo ranges use the configured minimum, missing or invalid counts remain unknown",()=>{
+  const f=fixture();
+  const idea={...f.idea,content_type:"Carousel",carousel_slide_count_mode:"Target range",carousel_slide_count_min:3,carousel_slide_count_max:6,library_asset_ids:["rec1","rec2"]};
+  assert.match(f.ctx.ideaInlineWatchHtml(idea),/2 assigned photos \/ minimum 3 \(target 3–6\) · 1 more needed/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,carousel_slide_count_min:7}),/minimum not set/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,carousel_slide_count_mode:"Exact",carousel_slide_count:4}),/4 required/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,carousel_slide_count_min:null,carousel_slide_count_max:null}),/minimum not set/);
+  assert.equal(f.ctx.ideaPhotoRequirement({content_type:"Longform Video",carousel_slide_count:5}),null);
+});
+test("API map forwards acquisition count without inferring a default; Manage uses the same target",()=>{
+  const worker=readFileSync(new URL("../studio-api/worker-functions-01.mjs",import.meta.url),"utf8");
+  const map=worker.slice(worker.indexOf("export function mapIdea("),worker.indexOf("/*__STUDIO_WORKER_END:mapIdea__*/"));
+  assert.match(map,/required_new_image_count: f\(record, "Required_New_Image_Count"\) \?\? null/);
+  assert.match(app,/heading\.textContent \+= " · " \+ ideaPhotoProgressText\(idea\)/);
 });

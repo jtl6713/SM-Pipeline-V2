@@ -1,4 +1,4 @@
-2026-12-08 UTC — UI 0.6.1169-home-production-parity: Home table In Production counts and exact city/all-profile drawer share one immutable Supabase snapshot membership; preserve manual-only Production. Deploy through protected Pages workflow after PR CI. No operational writes.
+2026-12-08 UTC — UI 0.6.1171-home-production-parity: Home production table and drawer use the same verified membership generation; preserve all already deployed 0.6.1170 photo requirement changes and manual-only Production. Protected Pages release; no operational writes.
 2026-12-08 UTC — #4355 UI 0.6.1168-home-production-drilldown-4355: protected Pages release of merged Home Table View exact production inventory correction; 20/20 PR and 6/6 main workflows passed. Verify custom-domain source/build, authenticated scoped inventory and exact-count parity. No operational writes.
 2026-12-06 UTC — #4207 UI 0.6.1144-finished-upload-4207: Home finished-video upload byte progress, explicit persisted-source confirmation and exact-request destination status; protected Pages release/version checks required. No approval, scheduling, publishing or data mutation by this release.
 2026-12-06 UTC — UI 0.6.1140-compact-ideas: default collapsed 100-character Ideas descriptions with independent expansion, full asset brief on demand and unchanged action/status controls.
@@ -1055,3 +1055,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-07 CT — #2847 UI 0.6.1166-factory-reconcile-2847; protected same-commit Worker deployment must pass before Pages; exact six receipts and historical unconfirmed disposition remain separately verified.
 
 2026-12-08 UTC — #2847 UI 0.6.1167-rejected-batch-history-2847: move retired preflight/absence receipts into Completed Batches and prevent automatic replay; no server approval, scheduling or publishing changes. Requires deployed #4346 Worker.
+
+2026-12-08 UTC — #4361 UI 0.6.1170-idea-photo-requirements: show assigned photos versus canonical acquisition minimum and remaining count in Ideas list and Manage; require same-commit verified Worker before Pages. No readiness or lifecycle mutation.
