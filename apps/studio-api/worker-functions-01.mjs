@@ -2425,6 +2425,14 @@ export function normalizedOutputState(record) {
   const livePostUrl = String(text("Platform_Post_URL") || text("Manual_Published_URL") || "").trim();
   if (/^https?:\/\//i.test(livePostUrl)) return "Published";
 
+  // #4273: the Story narration guard is an input block, not evidence of
+  // an active retry. Neither a stale parent heartbeat nor a Ready to Publish
+  // placeholder is authority to describe this output as running.
+  if (text("Render_Status").toLowerCase() === "blocked"
+      && /story/i.test(text("Studio_Output_Type") || text("Platform_Output_Type") || text("Format"))
+      && outputStatusLc === "in production") return "Blocked";
+
+
   // Factory delete sets Output_Status=Skipped and leaves Render_Status=Rendered
   // plus a finished file. The later Ready-for-Review check used to win, so the
   // package stayed on Awaiting Approval. A live URL above still means Published.
