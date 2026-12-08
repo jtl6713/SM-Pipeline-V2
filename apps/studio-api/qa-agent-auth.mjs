@@ -32,10 +32,20 @@ export async function verifyAgentToken(token,{fetchKeys=(...args)=>globalThis.fe
      !/^\d+$/.test(p.run_id||"")||! /^[a-f0-9]{40}$/.test(p.sha||"")||
      !Number.isInteger(p.exp)||!Number.isInteger(p.iat)||!Number.isInteger(p.nbf)||
      p.exp<=now||p.nbf>now+30||p.iat>now+30||p.iat<now-600||p.exp-p.iat>600)throw Error();
-  stage="key_service";
-  const response=await fetchKeys(ISSUER+"/.well-known/jwks",{redirect:"error",signal:AbortSignal.timeout(5000)});
-  if(!response.ok)throw Error();
+  stage="key_service_network";
+  // Fetch only the issuer-published HTTPS endpoint. Never accept keys from
+  // the token, request, bridge, or caller-controlled URL.
+  const response=await fetchKeys(ISSUER+"/.well-known/jwks",{
+   method:"GET",redirect:"error",signal:AbortSignal.timeout(10000),
+   headers:{Accept:"application/json","User-Agent":"SM-Pipeline-V2-Quality-Agent/1.0"}
+  });
+  if(!response.ok){
+   stage="key_service_http_"+(Number.isInteger(response.status)&&response.status>=100&&response.status<=599?response.status:"unknown");
+   throw Error();
+  }
+  stage="key_service_payload";
   const data=await response.json();
+  if(!data||!Array.isArray(data.keys))throw Error();
   stage="key_selection";
   const matches=Array.isArray(data.keys)?data.keys.filter(k=>k.kid===h.kid&&k.kty==="RSA"&&(!k.alg||k.alg==="RS256")&&(!k.use||k.use==="sig")):[];
   if(matches.length!==1)throw Error();
