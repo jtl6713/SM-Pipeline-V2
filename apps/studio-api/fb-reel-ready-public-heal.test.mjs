@@ -53,6 +53,19 @@ test("blank / Not Required statuses with CDN URL heal", () => {
   }), NOW), true);
 });
 
+test("studio_preview_url alone is enough CDN for Past Due FB Reel", () => {
+  const previewOnly = row({
+    publish_asset_url: null,
+    final_file_url: "https://drive.google.com/uc?id=abc&export=download",
+    studio_preview_url: URL,
+    error_messages: {},
+  });
+  assert.equal(fbReelReadyPublicHealCandidate(previewOnly, NOW), true);
+  const patch = fbReelReadyPublicHealPatch(previewOnly, NOW);
+  assert.equal(patch.body.error_messages.FB_Slideshow_Public_URL, URL);
+  assert.equal(patch.body.error_messages.FB_Slideshow_Status, "Video Ready");
+});
+
 test("Video Ready / Rendering / live Meta id are not healed here", () => {
   assert.equal(fbReelReadyPublicHealCandidate(row({
     error_messages: { FB_Slideshow_Status: "Video Ready", FB_Slideshow_Public_URL: URL },

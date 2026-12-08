@@ -236,6 +236,45 @@ def has_unreconciled_renderer_job(output: dict[str, Any]) -> bool:
     )
 
 
+def reservation_only_render_candidate(output: dict[str, Any]) -> bool:
+    """Pre-approval MAE placeholders are not permission to share over a fence.
+
+    A never-launched, unheld output with only a future requested schedule or
+    pre-approval publish label may take its ordinary independent R4 path.
+    Approved packages, provider activity, actual schedules and holds remain
+    immutable. This predicate grants no approval or scheduling authority.
+    """
+    from datetime import datetime, timezone
+    if (field_str(output, "Output_Status") != "In Production"
+            or field_str(output, "Render_Status") not in {"Ready for Render", "Waiting in Render Queue"}
+            or field_str(output, "Review_Status") not in {"", "Pending Review"}
+            or field_str(output, "Publish_Status") not in {"", "Not Ready", "Ready to Publish"}
+            or field(output, "Auto_Publish_Enabled") is True
+            or field(output, "Do_Not_Publish") is not False
+            or any(field_str(output, name) for name in (
+                "Test_Run_ID", "Remotion_Job_ID", "Remotion_Status_URL", "Final_File_URL",
+                "Studio_Preview_URL", "Final_File_ID", "Publish_Asset_URL", "Production_Approved_At",
+                "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At", "Published_At",
+                "Platform_Post_ID", "Platform_Media_ID", "Platform_Post_URL", "Publish_Started_At",
+                "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At", "Publish_Locked_At",
+                "Studio_Render_Review_Hold_ID", "Studio_Render_Review_Hold_Owner",
+                "Studio_Review_Hold_ID", "Studio_Review_Hold_Owner", "Studio_Render_Review_Session_ID",
+                "Publish_Hold_Reason", "Replace_Transaction_ID"))
+            or field(output, "Studio_Render_Review_Hold_Active") is True
+            or any(field_str(output, name) not in {"", "0"} for name in (
+                "Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))):
+        return False
+    scheduled = field_str(output, "Scheduled_Post_Date")
+    if scheduled:
+        try:
+            instant = datetime.fromisoformat(scheduled.replace("Z", "+00:00"))
+            if instant.tzinfo is None or instant <= datetime.now(timezone.utc):
+                return False
+        except ValueError:
+            return False
+    return bool(scheduled or field_str(output, "Publish_Status") == "Ready to Publish")
+
+
 def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     plan: dict[str, dict[str, Any]] = {}
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -247,6 +286,10 @@ def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[st
         # Rebuild the plan after R5 harvests it, not before.
         if has_unreconciled_renderer_job(row):
             plan[row["id"]] = {"role": "solo", "canonical_id": row["id"], "sibling_ids": []}
+            continue
+        if reservation_only_render_candidate(row):
+            plan[row["id"]] = {"role": "solo", "canonical_id": row["id"], "sibling_ids": [],
+                               "reservation_only": True}
             continue
         if field_str(row, "Voiceover_URL") and _authoritative_clips(row):
             content_key = render_equivalence_key(row, ignore_duration=True)

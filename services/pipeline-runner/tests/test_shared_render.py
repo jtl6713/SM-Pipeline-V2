@@ -453,3 +453,31 @@ def test_ready_queue_label_with_existing_job_reconciles_before_r4():
         row = _output(id="recActive", Render_Status=status, Remotion_Job_ID="job-owned",
                       Remotion_Status_URL="https://render.example/status/job-owned")
         assert waiting_on_existing_render_job(row)
+
+
+def test_reserved_unapproved_output_gets_independent_path_without_unfencing_sharing():
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import Mock
+    from studio_produce.shared_render import reservation_only_render_candidate, propagate_render_result
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    source = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel",
+                     Render_Status="Rendered", Output_Status="Approved for Publishing",
+                     Final_File_URL="https://example.com/complete.mp4", **common)
+    pending = _output(id="recTT", Platform="TikTok", Studio_Output_Type="Video Draft",
+                      Render_Status="Waiting in Render Queue", Output_Status="In Production",
+                      Do_Not_Publish=False, Publish_Status="Ready to Publish",
+                      Scheduled_Post_Date=(datetime.now(timezone.utc)+timedelta(days=7)).isoformat(), **common)
+    assert reservation_only_render_candidate(pending)
+    assert build_shared_render_plan([source,pending])["recTT"]["reservation_only"]
+    client=Mock()
+    client.get_record.return_value=pending
+    assert propagate_render_result(client,source,["recTT"])==[]
+    client.update_record.assert_not_called()
+    for name,value in (("Review_Status","Approved"),("Auto_Publish_Enabled",True),
+                       ("Do_Not_Publish",True),("Studio_Scheduled_At","2026-12-01T00:00:00Z"),
+                       ("Platform_Post_ID","post"),("Publish_Attempt_Count",1),
+                       ("Remotion_Job_ID","job-owned"),("Studio_Preview_URL","https://example.com/old.mp4"),
+                       ("Scheduled_Post_Date","2000-01-01T00:00:00Z")):
+        changed={"id":pending["id"],"fields":{**pending["fields"],name:value}}
+        assert not reservation_only_render_candidate(changed), name

@@ -1,0 +1,121 @@
+name: Issue 4273 Factory and four-profile acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/issue4273-factory-profile-acceptance.yml']
+  push:
+    branches: [main]
+    paths: ['.github/workflows/issue4273-factory-profile-acceptance.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4273-factory-profile-acceptance
+  cancel-in-progress: false
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          s=Path('.github/workflows/issue4273-factory-profile-acceptance.yml').read_text()
+          shell=s.split('      - name: Exact authenticated read-only acceptance\n',1)[1].split('        run: |\n',1)[1]
+          shell='\n'.join(line[10:] for line in shell.splitlines())+'\n'
+          subprocess.run(['bash','-n'],input=shell,text=True,check=True)
+          js=shell.split("node - <<'NODE'\n",1)[1].split('\nNODE',1)[0]
+          subprocess.run(['node','--check','-'],input=js,text=True,check=True)
+          assert ' -X ' not in shell and '/api/factory/desk' in shell and '/api/profiles' in shell
+          for t in ('/api/shell','/publish-now','/approve','/jobs/studio-produce/resume','Cf-Access-Authenticated-User-Email'):
+              assert t not in shell
+          PY
+  live:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+      CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+    steps:
+      - name: Exact authenticated read-only acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CF_ACCESS_CLIENT_ID" && test -n "$CF_ACCESS_CLIENT_SECRET"
+          base=https://studio.chicagoshining.com
+          auth=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          mkdir -p /tmp/4273
+          get_json() {
+            local route="$1" file="$2" code
+            code=$(curl -sS --max-time 90 --max-filesize 30000000 "${auth[@]}" -H 'Accept: application/json' -o "$file" -w '%{http_code}' "$base$route")
+            echo "4273_read_http=$code"
+            if [[ "$code" != 200 ]]; then echo '4273_AUTH_OR_ROUTE_UNVERIFIED'; return 1; fi
+          }
+          get_json '/api/profiles' /tmp/4273/profiles.json
+          get_json '/api/factory/desk' /tmp/4273/desk.json
+          node - <<'NODE'
+          const fs=require('node:fs');
+          const profiles=JSON.parse(fs.readFileSync('/tmp/4273/profiles.json','utf8'));
+          const desk=JSON.parse(fs.readFileSync('/tmp/4273/desk.json','utf8'));
+          const expected=[
+            ['recT2rbKX3MF7cVFU','Chicago','America/Chicago','Kate'],
+            ['recF7UAn0LkMZZrWZ','Los Angeles','America/Los_Angeles','Briony'],
+            ['recpNlNn6U6eq0M9r','Miami','America/New_York','Briony'],
+            ['recgtK8Z7eNADNtVy','New York City','America/New_York','Briony']
+          ];
+          let bad=0;
+          for(const [id,market,zone,voice] of expected){
+            const found=(profiles.records||[]).filter(p=>p.id===id);
+            const p=found[0]||{};
+            const ok=profiles.ok===true&&found.length===1&&p.active===true&&p.market_name===market&&p.timezone===zone&&String(p.default_narration_voice_name||'').startsWith(voice)&&!!p.default_narration_voice_id;
+            console.log('4273_PROFILE='+JSON.stringify({market,ok}));
+            if(!ok) bad++;
+          }
+          const rows=Object.entries(desk.lanes||{}).flatMap(([lane,cards])=>Array.isArray(cards)?cards.map(c=>({lane,c})):[]);
+          const targets=[
+            [11449,'recYaseDkL30yXabD','recF7UAn0LkMZZrWZ'],
+            [11452,'recyA4KBfcujaHTYD','recF7UAn0LkMZZrWZ'],
+            [11472,'recrUP9tpHWPCPJui','recF7UAn0LkMZZrWZ'],
+            [11479,'recxsoYK739lZyWxf','recF7UAn0LkMZZrWZ'],
+            [11461,'recpjAap34M98u1yS','recT2rbKX3MF7cVFU'],
+            [11441,'recmptuCF4Ag2ufAy','recpNlNn6U6eq0M9r']
+          ];
+          for(const [n,id,profile] of targets){
+            const match=rows.filter(({c})=>Number(c.output_id)===n&&c.id===id);
+            const c=match[0]?.c||{};
+            const ok=match.length===1&&match[0].lane==='needs_eyes'&&c.profile_id===profile&&c.output_status==='Ready for Review'&&c.render_status==='Rendered'&&c.review_package_ready===true&&c.can_preview===true;
+            console.log('4273_FACTORY='+JSON.stringify({output:n,ok,matched:match.length,lane:match[0]?.lane||null,review:c.review_status||null,publish:c.publish_status||null}));
+            if(!ok)bad++;
+          }
+          const qa=desk.quality_agent_handoff||{};
+          const qaOk=desk.ok===true&&desk.read_source==='supabase'&&qa.scanned===true&&qa.status==='ok'&&qa.signature==='QA-PRODUCTION-FACTORY-E2E-2846';
+          console.log('4273_QUALITY='+JSON.stringify({scanned:qa.scanned===true,ok:qaOk,findings:Array.isArray(qa.findings)?qa.findings.length:null}));
+          if(!qaOk)bad++;
+          fs.writeFileSync('/tmp/4273/desk-failures',String(bad));
+          NODE
+          command -v ffprobe >/dev/null || { echo '4273_MEDIA_DECODER_UNAVAILABLE'; exit 1; }
+          command -v ffmpeg >/dev/null || { echo '4273_MEDIA_DECODER_UNAVAILABLE'; exit 1; }
+          failures=$(cat /tmp/4273/desk-failures)
+          # Authenticated Factory endpoint; NYC sample is previously approved,
+          # playback-only, not a new review or publication test.
+          for pair in 11449:recYaseDkL30yXabD 11452:recyA4KBfcujaHTYD 11472:recrUP9tpHWPCPJui 11479:recxsoYK739lZyWxf 11461:recpjAap34M98u1yS 11441:recmptuCF4Ag2ufAy 11405:recLsIWmTB2oKGlNA; do
+            n=${pair%%:*}; id=${pair#*:}
+            url="$base/api/factory/outputs/$id/preview"
+            code=$(curl -sS --max-time 45 --max-filesize 1024 "${auth[@]}" -H 'Accept: video/mp4' -H 'Range: bytes=0-0' -o /tmp/4273/range -D /tmp/4273/headers -w '%{http_code}' "$url" || true)
+            range=$(grep -i '^content-range:' /tmp/4273/headers | tail -1 | tr -d '\r' || true)
+            if [[ "$code" != 206 || "$range" != *"bytes 0-0/"* || $(wc -c </tmp/4273/range) != 1 ]]; then
+              echo "4273_PLAYBACK output=$n range=FAIL http=$code"; failures=$((failures+1)); continue
+            fi
+            code=$(curl -sS --max-time 90 --max-filesize 50000000 "${auth[@]}" -H 'Accept: video/mp4' -o /tmp/4273/video.mp4 -w '%{http_code}' "$url" || true)
+            if [[ "$code" != 200 ]] || ! ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 /tmp/4273/video.mp4 | grep -Eq '^[0-9]+,[0-9]+$' || ! ffmpeg -v error -xerror -i /tmp/4273/video.mp4 -map 0:v:0 -map '0:a?' -f null - >/dev/null 2>&1; then
+              echo "4273_PLAYBACK output=$n decode=FAIL http=$code"; failures=$((failures+1))
+            else
+              echo "4273_PLAYBACK output=$n range=PASS decode=PASS"
+            fi
+            rm -f /tmp/4273/video.mp4
+          done
+          echo "4273_ACCEPTANCE_FAILURES=$failures"
+          test "$failures" -eq 0
