@@ -17,7 +17,13 @@ function fixture({reply,eligible=true,held=true,profile="recChicago"}={}) {
     refreshIdeaListRow:r=>{idea=r;rows.push(r);},updateIdeaDrawer:()=>{},
     setIdeasAutonomousMessage:(m,k)=>messages.push({m,k}),
     api:async(path,opts)=>{const body=JSON.parse(opts.body);calls.push({path,method:opts.method,retries:opts.retries,body});return reply?reply(body,ctx,idea):{candidate_media_only:true,record:{...idea,candidate_media_watch:{enabled:body.candidate_media_watch}}};}};
-  vm.createContext(ctx);vm.runInContext(source,ctx);
+  Object.assign(ctx,{ordinaryEditorGuardActive:true,
+    ideaIsPromoted:idea=>idea?.status==="Promoted"||Boolean(idea?.promoted_content_record_id||idea?.content_item_links?.length),
+    ideaHasProductionRequest:idea=>Boolean(idea?.production_request_id||idea?.production_request_links?.length)});
+  const candidateStart=app.indexOf("  function automaticSelectedVoCandidate(");
+  const candidateEnd=app.indexOf("  // The API maps this field",candidateStart);
+  assert.ok(candidateStart>=0&&candidateEnd>candidateStart);
+  vm.createContext(ctx);vm.runInContext(source+app.slice(candidateStart,candidateEnd),ctx);
   return {ctx,calls,messages,rows,button:{disabled:false,textContent:"Listen for photos: Off"},get idea(){return idea;}};
 }
 for(const profile of ["recChicago","recLA","recMiami","recNYC"]) for(const held of [true,false]) test(profile+" held="+held+" inline scoped toggle",async()=>{
@@ -125,15 +131,28 @@ test("Ideas workflow labels distinguish mode, saved route, and accepted media wi
 });
 
 
-test("legacy Woodstock and Frankfort photo briefs show required media without inventing a production route",()=>{
+test("live legacy Woodstock and Frankfort shape names the available narrated-photo route on the initial list and Manage",()=>{
   const f=fixture();
-  const idea={production_mode:null,production_source:null,content_type:null,production_request_id:null,candidate_media_requires_new:true,required_new_image_count:8,summary:"Acquire exactly eight new photographs. Create original narration, captions and storytelling later."};
+  const idea={production_mode:null,production_source:null,content_type:null,production_request_id:null,production_request_links:[],status:"Generated",candidate_media_editable:true,candidate_media_requires_new:true,required_new_image_count:8,photo_wait_status:"Not Needed",summary:"Acquire exactly eight new photographs. Create original narration, captions and storytelling later."};
   const label=f.ctx.ideaWorkflowDescription;
-  assert.equal(label(idea),"Photo acquisition + narration planned · Required media: Stills only · Production mode not selected · Production workflow not selected");
-  assert.match(label({...idea,library_asset_ids:["recClip"],library_asset_kinds:{recClip:"clip"}}),/Saved clips do not count toward the photo requirement/);
+  for(const count of [5,7,8]) {
+    const ids=Array.from({length:count},(_,i)=>"rec"+String(i).padStart(14,"0"));
+    const record={...idea,library_asset_ids:ids,library_asset_kinds:Object.fromEntries(ids.map(id=>[id,"photo"]))};
+    assert.equal(f.ctx.automaticSelectedVoCandidate(record),true);
+    assert.equal(label(record),"Available workflow: Automatic narrated photo video · Stills only");
+  }
+  assert.match(label({...idea,library_asset_ids:["recClip"],library_asset_kinds:{recClip:"clip"}}),/Saved clips require a clip-capable workflow/);
   assert.match(label({...idea,summary:"Acquire photos"}),/^Photo acquisition planned/);
-  assert.match(label({...idea,production_mode:"manual",production_source:"idea"}),/Manual mode · Production workflow not selected/);
+  assert.match(label({...idea,is_on_hold:true}),/On hold/);
+  assert.match(label({...idea,production_mode:"manual",production_source:"idea"}),/Manual Production; workflow not selected/);
   assert.match(label({...idea,production_notes:"ez-input=photos-and-clips"}),/Accepts: Stills and video clips/);
   assert.match(label({...idea,required_new_image_count:null}),/Accepts: Not verified/);
   assert.match(label({...idea,production_request_id:"recDraft"}),/Accepts: Not verified/);
+  assert.doesNotMatch(label({...idea,production_request_links:["recDraft"]}),/Available workflow/);
+  assert.doesNotMatch(label({...idea,candidate_media_editable:false}),/Available workflow/);
+  f.ctx.ordinaryEditorGuardActive=false;
+  assert.doesNotMatch(label(idea),/Available workflow/);
+  const list=app.slice(app.indexOf("  async function loadIdeas()"),app.indexOf("  function productionPageActive()"));
+  assert.ok(list.indexOf("ordinaryEditorGuardActive=caps?.ok===true")>=0);
+  assert.ok(list.indexOf("ordinaryEditorGuardActive=caps?.ok===true")<list.indexOf("renderIdeasTable(target, records)"));
 });
