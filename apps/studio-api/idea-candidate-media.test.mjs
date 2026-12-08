@@ -216,3 +216,42 @@ test("exact initial listener scans only the requested profile Idea and never rep
   assert.equal(other.payload.Studio_Candidate_Photo_Watch.last_scan_at,null);
   await assert.rejects(scanCandidateMediaWatches(env,options,{...deps,rest:async()=>[other]}),/identity/);
 });
+
+test("new-media listener attaches only classified owned new exact-locality raw photos; manual selection takes precedence",async()=>{
+  const {candidateAutoAssignmentPatch,candidateWatchLocationMatches}=await import("./idea-candidate-media.mjs");
+  const profile="recChicago",fields={Candidate_Status:"Generated",Candidate_Title:"Woodstock",Idea_Summary:"Shining Beyond Downtown",Primary_Location:"Woodstock",Asset_Readiness:"Needs new media",Required_New_Image_Count:3,Create_Date:"2026-11-26T00:00:00Z",Studio_Candidate_Photo_Watch:{enabled:true}};
+  const match=(id,patch={})=>({id,confidence:"high",record:{id,fields:{Content_Profile:[profile],Location:"Woodstock, Illinois",Media_Class:"Image",Asset_Role:"Raw Photo",Asset_Status:"Available",Active:true,Do_Not_Use:false,Classification_Status:"Classified",Raw_Source_Eligibility:"Eligible",Rights_Status:"Owned",Exclusion_Reasons:[],Intake_Date:"2026-12-07T00:00:00Z","Google Drive File ID":id,...patch}}});
+  const a=match("recA"),b=match("recB"),c=match("recC"),d=match("recD");
+  const wrong=match("recWrong",{Location:"Lockport, Illinois"});
+  assert.equal(candidateWatchLocationMatches(fields,wrong.record),false);
+  const bad=[wrong,match("recLow",{Exclusion_Reasons:["Low Quality"]}),match("recHold",{Do_Not_Use:true}),match("recOld",{Intake_Date:"2026-11-25T00:00:00Z"}),match("recForeign",{Content_Profile:["recMiami"]}),match("recRights",{Rights_Status:"Unknown"}),match("recDupe",{"Google Drive File ID":"recA"}),match("recReview",{Raw_Source_Eligibility:"Needs Review"})];
+  const first=candidateAutoAssignmentPatch(fields,[a,...bad,b],profile);
+  assert.deepEqual(first.Studio_Candidate_Auto_Assigned_Ids,["recA","recB"]);
+  assert.deepEqual(candidateMediaIds({...fields,...first}),["recA","recB"]);
+  assert.equal(first.Studio_Photo_Wait_Status,"Not Needed");
+  assert.equal(first.Asset_Readiness,undefined);
+  const later=candidateAutoAssignmentPatch({...fields,...first},[a,b,c,d],profile);
+  assert.deepEqual(later.Studio_Candidate_Auto_Assigned_Ids,["recA","recB","recC"]);
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,...first,...later},[a,b,c,d],profile),{});
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,...first},[c],profile),{});
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,Candidate_Status:"On Hold"},[a],profile),{});
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,Studio_Candidate_Photo_Watch:{enabled:false}},[a],profile),{});
+  const manual=candidateMediaPatch({...fields,...first},[]);
+  assert.equal(manual.Studio_Candidate_Auto_Assigned_Ids,null);
+  assert.deepEqual(candidateAutoAssignmentPatch({...fields,...first,...manual},[a,b],profile),{});
+});
+test("listener persists auto assignments in the same fenced scan write without changing lifecycle",async()=>{
+  const profile="recChicago",uuid="profile",now=Date.parse("2026-12-08T12:00:00Z");
+  let row={airtable_record_id:"recExact",content_profile_id:uuid,status:"Generated",production_mode:null,production_source:null,updated_at:"2026-12-07T00:00:00Z",created_at:"2026-11-26T00:00:00Z",payload:{Content_Profile:[profile],Candidate_Status:"Generated",Idea_Summary:"Shining Beyond Downtown",Primary_Location:"Lockport",Asset_Readiness:"Needs new media",Required_New_Image_Count:8,Studio_Candidate_Photo_Watch:{enabled:true,last_scan_at:null,match_ids:[]}}};
+  const matches=[{id:"recPhoto",confidence:"high",record:{id:"recPhoto",fields:{Content_Profile:[profile],Location:"Lockport, Illinois",Media_Class:"Image",Asset_Role:"Raw Photo",Asset_Status:"Available",Active:true,Do_Not_Use:false,Classification_Status:"Classified",Raw_Source_Eligibility:"Eligible",Rights_Status:"Owned",Exclusion_Reasons:[],Intake_Date:"2026-12-07T00:00:00Z","Google Drive File ID":"drive"}}}];
+  let writes=0,requestReads=0;
+  const deps={resolveProfile:async()=>uuid,openRequests:async()=>{requestReads++;return [];},rest:async(_env,url,opts={})=>{
+    if(opts.method==="PATCH"){assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));writes++;row={...row,...opts.body};}
+    return [structuredClone(row)];
+  }};
+  const result=await scanCandidateMediaWatches(env,{now,rank:async()=>matches},deps);
+  assert.equal(result.scanned,1);assert.equal(result.errors,0);assert.equal(writes,1);assert.equal(requestReads,2);
+  assert.deepEqual(row.payload.Studio_Matched_Media_Assets,["recPhoto"]);
+  assert.deepEqual(row.payload.Studio_Candidate_Auto_Assigned_Ids,["recPhoto"]);
+  assert.equal(row.payload.Asset_Readiness,"Needs new media");assert.equal(row.status,"Generated");assert.equal(row.production_mode,null);
+});
