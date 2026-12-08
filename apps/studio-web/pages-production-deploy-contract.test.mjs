@@ -47,3 +47,14 @@ test("Scoped mix Pages release waits for exact Worker and Worker waits for exact
   assert.match(worker.slice(runnerGuard, runnerGuard+2000), /production\/pipeline-runner/);
   assert.match(worker.slice(runnerGuard, runnerGuard+2000), /Exact Runner deployment not verified; refusing Worker deployment/);
 });
+
+test("Idea photo requirement Pages waits for exact Worker deployment", () => {
+  const guard=workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const upload=workflow.indexOf("Deploy staged files to existing Pages production branch");
+  assert.ok(guard>=0 && upload>guard);
+  const section=workflow.slice(guard,upload);
+  assert.ok(section.includes("0\\.6\\.1170-idea-photo-requirements"));
+  assert.match(section,/commits\/\$GITHUB_SHA\/status/);
+  assert.match(section,/production\/studio-api-worker/);
+  assert.match(section,/Exact Worker deployment not verified; refusing Pages upload/);
+});
