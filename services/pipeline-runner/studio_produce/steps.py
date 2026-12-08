@@ -1667,6 +1667,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     shared_plan = build_shared_render_plan(render_rows)
     ordered_outputs = sort_outputs_for_shared_render(render_rows, shared_plan)
     remaining = []
+    prelaunch_waits = []
     transient = False
     started_r4 = False
     busy_rendering = any(
@@ -1838,12 +1839,21 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 if r4.get("processed"):
                     started_r4 = True
                     busy_rendering = True
-                elif r4.get("reason") == "waiting_for_voiceover":
-                    raise StepWait("Waiting for voiceover")
                 elif r4.get("reason") == "waiting_for_remotion_slot":
                     busy_rendering = True
+                elif r4.get("reason") in {
+                    "waiting_for_voiceover", "waiting_for_story_voiceover",
+                    "story_voiceover_blocked", "waiting_for_timing",
+                    "stale_render_package", "unfetchable_render_source",
+                }:
+                    # These are explicit PRE-launch failures/deferments. They
+                    # cannot consume a renderer slot. Keep their exact reason
+                    # and let other independent outputs make progress.
+                    prelaunch_waits.append(r4["reason"])
                 elif not r4.get("processed") and r4.get("reason"):
                     remaining.append(fresh["id"])
+                    # Unknown or ambiguous provider/claim outcomes retain the
+                    # existing family fence. Never infer a free slot from them.
                     raise StepWait(f"Rendering ({r4.get('reason')})")
                 remaining.append(fresh["id"])
                 continue
@@ -1886,7 +1896,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         if not any(_output_missing_review_cover(row) for row in ctx["outputs"]):
             return "done"
     if remaining or transient:
-        raise StepWait(render_progress_detail(ctx["outputs"]))
+        detail = render_progress_detail(ctx["outputs"])
+        if prelaunch_waits:
+            detail += " (" + ", ".join(sorted(set(prelaunch_waits))) + ")"
+        raise StepWait(detail)
     raise StepBlocked("Outputs are stamped but none are eligible for R3/R4/letter")
 
 
