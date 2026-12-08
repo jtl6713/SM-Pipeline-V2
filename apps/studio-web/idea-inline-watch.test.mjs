@@ -74,6 +74,7 @@ test("photo requirement appears inline from canonical acquisition count, indepen
   assert.match(f.ctx.ideaInlineWatchHtml(idea),/3 assigned photos \/ 8 required · 5 more needed/);
   assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:[]}),/0 assigned photos \/ 8 required · 8 more needed/);
   assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:Array.from({length:8},(_,i)=>"rec"+i)}),/8 assigned photos \/ 8 required · minimum count met/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,required_new_image_count:"8"}),/8 required/);
   assert.match(f.ctx.ideaInlineWatchHtml({...idea,required_new_image_count:null}),/3 assigned photos · minimum not set/);
   assert.match(f.ctx.ideaInlineWatchHtml({...idea,candidate_media_watch:{enabled:false}}),/8 required/);
 });
