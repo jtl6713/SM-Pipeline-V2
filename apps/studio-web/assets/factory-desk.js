@@ -247,7 +247,7 @@
         [...new Map(all.map(row => [row.request_id, row])).values()].slice(0, 20)));
     } catch { /* preserve existing recovery behavior when local storage is full */ }
   }
-  function factorySavedRequestDiagnostics(serverRows = []) {
+  function factorySavedRequestDiagnostics(serverRows = [], {history = false} = {}) {
     const pending = pendingFactoryApproval();
     const recovery = factoryRecoveryEntries();
     const sources = [pending, ...recovery.map(row => row.saved)].filter(Boolean);
@@ -268,10 +268,13 @@
     const pendingRows = factoryPendingExactCandidates(pending, recovery)
       .filter(row => !serverIds.has(row.request_id))
       .map(row => ({ ...row, ...metadata.get(row.request_id), verified_absent: false }));
-    const priorRows = [...factoryVerifiedAbsentHistory(), ...factoryPreflightRejectionHistory()]
-      .filter(row => !serverIds.has(row.request_id));
-    const rows = [...new Map([...pendingRows, ...priorRows].reverse()
-      .map(row => [row.request_id, row])).values()].reverse();
+    // Terminal browser receipts are historical evidence, not live work.
+    // A genuine pending fence remains visible independently until reconciled.
+    // Prefer a specific preflight rejection over a generic absence receipt.
+    const priorRows = [...factoryPreflightRejectionHistory(), ...factoryVerifiedAbsentHistory()];
+    const rows = history
+      ? [...new Map(priorRows.slice().reverse().map(row => [row.request_id, row])).values()].reverse()
+      : pendingRows;
     const profileId = factoryProfileId();
     const deskCards = (state.desk?.lanes?.needs_eyes || [])
       .filter(card => card?.kind === "output");
@@ -714,43 +717,13 @@
           "All saved output IDs and request IDs are preserved; inspect Activity rather than discarding or resubmitting the batch.",
       };
     }
-    // For an exact saved authenticated click, preserve its unaffected
-    // members even if their checkboxes are hidden by the recovery fence.
-    // A changed output set must get a new idempotency key. The original
-    // definitive preflight rejection proves no batch was accepted.
-    const original = saved.profile_id === "global" && saved.batches?.length === 1 ? saved.batches[0] : null;
-    const exact = saved.auto_retry === true && original?.payload?.action === "start_group"
-      && original.payload.request_id === original.request_id
-      && Array.isArray(original.payload.record_ids)
-      && JSON.stringify([...original.payload.record_ids].sort()) === JSON.stringify([...(saved.ids || [])].sort())
-      && JSON.stringify([...(original.ids || [])].sort()) === JSON.stringify([...(saved.ids || [])].sort())
-      && /No new batch was accepted[.!]?/i.test(String(saved.last_error || ""));
-    const survivors = (saved.ids || []).filter(id => id !== rejectedId && (exact || state.selectedOutputs.has(id)));
+    // Definitive rejection ends the original submit intent, including any
+    // waiting-selection dispatcher entries. Keep surviving checkboxes for
+    // fresh human review, not for background submission.
+    const members = new Set(saved.ids || []);
+    const survivors = [...members].filter(id => id !== rejectedId && state.selectedOutputs.has(id));
     rememberFactoryPreflightRejection(saved, rejectedId);
-    if (exact && survivors.length) {
-      const request_id = newFactoryRequestId();
-      const plan = {request_id, ids:survivors, payload:{...original.payload,request_id,
-        record_ids:survivors,items:(original.payload.items || []).filter(item=>survivors.includes(item.id))}};
-      const key = FACTORY_RECOVERY_PREFIX + request_id;
-      const replacement = {profile_id:"global",ids:survivors,batches:[plan],
-        saved_ms:saved.saved_ms,auto_retry:true,needs_review_revalidation:true,previous_rejected_request_id:original.request_id};
-      try {
-        localStorage.setItem(key,JSON.stringify(replacement));
-        localStorage.removeItem(recoveryKey);
-      } catch {
-        return {resolved:false,dropped:false,message:"Unable to persist unaffected approvals; original selection preserved."};
-      }
-      state.selectedOutputs.delete(rejectedId);
-      (state.submissionRejectedIds ||= new Set()).add(rejectedId);
-      saveFactorySelection();
-      return {resolved:true,count:0,dropped:true,skipped_output_id:rejectedId,remaining:survivors.length,
-        message:"Output rejected before acceptance: " + String(saved.last_error || reason)
-          + " Preserved " + survivors.length + " unaffected original approvals for safe independent submission."};
-    }
-    // Legacy requests without an exact saved payload retain only the
-    // still-selected survivors, never manufacture a new click.
-    const waiting = [...new Set([...waitingFactorySelection(), ...survivors])]
-      .filter(id => id !== rejectedId);
+    const waiting = waitingFactorySelection().filter(id => !members.has(id));
     try {
       localStorage.setItem(FACTORY_WAITING_SELECTION_KEY, JSON.stringify(waiting));
       localStorage.removeItem(recoveryKey);
@@ -761,7 +734,7 @@
       };
     }
     state.selectedOutputs.delete(rejectedId);
-    (state.submissionRejectedIds ||= new Set()).add(rejectedId);
+    for (const id of members) (state.submissionRejectedIds ||= new Set()).add(id);
     saveFactorySelection();
     if (!factoryRecoveryEntries().some(({ saved: row }) =>
       (row.ids || []).some(id => state.selectedOutputs.has(id)))) {
@@ -771,7 +744,7 @@
       resolved: true, count: 0, dropped: true, skipped_output_id: rejectedId,
       remaining: survivors.length,
       message: (reason || "A stale Factory approval was removed.") +
-        " Preserved " + survivors.length + " other selected output(s) for automatic safe resubmission.",
+        " Preserved " + survivors.length + " other selected output(s) for fresh review; no automatic resubmission.",
     };
   }
 
@@ -1867,10 +1840,10 @@
     const batches = [...serverRows, ...(preview ? [preview] : [])].map(factoryBatchDisplayRow);
     // A saved, unconfirmed request must not increase the server-active metric.
     // Show original IDs independently from both accepted and provisional rows.
-    const savedRequests = state.completedOpen ? [] : factorySavedRequestDiagnostics(serverRows);
+    const savedRequests = factorySavedRequestDiagnostics(serverRows, {history: state.completedOpen});
     if (savedRequestsNode) {
-      savedRequestsNode.hidden = !savedRequests.length || state.completedOpen;
-      savedRequestsNode.innerHTML = savedRequests.map(row => {
+      savedRequestsNode.hidden = !savedRequests.length;
+      savedRequestsNode.innerHTML = (state.completedOpen && savedRequests.length ? `<p class="subtle">Historical saved requests on this browser (not accepted batches)</p>` : "") + savedRequests.map(row => {
         const id = String(row.request_id || "");
         const count = (row.expected_ids || row.ids || []).length;
         const status = row.verified_absent
@@ -1885,7 +1858,7 @@
             ? " · rejected " + new Date(row.checked_at).toLocaleString()
             : "";
         return `<div class="factory-batch-saved-request" role="status">
-          <strong>Original saved request ID — ${esc(status)}</strong>
+          <strong>${state.completedOpen ? "Historical" : "Original"} saved request ID — ${esc(status)}</strong>
           <div><code>${esc(id)}</code>
           <button type="button" class="secondary-button" data-factory-copy-saved-id="${esc(id)}">Copy request ID</button></div>
           <small>${count} selected output(s)${esc(detail)}. Not counted as active or approved. No resubmission occurs from this control.</small>
@@ -2312,7 +2285,11 @@
 
   function factorySavedPayloadMatchesPlan(saved, plan) {
     const payload = plan?.payload;
-    return saved.auto_retry === true && payload?.action === "start_group"
+    const retired = [...factoryPreflightRejectionHistory(), ...factoryVerifiedAbsentHistory()]
+      .some(row => row.request_id === plan?.request_id);
+    return !retired && !saved.previous_rejected_request_id
+      && !/No new batch was accepted[.!]?/i.test(String(saved.last_error || ""))
+      && saved.auto_retry === true && payload?.action === "start_group"
       && payload.request_id === plan.request_id
       && Array.isArray(payload.record_ids) && Array.isArray(plan.ids)
       && JSON.stringify([...payload.record_ids].sort()) === JSON.stringify([...plan.ids].sort());
@@ -2419,6 +2396,20 @@
         // commit grace expired, keeping the archived browser fence is a dead end.
         // Do not replay or automatically select these outputs: fresh human
         // approval is required; live server admission/overlap checks still apply.
+        // A prior explicit rejection or historical retirement must never be
+        // replayed, even if review later becomes valid. A legacy derived
+        // survivor request also requires a new click. Require exact absence
+        // and grace before releasing its fence; ambiguous GETs stay fenced.
+        const retired = [...factoryPreflightRejectionHistory(), ...factoryVerifiedAbsentHistory()]
+          .some(row => row.request_id === requestId);
+        const rejected = retired || Boolean(saved.previous_rejected_request_id)
+          || /No new batch was accepted[.!]?/i.test(String(saved.last_error || ""));
+        if (rejected) {
+          if (!graceExpired) return {resolved:false,message:"Rejected request awaiting exact absence grace; no resubmission."};
+          verifiedMissingPlans.push(plan);
+          retiredRejected.push(...plan.ids);
+          continue;
+        }
         if ((saved.retry_blocked === true && graceExpired) || saved.needs_review_revalidation === true) {
           const creativeOnly = /Output #(\d+|rec[A-Za-z0-9]{14}):[^\n]*(?:Story render duration differs|Generated video (?:voiceover|background music) differs from original (?:Yes|No))[^\n]*No new batch was accepted/i.test(String(saved.last_error || ""));
           if ((creativeOnly || saved.needs_review_revalidation === true) && isGlobal && factorySavedPayloadMatchesPlan(saved,plan)) {
@@ -3114,7 +3105,9 @@
     const recovering = factoryRecoveringIds();
     if (!requestedIds) {
       for (const { key, saved } of factoryRecoveryEntries()) {
-        if (saved.retry_blocked && selected.some(card => (saved.ids || []).includes(card.id))) {
+        if (saved.retry_blocked && !saved.previous_rejected_request_id
+            && !/No new batch was accepted[.!]?/i.test(String(saved.last_error || ""))
+            && selected.some(card => (saved.ids || []).includes(card.id))) {
           saved.retry_blocked = false;
           saved.next_retry_ms = 0;
           localStorage.setItem(key, JSON.stringify(saved));

@@ -93,9 +93,9 @@ test("bounded Factory discovery carries completed child/group history flags inde
 });
 
 test("Factory displays saved original request ID without adding an accepted or active batch", () => {
-  assert.match(script, /const savedRequests = state\.completedOpen \? \[\] : factorySavedRequestDiagnostics\(serverRows\)/);
-  assert.match(script, /savedRequestsNode\.hidden = !savedRequests\.length \|\| state\.completedOpen/);
-  assert.match(script, /Original saved request ID/);
+  assert.match(script, /const savedRequests = factorySavedRequestDiagnostics\(serverRows, \{history: state\.completedOpen\}\)/);
+  assert.match(script, /savedRequestsNode\.hidden = !savedRequests\.length/);
+  assert.match(script, /saved request ID/);
   assert.match(script, /data-factory-copy-saved-id/);
   assert.match(script, /Not counted as active or approved\. No resubmission occurs from this control/);
   assert.match(script, /navigator\.clipboard\.writeText\(id\)/);
@@ -125,4 +125,28 @@ test("identified preflight rejection retains only the matching original request 
   assert.match(script, /rememberFactoryPreflightRejection\(saved, rejectedId\)/);
   assert.match(script, /Original selection contained a rejected output; siblings not proven accepted/);
   assert.match(script, /studio\.factory\.preflight-rejected-requests\.v1/);
+});
+
+test("old rejection receipts survive in history without suppressing live pending or leaking profiles",()=>{
+  const requestId=rid(11), pendingId=rid(12), otherId=rid(13);
+  const rejected={request_id:requestId,ids:[id(11),id(14)],profiles:["recNYC"],preflight_rejected:true,last_error:"Output #11446: Encoded media proof changed. No new batch was accepted."};
+  const store=new Map([
+    ["studio.factory.preflight-rejected-requests.v1",JSON.stringify([rejected,{...rejected,request_id:otherId,profiles:["recChicago"]}])],
+    ["studio.factory.verified-absent-requests.v1",JSON.stringify([{...rejected,preflight_rejected:false,verified_absent:true}])],
+  ]);
+  const pending={profile_id:"global",ids:[id(12)],batches:[plan(12,12)]};
+  const state={desk:{lanes:{needs_eyes:[{id:id(14),kind:"output",profile_id:"recNYC"}]}}};
+  const diagnostics=new Function("localStorage","state","pendingFactoryApproval","factoryRecoveryEntries","factoryProfileId",
+    script.slice(start,finish)+"\nreturn factorySavedRequestDiagnostics;"
+  )({getItem:k=>store.get(k)||null},state,()=>pending,()=>[],()=>"recNYC");
+  const before=JSON.stringify(state);
+  assert.deepEqual(diagnostics().map(r=>r.request_id),[pendingId]);
+  const history=diagnostics([],{history:true});
+  assert.deepEqual(history.map(r=>r.request_id),[requestId]);
+  assert.equal(history[0].preflight_rejected,true);
+  assert.equal(history[0].last_error,rejected.last_error);
+  assert.deepEqual(history[0].ids,rejected.ids);
+  assert.equal(JSON.stringify(state),before,"history must not modify Needs Eyes inventory");
+  assert.equal(diagnostics([{request_id:pendingId}]).length,0);
+  assert.deepEqual(diagnostics([{request_id:requestId}],{history:true}).map(r=>r.request_id),[requestId]);
 });
