@@ -8,6 +8,7 @@ function mount(){
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  const button=(label,fn,cls)=>{const b=node('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
  let snapshot=null,requestVersion=0,drawerVersion=0,loading=false,selected=null,lastLoad=0,retryTimer=0;
+ let productionLoading=false;
  const views=new Map();
  const viewKey=()=>JSON.stringify(filter);
  const filter={profile:'',platform:'',type:'',mode:'',days:'7'};
@@ -21,7 +22,7 @@ function mount(){
  const compareBtn=button('Compare Views',()=>setView('compare'));
  const chartBtn=button('Chart View',()=>setView('chart'));
  const tableBtn=button('Table View',()=>setView('table'));
- const refresh=button('Refresh',()=>{if(view!=='table')load(true);if(view!=='chart')document.getElementById('allProfilesRefresh')?.click();});
+ const refresh=button('Refresh',()=>{if(view!=='table')load(true);if(view!=='chart'){refreshTableProduction(true);document.getElementById('allProfilesRefresh')?.click();}});
  controls.append(compareBtn,chartBtn,tableBtn,refresh);toolbar.append(heading,controls);
  const filters=node('div',undefined,'home-v2-filters');
  const selects={};
@@ -55,6 +56,7 @@ function mount(){
   compareBtn.setAttribute('aria-pressed',String(view==='compare'));chartBtn.setAttribute('aria-pressed',String(view==='chart'));tableBtn.setAttribute('aria-pressed',String(view==='table'));
   legacy.hidden=view==='chart';comparisonNote.hidden=view!=='compare';filters.hidden=view==='table';status.hidden=view==='table';grid.hidden=view==='table';
   if(view!=='table'&&(!snapshot||Date.now()-lastLoad>=30000)&&!loading)load(false);
+  if(view!=='chart')refreshTableProduction(false);
  }
  async function get(path,params){
   const q=new URLSearchParams(params);
@@ -153,30 +155,53 @@ function mount(){
   }
   out.append(scroll);return out;
  }
- // Table View must ignore chart filters and selected working profile. Both
- // projections use homeOutputInProduction; independent cache generations can
- // legitimately differ, so disclose that instead of silently showing zero.
- async function openTableProduction(profileId='',expectedCount,tableObservedAt){
-  const scope={profileId:String(profileId||''),expectedCount,tableObservedAt};
-  const version=++drawerVersion;
+ // Read a complete unfiltered generation once; the table and every clicked
+ // drawer use this same immutable member array, not independent snapshots.
+ async function refreshTableProduction(force=false){
+  if(productionLoading)return;
+  productionLoading=true;
+  try{
+   const data=await get('/api/profiles/overview/v2',{profile:'',platform:'',type:'',mode:'',days:'7',...(force?{refresh:'1'}:{})});
+   if(data.pending)throw Error('Production inventory is preparing');
+   const total=data.panels?.find(p=>p.id==='production')?.total;
+   if(data.source!=='supabase'||!data.generation||!Number.isFinite(data.observedAt)||data.filters?.profileId!==''||data.filters?.platform||data.filters?.outputType||data.filters?.mode||total?.drilldown?.metricId!=='production.total'||total.drilldown.entity!=='output'||total.drilldown.snapshotGeneration!==data.generation||!Number.isSafeInteger(total.count)||total.count<0||total.count>10000)throw Error('Production inventory membership unavailable');
+   const prior=window.StudioHomeProductionSnapshot;
+   if(prior?.generation===data.generation){
+    window.StudioHomeProductionSnapshot=Object.freeze({...prior,stale:!!(data.stale||data.refreshRequested),error:''});
+   }else{
+    const records=[];
+    let offset=0;
+    do{
+     const page=await get('/api/profiles/overview/v2/records',{generation:data.generation,metric:'production.total',offset:String(offset),limit:'100'});
+     if(page.generation!==data.generation||page.total!==total.count||!Array.isArray(page.records)||page.records.length!==Math.min(100,total.count-offset)||page.nextOffset!==(offset+page.records.length<total.count?offset+page.records.length:null))throw Error('Incomplete production snapshot');
+     records.push(...page.records);
+     offset=page.nextOffset;
+    }while(offset!==null);
+    window.StudioHomeProductionSnapshot=makeTableProductionSnapshot(data,records,total.count);
+   }
+  }catch(error){
+   const prior=window.StudioHomeProductionSnapshot;
+   window.StudioHomeProductionSnapshot=Object.freeze({...prior,stale:true,error:String(error.message||error)});
+  }finally{
+   productionLoading=false;
+   window.StudioHomeProductionChanged?.();
+  }
+ }
+ window.StudioRefreshHomeProductionInventory=refreshTableProduction;
+ function openTableProduction(profileId='',expectedCount,inventory){
+  ++drawerVersion;
   selected=null;
-  drawerTitle.textContent='In Production · '+(scope.profileId?'Selected profile':'All profiles');
-  drawerBody.replaceChildren(node('p','Loading unfinished production outputs…'));
+  drawerTitle.textContent='In Production · '+(profileId?'Selected profile':'All profiles');
   if(!drawer.open)drawer.showModal();
   try{
-   const data=await get('/api/profiles/overview/v2',{profile:scope.profileId,platform:'',type:'',mode:'',days:'7'});
-   if(version!==drawerVersion||!drawer.open)return;
-   if(data.pending)throw Error('Production inventory snapshot is preparing. Retry to inspect it.');
-   if(data.source!=='supabase'||!data.generation||data.filters?.profileId!==scope.profileId||data.filters?.platform||data.filters?.outputType||data.filters?.mode)throw Error('Production inventory scope could not be verified');
-   const total=data.panels?.find(p=>p.id==='production')?.total;
-   if(total?.drilldown?.metricId!=='production.total'||total.drilldown.entity!=='output'||total.drilldown.snapshotGeneration!==data.generation||!Number.isSafeInteger(total.count)||total.count<0)throw Error('Production inventory membership is unavailable');
-   const label=data.profiles?.find(p=>p.id===scope.profileId)?.name;
-   drawerTitle.textContent='In Production · '+(scope.profileId?(label||'Selected profile'):'All profiles');
-   selected={descriptor:total.drilldown,label:drawerTitle.textContent,observedAt:data.observedAt,profiles:data.profiles,tableProduction:scope,snapshotCount:total.count,stale:data.stale};
-   await page(0);
+   const records=tableProductionMembers(inventory,profileId);
+   if(records.length!==expectedCount)throw Error('Production inventory changed; close and reopen the current Home count.');
+   const label=inventory.profiles.find(p=>p.id===profileId)?.name;
+   drawerTitle.textContent='In Production · '+(profileId?(label||'Selected profile'):'All profiles');
+   selected={descriptor:{metricId:'production.total',entity:'output',snapshotGeneration:inventory.generation},label:drawerTitle.textContent,observedAt:inventory.observedAt,profiles:inventory.profiles,tableProduction:{profileId,records},snapshotCount:records.length,stale:inventory.stale};
+   page(0);
   }catch(error){
-   if(version!==drawerVersion||!drawer.open)return;
-   drawerBody.replaceChildren(node('p',String(error.message||error)),button('Retry production inventory',()=>openTableProduction(scope.profileId,scope.expectedCount,scope.tableObservedAt)));
+   drawerBody.replaceChildren(node('p',String(error.message||error)),button('Close',()=>drawer.close()));
   }
  }
  window.StudioOpenHomeProductionInventory=openTableProduction;
@@ -190,7 +215,8 @@ function mount(){
   if(!selected)return;
   const version=++drawerVersion,selection=selected;
   try{
-   const data=await get('/api/profiles/overview/v2/records',{generation:selection.descriptor.snapshotGeneration,metric:selection.descriptor.metricId,offset:String(offset),limit:'50'});
+   const local=selection.tableProduction?.records;
+   const data=local?{generation:selection.descriptor.snapshotGeneration,total:local.length,records:local.slice(offset,offset+50),nextOffset:offset+50<local.length?offset+50:null}:await get('/api/profiles/overview/v2/records',{generation:selection.descriptor.snapshotGeneration,metric:selection.descriptor.metricId,offset:String(offset),limit:'50'});
    if(version!==drawerVersion||!drawer.open)return;
    if(data.generation!==selection.descriptor.snapshotGeneration)throw Error('Dashboard snapshot changed');
    if(selection.tableProduction){
@@ -203,11 +229,7 @@ function mount(){
     const scope=selection.tableProduction;
     listing.append(node('p','Read-only monitoring of unfinished automatic, manual and unclassified outputs. The ordinary Production list remains manual-only.'));
     listing.append(node('p',(selection.stale?'Cached production snapshot: ':'Production snapshot: ')+new Date(selection.observedAt).toLocaleString()));
-    if(scope.expectedCount!==data.total){
-     const warning=node('p','Home table showed '+scope.expectedCount+'; this production snapshot contains '+data.total+'. The snapshots differ; refresh Home to reconcile before treating either count as current.','home-v2-record-reason');
-     warning.setAttribute('role','alert');listing.append(warning);
-     if(scope.tableObservedAt)listing.append(node('p','Home table snapshot: '+new Date(scope.tableObservedAt).toLocaleString()));
-    }
+    listing.append(node('p','Exact same inventory generation as the clicked Home count.'));
    }
    if(!data.records.length)listing.append(node('p','No matching records in this snapshot.'));
    for(const record of data.records){
@@ -240,15 +262,24 @@ function mount(){
    listing.append(nav);drawerBody.replaceChildren(listing);drawerBody.scrollTop=0;
   }catch(error){if(version===drawerVersion){
    const scope=selection.tableProduction;
-   drawerBody.replaceChildren(node('p',String(error.message||error)),scope?button('Retry production inventory',()=>openTableProduction(scope.profileId,scope.expectedCount,scope.tableObservedAt)):button('Close and refresh',()=>{drawer.close();load(true);}));
+   drawerBody.replaceChildren(node('p',String(error.message||error)),scope?button('Close',()=>drawer.close()):button('Close and refresh',()=>{drawer.close();load(true);}));
   }}
  }
  // Keep the original table mounted, with its existing refresh/actions intact.
  setView(view);
  // Refresh at a bounded interval only while Home and charts are visible (including comparison).
- window.setInterval(()=>{if(view!=='table'&&!loading&&!drawer.open&&!document.hidden&&document.getElementById('page-dashboard')?.classList.contains('active')&&Date.now()-lastLoad>=30000)load(false);},30000);
+ window.setInterval(()=>{if(!document.hidden&&document.getElementById('page-dashboard')?.classList.contains('active')){if(view!=='table'&&!loading&&!drawer.open&&Date.now()-lastLoad>=30000)load(false);if(view!=='chart')refreshTableProduction(false);}},30000);
 }
 
+ // Validate membership before publishing a generation to the Home table.
+ function makeTableProductionSnapshot(data,records,count){
+  if(!Array.isArray(data.profiles)||!data.profiles.length||new Set(data.profiles.map(p=>p.id)).size!==data.profiles.length||!Array.isArray(records)||records.length!==count||new Set(records.map(r=>r.id)).size!==count||records.some(r=>!r.id||r.entity!=='output'||!data.profiles.some(p=>p.id===r.profileId)))throw Error('Invalid production member identity or scope');
+  return Object.freeze({generation:data.generation,observedAt:data.observedAt,stale:!!(data.stale||data.refreshRequested),error:'',profiles:Object.freeze(data.profiles.map(p=>Object.freeze({...p}))),records:Object.freeze(records.map(r=>Object.freeze({...r})))});
+ }
+ function tableProductionMembers(inventory,profileId){
+  if(!inventory?.generation||!Array.isArray(inventory.records)||!Array.isArray(inventory.profiles)||profileId&&!inventory.profiles.some(p=>p.id===profileId))throw Error('Production inventory unavailable');
+  return profileId?inventory.records.filter(r=>r.profileId===profileId):inventory.records;
+ }
  // Exact production observation, deliberately not the ordinary editable draft list.
  // The dashboard returns output IDs, not verified Production Request IDs.
  // Opening the ordinary editor can reconcile media and stop photo listening.
