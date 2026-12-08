@@ -56,8 +56,9 @@ test("cron reads only bounded canonical plans/outputs, records actionable signat
   assert.deepEqual(Object.keys(receipt).sort(),[
     "approval_actions","checked_at","finding_count","publish_actions",
     "repair_required","scanned","schedule_actions","signature","stages",
-    "status","verification_required",
+    "status","story_preview_verification","verification_required",
   ].sort());
+  assert.deepEqual(receipt.story_preview_verification,{status:"no_candidate"});
 });
 
 test("incomplete Supabase reads fail closed instead of claiming zero incidents",async()=>{
