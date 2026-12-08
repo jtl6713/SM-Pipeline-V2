@@ -1,0 +1,19 @@
+name: QA transport hermetic regression
+on:
+  pull_request:
+    paths:
+      - 'scripts/studio_qa_agent.py'
+      - 'scripts/test_studio_qa_transport.py'
+      - '.github/workflows/studio-qa-agent.yml'
+      - '.github/workflows/studio-qa-transport-regression.yml'
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python -m unittest scripts.test_studio_qa_transport -v
