@@ -4703,7 +4703,7 @@ export async function updateIdea(request, env, url, authorization) {
        f(saved,"Studio_Production_Source")!=="idea"||saved.fields?.Content_Profile?.length!==1||
        saved.fields.Content_Profile[0]!==input.profileId)
       throw new HttpError(409,"Mode receipt exists but readback changed; refresh Ideas");
-    return respond(request,env,{ok:true,production_mode_only:true,receipt,record:mapIdea(saved)});
+    return respond(request,env,{ok:true,production_mode_only:true,receipt,record:(await enrichIdeaAssignedMediaKinds(env,[mapIdea(saved)]))[0]});
   }
   if (Object.prototype.hasOwnProperty.call(payload || {}, "candidate_media_watch")) {
     const profileId = String(payload.content_profile_id || "");
@@ -4846,7 +4846,7 @@ export async function updateIdea(request, env, url, authorization) {
   return respond(request, env, {
     ok: true,
     updated: true,
-    record: mapIdea(updated),
+    record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(updated)]))[0],
   });
 }
 /*__STUDIO_WORKER_END:updateIdea__*/
@@ -4863,7 +4863,7 @@ export async function holdIdea(request, env, url, authorization) {
 
   const status = String(f(record, "Candidate_Status") || "Generated").trim() || "Generated";
   if (status === "On Hold") {
-    return respond(request, env, { ok: true, held: true, record: mapIdea(record) });
+    return respond(request, env, { ok: true, held: true, record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(record)]))[0] });
   }
 
   const updated = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, recordId, {
@@ -4882,7 +4882,7 @@ export async function holdIdea(request, env, url, authorization) {
   return respond(request, env, {
     ok: true,
     held: true,
-    record: mapIdea(updated),
+    record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(updated)]))[0],
   });
 }
 /*__STUDIO_WORKER_END:holdIdea__*/
@@ -4896,7 +4896,7 @@ export async function restoreIdea(request, env, url, authorization) {
 
   const currentStatus = String(f(record, "Candidate_Status") || "").trim();
   if (currentStatus !== "On Hold") {
-    return respond(request, env, { ok: true, restored: true, record: mapIdea(record) });
+    return respond(request, env, { ok: true, restored: true, record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(record)]))[0] });
   }
 
   const prior = String(f(record, "Studio_PreHold_Status") || "Generated").trim();
@@ -4919,7 +4919,7 @@ export async function restoreIdea(request, env, url, authorization) {
   return respond(request, env, {
     ok: true,
     restored: true,
-    record: mapIdea(updated),
+    record: (await enrichIdeaAssignedMediaKinds(env,[mapIdea(updated)]))[0],
   });
 }
 /*__STUDIO_WORKER_END:restoreIdea__*/
