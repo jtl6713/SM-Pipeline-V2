@@ -80,7 +80,7 @@ test("exact server-identified stale output is removed without discarding other a
   assert.equal(result.remaining, 2);
   assert.equal(store.has(recoveryKey), false);
   assert.deepEqual([...state.selectedOutputs].sort(), [A, C].sort());
-  assert.deepEqual(JSON.parse(store.get(waitingKey)), [A, C]);
+  assert.deepEqual(JSON.parse(store.get(waitingKey)), [], "rejected batch cannot queue automatic approval");
 });
 
 test("preflight past_review with exact rec ID removes only the already-approved member", () => {
@@ -93,7 +93,7 @@ test("preflight past_review with exact rec ID removes only the already-approved 
   assert.equal(store.has(recoveryKey), false, "Terminal browser fence must not strand 8 outputs");
   assert.deepEqual([...state.selectedOutputs].sort(), [A, C].sort(),
     "Other members must remain eligible for a safe new request");
-  assert.deepEqual(JSON.parse(store.get(waitingKey)), [A, C]);
+  assert.deepEqual(JSON.parse(store.get(waitingKey)), [], "rejected batch cannot queue automatic approval");
 });
 
 test("record-ID rejection refuses missing proof, different ID or multiple candidates", () => {
@@ -145,7 +145,7 @@ test("recovery startup retains valid selections after a single terminal prefligh
   const { api, store, state } = fixture(row);
   assert.equal(api.clearFactoryRecoveryFences({ onlyUnrecoverable: true }), 1);
   assert.equal(store.has(recoveryKey), false);
-  assert.deepEqual(JSON.parse(store.get(waitingKey)), [A, C]);
+  assert.deepEqual(JSON.parse(store.get(waitingKey)), [], "rejected batch cannot queue automatic approval");
   assert.deepEqual([...state.selectedOutputs].sort(), [A, C].sort());
 });
 
@@ -165,7 +165,7 @@ test("verified no-acceptance native gallery rejection retires only the exact unr
   assert.equal(action, 1);
   assert.equal(store.has(recoveryKey), false);
   assert.deepEqual([...state.selectedOutputs].sort(), [A, C].sort());
-  assert.deepEqual(JSON.parse(store.get(waitingKey)), [A, C]);
+  assert.deepEqual(JSON.parse(store.get(waitingKey)), [], "rejected batch cannot queue automatic approval");
   assert.ok(!state.selectedOutputs.has(B), "missing-gallery output is NOT approved or queued for automatic retry");
 });
 
@@ -211,6 +211,7 @@ function rejectedFenceFixture(response, { age = 120000, retryBlocked = true } = 
     factoryActivityMatchesPlan:(status,plan) => (status.batches || []).find(row=>row.request_id===plan.request_id),
     factoryActivityProvesPlanMissing:(status,plan)=>status.ok===true && status.exact_request_id===plan.request_id && Array.isArray(status.batches) && status.batches.length===0,
     factorySavedPayloadMatchesPlan:()=>true,
+    factoryPreflightRejectionHistory:()=>[], factoryVerifiedAbsentHistory:()=>[],
     retrySavedFactoryPlan:async()=>{calls.post++;return null;},
     factoryTerminalEligibilityError:()=>false, factoryUnrecoverableSubmitError:()=>false,
     rememberFactoryAccepted:ids=>calls.accepted.push(...ids),
@@ -252,3 +253,16 @@ test("an exact committed request retains history and never issues another POST",
   assert.equal(f.calls.post,0);
   assert.deepEqual(f.calls.accepted,[A,B]);
 });
+
+ test("exact saved rejection with auto retry enabled retires the full original intent without a replacement POST",()=>{
+  const row=saved("Output #102: encoded media proof changed. No new batch was accepted.");
+  row.auto_retry=true;
+  const {api,store,state}=fixture(row);
+  store.set(waitingKey,JSON.stringify([A,B,C,"recUnrelatedAAAAA"]));
+  assert.equal(api.dropFactoryRecoveryEntry(recoveryKey,row).dropped,true);
+  assert.equal(store.has(recoveryKey),false);
+  assert.deepEqual(JSON.parse(store.get(waitingKey)),["recUnrelatedAAAAA"]);
+  assert.deepEqual([...state.selectedOutputs],[A,C]);
+  assert.deepEqual([...state.submissionRejectedIds],[A,B,C]);
+  assert.equal([...store.keys()].some(k=>k.startsWith("studio.factory.recovery.")),false);
+ });
