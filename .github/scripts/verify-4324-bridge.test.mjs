@@ -26,3 +26,13 @@ test("preview range is exact and never proxies another output",async()=>{
  assert.equal(new URL(got.url).pathname,"/api/factory/outputs/recdDD9VgzDof19in/preview");
  assert.equal(got.method,"GET");
 });
+
+import {readFileSync} from "node:fs";
+test("live acceptance installs both decoders before provisioning the temporary service and fails explicitly if absent",()=>{
+ const workflow=readFileSync(new URL("../workflows/issue4324-factory-profile-acceptance.yml",import.meta.url),"utf8");
+ assert.ok(workflow.indexOf("Install and verify required media decoders")>=0);
+ assert.ok(workflow.indexOf("Install and verify required media decoders")<workflow.indexOf("Create isolated temporary verification service"));
+ assert.match(workflow,/apt-get install -y --no-install-recommends ffmpeg/);
+ assert.match(workflow,/4324_MEDIA_DECODER_UNAVAILABLE=ffprobe/);
+ assert.match(workflow,/4324_MEDIA_DECODER_UNAVAILABLE=ffmpeg/);
+});

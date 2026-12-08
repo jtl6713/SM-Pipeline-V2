@@ -42,16 +42,17 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/commits/3ef3ae6e3c991f8ebf9ae64e6284f6d608c2ebe3/status" --jq '.statuses' > /tmp/4324-release-status.json
           jq -e 'map(select(.context=="production/studio-api-worker")) | .[0].state=="success"' /tmp/4324-release-status.json >/dev/null
-      - name: Install and verify media decoder
+      - name: Install and verify required media decoders
         shell: bash
         run: |
           set -euo pipefail
           if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update
+            sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
-          command -v ffprobe >/dev/null
-          command -v ffmpeg >/dev/null
+          ffprobe -version >/dev/null
+          ffmpeg -version >/dev/null
+          echo '4324_MEDIA_DECODERS_READY=PASS'
       - name: Create isolated temporary verification service
         shell: bash
         run: |
@@ -102,8 +103,8 @@ jobs:
               failures=$((failures+1))
             fi
           done
-          command -v ffprobe >/dev/null
-          command -v ffmpeg >/dev/null
+          command -v ffprobe >/dev/null || { echo '4324_MEDIA_DECODER_UNAVAILABLE=ffprobe'; exit 1; }
+          command -v ffmpeg >/dev/null || { echo '4324_MEDIA_DECODER_UNAVAILABLE=ffmpeg'; exit 1; }
           for pair in 11446:recdDD9VgzDof19in 11448:rec7xXtqyjJ8ddQRK 11449:recYaseDkL30yXabD 11461:recpjAap34M98u1yS 11441:recmptuCF4Ag2ufAy 11405:recLsIWmTB2oKGlNA; do
             n=${pair%%:*}; id=${pair#*:}
             url="$base/preview/$id"
