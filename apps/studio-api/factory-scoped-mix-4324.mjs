@@ -1,5 +1,12 @@
 // #4324: one explicit output, no parent or shared-sibling mutation.
 import {supabaseRest, airtableShapedOutputFromSupabase} from "./supabase-pipeline-reads.mjs";
+// Git-controlled activation, paired with the protected deployment manifest.
+// No additional Cloudflare runtime binding: account binding capacity is exhausted.
+export const SCOPED_MIX_4324_RELEASE_ENABLED=true;
+export function scopedMixEnabled(env={}){
+ const override=env.STUDIO_SCOPED_MIX_4324_ENABLED;
+ return SCOPED_MIX_4324_RELEASE_ENABLED&&(override===undefined||override==="true");
+}
 const KEY="Studio_Scoped_Mix_4324";
 const ID=/^rec[A-Za-z0-9]{14}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

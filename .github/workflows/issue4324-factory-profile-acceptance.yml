@@ -82,7 +82,7 @@ jobs:
           ];
           let bad=0;
           const health=JSON.parse(fs.readFileSync('/tmp/4324/health.json','utf8'));
-          const healthOk=health.ok===true&&health.version==='0.10.1196-scoped-mix-activation-4324'&&health.scoped_mix_4324_enabled===true;
+          const healthOk=health.ok===true&&health.version==='0.10.1197-scoped-mix-activation-4324'&&health.scoped_mix_4324_enabled===true;
           console.log('4324_RELEASE='+JSON.stringify({ok:healthOk,version:health.version}));
           if(!healthOk)bad++;
           for(const id of ['recdDD9VgzDof19in','recpjAap34M98u1yS','recmptuCF4Ag2ufAy','recLsIWmTB2oKGlNA']){

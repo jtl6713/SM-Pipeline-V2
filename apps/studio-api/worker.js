@@ -1,4 +1,4 @@
-import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes} from "./factory-scoped-mix-4324.mjs";
+import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixReceipt,reconcileScopedMixes,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import {phase6AudioMixFieldsFromPayload as scopedAudioFields,mapPhase6CreativeOutput as scopedMapOutput} from "./worker-functions-03.mjs";
 import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-functions-01.mjs";
 import {airtableShapedOutputFromSupabase as scopedShape} from "./supabase-pipeline-reads.mjs";
@@ -1515,8 +1515,8 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1196-scoped-mix-activation-4324",
-          scoped_mix_4324_enabled: env.STUDIO_SCOPED_MIX_4324_ENABLED==="true",
+          version: "0.10.1197-scoped-mix-activation-4324",
+          scoped_mix_4324_enabled: scopedMixEnabled(env),
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
           rendering_review: { admission_enabled: reviewEnrollmentWriteEnabled(env), automatic_sampling_percent: 0, integration_verified: env.RENDERING_REVIEW_INTEGRATION_VERIFIED==="true", publication_guard_version: "2026-10-28-final-readback" },
@@ -4756,7 +4756,7 @@ export default {
             const id=url.pathname.split("/")[3], actor=authorization?.user?.email||authorization?.email;
             const authorize=profile=>scopedAuthorizeProfile(env,authorization,profile);
             if(input.action==="check_audio_mix_single")return respond(request,env,{ok:true,receipt:await scopedMixReceipt(env,id,input.revision_id,actor,authorize)});
-            if(env.STUDIO_SCOPED_MIX_4324_ENABLED!=="true")throw new HttpError(503,"Selected-output rerender awaits verified Runner and Supabase release.");
+            if(!scopedMixEnabled(env))throw new HttpError(503,"Selected-output rerender awaits verified Runner and Supabase release.");
             const row=await loadScopedMixOutput(env,id,authorize);
             const result=await acceptScopedMix(env,{row,revisionId:input.revision_id,actor,mix:scopedMixInput(scopedAudioFields(input,scopedMapOutput(scopedShape(row))))});
             return respond(request,env,{ok:true,...result,message:"Selected output revision accepted; render and independent QA continue automatically."});
@@ -6280,7 +6280,7 @@ export default {
       } catch (error) {
         console.warn("Factory Producer revision QA failed", error);
       }
-      if(env.STUDIO_SCOPED_MIX_4324_ENABLED==="true")try{await reconcileScopedMixes(env);}catch(error){console.warn("Scoped mix Becky/QA recovery failed",error);}
+      if(scopedMixEnabled(env))try{await reconcileScopedMixes(env);}catch(error){console.warn("Scoped mix Becky/QA recovery failed",error);}
       if (!independentProduceWatchdog) {
         try {
           await resumeStaleStudioProductionJobs(env, {
