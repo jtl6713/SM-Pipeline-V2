@@ -481,3 +481,47 @@ def test_reserved_unapproved_output_gets_independent_path_without_unfencing_shar
                        ("Scheduled_Post_Date","2000-01-01T00:00:00Z")):
         changed={"id":pending["id"],"fields":{**pending["fields"],name:value}}
         assert not reservation_only_render_candidate(changed), name
+
+
+def test_story_render_admission_interleaves_independent_work_for_all_four_profiles():
+    from studio_produce.shared_render import sort_outputs_for_shared_render
+
+    for profile in ("Chicago", "LA", "NYC", "Miami"):
+        specs = [
+            ("main1", "Instagram", "Reel", "9", "canonical"),
+            ("dependent", "Facebook", "Reel", "10", "sibling"),
+            ("main2", "YouTube", "Short", "11", "solo"),
+            ("main3", "TikTok", "Video Draft", "12", "solo"),
+            ("story1", "Instagram", "Story", "13", "solo"),
+            ("story2", "Facebook", "Story", "14", "solo"),
+        ]
+        rows = [_output(id=ident, Platform=platform, Studio_Output_Type=kind,
+                        Output_ID=number, Content_Profile=[profile],
+                        Render_Status="Waiting in Render Queue")
+                for ident, platform, kind, number, _ in specs]
+        plan = {ident: {"role": role} for ident, _, _, _, role in specs}
+        plan["main1"]["sibling_ids"] = ["dependent"]
+        plan["dependent"]["canonical_id"] = "main1"
+
+        def order():
+            return [r["id"] for r in sort_outputs_for_shared_render(rows[::-1], plan)]
+
+        assert order() == ["main1", "story1", "main2", "story2", "main3", "dependent"]
+        # The first completed main must not reset the Story to the back of
+        # the queue on a subsequent producer tick.
+        rows[0]["fields"].update(Render_Status="Rendered", Final_File_URL="https://example.com/main.mp4")
+        assert order()[1] == "story1"
+        # Existing exact renderer ownership, even with a stale queue label,
+        # always precedes any new launch.
+        rows[3]["fields"]["Remotion_Status_URL"] = "https://example.com/jobs/owned"
+        assert order()[0] == "main3"
+        assert order().index("main1") < order().index("dependent")
+
+
+def test_story_only_and_main_only_admission_use_numeric_stable_order():
+    from studio_produce.shared_render import sort_outputs_for_shared_render
+
+    for kind in ("Story", "Reel"):
+        rows = [_output(id="b", Studio_Output_Type=kind, Output_ID="10"),
+                _output(id="a", Studio_Output_Type=kind, Output_ID="9")]
+        assert [r["id"] for r in sort_outputs_for_shared_render(rows, {})] == ["a", "b"]

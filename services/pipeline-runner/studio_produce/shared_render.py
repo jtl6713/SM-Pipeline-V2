@@ -326,15 +326,39 @@ def build_shared_render_plan(outputs: list[dict[str, Any]]) -> dict[str, dict[st
 
 
 def sort_outputs_for_shared_render(outputs: list[dict[str, Any]], plan: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    role_order = {"canonical": 0, "solo": 1, "sibling": 2}
+    # A shared-render leader must precede its own dependents, not every
+    # independent Story. One render admission per producer tick means that
+    # global canonical-first ordering can starve the Story lane.
+    def stable_key(row: dict[str, Any]) -> tuple[int, str, str]:
+        raw = field_str(row, "Output_ID")
+        try:
+            number = int(raw)
+        except (ValueError, TypeError):
+            number = 2**63 - 1
+        return number, raw, str(row.get("id") or "")
 
-    def sort_key(row: dict[str, Any]) -> tuple[int, int, str]:
-        meta = plan.get(row.get("id") or "", {})
-        # Harvest owned work before considering a new admission.
-        return (0 if has_unreconciled_renderer_job(row) else 1,
-                role_order.get(meta.get("role"), 1), field_str(row, "Output_ID"))
+    owned, mains, stories, siblings = [], [], [], []
+    for row in sorted(outputs or [], key=stable_key):
+        role = plan.get(row.get("id") or "", {}).get("role")
+        if has_unreconciled_renderer_job(row):
+            owned.append(row)
+        elif role == "sibling":
+            siblings.append(row)
+        elif (field_str(row, "Studio_Output_Type") or field_str(row, "Output_Type")) in STORY_OUTPUT_TYPES:
+            stories.append(row)
+        else:
+            mains.append(row)
 
-    return sorted(outputs or [], key=sort_key)
+    # Interleave independent work, retaining completed rows in their lanes so
+    # rebuilding the plan on the next tick does not reset to all mains first.
+    # This changes only visit order, not render eligibility, claims or capacity.
+    independent = []
+    for index in range(max(len(mains), len(stories))):
+        if index < len(mains):
+            independent.append(mains[index])
+        if index < len(stories):
+            independent.append(stories[index])
+    return owned + independent + siblings
 
 
 def propagate_fields_from_source(source: dict[str, Any]) -> dict[str, Any]:
