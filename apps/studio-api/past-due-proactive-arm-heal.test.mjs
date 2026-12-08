@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   pastDueReadyToScheduleArmCandidate,
   pastDueIgReelContainerPollCandidate,
+  pastDueIgCarouselAp1cNotDueCandidate,
+  pastDueTikTokPhotoVideoMisrouteCandidate,
   pastDueProactiveArmPatch,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
@@ -77,6 +79,40 @@ test("RESCUE_SKIP without media id is not healed here", () => {
       Publish_Error_Message: "skipped: container_in_progress",
     },
   }), NOW), false);
+});
+
+test("IG carousel future next_retry clears for AP1C", () => {
+  const r = row({
+    platform_output_type: "Instagram Carousel",
+    publish_status: "Ready to Publish",
+    ig_carousel_status: "Assets Ready",
+    ig_carousel_next_retry_at: "2026-12-08T03:55:00.000Z",
+  });
+  assert.equal(pastDueIgCarouselAp1cNotDueCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_CAROUSEL_AP1C_NOT_DUE");
+  assert.equal(patch.body.ig_carousel_next_retry_at, null);
+  assert.equal(patch.body.publish_retry_eligible, true);
+});
+
+test("TikTok Photo Set Video draft misroute rearms Photo Carousel", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Slideshow",
+    format: "Photo Set",
+    publish_status: "Failed",
+    tiktok_draft_type: "Video",
+    tiktok_draft_status: "Retry Pending",
+    error_messages: {
+      Publish_Error_Message: "TikTok draft processing failed: duration_check",
+      TikTok_Draft_Publish_ID: "v_inbox_url~v2.deadbeef",
+    },
+  });
+  assert.equal(pastDueTikTokPhotoVideoMisrouteCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_PHOTO_VIDEO_MISROUTE");
+  assert.equal(patch.body.tiktok_draft_type, "Photo Carousel");
+  assert.equal(patch.body.error_messages.TikTok_Draft_Publish_ID, "");
 });
 
 test("studio heal no-ops without Supabase", async () => {

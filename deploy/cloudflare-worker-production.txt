@@ -2205,3 +2205,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 
 2026-12-08 UTC — Worker 0.10.1198-past-due-predue-harden: Past Due shape procedure on Home 7 — predue weed treats studio_preview_url as media, arms Ready to Schedule in 2h, clears AP0C no-C9 scratch; overdue receipt no longer stamps RESCUE_SKIP for container_in_progress; past-due proactive arm heal for Ready to Schedule + IG Reel poll. No publish authorization changes.
 Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation release.
+
+2026-12-08 UTC — Worker 0.10.1200-past-due-surge-harden: Home Past Due surge shapes — clear future IG_Carousel_Next_Retry_At so AP1C is_due; rearm TikTok Photo Set wrongly typed as Video (duration_check); catalog shapes for duplicate slides / native preflight fence / FB photo location mismatch / FB story media verify. No Graph invent.

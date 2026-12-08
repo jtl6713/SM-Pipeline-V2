@@ -29,6 +29,12 @@ When Joseph (or Home) alerts that tips are in **Approved · Past Due**, do **not
 | `calendar_mae_armed_still_blocked` | MAE receipt present, still due, same publish blocker | Fix the underlying publish shape; MAE alone is not prevention |
 | `ready_to_schedule_unarmed` | Due/2h tip, assets present, still `Ready to Schedule` | Predue weed `arm_ready_to_publish`; past-due `studioHealPastDueProactiveArm` |
 | `ig_carousel_ap0c_scratch` | AP0C `no C9 final slides` with recoverable slides/preview | Predue weed clear → Ready for Asset Prep (no pulse from weed) |
+| `ig_carousel_ap1c_not_due` | Due carousel Assets Ready/Retry Pending; future `IG_Carousel_Next_Retry_At` (typed or bag) | `studioHealPastDueProactiveArm` clears typed+bag retry so AP1C can run |
+| `ig_carousel_duplicate_slides` | Thousands of linked slides, only N distinct orders; native preflight `canonical_slides_missing` | Soft-delete extras, reseed `sb-native:2294` from selected_assets, AP0C→AP5C |
+| `ig_carousel_native_preflight_fence` | AP1C parks Retry Pending with `QA-IG-AP1C-NATIVE-PREFLIGHT` + RETRY-FENCED | Fix slide identity/Drive/public URL package; unfence only after exact match |
+| `tiktok_photo_video_misroute` | TikTok Photo Set/Slideshow with `TikTok_Draft_Type=Video` → `duration_check` Failed | Rearm Photo Carousel; clear `TikTok_Draft_Publish_ID`; needs 9:16 slides |
+| `fb_photo_location_mismatch` | FB Photo Set title place ≠ Render assetName place (`source_location_mismatch`) | Do not Graph-publish; rebook + creative retarget (Crandon vs Bayfront class) |
+| `fb_story_media_verify` | FB Story has `Platform_Media_ID`, no post URL | Verify `/{page}/stories` exact media_id → stamp Published; never duplicate create |
 
 ## Pre-schedule proactive (predue)
 
