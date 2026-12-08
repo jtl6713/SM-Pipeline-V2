@@ -2216,3 +2216,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 Deploy #4273 Story stale-admission detection and exact market QA verification.
 
 2026-12-08 UTC — Worker 0.10.1203-story-market-4273: preserve QA issuer and Factory reconciliation releases; activate Story market and stale-admission QA.
+
+2026-12-08 UTC — #4324 Worker 0.10.1204-qa-redirect-compat-4324: replace unsupported redirect:error on production compatibility date 2026-08-02 with manual/no-follow and explicit non-2xx rejection for fixed GitHub issuer signing-key fetch. Preserve signature, exact identity, expiry, route gates and all unrelated bindings. Verify protected deployment and canonical QA readback.
