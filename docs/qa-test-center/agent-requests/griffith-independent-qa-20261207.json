@@ -1,0 +1,49 @@
+{
+  "request_id": "griffith-independent-qa-20261207",
+  "results": [
+    {
+      "testId": "QA-RENDER-002",
+      "status": "Blocked",
+      "notes": "Exact production outputs 11450 and 11451: independent HTTPS downloads, SHA-256, ffprobe 300 frames at 1080x1920/10 seconds, full video and audio FFmpeg decode, and non-silent mix verified. Browser playback on mobile/desktop was not exercised; do not infer full catalog pass.",
+      "evidence": [
+        {
+          "kind": "workflow",
+          "reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/47978333225"
+        }
+      ]
+    },
+    {
+      "testId": "QA-RENDER-003",
+      "status": "Fail",
+      "notes": "Exact LA Griffith Stories 11450 and 11451 include foreign-city #Chicago metadata. Visual watermark/branding and individual music/voice stems not independently inspected. Technical integrity is verified, creative acceptance is not. No approval or publication authorized.",
+      "evidence": [
+        {
+          "kind": "workflow",
+          "reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/47978333225"
+        }
+      ]
+    },
+    {
+      "testId": "QA-PROD-009",
+      "status": "Blocked",
+      "notes": "Exact current LA profile default narration claim, normalized audio checksum, render input identity and 2.74-second narration verified for both Griffith Stories. Four-profile isolated fixture matrix and all adverse cases not exercised.",
+      "evidence": [
+        {
+          "kind": "workflow",
+          "reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/47978333225"
+        }
+      ]
+    },
+    {
+      "testId": "QA-PIPE-001",
+      "status": "Blocked",
+      "notes": "Both exact outputs are Ready for Review in canonical Supabase. Authenticated actual Factory Needs Eyes server/browser parity not observed. No human approval inferred.",
+      "evidence": [
+        {
+          "kind": "workflow",
+          "reference": "https://github.com/jtl6713/SM-Pipeline-V2/actions/runs/47978333225"
+        }
+      ]
+    }
+  ]
+}
