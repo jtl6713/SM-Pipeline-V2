@@ -20215,7 +20215,7 @@ function timedScriptAssetLabel(asset, index) {
       rerender.textContent = failed ? (creativeEditorDirty ? "Save & remix" : "Retry render")
         : creativeWatchOnly()
           ? "Rerender this output’s audio mix only"
-          : "Save & rerender preview";
+          : creativeFeatures?.visual_timeline_v1 ? "Apply visual/audio changes & rerender" : "Save & rerender preview";
       if (failed && badge && !creativeEditorDirty) {
         badge.textContent = "Render failed";
         badge.className = "creative-save-state";
@@ -20357,7 +20357,10 @@ function timedScriptAssetLabel(asset, index) {
       phase6UpdateSaveState();
       if (creativeWatchOnly()) {
         if ($("saveCreativeEditor")) $("saveCreativeEditor").disabled = true;
-        if ($("creativeRequestChanges")) $("creativeRequestChanges").disabled = creativeMixInProgress();
+        if ($("creativeRequestChanges")) {
+          $("creativeRequestChanges").disabled = !creativeFeatures?.scoped_mix_4324 || creativeMixInProgress();
+          $("creativeRequestChanges").title = !creativeFeatures?.scoped_mix_4324 ? "Selected-output audio rerender is not yet enabled on this release." : "";
+        }
         if ($("creativeApprovePreview")) $("creativeApprovePreview").disabled = !creativeCanApproveForPublishing() || creativeMixInProgress();
         if ($("reloadCreativeEditor")) $("reloadCreativeEditor").disabled = !creativeEditorDirty;
       }
@@ -22167,9 +22170,9 @@ function timedScriptAssetLabel(asset, index) {
         ? (phase6IsNativeStillPreview(output)
           ? "<strong>Final publish approval.</strong> Review the still, then Approve for publishing. Instagram, Facebook, and YouTube will auto-publish publicly. TikTok will be saved as a draft."
           : (creativeSimpleVideoKind(output)
-            ? "<strong>Final publish approval.</strong> Play the render. Music volume under Audio applies to every Reel, Short, and TikTok on this post."
+            ? "<strong>Final publish approval.</strong> Play the render. Audio changes can rerender only this selected output when enabled."
             : "<strong>Final publish approval.</strong> Adjust music and voiceover if needed, play the render, then Approve for publishing. Instagram, Facebook, and YouTube will auto-publish publicly. TikTok will be saved as a draft."))
-        : "<strong>Review mix.</strong> Adjust music and voiceover, then Apply mix &amp; rerender once — Studio renders one shared preview for every Reel, Short, and TikTok on this post."))))
+        : "<strong>Review mix.</strong> Adjust music and voiceover, then rerender this output’s audio mix only when enabled. Other outputs retain their previews."))))
       : titleLocked
         ? '<strong>Titles locked.</strong> The approved preview locked per-photo titles. Unlock titles to start a new version. Publishing stays locked.'
         : '<strong>Review mode.</strong> Edit, save, rerender, and approve the preview here. Approving locks per-photo titles. Publishing stays locked until the later publishing step.';
@@ -22202,8 +22205,9 @@ function timedScriptAssetLabel(asset, index) {
     if ($("creativeRequestChanges")) {
       $("creativeRequestChanges").textContent = watchOnly
         ? "Rerender this output’s audio mix only"
-        : "Save & rerender preview";
-      $("creativeRequestChanges").disabled = watchOnly ? creativeMixInProgress(data.handoff || creativeHandoffStatus, output) : false;
+        : creativeFeatures?.visual_timeline_v1 ? "Apply visual/audio changes & rerender" : "Save & rerender preview";
+      $("creativeRequestChanges").disabled = watchOnly ? (!creativeFeatures?.scoped_mix_4324 || creativeMixInProgress(data.handoff || creativeHandoffStatus, output)) : false;
+      $("creativeRequestChanges").title = watchOnly && !creativeFeatures?.scoped_mix_4324 ? "Selected-output audio rerender is not yet enabled on this release." : "";
     }
     if ($("creativeAudioHelp")) {
       const kind = creativeSimpleVideoKind(output);
