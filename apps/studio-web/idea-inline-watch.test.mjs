@@ -125,7 +125,7 @@ test("Ideas workflow labels distinguish mode, saved route, and accepted media wi
   assert.match(label({...base,production_source:"script_a_short"}),/Scene-specific media/);
   assert.match(label({...base,production_mode:null,production_request_id:"recDraft"}),/Mode not set · Workflow not set · Accepts: Not verified/);
   assert.match(label({...base,production_notes:"ez-input=video-clips; ez-input=multiple-photos"}),/Conflicting workflow markers · Accepts: Not verified/);
-  assert.match(app,/\$\{ideaWorkflowMarkup\(r\)\}/);
+  assert.match(app,/\$\{ideaWorkflowMarkup\(r,\{watchMarkup\}\)\}/);
   assert.match(app,/workflow\.innerHTML = ideaWorkflowMarkup\(idea\)/);
   assert.match(readFileSync(new URL("./index.html",import.meta.url),"utf8"),/id="ideaWorkflowSummary"/);
 });
