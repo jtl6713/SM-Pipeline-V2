@@ -302,3 +302,56 @@ def test_r5_recovery_only_on_exact_missing_status(monkeypatch,dry_run):
     assert not result["processed"]
     assert resume.call_count==(0 if dry_run else 1)
     client.update_record.assert_not_called()
+
+@pytest.mark.parametrize("dry_run",[True,False])
+@pytest.mark.parametrize("state",["missing","rendering","failed","proof_missing"])
+def test_exact_selected_photo_completion_never_replays_or_mutates_unverified_job(monkeypatch,dry_run,state):
+    from r5 import processor
+    from studio_produce import selected_photo_render,selected_photo_r4_launch,selected_photo_r5_outcome
+    row=output()
+    row["fields"]={"Remotion_Job_ID":JOB,"Remotion_Status_URL":STATUS,
+                   "Render_Status":"Rendering","Output_Status":"In Production","Auto_Publish_Enabled":False}
+    client=Mock()
+    monkeypatch.setattr(processor,"_current_or_stale",lambda *a,**k:(row,None))
+    monkeypatch.setattr(selected_photo_render,"source_receipt",lambda *a:IDENTITY)
+    monkeypatch.setattr(selected_photo_render,"render_receipt",lambda *a:IDENTITY)
+    monkeypatch.setattr(processor,"get_render_server_url",lambda *a:harvest.BASE)
+    read=Mock(side_effect=harvest.KeyedRenderMissing("missing")) if state=="missing" else Mock(return_value={**PROVIDER,"status":"completed" if state=="proof_missing" else state})
+    monkeypatch.setattr(harvest,"read_status",read)
+    monkeypatch.setattr(harvest,"read_terminal_proof",Mock(side_effect=RuntimeError("unverified")))
+    resume=Mock(side_effect=AssertionError("exact harvest never launches"))
+    write=Mock(side_effect=AssertionError("unverified outcome cannot mutate"))
+    monkeypatch.setattr(selected_photo_r4_launch,"recover_attached_render",resume)
+    monkeypatch.setattr(selected_photo_r5_outcome,"commit_r5_outcome",write)
+    result=processor._process_one_output(client,row,dry_run=dry_run,expected_existing_job_id=JOB)
+    assert not result["processed"]
+    assert result["reason"]==({"missing":"selected_photo_renderer_missing","rendering":"r5_exact_terminal_completion_unverified","failed":"r5_exact_terminal_completion_unverified","proof_missing":"selected_photo_terminal_proof_unverified"}[state])
+    resume.assert_not_called()
+    write.assert_not_called()
+    client.update_record.assert_not_called()
+
+
+def test_exact_selected_photo_dry_run_requires_bound_claim_and_durable_completed_proof(monkeypatch):
+    from r5 import processor
+    from studio_produce import selected_photo_render
+    row=output()
+    row["fields"]={"Remotion_Job_ID":JOB,"Remotion_Status_URL":STATUS,
+                   "Render_Status":"Rendering","Output_Status":"In Production","Auto_Publish_Enabled":False}
+    client=Mock()
+    monkeypatch.setattr(processor,"_current_or_stale",lambda *a,**k:(row,None))
+    monkeypatch.setattr(selected_photo_render,"source_receipt",lambda *a:IDENTITY)
+    monkeypatch.setattr(selected_photo_render,"render_receipt",lambda *a:IDENTITY)
+    monkeypatch.setattr(processor,"get_render_server_url",lambda *a:harvest.BASE)
+    read=Mock(return_value=PROVIDER)
+    proof=Mock(return_value=PROOF)
+    monkeypatch.setattr(harvest,"read_status",read)
+    monkeypatch.setattr(harvest,"read_terminal_proof",proof)
+    assert processor._exact_existing_completion_allowed(row,JOB,IDENTITY)
+    assert not processor._exact_existing_completion_allowed(row,JOB,{"selection_revision":"wrong"})
+    result=processor._process_one_output(client,row,dry_run=True,expected_existing_job_id=JOB)
+    assert result["route"]=="complete" and result["dry_run"] is True
+    proof.assert_called_once_with(BINDING,"completed")
+    client.update_record.assert_not_called()
+    assert processor._process_one_output(client,row,dry_run=True,expected_existing_job_id=JOB+"-wrong")["reason"]=="r5_exact_completion_precondition_changed"
+    row["fields"]["Review_Status"]="Approved"
+    assert not processor._exact_existing_completion_allowed(row,JOB,IDENTITY)
