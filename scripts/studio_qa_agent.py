@@ -146,6 +146,10 @@ def wait_for_transport(opener, endpoint, *, attempts=20, sleep=time.sleep):
                     reason = "missing_transport_marker"
         except urllib.error.HTTPError as e:
             reason = "HTTP_"+str(e.code)
+            if e.code in (401,403):
+                marker = "verified" if e.headers.get("X-Studio-QA-Transport") == "v2" else "unverified"
+                e.close()
+                raise RuntimeError("QA transport access rejected: "+reason+" (transport="+marker+")") from None
             e.close()
         except urllib.error.URLError:
             reason = "network_error"
