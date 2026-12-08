@@ -28,7 +28,7 @@ function overviewRow(index, city, { ideas, production, approval, manual, failed,
   };
 }
 
-function renderFromCachedRows(rows) {
+function renderFromCachedRows(rows, counts = rows.map(r=>r.production)) {
   const host = {
     innerHTML: "",
     querySelector: () => null,
@@ -47,7 +47,12 @@ function renderFromCachedRows(rows) {
       : id === "page-dashboard" ? { classList: { contains: () => false } } : null,
     addEventListener: () => {},
   };
+  const inventory = counts === null ? undefined : {
+    generation: "test-generation", observedAt: Date.now(), profiles: rows.map(r=>({id:r.id,name:r.name})),
+    records: rows.flatMap((r,i)=>Array.from({length:counts[i]},(_,n)=>({id:r.id+"-"+n,profileId:r.id,entity:"output"}))),
+  };
   const window = {
+    StudioHomeProductionSnapshot: inventory,
     setTimeout: () => 0,
     clearTimeout: () => {},
     setInterval: () => 0,
@@ -101,5 +106,21 @@ test("owner incident: Chicago four, Los Angeles two, all six; empty cities are n
   ]);
   const links=[...markup.matchAll(/data-overview-profile="([^"]*)" data-overview-action="production"[^>]*>(\d+)<\/button>/g)].map(m=>[m[1],Number(m[2])]);
   assert.deepEqual(links,[["rec"+"1".repeat(14),4],["rec"+"2".repeat(14),2],["",6]]);
-  assert.match(source,/window\.StudioOpenHomeProductionInventory\(profileId, displayedCount, state\.cacheAt\)/);
+  assert.match(source,/window\.StudioOpenHomeProductionInventory\(profileId, displayedCount, renderedProductionSnapshot\)/);
+});
+
+test("production counts derive exclusively from drilldown members, not independently refreshed table values",()=>{
+ const rows=[
+  overviewRow(0,"Chicago",{ideas:10,production:5,approval:0,manual:0,failed:0}),
+  overviewRow(1,"Los Angeles",{ideas:11,production:2,approval:0,manual:0,failed:0}),
+  overviewRow(2,"Miami",{ideas:12,production:4,approval:0,manual:0,failed:0}),
+  overviewRow(3,"New York",{ideas:11,production:0,approval:0,manual:0,failed:0}),
+ ];
+ const markup=renderFromCachedRows(rows,[6,2,5,0]);
+ const links=[...markup.matchAll(/data-overview-profile="([^"]*)" data-overview-action="production"[^>]*>(\d+)<\/button>/g)].map(m=>[m[1],Number(m[2])]);
+ assert.deepEqual(links,[[rows[0].id,6],[rows[1].id,2],[rows[2].id,5],["",13]]);
+ assert.deepEqual(totalsForSection(markup,"Production pipeline").values,["44","13","0","57"]);
+ const unavailable=renderFromCachedRows(rows,null);
+ assert.deepEqual(totalsForSection(unavailable,"Production pipeline").values,["44","—","0","—"]);
+ assert.doesNotMatch(unavailable,/data-overview-action="production"/);
 });
