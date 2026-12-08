@@ -2744,6 +2744,7 @@ export function mapIdea(record) {
     required_assets: String(f(record, "Required_Assets") || ""),
     asset_sourcing_mode: String(f(record, "Asset_Sourcing_Mode") || "balanced"),
     asset_readiness: String(f(record, "Asset_Readiness") || ""),
+    required_new_image_count: f(record, "Required_New_Image_Count") ?? null,
     required_asset_checklist: Array.isArray(f(record, "Required_Asset_Checklist")) ? f(record, "Required_Asset_Checklist") : [],
     suggested_library_asset_ids: Array.isArray(f(record, "Suggested_Library_Asset_IDs")) ? f(record, "Suggested_Library_Asset_IDs") : [],
     candidate_media_editable: candidateMediaEligible(record.fields),
