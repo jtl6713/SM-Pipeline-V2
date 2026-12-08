@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1164-scoped-mix-4324";
+  const BUILD_ID = "item4-0.6.1165-story-status-4273";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -1793,7 +1793,7 @@
     const render = String(record?.render_status || "").trim();
     if (/published|ready for review|approved|skipped/i.test(output)) return false;
     if (/waiting in render queue/i.test(state) || /waiting in render queue/i.test(render)) return false;
-    if (/^ready for render$/i.test(render)) return false;
+    if (/^(ready for render|blocked)$/i.test(render)) return false;
     if (state === "Trying Again") return true;
     if (state !== "Failed" && state !== "Error") return false;
     // Only real Remotion failures — not normal queue wait.
@@ -1837,6 +1837,7 @@
     // A saved TikTok URL sets Output_Status/Publish_Status/Published_At. Those
     // win over a snapshot that still says Manual Action Required (Output 3923).
     if (creativeIsPublished(record)) return "Published";
+    if (/^Blocked$/i.test(String(record?.render_status || "").trim())) return "Blocked";
     const queueLabel = pipelineRenderQueueLabel(record);
     if (queueLabel) return queueLabel;
     if (pipelineIsRetryingRender(record)) return "Trying Again";
