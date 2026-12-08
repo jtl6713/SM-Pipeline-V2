@@ -1057,3 +1057,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-08 UTC — #2847 UI 0.6.1167-rejected-batch-history-2847: move retired preflight/absence receipts into Completed Batches and prevent automatic replay; no server approval, scheduling or publishing changes. Requires deployed #4346 Worker.
 
 2026-12-08 UTC — #4361 UI 0.6.1170-idea-photo-requirements: show assigned photos versus canonical acquisition minimum and remaining count in Ideas list and Manage; require same-commit verified Worker before Pages. No readiness or lifecycle mutation.
+
+2026-12-08 UTC — #4363 UI 0.6.1172-idea-mixed-media-progress: workflow and supported media displayed inline and in Manage, preserve Home parity. Require exact same-commit verified Worker before Pages.
