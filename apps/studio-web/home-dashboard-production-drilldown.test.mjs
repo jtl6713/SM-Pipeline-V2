@@ -47,9 +47,20 @@ test('cancelled navigation leaves original record drawer open',()=>{
  const h=harness(false);assert.throws(()=>h.open(record),/cancelled/);
  assert.equal(h.drawer.open,true);assert.equal(h.document.getElementById('homeProductionObservation'),undefined);
 });
-test('only the specified output segment takes the Production path; other exact record routes retained',()=>{
- assert.match(source,/selection\.descriptor\.metricId==='production\.5'&&record\.entity==='output'/);
+test('the specified output segment and table inventory take the read-only Production path; other routes retained',()=>{
+ assert.match(source,/\(selection\.descriptor\.metricId==='production\.5'\|\|!!selection\.tableProduction\)&&record\.entity==='output'/);
  assert.match(source,/productionDetail\?'Open in Production':'Open record'/);
  assert.match(source,/if\(productionDetail\)\{\s*openDashboardProductionRecord\(record,[^;]+;\s*return;/);
  assert.match(source,/record\.entity==='idea'\?window\.StudioOpenIdeaById:window\.StudioOpenPipelineOutputById/);
+});
+
+test('table production inventory uses independent unfiltered authorized scope and exact generation',()=>{
+ assert.match(source,/get\('\/api\/profiles\/overview\/v2',\{profile:scope\.profileId,platform:'',type:'',mode:'',days:'7'\}\)/);
+ assert.match(source,/total\?\.drilldown\?\.metricId!=='production\.total'/);
+ assert.match(source,/total\.drilldown\.snapshotGeneration!==data\.generation/);
+ assert.match(source,/data\.total!==selection\.snapshotCount/);
+ assert.match(source,/scope\.profileId&&r\.profileId!==scope\.profileId/);
+ assert.match(source,/scope\.expectedCount!==data\.total/);
+ assert.match(source,/The snapshots differ; refresh Home/);
+ assert.match(source,/Retry production inventory/);
 });

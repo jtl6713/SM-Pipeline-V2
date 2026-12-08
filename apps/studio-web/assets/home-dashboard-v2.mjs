@@ -153,9 +153,36 @@ function mount(){
   }
   out.append(scroll);return out;
  }
+ // Table View must ignore chart filters and selected working profile. Both
+ // projections use homeOutputInProduction; independent cache generations can
+ // legitimately differ, so disclose that instead of silently showing zero.
+ async function openTableProduction(profileId='',expectedCount,tableObservedAt){
+  const scope={profileId:String(profileId||''),expectedCount,tableObservedAt};
+  const version=++drawerVersion;
+  selected=null;
+  drawerTitle.textContent='In Production · '+(scope.profileId?'Selected profile':'All profiles');
+  drawerBody.replaceChildren(node('p','Loading unfinished production outputs…'));
+  if(!drawer.open)drawer.showModal();
+  try{
+   const data=await get('/api/profiles/overview/v2',{profile:scope.profileId,platform:'',type:'',mode:'',days:'7'});
+   if(version!==drawerVersion||!drawer.open)return;
+   if(data.pending)throw Error('Production inventory snapshot is preparing. Retry to inspect it.');
+   if(data.source!=='supabase'||!data.generation||data.filters?.profileId!==scope.profileId||data.filters?.platform||data.filters?.outputType||data.filters?.mode)throw Error('Production inventory scope could not be verified');
+   const total=data.panels?.find(p=>p.id==='production')?.total;
+   if(total?.drilldown?.metricId!=='production.total'||total.drilldown.entity!=='output'||total.drilldown.snapshotGeneration!==data.generation||!Number.isSafeInteger(total.count)||total.count<0)throw Error('Production inventory membership is unavailable');
+   const label=data.profiles?.find(p=>p.id===scope.profileId)?.name;
+   drawerTitle.textContent='In Production · '+(scope.profileId?(label||'Selected profile'):'All profiles');
+   selected={descriptor:total.drilldown,label:drawerTitle.textContent,observedAt:data.observedAt,profiles:data.profiles,tableProduction:scope,snapshotCount:total.count,stale:data.stale};
+   await page(0);
+  }catch(error){
+   if(version!==drawerVersion||!drawer.open)return;
+   drawerBody.replaceChildren(node('p',String(error.message||error)),button('Retry production inventory',()=>openTableProduction(scope.profileId,scope.expectedCount,scope.tableObservedAt)));
+  }
+ }
+ window.StudioOpenHomeProductionInventory=openTableProduction;
  function open(d,label){
   if(!d)return;
-  selected={descriptor:d,label,observedAt:snapshot?.observedAt};drawerTitle.textContent=label;drawerBody.replaceChildren(node('p','Loading exact records…'));
+  selected={descriptor:d,label,observedAt:snapshot?.observedAt,profiles:snapshot?.profiles};drawerTitle.textContent=label;drawerBody.replaceChildren(node('p','Loading exact records…'));
   if(!drawer.open)drawer.showModal();
   page(0);
  }
@@ -166,16 +193,30 @@ function mount(){
    const data=await get('/api/profiles/overview/v2/records',{generation:selection.descriptor.snapshotGeneration,metric:selection.descriptor.metricId,offset:String(offset),limit:'50'});
    if(version!==drawerVersion||!drawer.open)return;
    if(data.generation!==selection.descriptor.snapshotGeneration)throw Error('Dashboard snapshot changed');
+   if(selection.tableProduction){
+    const scope=selection.tableProduction;
+    if(data.total!==selection.snapshotCount||!Array.isArray(data.records)||data.records.some(r=>r.entity!=='output'||(scope.profileId&&r.profileId!==scope.profileId)))throw Error('Production snapshot membership or profile could not be verified');
+   }
    const listing=node('div',undefined,'home-v2-record-list');
    listing.append(node('p',data.total+' matching '+selection.descriptor.entity+' records · '+(data.total?offset+1:0)+'–'+(offset+data.records.length)));
-   if(!data.records.length)listing.append(node('p','No matching records.'));
+   if(selection.tableProduction){
+    const scope=selection.tableProduction;
+    listing.append(node('p','Read-only monitoring of unfinished automatic, manual and unclassified outputs. The ordinary Production list remains manual-only.'));
+    listing.append(node('p',(selection.stale?'Cached production snapshot: ':'Production snapshot: ')+new Date(selection.observedAt).toLocaleString()));
+    if(scope.expectedCount!==data.total){
+     const warning=node('p','Home table showed '+scope.expectedCount+'; this production snapshot contains '+data.total+'. The snapshots differ; refresh Home to reconcile before treating either count as current.','home-v2-record-reason');
+     warning.setAttribute('role','alert');listing.append(warning);
+     if(scope.tableObservedAt)listing.append(node('p','Home table snapshot: '+new Date(scope.tableObservedAt).toLocaleString()));
+    }
+   }
+   if(!data.records.length)listing.append(node('p','No matching records in this snapshot.'));
    for(const record of data.records){
     const row=node('article',undefined,'home-v2-record');
-    const p=snapshot?.profiles?.find(p=>p.id===record.profileId);
+    const p=selection.profiles?.find(p=>p.id===record.profileId);
     row.append(node('strong',record.title),node('p',[p?.name||record.profileId,record.number!=null?'#'+record.number:null,record.platform,record.outputType,record.status,record.mode&&'Mode: '+record.mode].filter(Boolean).join(' · ')));
     if(record.scheduledAt)row.append(node('p','Scheduled: '+new Date(record.scheduledAt).toLocaleString()));
     if(record.reason)row.append(node('p',record.reason,'home-v2-record-reason'));
-    const productionDetail=selection.descriptor.metricId==='production.5'&&record.entity==='output';
+    const productionDetail=(selection.descriptor.metricId==='production.5'||!!selection.tableProduction)&&record.entity==='output';
     row.append(button(productionDetail?'Open in Production':'Open record',async()=>{
      try{
       const selector=document.getElementById('studioProfileSelect');
@@ -197,7 +238,10 @@ function mount(){
    if(offset>0)nav.append(button('Previous',()=>page(Math.max(0,offset-50))));
    if(data.nextOffset!==null)nav.append(button('Next',()=>page(data.nextOffset)));
    listing.append(nav);drawerBody.replaceChildren(listing);drawerBody.scrollTop=0;
-  }catch(error){if(version===drawerVersion)drawerBody.replaceChildren(node('p',String(error.message||error)),button('Close and refresh',()=>{drawer.close();load(true);}));}
+  }catch(error){if(version===drawerVersion){
+   const scope=selection.tableProduction;
+   drawerBody.replaceChildren(node('p',String(error.message||error)),scope?button('Retry production inventory',()=>openTableProduction(scope.profileId,scope.expectedCount,scope.tableObservedAt)):button('Close and refresh',()=>{drawer.close();load(true);}));
+  }}
  }
  // Keep the original table mounted, with its existing refresh/actions intact.
  setView(view);

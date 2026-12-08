@@ -223,6 +223,7 @@
   function actionCount(row, kind, label, countOverride = row?.[kind]) {
     const value = Number(countOverride) || 0;
     if (value && !row?.id && kind === "manual") return `<button type="button" class="overview-action-count" data-overview-profile="" data-overview-action="manual" aria-label="Open manual action required across all profiles">${value}</button>`;
+    if (value && !row?.id && kind === "production") return `<button type="button" class="overview-action-count" data-overview-profile="" data-overview-action="production" aria-label="Inspect unfinished production outputs across all profiles">${value}</button>`;
     if (!value || !row?.id) return String(value);
     return `<button type="button" class="overview-action-count" data-overview-profile="${esc(row.id)}" data-overview-action="${esc(kind)}" aria-label="Open ${esc(label)} for ${esc(row.name)}">${value}</button>`;
   }
@@ -235,16 +236,15 @@
     document.getElementById(`page-${pageName}`)?.classList.add("active");
   }
 
-  function openOverviewAction(profileId, kind) {
+  function openOverviewAction(profileId, kind, displayedCount) {
     if (kind === "production") {
-      const profile = document.getElementById("studioProfileSelect");
-      if (profile && profileId && profile.value !== profileId) {
-        profile.value = profileId;
-        profile.dispatchEvent(new Event("change", { bubbles: true }));
+      // #3094: the ordinary Production list is manual-only. Home counts outputs
+      // of every mode, so use the read-only, profile-scoped exact output drawer.
+      if (typeof window.StudioOpenHomeProductionInventory === "function") {
+        window.StudioOpenHomeProductionInventory(profileId, displayedCount, state.cacheAt);
+      } else {
+        window.alert("Production inventory is not ready. Refresh Home and try again; the manual Production list is not this inventory.");
       }
-      document.querySelector('[data-page="content"]')?.click();
-      activateStudioPage("content");
-      document.getElementById("page-content")?.scrollIntoView({ block: "start" });
       return;
     }
     if (kind === "ideas") {
@@ -490,7 +490,7 @@
     if (button.id === "allProfilesRefresh") {
       forceRefresh();
     } else if (button.classList.contains("overview-action-count")) {
-      openOverviewAction(button.dataset.overviewProfile || "", button.dataset.overviewAction || "");
+      openOverviewAction(button.dataset.overviewProfile || "", button.dataset.overviewAction || "", Number(button.textContent));
     }
   });
 
