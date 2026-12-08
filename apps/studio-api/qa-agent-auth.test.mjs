@@ -36,3 +36,27 @@ test("key service failures are sanitized and fail closed",async()=>{
  const token=await make();
  await assert.rejects(()=>verifyAgentToken(token,{now,fetchKeys:async()=>{throw Error("private detail")}}),e=>e.status===403 && /key_service/.test(e.message) && !/private detail/.test(e.message));
 });
+
+test("issuer lookup uses fixed HTTPS URL, explicit JSON request, and rejects redirects",async()=>{
+ const token=await make();
+ const actor=await verifyAgentToken(token,{now,fetchKeys:async(url,init)=>{
+  assert.equal(url,"https://token.actions.githubusercontent.com/.well-known/jwks");
+  assert.equal(init.method,"GET");assert.equal(init.redirect,"error");
+  assert.equal(init.headers.Accept,"application/json");
+  assert.equal(init.headers["User-Agent"],"SM-Pipeline-V2-Quality-Agent/1.0");
+  return Response.json({keys:[jwk]});
+ }});
+ assert.equal(actor.user.record_id,AGENT_ID);
+});
+test("issuer network, HTTP, malformed JSON and missing keys fail closed distinctly",async()=>{
+ const token=await make();
+ for(const [stage,fetchKeys] of [
+  ["key_service_network",async()=>{throw Error("private detail")}],
+  ["key_service_http_403",async()=>new Response("private detail",{status:403})],
+  ["key_service_http_503",async()=>new Response("private detail",{status:503})],
+  ["key_service_payload",async()=>new Response("private detail")],
+  ["key_service_payload",async()=>Response.json({})]
+ ]){
+  await assert.rejects(()=>verifyAgentToken(token,{now,fetchKeys}),e=>e.status===403&&e.message.endsWith("("+stage+")")&&!e.message.includes("private detail"));
+ }
+});

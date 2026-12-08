@@ -123,3 +123,22 @@ test("Producer progress GET uses tenant-checked request and only a bounded proje
   assert.match(section,/quality_errors/);
   assert.doesNotMatch(section,/production_notes:\s*notes/);
 });
+
+
+test("historical owner disposition closes only the exact unconfirmed click without claiming QA or revision success",async()=>{
+  const app=harness();
+  app.ui.begin({requestId:ID,title:"Griffith"});
+  app.ui.uncertain({requestId:ID,title:"Griffith",message:"Lost acknowledgement"});
+  const started=Math.floor(app.rows()[0].started_at/1000);
+  app.setReply({ok:true,record:{id:ID,revision:null,receipt:null,
+    historical_disposition:{status:"retired_unconfirmed",started_epoch_second:started-1}}});
+  await app.ui.refresh(true);
+  assert.equal(app.rows()[0].status,"uncertain");
+  app.setReply({ok:true,record:{id:ID,revision:null,receipt:null,
+    historical_disposition:{status:"retired_unconfirmed",started_epoch_second:started}}});
+  await app.ui.refresh(true);
+  assert.equal(app.rows()[0].status,"retired_unconfirmed");
+  assert.equal(app.rows()[0].phase,0);
+  assert.match(app.list.innerHTML,/Closed without confirmation/);
+  assert.doesNotMatch(app.list.innerHTML,/QA passed/);
+});

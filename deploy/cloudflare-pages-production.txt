@@ -1049,3 +1049,7 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 
 2026-12-07 UTC — #4324 UI 0.6.1164-scoped-mix-4324: selected-output audio mix, exact receipt and fresh QA gate. Release only after Supabase migrations, Runner keyed admission, and Worker verified.
 Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation release.
+
+2026-12-07 CT — #2847 UI 0.6.1166-factory-reconcile-2847; protected same-commit Worker deployment must pass before Pages; exact six receipts and historical unconfirmed disposition remain separately verified.
+
+2026-12-08 UTC — #2847 UI 0.6.1167-rejected-batch-history-2847: move retired preflight/absence receipts into Completed Batches and prevent automatic replay; no server approval, scheduling or publishing changes. Requires deployed #4346 Worker.

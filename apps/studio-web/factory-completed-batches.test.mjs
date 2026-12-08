@@ -20,9 +20,9 @@ const resumeEnd = source.indexOf("  async function resumeFactoryPendingGroup", r
 assert.ok(resumeStart !== -1 && resumeEnd > resumeStart);
 const body = source.slice(resumeStart, resumeEnd) + "\n" + source.slice(first, last);
 
-function viewHarness() {
+function viewHarness(savedRows = []) {
   const ids = [
-    "factoryBatchSummary", "factoryBatchMetricValue", "factoryBatchRecentList",
+    "factoryBatchSummary", "factoryBatchMetricValue", "factoryBatchRecentList", "factoryBatchSavedRequests",
     "factoryBatchInspect", "factoryBatchRetry", "factoryBatchDetails",
     "factoryBatchUpdated", "factoryBatchListHeading", "factoryBatchCompletedToggle",
     "factoryBatchCompletedClose", "factoryBatchActiveCollapse",
@@ -55,7 +55,7 @@ function viewHarness() {
     document: { createElement: () => ({ id: "", className: "", innerHTML: "", hidden: false }) },
     esc: val => String(val ?? ""),
     factoryProfileLabel: profile => profile || "All Profiles",
-    factorySavedRequestDiagnostics: () => [],
+    factorySavedRequestDiagnostics: (_rows, {history} = {}) => history ? savedRows : [],
     navigator: { clipboard: { writeText: () => Promise.resolve() } },
   };
   const render = vm.runInNewContext(body + "\nrenderFactoryBatchActivity", context);
@@ -233,3 +233,20 @@ test("Completed pagination is only visible when more than one page exists", () =
   assert.equal(nodes.factoryBatchCompletedNext.hidden,true);
   assert.equal(nodes.factoryBatchCompletedPrev.hidden,false);
 });
+
+ test("terminal rejection appears only in Completed Batches, never as live or retryable activity",()=>{
+  const {state,nodes,render}=viewHarness([{request_id:"rejected-original-11446",ids:["recTestOutputAAA"],preflight_rejected:true,last_error:"Output #11446: Encoded media proof no longer matches the current preview. No new batch was accepted."}]);
+  render({view:"active",batches:[]});
+  assert.equal(nodes.factoryBatchSavedRequests.hidden,true);
+  assert.equal(nodes.factoryBatchMetricValue.textContent,"0");
+  state.completedOpen=true;
+  render({view:"completed",batches:[]});
+  assert.equal(nodes.factoryBatchSavedRequests.hidden,false);
+  assert.match(nodes.factoryBatchSavedRequests.innerHTML,/Historical saved request ID/);
+  assert.match(nodes.factoryBatchSavedRequests.innerHTML,/11446/);
+  assert.match(nodes.factoryBatchSavedRequests.innerHTML,/No resubmission occurs/);
+  assert.equal(nodes.factoryBatchRetry.hidden,true);
+  state.completedOpen=false;
+  render(state.batch);
+  assert.equal(nodes.factoryBatchSavedRequests.hidden,true);
+ });

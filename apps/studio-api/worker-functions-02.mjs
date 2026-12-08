@@ -4579,6 +4579,15 @@ export async function getProductionRequest(request, env, url, authorization, ctx
     const notes = String(f(record, "Production_Notes") || "");
     const marker = [...notes.matchAll(/\[factory-producer-revision id=(fpr-[a-f0-9]+) state=(pending|completed|needs_attention)\]/g)].at(-1);
     const job = parseStudioProductionJob(record);
+    const started = Number(url.searchParams.get("started_at") || 0);
+    const disposition = job?.factory_unconfirmed_disposition;
+    // This is an owner-directed retirement of a local historical submission,
+    // not a revision receipt. Never apply it to a different click or to a
+    // request for which real revision evidence now exists.
+    const retired = !receipt && !marker && disposition?.status === "retired_unconfirmed"
+      && Number.isSafeInteger(started) && Math.floor(started/1000) === disposition.started_epoch_second
+      && job?.job_id === disposition.existing_job_id && job?.step === "done"
+      ? {status:"retired_unconfirmed",started_epoch_second:disposition.started_epoch_second} : null;
     const safeJob = job && /^fpr-[a-f0-9]+$/.test(String(job.job_id || ""))
       ? {
           id: job.job_id,
@@ -4598,6 +4607,7 @@ export async function getProductionRequest(request, env, url, authorization, ctx
         updated_at: f(record, "Updated_At") || null,
         revision: marker ? {id: marker[1], state: marker[2]} : null,
         receipt,
+        historical_disposition: retired,
         job: safeJob,
       },
     });

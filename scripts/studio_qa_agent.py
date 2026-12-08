@@ -1,11 +1,15 @@
 """Submit bounded QA evidence to the canonical Studio API. No DB credentials."""
 import base64
 import hashlib
+import email
+import io
 import json
 import os
 import pathlib
 import re
 import sys
+import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -70,29 +74,104 @@ def token():
     if mismatches: raise RuntimeError("OIDC claim mismatch: "+",".join(mismatches))
     return value
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self,*args,**kwargs):
-        return None
+class CurlResponse(io.BytesIO):
+    def __init__(self, body, headers):
+        super().__init__(body)
+        self.headers = headers
+
+
+class CurlOpener:
+    """Use the same HTTPS client as the protected production verifier.
+
+    Credentials and nonce travel via stdin, never command arguments or logs.
+    Do not follow redirects or relax TLS, origin or application authorization.
+    """
+    def open(self, request, timeout):
+        req = urllib.request.Request(request) if isinstance(request, str) else request
+        if urllib.parse.urlsplit(req.full_url).scheme != "https":
+            raise ValueError("QA transport requires HTTPS")
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            body_path, headers_path = root/"response", root/"headers"
+            config = ["url = "+json.dumps(req.full_url),
+                      "request = "+json.dumps(req.get_method())]
+            for name, value in req.header_items():
+                if any(c in name+value for c in "\r\n"):
+                    raise ValueError("Invalid transport header")
+                config.append("header = "+json.dumps(name+": "+value))
+            if req.data is not None:
+                request_path = root/"request"
+                request_path.write_bytes(req.data)
+                config.append("data-binary = "+json.dumps("@"+str(request_path)))
+            try:
+                result = subprocess.run(
+                    ["curl", "-q", "--config", "-", "--silent", "--proto", "=https",
+                     "--max-redirs", "0", "--max-time", str(timeout),
+                     "--max-filesize", "8388608", "--output", str(body_path),
+                     "--dump-header", str(headers_path), "--write-out", "%{http_code}"],
+                    input=("\n".join(config)+"\n").encode(), capture_output=True,
+                    timeout=timeout+5, check=False)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError("QA transport timed out") from None
+            if result.returncode == 28:
+                raise TimeoutError("QA transport timed out")
+            if result.returncode != 0 or not re.fullmatch(rb"[1-5][0-9]{2}", result.stdout):
+                raise urllib.error.URLError("QA HTTPS transport failed")
+            code = int(result.stdout)
+            blocks = re.split(rb"\r?\n\r?\n", headers_path.read_bytes())
+            http_blocks = [b for b in blocks if b.startswith(b"HTTP/")]
+            if not http_blocks:
+                raise urllib.error.URLError("QA response headers absent")
+            headers = email.message_from_bytes(http_blocks[-1].split(b"\n",1)[-1])
+            response = CurlResponse(body_path.read_bytes(), headers)
+            if not 200 <= code < 300:
+                raise urllib.error.HTTPError(req.full_url, code, "QA HTTPS status", headers, response)
+            return response
+
+def wait_for_transport(opener, endpoint, *, attempts=20, sleep=time.sleep):
+    # Retry only a read-only probe. Never log a URL, nonce, JWT, redirect
+    # target, exception text, or response body. Diagnostics are bounded.
+    for attempt in range(attempts):
+        reason = "unverified_response"
+        try:
+            with opener.open(endpoint+"/health", timeout=5) as r:
+                if r.headers.get("X-Studio-QA-Transport") == "v2":
+                    try:
+                        if json.load(r).get("ok") is True:
+                            return
+                    except (ValueError, AttributeError):
+                        pass
+                    reason = "invalid_health_payload"
+                else:
+                    reason = "missing_transport_marker"
+        except urllib.error.HTTPError as e:
+            reason = "HTTP_"+str(e.code)
+            if e.code in (401,403):
+                marker = "verified" if e.headers.get("X-Studio-QA-Transport") == "v2" else "unverified"
+                e.close()
+                raise RuntimeError("QA transport access rejected: "+reason+" (transport="+marker+")") from None
+            e.close()
+        except urllib.error.URLError:
+            reason = "network_error"
+        except TimeoutError:
+            reason = "timeout"
+        print(f"QA transport health attempt {attempt+1}/{attempts}: {reason}", flush=True)
+        if attempt+1 == attempts:
+            raise RuntimeError("QA transport readiness unverified: "+reason)
+        sleep(3)
+
 
 def main():
     data=load_manifest(sys.argv[1])
     origin=os.environ["QA_BRIDGE_ORIGIN"]
     parsed=urllib.parse.urlparse(origin)
-    if parsed.scheme!="https" or not re.fullmatch(r"chicagoshining-studio-qa-agent\.[a-z0-9-]+\.workers\.dev", parsed.netloc) or parsed.path not in ("","/"):
+    if parsed.scheme!="https" or not re.fullmatch(r"chicagoshining-studio-qa-agent-[0-9]{1,20}-[0-9]{1,8}\.[a-z0-9-]+\.workers\.dev", parsed.netloc) or parsed.path not in ("","/"):
         raise ValueError("Invalid bridge origin")
     nonce=os.environ["QA_TRANSPORT_NONCE"]
     if not re.fullmatch(r"[a-f0-9]{64}",nonce): raise ValueError("Invalid transport nonce")
     endpoint=origin.rstrip("/")+"/"+nonce
-    opener=urllib.request.build_opener(NoRedirect())
-    # Verify bridge readiness (new deployments can take several seconds).
-    # Never print the nonce, URL, JWT, or arbitrary response body.
-    for attempt in range(8):
-        try:
-            with opener.open(endpoint+"/health",timeout=15) as r:
-                if r.headers.get("X-Studio-QA-Transport")=="v2" and json.load(r).get("ok") is True: break
-        except (urllib.error.HTTPError,urllib.error.URLError,TimeoutError): pass
-        if attempt==7: raise RuntimeError("QA transport readiness unverified")
-        time.sleep(2)
+    opener=CurlOpener()
+    wait_for_transport(opener, endpoint)
     print("QA transport ready",flush=True)
     def call(path,body=None):
         raw=json.dumps(body).encode() if body is not None else None
@@ -102,6 +181,8 @@ def main():
             req=urllib.request.Request(endpoint+"/api/internal/qa-agent/"+path,data=raw,headers={"X-Studio-QA-OIDC":token(),"Content-Type":"application/json","Accept":"application/json"})
             try:
                 with opener.open(req,timeout=45) as r:
+                    if r.headers.get("X-Studio-QA-Transport") != "v2":
+                        raise RuntimeError("QA response transport unverified")
                     result=json.load(r)
                     if result.get("ok") is not True: raise RuntimeError("QA response unverified")
                     return result
@@ -111,7 +192,7 @@ def main():
                     if e.code==403:
                         try:
                             message=json.loads(e.read(2048)).get("error","")
-                            match=re.fullmatch(r"Verified Quality Agent workflow required \((encoding|header|identity|key_service|key_selection|signature)\)",message)
+                            match=re.fullmatch(r"Verified Quality Agent workflow required \((encoding|header|identity|key_service(?:_network|_payload|_http_(?:[1-5][0-9]{2}|unknown))?|key_selection|signature)\)",message)
                             if match: reason+=" ("+match.group(1)+")"
                         except Exception:
                             pass
