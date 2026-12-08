@@ -1065,3 +1065,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-08 UTC — UI 0.6.1174-idea-available-workflow: use the actual selected-photo VO candidate predicate and freshly verified capabilities for the legacy photo-narration Ideas' available workflow label. No production state, readiness, asset count, approval or publishing changes. Pages-only release using existing Worker.
 
 2026-12-08 UTC — UI 0.6.1175-idea-acquisition-readiness: align photo acquisition status and row/Manage actions with verified assigned still count, preserve explicit selected-VO owner confirmation and all production/publishing gates. Pages-only release; Worker unchanged.
+
+2026-12-08 UTC — UI 0.6.1176-idea-media-visual-layout: implement owner-approved distinct workflow line, green still/clip vector icons with readable media labels and separate acquisition progress below the title in Ideas and Manage. Preserve readiness/routing/approval behavior. Actual browser geometry regression on phone/tablet/desktop; Pages-only release.
