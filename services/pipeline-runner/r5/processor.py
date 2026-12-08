@@ -308,12 +308,20 @@ def process_one_output(
                 "output_record_id": output["id"]}
 
 
-def _exact_existing_completion_allowed(output: dict[str, Any], job_id: str) -> bool:
-    """Conservative authority for a recovery command; never an approval gate."""
+def _exact_existing_completion_allowed(output: dict[str, Any], job_id: str, selected_identity=None) -> bool:
+    """Conservative authority for harvest only; never an approval or launch gate."""
     from render.fields import field
+    status_url = field_str(output, "Remotion_Status_URL")
+    if selected_identity is not None:
+        from render.selected_photo_harvest import exact_binding
+        try:
+            exact_binding(output, selected_identity, job_id, status_url)
+        except (ValueError, TypeError, KeyError):
+            return False
+    elif status_url != f"https://render.chicagoshining.com/status/{job_id}":
+        return False
     return (
         field_str(output, "Remotion_Job_ID") == job_id
-        and field_str(output, "Remotion_Status_URL") == f"https://render.chicagoshining.com/status/{job_id}"
         and field_str(output, "Render_Status") == "Rendering"
         and field_str(output, "Output_Status") == "In Production"
         and field_str(output, "Review_Status") not in {"Approved", "Final Approved"}
@@ -366,8 +374,7 @@ def _process_one_output(
         return {"processed": False, "reason": "stale_render_completion", "output_record_id": output["id"]}
     output = current
     if expected_existing_job_id is not None and (
-            expected_selected_identity is not None
-            or not _exact_existing_completion_allowed(output, expected_existing_job_id)):
+            not _exact_existing_completion_allowed(output, expected_existing_job_id, expected_selected_identity)):
         return {"processed":False,"reason":"r5_exact_completion_precondition_changed",
                 "output_record_id":output["id"]}
     # An exact replay must not upload a previously finalized artifact again.
@@ -393,8 +400,8 @@ def _process_one_output(
         except KeyedRenderMissing:
             # The same authenticated provider key may reconcile a vanished
             # in-memory job. Never allocate a new claim or expected job.
-            if dry_run:
-                return {"processed": False, "dry_run": True, "reason": "scoped_mix_renderer_missing", "output_record_id": output["id"]}
+            if dry_run or expected_existing_job_id is not None:
+                return {"processed": False, "dry_run": dry_run, "reason": "scoped_mix_renderer_missing", "output_record_id": output["id"]}
             try:
                 from render.scoped_mix_4324 import _receipt
                 receipt = _receipt(client, keyed_binding["claim_id"])
@@ -416,8 +423,10 @@ def _process_one_output(
             keyed_binding = exact_binding(current, expected_selected_identity, expected_job_id, status_url)
             status = read_status(keyed_binding)
         except KeyedRenderMissing:
-            if dry_run:
-                return {"processed": False, "dry_run": True, "reason": "selected_photo_renderer_missing",
+            if dry_run or expected_existing_job_id is not None:
+                # Exact completion is harvest-only, even on an authenticated
+                # absence. Normal keyed recovery retains its existing path.
+                return {"processed": False, "dry_run": dry_run, "reason": "selected_photo_renderer_missing",
                         "output_record_id": output["id"]}
             from studio_produce.selected_photo_r4_launch import recover_attached_render
             from render.remotion_client import SelectedPhotoRecoveryBlocked
@@ -497,6 +506,12 @@ def _process_one_output(
         return {"processed":False,"reason":"r5_exact_terminal_completion_unverified",**preview}
 
     if dry_run:
+        if expected_existing_job_id is not None and keyed_binding is not None:
+            try:
+                read_terminal_proof(keyed_binding, "completed")
+            except Exception:
+                return {"processed": False, "dry_run": True,
+                        "reason": "selected_photo_terminal_proof_unverified", **preview}
         return {"processed": False, "dry_run": True, **preview}
 
     if route == "processing":
@@ -565,6 +580,9 @@ def _process_one_output(
         )
         if stale_error:
             return {"processed":False,"reason":"stale_render_completion","error":stale_error,**preview}
+        if expected_existing_job_id is not None and not _exact_existing_completion_allowed(
+                current, expected_existing_job_id, expected_selected_identity):
+            return {"processed": False, "reason": "r5_exact_completion_precondition_changed", **preview}
         uncertain = selected_outcome(current, "uploading")
         if uncertain is not None:
             return uncertain
