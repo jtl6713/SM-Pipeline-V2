@@ -1794,6 +1794,9 @@
     if (/published|ready for review|approved|skipped/i.test(output)) return false;
     if (/waiting in render queue/i.test(state) || /waiting in render queue/i.test(render)) return false;
     if (/^(ready for render|blocked)$/i.test(render)) return false;
+    // Story retries require actual admission, not an old error or stale API
+    // label. Genuine work is represented by the canonical render/queue state.
+    if (/story/i.test(String(record?.studio_output_type || record?.platform_output_type || record?.output_type || record?.format || ""))) return false;
     if (state === "Trying Again") return true;
     if (state !== "Failed" && state !== "Error") return false;
     // Only real Remotion failures — not normal queue wait.
@@ -1833,11 +1836,11 @@
   }
 
   function pipelineStudioStateLabel(record) {
-    if (pipelineMixRerenderInProgress(record)) return "Rerendering";
     // A saved TikTok URL sets Output_Status/Publish_Status/Published_At. Those
     // win over a snapshot that still says Manual Action Required (Output 3923).
     if (creativeIsPublished(record)) return "Published";
     if (/^Blocked$/i.test(String(record?.render_status || "").trim())) return "Blocked";
+    if (pipelineMixRerenderInProgress(record)) return "Rerendering";
     const queueLabel = pipelineRenderQueueLabel(record);
     if (queueLabel) return queueLabel;
     if (pipelineIsRetryingRender(record)) return "Trying Again";
