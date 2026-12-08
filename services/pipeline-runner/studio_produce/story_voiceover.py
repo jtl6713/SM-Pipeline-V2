@@ -349,7 +349,79 @@ def story_text_for_output(output, parent):
         if parent.get("id") != "rec98yS7Pl7tAAqih" or source.strip() != _CONCISE_3159_SOURCE:
             raise StoryVoiceoverError("Audited concise Story source revision changed")
         return _CONCISE_3159_TEXT
-    return story_text(source)
+    try:
+        return story_text(source)
+    except StoryVoiceoverError:
+        return owner_uploaded_story_text(output, parent, source)
+
+
+def owner_uploaded_story_text(output, parent, source):
+    """Conservative sentence repair for exact owner-uploaded photo Stories.
+
+    The owner title is not a script. Bind it to the independently selected
+    clip and the actual rendered clip; never derive claims from a filename,
+    AI caption, another profile, or arbitrary long-form prose.
+    """
+    exact_story_snapshot(output, parent["id"])
+    title = field_str(parent, "Content_Title").strip()
+    if (not title or title != field_str(output, "Output_Title").strip()
+            or source.strip() not in {title, title + " Take a closer look at the scene and notice the details that stand out."}
+            or not re.fullmatch(r"[\w ,&'’/()\-]+", title)
+            or story_seconds(output) < 10):
+        raise StoryVoiceoverError("Story needs a complete concise narration sentence")
+    if (field_str(output, "Output_Status") != "In Production"
+            or field_str(output, "Review_Status") not in {"", "Pending Review", "Review Sent"}
+            or field_str(output, "Publish_Status") not in {"", "Not Ready", "Ready to Publish"}
+            or field(output, "Do_Not_Publish") is not False
+            or field(output, "Auto_Publish_Enabled") not in (None, False)
+            or field(output, "Studio_Render_Review_Hold_Active") is True
+            or any(field_str(output, k) for k in (
+                "Test_Run_ID", "Production_Approved_At", "Published_At", "Studio_Scheduled_At",
+                "YouTube_Scheduled_Publish_At", "Platform_Post_ID", "Platform_Post_URL",
+                "Platform_Media_ID", "Platform_Publish_Response", "Publish_Started_At",
+                "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At", "Publish_Locked_At",
+                "IG_Story_Container_ID", "IG_Story_Post_ID", "Remotion_Status_URL",
+                "Studio_Preview_URL", "Publish_Asset_URL", "Studio_Render_Review_Hold_ID",
+                "Studio_Review_Hold_ID", "Publish_Hold_Reason", "Replace_Transaction_ID"))
+            or any(field_str(output, k) not in {"", "0"} for k in
+                   ("Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))):
+        raise StoryVoiceoverError("Story needs a complete concise narration sentence")
+    from datetime import datetime, timezone
+    booked = field_str(output, "Scheduled_Post_Date")
+    if booked:
+        try:
+            at = datetime.fromisoformat(booked.replace("Z", "+00:00"))
+            if at.tzinfo is None or at <= datetime.now(timezone.utc):
+                raise ValueError("not future")
+        except ValueError:
+            raise StoryVoiceoverError("Story needs a complete concise narration sentence") from None
+    manifest = parse_json_field(field(output, "Selected_Assets_JSON")) or {}
+    actual = parse_json_field(field(output, "Render_Clip_List_JSON"))
+    selected = manifest.get("selected_clips") if isinstance(manifest, dict) else None
+    if (not isinstance(manifest, dict) or manifest.get("authority") != "studio_owner_uploaded_exact_source"
+            or manifest.get("schema_version") != "studio.source-selection.2"
+            or manifest.get("output_type") != "Story"
+            or manifest.get("platform") != field_str(output, "Platform")
+            or not isinstance(selected, list) or len(selected) != 1
+            or not isinstance(actual, list) or len(actual) != 1
+            or not isinstance(selected[0], dict) or not isinstance(actual[0], dict)):
+        raise StoryVoiceoverError("Story needs a complete concise narration sentence")
+    clip, rendered = selected[0], actual[0]
+    media_id = clip.get("media_asset_record_id")
+    url = clip.get("url")
+    if (not isinstance(media_id, str) or not re.fullmatch(r"rec[A-Za-z0-9]{14}", media_id)
+            or media_id != rendered.get("mediaAssetRecordId")
+            or not isinstance(url, str) or not url.startswith("https://media.chicagoshining.com/studio/previews/item4/")
+            or url != rendered.get("url")
+            or clip.get("caption") != title or rendered.get("caption") != title
+            or clip.get("media_kind") != "photo" or rendered.get("media_kind") != "photo"
+            or clip.get("durationFrames") != rendered.get("durationFrames")
+            or clip.get("durationFrames") != round(story_seconds(output)*30)):
+        raise StoryVoiceoverError("Story needs a complete concise narration sentence")
+    # An invitation repeats only owner-supplied facts. Keep it comfortably
+    # within the ten-second plan; the measured synthesis fit remains binding.
+    sentence = "Take a look at " + re.sub(r"\s*/\s*", " and ", title) + "."
+    return story_text(sentence, max_words=16)
 
 
 def storage_recovery_error(output):
