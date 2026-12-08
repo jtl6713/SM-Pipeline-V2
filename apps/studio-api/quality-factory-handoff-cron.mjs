@@ -51,12 +51,14 @@ export async function runQualityFactoryHandoffCron({
   read,readPreview,logger=()=>{},limit=4,
   canaryRecordId=null,repair=null,minute=null,
 }={}) {
-  // Keep the same two-read budget per tick. Four of six cycles per half-hour
-  // retain the recent handoff sampler; the others check both ends of the
-  // unresolved producer backlog. An older failure cannot be excluded merely
-  // because it is no longer in the newest four production requests.
+  // Preserve the bounded read/preview budget. Dedicated ticks inspect both
+  // ends of the completed Becky recovery inventory, using the durable heal
+  // resolution timestamp rather than the potentially stale request updated_at.
+  // Sampling is not exhaustive or a creative approval. Other ticks retain
+  // recent and unresolved producer coverage.
   const scope=minute===7||minute===37?"unresolved_oldest":
-    minute===17||minute===47?"unresolved_newest":"recent";
+    minute===17||minute===47?"unresolved_newest":
+    minute===22?"recovered_oldest":minute===52?"recovered_newest":"recent";
   const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit,scope});
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);

@@ -250,3 +250,17 @@ test("2853 scheduled scans include older escalated production without widening t
     assert.deepEqual(logs,[receipt]);
   }
 });
+
+
+test("recovered Becky jobs have dedicated bounded QA ticks ordered by durable resolution, not request modification",async()=>{
+  for(const [minute,order] of [[22,"asc"],[52,"desc"]]) {
+    const calls=[];
+    const receipt=await runQualityFactoryHandoffCron({minute,read:async path=>{calls.push(path);return [];}});
+    assert.equal(calls.length,1);
+    assert.ok(calls[0].includes("production_job->>step=eq.done"));
+    assert.ok(calls[0].includes("production_job->heal->>resolved_at=not.is.null"));
+    assert.ok(calls[0].includes("order=production_job->heal->>resolved_at."+order+",id.asc&limit=4"));
+    assert.equal(receipt.approval_actions,0);
+    assert.equal(receipt.publish_actions,0);
+  }
+});
