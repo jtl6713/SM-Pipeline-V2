@@ -1,3 +1,4 @@
+import {scopedMixHandoff,scopedMixPending,scopedMixMarker} from "./factory-scoped-mix-4324.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import {dispatchRestoredNativeTikTok} from "./restored-tiktok-native-dispatch.mjs";
 import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
@@ -689,6 +690,7 @@ import {
   phase6DefaultOverlayPosition,
   studioPickSharedAudioMixFields,
   studioPatchSiblingVerticalShortOutputs,
+  studioSiblingVerticalShortOutputs,
   item4UpdateRequestState,
   ideaLibraryTokens,
   ideaLibraryStrongTokens,
@@ -8361,6 +8363,7 @@ export function mapPhase6CreativeOutput(record) {
     },
     creative_settings: settings,
     creative_manifest: manifest,
+    scoped_mix: scopedMixMarker(record),
   };
 }
 /*__STUDIO_WORKER_END:mapPhase6CreativeOutput__*/
@@ -8434,6 +8437,7 @@ export async function getOutputCreative(request, env, url, authorization) {
     features: {
       visual_timeline_v1: visualTimelineOn,
       visual_script_v1: visualScriptOn,
+      scoped_mix_4324:env.STUDIO_SCOPED_MIX_4324_ENABLED==="true",
     },
     handoff,
     title_lock: titleLock,
@@ -8970,6 +8974,7 @@ export async function updateOutputCreative(request, env, url, authorization) {
   // output-level timeline; existing slide/TTS artifacts remain available for rollback.
   if (!Boolean(f(existingOutput, "Do_Not_Publish"))) {
     phase6AssertProductionAudioMixAllowed(existingOutput);
+    await studioSiblingVerticalShortOutputs(env, existingOutput);
     if (payload?.unlock_titles === true) {
       throw new HttpError(409, "Title edits stay locked on production review posts. Adjust the audio mix only.");
     }
@@ -10037,6 +10042,7 @@ export function phase6PreviewFulfillsCurrentReview(record) {
 /*__STUDIO_WORKER_END:phase6PreviewFulfillsCurrentReview__*/
 
 export async function phase6RestoreProductionReviewReady(env, record) {
+  if(scopedMixPending(record))return record;
   if (Boolean(f(record, "Do_Not_Publish")) ||
       Boolean(f(record, "Studio_Render_Review_Hold_Active")) ||
       Boolean(f(record, "Test_Run_ID"))) return record;
@@ -10118,6 +10124,7 @@ export function phase6CreativeMixRevisionInFlight(record) {
 /*__STUDIO_WORKER_END:phase6CreativeMixRevisionInFlight__*/
 
 export function phase6CreativeHandoffStatus(record, slides = []) {
+  const scoped=scopedMixHandoff(record);if(scoped)return scoped;
   const reviewStatus = String(f(record, "Review_Status") || "");
   const outputStatus = String(f(record, "Output_Status") || "");
   const renderStatus = String(f(record, "Render_Status") || "");
@@ -10364,6 +10371,7 @@ export async function continueOutputCreativeHandoff(request, env, url, authoriza
   if (!match) throw new HttpError(400, "Invalid Phase 6 continuation route");
   const id = match[1];
   let current = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, id);
+  if(scopedMixPending(current))return respond(request,env,{ok:true,completed:false,handoff:scopedMixHandoff(current),handoff_state:"rendering",message:"Scoped revision uses the durable R4/R5 queue."});
   if (studioOutputIsNativePhoto(current) || String(f(current, "Render_Status") || "").trim() === "Native Photo Route") {
     const slides = await phase6SlidesForOutput(env, current);
     const handoff = phase6CreativeHandoffStatus(current, slides);

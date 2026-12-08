@@ -6,13 +6,16 @@
   const STORAGE_KEY = "studio.factory.producer-progress.v1";
   const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
   const POLL_MS = 10000;
+  const UNCONFIRMED_LIMIT_MS = 15 * 60 * 1000;
+  const unconfirmedStatus = status => ["submitting","uncertain","unconfirmed_expired"].includes(status);
+  const retryDelay = row => Math.min(60000, POLL_MS * Math.pow(2, Math.min(3, Math.floor(Math.max(0, Date.now()-row.started_at)/60000))));
   const idOk = value => /^rec[A-Za-z0-9]+$/.test(String(value || ""));
   const revisionOk = value => /^fpr-[a-f0-9]+$/.test(String(value || ""));
   const $ = id => document.getElementById(id);
   const text = value => String(value ?? "");
   const esc = value => text(value).replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  const ended = status => ["completed", "needs_attention", "manual", "superseded"].includes(status);
+  const ended = status => ["completed", "needs_attention", "manual", "superseded", "rejected", "unconfirmed_expired"].includes(status);
   let checking = false;
   let entries = [];
   function restore() {
@@ -45,6 +48,8 @@
     return ({
       submitting: "Sending request — confirmation pending",
       uncertain: "Submission status unconfirmed",
+      unconfirmed_expired: "Unconfirmed · operator attention required",
+      rejected: "Revision not accepted",
       queued: "Accepted · waiting for Producer",
       preparing: "Producer preparing changes",
       rendering: "Production / rendering underway",
@@ -62,7 +67,7 @@
     panel.hidden = entries.length === 0;
     if (!entries.length) { list.replaceChildren(); return; }
     list.innerHTML = entries.map(row => {
-      const phase = Number(row.phase) || 0;
+      const phase = (unconfirmedStatus(row.status) || row.status === "rejected") ? 0 : Number(row.phase) || 0;
       const waiting = !ended(row.status);
       const stages = STEPS.map((step, index) => {
         const position = index + 1;
@@ -79,7 +84,7 @@
         <div class="factory-producer-job-top">
           <div><strong>${esc(row.title || "Production change request")}</strong>
             <small>Requested ${esc(started)}</small></div>
-          <strong class="factory-producer-job-state${row.status === "needs_attention" || row.status === "uncertain" ? " is-warning" : ""}">${esc(statusText(row))}</strong>
+          <strong class="factory-producer-job-state${["needs_attention", "uncertain", "rejected", "unconfirmed_expired"].includes(row.status) ? " is-warning" : ""}">${esc(statusText(row))}</strong>
         </div>
         ${waiting ? '<progress class="factory-producer-wait" aria-label="Producer revision processing; duration unknown"></progress>' : ""}
         <ol class="factory-producer-steps" aria-label="Revision stages">${stages}</ol>
@@ -109,40 +114,64 @@
   }
   function begin({requestId, title}) {
     if (!idOk(requestId)) return;
-    upsert(requestId,{title,started_at:Date.now(),status:"submitting",phase:1,
-      revision_id:"",detail:"Sending your feedback to Producer. Waiting for an authoritative receipt.",
+    // Mint the exact revision identity before the POST. Store only the opaque
+    // identifier, never the note, media, or credentials.
+    const revisionId = typeof window.crypto?.randomUUID === "function"
+      ? "fpr-" + window.crypto.randomUUID().replace(/-/g, "") : "";
+    upsert(requestId,{title,started_at:Date.now(),status:"submitting",phase:0,
+      revision_id:revisionId,detail:"Sending your feedback to Producer. Waiting for an authoritative receipt.",
       error:"",checked_at:0});
+    return revisionId;
   }
   function accept({requestId,title,result}) {
     if (!idOk(requestId)) return;
     const queued = result?.producer_queued === true;
-    upsert(requestId,{title,status:queued?"queued":"manual",phase:queued?1:1,
-      revision_id:revisionOk(result?.producer_revision_id)?result.producer_revision_id:"",
+    const expected = entries.find(row => row.request_id === requestId)?.revision_id;
+    if (typeof result?.producer_queued !== "boolean" || (queued && (!revisionOk(result?.producer_revision_id) || (expected && result.producer_revision_id !== expected))) ||
+        (expected && ((!queued && result?.revision_receipt_id !== expected) || (result?.revision_receipt_id && result.revision_receipt_id !== expected)))) {
+      uncertain({requestId,title,message:"The response did not include a verified revision receipt."});
+      refresh(true);
+      return;
+    }
+    upsert(requestId,{title,status:queued?"queued":"manual",phase:1,
+      revision_id:queued?result.producer_revision_id:(result.revision_receipt_id || ""),
       detail:queued
-        ? "Change request saved in Airtable. Automatic Producer work is queued; this panel checks its progress."
+        ? "Change request accepted by Studio. Automatic Producer work is queued; this panel checks its progress."
         : result?.producer_reason || "Feedback was saved. Open Production to make guided edits and approve a rerender.",
       error:"",checked_at:0});
     if (queued) refresh(true);
   }
   function uncertain({requestId, title, message}) {
     if (!idOk(requestId)) return;
-    upsert(requestId,{title,status:"uncertain",phase:1,
+    upsert(requestId,{title,status:"uncertain",phase:0,
       detail:"Submission may have been received. Check the authoritative Production Request before sending again.",
       error:text(message).slice(0,240),checked_at:0});
   }
+  function reject({requestId, title, message}) {
+    if (!idOk(requestId)) return;
+    upsert(requestId,{title,status:"rejected",phase:0,revision_id:"",
+      detail:"The full-content revision was rejected before any outputs were changed.",
+      error:text(message).slice(0,240),checked_at:Date.now()});
+  }
   function reconcile(row, record) {
+    if (row.status === "rejected") return;
     const marker = record?.revision;
     const job = record?.job;
     const expected = row.revision_id;
-    // Older client clicks or interrupted responses can recover their receipt
-    // from the latest Airtable revision marker. Never invent success if absent.
-    // A lost HTTP acknowledgement must not be mistaken for an earlier
-    // revision's completion. Recover an id only after the POST was confirmed.
-    if (!expected && revisionOk(marker?.id) && !["submitting","uncertain"].includes(row.status)) row.revision_id = marker.id;
-    if (expected && revisionOk(marker?.id) && marker.id !== expected) {
+    // Exact identity is the only proof for a lost acknowledgement. An older
+    // marker must never be adopted as this submission or called a newer one.
+    const unconfirmed = unconfirmedStatus(row.status) || !expected;
+    const exactReceipt = expected && record?.receipt?.id === expected;
+    if (exactReceipt && record.receipt.producer_queued === false) {
+      row.status="manual";row.phase=1;row.detail="Exact saved feedback verified. Open Production for guided edits; nothing publishes automatically.";
+    } else if (exactReceipt && record.receipt.producer_queued === true && !revisionOk(marker?.id)) {
+      row.status="needs_attention";row.phase=1;row.detail="Revision acceptance is verified, but its current job marker is missing. Reconcile the saved request in Production.";
+    } else if (exactReceipt && revisionOk(marker?.id) && marker.id !== expected) {
+      row.status="superseded";row.phase=1;row.detail="The exact receipt exists, but the current revision differs. Open Production to inspect it.";
+    } else if (!unconfirmed && expected && revisionOk(marker?.id) && marker.id !== expected) {
       row.status = "superseded";row.phase = 1;
       row.detail = "Another revision was submitted later. Open Production to inspect the current version.";
-    } else if (row.revision_id && marker?.id === row.revision_id) {
+    } else if (row.revision_id && marker?.id === row.revision_id && (!unconfirmed || exactReceipt || !Object.hasOwn(record,"receipt"))) {
       if (marker.state === "completed") {
         row.status = "completed";row.phase = 5;
         row.detail = "The authoritative Producer revision and Quality Agent validation completed. Review the new output before approving.";
@@ -156,33 +185,43 @@
         if (step === "done") {
           row.status = "quality";row.phase = 4;
           row.detail = "Render work has finished; the independent Quality Agent is validating the revision.";
-        } else if (text(record.status).toLowerCase() === "promoted" ||
-          /render|frame|queue|output/.test(step)) {
+        } else if (matchingJob && /render|frame|queue|output/.test(step)) {
           row.status = "rendering";row.phase = 3;
           row.detail = "Production is running. Current stage: " + (matchingJob?.detail || matchingJob?.step || "render processing") + ".";
-        } else {
+        } else if (matchingJob) {
           row.status = "preparing";row.phase = 2;
           row.detail = "Producer has the change request; preparing revised assets and production steps.";
+        } else {
+          row.status = "queued";row.phase = 1;
+          row.detail = "The exact revision receipt is verified. Waiting for its Producer job.";
         }
       }
-    } else if (row.status === "submitting" || row.status === "uncertain") {
-      row.status = "uncertain";row.phase = 1;
+    } else if (unconfirmed) {
+      row.status = "uncertain";row.phase = 0;
       row.detail = "No matching revision receipt has been verified. Check Production before retrying.";
     }
     row.checked_at = Date.now();
     if (row.status !== "needs_attention") row.error = "";
   }
+  function escalateUnconfirmed(row) {
+    if (!unconfirmedStatus(row.status) || Date.now()-row.started_at < UNCONFIRMED_LIMIT_MS) return;
+    row.status = "unconfirmed_expired";row.phase = 0;
+    row.detail = "Automatic receipt checks ended after 15 minutes without confirmation. No retry was submitted. Open Production to reconcile the exact request, or use Check status to check again.";
+    row.error = "";
+  }
   async function refresh(force = false, requestId = "") {
     if (checking || (!force && (document.hidden || !$("page-factory")?.classList.contains("active")))) return;
-    const pending = entries.filter(row => requestId ? row.request_id === requestId : !ended(row.status)).slice(0, 4);
+    const pending = entries.filter(row => requestId ? row.request_id === requestId : !ended(row.status))
+      .filter(row => force || !unconfirmedStatus(row.status) || Date.now()-row.checked_at >= retryDelay(row))
+      .sort((a,b) => a.checked_at - b.checked_at || a.started_at - b.started_at).slice(0, 4);
     if (!pending.length) return;
     checking = true;
     try {
       for (const row of pending) {
-        // Keep each request independent; one busy Airtable read must not hide
+        // Keep each request independent; one busy status read must not hide
         // all other receipts or replace a previously observed good state.
         try {
-          const response = await fetch("/api/production-requests/" + encodeURIComponent(row.request_id) + "?fields=producer-progress", {
+          const response = await fetch("/api/production-requests/" + encodeURIComponent(row.request_id) + "?fields=producer-progress" + (row.revision_id ? "&revision_id="+encodeURIComponent(row.revision_id) : ""), {
             credentials:"same-origin", cache:"no-store", headers:{Accept:"application/json"}
           });
           const body = await response.json().catch(() => ({}));
@@ -194,6 +233,7 @@
           row.error = "Progress check unavailable: " + text(error.message || error).slice(0,180) +
             ". Your request has not been marked failed; try Check status.";
         }
+        escalateUnconfirmed(row);
         persist();render();
       }
     } finally { checking = false; }
@@ -222,5 +262,5 @@
   render();
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   setInterval(() => refresh(), POLL_MS);
-  window.StudioFactoryProducerProgress = {begin,accept,uncertain,refresh,render};
+  window.StudioFactoryProducerProgress = {begin,accept,uncertain,reject,refresh,render};
 })();

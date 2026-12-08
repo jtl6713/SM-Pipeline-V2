@@ -89,7 +89,8 @@ test("unsupported Factory revision cannot send an automatic Idea into manual Pro
  const end=js.indexOf("/*__STUDIO_WORKER_END:factorySendBackContent__*/",start);
  const block=js.slice(start,end);
  const guard=block.indexOf("if (productionModeRoutingEnabled(env) && !producer?.automatic)");
- const firstWrite=block.indexOf("await airtableBatchUpdate");
+ const firstWrite=block.indexOf("await acceptFactoryRevisionAtomic(");
+ assert.doesNotMatch(block,/await airtableBatchUpdate\(/);
  assert.ok(guard>=0&&firstWrite>guard);
  assert.match(block.slice(guard,firstWrite),/!isExplicitManualIdea\(ownerIdea\)/);
  assert.match(block.slice(guard,firstWrite),/owners\.length !== 1/);

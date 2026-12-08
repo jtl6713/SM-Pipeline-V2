@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1162-production-boundary-4273";
+  const BUILD_ID = "item4-0.6.1164-scoped-mix-4324";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -20214,8 +20214,8 @@ function timedScriptAssetLabel(asset, index) {
       const failed = String(activeCreativeOutput.render_status || "").trim() === "Failed";
       rerender.textContent = failed ? (creativeEditorDirty ? "Save & remix" : "Retry render")
         : creativeWatchOnly()
-          ? (creativeFeatures?.visual_timeline_v1 ? "Apply visual/audio changes & rerender" : "Apply mix & rerender")
-          : "Save & rerender preview";
+          ? "Rerender this output’s audio mix only"
+          : creativeFeatures?.visual_timeline_v1 ? "Apply visual/audio changes & rerender" : "Save & rerender preview";
       if (failed && badge && !creativeEditorDirty) {
         badge.textContent = "Render failed";
         badge.className = "creative-save-state";
@@ -20357,7 +20357,10 @@ function timedScriptAssetLabel(asset, index) {
       phase6UpdateSaveState();
       if (creativeWatchOnly()) {
         if ($("saveCreativeEditor")) $("saveCreativeEditor").disabled = true;
-        if ($("creativeRequestChanges")) $("creativeRequestChanges").disabled = creativeMixInProgress();
+        if ($("creativeRequestChanges")) {
+          $("creativeRequestChanges").disabled = !creativeFeatures?.scoped_mix_4324 || creativeMixInProgress();
+          $("creativeRequestChanges").title = !creativeFeatures?.scoped_mix_4324 ? "Selected-output audio rerender is not yet enabled on this release." : "";
+        }
         if ($("creativeApprovePreview")) $("creativeApprovePreview").disabled = !creativeCanApproveForPublishing() || creativeMixInProgress();
         if ($("reloadCreativeEditor")) $("reloadCreativeEditor").disabled = !creativeEditorDirty;
       }
@@ -22167,9 +22170,9 @@ function timedScriptAssetLabel(asset, index) {
         ? (phase6IsNativeStillPreview(output)
           ? "<strong>Final publish approval.</strong> Review the still, then Approve for publishing. Instagram, Facebook, and YouTube will auto-publish publicly. TikTok will be saved as a draft."
           : (creativeSimpleVideoKind(output)
-            ? "<strong>Final publish approval.</strong> Play the render. Music volume under Audio applies to every Reel, Short, and TikTok on this post."
+            ? "<strong>Final publish approval.</strong> Play the render. Audio changes can rerender only this selected output when enabled."
             : "<strong>Final publish approval.</strong> Adjust music and voiceover if needed, play the render, then Approve for publishing. Instagram, Facebook, and YouTube will auto-publish publicly. TikTok will be saved as a draft."))
-        : "<strong>Review mix.</strong> Adjust music and voiceover, then Apply mix &amp; rerender once — Studio renders one shared preview for every Reel, Short, and TikTok on this post."))))
+        : "<strong>Review mix.</strong> Adjust music and voiceover, then rerender this output’s audio mix only when enabled. Other outputs retain their previews."))))
       : titleLocked
         ? '<strong>Titles locked.</strong> The approved preview locked per-photo titles. Unlock titles to start a new version. Publishing stays locked.'
         : '<strong>Review mode.</strong> Edit, save, rerender, and approve the preview here. Approving locks per-photo titles. Publishing stays locked until the later publishing step.';
@@ -22201,9 +22204,10 @@ function timedScriptAssetLabel(asset, index) {
     $("saveCreativeEditor").disabled = watchOnly;
     if ($("creativeRequestChanges")) {
       $("creativeRequestChanges").textContent = watchOnly
-        ? (creativeFeatures?.visual_timeline_v1 ? "Apply visual/audio changes & rerender" : "Apply mix & rerender")
-        : "Save & rerender preview";
-      $("creativeRequestChanges").disabled = watchOnly ? creativeMixInProgress(data.handoff || creativeHandoffStatus, output) : false;
+        ? "Rerender this output’s audio mix only"
+        : creativeFeatures?.visual_timeline_v1 ? "Apply visual/audio changes & rerender" : "Save & rerender preview";
+      $("creativeRequestChanges").disabled = watchOnly ? (!creativeFeatures?.scoped_mix_4324 || creativeMixInProgress(data.handoff || creativeHandoffStatus, output)) : false;
+      $("creativeRequestChanges").title = watchOnly && !creativeFeatures?.scoped_mix_4324 ? "Selected-output audio rerender is not yet enabled on this release." : "";
     }
     if ($("creativeAudioHelp")) {
       const kind = creativeSimpleVideoKind(output);
@@ -24364,7 +24368,8 @@ function timedScriptAssetLabel(asset, index) {
 
   async function reviewActiveCreative(action, scheduleOverride = null) {
     if (!activeCreativeOutputId) return;
-    const mix = action === "changes_requested" || action === "apply_audio_mix";
+    const scopedMix=action==="apply_audio_mix_single";
+    const mix = action === "changes_requested" || action === "apply_audio_mix" || scopedMix;
     const outputId = activeCreativeOutputId;
     const rerender = $("creativeRequestChanges");
     if (mix && rerender?.dataset.busy === "true") return;
@@ -24373,13 +24378,36 @@ function timedScriptAssetLabel(asset, index) {
       phase6Message(publishing ? "Saving publish approval…" : (action === "approve" ? "Saving review approval…" : "Saving creative changes and starting render…"));
       setCreativeBusy(true);
       if (mix && rerender) rerender.textContent = "Starting render…";
-      if (!creativeWatchOnly() || mix) await saveActiveCreative({ quiet: true, keepBusy: true });
+      if (!scopedMix && (!creativeWatchOnly() || mix)) await saveActiveCreative({ quiet: true, keepBusy: true });
       if (activeCreativeOutputId !== outputId) return;
       const reviewBody = { action, notes: $("creativeReviewNotes").value || "", ...(scheduleOverride || collectCreativeSchedulePayload()) };
-      if (action === "apply_audio_mix" || action === "changes_requested") {
+      if (action === "apply_audio_mix" || action === "changes_requested" || scopedMix) {
         const collected = collectCreativePayload();
         reviewBody.audio = collected.audio;
         reviewBody.notes = collected.review_notes || reviewBody.notes;
+      }
+      if(scopedMix) {
+        const key="studio-scoped-mix-"+outputId;
+        if(!creativeFeatures?.scoped_mix_4324)throw Error("Selected-output audio rerender is not yet enabled on this release.");
+        if(creativeFeatures?.visual_timeline_v1 && creativeSavedFingerprint){
+          const before=JSON.parse(creativeSavedFingerprint), current=collectCreativePayload();
+          const visual=x=>JSON.stringify({slides:x.slides,visual_timeline:x.visual_timeline});
+          if(visual(before)!==visual(current))throw Error("This action changes audio mix only. Discard or save visual edits separately first.");
+        }
+        const stored=localStorage.getItem(key);
+        if(stored){
+          const pending=JSON.parse(stored);
+          const checked=await api(`/api/outputs/${encodeURIComponent(outputId)}/creative/review`,{method:"POST",body:JSON.stringify({action:"check_audio_mix_single",revision_id:pending.revision_id}),retries:1});
+          if(checked.receipt){
+            localStorage.removeItem(key);
+            if(checked.receipt.state!=="completed")throw Error("Prior selected-output revision exists. Refresh the output to see its status.");
+          }else{
+            if(JSON.stringify(pending.audio)!==JSON.stringify(reviewBody.audio))throw Error("Prior submission is unconfirmed. Restore its exact audio values to replay the same receipt safely.");
+            reviewBody.revision_id=pending.revision_id;
+          }
+        }
+        reviewBody.revision_id ||= crypto.randomUUID();
+        localStorage.setItem(key,JSON.stringify({revision_id:reviewBody.revision_id,audio:reviewBody.audio}));
       }
       const result = await api(`/api/outputs/${encodeURIComponent(activeCreativeOutputId)}/creative/review`, {
         method: "POST",
@@ -24387,6 +24415,7 @@ function timedScriptAssetLabel(asset, index) {
         timeoutMs: publishing ? 45000 : 30000,
         retries: 1,
       });
+      if(scopedMix && result.revision_id===reviewBody.revision_id)localStorage.removeItem("studio-scoped-mix-"+outputId);
       const refreshed = await api(`/api/outputs/${encodeURIComponent(activeCreativeOutputId)}/creative`);
       populateCreativeEditor(refreshed);
       renderCreativeChangeProgress(refreshed.handoff || result.handoff || creativeHandoffStatus);
@@ -24399,6 +24428,7 @@ function timedScriptAssetLabel(asset, index) {
       }
       await loadOutputs();
     } catch (e) {
+      if(scopedMix){phase6Message(e.message+" Refresh the selected output to reconcile the exact receipt.", "error-text");setCreativeBusy(false);return;}
       if (action !== "approve" && action !== "approve_for_publishing" && isTimeoutError(e) && activeCreativeOutputId) {
         phase6Message("The save/review request is still being processed. Studio is resuming the handoff automatically…", "success");
         continueCreativeHandoff({ handoff_state: "voice_prep_running", message: "Resuming after a slow save/review response…" })
@@ -30969,7 +30999,8 @@ function timedScriptAssetLabel(asset, index) {
   $("saveCreativeEditor")?.addEventListener("click", () => saveActiveCreative().catch(() => {}));
   $("creativeUnlockTitles")?.addEventListener("click", () => unlockCreativeTitles().catch(() => {}));
   $("creativeRequestChanges")?.addEventListener("click", () => {
-    reviewActiveCreative(creativeWatchOnly() ? "apply_audio_mix" : "changes_requested");
+    if(activeCreativeOutput?.scoped_mix && activeCreativeOutput.scoped_mix.state!=="completed"){phase6Message("Selected-output revision already pending; refresh for status.","error-text");return;}
+    reviewActiveCreative(creativeWatchOnly() ? "apply_audio_mix_single" : "changes_requested");
   });
   
   ["ezRequestedTitle", "prRequestedTitle"].forEach((id) => {

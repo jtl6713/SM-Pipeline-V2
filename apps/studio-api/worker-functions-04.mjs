@@ -33,6 +33,8 @@ import { appendVerifiedLibraryAssets } from "./factory-producer-library-append.m
 import { applyGroundedMediaEdits } from "./factory-producer-media-edits.mjs";
 import { validateProducerPlan, planSelectiveRework } from "./conversational-producer-plan.mjs";
 import { interpretFactoryProducerFeedback } from "./factory-producer-feedback.mjs";
+import { factoryRevisionReplay, normalizeFactoryReceiptNote, factoryRevisionActiveRender } from "./factory-revision-receipt.mjs";
+import { factoryRevisionIdentity, readFactoryRevisionReceipt, loadFactoryRevisionSnapshot, acceptFactoryRevisionAtomic, factoryRevisionScopeMatches } from "./factory-revision-atomic.mjs";
 import { summarizeAutonomousVerification } from "./autonomous-verification-recovery.mjs";
 import { FACEBOOK_PENDING_FINALIZE_FORMULA, fb3FinalizeEligible, selectFb3FinalizeBatch } from "./facebook-photo-finalize-priority.mjs";
 import { FACEBOOK_REEL_POLL_FORMULA, facebookReelPollVideoId, facebookReelPollEligible, selectFacebookReelPollBatch } from "./facebook-reel-finalize-priority.mjs";
@@ -749,6 +751,7 @@ import {
   studioPickSharedAudioMixFields,
   studioSharedRenderRerenderFields,
   studioPatchSiblingVerticalShortOutputs,
+  studioSiblingVerticalShortOutputs,
   ideaLibraryFilterFormula,
   ideaLibraryIntakeDate,
   ideaLibraryIsEligibleImage,
@@ -5324,6 +5327,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
   }
   if (!doNotPublish && phase6ProductionMixAction(action)) {
     phase6AssertProductionAudioMixAllowed(existing);
+    await studioSiblingVerticalShortOutputs(env, existing);
     const mapped = mapPhase6CreativeOutput(existing);
     const audioFields = phase6AudioMixFieldsFromPayload(payload, mapped);
     const mixFields = {
@@ -5346,7 +5350,7 @@ export async function reviewOutputCreative(request, env, url, authorization, ctx
       Output_Status: mixFields.Output_Status,
       Publish_Status: mixFields.Publish_Status,
     };
-    const sharedSiblings = await studioPatchSiblingVerticalShortOutputs(env, updated, sharedMix);
+    const sharedSiblings = await studioPatchSiblingVerticalShortOutputs(env, existing, sharedMix);
     const slides = await phase6SlidesForOutput(env, updated);
     return respond(request, env, {
       ok: true,
@@ -12626,7 +12630,7 @@ export function factoryFeedbackBlock(note, { actor = "operator", stamp = "", sco
   if (!instruction) return "";
   const safeScope = String(scope || "content").replace(/[^a-zA-Z0-9:_-]/g, "_").slice(0,96);
   const safeActor = String(actor || "operator").replace(/[^a-zA-Z0-9@._-]/g, "_").slice(0,120);
-  const safeInstruction = instruction.replace(/\[\/factory-review-feedback\]/gi, "[end review feedback]");
+  const safeInstruction = normalizeFactoryReceiptNote(instruction);
   return `[factory-review-feedback at=${stamp || new Date().toISOString()} scope=${safeScope} actor=${safeActor}]\n${safeInstruction}\n[/factory-review-feedback]`;
 }
 /*__STUDIO_WORKER_END:factoryFeedbackBlock__*/
@@ -12723,29 +12727,27 @@ export async function factorySendBackOutput(env, id, actor, note, requestedProdu
 }
 /*__STUDIO_WORKER_END:factorySendBackOutput__*/
 
-export async function factorySendBackContent(env, productionRequestId, outputIds, actor, note, producer = null) {
+export async function factorySendBackContent(env, productionRequestId, outputIds, actor, note, producer = null, clientRevisionId = "", authorizedScope = null) {
   const requestId = String(productionRequestId || "").trim();
   if (!/^rec[A-Za-z0-9]+$/.test(requestId)) throw new HttpError(400, "Production Request is required");
-  // Serialize durable acceptance for this Production Request. The same lease
-  // also fences cron kickoff, preventing two rapid clicks from creating jobs.
-  return withOutputApprovalLock(env.STUDIO_MEDIA, requestId, async () => {
-  const requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
-
-  const suppliedIds = [...new Set((Array.isArray(outputIds) ? outputIds : [])
-    .map((id) => String(id || "").trim())
-    .filter((id) => /^rec[A-Za-z0-9]+$/.test(id)))];
-
-  let contentId = studioFirstLinkedId(f(requestRecord, "Promoted_Content_Item"));
-  if (!contentId && suppliedIds.length) {
-    const firstOutput = await airtableFetch(env, env.AIRTABLE_OUTPUT_TABLE_ID, suppliedIds[0]).catch(() => null);
-    contentId = firstOutput ? studioFirstLinkedId(f(firstOutput, "Content_Item")) : null;
+  const suppliedRevision = String(clientRevisionId || "").trim();
+  if (suppliedRevision && !/^fpr-[a-f0-9]{32}$/.test(suppliedRevision)) {
+    throw new HttpError(400, "Invalid Producer revision identity");
   }
-  if (!contentId) throw new HttpError(409, "The linked Content Item could not be resolved");
-
-  const [contentOutputs, requestOutputRows] = await Promise.all([
-    loadContentPlatformOutputs(env, contentId),
-    outputRowsForProductionRequest(env, requestId, { includeInactive: true }).catch(() => []),
-  ]);
+  return withOutputApprovalLock(env.STUDIO_MEDIA, requestId, async () => {
+  const suppliedIds = [...new Set((Array.isArray(outputIds) ? outputIds : []).map(id=>String(id || "").trim()))];
+  const nonce = suppliedRevision || `fpr-${crypto.randomUUID().replace(/-/g, "")}`;
+  const identity = await factoryRevisionIdentity(requestId, nonce, actor, note, suppliedIds);
+  const receipt = await readFactoryRevisionReceipt(env, identity);
+  if (receipt) return receipt;
+  const snapshot = await loadFactoryRevisionSnapshot(env, requestId);
+  const {requestRecord, contentId, contentOutputs} = snapshot;
+  if (authorizedScope && !factoryRevisionScopeMatches(requestRecord,authorizedScope)) throw new HttpError(403,"Revision tenant or brand changed");
+  const canonicalNotes = String(f(requestRecord, "Production_Notes") || "");
+  const replay = factoryRevisionReplay({notes:canonicalNotes,revisionId:suppliedRevision,actor,note,
+    latestFeedback:factoryLatestReviewFeedback(canonicalNotes)});
+  if (replay.kind !== "new") throw new HttpError(409,"Earlier revision marker lacks an exact atomic receipt; reconcile it before retrying.");
+  const requestOutputRows = await outputRowsForProductionRequest(env, requestId, {includeInactive:true});
   if (!contentOutputs.length) throw new HttpError(409, "This content has no Platform Outputs to send back");
 
   const routedOutputIds = new Set();
@@ -12768,14 +12770,25 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
     }
     return !directRequest || directRequest === requestId || suppliedSet.has(id);
   });
-  if (!targets.length) throw new HttpError(409, "No active outputs for this Production Request could be resolved");
+  if (!targets.length || targets.length !== contentOutputs.length || suppliedIds.some(id=>!targets.some(row=>row.id===id))) {
+    const error=new HttpError(409,"Full-content revision requires the exact canonical output package; no outputs changed.");
+    error.factoryRevisionRejectedBeforeWrite="atomic_conflict";throw error;
+  }
 
   const blocked = targets.filter((row) => outputAlreadyApprovedForPublishing(row) || Boolean(f(row, "Published_At")));
   if (blocked.length) {
-    throw new HttpError(
+    const rejection = new HttpError(
       409,
       "This content already has an approved, publishing, or published output. Send-back is only available before publishing approval."
     );
+    rejection.factoryRevisionRejectedBeforeWrite = "approved_sibling";
+    throw rejection;
+  }
+
+  if (targets.some(row => factoryRevisionActiveRender(row, f))) {
+    const error = new HttpError(409,"A platform output is rendering or queued. Preserve that render before revising the full content.");
+    error.factoryRevisionRejectedBeforeWrite = "active_render";
+    throw error;
   }
 
   if (producer?.automatic) {
@@ -12897,17 +12910,6 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
       throw new HttpError(409,"Automatic content requires a supported Factory Producer revision. Refine the revision instruction in Factory; no outputs changed.");
     }
   }
-  const priorFeedback = factoryLatestReviewFeedback(f(requestRecord, "Production_Notes"));
-  // Duplicate POSTs must not create another render after the request has entered
-  // the persisted revision lifecycle. This is an exact replay check, not a
-  // semantic duplicate detector for later intentional revisions.
-  if (producer?.automatic && priorFeedback?.instructions === note
-      && /\[factory-producer-revision id=fpr-[a-f0-9]+ state=pending\]/.test(String(f(requestRecord, "Production_Notes") || ""))) {
-    return { production_request_id: requestId, already_accepted: true,
-      message: "This Producer revision was already accepted.", producer_queued: true };
-  }
-  // Never supersede an in-flight Producer job with a second concurrent note.
-  // The first request must reach review (or a visible exception) before a new revision.
   if (producer?.automatic && /\[factory-producer-revision id=fpr-[a-f0-9]+ state=pending\]/.test(String(f(requestRecord, "Production_Notes") || ""))) {
     throw new HttpError(409, "A Producer revision is already in progress for this content. Review its status before sending another request.");
   }
@@ -12915,11 +12917,9 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
   const productionNotes = factoryAppendFeedback(f(requestRecord, "Production_Notes"), note, {
     actor, stamp, scope: "content",
   });
-  const revisionId = producer?.automatic ? `fpr-${crypto.randomUUID().replace(/-/g, "")}` : null;
+  const revisionId = producer?.automatic ? nonce : null;
   const producerMarker = revisionId ? `[factory-producer-revision id=${revisionId} state=pending]` : "";
   const line = `Factory content send-back by ${actor || "operator"} at ${stamp}.${note ? ` ${note}` : ""}`;
-  // Hold superseded outputs. An accepted Producer directive may advance these
-  // through the existing guarded re-promotion path without human reapproval.
   const patches = targets.map((existing) => {
     const existingNotes = String(f(existing, "Review_Notes") || "").trim();
     return {
@@ -12935,12 +12935,7 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
       },
     };
   });
-  await airtableBatchUpdate(env, env.AIRTABLE_OUTPUT_TABLE_ID, patches, { typecast: true });
-
-  await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId, {
-    method: "PATCH",
-    body: JSON.stringify({
-      fields: {
+  const parentFields = {
         Request_Status: "Draft",
         Active: true,
         Submitted_At: null,
@@ -12991,10 +12986,8 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
         ...(producer?.automatic && producer?.changes?.includes("rewrite_narration") ? { Voiceover_Mode: "Yes" } : {}),
         Production_Notes: [withFactoryRevisionOpen(productionNotes, { actor, stamp }), producerMarker].filter(Boolean).join("\n"),
         Updated_At: stamp,
-      },
-      typecast: true,
-    }),
-  });
+  };
+  const atomicReceipt = await acceptFactoryRevisionAtomic(env,{snapshot,identity,patches,parentFields});
 
   return {
     production_request_id: requestId,
@@ -13003,6 +12996,8 @@ export async function factorySendBackContent(env, productionRequestId, outputIds
     output_ids: patches.map((row) => row.id),
     producer_queued: Boolean(revisionId),
     producer_revision_id: revisionId,
+    revision_receipt_id: nonce,
+    already_accepted: atomicReceipt.already_accepted === true,
     needs_interpretation: Boolean(producer && !producer.automatic),
     producer_reason: producer && !producer.automatic ? producer.reason : null,
     message: revisionId
@@ -13598,6 +13593,7 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
       resultExtra = await factorySendBackOutput(env, id, actor, note, payload?.production_request_id);
     } else if (action === "send_back_content" || action === "request_changes_content") {
       requirePermission(authorization, "outputs_review");
+      const authorizedScope=await loadAuthorizedProductionRequest(env,String(payload?.production_request_id || "").trim(),authorization);
       const producer = action === "request_changes_content"
         ? interpretFactoryProducerFeedback(note) : null;
       const submitContentRevision = () => factorySendBackContent(
@@ -13607,10 +13603,19 @@ export async function mutateFactoryDesk(request, env, authorization, ctx = null)
         actor,
         note,
         producer,
+        action === "request_changes_content" ? payload?.producer_revision_id : "",authorizedScope,
       );
       // factorySendBackContent itself owns the request-level reservation lease.
       // Acquiring it again here deadlocks every natural-language submission.
-      resultExtra = await submitContentRevision();
+      try {
+        resultExtra = await submitContentRevision();
+      } catch (error) {
+        if (["approved_sibling","active_render","atomic_conflict"].includes(error?.factoryRevisionRejectedBeforeWrite)) {
+          return respond(request, env, {ok:false, error:error.message,
+            error_code:({active_render:"FACTORY_REVISION_ACTIVE_RENDER",approved_sibling:"FACTORY_REVISION_APPROVED_SIBLING",atomic_conflict:"FACTORY_REVISION_ATOMIC_CONFLICT"})[error.factoryRevisionRejectedBeforeWrite], mutation_committed:false}, 409);
+        }
+        throw error;
+      }
       if (resultExtra.producer_queued && !resultExtra.already_accepted && ctx?.waitUntil) {
         ctx.waitUntil(factoryAdvanceProducerRevision(
           env, resultExtra.production_request_id, resultExtra.producer_revision_id, ctx,

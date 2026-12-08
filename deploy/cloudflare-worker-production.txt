@@ -2193,4 +2193,8 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 
 2026-12-07 UTC — #4257 Worker 0.10.1193-candidate-initial-watch-4257: exact initial candidate-only search, shared scheduler lease, minute cooldown after verified resume; retain current two-rank/eight-authority-check and outage limits pending measured capacity acceptance. No publishing or production admission authority changes.
 
+2026-12-07 UTC — #4324 Worker 0.10.1195-factory-revision-4324: typed creative-route errors and shared preview safety, exact Factory Producer nonce. Preserve approval and render claims; no direct production repair or publishing. Protected release and independent live acceptance required.
+
+2026-12-07 UTC — #4324 scoped mix and durable recovery: apply both migrations and deploy Runner first, verify exact scoped render and receipt before Pages. No historical mutation or publishing.
+
 2026-12-08 UTC — Worker 0.10.1194-past-due-fb-reel-preview-cdn: Past Due signature procedure; FB Reel ready-public heal treats studio_preview_url as CDN so blank slideshow bag tips (e.g. Miami 11468) promote to Video Ready without Speakeasy. No publish authorization changes.

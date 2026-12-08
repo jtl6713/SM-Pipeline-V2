@@ -15,7 +15,7 @@ test("Factory history and existing review submissions remain intact",()=>{
  const factory=read("./assets/factory-desk.js");
  const html=read("./index.html");
  assert.match(factory,/showFactoryHistory\(payload\.production_request_id\)/);
- assert.match(factory,/await mutateDesk\(\{ \.\.\.pending\.payload, note: notes \}\)/);
+ assert.match(factory,/await mutateDesk\(\{ \.\.\.pending\.payload, note: notes,\s*\.\.\.\(trackingRevisionId \? \{producer_revision_id:trackingRevisionId\} : \{\}\) \}\)/);
  assert.match(html,/id="factoryProducerTranscript"/);
  assert.match(html,/producer-conversation-ui\.js/);
 });

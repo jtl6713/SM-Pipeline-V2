@@ -355,7 +355,7 @@ def test_propagation_preserves_approved_siblings_and_still_repairs_pending():
         "recPending": _output(id="recPending", Render_Status="Waiting in Render Queue"),
     }
     client = Mock()
-    client.get_record.side_effect = lambda _table, ident: rows[ident]
+    client.get_record.side_effect = lambda _table, ident: source if ident == source["id"] else rows[ident]
     assert propagate_render_result(client, source, list(rows)) == ["recPending"]
     assert client.update_record.call_count == 1
     assert client.update_record.call_args.args[1] == "recPending"
@@ -440,7 +440,7 @@ def test_live_job_or_partial_identity_prevents_shared_propagation():
         "recPending": _output(id="recPending", Render_Status="Waiting in Render Queue"),
     }
     client = Mock()
-    client.get_record.side_effect = lambda _table, ident: rows[ident]
+    client.get_record.side_effect = lambda _table, ident: source if ident == source["id"] else rows[ident]
     assert propagate_render_result(client, source, list(rows)) == ["recPending"]
     assert client.update_record.call_count == 1
     assert client.update_record.call_args.args[1] == "recPending"

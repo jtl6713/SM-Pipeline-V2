@@ -55,7 +55,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 55
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -73,6 +73,24 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Require exact verified scoped mix Runner before Worker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq 'version: "0.10.1195-factory-revision-4324"' apps/studio-api/worker.js; then exit 0; fi
+          for attempt in $(seq 1 100); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "pending"')
+            if [[ "$state" == "success" ]]; then
+              echo "scoped_mix_runner_verified=$GITHUB_SHA"
+              exit 0
+            fi
+            if [[ "$state" == "failure" || "$state" == "error" ]]; then exit 1; fi
+            sleep 20
+          done
+          echo "Exact Runner deployment not verified; refusing Worker deployment." >&2
+          exit 1
       - name: Fail closed unless active runner exposes shared Worker admission broker
         shell: bash
         run: |
