@@ -1035,7 +1035,7 @@ def test_griffith_title_only_story_recovery_is_source_bound(monkeypatch):
         assert story.story_sentence_recovery_candidate(row,p)
         from studio_produce.processor import corrected_story_job_candidate
         request={"id":"recRequest","fields":{"Request_Status":"Promoted"}}
-        job={"job_id":"spj-a","step":"render","updated_at":"2026-12-07T20:00:00Z"}
+        job={"job_id":"spj-a","step":"render","updated_at":"2000-01-01T00:00:00Z"}
         healthy={"id":"recHealthy","fields":{"Content_Item":[p["id"]],
             "Output_Status":"Published","Render_Status":"Rendered",
             "Final_File_URL":"https://example.test/complete.mp4",
