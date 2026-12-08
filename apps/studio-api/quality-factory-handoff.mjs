@@ -161,6 +161,15 @@ export async function verifyStoryPreviewBytes(row, readPreview) {
   if(typeof readPreview!=="function" || proof.size_bytes>32*1024*1024)
     return "new_story_preview_verification_required";
   try {
+    const narration=jsonObject(jsonObject(row.error_messages).Studio_Story_Voiceover_Receipt_JSON);
+    const expectedPath=/^https:\/\/media\.chicagoshining\.com\/studio\/previews\/story-voiceover\/(rec[A-Za-z0-9]{14})\/([a-f0-9]{64})\.mp3$/.exec(str(narration?.url));
+    if(!expectedPath || expectedPath[2]!==narration.fingerprint || !sha256(narration.sha256))
+      return "new_story_render_voiceover_input_unverified";
+    const source="http://127.0.0.1:3350/internal/story-audio/"+expectedPath[1]+"/"+narration.fingerprint+"/"+narration.sha256+".mp3";
+    const sourceHash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(source))),
+      b=>b.toString(16).padStart(2,"0")).join("");
+    if(sourceHash!==proof.contract.input_source_hashes.voiceover)
+      return "new_story_render_voiceover_input_unverified";
     const bytes=await readPreview(proof.r2_preview_proof.key,proof.size_bytes);
     if(!(bytes instanceof ArrayBuffer) || bytes.byteLength!==proof.size_bytes)
       return "new_story_preview_bytes_unverified";
