@@ -102,8 +102,6 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
       body: {
         publish_status: "Publishing",
         publish_retry_eligible: true,
-        publish_error_stage: null,
-        publish_error_message: null,
         publish_next_retry_at: null,
         error_messages: nextBag,
         updated_at: new Date(nowMs).toISOString(),
