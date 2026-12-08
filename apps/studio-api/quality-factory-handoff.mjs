@@ -76,7 +76,8 @@ function jsonObject(value) {
 export function newStoryNarrationCandidate(row) {
   return Date.parse(row?.created_at)>=NARRATION_FORWARD_FROM
     && !terminalOutput(row) && !row.test_run_id && row.review_status!=="Approved"
-    && !row.production_approved_at && !row.scheduled_post_date && !row.studio_scheduled_at
+    && !row.production_approved_at && !row.studio_scheduled_at
+    && (!row.scheduled_post_date || Number.isFinite(Date.parse(row.scheduled_post_date)))
     && !row.youtube_scheduled_publish_at
     && str(row.studio_output_type).toLowerCase()==="story"
     && str(row.output_filename).startsWith("studio-")
@@ -118,7 +119,55 @@ export function newStoryNarrationIssue(row,parent,profile,claim) {
     return "new_story_narration_claim_unverified";
   return null; // Source provenance only, not decoded final media evidence.
 }
-async function scanNewStoryNarration(read,outputs) {
+// Independently cross-check the persisted R5 byte-level result against the
+// exact output and narration timeline. No status label is proof of success.
+export function newStoryRenderReceiptIssue(row) {
+  const bag=jsonObject(row?.error_messages);
+  const narration=jsonObject(bag?.Studio_Story_Voiceover_Receipt_JSON);
+  const p=jsonObject(bag?.Studio_Media_Contract_Receipt_JSON);
+  const c=p?.contract, e=p?.encoded, r2=p?.r2_preview_proof;
+  if(!p || p.version!==1 || !sha256(p.sha256)
+      || !Number.isSafeInteger(p.size_bytes) || p.size_bytes<=0
+      || !nonempty(row.remotion_job_id) || p.job_id!==row.remotion_job_id
+      || !publicCdn(row.studio_preview_url) || p.preview_url!==row.studio_preview_url
+      || !nonempty(row.final_file_id) || p.drive_file_id!==row.final_file_id
+      || !str(row.final_file_url).includes("/"+row.final_file_id+"/")
+      || r2?.schema!=="studio.r2-render-preview.1"
+      || r2.sha256!==p.sha256 || r2.size_bytes!==p.size_bytes
+      || !str(r2.key).startsWith("studio/previews/"+row.airtable_record_id+"/")
+      || row.studio_preview_url!=="https://media.chicagoshining.com/"+r2.key
+      || c?.story!==true || c.required_audio?.voiceover!==true
+      || !sha256(c.input_source_hashes?.voiceover)
+      || !Number.isInteger(c.frames) || c.frames!==Number(row.render_total_frames)
+      || c.frames!==narration?.timeline_frames || c.frames<120 || c.frames>450
+      || c.fps!==30 || c.seconds!==c.frames/c.fps
+      || c.width!==1080 || c.height!==1920
+      || e?.width!==c.width || e?.height!==c.height
+      || !Number.isFinite(e?.duration_seconds) || Math.abs(e.duration_seconds-c.seconds)>0.04
+      || (e.encoded_frames!=null && e.encoded_frames!==c.frames)
+      || e.audio_streams!==1 || !Number.isFinite(e.peak_db) || e.peak_db<=-35
+      || !Number.isFinite(e.mean_db) || e.mean_db<=-50)
+    return "new_story_render_receipt_unverified";
+  return null;
+}
+
+export async function verifyStoryPreviewBytes(row, readPreview) {
+  if(newStoryRenderReceiptIssue(row)) return "new_story_render_receipt_unverified";
+  const proof=jsonObject(jsonObject(row.error_messages).Studio_Media_Contract_Receipt_JSON);
+  // At most one bounded object per scheduled sample; oversized/missing
+  // objects need deeper QA and never count as byte-verified.
+  if(typeof readPreview!=="function" || proof.size_bytes>32*1024*1024)
+    return "new_story_preview_verification_required";
+  try {
+    const bytes=await readPreview(proof.r2_preview_proof.key,proof.size_bytes);
+    if(!(bytes instanceof ArrayBuffer) || bytes.byteLength!==proof.size_bytes)
+      return "new_story_preview_bytes_unverified";
+    const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),
+      b=>b.toString(16).padStart(2,"0")).join("");
+    return digest===proof.sha256?null:"new_story_preview_bytes_unverified";
+  } catch { return "new_story_preview_bytes_unverified"; }
+}
+async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
   const candidates=outputs.filter(newStoryNarrationCandidate);
   if(!candidates.length) return {};
   const ids=[...new Set(candidates.map(x=>x.airtable_record_id))];
@@ -128,7 +177,7 @@ async function scanNewStoryNarration(read,outputs) {
   if(ids.length>192 || !ids.every(rec) || !parents.every(uuid) || !profiles.every(uuid)) return unavailable();
   try {
     const [details,owners,config]=await Promise.all([
-      read("platform_outputs?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,content_item_id,content_profile_id,created_at,output_status,review_status,publish_status,render_status,output_filename,studio_output_type,studio_effective_voiceover_mode,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,test_run_id,error_messages&limit="+(ids.length+1)),
+      read("platform_outputs?airtable_record_id=in.("+ids.join(",")+")&select=airtable_record_id,content_item_id,content_profile_id,created_at,output_status,review_status,publish_status,render_status,output_filename,studio_output_type,studio_effective_voiceover_mode,production_approved_at,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,platform_post_url,test_run_id,error_messages,remotion_job_id,render_total_frames,studio_preview_url,final_file_url,final_file_id&limit="+(ids.length+1)),
       read("content_items?id=in.("+parents.join(",")+")&select=id,airtable_record_id,content_profile_id&limit="+(parents.length+1)),
       read("content_profiles?id=in.("+profiles.join(",")+")&select=id,platform_setup&limit="+(profiles.length+1)),
     ]);
@@ -139,14 +188,25 @@ async function scanNewStoryNarration(read,outputs) {
     const claims=tokens.length?await read("studio_story_narration_claims?claim_token=in.("+tokens.join(",")+")&select=claim_token,content_record_id,profile_id,voice_id,fingerprint,script_sha256,timeline_frames,state,normalized_sha256,provider_receipt&limit="+(tokens.length+1)):[];
     if(!Array.isArray(claims)||claims.length>tokens.length) return unavailable();
     const exact=(rows,key,id)=>{const found=rows.filter(x=>x[key]===id);return found.length===1?found[0]:null;};
-    return Object.fromEntries(candidates.map(row=>{
+    const result=Object.fromEntries(candidates.map(row=>{
       const detail=exact(details,"airtable_record_id",row.airtable_record_id);
       if(!detail || detail.content_item_id!==row.content_item_id || detail.content_profile_id!==row.content_profile_id
           || !newStoryNarrationCandidate(detail)) return [row.airtable_record_id,"new_story_narration_authority_unverified"];
       const token=jsonObject(jsonObject(detail.error_messages)?.Studio_Story_Voiceover_Receipt_JSON)?.claim_token;
       return [row.airtable_record_id,newStoryNarrationIssue(detail,exact(owners,"id",row.content_item_id),
-        exact(config,"id",row.content_profile_id),exact(claims,"claim_token",token))];
+        exact(config,"id",row.content_profile_id),exact(claims,"claim_token",token))
+        || newStoryRenderReceiptIssue(detail)];
     }));
+    const eligible=details.filter(row=>Object.hasOwn(result,row.airtable_record_id) && !result[row.airtable_record_id])
+      .sort((a,b)=>a.airtable_record_id.localeCompare(b.airtable_record_id));
+    const tick=Math.floor(Date.parse(checkedAt)/300000);
+    const chosen=eligible.length?eligible[(Number.isFinite(tick)?tick:0)%eligible.length]:null;
+    if(chosen && typeof readPreview==="function") {
+      const issue=await verifyStoryPreviewBytes(chosen,readPreview);
+      if(issue) result[chosen.airtable_record_id]=issue;
+      else result[chosen.airtable_record_id]=null;
+    }
+    return result;
   } catch { return unavailable(); }
 }
 
@@ -462,7 +522,7 @@ export function auditFactoryCardProjection(sourceRows,needsEyesCards){
  * This sampler never runs from an untrusted public browser.
  */
 export async function scanRecentProductionFactoryHandoffs({
-  read,limit=4,checkedAt=new Date().toISOString(),scope="recent",
+  read,readPreview,limit=4,checkedAt=new Date().toISOString(),scope="recent",
 }={}) {
   if(typeof read!=="function") throw Error("authoritative Supabase read required");
   const n=Math.max(1,Math.min(8,Number(limit)||4));
@@ -508,7 +568,7 @@ export async function scanRecentProductionFactoryHandoffs({
   if(!Array.isArray(outputs)) throw Error("handoff output inventory unavailable");
   if(outputs.length>=outputLimit)
     throw Error("handoff output inventory truncated; status unknown, not all-clear");
-  const narrationFindings=await scanNewStoryNarration(read,outputs);
+  const narrationFindings=await scanNewStoryNarration(read,outputs,readPreview,checkedAt);
   const reports=requests.map(request=>assessProductionFactoryHandoff({
     narrationFindings,request,outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
     gallerySlides:null,factoryCards:null,
