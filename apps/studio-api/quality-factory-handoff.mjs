@@ -169,11 +169,11 @@ export async function verifyStoryPreviewBytes(row, readPreview) {
 }
 async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
   const candidates=outputs.filter(newStoryNarrationCandidate);
-  if(!candidates.length) return {};
+  if(!candidates.length) return {findings:{},preview_check:{status:"no_candidate"}};
   const ids=[...new Set(candidates.map(x=>x.airtable_record_id))];
   const parents=[...new Set(candidates.map(x=>x.content_item_id))];
   const profiles=[...new Set(candidates.map(x=>x.content_profile_id))];
-  const unavailable=()=>Object.fromEntries(candidates.map(x=>[str(x.airtable_record_id),"new_story_narration_authority_unverified"]));
+  const unavailable=()=>({findings:Object.fromEntries(candidates.map(x=>[str(x.airtable_record_id),"new_story_narration_authority_unverified"])),preview_check:{status:"unavailable"}});
   if(ids.length>192 || !ids.every(rec) || !parents.every(uuid) || !profiles.every(uuid)) return unavailable();
   try {
     const [details,owners,config]=await Promise.all([
@@ -201,12 +201,14 @@ async function scanNewStoryNarration(read,outputs,readPreview,checkedAt) {
       .sort((a,b)=>a.airtable_record_id.localeCompare(b.airtable_record_id));
     const tick=Math.floor(Date.parse(checkedAt)/300000);
     const chosen=eligible.length?eligible[(Number.isFinite(tick)?tick:0)%eligible.length]:null;
+    let preview_check={status:chosen?"not_sampled":"no_verified_receipt_candidate"};
     if(chosen && typeof readPreview==="function") {
       const issue=await verifyStoryPreviewBytes(chosen,readPreview);
       if(issue) result[chosen.airtable_record_id]=issue;
-      else result[chosen.airtable_record_id]=null;
+      preview_check={status:issue?"unverified":"verified",output_record_id:chosen.airtable_record_id,
+        ...(issue?{reason:issue}:{proof:"independent_r2_sha256_matches_encoded_media_receipt"})};
     }
-    return result;
+    return {findings:result,preview_check};
   } catch { return unavailable(); }
 }
 
@@ -568,7 +570,8 @@ export async function scanRecentProductionFactoryHandoffs({
   if(!Array.isArray(outputs)) throw Error("handoff output inventory unavailable");
   if(outputs.length>=outputLimit)
     throw Error("handoff output inventory truncated; status unknown, not all-clear");
-  const narrationFindings=await scanNewStoryNarration(read,outputs,readPreview,checkedAt);
+  const narration=await scanNewStoryNarration(read,outputs,readPreview,checkedAt);
+  const narrationFindings=narration.findings;
   const reports=requests.map(request=>assessProductionFactoryHandoff({
     narrationFindings,request,outputs:outputs.filter(x=>str(x.content_item_id)===str(request.promoted_content_item_id)),
     gallerySlides:null,factoryCards:null,
@@ -582,6 +585,7 @@ export async function scanRecentProductionFactoryHandoffs({
     incomplete_count:reports.filter(r=>r.status==="repair_required"||r.status==="blocked").length,
     verification_required_count:reports.filter(r=>r.status==="verification_required").length,
     findings:findings.slice(0,80),
+    story_preview_verification:narration.preview_check,
     reports:reports.map(r=>({
       request_id:r.request_id,content_item_id:r.content_item_id,
       status:r.status,stage:r.stage,expected_count:r.expected_count,
