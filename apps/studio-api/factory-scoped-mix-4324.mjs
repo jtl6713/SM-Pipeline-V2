@@ -1,5 +1,11 @@
 // #4324: one explicit output, no parent or shared-sibling mutation.
 import {supabaseRest, airtableShapedOutputFromSupabase} from "./supabase-pipeline-reads.mjs";
+// Owner-authorized, CI-verified release. Never allocate a Cloudflare binding.
+// Existing explicit off or malformed override fails closed.
+export const SCOPED_MIX_4324_RELEASE_ENABLED = true;
+export function scopedMixEnabled(env={}) {
+ return SCOPED_MIX_4324_RELEASE_ENABLED && (env.STUDIO_SCOPED_MIX_4324_ENABLED===undefined || env.STUDIO_SCOPED_MIX_4324_ENABLED==="true");
+}
 const KEY="Studio_Scoped_Mix_4324";
 const ID=/^rec[A-Za-z0-9]{14}$/;
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;

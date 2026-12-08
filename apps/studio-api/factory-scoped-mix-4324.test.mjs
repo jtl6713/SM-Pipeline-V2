@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixQuality,reconcileScopedMixes,scopedMixHandoff} from "./factory-scoped-mix-4324.mjs";
+import {loadScopedMixOutput,scopedMixInput,acceptScopedMix,scopedMixQuality,reconcileScopedMixes,scopedMixHandoff,scopedMixEnabled,SCOPED_MIX_4324_RELEASE_ENABLED} from "./factory-scoped-mix-4324.mjs";
 const id="rec11111111111111",revision="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",job="job-20261207123456-aaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const mix={music:.5,ducked:.1,voice:.8,ducking:true,fade:6};
 const payload={filename:"studio-new.mp4",music:{volume:.5,duckingEnabled:true,duckingMultiplier:.2,duckFadeFrames:6},voiceover:{volume:.8}};
@@ -59,7 +59,7 @@ test("browser selected mix bypasses group save and uses an exact durable receipt
  assert.match(source,/action:"check_audio_mix_single",revision_id:pending.revision_id/);
  assert.match(source,/reviewBody.revision_id=pending.revision_id/);
  const worker=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
- assert.match(worker,/STUDIO_SCOPED_MIX_4324_ENABLED/);
+ assert.match(worker,/scopedMixEnabled\(env\)/);
  assert.match(worker,/await reconcileScopedMixes\(env\)/);
 });
 
@@ -72,6 +72,12 @@ test("protected scoped mix activation requires original deployment receipts and 
  assert.match(manifest.initial_release,/^[a-f0-9]{40}$/);
  assert.match(workflow,/Require verified initial scoped mix release before activation/);
  for(const context of ["production/pipeline-runner","production/studio-api-worker","production/studio-pages"]) assert.ok(workflow.includes(context));
- assert.ok(workflow.includes("active_vars['STUDIO_SCOPED_MIX_4324_ENABLED']"));
- assert.ok(workflow.includes("expected['STUDIO_SCOPED_MIX_4324_ENABLED']"));
+ assert.equal(manifest.enabled,SCOPED_MIX_4324_RELEASE_ENABLED);
+ assert.equal(scopedMixEnabled({}),manifest.enabled);
+ assert.equal(scopedMixEnabled({STUDIO_SCOPED_MIX_4324_ENABLED:"false"}),false);
+ assert.equal(scopedMixEnabled({STUDIO_SCOPED_MIX_4324_ENABLED:"unexpected"}),false);
+ assert.ok(workflow.includes("SCOPED_MIX_4324_RELEASE_ENABLED = $enabled;"));
+ assert.ok(!workflow.includes("active_vars['STUDIO_SCOPED_MIX_4324_ENABLED']"));
+ assert.ok(!workflow.includes("expected['STUDIO_SCOPED_MIX_4324_ENABLED']"));
+ assert.ok(workflow.includes("Unexpected scoped mix environment binding change"));
 });

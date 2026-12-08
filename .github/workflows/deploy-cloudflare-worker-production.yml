@@ -82,7 +82,9 @@ jobs:
           manifest=deploy/factory-scoped-mix-4324.json
           test -f "$manifest" || exit 0
           jq -e '.schema=="factory-scoped-mix-rollout-v1" and (.enabled|type=="boolean") and .initial_release=="dc30cf156c1bf037a3c391110fcaf30662490b21" and .fresh_human_review_required==true' "$manifest" >/dev/null
-          if ! jq -e '.enabled==true' "$manifest" >/dev/null; then exit 0; fi
+          enabled=$(jq -r .enabled "$manifest")
+          grep -Fxq "export const SCOPED_MIX_4324_RELEASE_ENABLED = $enabled;" apps/studio-api/factory-scoped-mix-4324.mjs
+          if [[ "$enabled" != true ]]; then exit 0; fi
           prior=$(jq -r .initial_release "$manifest")
           # Activation must never leapfrog the initial protected deployment.
           gh api "repos/$GITHUB_REPOSITORY/commits/$prior/status" --jq '.statuses' > /tmp/4324-initial-statuses.json
@@ -430,12 +432,9 @@ jobs:
           print('existing_idea_mode_source_release='+str(idea_mode_release).lower()+'; no new binding')
           active_vars.update(factory_vars)
           active_vars.update(visual_vars)
-          scoped_mix_manifest=Path('deploy/factory-scoped-mix-4324.json')
-          if scoped_mix_manifest.exists():
-              scoped_mix=json.loads(scoped_mix_manifest.read_text())
-              if scoped_mix.get('schema')!='factory-scoped-mix-rollout-v1' or type(scoped_mix.get('enabled')) is not bool or scoped_mix.get('fresh_human_review_required') is not True:
-                  raise SystemExit('Invalid scoped mix release manifest')
-              active_vars['STUDIO_SCOPED_MIX_4324_ENABLED']='true' if scoped_mix['enabled'] else 'false'
+          # #4324 source release is validated above; preserve existing bindings
+          # exactly. Cloudflare 10055 prevents adding another plaintext binding.
+          print('scoped_mix_source_release_no_new_binding')
           qa=json.loads(Path('deploy/quality-native-rebuild-canary.json').read_text())
           if type(qa.get('enabled')) is not bool or type(qa.get('request_revision')) is not int or qa['request_revision'] not in (1,2,3,4,5) or qa!={'schema':'quality-native-manual-canary-v1','enabled':qa['enabled'],'record_id':'rec8I104V9gQmiOxf','output_number':10857,'human_approval_required':True,'request_revision':qa['request_revision']}:
               raise SystemExit('Unknown quality canary manifest')
@@ -708,10 +707,8 @@ jobs:
           for name in ('QUALITY_NATIVE_MEDIA_REBUILD_ENABLED','QUALITY_NATIVE_MEDIA_REBUILD_MANUAL_RECORD_ID'):
               if after_plain.get(name)!=prior_plain.get(name):
                   raise SystemExit('Unexpected canary runtime binding change: '+name)
-          scoped_mix_manifest=Path('deploy/factory-scoped-mix-4324.json')
-          if scoped_mix_manifest.exists():
-              scoped_mix=json.loads(scoped_mix_manifest.read_text())
-              expected['STUDIO_SCOPED_MIX_4324_ENABLED']='true' if scoped_mix['enabled'] else 'false'
+          if after_plain.get('STUDIO_SCOPED_MIX_4324_ENABLED')!=prior_plain.get('STUDIO_SCOPED_MIX_4324_ENABLED'):
+              raise SystemExit('Unexpected scoped mix environment binding change')
           expected.update(historical_mae_manifest_values(json.loads(Path('deploy/historical-mae-3096.json').read_text())))
           validate_mae_profile_wave_release(json.loads(Path('deploy/mae-profile-wave-3159.json').read_text()),Path('apps/studio-api/overdue-mae-recovery.mjs').read_text())
           if 'STUDIO_3159_MAE_PROFILE_WAVE_ENABLED' in after_plain:

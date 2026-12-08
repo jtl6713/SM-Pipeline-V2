@@ -1,4 +1,4 @@
-import {scopedMixHandoff,scopedMixPending,scopedMixMarker} from "./factory-scoped-mix-4324.mjs";
+import {scopedMixHandoff,scopedMixPending,scopedMixMarker,scopedMixEnabled} from "./factory-scoped-mix-4324.mjs";
 import { readScheduleReservationLane } from "./schedule-reservation-authority.mjs";
 import {dispatchRestoredNativeTikTok} from "./restored-tiktok-native-dispatch.mjs";
 import {verifyRestoredTikTokPhotoPackage,verifyRestoredTikTokOwner} from "./native-tiktok-restored-guard.mjs";
@@ -8437,7 +8437,7 @@ export async function getOutputCreative(request, env, url, authorization) {
     features: {
       visual_timeline_v1: visualTimelineOn,
       visual_script_v1: visualScriptOn,
-      scoped_mix_4324:env.STUDIO_SCOPED_MIX_4324_ENABLED==="true",
+      scoped_mix_4324:scopedMixEnabled(env),
     },
     handoff,
     title_lock: titleLock,
