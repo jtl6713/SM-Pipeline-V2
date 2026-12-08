@@ -1061,3 +1061,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-08 UTC — #4363 UI 0.6.1172-idea-mixed-media-progress: workflow and supported media displayed inline and in Manage, preserve Home parity. Require exact same-commit verified Worker before Pages.
 
 2026-12-08 UTC — UI 0.6.1173-idea-acquisition-workflow: expose verified still-photo acquisition and planned narration on legacy Ideas with no configured production route. UI-only; deployed #4364 Worker contract unchanged. No record, mode, hold, approval, or publishing mutations.
+
+2026-12-08 UTC — UI 0.6.1174-idea-available-workflow: use the actual selected-photo VO candidate predicate and freshly verified capabilities for the legacy photo-narration Ideas' available workflow label. No production state, readiness, asset count, approval or publishing changes. Pages-only release using existing Worker.

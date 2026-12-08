@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1173-idea-acquisition-workflow";
+  const BUILD_ID = "item4-0.6.1174-idea-available-workflow";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -19106,13 +19106,19 @@ function timedScriptAssetLabel(asset, index) {
     else if (["Photo Set","Carousel","Single Image","Single Photo"].includes(idea?.content_type)) route = [idea.content_type, "Stills only"];
     else if (!idea?.production_request_id && !idea?.content_type && idea?.candidate_media_requires_new === true &&
       ideaPhotoRequirement(idea)) {
-      // An acquisition requirement is verified even when the production route
-      // has not been chosen. Never silently turn this into an automatic route.
+      // Legacy photo briefs can use the existing selected-photo VO action
+      // without a persisted mode/content type. Use the very same runtime
+      // candidate predicate as Manage, not the nullable configuration fields.
+      // Available describes the route, not a queued job or readiness receipt.
       const narration = /\bcreate original narration\b/i.test(String(idea?.summary || ""));
       const hasClip = Array.isArray(idea?.library_asset_ids) && idea.library_asset_ids.some(id => idea?.library_asset_kinds?.[id] === "clip");
+      if (narration && !ideaHasProductionRequest(idea) && automaticSelectedVoCandidate(idea)) {
+        return "Available workflow: Automatic narrated photo video · Stills only" +
+          (hasClip ? " · Saved clips require a clip-capable workflow" : "");
+      }
       return (narration ? "Photo acquisition + narration planned" : "Photo acquisition planned") +
-        " · Required media: Stills only · " + (mode === "Mode not set" ? "Production mode not selected" : mode + " mode") +
-        " · Production workflow not selected" + (hasClip ? " · Saved clips do not count toward the photo requirement" : "");
+        " · Stills required · " + (idea?.is_on_hold ? "On hold" : mode === "Manual" ? "Manual Production; workflow not selected" : "Production workflow not selected") +
+        (hasClip ? " · Saved clips do not count toward the photo requirement" : "");
     }
     else route = [idea?.production_mode === "manual" && source === "idea" ? "Manual Production editor (media type not set)" : "Workflow not set", "Not verified"];
     const hasClip = Array.isArray(idea?.library_asset_ids) && idea.library_asset_ids.some(id => idea?.library_asset_kinds?.[id] === "clip");
@@ -19531,6 +19537,9 @@ function timedScriptAssetLabel(asset, index) {
       ]);
       if(profile!==selectedProfileId)return;
       existingIdeaModeChoiceAvailable=caps?.existing_idea_mode_transition_enabled===true;
+      // The list already fetches the same capabilities as Manage. Apply the
+      // verified guard before rendering workflow labels, including first load.
+      ordinaryEditorGuardActive=caps?.ok===true && caps.ordinary_editor_boundary_enabled===true;
       if (result?.live !== true || !Array.isArray(result?.records)) {
         throw new Error("Could not verify live idea statuses. Reopen Ideas to retry; no stale list was shown.");
       }
