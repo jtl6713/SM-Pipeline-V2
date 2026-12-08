@@ -41,7 +41,7 @@ test("issuer lookup uses fixed HTTPS URL, explicit JSON request, and rejects red
  const token=await make();
  const actor=await verifyAgentToken(token,{now,fetchKeys:async(url,init)=>{
   assert.equal(url,"https://token.actions.githubusercontent.com/.well-known/jwks");
-  assert.equal(init.method,"GET");assert.equal(init.redirect,"error");
+  assert.equal(init.method,"GET");assert.equal(init.redirect,"manual");
   assert.equal(init.headers.Accept,"application/json");
   assert.equal(init.headers["User-Agent"],"SM-Pipeline-V2-Quality-Agent/1.0");
   return Response.json({keys:[jwk]});
@@ -59,4 +59,16 @@ test("issuer network, HTTP, malformed JSON and missing keys fail closed distinct
  ]){
   await assert.rejects(()=>verifyAgentToken(token,{now,fetchKeys}),e=>e.status===403&&e.message.endsWith("("+stage+")")&&!e.message.includes("private detail"));
  }
+});
+
+test("legacy Workers compatibility: no unsupported redirect error mode, no redirect followed",async()=>{
+ const token=await make();
+ const calls=[];
+ await assert.rejects(()=>verifyAgentToken(token,{now,fetchKeys:async(url,init)=>{
+  calls.push(url);
+  if(init.redirect==="error")throw new TypeError("Unsupported redirect mode");
+  assert.equal(init.redirect,"manual");
+  return new Response(null,{status:302,headers:{Location:"https://untrusted.example/keys"}});
+ }}),e=>e.status===403&&e.message.endsWith("(key_service_http_302)"));
+ assert.deepEqual(calls,["https://token.actions.githubusercontent.com/.well-known/jwks"]);
 });
