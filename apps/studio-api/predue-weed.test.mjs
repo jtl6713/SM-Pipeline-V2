@@ -95,12 +95,55 @@ test("weed reason constants and ticket handoff", () => {
   assert.deepEqual([...PRE_DUE_WEED_REASONS], [
     "wrong_fb_video_stage", "wrong_yt_stage", "missing_gallery_manifest", "tiktok_handoff_typed_status",
     "stale_graph_failed", "missing_video_pointer", "approved_caption_missing",
+    "ready_to_schedule_unarmed", "ig_carousel_ap0c_scratch",
   ]);
   assert.equal(PREDUE_WEED_LIMIT, 6);
   assert.equal(PRE_DUE_TICKET_REASONS.includes("missing_gallery_manifest"), false);
   assert.equal(PRE_DUE_TICKET_REASONS.includes("wrong_fb_video_stage"), false);
   assert.equal(PRE_DUE_TICKET_REASONS.includes("missing_video_pointer"), false);
   assert.equal(PRE_DUE_TICKET_REASONS.includes("approved_caption_missing"), false);
+});
+
+test("FB Reel studio_preview_url alone flags wrong_fb_video_stage", () => {
+  const fb = classifyPreDue(baseRow({
+    platform: "Facebook",
+    platform_output_type: "Facebook Reel",
+    final_file_url: null,
+    publish_asset_url: null,
+    studio_preview_url: "https://media.chicagoshining.com/studio/previews/x.mp4",
+    fb_slideshow_status: "",
+  }), NOW);
+  assert.ok(fb.reasons.includes("wrong_fb_video_stage"));
+  assert.equal(fb.reasons.includes("missing_video_pointer"), false);
+});
+
+test("2h Ready to Schedule with media arms; AP0C no-C9 scratch flags", () => {
+  const due2h = new Date(NOW + 90 * 60 * 1000).toISOString();
+  const unarmed = classifyPreDue(baseRow({
+    scheduled_post_date: due2h,
+    studio_scheduled_at: due2h,
+    publish_status: "Ready to Schedule",
+  }), NOW);
+  assert.ok(unarmed.reasons.includes("ready_to_schedule_unarmed"));
+  assert.equal(unarmed.window, "2h");
+  const gate = preDueWeedRepairable(entry({
+    row: { publish_status: "Ready to Schedule", scheduled_post_date: due2h },
+  }), item({
+    reasons: ["ready_to_schedule_unarmed"], window: "2h", due: due2h,
+  }), NOW);
+  assert.equal(gate.ok, true);
+  assert.ok(gate.actions.includes("arm_ready_to_publish"));
+
+  const carousel = classifyPreDue(baseRow({
+    platform: "Instagram",
+    platform_output_type: "Instagram Carousel",
+    selected_assets: { selected_clips: [{ url: "https://a/1.jpg" }, { url: "https://a/2.jpg" }] },
+    render_clip_list: { clips: [{ url: "https://a/1.jpg" }, { url: "https://a/2.jpg" }] },
+    ig_carousel_error: "AP0C found no C9 final slides for this output.",
+    ig_carousel_status: "Retry Pending",
+    studio_preview_url: "https://media.chicagoshining.com/studio/previews/lettered/x/0.jpg",
+  }), NOW);
+  assert.ok(carousel.reasons.includes("ig_carousel_ap0c_scratch"));
 });
 
 test("classifyPreDue flags wrong FB/YT stage and TikTok typed handoff", () => {

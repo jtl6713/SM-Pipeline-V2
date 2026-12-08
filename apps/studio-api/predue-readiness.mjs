@@ -39,7 +39,8 @@ export function classifyPreDue(row,at){
     reasons.push("approved_caption_missing");
   if(gallery.has(row.platform_output_type)&&(!nonempty(row.selected_assets)||!nonempty(row.render_clip_list)))
     reasons.push("missing_gallery_manifest");
-  if(!gallery.has(row.platform_output_type)&&!row.final_file_url&&!row.publish_asset_url)
+  if(!gallery.has(row.platform_output_type)
+    &&!row.final_file_url&&!row.publish_asset_url&&!row.studio_preview_url)
     reasons.push("missing_video_pointer");
   const manual=String(row.manual_status||"").toLowerCase();
   if(row.platform==="TikTok"&&(manual==="required"||row.tiktok_draft_status))
@@ -57,7 +58,7 @@ export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>f
   const fields=["airtable_record_id","output_number","content_profile_id","platform","platform_output_type","review_status",
     "output_status","do_not_publish","auto_publish_enabled","test_run_id","published_at","platform_post_url","publish_status",
     "scheduled_post_date","studio_scheduled_at","publish_hold_reason","selected_assets","render_clip_list","final_file_url",
-    "publish_asset_url","output_caption","tiktok_draft_status","youtube_stage",
+    "publish_asset_url","studio_preview_url","ig_carousel_status","output_caption","tiktok_draft_status","youtube_stage",
     "dispatch_at:error_messages->>Studio_Publish_Dispatch_At",
     "attempt_count:error_messages->>Publish_Attempt_Count","manual_status:error_messages->>Manual_Completion_Status",
     "fb_slideshow_status:error_messages->>FB_Slideshow_Status",
@@ -66,6 +67,7 @@ export async function runPreDueReadiness({read,bucket,now=Date.now,healthy=()=>f
     "tiktok_email_sent_at:error_messages->>TikTok_Draft_Email_Sent_At",
     "tiktok_draft_publish_id:error_messages->>TikTok_Draft_Publish_ID",
     "publish_error_stage:error_messages->>Publish_Error_Stage",
+    "ig_carousel_error:error_messages->>IG_Carousel_Error_Message",
     "platform_post_id:error_messages->>Platform_Post_ID"];
   const query=new URLSearchParams({select:fields.join(","),review_status:"eq.Approved",output_status:"eq.Approved for Publishing",
     do_not_publish:"eq.false",auto_publish_enabled:"eq.true",test_run_id:"is.null",published_at:"is.null",

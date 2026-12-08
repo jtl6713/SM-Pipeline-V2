@@ -121,6 +121,7 @@ import {
 import { studioHealTikTokEmailedHandoffPastDue } from "./tiktok-emailed-handoff-home-heal.mjs";
 import { studioHealStaleMissingSlideshowSkip } from "./stale-missing-slideshow-heal.mjs";
 import { studioHealFbReelReadyPublic } from "./fb-reel-ready-public-heal.mjs";
+import { studioHealPastDueProactiveArm } from "./past-due-proactive-arm-heal.mjs";
 import { studioHealIgCarouselParentReadyRestore } from "./carousel-parent-ready-restore.mjs";
 import { studioHealIgCarouselAp1cImageUrl } from "./carousel-ap1c-image-url-heal.mjs";
 import {
@@ -1515,7 +1516,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1197-scoped-mix-source-4324",
+          version: "0.10.1198-past-due-predue-harden",
           scoped_mix_4324_enabled: scopedMixEnabled(env),
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
@@ -5910,6 +5911,16 @@ export default {
         console.info("FB Reel Ready-to-Render public heal", JSON.stringify(healed));
       })
       .catch((error) => console.warn("FB Reel Ready-to-Render public heal unavailable", error)));
+    // Past-due Ready to Schedule / RESCUE_SKIP container poll (6835 / 11419 class).
+    ctx.waitUntil(studioHealPastDueProactiveArm(env, { limit: 6 })
+      .then(async (healed) => {
+        if (!healed?.dirtyIds?.length) return;
+        await notifyStudioProfileSummary(env, env.AIRTABLE_OUTPUT_TABLE_ID, "PATCH", {
+          records: healed.dirtyIds.map((id) => ({ id })),
+        });
+        console.info("Past Due proactive arm heal", JSON.stringify(healed));
+      })
+      .catch((error) => console.warn("Past Due proactive arm heal unavailable", error)));
     // Existing YouTube upload-job YTS1 GET polls were stranded late behind
     // heavy maintenance. Confirm the EXACT saved job ID; never upload again.
     // Light-only, bounded and independent of the heavy YTS1 pipeline sweep.

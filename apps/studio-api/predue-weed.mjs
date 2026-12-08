@@ -9,6 +9,8 @@
  * 4) tiktok_handoff_typed_status — email + draft id without typed Delivered status → stamp
  * 5) stale_graph_failed — clear hard graph_failed scratch + Ready to Publish (no pulse)
  * 6) missing_video_pointer / approved_caption_missing — recover from bag only; else desk
+ * 7) ready_to_schedule_unarmed — 2h window + media still Ready to Schedule → Ready to Publish
+ * 8) ig_carousel_ap0c_scratch — AP0C "no C9" scratch with recoverable slides/preview → clear + Asset Prep
  */
 import { TIKTOK_EMAILED_DRAFT_STATUSES } from "./tiktok-emailed-handoff.mjs";
 import { factorySupabaseApprovalRows } from "./factory-supabase-approval.mjs";
@@ -35,6 +37,8 @@ export const PRE_DUE_WEED_REASONS = Object.freeze([
   "stale_graph_failed",
   "missing_video_pointer",
   "approved_caption_missing",
+  "ready_to_schedule_unarmed",
+  "ig_carousel_ap0c_scratch",
 ]);
 
 /** Hard Graph / FBS3 finish classes safe to clear when no live post evidence. */
@@ -141,7 +145,8 @@ export function appendPreDueWeedReasons(row, reasons) {
   if (!row || !Array.isArray(reasons)) return reasons;
   const type = String(row.platform_output_type || "");
   const platform = String(row.platform || "");
-  const media = present(row.final_file_url) || present(row.publish_asset_url);
+  const media = present(row.final_file_url) || present(row.publish_asset_url)
+    || present(row.studio_preview_url);
   const fbStatus = String(row.fb_slideshow_status || "").trim();
   const ytStage = String(row.youtube_stage || "").trim();
   const ytVideo = String(row.youtube_video_id || "").trim();
@@ -149,6 +154,9 @@ export function appendPreDueWeedReasons(row, reasons) {
   const ttEmail = String(row.tiktok_email_sent_at || "").trim();
   const ttDraft = String(row.tiktok_draft_publish_id || "").trim();
   const ttStatus = String(row.tiktok_draft_status || "").trim();
+  const publishStatus = String(row.publish_status || "").trim();
+  const igErr = String(row.ig_carousel_error || "").trim();
+  const igStatus = String(row.ig_carousel_status || "").trim();
 
   if (platform === "Facebook" && type === "Facebook Reel" && media && !FB_READY.has(fbStatus)) {
     reasons.push("wrong_fb_video_stage");
@@ -166,6 +174,16 @@ export function appendPreDueWeedReasons(row, reasons) {
     || present(ytVideo);
   if (errStage && PREDUE_GRAPH_FAILED_RE.test(errStage) && !livePost && media) {
     reasons.push("stale_graph_failed");
+  }
+  // 2h tip approaching with assets still parked Ready to Schedule (LA 6835/6839 class).
+  if (publishStatus === "Ready to Schedule" && media) {
+    reasons.push("ready_to_schedule_unarmed");
+  }
+  // AP0C "no C9" parks Retry Pending forever unless scratch is cleared before tip (NYC 10951).
+  if (platform === "Instagram" && type === "Instagram Carousel"
+      && /no C9 final slides/i.test(igErr)
+      && (media || nonempty(row.selected_assets) || ["Retry Pending", "Preparing Assets", "Ready for Asset Prep", ""].includes(igStatus))) {
+    reasons.push("ig_carousel_ap0c_scratch");
   }
   return reasons;
 }
@@ -198,11 +216,35 @@ export function preDueWeedRepairable(entry, item, nowMs = Date.now()) {
   const actions = [];
 
   if (reasons.includes("wrong_fb_video_stage")) {
-    const media = String(row.publish_asset_url || row.final_file_url || bag.FB_Slideshow_Public_URL || "").trim();
+    const media = predueRecoverableMediaUrl(row, bag)
+      || String(row.publish_asset_url || row.final_file_url || row.studio_preview_url || bag.FB_Slideshow_Public_URL || "").trim();
     if (!media) return { ok: false, reason: "fb_media_missing" };
     const status = String(bag.FB_Slideshow_Status || "").trim();
     if (FB_READY.has(status)) return { ok: false, reason: "fb_already_ready" };
     actions.push("stamp_fb_video_ready");
+  }
+  if (reasons.includes("ready_to_schedule_unarmed")) {
+    // Only arm inside the 2h tip window — earlier Ready to Schedule is intentional.
+    // Non-2h tips keep the classify reason for desk visibility without failing other arms.
+    const canArm = String(item?.window || "") === "2h"
+      && String(row.publish_status || "").trim() === "Ready to Schedule"
+      && (predueRecoverableMediaUrl(row, bag)
+        || present(row.publish_asset_url) || present(row.final_file_url)
+        || present(row.studio_preview_url) || nonempty(row.selected_assets));
+    if (canArm) actions.push("arm_ready_to_publish");
+  }
+  if (reasons.includes("ig_carousel_ap0c_scratch")) {
+    if (String(row.platform || "") === "Instagram"
+        && String(row.platform_output_type || "") === "Instagram Carousel") {
+      const igErr = String(bag.IG_Carousel_Error_Message || row.ig_carousel_error || "").trim();
+      const recoverable = nonempty(row.selected_assets)
+        || predueClipUrlsFromBag(bag).length >= 2
+        || predueCarouselSlideIds(bag).length >= 2
+        || present(row.studio_preview_url) || present(row.publish_asset_url);
+      if (/no C9 final slides/i.test(igErr) && recoverable) {
+        actions.push("clear_ap0c_no_c9_scratch");
+      }
+    }
   }
   if (reasons.includes("wrong_yt_stage")) {
     const stage = String(row.youtube_stage || bag.YouTube_Stage || "").trim();
@@ -274,16 +316,34 @@ export function buildPreDueWeedPatch(entry, item, nowMs = Date.now()) {
 
   if (actions.includes("stamp_fb_video_ready") || actions.includes("clear_stale_graph_failed")) {
     const media = predueRecoverableMediaUrl(row, bag)
-      || String(row.publish_asset_url || row.final_file_url || bag.FB_Slideshow_Public_URL || "").trim();
+      || String(row.publish_asset_url || row.final_file_url || row.studio_preview_url || bag.FB_Slideshow_Public_URL || "").trim();
     if (String(row.platform || "") === "Facebook" || actions.includes("stamp_fb_video_ready")) {
       nextBag.FB_Slideshow_Status = "Video Ready";
       if (media) nextBag.FB_Slideshow_Public_URL = media;
+      if (media && !body.publish_asset_url) body.publish_asset_url = media;
     }
     nextBag.Publish_Error_Stage = "";
     nextBag.Publish_Error_Message = "";
     nextBag.FB_Slideshow_Last_Error = "";
     body.publish_status = "Ready to Publish";
     body.publish_retry_eligible = true;
+  }
+  if (actions.includes("arm_ready_to_publish")) {
+    body.publish_status = "Ready to Publish";
+    body.publish_retry_eligible = true;
+    nextBag.Studio_Publish_Dispatch_Note = "predue-weed: arm Ready to Publish (2h)";
+  }
+  if (actions.includes("clear_ap0c_no_c9_scratch")) {
+    nextBag.IG_Carousel_Error_Stage = "";
+    nextBag.IG_Carousel_Error_Message = "";
+    nextBag.IG_Carousel_Next_Retry_At = null;
+    body.ig_carousel_status = "Ready for Asset Prep";
+    nextBag.IG_Carousel_Status = "Ready for Asset Prep";
+    body.publish_status = "Ready to Publish";
+    body.publish_retry_eligible = true;
+    nextBag.Publish_Retry_Eligible = true;
+    nextBag.Publish_Next_Retry_At = null;
+    nextBag.Studio_Publish_Dispatch_Note = "predue-weed: clear AP0C no-C9 scratch";
   }
   if (actions.includes("clear_yt_wrong_stage")) {
     body.youtube_stage = null;

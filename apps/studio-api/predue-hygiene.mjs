@@ -35,11 +35,16 @@ function bagOf(row) {
 
 /** Recoverable public media URL from bag when columns are blank. */
 export function predueRecoverableMediaUrl(row = {}, bag = {}) {
-  const fromRow = String(row.publish_asset_url || row.final_file_url || "").trim();
+  const fromRow = String(
+    row.publish_asset_url
+    || row.final_file_url
+    || row.studio_preview_url
+    || "",
+  ).trim();
   if (fromRow) return fromRow;
   for (const key of [
     "Publish_Asset_URL", "Final_File_URL", "FB_Slideshow_Public_URL",
-    "Public_MP4_URL", "Staged_Public_MP4_URL",
+    "Studio_Preview_URL", "Public_MP4_URL", "Staged_Public_MP4_URL",
   ]) {
     const v = String(bag[key] || "").trim();
     if (/^https?:\/\//i.test(v)) return v;

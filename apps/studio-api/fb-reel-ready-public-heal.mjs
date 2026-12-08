@@ -102,7 +102,7 @@ export async function studioHealFbReelReadyPublic(env, options = {}) {
     "airtable_record_id", "output_number", "platform", "platform_output_type",
     "review_status", "output_status", "publish_status", "do_not_publish", "test_run_id",
     "published_at", "platform_post_url", "scheduled_post_date", "publish_asset_url",
-    "final_file_url", "error_messages",
+    "final_file_url", "studio_preview_url", "error_messages",
   ].join(",");
   const rows = await supabaseRest(env,
     "platform_outputs?platform=eq.Facebook&platform_output_type=eq.Facebook%20Reel"

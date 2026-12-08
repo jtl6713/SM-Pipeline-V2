@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  pastDueReadyToScheduleArmCandidate,
+  pastDueIgReelContainerPollCandidate,
+  pastDueProactiveArmPatch,
+  studioHealPastDueProactiveArm,
+  PAST_DUE_PROACTIVE_ARM_RECEIPT,
+} from "./past-due-proactive-arm-heal.mjs";
+
+const NOW = Date.parse("2026-12-08T02:00:00.000Z");
+const URL = "https://media.chicagoshining.com/studio/previews/rec0oZrahg6RoTtP3/jobs/job.mp4";
+
+function row(overrides = {}) {
+  return {
+    airtable_record_id: "rec0oZrahg6RoTtP3",
+    output_number: 6835,
+    platform: "Instagram",
+    platform_output_type: "Instagram Reel",
+    review_status: "Approved",
+    output_status: "Approved for Publishing",
+    publish_status: "Ready to Schedule",
+    do_not_publish: false,
+    test_run_id: null,
+    published_at: null,
+    platform_post_url: null,
+    scheduled_post_date: "2026-12-08T00:29:39.000Z",
+    publish_asset_url: URL,
+    studio_preview_url: URL,
+    final_file_url: URL,
+    error_messages: {},
+    ...overrides,
+  };
+}
+
+test("Ready to Schedule past due with CDN arms Ready to Publish", () => {
+  assert.equal(pastDueReadyToScheduleArmCandidate(row(), NOW), true);
+  const patch = pastDueProactiveArmPatch(row(), NOW);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.ok(patch.body.error_messages[PAST_DUE_PROACTIVE_ARM_RECEIPT]);
+});
+
+test("FB Reel Ready to Schedule also stamps Video Ready from preview", () => {
+  const patch = pastDueProactiveArmPatch(row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Reel",
+    publish_asset_url: null,
+    final_file_url: null,
+    studio_preview_url: URL,
+  }), NOW);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.error_messages.FB_Slideshow_Status, "Video Ready");
+  assert.equal(patch.body.error_messages.FB_Slideshow_Public_URL, URL);
+});
+
+test("RESCUE_SKIP container_in_progress with media id clears for poll", () => {
+  const r = row({
+    publish_status: "Publishing",
+    error_messages: {
+      Publish_Error_Stage: "RESCUE_SKIP",
+      Publish_Error_Message: "skipped: container_in_progress",
+      Platform_Media_ID: "17914261023575604",
+    },
+  });
+  assert.equal(pastDueIgReelContainerPollCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_REEL_CONTAINER_POLL");
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "");
+  assert.equal(patch.body.publish_status, "Publishing");
+});
+
+test("RESCUE_SKIP without media id is not healed here", () => {
+  assert.equal(pastDueIgReelContainerPollCandidate(row({
+    publish_status: "Publishing",
+    error_messages: {
+      Publish_Error_Stage: "RESCUE_SKIP",
+      Publish_Error_Message: "skipped: container_in_progress",
+    },
+  }), NOW), false);
+});
+
+test("studio heal no-ops without Supabase", async () => {
+  assert.deepEqual(await studioHealPastDueProactiveArm({}), { healed: [], dirtyIds: [] });
+});

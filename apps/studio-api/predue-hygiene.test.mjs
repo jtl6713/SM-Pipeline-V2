@@ -67,6 +67,8 @@ function entry(overrides = {}) {
 test("bag recovery helpers", () => {
   assert.equal(predueRecoverableMediaUrl({}, { Final_File_URL: "https://cdn.example/a.mp4" }),
     "https://cdn.example/a.mp4");
+  assert.equal(predueRecoverableMediaUrl({ studio_preview_url: "https://media.chicagoshining.com/p.mp4" }, {}),
+    "https://media.chicagoshining.com/p.mp4");
   assert.equal(predueRecoverableCaption({}, { Approved_Caption: "hello city" }), "hello city");
   assert.equal(predueRecoverableCaption({ output_caption: "x" }, { Caption: "y" }), "x");
 });

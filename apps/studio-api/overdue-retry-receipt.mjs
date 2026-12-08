@@ -16,6 +16,11 @@ export function overdueSkipReceiptFields({ note, retryEligible, retryAt, errorSt
   if (/graph_container_rate_limited/i.test(message)) {
     return {};
   }
+  // Live Meta container still processing must stay pollable. RESCUE_SKIP hid
+  // Chicago/LA Reels (11419/11458/11476) with Platform_Media_ID present.
+  if (/container_in_progress/i.test(message)) {
+    return {};
+  }
   if (!/skipped:/i.test(message) || /RATE_LIMIT|FACEBOOK_STORY_RATE_LIMIT_368/i.test(stage)
       || /^FBS[34](?:_|$)/i.test(stage)) {
     return {};

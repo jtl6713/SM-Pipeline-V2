@@ -27,6 +27,12 @@ When Joseph (or Home) alerts that tips are in **Approved · Past Due**, do **not
 | `ig_carousel_parent_2207032` | Parent ERROR `2207032` after children FINISHED | Fresh children via ap0c (clear child ids), then ap1c→ap5c |
 | `ig_reel_rescue_skip_in_progress` | IG Reel Publishing, `RESCUE_SKIP` / `container_in_progress` | Poll/finish container; do not leave RESCUE_SKIP as terminal |
 | `calendar_mae_armed_still_blocked` | MAE receipt present, still due, same publish blocker | Fix the underlying publish shape; MAE alone is not prevention |
+| `ready_to_schedule_unarmed` | Due/2h tip, assets present, still `Ready to Schedule` | Predue weed `arm_ready_to_publish`; past-due `studioHealPastDueProactiveArm` |
+| `ig_carousel_ap0c_scratch` | AP0C `no C9 final slides` with recoverable slides/preview | Predue weed clear → Ready for Asset Prep (no pulse from weed) |
+
+## Pre-schedule proactive (predue)
+
+When Joseph alerts Past Due, also check whether **predue weed / overdue receipts** should have prevented the tip. Prefer extending `predue-weed.mjs` / `predue-hygiene.mjs` / `overdue-retry-receipt.mjs` so the next tip never lands — not only past-due light heals.
 
 ## Desk ticket body
 

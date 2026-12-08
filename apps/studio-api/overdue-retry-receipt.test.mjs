@@ -16,6 +16,14 @@ test("rate-limited status is not overwritten by ordinary skip receipt", () => {
     note: "skipped: graph_container_rate_limited", errorStage: "", nowMs,
   }), {}, "IG Story Graph GET throttle must not become RESCUE_SKIP");
 });
+test("container_in_progress stays pollable (no RESCUE_SKIP stamp)", () => {
+  assert.deepEqual(overdueSkipReceiptFields({
+    note: "skipped: container_in_progress", errorStage: "", nowMs,
+  }), {});
+  assert.deepEqual(overdueSkipReceiptFields({
+    note: "overdue-rescue: skipped: container_in_progress", retryEligible: true, nowMs,
+  }), {});
+});
 test("preserve longer platform cooldown", () => {
   const retryAt="2026-11-21T07:00:00Z";
   const patch=overdueSkipReceiptFields({note:"skipped: graph_failed",retryEligible:true,retryAt,nowMs});
