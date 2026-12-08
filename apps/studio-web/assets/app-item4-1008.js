@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1170-idea-photo-requirements";
+  const BUILD_ID = "item4-0.6.1172-idea-mixed-media-progress";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -3935,6 +3935,7 @@
     const savedPhotoCandidate = automaticSelectedVoCandidate({...idea, photo_wait_status: "Not Needed"});
     if (savedPhotoCandidate && contentType === "Vertical Short Video" && vo !== "No"
         && ["", "Not Needed", "Waiting", "Ready"].includes(wait)) {
+      if (idea.library_asset_ids?.some(id=>idea.library_asset_kinds?.[id]==="clip")) return deny("Your clips are saved. Use a clip-capable Production workflow; this automatic narrated-photo route accepts stills only.");
       if (ids.length < 2 || ids.length > 10) return deny("Save 2–10 assigned photos before preparing a narrated video.");
       return {route:"selected-vo", ids, releasePhotoWait:wait === "Waiting" || wait === "Ready"};
     }
@@ -3967,6 +3968,8 @@
   function automaticSelectedVoIds(idea) {
     const ids = idea?.library_asset_ids;
     if (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !/^rec[A-Za-z0-9]{14}$/.test(id)) || new Set(ids).size !== ids.length) return [];
+    // Mixed media stays saved; the dedicated selected-still VO route cannot consume clips.
+    if (idea?.library_asset_kinds && ids.some(id=>idea.library_asset_kinds[id]!=="photo")) return [];
     return ids.slice();
   }
   function selectedVoQueueDescription(idea, now = Date.now()) {
@@ -4060,6 +4063,8 @@
           ? idea.selected_vo_pending.reason === "service_recovery_exhausted"
             ? selectedVoQueueDescription(idea)+". Your selection and saved preparation are retained. Technical recovery is needed; changing your photos is not required."
             : "The queued request needs review. "+selectedVoQueueDescription(idea)+". Verify the selected photos and click Create VO timeline to try again."
+          : idea?.library_asset_ids?.some(id=>idea.library_asset_kinds?.[id]==="clip")
+          ? "Your clips are saved. Use a clip-capable Production workflow; Create VO timeline accepts stills only."
           : count >= 2 && count <= 10
           ? `${count} assigned photos are saved. Select Create VO timeline to prepare a narrated video automatically for Approval Factory. No Production editor or publishing approval is required here.`
           : "Save 2–10 eligible assigned photos, then select Create VO timeline. Automatic Production stops at Approval Factory.";
@@ -18991,14 +18996,21 @@ function timedScriptAssetLabel(asset, index) {
     return exact ? {min:exact,max:exact,exact:true} : null;
   }
   function ideaPhotoProgressText(idea) {
-    const count=Array.isArray(idea?.library_asset_ids) ? new Set(idea.library_asset_ids.filter(id=>typeof id==="string"&&id.trim()).map(id=>id.trim())).size : 0;
+    const ids=Array.isArray(idea?.library_asset_ids) ? [...new Set(idea.library_asset_ids.filter(id=>typeof id==="string"&&id.trim()).map(id=>id.trim()))] : [];
+    const kinds=idea?.library_asset_kinds || {};
+    const count=ids.filter(id=>kinds[id]==="photo").length;
+    const clips=ids.filter(id=>kinds[id]==="clip").length;
+    const other=ids.filter(id=>kinds[id]==="other").length;
+    const unknown=ids.length-count-clips-other;
     const target=ideaPhotoRequirement(idea);
     const assigned=count+" assigned photo"+(count===1?"":"s");
-    if (!target) return assigned + " · minimum not set";
-    const requirement=target.exact ? target.min+" required" : "minimum "+target.min+" (target "+target.min+"–"+target.max+")";
-    const remaining=Math.max(0,target.min-count);
-    const progress=remaining ? remaining+" more needed" : count>target.max ? "above configured target" : "minimum count met";
-    return assigned+" / "+requirement+" · "+progress;
+    const requirement=target ? (target.exact ? target.min+" required" : "minimum "+target.min+" (target "+target.min+"–"+target.max+")") : "minimum not set";
+    const remaining=target ? Math.max(0,target.min-count) : 0;
+    const progress=unknown ? "photo count unverified" : target ? (remaining ? remaining+" more needed" : count>target.max ? "above configured target" : "minimum count met") : "";
+    return assigned+(target?" / ":" · ")+requirement+(progress?" · "+progress:"")+
+      (clips?" · "+clips+" clip"+(clips===1?"":"s"):"")+
+      (other?" · "+other+" other media":"")+
+      (unknown?" · "+unknown+" unverified asset"+(unknown===1?"":"s"):"");
   }
   function ideaInlineWatchHtml(idea) {
     const assigned = `<div class="subtle">${escapeHtml(ideaPhotoProgressText(idea))}</div>`;
