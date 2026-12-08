@@ -1036,3 +1036,71 @@ def test_idle_probe_never_runs_open_or_read_only_or_occupied(isolated_governor, 
     g.enqueue("recActive")
     assert g.claim_next()
     assert not g.run_idle_database_probe()
+
+
+def test_corrected_story_admission_is_atomic_and_once_per_logical_job(isolated_governor):
+    g = isolated_governor
+    g.enqueue("recStory")
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=8 WHERE request_id='recStory'")
+    assert g.producer_queue_state("recStory") == "paused"
+    assert not g.enqueue("recStory")
+    assert g.producer_queue_state("recStory") == "paused"
+    assert g.rearm_parked_story_job("recStory","spj-a") == "rearmed"
+    claim = g.claim_next()
+    assert claim and claim[0] == "recStory" and g.claimed_resume_requested(*claim)
+    assert g.rearm_parked_story_job("recStory","spj-a") == "not_parked"
+    assert g.job_valid(*claim)
+    g.finish_job(*claim,requeue=True)
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused',consecutive_yields=8 WHERE request_id='recStory'")
+    assert g.rearm_parked_story_job("recStory","spj-a") == "story_recovery_budget_exhausted"
+    assert g.producer_queue_state("recStory") == "paused"
+    with g._connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM producer_story_recovery_admissions").fetchone()[0] == 1
+
+
+def test_corrected_story_admission_respects_outage_and_read_only(isolated_governor, monkeypatch):
+    g = isolated_governor
+    g.enqueue("recStory")
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused' WHERE request_id='recStory'")
+    monkeypatch.setenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY","true")
+    assert g.rearm_parked_story_job("recStory","spj-a") == "recovery_admission_unavailable"
+    monkeypatch.delenv("PIPELINE_RUNNER_RECOVERY_READ_ONLY")
+    g.trip_database_circuit(cooldown_seconds=30)
+    assert g.rearm_parked_story_job("recStory","spj-a") == "recovery_admission_unavailable"
+    assert g.producer_queue_state("recStory") == "paused"
+    with g._connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM producer_story_recovery_admissions").fetchone()[0] == 0
+
+
+def test_ordinary_watchdog_pulse_reconciles_parked_story_or_reports_block(isolated_governor, monkeypatch):
+    from studio_produce import processor
+    g = isolated_governor
+    class ReadOnlyClient:
+        def update_record(self,*args,**kwargs):
+            raise AssertionError("pre-admission canonical write")
+    request = {"id":"recStory","fields":{"Request_Status":"Promoted"}}
+    job = {"job_id":"spj-a","step":"render","updated_at":"2026-01-01T00:00:00Z"}
+    monkeypatch.setattr(processor,"AirtableClient",ReadOnlyClient)
+    monkeypatch.setattr(processor,"load_request",lambda *_:request)
+    monkeypatch.setattr(processor,"read_job",lambda *_:job)
+    monkeypatch.setattr(processor,"load_parent",lambda *_:{"id":"recParent"})
+    monkeypatch.setattr(processor,"load_outputs",lambda *_:[])
+    monkeypatch.setattr(g,"ensure_dispatcher",lambda *_:None)
+    g.enqueue("recStory")
+    with g._connect() as db:
+        db.execute("UPDATE producer_jobs SET state='paused' WHERE request_id='recStory'")
+    rejected = processor.start_job("recStory")
+    assert not rejected["accepted"] and not rejected["queued"]
+    assert rejected["reason"] == "producer_parked_requires_reconciliation"
+    monkeypatch.setattr(processor,"corrected_story_job_candidate",lambda *_:True)
+    job["paused"] = True
+    assert not processor.start_job("recStory")["accepted"]
+    del job["paused"]
+    result = processor.start_job("recStory")
+    assert result["accepted"] and result["queued"] and not result["already_running"]
+    assert result["recovery"] == "corrected_story_rearmed"
+    claim = g.claim_next()
+    assert claim and g.claimed_resume_requested(*claim)
