@@ -3829,6 +3829,7 @@
     // The gallery is a first-class, always-visible part of Manage (not photo-wait-only).
     wrap.hidden = false;
     if (heading) heading.textContent = `Assigned assets (${items.length})`;
+    if (heading && (ideaPhotoRequirement(idea) || idea?.candidate_media_requires_new === true || idea?.candidate_photo_watch_eligible === true)) heading.textContent += " · " + ideaPhotoProgressText(idea);
     if (hint) hint.textContent = items.length
       ? "These photos and clips are already linked to this idea or its Production draft. Open Production to add, remove, or reorder them before approval."
       : (ideaAssignedMediaLoading
@@ -18967,12 +18968,43 @@ function timedScriptAssetLabel(asset, index) {
     return idea?.selected_vo_pending?.status !== "queued" && candidateMediaUiAllowed(idea) && idea?.candidate_photo_watch_eligible === true &&
       Array.isArray(idea.content_profile_links) && idea.content_profile_links.length === 1;
   }
+  // The acquisition brief is authoritative; production slide settings are
+  // a separate fallback for explicitly configured photo-based Ideas.
+  // Missing targets are unknown, not zero or the drawer's default value.
+  function ideaPhotoRequirement(idea) {
+    const positive = raw => {
+      const n = typeof raw === "number" || (typeof raw === "string" && /^\\d+$/.test(raw.trim())) ? Number(raw) : NaN;
+      return Number.isSafeInteger(n) && n > 0 ? n : null;
+    };
+    const explicit = positive(idea?.required_new_image_count);
+    if (explicit) return {min:explicit,max:explicit,exact:true};
+    if (idea?.candidate_media_requires_new === true) return null;
+    const type = String(idea?.content_type || "").trim();
+    if (!["Carousel","Photo Set","Feed Post"].includes(type) &&
+        !["Waiting","Ready"].includes(String(idea?.photo_wait_status || "")) &&
+        idea?.candidate_photo_watch_eligible !== true) return null;
+    if (idea?.carousel_slide_count_mode === "Target range") {
+      const min=positive(idea.carousel_slide_count_min),max=positive(idea.carousel_slide_count_max);
+      return min && max && max>=min ? {min,max,exact:false} : null;
+    }
+    const exact=positive(idea?.carousel_slide_count);
+    return exact ? {min:exact,max:exact,exact:true} : null;
+  }
+  function ideaPhotoProgressText(idea) {
+    const count=Array.isArray(idea?.library_asset_ids) ? new Set(idea.library_asset_ids.filter(id=>typeof id==="string"&&id.trim()).map(id=>id.trim())).size : 0;
+    const target=ideaPhotoRequirement(idea);
+    const assigned=count+" assigned photo"+(count===1?"":"s");
+    if (!target) return assigned + " · minimum not set";
+    const requirement=target.exact ? target.min+" required" : "minimum "+target.min+" (target "+target.min+"–"+target.max+")";
+    const remaining=Math.max(0,target.min-count);
+    const progress=remaining ? remaining+" more needed" : count>target.max ? "above configured target" : "minimum count met";
+    return assigned+" / "+requirement+" · "+progress;
+  }
   function ideaInlineWatchHtml(idea) {
-    const count = Array.isArray(idea?.library_asset_ids) ? new Set(idea.library_asset_ids.filter(id=>typeof id==="string"&&id.trim())).size : 0;
-    const assigned = `<div class="subtle">${count} assigned photo${count === 1 ? "" : "s"}</div>`;
+    const assigned = `<div class="subtle">${escapeHtml(ideaPhotoProgressText(idea))}</div>`;
     if (idea?.selected_vo_pending?.status === "queued")
       return `<div class="idea-inline-watch">${assigned}<div class="subtle">Photo listening suspended</div></div>`;
-    if (!ideaInlineWatchAllowed(idea)) return candidateMediaUiAllowed(idea) ? assigned : "";
+    if (!ideaInlineWatchAllowed(idea)) return candidateMediaUiAllowed(idea) || ideaPhotoRequirement(idea) ? assigned : "";
     const enabled = idea.candidate_media_watch?.enabled === true;
     const busy = ideaRowWatchInFlight.has(idea.id);
     const watch=idea.candidate_media_watch||{};
