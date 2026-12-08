@@ -18973,7 +18973,7 @@ function timedScriptAssetLabel(asset, index) {
   // Missing targets are unknown, not zero or the drawer's default value.
   function ideaPhotoRequirement(idea) {
     const positive = raw => {
-      const n = typeof raw === "number" || (typeof raw === "string" && /^\\d+$/.test(raw.trim())) ? Number(raw) : NaN;
+      const n = typeof raw === "number" || (typeof raw === "string" && /^\d+$/.test(raw.trim())) ? Number(raw) : NaN;
       return Number.isSafeInteger(n) && n > 0 ? n : null;
     };
     const explicit = positive(idea?.required_new_image_count);
