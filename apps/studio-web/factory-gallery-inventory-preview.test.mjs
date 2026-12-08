@@ -83,7 +83,7 @@ test("selected slide instructions are actually included in existing saved Factor
  assert.match(body,/\.factory-gallery-slide-instruction/);
  assert.match(body,/Selected photo corrections/);
  assert.match(body,/const notes=\[freeformNotes,photoNotes\]/);
- assert.match(body,/mutateDesk\(\{ \.\.\.pending\.payload, note: notes \}\)/);
+ assert.match(body,/mutateDesk\(\{ \.\.\.pending\.payload, note: notes,\s*\.\.\.\(trackingRevisionId \? \{producer_revision_id:trackingRevisionId\} : \{\}\) \}\)/);
  assert.match(body,/notes\.length\s*>\s*3000/);
 });
 

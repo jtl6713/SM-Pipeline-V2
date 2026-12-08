@@ -1,0 +1,159 @@
+name: Issue 4324 scoped mix live read-only acceptance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4324-factory-profile-acceptance.yml'
+      - '.github/scripts/verify-4324-bridge*.mjs'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/issue4324-factory-profile-acceptance.yml'
+      - '.github/scripts/verify-4324-bridge*.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue4324-factory-profile-acceptance
+  cancel-in-progress: false
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          node --check .github/scripts/verify-4324-bridge.mjs
+          node --test .github/scripts/verify-4324-bridge.test.mjs
+  live:
+    if: github.repository == 'jtl6713/SM-Pipeline-V2' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      VERIFY_BRIDGE: studio-4324-verify-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify exact activated release receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/commits/3ef3ae6e3c991f8ebf9ae64e6284f6d608c2ebe3/status" --jq '.statuses' > /tmp/4324-release-status.json
+          jq -e 'map(select(.context=="production/studio-api-worker")) | .[0].state=="success"' /tmp/4324-release-status.json >/dev/null
+      - name: Install and verify required media decoders
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffprobe -version >/dev/null
+          ffmpeg -version >/dev/null
+          echo '4324_MEDIA_DECODERS_READY=PASS'
+      - name: Create isolated temporary verification service
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          TOKEN=$(python -c 'import secrets;print(secrets.token_urlsafe(32))')
+          echo "::add-mask::$TOKEN"
+          mkdir -p /tmp/4324
+          python - "$TOKEN" <<'PY'
+          from pathlib import Path
+          import sys
+          s=Path('.github/scripts/verify-4324-bridge.mjs').read_text()
+          assert s.count('__VERIFY_TOKEN__')==1
+          Path('/tmp/4324/worker.mjs').write_text(s.replace('__VERIFY_TOKEN__',sys.argv[1]))
+          PY
+          node --check /tmp/4324/worker.mjs
+          jq -n '{main_module:"worker.mjs",compatibility_date:"2026-08-02",bindings:[{type:"service",name:"STUDIO_API",service:"chicagoshining-studio-api"}]}' >/tmp/4324/metadata.json
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          auth="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          code=$(curl -sS -X PUT "$api/workers/scripts/$VERIFY_BRIDGE/content" -H "$auth" -o /tmp/4324/upload.json -w '%{http_code}' -F 'metadata=@/tmp/4324/metadata.json;type=application/json' -F 'worker.mjs=@/tmp/4324/worker.mjs;type=application/javascript+module;filename=worker.mjs')
+          test "$code" -ge 200 -a "$code" -lt 300
+          jq -e '.success==true' /tmp/4324/upload.json >/dev/null
+          curl -fsS -X POST "$api/workers/scripts/$VERIFY_BRIDGE/subdomain" -H "$auth" -H 'Content-Type: application/json' --data '{"enabled":true,"previews_enabled":false}' >/tmp/4324/enabled.json
+          jq -e '.success==true and .result.enabled==true' /tmp/4324/enabled.json >/dev/null
+          curl -fsS "$api/workers/subdomain" -H "$auth" >/tmp/4324/account.json
+          sub=$(jq -er '.result.subdomain' /tmp/4324/account.json)
+          printf 'https://%s.%s.workers.dev/%s' "$VERIFY_BRIDGE" "$sub" "$TOKEN" >/tmp/4324/base
+      - name: Exact authenticated read-only acceptance and media decode
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(cat /tmp/4324/base)
+          for attempt in $(seq 1 35); do
+            code=$(curl -sS --max-time 30 -o /tmp/4324/session.json -w '%{http_code}' "$base/session" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/4324/session.json >/dev/null 2>&1; then break; fi
+            sleep 3
+          done
+          jq -e '.ok==true' /tmp/4324/session.json >/dev/null
+          echo '4324_AUTHENTICATED_SERVICE_BINDING=PASS'
+          failures=0
+          for route in health profiles desk creative/recdDD9VgzDof19in creative/recpjAap34M98u1yS creative/recmptuCF4Ag2ufAy creative/recLsIWmTB2oKGlNA; do
+            code=$(curl -sS --max-time 90 --max-filesize 300000 -o /tmp/4324/result.json -w '%{http_code}' "$base/$route" || true)
+            echo "4324_READ route=$route http=$code"
+            if [[ "$code" == 200 ]]; then
+              jq -c . /tmp/4324/result.json
+              if ! jq -e '.ok==true' /tmp/4324/result.json >/dev/null; then failures=$((failures+1)); fi
+            else
+              failures=$((failures+1))
+            fi
+          done
+          command -v ffprobe >/dev/null || { echo '4324_MEDIA_DECODER_UNAVAILABLE=ffprobe'; exit 1; }
+          command -v ffmpeg >/dev/null || { echo '4324_MEDIA_DECODER_UNAVAILABLE=ffmpeg'; exit 1; }
+          for pair in 11446:recdDD9VgzDof19in 11448:rec7xXtqyjJ8ddQRK 11449:recYaseDkL30yXabD 11461:recpjAap34M98u1yS 11441:recmptuCF4Ag2ufAy 11405:recLsIWmTB2oKGlNA; do
+            n=${pair%%:*}; id=${pair#*:}
+            url="$base/preview/$id"
+            code=$(curl -sS --max-time 45 --max-filesize 1024 -H 'Range: bytes=0-0' -o /tmp/4324/range -D /tmp/4324/headers -w '%{http_code}' "$url" || true)
+            range=$(grep -i '^content-range:' /tmp/4324/headers | tail -1 | tr -d '\r' || true)
+            if [[ "$code" != 206 || "$range" != *"bytes 0-0/"* || $(wc -c </tmp/4324/range) != 1 ]]; then
+              echo "4324_PLAYBACK output=$n range=FAIL http=$code"; failures=$((failures+1)); continue
+            fi
+            # Exact canonical Supabase media receipt snapshot for the six acceptance outputs.
+            case "$n" in
+              11405) expected_bytes=12249114; expected_sha=f74aaa356fc473cf9a4306b318b23134a841c47ada1caac92fb270e16d22fad2 ;;
+              11441) expected_bytes=8811880; expected_sha=d659ef5974e02a0931506eac627e77336da064b150ae74c101fd15c60a4f9211 ;;
+              11446|11448|11449) expected_bytes=10985668; expected_sha=d655806033ef10ad8ccfb9fd9f35f6b9a948ef90744f900f1e9f2194226d0153 ;;
+              11461) expected_bytes=12653560; expected_sha=df2ba9a39943506d71f204dda8fcfede52e5e5218b3ac7eaf32d10fbe658e938 ;;
+              *) echo "4324_PLAYBACK output=$n missing_receipt=FAIL"; failures=$((failures+1)); continue ;;
+            esac
+            rm -f /tmp/4324/video.mp4
+            if ! code=$(curl -sS --max-time 90 --max-filesize 50000000 -o /tmp/4324/video.mp4 -w '%{http_code}' "$url"); then
+              echo "4324_PLAYBACK output=$n download=FAIL"; failures=$((failures+1)); continue
+            fi
+            if [[ "$code" != 200 || ! -s /tmp/4324/video.mp4 ]]; then
+              echo "4324_PLAYBACK output=$n download=FAIL http=$code"; failures=$((failures+1)); continue
+            fi
+            bytes=$(wc -c </tmp/4324/video.mp4)
+            actual_sha=$(sha256sum /tmp/4324/video.mp4 | awk '{print $1}')
+            if [[ "$bytes" -ne "$expected_bytes" || "$actual_sha" != "$expected_sha" ]]; then
+              echo "4324_PLAYBACK output=$n receipt=FAIL bytes=$bytes"; failures=$((failures+1)); continue
+            fi
+            if ! ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of json /tmp/4324/video.mp4 >/tmp/4324/probe.json || ! jq -e '.streams | (length==1 and .[0].width>0 and .[0].height>0)' /tmp/4324/probe.json >/dev/null; then
+              echo "4324_PLAYBACK output=$n receipt=PASS probe=FAIL"; failures=$((failures+1)); continue
+            fi
+            if ! ffmpeg -v error -xerror -i /tmp/4324/video.mp4 -map 0:v:0 -map '0:a?' -f null - >/dev/null 2>&1; then
+              echo "4324_PLAYBACK output=$n receipt=PASS decode=FAIL"; failures=$((failures+1))
+            else
+              echo "4324_PLAYBACK output=$n range=PASS receipt=PASS decode=PASS"
+            fi
+            rm -f /tmp/4324/video.mp4
+          done
+          echo "4324_ACCEPTANCE_FAILURES=$failures"
+          test "$failures" -eq 0
+      - name: Delete only this run's verification service
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN" && test -n "$CLOUDFLARE_ACCOUNT_ID"
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          code=$(curl -sS -X DELETE "$api/workers/scripts/$VERIFY_BRIDGE" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o /tmp/4324-delete.json -w '%{http_code}')
+          if [[ "$code" == 404 ]]; then exit 0; fi
+          test "$code" -ge 200 -a "$code" -lt 300
+          jq -e '.success==true' /tmp/4324-delete.json >/dev/null
+          echo '4324_TEMPORARY_VERIFICATION_SERVICE_DELETED'

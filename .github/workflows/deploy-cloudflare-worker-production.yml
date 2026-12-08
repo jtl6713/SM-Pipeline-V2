@@ -55,7 +55,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 55
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -73,6 +73,43 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      - name: Require verified initial scoped mix release before activation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest=deploy/factory-scoped-mix-4324.json
+          test -f "$manifest" || exit 0
+          jq -e '.schema=="factory-scoped-mix-rollout-v1" and (.enabled|type=="boolean") and .initial_release=="dc30cf156c1bf037a3c391110fcaf30662490b21" and .fresh_human_review_required==true' "$manifest" >/dev/null
+          enabled=$(jq -r .enabled "$manifest")
+          grep -Fxq "export const SCOPED_MIX_4324_RELEASE_ENABLED = $enabled;" apps/studio-api/factory-scoped-mix-4324.mjs
+          if [[ "$enabled" != true ]]; then exit 0; fi
+          prior=$(jq -r .initial_release "$manifest")
+          # Activation must never leapfrog the initial protected deployment.
+          gh api "repos/$GITHUB_REPOSITORY/commits/$prior/status" --jq '.statuses' > /tmp/4324-initial-statuses.json
+          for context in production/pipeline-runner production/studio-api-worker production/studio-pages; do
+            jq -e --arg context "$context" 'map(select(.context==$context)) | .[0].state=="success"' /tmp/4324-initial-statuses.json >/dev/null
+          done
+          echo "scoped_mix_initial_release_verified=$prior"
+      - name: Require exact verified scoped mix Runner before Worker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -Fq 'version: "0.10.1195-factory-revision-4324"' apps/studio-api/worker.js; then exit 0; fi
+          for attempt in $(seq 1 100); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" --jq '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "pending"')
+            if [[ "$state" == "success" ]]; then
+              echo "scoped_mix_runner_verified=$GITHUB_SHA"
+              exit 0
+            fi
+            if [[ "$state" == "failure" || "$state" == "error" ]]; then exit 1; fi
+            sleep 20
+          done
+          echo "Exact Runner deployment not verified; refusing Worker deployment." >&2
+          exit 1
       - name: Fail closed unless active runner exposes shared Worker admission broker
         shell: bash
         run: |
@@ -395,6 +432,9 @@ jobs:
           print('existing_idea_mode_source_release='+str(idea_mode_release).lower()+'; no new binding')
           active_vars.update(factory_vars)
           active_vars.update(visual_vars)
+          # #4324 source release is validated above; preserve existing bindings
+          # exactly. Cloudflare 10055 prevents adding another plaintext binding.
+          print('scoped_mix_source_release_no_new_binding')
           qa=json.loads(Path('deploy/quality-native-rebuild-canary.json').read_text())
           if type(qa.get('enabled')) is not bool or type(qa.get('request_revision')) is not int or qa['request_revision'] not in (1,2,3,4,5) or qa!={'schema':'quality-native-manual-canary-v1','enabled':qa['enabled'],'record_id':'rec8I104V9gQmiOxf','output_number':10857,'human_approval_required':True,'request_revision':qa['request_revision']}:
               raise SystemExit('Unknown quality canary manifest')
@@ -667,6 +707,8 @@ jobs:
           for name in ('QUALITY_NATIVE_MEDIA_REBUILD_ENABLED','QUALITY_NATIVE_MEDIA_REBUILD_MANUAL_RECORD_ID'):
               if after_plain.get(name)!=prior_plain.get(name):
                   raise SystemExit('Unexpected canary runtime binding change: '+name)
+          if after_plain.get('STUDIO_SCOPED_MIX_4324_ENABLED')!=prior_plain.get('STUDIO_SCOPED_MIX_4324_ENABLED'):
+              raise SystemExit('Unexpected scoped mix environment binding change')
           expected.update(historical_mae_manifest_values(json.loads(Path('deploy/historical-mae-3096.json').read_text())))
           validate_mae_profile_wave_release(json.loads(Path('deploy/mae-profile-wave-3159.json').read_text()),Path('apps/studio-api/overdue-mae-recovery.mjs').read_text())
           if 'STUDIO_3159_MAE_PROFILE_WAVE_ENABLED' in after_plain:

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { evaluateReviewPackage } from "./review-package-readiness.mjs";
+import { scopedMixPending } from "./factory-scoped-mix-4324.mjs";
 
 const first = readFileSync(new URL("./worker-functions-01.mjs", import.meta.url), "utf8");
 const third = readFileSync(new URL("./worker-functions-03.mjs", import.meta.url), "utf8");
@@ -83,13 +84,14 @@ test("Phase6 ready restoration never resurrects a skipped output even with old r
   let calls=0;
   const fn=extract(third,"export async function phase6RestoreProductionReviewReady","/*__STUDIO_WORKER_END:phase6RestoreProductionReviewReady__*/","phase6RestoreProductionReviewReady",{
     f:(row,key)=>row?.fields?.[key],
-    phase6PreviewFulfillsCurrentReview:()=>true,
+    phase6PreviewFulfillsCurrentReview:()=>true,scopedMixPending,
     airtableFetch:async()=>{calls++;return null},
   });
   for(const row of [
     {id:"recSkipped1",fields:{Output_Status:"Skipped",Review_Status:"Skipped",Render_Status:"Rendered",Studio_Preview_URL:CDN+"ready.jpg"}},
     {id:"recSkipped2",fields:{Output_Status:"In Production",Review_Status:"Skipped",Render_Status:"Rendered",Studio_Preview_URL:CDN+"ready.jpg"}},
     {id:"recHeld",fields:{Output_Status:"In Production",Review_Status:"Review Sent",Render_Status:"Rendered",Do_Not_Publish:true}},
+    {id:"recScoped",fields:{Output_Status:"In Production",Review_Status:"Changes Requested",Render_Status:"Rendered",Studio_Scoped_Mix_4324:{state:"attached",revision_id:"pending"}}},
   ])assert.equal(await fn({},row),row);
   assert.equal(calls,0);
 });

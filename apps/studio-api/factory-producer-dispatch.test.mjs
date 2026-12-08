@@ -17,9 +17,15 @@ test("Factory Producer submission holds request-level lock over the complete dur
 });
 
 test("Replay prevention covers pending revisions and does not mistake completed work for an in-flight job", () => {
-  const fragment = worker.slice(worker.indexOf("const priorFeedback = factoryLatestReviewFeedback"), worker.indexOf("const stamp = new Date().toISOString();", worker.indexOf("const priorFeedback = factoryLatestReviewFeedback")));
-  assert.match(fragment, /state=pending/);
-  assert.ok(!fragment.includes('&& /\[factory-producer-revision id=/.test'), "completed revisions must not trigger an old broad replay match");
+  const start = worker.indexOf("export async function factorySendBackContent");
+  const body = worker.slice(start, worker.indexOf("/*__STUDIO_WORKER_END:factorySendBackContent__*/", start));
+  const receipt = body.indexOf("await readFactoryRevisionReceipt(env, identity)");
+  const pending = body.indexOf("state=pending");
+  const commit = body.indexOf("await acceptFactoryRevisionAtomic(");
+  assert.ok(receipt >= 0 && pending > receipt && commit > pending);
+  assert.match(body, /if \(receipt\) return receipt;/);
+  assert.match(body, /if \(producer\?\.automatic && .*state=pending/);
+  assert.doesNotMatch(body, /if \(producer\?\.automatic && .*state=completed/);
 });
 
 test("Cron can resume persisted Factory revisions and runner kickoff occurs after persistence", () => {
@@ -36,7 +42,10 @@ test("Revisions revoke publishing approval and hold the old media before restart
   assert.match(body, /Do_Not_Publish: true/);
   assert.match(body, /Publish_Status: "Not Ready"/);
   assert.match(body, /Review_Status: "Changes Requested"/);
-  assert.match(body, /await airtableBatchUpdate\(env, env\.AIRTABLE_OUTPUT_TABLE_ID, patches/);
+  assert.match(body, /await acceptFactoryRevisionAtomic\(env,\{snapshot,identity,patches,parentFields\}\)/);
+  assert.doesNotMatch(body, /await airtableBatchUpdate\(/);
+  assert.ok(body.indexOf("Do_Not_Publish: true") < body.indexOf("await acceptFactoryRevisionAtomic("));
+  assert.ok(body.indexOf("const blocked = targets.filter") < body.indexOf("await acceptFactoryRevisionAtomic("));
 });
 
 test("Recovery and post-render QA scans only select pending revisions", () => {

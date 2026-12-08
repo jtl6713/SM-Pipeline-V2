@@ -24,6 +24,7 @@ from render.fields import field, field_str, first_linked_id
 from render.remotion_client import RemotionClient
 from render.settings import get_render_server_url, get_render_volumes
 from render.studio_revision import manifest_studio_revision, render_package_revision_error, studio_revision_error
+from render.scoped_mix_4324 import marker as scoped_mix_marker, launch_scoped_mix
 
 
 STUDIO_STREAM_PREFIX = "/api/media-assets/"
@@ -191,6 +192,7 @@ def render_snapshot_identity(output: dict[str, Any]) -> tuple[str, ...]:
         "Music_Ducked_Volume",
         "Music_Ducking_Enabled",
         "Music_Duck_Fade_Frames",
+        "Studio_Scoped_Mix_4324",
     )
     return tuple(str(fields.get(name) if fields.get(name) is not None else "") for name in names)
 
@@ -263,6 +265,17 @@ def process_one(
             fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
             base = get_render_server_url(client)
             return reconcile_versioned_render(client, RemotionClient(base), fresh, selected_identity, base)
+    scoped = scoped_mix_marker(output)
+    if scoped and scoped.get("state") == "claimed" and not dry_run:
+        if selected_identity is not None:
+            return {"processed":False,"reason":"scoped_mix_selected_photo_conflict","output_record_id":output["id"]}
+        return launch_scoped_mix(client, RemotionClient(get_render_server_url(client)), output)
+    if scoped and scoped.get("state") == "completed":
+        scoped = None
+    if scoped and scoped.get("state") != "accepted":
+        return {"processed":False,"reason":"scoped_mix_not_eligible","output_record_id":output["id"]}
+    if scoped and selected_identity is not None:
+        return {"processed":False,"reason":"scoped_mix_selected_photo_conflict","output_record_id":output["id"]}
     repaired_sources, unresolved_sources = repair_studio_stream_render_sources(client, output)
     if unresolved_sources:
         message = (
@@ -499,6 +512,9 @@ def process_one(
             "error": snapshot_error,
             **preview,
         }
+
+    if scoped:
+        return launch_scoped_mix(client, remotion, current, payload)
 
     if selected_identity is not None:
         from studio_produce.selected_photo_r4_launch import launch_versioned_render

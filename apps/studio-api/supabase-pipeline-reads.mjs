@@ -1639,6 +1639,8 @@ export function airtableShapedProductionRequestFromSupabase(row) {
       Voice_Name: bag.Voice_Name ?? null,
       Script_Mode: bag.Script_Mode || null,
       Requested_Script: bag.Requested_Script || null,
+      Caption_Mode: bag.Caption_Mode || null,
+      Requested_Caption: bag.Requested_Caption || null,
       Video_Duration_Seconds: bag.Video_Duration_Seconds ?? null,
       Voiceover_Duration_Seconds: bag.Voiceover_Duration_Seconds ?? null,
       Music_Start_Seconds: bag.Music_Start_Seconds ?? null,

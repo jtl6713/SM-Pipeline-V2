@@ -1,3 +1,4 @@
+import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mjs";
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused } from "./windows-outage-control.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
@@ -4572,8 +4573,9 @@ export async function getProductionRequest(request, env, url, authorization, ctx
   const recordId = productionRequestRecordIdFromPath(url);
   const record = await loadAuthorizedProductionRequest(env, recordId, authorization);
   // Factory polls this small, tenant-authorized projection instead of a heavy
-  // Production Request document. Airtable remains the only progress authority.
+  // Production Request document. Supabase is the only progress authority.
   if (String(url.searchParams.get("fields") || "").trim().toLowerCase() === "producer-progress") {
+    const receipt=await readFactoryRevisionProgressReceipt(env,record.id,String(url.searchParams.get("revision_id")||""),authorization?.user?.email||authorization?.email);
     const notes = String(f(record, "Production_Notes") || "");
     const marker = [...notes.matchAll(/\[factory-producer-revision id=(fpr-[a-f0-9]+) state=(pending|completed|needs_attention)\]/g)].at(-1);
     const job = parseStudioProductionJob(record);
@@ -4595,6 +4597,7 @@ export async function getProductionRequest(request, env, url, authorization, ctx
         status: String(f(record, "Request_Status") || ""),
         updated_at: f(record, "Updated_At") || null,
         revision: marker ? {id: marker[1], state: marker[2]} : null,
+        receipt,
         job: safeJob,
       },
     });

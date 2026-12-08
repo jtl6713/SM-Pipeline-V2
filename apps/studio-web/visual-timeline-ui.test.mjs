@@ -45,7 +45,10 @@ test("creative save carries optimistic visual revision protection and preserves 
 
 test("production review action describes combined visual and audio rerender when gated on", async () => {
   const source = await readFile(sourcePath, "utf8");
-  assert.match(source, /Apply visual\/audio changes & rerender/);
+  assert.match(source, /creativeFeatures\?\.visual_timeline_v1 \? "Apply visual\/audio changes & rerender"/);
+  assert.match(source, /Rerender this output’s audio mix only/);
+  assert.match(source, /!creativeFeatures\?\.scoped_mix_4324 \|\| creativeMixInProgress/);
+  assert.doesNotMatch(source, /Studio renders one shared preview for every Reel, Short, and TikTok on this post/);
   assert.match(source, /creativeVisualTimeline = null;/);
   assert.match(source, /creativeVisualScript = null;/);
   assert.match(source, /creativeFeatures = \{\};/);

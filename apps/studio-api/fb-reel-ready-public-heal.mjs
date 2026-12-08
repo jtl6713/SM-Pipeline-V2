@@ -27,6 +27,8 @@ export function publicUrlOf(row) {
     || row?.fb_slideshow_public_url
     || bag.Publish_Asset_URL
     || row?.publish_asset_url
+    || bag.Studio_Preview_URL
+    || row?.studio_preview_url
     || row?.final_file_url
     || bag.Final_File_URL
     || "",

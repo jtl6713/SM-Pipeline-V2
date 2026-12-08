@@ -800,6 +800,8 @@
           : `Factory desk failed (${response.status})`);
       const error = new Error(message);
       error.status = response.status;
+      error.errorCode = body?.error_code;
+      error.mutationCommitted = body?.mutation_committed;
       error.retryAfterSeconds = Number(response.headers.get("Retry-After") || 0) || 0;
       throw error;
     }
@@ -4512,12 +4514,13 @@
     if (error) { error.hidden = true; error.textContent = ""; }
     const tracked = pending.payload?.action === "request_changes_content";
     const trackingRequestId = String(pending.payload?.production_request_id || "").trim();
-    if (tracked) window.StudioFactoryProducerProgress?.begin({
+    const trackingRevisionId = tracked ? window.StudioFactoryProducerProgress?.begin({
       requestId: trackingRequestId, title: pending.title,
-    });
+    }) : "";
     try {
       closeFactoryPreview();
-      const desk = await mutateDesk({ ...pending.payload, note: notes });
+      const desk = await mutateDesk({ ...pending.payload, note: notes,
+        ...(trackingRevisionId ? {producer_revision_id:trackingRevisionId} : {}) });
       const requestId = String(desk?.result?.production_request_id || pending.payload.production_request_id || "").trim();
       if (tracked) window.StudioFactoryProducerProgress?.accept({
         requestId, title: pending.title, result: desk?.result,
@@ -4551,9 +4554,19 @@
         setStatus("Review notes saved. Open the returned item in Production for changes.");
       }
     } catch (err) {
-      if (tracked) window.StudioFactoryProducerProgress?.uncertain({
-        requestId: trackingRequestId, title: pending.title, message: err?.message || String(err),
-      });
+      if (tracked) {
+        const progress = window.StudioFactoryProducerProgress;
+        const message = err?.message || String(err);
+        // Only the explicit pre-mutation server guard is a definitive rejection.
+        // Other errors can occur after a write; retain ambiguous-commit protection.
+        const rejectedBeforeWrite = err?.status === 409 && (
+          (["FACTORY_REVISION_APPROVED_SIBLING","FACTORY_REVISION_ACTIVE_RENDER","FACTORY_REVISION_ATOMIC_CONFLICT"].includes(err.errorCode) && err.mutationCommitted === false) ||
+          (!err.errorCode && message === "This content already has an approved, publishing, or published output. Send-back is only available before publishing approval.")
+        );
+        const update = {requestId: trackingRequestId, title: pending.title, message};
+        if (rejectedBeforeWrite && progress?.reject) progress.reject(update);
+        else progress?.uncertain(update);
+      }
       if (submit) { submit.disabled = false; submit.textContent = ["return_to_review","start_render_review"].includes(pending.payload?.action) ? "Send to Post Production Edits" : pending.payload?.action === "request_changes_content" ? "Submit to Producer" : "Send back with notes"; }
       if (error) { error.hidden = false; error.textContent = String(err?.message || err); }
       setStatus("Could not send back: " + (err?.message || err), true);
