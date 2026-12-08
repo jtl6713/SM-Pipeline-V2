@@ -1516,7 +1516,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1198-past-due-predue-harden",
+          version: "0.10.1199-story-status-4273",
           scoped_mix_4324_enabled: scopedMixEnabled(env),
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
@@ -5504,6 +5504,17 @@ export default {
     })) {
       ctx.waitUntil(runQualityFactoryHandoffCron({
         read: path=>adminHoldSupabaseRest(env,path),
+        readPreview: async (key,size) => {
+          // Quality Agent is a read-only independent observer, not R5.
+          // Never read an arbitrary user URL or a large/unbounded object.
+          if(!env.STUDIO_MEDIA || !/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
+              || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024) return null;
+          const head=await env.STUDIO_MEDIA.head(key);
+          if(!head || head.size!==size || !head.etag) return null;
+          const object=await env.STUDIO_MEDIA.get(key,{onlyIf:{etagMatches:head.etag}});
+          if(!object || object.size!==size || !object.body || typeof object.arrayBuffer!=="function") return null;
+          return await object.arrayBuffer();
+        },
         limit:4,minute:collectorMinute,
         canaryRecordId: env.QUALITY_FACTORY_HANDOFF_REPAIR_CANARY_RECORD_ID || null,
         repair: report=>recoverNativeReviewWithRebuild(env,report),

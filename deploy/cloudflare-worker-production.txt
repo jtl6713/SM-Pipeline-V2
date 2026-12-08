@@ -2204,3 +2204,4 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-08 UTC — #4324 Worker 0.10.1197-scoped-mix-source-4324: recover from Cloudflare 10055 with source-controlled activation, no new environment binding, explicit off preserved. Initial Runner/Worker/Pages gate retained, verify live effective flag. No publishing or unrelated binding changes.
 
 2026-12-08 UTC — Worker 0.10.1198-past-due-predue-harden: Past Due shape procedure on Home 7 — predue weed treats studio_preview_url as media, arms Ready to Schedule in 2h, clears AP0C no-C9 scratch; overdue receipt no longer stamps RESCUE_SKIP for container_in_progress; past-due proactive arm heal for Ready to Schedule + IG Reel poll. No publish authorization changes.
+Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation release.

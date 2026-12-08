@@ -37,6 +37,7 @@ export function qualityFactoryHandoffCronReceipt(report) {
     // No captions/URLs/media/access tokens or PII in worker logs.
     stages:[...new Set(report.findings.map(x=>String(x.stage||"unknown")))],
     checked_at:report.checked_at,
+    ...(report.story_preview_verification?{story_preview_verification:report.story_preview_verification}:{}),
     publish_actions:0,schedule_actions:0,approval_actions:0,
   };
 }
@@ -47,7 +48,7 @@ export function qualityFactoryHandoffCronReceipt(report) {
  * writes. Existing zero-output and render claim-governed healers stay separate.
  */
 export async function runQualityFactoryHandoffCron({
-  read,logger=()=>{},limit=4,
+  read,readPreview,logger=()=>{},limit=4,
   canaryRecordId=null,repair=null,minute=null,
 }={}) {
   // Keep the same two-read budget per tick. Four of six cycles per half-hour
@@ -56,7 +57,7 @@ export async function runQualityFactoryHandoffCron({
   // because it is no longer in the newest four production requests.
   const scope=minute===7||minute===37?"unresolved_oldest":
     minute===17||minute===47?"unresolved_newest":"recent";
-  const report=await scanRecentProductionFactoryHandoffs({read,limit,scope});
+  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit,scope});
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);
   // No default write authority. A protected deployment may authorize one

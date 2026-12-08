@@ -1048,3 +1048,4 @@ Deploy Studio UI 0.6.1082-approval-success-2622 after protected CI: separate app
 2026-12-07 UTC — #4324 UI 0.6.1163-factory-revision-4324: exact Producer revision receipt, truthful rejection and unconfirmed states. Protected release and regression acceptance required.
 
 2026-12-07 UTC — #4324 UI 0.6.1164-scoped-mix-4324: selected-output audio mix, exact receipt and fresh QA gate. Release only after Supabase migrations, Runner keyed admission, and Worker verified.
+Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation release.
