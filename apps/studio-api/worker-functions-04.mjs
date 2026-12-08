@@ -136,7 +136,7 @@ import {reviewResolveCandidate,reviewResolvePilotOutput,resolveFactoryGalleryRev
 import { assertFactoryCreativeQaDeleteSafe } from "./factory-creative-qa-delete-gate.mjs";
 import { assertSupabaseNativeGalleryPublicationPackage, preflightNycOwnerGalleryApproval } from "./native-gallery-package-guard.mjs";
 import { originalFactoryIntent, originalIntentCoversGallery, isOriginalIntentFailure } from "./factory-original-intent.mjs";
-import { factoryObservedApprovalProgress } from "./factory-approval-observed-progress.mjs";
+import { factoryObservedApprovalProgress, factoryReceiptOnlyCompletedGroup } from "./factory-approval-observed-progress.mjs";
 import { factoryBoundedActiveDiscovery } from "./factory-approval-active-discovery.mjs";
 import { readFactoryGlobalRolloutHealth } from "./factory-global-rollout-health.mjs";
 import {
@@ -18915,6 +18915,32 @@ export async function factoryBatchStatusRoute(request, env, authorization) {
     const exactRequest = String(url.searchParams.get("request_id") || "").trim();
     if (exactRequest) {
       if (!/^[A-Za-z0-9_-]{12,128}$/.test(exactRequest)) throw new HttpError(400, "Invalid Factory batch ID");
+      const expectedIds = String(url.searchParams.get("expected_ids") || "").split(",").filter(Boolean);
+      if (expectedIds.length) {
+        if (expectedIds.length > 20 || new Set(expectedIds).size !== expectedIds.length ||
+            expectedIds.some(id=>!/^rec[A-Za-z0-9]{14}$/.test(id))) throw new HttpError(400,"Invalid exact Factory output IDs");
+        // Bounded query by the original request, not arbitrary requested rows.
+        // Every result must match the original set and authenticated submitter.
+        if (studioSupabaseConfigured(env) && authorization?.user?.record_id) {
+          try {
+            const canonical = await supabaseRest(env,
+              "platform_outputs?error_messages->SM_Factory_Supabase_Approval_Receipt->>request_id=eq."+encodeURIComponent(exactRequest)+
+              "&select=airtable_record_id,output_number,output_status,review_status,platform,studio_output_type,output_title,approval_receipt:error_messages->SM_Factory_Supabase_Approval_Receipt&limit=21");
+            const completed = factoryReceiptOnlyCompletedGroup(exactRequest,expectedIds,authorization.user.record_id,canonical);
+            if (completed) {
+              for (const profileId of completed.profile_ids) {
+                const allowed = await resolveWorkingContentProfile(env,authorization,profileId);
+                if (allowed?.id !== profileId) throw new HttpError(403,"Profile access required");
+              }
+              return respond(request,env,{ok:true,scope:"all",exact_request_id:exactRequest,batches:[completed]});
+            }
+          } catch (error) {
+            // The canonical fallback must never fabricate a completion. The
+            // established exact R2 route remains the authority for pending work.
+            console.warn("Factory exact canonical receipt fallback unavailable",String(error?.name || "Error"));
+          }
+        }
+      }
       const group = await factoryApprovalGroupStatus(env.STUDIO_MEDIA, exactRequest);
       // Read-only canonical receipts may be ahead of R2's asynchronously
       // reconciled child ledger. Keep both sets separate for GUI presentation.

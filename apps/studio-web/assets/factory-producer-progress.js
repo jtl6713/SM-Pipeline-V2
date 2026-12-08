@@ -15,7 +15,8 @@
   const text = value => String(value ?? "");
   const esc = value => text(value).replace(/&/g, "&amp;").replace(/</g, "&lt;")
     .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  const ended = status => ["completed", "needs_attention", "manual", "superseded", "rejected", "unconfirmed_expired"].includes(status);
+  const ended = status => ["completed", "needs_attention", "manual", "superseded", "rejected", "unconfirmed_expired", "retired_unconfirmed"].includes(status);
+  const checkedExpired = new Set();
   let checking = false;
   let entries = [];
   function restore() {
@@ -58,6 +59,7 @@
       needs_attention: "Needs attention",
       manual: "Saved · manual Producer edits required",
       superseded: "A newer Producer revision exists",
+      retired_unconfirmed: "Closed without confirmation · existing creative retained",
     })[row.status] || "Checking Producer status";
   }
   function render() {
@@ -162,7 +164,12 @@
     // marker must never be adopted as this submission or called a newer one.
     const unconfirmed = unconfirmedStatus(row.status) || !expected;
     const exactReceipt = expected && record?.receipt?.id === expected;
-    if (exactReceipt && record.receipt.producer_queued === false) {
+    if (unconfirmed && !record?.receipt && !marker &&
+        record?.historical_disposition?.status === "retired_unconfirmed" &&
+        record.historical_disposition.started_epoch_second === Math.floor(row.started_at/1000)) {
+      row.status="retired_unconfirmed";row.phase=0;
+      row.detail="The owner elected to retain the existing creative. The historical change request was never confirmed; no revision, render, approval or QA success is inferred.";
+    } else if (exactReceipt && record.receipt.producer_queued === false) {
       row.status="manual";row.phase=1;row.detail="Exact saved feedback verified. Open Production for guided edits; nothing publishes automatically.";
     } else if (exactReceipt && record.receipt.producer_queued === true && !revisionOk(marker?.id)) {
       row.status="needs_attention";row.phase=1;row.detail="Revision acceptance is verified, but its current job marker is missing. Reconcile the saved request in Production.";
@@ -211,17 +218,19 @@
   }
   async function refresh(force = false, requestId = "") {
     if (checking || (!force && (document.hidden || !$("page-factory")?.classList.contains("active")))) return;
-    const pending = entries.filter(row => requestId ? row.request_id === requestId : !ended(row.status))
+    const pending = entries.filter(row => requestId ? row.request_id === requestId :
+      (!ended(row.status) || (row.status === "unconfirmed_expired" && !checkedExpired.has(row.request_id))))
       .filter(row => force || !unconfirmedStatus(row.status) || Date.now()-row.checked_at >= retryDelay(row))
       .sort((a,b) => a.checked_at - b.checked_at || a.started_at - b.started_at).slice(0, 4);
     if (!pending.length) return;
     checking = true;
     try {
       for (const row of pending) {
+        if (row.status === "unconfirmed_expired") checkedExpired.add(row.request_id);
         // Keep each request independent; one busy status read must not hide
         // all other receipts or replace a previously observed good state.
         try {
-          const response = await fetch("/api/production-requests/" + encodeURIComponent(row.request_id) + "?fields=producer-progress" + (row.revision_id ? "&revision_id="+encodeURIComponent(row.revision_id) : ""), {
+          const response = await fetch("/api/production-requests/" + encodeURIComponent(row.request_id) + "?fields=producer-progress&started_at="+encodeURIComponent(row.started_at) + (row.revision_id ? "&revision_id="+encodeURIComponent(row.revision_id) : ""), {
             credentials:"same-origin", cache:"no-store", headers:{Accept:"application/json"}
           });
           const body = await response.json().catch(() => ({}));
