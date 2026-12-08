@@ -58,7 +58,7 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
   if (!candidateMediaEligible(fields)) throw fail(409, "This Idea is locked or belongs to a dedicated workflow");
   const next = uploaded ? [...new Set([...candidateMediaIds(fields), ...selected])] : selected;
   if (next.length > 50) throw fail(400, "Candidate media is limited to 50 assets");
-  const patch = {Production_Config_Notes: mergeIdeaProductionNotes(fields.Production_Config_Notes, undefined, next)};
+  const patch = {Production_Config_Notes: mergeIdeaProductionNotes(fields.Production_Config_Notes, undefined, next), Studio_Candidate_Auto_Assigned_Ids: null};
   // Explicit candidate selection takes ownership from the legacy acquisition
   // matcher. Keep both existing projections in the exact chosen order and
   // retire only the legacy acquisition wait, not the Idea lifecycle or mode.
@@ -157,14 +157,14 @@ function candidateStorageAvailable(env) {
 
 const candidateSelect = env => "airtable_record_id,content_profile_id,candidate_title,idea_summary,status,payload,created_at,updated_at" + ideaProductionModeSelect(env);
 
-async function writeCandidateWatchRow(env, row, next, rest) {
+async function writeCandidateWatchRow(env, row, next, rest, mediaPatch = {}) {
   const select = candidateSelect(env);
   if (!row.updated_at || !row.content_profile_id || !row.payload) throw fail(409, "Idea watch revision unavailable");
   const result = await rest(env,
     "idea_candidates?airtable_record_id=eq." + encodeURIComponent(row.airtable_record_id) +
     "&content_profile_id=eq." + encodeURIComponent(row.content_profile_id) +
     "&updated_at=eq." + encodeURIComponent(row.updated_at) + "&select=" + select, {
-    method:"PATCH", body:{payload:{...row.payload,Studio_Candidate_Photo_Watch:next},updated_at:new Date().toISOString()},
+    method:"PATCH", body:{payload:{...row.payload,...mediaPatch,Studio_Candidate_Photo_Watch:next},updated_at:new Date().toISOString()},
     headers:{Prefer:"return=representation"},
   });
   if (!Array.isArray(result) || result.length !== 1 || result[0].airtable_record_id !== row.airtable_record_id ||
@@ -177,6 +177,13 @@ async function writeCandidateWatchRow(env, row, next, rest) {
       verified.last_scan_at !== (next.last_scan_at || null) ||
       JSON.stringify(verified.match_ids || []) !== JSON.stringify(next.match_ids || []))
     throw fail(409, "Idea watch readback did not match; reload to verify");
+  if (Object.hasOwn(mediaPatch,"Studio_Candidate_Auto_Assigned_Ids") &&
+      (JSON.stringify(candidateMediaIds(record.fields)) !== JSON.stringify(mediaPatch.Studio_Candidate_Auto_Assigned_Ids) ||
+       JSON.stringify(record.fields.Studio_Candidate_Auto_Assigned_Ids) !== JSON.stringify(mediaPatch.Studio_Candidate_Auto_Assigned_Ids) ||
+       record.fields.Studio_Candidate_Manual_Selection !== true ||
+       record.fields.Studio_Photo_Wait_Status !== "Not Needed" ||
+       record.fields.Asset_Readiness !== row.payload.Asset_Readiness))
+    throw fail(409, "Candidate automatic assignment readback did not match");
   return record;
 }
 
@@ -210,10 +217,61 @@ export async function setCandidateMediaWatch(env, {ideaId,profileId,enabled}, de
   },rest);
 }
 
-/** Bounded, suggestion-only candidate listener, independent of production
- * photo-wait state. It never creates drafts, links assets, or enqueues work.
- * A changed/stopped watch wins over any earlier scan via the revision fence.
- */
+// For explicit new-photo acquisition briefs, a shared topic or city token is
+// not enough: demand the same structured locality in the classified asset.
+const locality = value => str(value).split(",")[0].replace(/\([^)]*\)/g,"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
+export function candidateWatchLocationMatches(fields, asset) {
+  if (!candidateRequiresNewMedia(fields)) return true;
+  const place = locality(fields.Primary_Location);
+  return Boolean(place && locality(asset?.fields?.Location) === place);
+}
+
+// Assignment is pre-production curation only. It does not certify checklist
+// coverage, dimensions, rights evidence beyond catalog status, or readiness.
+// Ordinary or held candidates remain suggestion-only; explicit selection,
+// including an empty selection, always takes precedence over the listener.
+export function candidateAutoAssignmentPatch(fields, matches, profileId) {
+  const cap = Number(fields.Required_New_Image_Count);
+  if (fields.Candidate_Status !== "Generated" || !candidateMediaEligible(fields) ||
+      !candidatePhotoWatchEligible(fields) || !candidateWatchState(fields).enabled ||
+      !candidateRequiresNewMedia(fields) || fields.Asset_Readiness !== "Needs new media" ||
+      !Number.isInteger(cap) || cap < 1 || cap > 20) return {};
+  const prior = candidateMediaIds(fields);
+  const priorAuto = ids(fields.Studio_Candidate_Auto_Assigned_Ids);
+  if (fields.Studio_Candidate_Manual_Selection === true ?
+      !prior.length || JSON.stringify(prior) !== JSON.stringify(priorAuto) : prior.length) return {};
+  if (prior.length >= cap) return {};
+  const eligible = arr(matches).filter(m => {
+    const a = m?.record?.fields || {};
+    const excluded = arr(a.Exclusion_Reasons).length || (!Array.isArray(a.Exclusion_Reasons) && str(a.Exclusion_Reasons));
+    return m?.confidence === "high" && ID.test(m.id || "") && m.id === m.record?.id &&
+      arr(a.Content_Profile).length === 1 && a.Content_Profile[0] === profileId &&
+      a.Media_Class === "Image" && a.Asset_Role === "Raw Photo" && a.Asset_Status === "Available" &&
+      a.Active === true && a.Do_Not_Use === false && a.Classification_Status === "Classified" &&
+      a.Raw_Source_Eligibility === "Eligible" && a.Rights_Status === "Owned" && !excluded &&
+      !/__\d+x\d+__|fill-crop-v\d+/i.test(str(a["Asset Name"])) &&
+      !/QA-ASSET-THIRD-PARTY-OVERLAY:\s*(?:REVIEW|Review required)/i.test(str(a.Potential_Match_Notes)) &&
+      Boolean(str(a["Google Drive File ID"])) && candidateAssetIsNew(fields,m.record) &&
+      candidateWatchLocationMatches(fields,m.record);
+  });
+  const byId = new Map(eligible.map(m => [m.id,m]));
+  // Do not append if earlier selections cannot be revalidated from this scan.
+  if (prior.some(id => !byId.has(id))) return {};
+  const seen = new Set(prior.map(id => str(byId.get(id).record.fields["Google Drive File ID"])));
+  const next = [...prior];
+  for (const m of eligible) {
+    if (next.length >= cap) break;
+    const source = str(m.record.fields["Google Drive File ID"]);
+    if (next.includes(m.id) || seen.has(source)) continue;
+    seen.add(source);next.push(m.id);
+  }
+  if (next.length === prior.length) return {};
+  return {...candidateMediaPatch(fields,next),Studio_Candidate_Auto_Assigned_Ids:next};
+}
+
+/** Bounded candidate listener. New-photo acquisition briefs can collect
+ * eligible assets; ordinary/held candidates retain suggestions. No drafts,
+ * jobs or production admission. A changed/stopped watch wins by row CAS. */
 export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now(),initialIdeaId=null,initialProfileId=null,minuteCadence=false,healthy=()=>true}={},deps={}) {
   if (!candidateStorageAvailable(env) || !healthy()) return {scanned:0};
   const rest = deps.rest || supabaseRest;
@@ -261,19 +319,24 @@ export async function scanCandidateMediaWatches(env,{rank,limit=1,now=Date.now()
     if (!Array.isArray(requests)) {errors++;continue;}
     if (requests.length) continue;
     const current=candidateWatchState(fields);
-    let matchIds=[],status="waiting";
+    let matchIds=[],status="waiting",mediaPatch={};
     try {
       if (!healthy()) break;
       ranked++;
       const matches=await rank(record);
       matchIds=[...new Set(arr(matches).filter(m=>m?.confidence==="high" &&
         arr(m.record?.fields?.Content_Profile)[0]===profileId &&
-        candidateAssetIsNew(fields,m.record)).map(m=>m.id).filter(id=>ID.test(id)))].slice(0,20);
+        candidateAssetIsNew(fields,m.record) && candidateWatchLocationMatches(fields,m.record)).map(m=>m.id).filter(id=>ID.test(id)))].slice(0,20);
       if(matchIds.length) status="matches";
+      mediaPatch=candidateAutoAssignmentPatch(fields,matches,profileId);
     } catch {status="error";errors++;}
     try {
       if (!healthy()) break;
-      const saved=await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest);
+      if (Object.keys(mediaPatch).length) {
+        const freshRequests=await (deps.openRequests || listSupabaseOpenProductionRequestsForIdea)(env,row.airtable_record_id);
+        if (!Array.isArray(freshRequests) || freshRequests.length || !healthy()) continue;
+      }
+      const saved=await writeCandidateWatchRow(env,row,{...current,last_scan_at:new Date(now).toISOString(),status,match_ids:matchIds},rest,mediaPatch);
       if (exact) initialRecord=saved;
       scanned++;
     } catch {errors++;} // stale/ambiguous write: never retry the mutation
