@@ -82,11 +82,24 @@ const html = renderFromCachedRows([
 test("production footer sums the four city rows instead of rendering zero", () => {
   const footer = totalsForSection(html, "Production pipeline");
   assert.deepEqual(footer.values, ["8", "42", "128", "178"]);
-  assert.doesNotMatch(footer.markup, /<button\b/, "Footer should stay non-clickable");
+  assert.equal((footer.markup.match(/<button\b/g) || []).length, 1, "Only the unfinished production total is clickable");
+  assert.match(footer.markup, /data-overview-profile="" data-overview-action="production"/);
 });
 
 test("issues footer preserves totals and provides the all-profile owner action link", () => {
   const footer = totalsForSection(html, "Issues requiring attention");
   assert.deepEqual(footer.values, ["0", "1", "6", "5", "12"]);
   assert.equal((footer.markup.match(/<button\b/g) || []).length, 1, "Only owner-action total is clickable");
+});
+
+test("owner incident: Chicago four, Los Angeles two, all six; empty cities are not links", () => {
+  const markup = renderFromCachedRows([
+    overviewRow(0, "Chicago", {ideas:9,production:4,approval:0,manual:0,failed:0}),
+    overviewRow(1, "Los Angeles", {ideas:11,production:2,approval:0,manual:0,failed:0}),
+    overviewRow(2, "Miami", {ideas:12,production:0,approval:0,manual:0,failed:0}),
+    overviewRow(3, "New York", {ideas:11,production:0,approval:0,manual:0,failed:0}),
+  ]);
+  const links=[...markup.matchAll(/data-overview-profile="([^"]*)" data-overview-action="production"[^>]*>(\d+)<\/button>/g)].map(m=>[m[1],Number(m[2])]);
+  assert.deepEqual(links,[["rec"+"1".repeat(14),4],["rec"+"2".repeat(14),2],["",6]]);
+  assert.match(source,/window\.StudioOpenHomeProductionInventory\(profileId, displayedCount, state\.cacheAt\)/);
 });
