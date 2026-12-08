@@ -5504,6 +5504,17 @@ export default {
     })) {
       ctx.waitUntil(runQualityFactoryHandoffCron({
         read: path=>adminHoldSupabaseRest(env,path),
+        readPreview: async (key,size) => {
+          // Quality Agent is a read-only independent observer, not R5.
+          // Never read an arbitrary user URL or a large/unbounded object.
+          if(!env.STUDIO_MEDIA || !/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
+              || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024) return null;
+          const head=await env.STUDIO_MEDIA.head(key);
+          if(!head || head.size!==size || !head.etag) return null;
+          const object=await env.STUDIO_MEDIA.get(key,{onlyIf:{etagMatches:head.etag}});
+          if(!object || object.size!==size || !object.body || typeof object.arrayBuffer!=="function") return null;
+          return await object.arrayBuffer();
+        },
         limit:4,minute:collectorMinute,
         canaryRecordId: env.QUALITY_FACTORY_HANDOFF_REPAIR_CANARY_RECORD_ID || null,
         repair: report=>recoverNativeReviewWithRebuild(env,report),
