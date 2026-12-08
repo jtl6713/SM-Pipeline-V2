@@ -110,3 +110,15 @@
  #ideasList .idea-table tr[data-idea-row]{grid-template-columns:minmax(0,1fr)}
  #ideasList .idea-table tr[data-idea-row] > td:last-child{border-top:1px solid var(--line);padding-top:10px;margin-top:4px}
 }
+
+/* Owner-approved Ideas mockup: workflow and accepted media are separate visible rows. */
+.idea-workflow-summary{display:flex;flex-direction:column;align-items:flex-start;gap:5px;margin:7px 0 9px;min-width:0;max-width:100%;line-height:1.35;overflow-wrap:anywhere;white-space:normal}
+.idea-workflow-name{font-size:.88rem;font-weight:600;color:#233d59}
+.idea-workflow-available{font-size:.72rem;color:#52647a;font-weight:400}
+.idea-workflow-media{display:flex;align-items:center;gap:7px;font-size:.95rem;font-weight:700;color:#183457;min-width:0;max-width:100%;white-space:normal}
+.idea-media-icons{display:inline-flex;align-items:center;gap:3px;flex:none;color:#087b4b}
+.idea-media-icon{display:block;width:20px;height:20px;flex:none}
+.idea-workflow-media[data-media-capability=unknown] .idea-media-icons{color:#637183}
+.idea-workflow-progress{font-size:.79rem;color:#4b5b6d}
+.idea-workflow-warning{font-size:.79rem;color:#854d0e;font-weight:600}
+@media(max-width:540px){.idea-workflow-summary{gap:6px;margin:8px 0 10px}.idea-workflow-media{font-size:1rem}}

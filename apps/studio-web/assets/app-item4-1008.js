@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1175-idea-acquisition-readiness";
+  const BUILD_ID = "item4-0.6.1176-idea-media-visual-layout";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4138,7 +4138,7 @@
     if ($("ideaDirectUploadInput")) $("ideaDirectUploadInput").disabled = candidateMediaUiAllowed(idea) ? ideaDirectUploadBusy : ideaIsPromoted(idea) || Boolean(idea?.is_on_hold) || idea?.photo_wait_status === "Not Needed";
     $("ideaDrawerHeading").textContent = idea?.title || "Manage idea";
     const workflow = $("ideaWorkflowSummary");
-    if (workflow) workflow.textContent = ideaWorkflowDescription(idea);
+    if (workflow) workflow.innerHTML = ideaWorkflowMarkup(idea);
     $("ideaDetailStatus").innerHTML = badge(ideaStatusLabel(idea));
     $("ideaDetailCandidate").textContent = idea?.candidate_id ? `#${idea.candidate_id}` : idea?.id || "—";
     const ideaCreated = $("ideaDetailCreated");
@@ -19040,8 +19040,8 @@ function timedScriptAssetLabel(asset, index) {
       (other?" · "+other+" other media":"")+
       (unknown?" · "+unknown+" unverified asset"+(unknown===1?"":"s"):"");
   }
-  function ideaInlineWatchHtml(idea) {
-    const assigned = `<div class="subtle">${escapeHtml(ideaPhotoProgressText(idea))}</div>`;
+  function ideaInlineWatchHtml(idea, {showProgress=true}={}) {
+    const assigned = showProgress ? `<div class="subtle">${escapeHtml(ideaPhotoProgressText(idea))}</div>` : "";
     if (idea?.selected_vo_pending?.status === "queued")
       return `<div class="idea-inline-watch">${assigned}<div class="subtle">Photo listening suspended</div></div>`;
     if (!ideaInlineWatchAllowed(idea)) return candidateMediaUiAllowed(idea) || ideaPhotoRequirement(idea) ? assigned : "";
@@ -19101,7 +19101,7 @@ function timedScriptAssetLabel(asset, index) {
 
   // Media capability describes the saved workflow, not the assets already
   // selected. A generic "video" content type alone does not prove clip support.
-  function ideaWorkflowDescription(idea) {
+  function ideaWorkflowPresentation(idea) {
     const source = idea?.production_source || "";
     const mode = idea?.production_mode === "automatic" ? "Automatic" : idea?.production_mode === "manual" ? "Manual" : "Mode not set";
     const notes = String(idea?.production_notes || "") + "\n" + String(idea?.production_notes_user || "") + "\n" + String(idea?.summary || "");
@@ -19139,17 +19139,53 @@ function timedScriptAssetLabel(asset, index) {
       const narration = /\bcreate original narration\b/i.test(String(idea?.summary || ""));
       const hasClip = Array.isArray(idea?.library_asset_ids) && idea.library_asset_ids.some(id => idea?.library_asset_kinds?.[id] === "clip");
       if (narration && !ideaHasProductionRequest(idea) && automaticSelectedVoCandidate(idea)) {
-        return "Available workflow: Automatic narrated photo video · Stills only" +
-          (hasClip ? " · Saved clips require a clip-capable workflow" : "");
+        const warning = hasClip ? "Saved clips require a clip-capable workflow" : "";
+        return {workflow:"Automatic · Narrated photo video", media:"Stills only", available:true, warning,
+          description:"Available workflow: Automatic narrated photo video · Stills only" + (warning ? " · " + warning : "")};
       }
-      return (narration ? "Photo acquisition + narration planned" : "Photo acquisition planned") +
-        " · Stills required · " + (idea?.is_on_hold ? "On hold" : mode === "Manual" ? "Manual Production; workflow not selected" : "Production workflow not selected") +
-        (hasClip ? " · Saved clips do not count toward the photo requirement" : "");
+      const workflow = narration ? "Photo acquisition + narration planned" : "Photo acquisition planned";
+      const detail = idea?.is_on_hold ? "On hold" : mode === "Manual" ? "Manual Production; workflow not selected" : "Production workflow not selected";
+      const warning = hasClip ? "Saved clips do not count toward the photo requirement" : "";
+      return {workflow,media:"Stills required",detail,warning,
+        description:workflow + " · Stills required · " + detail + (warning ? " · " + warning : "")};
     }
     else route = [idea?.production_mode === "manual" && source === "idea" ? "Manual Production editor (media type not set)" : "Workflow not set", "Not verified"];
     const hasClip = Array.isArray(idea?.library_asset_ids) && idea.library_asset_ids.some(id => idea?.library_asset_kinds?.[id] === "clip");
-    const clipGuidance = hasClip && route[1] === "Stills only" ? " · Saved clips require a clip-capable workflow" : "";
-    return mode + " · " + route[0] + " · Accepts: " + route[1] + clipGuidance;
+    const warning = hasClip && route[1] === "Stills only" ? "Saved clips require a clip-capable workflow" : "";
+    const workflow = mode === "Mode not set" ? route[0] : mode + " · " + route[0];
+    return {workflow,media:route[1],detail:mode === "Mode not set" && route[1] === "Not verified" ? mode : "",warning,
+      description:mode + " · " + route[0] + " · Accepts: " + route[1] + (warning ? " · " + warning : "")};
+  }
+
+  function ideaWorkflowDescription(idea) {
+    return ideaWorkflowPresentation(idea).description;
+  }
+
+  // Real, visible vector icons, not emoji or icon-font dependencies. Text
+  // remains readable without color or graphics; no new production authority.
+  function ideaMediaIcon(kind) {
+    const paths = {
+      stills:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+      clips:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 8h4m-4 8h4M17 8h4m-4 8h4"/>',
+      unknown:'<circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 0 1 6 0c0 2-3 2-3 4m0 3h.01"/>'
+    };
+    return '<svg class="idea-media-icon" data-media-icon="'+kind+'" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'+paths[kind]+'</svg>';
+  }
+  function ideaWorkflowMarkup(idea) {
+    const p = ideaWorkflowPresentation(idea);
+    const stills = ["Stills only","Stills required","Stills and video clips"].includes(p.media);
+    const clips = ["Stills and video clips","Video clips only","Finished video only","Source video only"].includes(p.media);
+    const icons = (stills ? ideaMediaIcon("stills") : "") + (clips ? ideaMediaIcon("clips") : "") +
+      (!stills && !clips ? ideaMediaIcon("unknown") : "");
+    // Acquisition progress belongs next to workflow, above the collapsed brief.
+    // Only use verified canonical saved asset kinds, never suggested matches.
+    const showProgress = Boolean(idea?.required_new_image_count || idea?.library_asset_ids?.length);
+    const progress = showProgress ? '<div class="idea-workflow-progress">'+escapeHtml(ideaPhotoProgressText(idea))+'</div>' : "";
+    return '<div class="idea-workflow-summary" aria-label="Production workflow and media">'+
+      '<div class="idea-workflow-name">'+escapeHtml(p.workflow)+(p.available?' <span class="idea-workflow-available">(available)</span>':'')+'</div>'+
+      '<div class="idea-workflow-media" data-media-capability="'+(stills&&clips?"mixed":stills?"stills":clips?"clips":"unknown")+'"><span class="idea-media-icons">'+icons+'</span><span>'+escapeHtml(p.media)+'</span></div>'+
+      progress+(p.detail?'<div class="idea-workflow-progress">'+escapeHtml(p.detail)+'</div>':'')+
+      (p.warning?'<div class="idea-workflow-warning">'+escapeHtml(p.warning)+'</div>':'')+'</div>';
   }
 
   function ideaRowHtml(r) {
@@ -19179,7 +19215,7 @@ function timedScriptAssetLabel(asset, index) {
     const assetPlan = r.asset_readiness
       ? `<div class="subtle">Asset plan: ${escapeHtml(r.asset_readiness)}${sourceLabel ? " · " + escapeHtml(sourceLabel) : ""}${checklist.length ? " · Capture: " + escapeHtml(checklist.join("; ")) : ""}</div>`
       : "";
-    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div><div class="subtle idea-workflow-summary">${escapeHtml(ideaWorkflowDescription(r))}</div>${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r)}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
+    return `<tr class="${r.is_on_hold ? "idea-row-held" : ""}" data-idea-row="${escapeHtml(r.id)}"><td><div class="title-cell">${title}</div>${ideaWorkflowMarkup(r)}${ideaDetailsHtml(r, assetPlan)}</td><td class="idea-row-status">${ideaInlineModeHtml(r)}${r.is_on_hold && ideaInlineModeAllowed(r) ? "" : `<div class="idea-lifecycle-status">${badge(ideaStatusLabel(r))}</div>`}${r.selected_vo_pending ? `<div class="subtle">${escapeHtml(selectedVoQueueDescription(r))}</div>` : ""}</td><td><div class="idea-row-actions"><div class="idea-row-action-stack idea-action-grid"><button type="button" class="manage-button idea-action-manage" data-idea-id="${escapeHtml(r.id)}">Manage</button>${ideaInlineWatchHtml(r,{showProgress:!Boolean(r?.required_new_image_count || r?.library_asset_ids?.length)})}${findImages}${deleteAction}${promote}${timeline}</div></div></td></tr>`;
   }
 
   function upsertIdeaInCache(record) {
