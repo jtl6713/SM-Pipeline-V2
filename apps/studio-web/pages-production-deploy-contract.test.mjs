@@ -34,3 +34,16 @@ test("Owner action Pages release cannot precede the exact Worker deployment", ()
   assert.match(section, /\[\[ "\$state" == "success" \]\]/);
   assert.match(section, /Exact Worker deployment not verified; refusing Pages upload/);
 });
+
+
+test("Scoped mix Pages release waits for exact Worker and Worker waits for exact Runner", () => {
+  const guard = workflow.indexOf("Require verified owner-action Worker before dependent Pages");
+  const upload = workflow.indexOf("Deploy staged files to existing Pages production branch");
+  assert.ok(guard >= 0 && upload > guard);
+  assert.ok(workflow.slice(guard, upload).includes(String.raw`0\.6\.1164-scoped-mix-4324`));
+  const worker = fs.readFileSync(new URL("../../.github/workflows/deploy-cloudflare-worker-production.yml", import.meta.url), "utf8");
+  const runnerGuard = worker.indexOf("Require exact verified scoped mix Runner before Worker");
+  assert.ok(runnerGuard >= 0 && worker.indexOf("Fail closed unless active runner exposes shared Worker admission broker") > runnerGuard);
+  assert.match(worker.slice(runnerGuard, runnerGuard+2000), /production\/pipeline-runner/);
+  assert.match(worker.slice(runnerGuard, runnerGuard+2000), /Exact Runner deployment not verified; refusing Worker deployment/);
+});

@@ -20,7 +20,7 @@ jobs:
   deploy:
     # Playwright 1.56.1 does not support ubuntu-26.04 from ubuntu-latest.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 70
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -253,8 +253,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override' apps/studio-web/index.html; then exit 0; fi
-          for attempt in $(seq 1 60); do
+          if ! grep -Eq '0\.6\.1111-owner-manual-action-3255|0\.6\.1129-existing-photo-override|0\.6\.1164-scoped-mix-4324' apps/studio-web/index.html; then exit 0; fi
+          attempts=60
+          if grep -Fq '0.6.1164-scoped-mix-4324' apps/studio-web/index.html; then attempts=300; fi
+          for attempt in $(seq 1 "$attempts"); do
             state=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/status" \
               --jq '[.statuses[] | select(.context=="production/studio-api-worker")][0].state // "pending"')
             if [[ "$state" == "success" ]]; then
