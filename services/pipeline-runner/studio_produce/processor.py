@@ -11,7 +11,7 @@ from studio_produce.constants import STEP_LABELS, TERMINAL_STEPS
 from studio_produce import workload_governor as governor
 from studio_produce import global_coordinator
 from studio_produce.context import load_outputs, load_parent, load_request, load_slides, read_job, write_job, write_job_if_changed
-from studio_produce.job import derive_route, is_finished_route, job_is_terminal, new_job, next_step, utc_now, with_step
+from studio_produce.job import derive_route, is_finished_route, job_is_stale, job_is_terminal, new_job, next_step, utc_now, with_step
 from studio_produce.selected_photo_identity import (
     SelectedPhotoJobConflict, bind_selected_photo_job, verify_selected_photo_job,
     same_selected_photo_attempt, verify_selected_photo_acceptance,
@@ -53,6 +53,45 @@ def _write_owned_job_if_changed(client, request, previous, desired):
     return write_job_if_changed(client, request["id"], previous, desired)
 
 
+def corrected_story_job_candidate(request, job, parent, outputs):
+    """Only newly valid missing-sentence Stories; completed siblings stay read-only.
+
+    This is admission eligibility, never a substitute for R4's source, voice,
+    paid-claim and render verification. It is intentionally not a generic
+    permission to retry failed/held/approved work.
+    """
+    from render.fields import field_str, field, first_linked_id
+    from studio_produce.story_voiceover import STORY_MISSING_SENTENCE, story_sentence_recovery_candidate
+    from studio_produce.shared_render import reservation_only_render_candidate
+
+    if (not parent or not parent.get("id") or not outputs
+            or not job.get("job_id") or job.get("step") != "render"
+            or job.get("paused") or job.get("error") or not job_is_stale(job)
+            or field_str(request,"Request_Status") != "Promoted"
+            or field_str(request,"Test_Run_ID")
+            or len({row.get("id") for row in outputs}) != len(outputs)):
+        return False
+    unfinished = 0
+    for row in outputs:
+        if not row.get("id") or first_linked_id(field(row,"Content_Item")) != parent["id"]:
+            return False
+        if (field_str(row,"Render_Status") == "Rendered"
+                and field_str(row,"Output_Status") in {"Ready for Review","Approved for Publishing","Published"}
+                and field_str(row,"Final_File_URL") and field_str(row,"Studio_Preview_URL")):
+            continue
+        if (field_str(row,"Remotion_Error_Message") != STORY_MISSING_SENTENCE
+                or not story_sentence_recovery_candidate(row,parent)):
+            return False
+        # Reuse the existing strict independent-render reservation/hold
+        # predicate against the state that the Story guard would rearm to.
+        # This synthetic row is for validation only; it is never persisted.
+        candidate = {**row,"fields":{**row.get("fields",{}),"Render_Status":"Ready for Render"}}
+        if not reservation_only_render_candidate(candidate):
+            return False
+        unfinished += 1
+    return unfinished > 0
+
+
 def start_job(
     production_request_record_id: str, *, resume: bool = False, _governed_prepare: bool = False,
 ) -> dict[str, Any]:
@@ -70,7 +109,8 @@ def start_job(
                 "queued": True, "deferred_due_to_database_circuit": True,
                 "job": {}, "production_request_record_id": request_id,
             }
-        request = load_request(AirtableClient(), request_id)
+        client = AirtableClient()
+        request = load_request(client, request_id)
         job = read_job(request)
         if needs_selected_photo_acceptance(request):
             verify_selected_photo_acceptance(request)
@@ -90,6 +130,28 @@ def start_job(
                 "accepted": False, "reason": "terminal", "job": job,
                 "production_request_record_id": request_id,
             }
+
+        # Ordinary watchdog pulses used to return accepted/already_running for
+        # a parked governor row without ever making it runnable. Reconcile
+        # only stale render jobs with newly valid, unheld Story-only work.
+        if not resume and governor.producer_queue_state(request_id) == "paused":
+            reason = "producer_parked_requires_reconciliation"
+            if (not needs_selected_photo_acceptance(request) and job.get("step") == "render"
+                    and job.get("job_id") and not job.get("paused") and not job.get("error")
+                    and job_is_stale(job)):
+                parent = load_parent(client,request)
+                outputs = load_outputs(client,request_id,parent) if parent else []
+                if corrected_story_job_candidate(request,job,parent,outputs):
+                    reason = governor.rearm_parked_story_job(request_id,job["job_id"])
+                    if reason == "rearmed":
+                        governor.ensure_dispatcher(_run_governed)
+                        return {"accepted":True,"already_running":False,"queued":True,
+                                "recovery":"corrected_story_rearmed","job":job,
+                                "production_request_record_id":request_id}
+            # A concurrent genuine admission wins; do not reset its claim.
+            if governor.producer_queue_state(request_id) == "paused":
+                return {"accepted":False,"already_running":False,"queued":False,
+                        "reason":reason,"job":job,"production_request_record_id":request_id}
         created = _launch(request_id, resume=resume)
         return {
             "accepted": True, "already_running": not created, "queued": True,

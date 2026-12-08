@@ -1031,7 +1031,24 @@ def test_griffith_title_only_story_recovery_is_source_bound(monkeypatch):
             Render_Clip_List_JSON=json.dumps([{"mediaAssetRecordId":"rec0ZRyROW5ooKmfg","durationFrames":300}]))
         row["id"]=ident
         assert story.story_text_for_output(row,p)==story.GRIFFITH_TEXT
+
         assert story.story_sentence_recovery_candidate(row,p)
+        from studio_produce.processor import corrected_story_job_candidate
+        request={"id":"recRequest","fields":{"Request_Status":"Promoted"}}
+        job={"job_id":"spj-a","step":"render","updated_at":"2026-12-07T20:00:00Z"}
+        healthy={"id":"recHealthy","fields":{"Content_Item":[p["id"]],
+            "Output_Status":"Published","Render_Status":"Rendered",
+            "Final_File_URL":"https://example.test/complete.mp4",
+            "Studio_Preview_URL":"https://example.test/preview.mp4"}}
+        assert corrected_story_job_candidate(request,job,p,[healthy,row])
+        assert not corrected_story_job_candidate(request,{**job,"paused":True},p,[healthy,row])
+        assert not corrected_story_job_candidate(request,{**job,"step":"done"},p,[healthy,row])
+        assert not corrected_story_job_candidate(request,job,p,[healthy])
+        for change in ({"Do_Not_Publish":True},{"Review_Status":"Approved"},
+                       {"Publish_Hold_Reason":"owner hold"},{"Final_File_URL":"https://example.test/old.mp4"},
+                       {"Remotion_Job_ID":"job-active"},{"Publish_Attempt_Count":1}):
+            held=deepcopy(row); held["fields"].update(change)
+            assert not corrected_story_job_candidate(request,job,p,[healthy,held]),change
         with pytest.raises(story.StoryVoiceoverError):
             story.story_text(story.GRIFFITH_SOURCE)
         for patch in ({"Output_Title":"Wrong city"},{"Do_Not_Publish":True},

@@ -143,6 +143,12 @@ def _connect() -> Iterator[sqlite3.Connection]:
                         consecutive_yields INTEGER NOT NULL DEFAULT 0,
                         resume_requested INTEGER NOT NULL DEFAULT 0
                     )""")
+                    # Local admission receipt only. Supabase remains the authority
+                    # for content, rendering, review and publication transactions.
+                    init.execute("""CREATE TABLE IF NOT EXISTS producer_story_recovery_admissions (
+                        request_id TEXT NOT NULL, job_id TEXT NOT NULL,
+                        admitted_at REAL NOT NULL, PRIMARY KEY (request_id, job_id)
+                    )""")
                     existing = {row[1] for row in init.execute("PRAGMA table_info(producer_jobs)")}
                     if "available_at" not in existing:
                         init.execute("ALTER TABLE producer_jobs ADD COLUMN available_at REAL NOT NULL DEFAULT 0")
@@ -249,6 +255,56 @@ def enqueue(request_id: str, *, resume: bool = False) -> bool:
                 WHERE request_id=? AND state IN ('queued','paused')""", (now, request_id))
         db.commit()
     return bool(created)
+
+
+def producer_queue_state(request_id: str) -> str | None:
+    """Read local admission state; do not infer it from the Supabase job label."""
+    with _connect() as db:
+        row = db.execute("SELECT state FROM producer_jobs WHERE request_id=?", (request_id,)).fetchone()
+    return str(row[0]) if row else None
+
+
+def rearm_parked_story_job(request_id: str, job_id: str) -> str:
+    """One atomic autonomous re-admission per existing logical producer job.
+
+    The caller must first prove corrected, unapproved Story-only work from
+    the authoritative source. Never unpark an active claim or override outage
+    and maintenance fences. A repeated pulse cannot replenish the budget.
+    """
+    if not enabled() or recovery_read_only_active() or not request_id or not job_id:
+        return "recovery_admission_unavailable"
+    with _connect() as db:
+        _transaction(db)
+        if (recovery_read_only_active() or admission_paused()
+                or db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
+                or smv1_maintenance_active(db) or _database_probe_active(db, time.time())):
+            db.commit()
+            return "recovery_admission_unavailable"
+        row = db.execute("""SELECT state,token,lease_until FROM producer_jobs
+            WHERE request_id=?""", (request_id,)).fetchone()
+        if not row or row[0] != "paused":
+            db.commit()
+            return "not_parked"
+        if row[1] is not None or row[2] is not None:
+            db.commit()
+            return "parked_claim_unverified"
+        now = time.time()
+        inserted = db.execute("""INSERT OR IGNORE INTO producer_story_recovery_admissions
+            (request_id,job_id,admitted_at) VALUES(?,?,?)""",
+            (request_id,job_id,now)).rowcount
+        if not inserted:
+            db.commit()
+            return "story_recovery_budget_exhausted"
+        changed = db.execute("""UPDATE producer_jobs
+            SET state='queued',available_at=?,consecutive_yields=0,resume_requested=1
+            WHERE request_id=? AND state='paused' AND token IS NULL AND lease_until IS NULL""",
+            (now,request_id)).rowcount
+        if changed != 1:
+            db.rollback()
+            return "parked_claim_unverified"
+        db.commit()
+        logger.info("producer request=%s job=%s corrected Story recovery re-admitted",request_id,job_id)
+        return "rearmed"
 
 
 def circuit_open(db: sqlite3.Connection | None = None) -> bool:
