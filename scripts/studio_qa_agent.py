@@ -192,7 +192,7 @@ def main():
                     if e.code==403:
                         try:
                             message=json.loads(e.read(2048)).get("error","")
-                            match=re.fullmatch(r"Verified Quality Agent workflow required \((encoding|header|identity|key_service|key_selection|signature)\)",message)
+                            match=re.fullmatch(r"Verified Quality Agent workflow required \((encoding|header|identity|key_service(?:_network|_payload|_http_(?:[1-5][0-9]{2}|unknown))?|key_selection|signature)\)",message)
                             if match: reason+=" ("+match.group(1)+")"
                         except Exception:
                             pass
