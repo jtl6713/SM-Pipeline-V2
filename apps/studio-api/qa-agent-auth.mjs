@@ -36,10 +36,13 @@ export async function verifyAgentToken(token,{fetchKeys=(...args)=>globalThis.fe
   // Fetch only the issuer-published HTTPS endpoint. Never accept keys from
   // the token, request, bridge, or caller-controlled URL.
   const response=await fetchKeys(ISSUER+"/.well-known/jwks",{
-   method:"GET",redirect:"error",signal:AbortSignal.timeout(10000),
+   // Workers before the fetch_redirect_error compatibility flag reject
+   // redirect:"error" before I/O. Manual mode never follows redirects;
+   // the non-2xx gate below rejects every redirect response.
+   method:"GET",redirect:"manual",signal:AbortSignal.timeout(10000),
    headers:{Accept:"application/json","User-Agent":"SM-Pipeline-V2-Quality-Agent/1.0"}
   });
-  if(!response.ok){
+  if(!response.ok||response.status<200||response.status>=300){
    stage="key_service_http_"+(Number.isInteger(response.status)&&response.status>=100&&response.status<=599?response.status:"unknown");
    throw Error();
   }
