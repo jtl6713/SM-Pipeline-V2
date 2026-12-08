@@ -373,6 +373,8 @@ def _prepare_finished_captions(client: AirtableClient, request: dict[str, Any],
                 from sai1.processor import process_request
                 themes = (process_request(title=title, covered_text="(none)", needed=0,
                                           total=1, market=market).get("themes") or {})
+    # Finished-video caption repair has its own exact metadata eligibility;
+    # do not apply generated-render ownership restrictions to imported bytes.
     apply_caption(client, parent, targets, themes)
     if any(not field_str(client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]), "Output_Caption").strip()
            for row in targets):
@@ -449,11 +451,17 @@ def persist_masters(client: AirtableClient, request_id: str, assets: list[dict[s
     )
 
 
-def apply_caption(client: AirtableClient, parent: dict[str, Any], outputs: list[dict[str, Any]], themes: dict[str, Any]) -> None:
+def apply_caption(client: AirtableClient, parent: dict[str, Any], outputs: list[dict[str, Any]], themes: dict[str, Any], *, market: str = "", preserve_parent: bool = False) -> None:
     generated_caption = str(themes.get("post_caption") or "").strip()
     generated_hashtags = str(themes.get("hashtags") or "").strip()
     parent_caption = field_str(parent, "Caption") or generated_caption
     parent_hashtags = field_str(parent, "Hashtags") or generated_hashtags
+    from sai1.processor import strip_foreign_market_hashtags
+    if market:
+        generated_hashtags = strip_foreign_market_hashtags(generated_hashtags, market)
+        generated_caption = strip_foreign_market_hashtags(generated_caption, market)
+        parent_caption = strip_foreign_market_hashtags(parent_caption, market)
+        parent_hashtags = strip_foreign_market_hashtags(parent_hashtags, market)
     if not parent_caption and not parent_hashtags:
         return
 
@@ -462,17 +470,30 @@ def apply_caption(client: AirtableClient, parent: dict[str, Any], outputs: list[
         parent_patch["Caption"] = generated_caption
     if generated_hashtags and not field_str(parent, "Hashtags"):
         parent_patch["Hashtags"] = generated_hashtags
-    if parent_patch:
+    if parent_patch and not preserve_parent:
         client.update_record(CONTENT_ITEMS_TABLE, parent["id"], parent_patch, typecast=True)
 
     for output in outputs:
+        if market and (not _finished_metadata_writable(output)
+                       or field_str(output, "Production_Approved_At")
+                       or field_str(output, "Remotion_Job_ID")
+                       or field_str(output, "Final_File_URL")
+                       or field_str(output, "Studio_Preview_URL")
+                       or field_str(output, "Studio_Story_Voiceover_Receipt_JSON")
+                       or field_str(output, "Studio_Selected_Photo_Render_Claim")
+                       or field_str(output, "Studio_Scheduled_At")
+                       or field_str(output, "Studio_Effective_Caption_Mode").lower().startswith("force exact")):
+            continue
         output_caption = field_str(output, "Output_Caption") or parent_caption
         output_hashtags = field_str(output, "Output_Hashtags") or parent_hashtags
+        if market:
+            output_caption = strip_foreign_market_hashtags(output_caption, market)
+            output_hashtags = strip_foreign_market_hashtags(output_hashtags, market)
         patch: dict[str, Any] = {}
         canonical_caption = caption_with_hashtags(output_caption, output_hashtags)
         if canonical_caption and canonical_caption != field_str(output, "Output_Caption"):
             patch["Output_Caption"] = canonical_caption
-        if output_hashtags and not field_str(output, "Output_Hashtags"):
+        if (market and output_hashtags != field_str(output, "Output_Hashtags")) or (output_hashtags and not field_str(output, "Output_Hashtags")):
             patch["Output_Hashtags"] = output_hashtags
         if patch:
             client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], patch, typecast=True)
@@ -831,6 +852,10 @@ def step_themes(client: AirtableClient, ctx: dict[str, Any]) -> str:
     photos = _ordered_photo_assets(request)
     slide_total = (len(photos) if photos is not None else len(assets)) + needed
     if not needed and not need_caption and not need_script:
+        # Existing parent copy may have bypassed SAI1 entirely. Clean only
+        # uncommitted output metadata, not the owner source or approved siblings.
+        if not caption_locked(request) and (field_str(parent, "Hashtags") or "#" in field_str(parent, "Caption")):
+            apply_caption(client, parent, ctx["outputs"], {}, market=studio_market_for_request(client, request, parent), preserve_parent=True)
         ensure_slide_voiceover_timeline(client, request, parent, total=slide_total)
         return "audio"
     from sai1.processor import process_request
@@ -858,7 +883,7 @@ def step_themes(client: AirtableClient, ctx: dict[str, Any]) -> str:
     else:
         apply_voiceover_script(client, parent, themes, locked=script_locked(request))
     if not caption_locked(request):
-        apply_caption(client, parent, ctx["outputs"], themes)
+        apply_caption(client, parent, ctx["outputs"], themes, market=studio_market_for_request(client, request, parent))
     if script_locked(request):
         parent = enforce_exact_voiceover_script(client, request, parent)
         ctx["parent"] = parent
@@ -1644,6 +1669,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
     shared_plan = build_shared_render_plan(render_rows)
     ordered_outputs = sort_outputs_for_shared_render(render_rows, shared_plan)
     remaining = []
+    prelaunch_waits = []
     transient = False
     started_r4 = False
     busy_rendering = any(
@@ -1815,12 +1841,21 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                 if r4.get("processed"):
                     started_r4 = True
                     busy_rendering = True
-                elif r4.get("reason") == "waiting_for_voiceover":
-                    raise StepWait("Waiting for voiceover")
                 elif r4.get("reason") == "waiting_for_remotion_slot":
                     busy_rendering = True
+                elif r4.get("reason") in {
+                    "waiting_for_voiceover", "waiting_for_story_voiceover",
+                    "story_voiceover_blocked", "waiting_for_timing",
+                    "stale_render_package", "unfetchable_render_source",
+                }:
+                    # These are explicit PRE-launch failures/deferments. They
+                    # cannot consume a renderer slot. Keep their exact reason
+                    # and let other independent outputs make progress.
+                    prelaunch_waits.append(r4["reason"])
                 elif not r4.get("processed") and r4.get("reason"):
                     remaining.append(fresh["id"])
+                    # Unknown or ambiguous provider/claim outcomes retain the
+                    # existing family fence. Never infer a free slot from them.
                     raise StepWait(f"Rendering ({r4.get('reason')})")
                 remaining.append(fresh["id"])
                 continue
@@ -1863,7 +1898,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         if not any(_output_missing_review_cover(row) for row in ctx["outputs"]):
             return "done"
     if remaining or transient:
-        raise StepWait(render_progress_detail(ctx["outputs"]))
+        detail = render_progress_detail(ctx["outputs"])
+        if prelaunch_waits:
+            detail += " (" + ", ".join(sorted(set(prelaunch_waits))) + ")"
+        raise StepWait(detail)
     raise StepBlocked("Outputs are stamped but none are eligible for R3/R4/letter")
 
 

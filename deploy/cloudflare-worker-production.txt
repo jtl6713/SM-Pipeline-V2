@@ -2213,3 +2213,6 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-07 CT — #2847 exact original-request canonical approval receipt fallback and historical disposition; Worker 0.10.1201-factory-reconcile-2847. Protected release; no approval, schedule or publishing mutation.
 
 2026-12-08 UTC — Worker 0.10.1202-factory-reconcile-2847: reconcile #4346 with #4324 QA issuer fix; preserve both release histories and same-commit protected Worker/Pages deployment.
+Deploy #4273 Story stale-admission detection and exact market QA verification.
+
+2026-12-08 UTC — Worker 0.10.1203-story-market-4273: preserve QA issuer and Factory reconciliation releases; activate Story market and stale-admission QA.
