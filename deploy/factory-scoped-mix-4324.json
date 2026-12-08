@@ -1,0 +1,6 @@
+{
+  "schema": "factory-scoped-mix-rollout-v1",
+  "enabled": true,
+  "initial_release": "dc30cf156c1bf037a3c391110fcaf30662490b21",
+  "fresh_human_review_required": true
+}

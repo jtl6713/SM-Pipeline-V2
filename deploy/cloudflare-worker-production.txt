@@ -2198,3 +2198,5 @@ Deploy Studio API Worker 0.10.1026 bounded read-only Factory active discovery #1
 2026-12-07 UTC — #4324 scoped mix and durable recovery: apply both migrations and deploy Runner first, verify exact scoped render and receipt before Pages. No historical mutation or publishing.
 
 2026-12-08 UTC — Worker 0.10.1194-past-due-fb-reel-preview-cdn: Past Due signature procedure; FB Reel ready-public heal treats studio_preview_url as CDN so blank slideshow bag tips (e.g. Miami 11468) promote to Video Ready without Speakeasy. No publish authorization changes.
+
+2026-12-08 UTC — #4324 Worker 0.10.1196-scoped-mix-activation-4324: enable selected-output audio mix only after original exact Runner/Worker/Pages receipts; verify active binding. Preserve fresh human review and no publishing.
