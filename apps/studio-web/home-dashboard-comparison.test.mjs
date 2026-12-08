@@ -27,14 +27,14 @@ test('comparison defaults to both mounted views; independent modes and compariso
  const h=harness();
  assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,false);
  assert.equal(h.byLabel('Compare Views').attrs['aria-pressed'],'true');
- assert.equal(h.requests(),1);
- h.byLabel('Refresh').click();assert.equal(h.legacyRefreshes(),1);assert.equal(h.requests(),2);
+ assert.equal(h.requests(),2); // chart aggregate plus independent production inventory
+ h.byLabel('Refresh').click();assert.equal(h.legacyRefreshes(),1);assert.equal(h.requests(),3);
  h.byLabel('Chart View').click();assert.equal(h.legacy.hidden,true);assert.equal(h.charts.hidden,false);
  h.byLabel('Table View').click();assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,true);
  h.byLabel('Compare Views').click();assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,false);
  assert.equal(h.storage.get('studio.home.dashboard.view.v3'),'compare');
 });
-test('explicit table preference preserves original grid without starting chart fetch',()=>{
- const h=harness('table');assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,true);assert.equal(h.requests(),0);
- h.byLabel('Refresh').click();assert.equal(h.legacyRefreshes(),1);assert.equal(h.requests(),0);
+test('explicit table preference reads only production inventory, not charts',()=>{
+ const h=harness('table');assert.equal(h.legacy.hidden,false);assert.equal(h.charts.hidden,true);assert.equal(h.requests(),1); // production inventory only
+ h.byLabel('Refresh').click();assert.equal(h.legacyRefreshes(),1);assert.equal(h.requests(),1); // coalesce in-flight inventory request
 });
