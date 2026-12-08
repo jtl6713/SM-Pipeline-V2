@@ -9,7 +9,7 @@ assert.ok(start>=0&&end>start);
 const source=app.slice(start,end);
 function fixture({reply,eligible=true,held=true,profile="recChicago"}={}) {
   let idea={id:"recIdea",candidate_photo_watch_eligible:eligible,candidate_media_editable:true,
-    content_profile_links:[profile],candidate_media_watch:{enabled:false},is_on_hold:held,production_mode:held?"manual":"automatic"};
+    content_profile_links:[profile],library_asset_kinds:Object.fromEntries(Array.from({length:10},(_,i)=>["rec"+i,"photo"])),candidate_media_watch:{enabled:false},is_on_hold:held,production_mode:held?"manual":"automatic"};
   const calls=[],messages=[],rows=[];
   const ctx={candidateMediaBusy:false,activeIdea:null,selectedProfileId:profile,
     candidateMediaUiAllowed:i=>i?.candidate_media_editable===true,
@@ -92,4 +92,14 @@ test("API map forwards acquisition count without inferring a default; Manage use
   const map=worker.slice(worker.indexOf("export function mapIdea("),worker.indexOf("/*__STUDIO_WORKER_END:mapIdea__*/"));
   assert.match(map,/required_new_image_count: f\(record, "Required_New_Image_Count"\) \?\? null/);
   assert.match(app,/heading\.textContent \+= " · " \+ ideaPhotoProgressText\(idea\)/);
+});
+
+test("mixed selection counts photos and clips separately and never treats unknown types or suggestions as photos",()=>{
+  const f=fixture();
+  const idea={...f.idea,required_new_image_count:8,library_asset_ids:["rec1","rec2","rec3","rec3","rec4"],library_asset_kinds:{rec1:"photo",rec2:"photo",rec3:"clip",rec4:"clip",rec5:"photo"},candidate_media_watch:{enabled:true,match_ids:["rec5"]}};
+  assert.match(f.ctx.ideaInlineWatchHtml(idea),/2 assigned photos \/ 8 required · 6 more needed · 2 clips/);
+  const unknown={...idea,library_asset_kinds:{rec1:"photo",rec2:"photo",rec3:"clip"}};
+  assert.match(f.ctx.ideaInlineWatchHtml(unknown),/photo count unverified/);
+  assert.doesNotMatch(f.ctx.ideaInlineWatchHtml(unknown),/minimum count met|more needed/);
+  assert.match(f.ctx.ideaInlineWatchHtml({...idea,library_asset_ids:["rec3","rec4"]}),/0 assigned photos \/ 8 required · 8 more needed · 2 clips/);
 });
