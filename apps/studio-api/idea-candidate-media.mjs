@@ -1,4 +1,4 @@
-import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea } from "./supabase-pipeline-reads.mjs";
+import { studioSupabaseConfigured, studioWriteSource, studioPhase6WriteSource, supabaseRest, resolveSupabaseProfileId, airtableShapedIdeaFromSupabase, listSupabaseOpenProductionRequestsForIdea, listSupabaseAssetLibraryRecords } from "./supabase-pipeline-reads.mjs";
 import { ideaProductionModeSelect } from "./production-mode-capture.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { mergeIdeaProductionNotes, parseIdeaNotedMediaIds } from "./idea-photo-wait.mjs";
@@ -353,4 +353,32 @@ export function shouldRunCandidateMediaWatchCron({cron,minute,guarded,maintenanc
   if (outageActive===false) return cron==="* * * * *" && typeof guarded==="boolean";
   if (cron!=="*/5 * * * *" || minute%5!==0) return false;
   return guarded===true ? maintenance==="assets" : guarded===false;
+}
+
+// Resolve actual selected IDs from the canonical catalog in one batched read.
+ // Missing or mismatched profile/type metadata remains unknown; never infer a
+ // photo from an association alone or consult transient suggestions.
+export async function enrichIdeaAssignedMediaKinds(env, ideas, {list = listSupabaseAssetLibraryRecords} = {}) {
+  const selected = [...new Set(ideas.flatMap(idea => ids(idea.library_asset_ids)))];
+  let records = [];
+  if (selected.length) {
+    try {
+      const result = await list(env, {ids:selected});
+      records = Array.isArray(result?.records) ? result.records : [];
+    } catch { /* selection remains intact; counts are explicitly unverified */ }
+  }
+  const catalog = new Map(records.map(record => [record.id,record.fields || {}]));
+  return ideas.map(idea => {
+    const kinds = {};
+    const profiles = arr(idea.content_profile_links);
+    for (const id of ids(idea.library_asset_ids)) {
+      const a = catalog.get(id);
+      if (!a || profiles.length !== 1 || arr(a.Content_Profile).length !== 1 || a.Content_Profile[0] !== profiles[0]) continue;
+      const type = str(a.Media_Class).toLowerCase(), mime = str(a.MIME_Type).toLowerCase();
+      if (type === "video" || mime.startsWith("video/")) kinds[id] = "clip";
+      else if (type === "image") kinds[id] = "photo";
+      else if (type === "graphic") kinds[id] = "other";
+    }
+    return {...idea,library_asset_kinds:kinds};
+  });
 }
