@@ -688,7 +688,27 @@ def _process_one_output(
             if drive_file.get("id") != reservation["drive_id"]:
                 return {"processed": False, "reason": "selected_photo_drive_receipt_unverified", **preview}
         else:
-            drive_file = drive.upload_file(folder_id, filename, mp4_bytes, "video/mp4")
+            from r5.final_artifact_reservation import reserve_artifact, verify_reservation
+            ordinary_args=dict(output_record_id=output["id"],job_id=job_id,
+                               status_url=expected_status_url,folder_id=folder_id,
+                               filename=filename,content=mp4_bytes)
+            try:
+                ordinary_reservation=reserve_artifact(client,allocate_id=drive.generate_file_id,**ordinary_args)
+                current, stale_error = _current_or_stale(
+                    client,output["id"],expected_job_id=expected_job_id,
+                    expected_status_url=expected_status_url,expected_selected_identity=None)
+                if stale_error:
+                    return {"processed":False,"reason":"stale_render_completion","error":stale_error,**preview}
+                verify_reservation(client,ordinary_reservation,**ordinary_args)
+            except Exception as exc:
+                # Ambiguous reservations must not enter the provider or error
+                # cleanup paths. The next exact poll can recover the same ID.
+                return {"processed":False,"reason":"r5_artifact_reservation_unverified",
+                        "error":str(exc),**preview}
+            drive_file=drive.ensure_reserved_video(folder_id,filename,mp4_bytes,
+                                                   reserved_id=ordinary_reservation["drive_id"])
+            if drive_file.get("id")!=ordinary_reservation["drive_id"]:
+                return {"processed":False,"reason":"r5_drive_receipt_unverified",**preview}
         file_id = str(drive_file.get("id") or "")
         drive_link = f"https://drive.google.com/file/d/{file_id}/view" if file_id else ""
 
@@ -790,6 +810,13 @@ def _process_one_output(
                         "error": str(exc), "drive_file_id": file_id,
                         "orphan_preview_key": preview_key, **preview}
         else:
+            try:
+                verify_reservation(client,ordinary_reservation,**ordinary_args)
+                if file_id!=ordinary_reservation["drive_id"]:
+                    raise RuntimeError("ordinary R5 reserved Drive identity changed")
+            except Exception as exc:
+                return {"processed":False,"reason":"r5_finalization_reservation_unverified",
+                        "error":str(exc),**preview}
             if expected_existing_job_id is not None and not _exact_existing_completion_allowed(current, expected_existing_job_id):
                 return {"processed":False,"reason":"r5_exact_completion_precondition_changed",
                         "drive_file_id":file_id,"orphan_preview_key":preview_key,**preview}
@@ -859,6 +886,16 @@ def _process_one_output(
                 "stale_artifacts_compensated": bool(cleanup),
                 **preview,
             }
+
+        if expected_selected_identity is None:
+            from render.media_quality import committed_render_receipt_matches
+            if (field_str(committed,"Final_File_ID")!=file_id
+                    or field_str(committed,"Final_File_URL")!=drive_link
+                    or field_str(committed,"Studio_Preview_URL")!=preview_url
+                    or field_str(committed,"Render_Status")!="Rendered"
+                    or not committed_render_receipt_matches(committed,job_id=job_id)):
+                return {"processed":False,"reason":"r5_finalization_readback_unverified",
+                        "drive_file_id":file_id,**preview}
 
         # A release is optional housekeeping and must never reverse a durable
         # finalization. Exact canonical and provider readback is required.
