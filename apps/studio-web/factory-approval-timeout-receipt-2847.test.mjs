@@ -93,9 +93,9 @@ test("bounded Factory discovery carries completed child/group history flags inde
 });
 
 test("Factory displays saved original request ID without adding an accepted or active batch", () => {
-  assert.match(script, /const savedRequests = state\.completedOpen \? \[\] : factorySavedRequestDiagnostics\(serverRows\)/);
-  assert.match(script, /savedRequestsNode\.hidden = !savedRequests\.length \|\| state\.completedOpen/);
-  assert.match(script, /Original saved request ID/);
+  assert.match(script, /const savedRequests = factorySavedRequestDiagnostics\(serverRows, \{history: state\.completedOpen\}\)/);
+  assert.match(script, /savedRequestsNode\.hidden = !savedRequests\.length/);
+  assert.match(script, /saved request ID/);
   assert.match(script, /data-factory-copy-saved-id/);
   assert.match(script, /Not counted as active or approved\. No resubmission occurs from this control/);
   assert.match(script, /navigator\.clipboard\.writeText\(id\)/);
