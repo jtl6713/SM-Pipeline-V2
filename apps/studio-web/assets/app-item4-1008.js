@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1172-idea-mixed-media-progress";
+  const BUILD_ID = "item4-0.6.1173-idea-acquisition-workflow";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -19104,6 +19104,16 @@ function timedScriptAssetLabel(asset, index) {
       (!source || source === "idea") && idea?.production_mode !== "manual" &&
       idea?.content_type === "Vertical Short Video" && idea?.include_voiceover !== "No")) route = ["Narrated photo video", "Stills only"];
     else if (["Photo Set","Carousel","Single Image","Single Photo"].includes(idea?.content_type)) route = [idea.content_type, "Stills only"];
+    else if (!idea?.production_request_id && !idea?.content_type && idea?.candidate_media_requires_new === true &&
+      ideaPhotoRequirement(idea)) {
+      // An acquisition requirement is verified even when the production route
+      // has not been chosen. Never silently turn this into an automatic route.
+      const narration = /\bcreate original narration\b/i.test(String(idea?.summary || ""));
+      const hasClip = Array.isArray(idea?.library_asset_ids) && idea.library_asset_ids.some(id => idea?.library_asset_kinds?.[id] === "clip");
+      return (narration ? "Photo acquisition + narration planned" : "Photo acquisition planned") +
+        " · Required media: Stills only · " + (mode === "Mode not set" ? "Production mode not selected" : mode + " mode") +
+        " · Production workflow not selected" + (hasClip ? " · Saved clips do not count toward the photo requirement" : "");
+    }
     else route = [idea?.production_mode === "manual" && source === "idea" ? "Manual Production editor (media type not set)" : "Workflow not set", "Not verified"];
     const hasClip = Array.isArray(idea?.library_asset_ids) && idea.library_asset_ids.some(id => idea?.library_asset_kinds?.[id] === "clip");
     const clipGuidance = hasClip && route[1] === "Stills only" ? " · Saved clips require a clip-capable workflow" : "";
