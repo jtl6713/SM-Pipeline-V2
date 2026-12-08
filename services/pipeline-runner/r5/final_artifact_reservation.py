@@ -17,7 +17,8 @@ class ArtifactReservationConflict(RuntimeError):
 def _binding(output_record_id, job_id, status_url, folder_id, filename, content):
     if (not re.fullmatch(r"rec[A-Za-z0-9]{14}", str(output_record_id))
             or not re.fullmatch(r"job-[A-Za-z0-9_-]{1,200}", str(job_id))
-            or status_url != "https://render.chicagoshining.com/status/" + job_id
+            or status_url not in ("https://render.chicagoshining.com/status/" + job_id,
+                                  "http://127.0.0.1:3333/status/" + job_id)
             or not folder_id or not filename or not content):
         raise ArtifactReservationConflict("R5 artifact identity incomplete")
     return {"output_record_id":output_record_id,"job_id":job_id,

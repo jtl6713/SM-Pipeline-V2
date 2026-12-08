@@ -32,7 +32,7 @@ DECLARE
 BEGIN
   IF coalesce(p_output_record_id,'') !~ '^rec[A-Za-z0-9]{14}$'
     OR coalesce(p_job_id,'') !~ '^job-[A-Za-z0-9_-]{1,200}$'
-    OR coalesce(p_status_url,'') <> 'https://render.chicagoshining.com/status/'||p_job_id
+    OR coalesce(p_status_url,'') NOT IN ('https://render.chicagoshining.com/status/'||p_job_id,'http://127.0.0.1:3333/status/'||p_job_id)
     OR coalesce(p_folder_id,'') !~ '^[A-Za-z0-9_-]{1,200}$'
     OR p_filename IS NULL OR char_length(p_filename) NOT BETWEEN 5 AND 244
     OR right(lower(p_filename),4)<>'.mp4' OR p_filename ~ '[[:cntrl:]/]' OR strpos(p_filename,chr(92))>0

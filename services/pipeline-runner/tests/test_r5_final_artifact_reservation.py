@@ -44,3 +44,14 @@ def test_before_finalize_exact_same_reservation_required(monkeypatch):
     monkeypatch.setattr("supabase_pipeline._rest",Mock(return_value=[{**ROW,"drive_id":"different-reserved-id"}]))
     with pytest.raises(ArtifactReservationConflict):
         verify_reservation(CLIENT,ROW,**ARGS)
+
+
+def test_exact_loopback_status_url_is_supported_but_arbitrary_host_rejected(monkeypatch):
+    local="http://127.0.0.1:3333/status/job-123"
+    actual={**ROW,"status_url":local}
+    monkeypatch.setattr("supabase_pipeline._rest",Mock(side_effect=[[],[actual],[actual]]))
+    assert reserve_artifact(CLIENT,**{**ARGS,"status_url":local},allocate_id=lambda:"candidate-id-12345")==actual
+    allocate=Mock()
+    with pytest.raises(ArtifactReservationConflict):
+        reserve_artifact(CLIENT,**{**ARGS,"status_url":"https://wrong.invalid/status/job-123"},allocate_id=allocate)
+    allocate.assert_not_called()
