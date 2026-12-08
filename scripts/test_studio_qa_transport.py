@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 from unittest.mock import patch
 import urllib.error
+import urllib.request
 from scripts.studio_qa_agent import CurlOpener, wait_for_transport
 
 class Response(io.BytesIO):
@@ -38,6 +39,15 @@ class TransportTests(unittest.TestCase):
         self.assertIn("HTTP_404", out.getvalue())
         self.assertIn("missing_transport_marker", out.getvalue())
         self.assertNotIn("secret", out.getvalue())
+
+    def test_access_denial_does_not_retry(self):
+        url = "https://example.invalid/secret"
+        opener = Opener(urllib.error.HTTPError(url, 403, "private", {}, None))
+        sleeps = []
+        with self.assertRaisesRegex(RuntimeError, "HTTP_403"):
+            wait_for_transport(opener, url, attempts=20, sleep=sleeps.append)
+        self.assertEqual(len(opener.calls), 1)
+        self.assertEqual(sleeps, [])
 
     def test_fail_closed_and_redacted(self):
         opener = Opener(urllib.error.URLError("private url"),
