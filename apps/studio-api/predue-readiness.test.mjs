@@ -7,7 +7,7 @@ const row={airtable_record_id:"rec00000000000001",output_number:1,content_profil
 test("lead time and independent risk flags never imply publish readiness",()=>{
   assert.equal(classifyPreDue(row,at).window,"2h");
   const r=classifyPreDue({...row,studio_scheduled_at:null,dispatch_at:"2026-10-01T00:00:00Z",publish_hold_reason:"owner hold"},at);
-  assert.deepEqual(r.reasons,["missing_studio_clock","historical_dispatch_without_native_attempt","existing_hold"]);
+  assert.deepEqual(r.reasons,["missing_studio_clock","historical_dispatch_without_native_attempt","existing_hold","ready_to_schedule_unarmed"]);
   assert.equal(classifyPreDue({...row,scheduled_post_date:new Date(at+3*3600000).toISOString()},at).window,"24h");
   assert.equal(classifyPreDue({...row,scheduled_post_date:new Date(at+30*3600000).toISOString()},at).window,"48h");
   for(const bad of [{published_at:due},{scheduled_post_date:new Date(at).toISOString()},{review_status:"Pending"},{do_not_publish:true},{auto_publish_enabled:false}])assert.equal(classifyPreDue({...row,...bad},at),null);
@@ -92,14 +92,17 @@ test("independent heartbeat distinguishes zero-work success, stale, stalled, par
 test("blank approved caption is a pre-due risk even with matching clocks, not approval or dispatch authority",async()=>{
  for(const caption of [null,"","  \t\n"]){
    const item=classifyPreDue({...row,output_caption:caption},at);
-   assert.deepEqual(item.reasons,["approved_caption_missing"]);
+   assert.deepEqual(item.reasons,["approved_caption_missing","ready_to_schedule_unarmed"]);
    assert.equal(Object.hasOwn(item,"output_caption"),false);
  }
- assert.deepEqual(classifyPreDue(row,at).reasons,[]);
+ // Healthy 2h tip still Ready to Schedule with media is an arm risk, not an empty scan.
+ assert.deepEqual(classifyPreDue(row,at).reasons,["ready_to_schedule_unarmed"]);
+ assert.deepEqual(classifyPreDue({...row,publish_status:"Ready to Publish"},at).reasons,[]);
  let receipt,writes=0;
  const args={now:()=>at,healthy:()=>true,read:async()=>[{...row,output_caption:null}],bucket:{put:async(k,v)=>{writes++;receipt=JSON.parse(v);return {};}}};
  const result=await runPreDueReadiness(args);
  assert.equal(result.risk_count,1);assert.equal(result.reasons.approved_caption_missing,1);
+ assert.equal(result.reasons.ready_to_schedule_unarmed,1);
  assert.equal(result.publication_authorized,false);assert.equal(result.output_writes,0);
  assert.equal(Object.hasOwn(receipt.items[0],"output_caption"),false);
  const incomplete={...row};delete incomplete.output_caption;

@@ -48,6 +48,12 @@ export function classifyPreDue(row,at){
   // #4038 weed arms: wrong FB/YT stage + TikTok typed handoff (schedule-only repair).
   appendPreDueWeedReasons(row,reasons);
   const hours=(due-at)/HOUR;
+  // 2h tip with assets still Ready to Schedule (LA 6835/6839) — arm Ready to Publish.
+  // Only the tip window: earlier Ready to Schedule is intentional.
+  if(hours<=2&&String(row.publish_status||"").trim()==="Ready to Schedule"
+    &&(row.final_file_url||row.publish_asset_url||row.studio_preview_url||nonempty(row.selected_assets))){
+    reasons.push("ready_to_schedule_unarmed");
+  }
   return {id:row.airtable_record_id,output:row.output_number,profile:row.content_profile_id,
     platform:row.platform,due:row.scheduled_post_date,window:hours<=2?"2h":hours<=24?"24h":"48h",reasons};
 }

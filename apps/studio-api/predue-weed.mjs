@@ -154,7 +154,6 @@ export function appendPreDueWeedReasons(row, reasons) {
   const ttEmail = String(row.tiktok_email_sent_at || "").trim();
   const ttDraft = String(row.tiktok_draft_publish_id || "").trim();
   const ttStatus = String(row.tiktok_draft_status || "").trim();
-  const publishStatus = String(row.publish_status || "").trim();
   const igErr = String(row.ig_carousel_error || "").trim();
   const igStatus = String(row.ig_carousel_status || "").trim();
 
@@ -174,10 +173,6 @@ export function appendPreDueWeedReasons(row, reasons) {
     || present(ytVideo);
   if (errStage && PREDUE_GRAPH_FAILED_RE.test(errStage) && !livePost && media) {
     reasons.push("stale_graph_failed");
-  }
-  // 2h tip approaching with assets still parked Ready to Schedule (LA 6835/6839 class).
-  if (publishStatus === "Ready to Schedule" && media) {
-    reasons.push("ready_to_schedule_unarmed");
   }
   // AP0C "no C9" parks Retry Pending forever unless scratch is cleared before tip (NYC 10951).
   if (platform === "Instagram" && type === "Instagram Carousel"

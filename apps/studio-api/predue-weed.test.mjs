@@ -119,6 +119,7 @@ test("FB Reel studio_preview_url alone flags wrong_fb_video_stage", () => {
 
 test("2h Ready to Schedule with media arms; AP0C no-C9 scratch flags", () => {
   const due2h = new Date(NOW + 90 * 60 * 1000).toISOString();
+  const due24 = new Date(NOW + 12 * 60 * 60 * 1000).toISOString();
   const unarmed = classifyPreDue(baseRow({
     scheduled_post_date: due2h,
     studio_scheduled_at: due2h,
@@ -126,6 +127,11 @@ test("2h Ready to Schedule with media arms; AP0C no-C9 scratch flags", () => {
   }), NOW);
   assert.ok(unarmed.reasons.includes("ready_to_schedule_unarmed"));
   assert.equal(unarmed.window, "2h");
+  assert.equal(classifyPreDue(baseRow({
+    scheduled_post_date: due24,
+    studio_scheduled_at: due24,
+    publish_status: "Ready to Schedule",
+  }), NOW).reasons.includes("ready_to_schedule_unarmed"), false);
   const gate = preDueWeedRepairable(entry({
     row: { publish_status: "Ready to Schedule", scheduled_post_date: due2h },
   }), item({
