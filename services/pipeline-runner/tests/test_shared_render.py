@@ -525,3 +525,55 @@ def test_story_only_and_main_only_admission_use_numeric_stable_order():
         rows = [_output(id="b", Studio_Output_Type=kind, Output_ID="10"),
                 _output(id="a", Studio_Output_Type=kind, Output_ID="9")]
         assert [r["id"] for r in sort_outputs_for_shared_render(rows, {})] == ["a", "b"]
+
+
+def test_youtube_seed_schedule_mirror_admits_only_independent_unapproved_render():
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import Mock
+    from studio_produce.shared_render import reservation_only_render_candidate, propagate_render_result
+
+    seed = (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    source = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel",
+                     Render_Status="Rendered", Output_Status="Approved for Publishing",
+                     Final_File_URL="https://example.com/complete.mp4", **common)
+    pending = _output(id="recYT", Platform="YouTube", Studio_Output_Type="Short",
+                      Render_Status="Waiting in Render Queue", Output_Status="In Production",
+                      Do_Not_Publish=False, Scheduled_Post_Date=seed,
+                      YouTube_Scheduled_Publish_At=seed, **common)
+    assert reservation_only_render_candidate(pending)
+    assert build_shared_render_plan([source, pending])["recYT"] == {
+        "role": "solo", "canonical_id": "recYT", "sibling_ids": [], "reservation_only": True,
+    }
+    client = Mock()
+    client.get_record.return_value = pending
+    assert propagate_render_result(client, source, ["recYT"]) == []
+    client.update_record.assert_not_called()
+    for name, value in (
+        ("Review_Status", "Approved"),
+        ("Output_Status", "Approved for Publishing"),
+        ("Auto_Publish_Enabled", True),
+        ("Do_Not_Publish", True),
+        ("Studio_Scheduled_At", seed),
+        ("Production_Approved_At", seed),
+        ("Platform_Post_ID", "post"),
+        ("YouTube_Video_ID", "video"),
+        ("YouTube_Upload_ID", "upload"),
+        ("Platform_Publish_Response_JSON", '{"id":"existing"}'),
+        ("Publish_Attempt_Count", 1),
+        ("Remotion_Job_ID", "owned"),
+        ("Remotion_Status_URL", "https://example.com/owned"),
+        ("Final_File_URL", "https://example.com/existing.mp4"),
+        ("Scheduled_Post_Date", ""),
+        ("YouTube_Scheduled_Publish_At", "invalid"),
+        ("YouTube_Scheduled_Publish_At", "2000-01-01T00:00:00Z"),
+        ("Platform", "Facebook"),
+        ("Studio_Output_Type", "Reel"),
+    ):
+        changed = {"id": pending["id"], "fields": {**pending["fields"], name: value}}
+        assert not reservation_only_render_candidate(changed), name
+    expired = "2000-01-01T00:00:00Z"
+    changed = {"id": pending["id"], "fields": {**pending["fields"],
+               "Scheduled_Post_Date": expired, "YouTube_Scheduled_Publish_At": expired}}
+    assert not reservation_only_render_candidate(changed)
