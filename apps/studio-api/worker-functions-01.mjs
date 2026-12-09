@@ -2,6 +2,7 @@ import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent, protectedPhotoRunnerFetch } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
+import { completedPhotoSaveRoute, completedPhotoSavePreparation } from "./selected-voiceover-pending.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
@@ -4722,10 +4723,9 @@ export async function updateIdea(request, env, url, authorization) {
     const profileId = String(payload.content_profile_id || "");
     const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
     if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
-    const saved = await commitCandidateMedia(env, {
-      ideaId: recordId, profileId, selected: payload.candidate_media_selection, expectedIds: payload.expected_media_ids,
-      validateAsset: async (id, fields) => {
-        const asset = await candidateMediaCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID, id);
+    const validatedAssets = new Map();
+    const validateAsset = async (id, fields) => {
+        const asset = validatedAssets.get(id) || await candidateMediaCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID, id);
         if (!asset || asset.id !== id || firstLinkedRecordId(f(asset, "Content_Profile")) !== profileId)
           throw new HttpError(403, "Selected asset is not in this Idea’s exact Content Profile");
         if (!["owned", "licensed", "public domain", "cleared"].includes(String(f(asset, "Rights_Status") || "").trim().toLowerCase()))
@@ -4733,9 +4733,38 @@ export async function updateIdea(request, env, url, authorization) {
         const reason = ideaLibraryRejectReason(asset, {allowVideo: true, allowLowQuality: true});
         if (reason) throw new HttpError(409, reason);
         if (!candidateAssetIsNew(fields, asset)) throw new HttpError(409, "This acquisition brief requires newly acquired media. Upload new photos or select a verified newer intake.");
-      },
+        validatedAssets.set(id,asset);
+        return asset;
+    };
+    const saved = await commitCandidateMedia(env, {
+      ideaId: recordId, profileId, selected: payload.candidate_media_selection, expectedIds: payload.expected_media_ids,
+      validateAsset,
+      prepareSelection: payload.prepare_when_ready === true ? async (candidate,ids) => {
+        const route=completedPhotoSaveRoute(candidate.fields,ids,AUTONOMOUS_STANDARD_PLATFORMS);
+        if (!route || !authorization.authorized || !authorization.permissions?.ideas_promote ||
+            !authorization.permissions?.production_configure) return null;
+        const profile=await candidateMediaCanonicalRead(env,STUDIO_IDEA_PROFILE_TABLE_ID,profileId);
+        if (!profile || profile.id!==profileId) throw new HttpError(503,"Could not verify the automatic Production profile; no selection or handoff was committed.");
+        if (!f(profile,"Active") || !f(profile,"Autonomous_Produce_Enabled")) return null;
+        // Revalidate even retained associations before granting production
+        // authority. A library assignment alone is not proof of eligibility.
+        for (const id of ids) {
+          const asset=await validateAsset(id,candidate.fields);
+          const links=f(asset,"Content_Profile");
+          if (!Array.isArray(links) || links.length!==1 || links[0]!==profileId)
+            throw new HttpError(403,"Selected photo profile ownership changed.");
+          if (f(asset,"Media_Class")!=="Image") return null;
+          const reason=ideaLibraryRejectReason(asset,{allowLowQuality:true});
+          if (reason) throw new HttpError(409,reason);
+        }
+        return completedPhotoSavePreparation({idea:candidate,authorization,ids,profileId,route,
+          id:crypto.randomUUID(),now:new Date().toISOString()});
+      } : undefined,
     });
-    return respond(request, env, {ok: true, updated: true, candidate_media_only: true, record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(saved)]))[0]});
+    const mapped=mapIdea(saved);
+    return respond(request, env, {ok: true, updated: true, candidate_media_only: true,
+      candidate_media_handoff_status:mapped.selected_vo_pending?.status==="queued"?"queued":"saved_only",
+      record: (await enrichIdeaAssignedMediaKinds(env, [mapped]))[0]});
   }
   assertIdeaNotApproved(record, "Editing");
   if (/\[automatic-ez-(?:intake|accepted)\.1\]/i.test(String(f(record,"Production_Config_Notes")||"")) ||
