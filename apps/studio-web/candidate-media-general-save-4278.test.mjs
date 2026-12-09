@@ -120,3 +120,45 @@ test("blank controls cannot clear a saved destination route (#4378)",async()=>{
   await assert.rejects(f.save(),/cannot be cleared/);
   assert.equal(f.calls.length,0);
 });
+
+
+test("#4384 photo-adjacent save offers explicit preparation for complete acquisition only",()=>{
+ const start=source.indexOf("  function candidatePhotoHandoffRoute("),end=source.indexOf("  function syncIdeaLibraryContinue(",start);
+ assert.ok(start>=0&&end>start);
+ const ids=Array.from({length:8},(_,i)=>"rec"+i),idea={candidate_media_requires_new:true,required_new_image_count:8,candidate_media_editable:true};
+ const sandbox={ordinaryEditorGuardActive:true,candidateMediaUiAllowed:()=>true,managedIdeaDraftDirty:()=>false,managedIdeaProductionPayload:()=>({content_type:"",platforms:[]}),ideaLibraryPickerItems:ids.map(id=>({id,media_kind:"photo"})),samePlatformList:(a,b)=>JSON.stringify([...a].sort())===JSON.stringify([...b].sort()),idea,ids};
+ vm.createContext(sandbox);vm.runInContext(source.slice(start,end),sandbox);
+ const route=()=>vm.runInContext("candidatePhotoHandoffRoute(idea,ids)",sandbox);
+ assert.deepEqual(JSON.parse(JSON.stringify(route())),{content_type:"Vertical Short Video",platforms:["Instagram","Facebook","TikTok","YouTube"]});
+ for(const patch of [{production_mode:"manual"},{is_on_hold:true},{required_new_image_count:9},{candidate_media_requires_new:false},{selected_vo_pending:{status:"blocked"}},{content_type:"Photo Set"}]){sandbox.idea={...idea,...patch};assert.equal(route(),null);}
+ sandbox.idea=idea;sandbox.ideaLibraryPickerItems[2].media_kind="video";assert.equal(route(),null);
+});
+test("#4384 explicit picker handoff verifies canonical route and queue receipt",async()=>{
+ const f=fixture(["recE"]),prepare={content_type:"Vertical Short Video",platforms:["Instagram","Facebook","TikTok","YouTube"]};
+ f.sandbox.prepare=prepare;
+ f.sandbox.api=async(path,options)=>{const body=JSON.parse(options.body);f.calls.push({path,body});return {candidate_media_only:true,automatic_selected_media:true,queued:true,record:{...f.sandbox.activeIdea,...prepare,library_asset_ids:body.candidate_media_selection,selected_vo_pending:{status:"queued"}}};};
+ await vm.runInContext('commitManagedCandidateSelection(activeIdea,["recE"],prepare)',f.sandbox);
+ assert.equal(f.calls.length,1);assert.deepEqual(f.calls[0].body.candidate_prepare_selected_photos,prepare);
+ f.sandbox.api=async()=>({candidate_media_only:true,record:{...f.sandbox.activeIdea,...prepare,library_asset_ids:["recE"]}});
+ await assert.rejects(vm.runInContext('commitManagedCandidateSelection(activeIdea,["recE"],prepare)',f.sandbox),/handoff could not be confirmed/);
+});
+
+test("#4384 owner's adjacent Save click queues eight selected photos without confirmation or footer click", async()=>{
+ const ids=Array.from({length:8},(_,i)=>"rec"+i);
+ const idea={id:"recIdea",candidate_media_requires_new:true,required_new_image_count:8,candidate_media_editable:true,library_asset_ids:[]};
+ const calls=[];let click;
+ const sandbox={activeIdea:idea,ideaLibrarySelected:new Set(ids),candidateMediaUiAllowed:()=>true,
+   candidatePhotoHandoffRoute:(_idea,selected)=>({content_type:"Vertical Short Video",platforms:["Instagram","Facebook","TikTok","YouTube"]}),
+   saveCandidateMediaChange:async(...args)=>calls.push(args),
+   $:id=>{assert.equal(id,"ideaLibraryContinueButton");return {addEventListener:(name,handler)=>{assert.equal(name,"click");click=handler;}};},
+   window:{confirm:()=>{throw Error("Unexpected second confirmation");}}};
+ const start=source.indexOf('  $("ideaLibraryContinueButton")?.addEventListener("click", async () => {');
+ const end=source.indexOf("    if (!activeIdea || ideaLibrarySelected.size < 1) return;",start);
+ assert.ok(start>=0&&end>start);
+ vm.createContext(sandbox);vm.runInContext(source.slice(start,end)+"});",sandbox);
+ await click();
+ assert.equal(calls.length,1);
+ assert.deepEqual(JSON.parse(JSON.stringify(calls[0][1])),{candidate_media_selection:ids,expected_media_ids:[]});
+ assert.equal(calls[0][3].content_type,"Vertical Short Video");
+ assert.match(calls[0][2],/Automatic Production queued/);
+});

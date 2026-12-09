@@ -213,3 +213,27 @@ def respect_owner_overlay_override(fields: dict[str, Any], record: dict[str, Any
             if marker.group(0) not in description:
                 result["Asset_Description"] = (description + "\n" + marker.group(0)).strip()
     return result
+
+
+# Branding is storage provenance, not an AI-authored description. Retain only
+# the exact canonical receipt for the same Drive object; never let a model
+# response manufacture, replace or duplicate it.
+_WATERMARK_RECEIPT = re.compile(r"^\[watermarked:ChicagoShining[^\]\r\n]*\] (?:Source master Drive ID: [A-Za-z0-9_-]+|Source master deferred after branded Drive confirm\.)$", re.I)
+_WATERMARK_FRAGMENT = re.compile(r"\[watermarked:[^\]\r\n]*\](?:\s+Source master Drive ID:\s*[A-Za-z0-9_-]+|\s+Source master deferred after branded Drive confirm\.)?", re.I)
+
+
+def preserve_branding_receipt(fields: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    if "Asset_Description" not in fields:
+        return fields
+    prior = current.get("fields") or {}
+    drive_id = str(prior.get("Google Drive File ID") or "").strip()
+    if "Google Drive File ID" in fields and str(fields["Google Drive File ID"] or "").strip() != drive_id:
+        raise RuntimeError("Classification cannot replace the canonical media master")
+    receipts = list(dict.fromkeys(line.strip() for line in str(prior.get("Asset_Description") or "").splitlines() if _WATERMARK_RECEIPT.fullmatch(line.strip())))
+    if len(receipts) > 1:
+        raise RuntimeError("Conflicting canonical branding receipts require reconciliation")
+    receipt = receipts[0] if drive_id and receipts else ""
+    if receipt and receipt.endswith("Source master Drive ID: " + drive_id):
+        raise RuntimeError("Branding provenance points to its own derivative")
+    description = _WATERMARK_FRAGMENT.sub("", str(fields.get("Asset_Description") or "")).strip()
+    return {**fields, "Asset_Description": "\n".join(part for part in (description, receipt) if part)}
