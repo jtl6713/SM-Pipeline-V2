@@ -53,15 +53,18 @@ def _write_owned_job_if_changed(client, request, previous, desired):
     return write_job_if_changed(client, request["id"], previous, desired)
 
 
-def corrected_story_job_candidate(request, job, parent, outputs):
-    """Only newly valid missing-sentence Stories; completed siblings stay read-only.
+def corrected_story_job_candidate(request, job, parent, outputs, client=None):
+    """One bounded re-admission for corrected Story-only work.
 
-    This is admission eligibility, never a substitute for R4's source, voice,
-    paid-claim and render verification. It is intentionally not a generic
-    permission to retry failed/held/approved work.
+    Completed siblings stay read-only. Paid failures require an exact durable
+    recovery receipt before admission; the existing cached-only render guard
+    still verifies bytes, voice, duration, holds and output revision.
     """
     from render.fields import field_str, field, first_linked_id
-    from studio_produce.story_voiceover import STORY_MISSING_SENTENCE, story_sentence_recovery_candidate
+    from studio_produce.story_voiceover import (
+        STORY_MISSING_SENTENCE, STORY_CACHE_ERRORS, story_sentence_recovery_candidate,
+        matching_story_claims, story_text_for_output, story_seconds, fingerprint, RECEIPT,
+    )
     from studio_produce.shared_render import reservation_only_render_candidate
 
     if (not parent or not parent.get("id") or not outputs
@@ -71,7 +74,8 @@ def corrected_story_job_candidate(request, job, parent, outputs):
             or field_str(request,"Test_Run_ID")
             or len({row.get("id") for row in outputs}) != len(outputs)):
         return False
-    unfinished = 0
+    unfinished = []
+    paid = []
     for row in outputs:
         if not row.get("id") or first_linked_id(field(row,"Content_Item")) != parent["id"]:
             return False
@@ -79,17 +83,48 @@ def corrected_story_job_candidate(request, job, parent, outputs):
                 and field_str(row,"Output_Status") in {"Ready for Review","Approved for Publishing","Published"}
                 and field_str(row,"Final_File_URL") and field_str(row,"Studio_Preview_URL")):
             continue
-        if (field_str(row,"Remotion_Error_Message") != STORY_MISSING_SENTENCE
-                or not story_sentence_recovery_candidate(row,parent)):
+        err=field_str(row,"Remotion_Error_Message")
+        cached=err in STORY_CACHE_ERRORS
+        if ((err!=STORY_MISSING_SENTENCE and not cached)
+                or not story_sentence_recovery_candidate(row,parent,cached_only=cached)):
             return False
-        # Reuse the existing strict independent-render reservation/hold
-        # predicate against the state that the Story guard would rearm to.
-        # This synthetic row is for validation only; it is never persisted.
         candidate = {**row,"fields":{**row.get("fields",{}),"Render_Status":"Ready for Render"}}
         if not reservation_only_render_candidate(candidate):
             return False
-        unfinished += 1
-    return unfinished > 0
+        unfinished.append(row)
+        if cached:
+            paid.append(row)
+    if paid:
+        # Do not mix a previously paid recovery with a new synthesis.
+        if client is None or len(paid)!=len(unfinished):
+            return False
+        from p2.elevenlabs_client import resolve_content_voice_id
+        from studio_produce.story_generation_claim import load_receipted_story_recovery, verified_cached_provenance
+        from render.fields import parse_json_field
+        try:
+            voice=resolve_content_voice_id(parent,client=client)
+            for row in paid:
+                text=story_text_for_output(row,parent)
+                cap=story_seconds(row)
+                digest=fingerprint(parent["id"],voice,text,cap)
+                url=f"https://media.chicagoshining.com/studio/previews/story-voiceover/{parent['id']}/{digest}.mp3"
+                claims=matching_story_claims(client,parent,row["id"],digest,url)
+                known={c["sha256"] for c in claims if c.get("sha256")}
+                if known:
+                    if len(known)!=1 or not verified_cached_provenance(client,parent,claims,
+                        voice_id=voice,text=text,frames=round(cap*30),fingerprint=digest,audio_sha256=next(iter(known))):
+                        return False
+                    continue
+                durable=load_receipted_story_recovery(client,parent,claims,voice_id=voice,text=text,
+                    frames=round(cap*30),fingerprint=digest)
+                owner=next((r for r in paid if r["id"]==durable.identity["output_record_id"]),None)
+                if (owner is None or (parse_json_field(field(owner,RECEIPT)) or {})!=claims[0]
+                        or story_text_for_output(owner,parent)!=text or story_seconds(owner)!=cap):
+                    return False
+        except Exception:
+            # An incomplete or unavailable receipt is not recovery authority.
+            return False
+    return bool(unfinished)
 
 
 # One release-specific replay of the four exhausted jobs diagnosed in #3094.
@@ -193,7 +228,7 @@ def start_job(
                     and job_is_stale(job)):
                 parent = load_parent(client,request)
                 outputs = load_outputs(client,request_id,parent) if parent else []
-                if corrected_story_job_candidate(request,job,parent,outputs):
+                if corrected_story_job_candidate(request,job,parent,outputs,client):
                     reason = governor.rearm_parked_story_job(request_id,job["job_id"])
                     if reason == "rearmed":
                         governor.ensure_dispatcher(_run_governed)

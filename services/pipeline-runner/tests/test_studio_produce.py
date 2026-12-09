@@ -1521,3 +1521,37 @@ def test_release_seed_mirror_recovery_is_one_shot_and_preserves_siblings():
     assert not seed_mirror_recovery_candidate(request,job,{ "id":"recOther" },[target]+siblings)
     assert not seed_mirror_recovery_scope(request,{**job,"job_id":"replacement"})
     assert not seed_mirror_recovery_scope(request,{**job,"heal":{**job["heal"],"youtube_seed_recovery_4386_at":seed}})
+
+
+def test_parked_paid_story_recovery_requires_durable_original_owner(monkeypatch):
+    from types import SimpleNamespace
+    from studio_produce import processor, story_voiceover, story_generation_claim
+    from studio_produce import shared_render
+    from p2 import elevenlabs_client
+    from studio_produce.story_voiceover import RECEIPT
+    parent={"id":"recParent"}
+    request={"fields":{"Request_Status":"Promoted"}}
+    job={"step":"render","job_id":"spj-old"}
+    receipt={"state":"failed","claim_token":"claim"}
+    def story(rid,own=False):
+        fields={"Content_Item":["recParent"],"Remotion_Error_Message":
+            "Studio Story narration integrity guard: Story narration preparation failed; reconcile its exact attempt"}
+        if own:
+            fields[RECEIPT]=json.dumps(receipt)
+        return {"id":rid,"fields":fields}
+    rows=[story("recOwner",True),story("recSibling")]
+    monkeypatch.setattr(processor,"job_is_stale",lambda *_:True)
+    monkeypatch.setattr(story_voiceover,"story_sentence_recovery_candidate",lambda *a,**kw:kw.get("cached_only") is True)
+    monkeypatch.setattr(shared_render,"reservation_only_render_candidate",lambda *_:True)
+    monkeypatch.setattr(story_voiceover,"story_text_for_output",lambda *_:"A complete sentence.")
+    monkeypatch.setattr(story_voiceover,"story_seconds",lambda *_:10)
+    monkeypatch.setattr(story_voiceover,"matching_story_claims",lambda *_:[receipt])
+    monkeypatch.setattr(elevenlabs_client,"resolve_content_voice_id",lambda *a,**kw:"voice")
+    monkeypatch.setattr(story_generation_claim,"load_receipted_story_recovery",
+        lambda *a,**kw:SimpleNamespace(identity={"output_record_id":"recOwner"}))
+    assert not processor.corrected_story_job_candidate(request,job,parent,rows)
+    assert processor.corrected_story_job_candidate(request,job,parent,rows,object())
+    assert not processor.corrected_story_job_candidate(request,job,parent,rows[1:],object())
+    monkeypatch.setattr(story_generation_claim,"load_receipted_story_recovery",
+        lambda *a,**kw: (_ for _ in ()).throw(RuntimeError("receipt changed")))
+    assert not processor.corrected_story_job_candidate(request,job,parent,rows,object())
