@@ -28,10 +28,11 @@ test("#2574 optional Supabase Draft backfill failure cannot starve Ready R2 clai
 
 test("automatic library recovery uses canonical claim and full readback before missing-asset deferral", async()=>{
   const source=await readFile(new URL("./worker-functions-04.mjs",import.meta.url),"utf8");
-  assert.match(source,/listSupabaseReadyAutomaticLibraryDrafts\(env,\{limit\}\)/);
-  assert.match(source,/const libraryRecovery=autonomousLibraryRecoveryEvidence\(idea,requestRecord\)/);
-  assert.match(source,/canonical\.length!==1\|\|canonical\[0\]\.id!==requestRecord\.id/);
-  assert.match(source,/if \(!manualAssetSelection && !libraryRecovery\)/);
+  const delivery=await readFile(new URL("./ready-production-delivery.mjs",import.meta.url),"utf8");
+  assert.match(delivery,/listSupabaseReadyAutomaticLibraryDrafts\(env,\{limit\}\)/);
+  assert.match(delivery,/const libraryRecovery=autonomousLibraryRecoveryEvidence\(idea,requestRecord\)/);
+  assert.match(delivery,/canonical\.length!==1\|\|canonical\[0\]\.id!==requestRecord\.id/);
+  assert.match(source,/if\(!libraryRecovery\)await attachItem4LibraryAssetIds/);
   assert.match(source,/reason==="resume_missing_assets"&&autonomousMasterMediaIds/);
   const hour=source.slice(source.indexOf("  if (harvestThisHour) {"),source.indexOf("  // Manual / dry-run: one idea."));
   assert.ok(hour.indexOf("await resumeAutonomousDrafts")<hour.indexOf("await fillAutonomousScheduledHour"));

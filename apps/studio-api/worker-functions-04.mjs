@@ -1,4 +1,4 @@
-import { resolveReadyProductionRequest, verifyReadyProductionDelivery } from "./ready-production-delivery.mjs";
+import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
@@ -14103,29 +14103,8 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
  * The photo-ready idea query intentionally excludes photo-wait-off hourly
  * library ideas, even though their linked PR has Studio_Master_Asset_Status=Ready.
  */
-async function discoverAssetReadyProductionDrafts(env, { limit = 120 } = {}) {
-  const canonical=studioSupabaseConfigured(env)&&studioWriteSource(env)==="supabase"
-    ? await listSupabaseReadyAutomaticLibraryDrafts(env,{limit}).catch(()=>null):null;
-  // Prioritize verified automatic-library candidates before the broad legacy
-  // projection. Preserve legacy discovery when the narrow lane has spare capacity.
-  const other=await listRecords(env, PRODUCTION_REQUEST_TABLE, {
-    limit: Math.max(1, Math.min(150, Number(limit) || 120)),
-    sortField: "Created_At",
-    sortDirection: "asc",
-    // Recheck reciprocal Idea before enqueue; older Approved drafts may lack origin stamps.
-    filterFormula: "AND({Test_Run_ID}=BLANK(),{Active}=1,OR({Request_Status}='Draft',{Request_Status}='Ready',{Request_Status}='Submitted'),{Studio_Master_Asset_Status}='Ready',{Studio_Master_Asset_Count}>0)",
-    fields: [
-      "Idea_Candidate",
-      "Request_Status",
-      "Studio_Master_Asset_Status",
-      "Studio_Master_Asset_Count",
-      "Production_Notes",
-      "Created_At",
-      "Active",
-    ],
-  }).catch(error=>{if(!Array.isArray(canonical))throw error;return [];});
-  return [...new Map([...(canonical||[]),...(other||[])].map(row=>[row.id,row])).values()].map(row=>
-    canonical?.find(candidate=>candidate.id===row.id)||row);
+async function discoverAssetReadyProductionDrafts(env, options = {}) {
+  return discoverAssetReadyProductionDraftsImpl(env,options,{studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE});
 }
 
 async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
@@ -14198,64 +14177,7 @@ async function monitorReadyProductionRequest(env, requestRecord) {
 }
 
 async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
-  const note = String(f(requestRecord, "Production_Notes") || "");
-  if (!/(?:^|\n)origin=autonomous(?:\n|$)/i.test(note)
-      || productionNotesRevisionOpen(note)) return 0;
-  const rows = await outputRowsForProductionRequest(env, requestRecord.id);
-  const latest = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
-  if (String(f(latest, "Studio_Output_Plan_JSON") || "")
-      !== String(f(requestRecord, "Studio_Output_Plan_JSON") || "")) return 0;
-  const request = {
-    notes: note,
-    active: Boolean(f(latest, "Active")),
-    revisionOpen: productionNotesRevisionOpen(note),
-    status: String(f(latest, "Request_Status") || "").trim(),
-    masterStatus: String(f(latest, "Studio_Master_Asset_Status") || "").trim(),
-    masterAssetCount: Number(f(latest, "Studio_Master_Asset_Count") || 0),
-    planStatus: String(f(latest, "Studio_Output_Plan_Status") || "").trim(),
-    variantStatus: String(f(latest, "Studio_Variant_Status") || "").trim(),
-    promoted: linkedRecordIds(f(latest, "Promoted_Content_Item")).length > 0,
-    createdAt: f(latest, "Created_At") || latest.createdTime,
-  };
-  const decision = autonomousPlanOutputSpilloverRepair({
-    request,
-    plan: item4ParseJson(f(latest, "Studio_Output_Plan_JSON"), null),
-    rows: rows.map((row) => ({
-      id: row.id,
-      platform: String(f(row, "Platform") || "").trim(),
-      outputType: String(f(row, "Output_Type") || "").trim(),
-      enabled: Boolean(f(row, "Enabled")),
-      active: Boolean(f(row, "Active")),
-      status: String(f(row, "Output_Status") || "").trim(),
-      hasPlatformOutput: linkedRecordIds(f(row, "Platform_Output")).length > 0,
-      createdAt: f(row, "Created_At"),
-      updatedAt: f(row, "Updated_At"),
-    })),
-  });
-  if (!decision.repair) return 0;
-  let repaired = 0;
-  for (const id of decision.disableIds) {
-    const original = rows.find((row) => row.id === id);
-    const live = await airtableFetch(env, PRODUCTION_REQUEST_OUTPUT_TABLE, id);
-    if (!original || !f(live, "Active") || !f(live, "Enabled")
-        || String(f(live, "Output_Status") || "").trim() !== "Draft"
-        || String(f(live, "Updated_At") || "") !== String(f(original, "Updated_At") || "")
-        || linkedRecordIds(f(live, "Platform_Output")).length
-        || !linkedRecordIds(f(live, "Production_Request")).includes(requestRecord.id)) {
-      throw new HttpError(409, "Autonomous output choice changed; preserve operator selection");
-    }
-    await airtableFetch(env, PRODUCTION_REQUEST_OUTPUT_TABLE, id, {
-      method: "PATCH",
-      body: JSON.stringify({ fields: {
-        Enabled: false, Active: false, Updated_At: new Date().toISOString(),
-      }, typecast: false }),
-    });
-    repaired++;
-  }
-  console.info("Ready-to-produce reconciled untouched autonomous companions", {
-    production_request_id: requestRecord.id, disabled_unplanned_count: repaired,
-  });
-  return repaired;
+  return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
 async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false } = {}) {
@@ -14336,37 +14258,10 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     }
   }
 
-  // Existing machine-created library work is recovered only under the
-  // dispatcher claim and the canonical one-request ownership check.
-  const libraryRecovery=autonomousLibraryRecoveryEvidence(idea,requestRecord);
-  if(libraryRecovery){
-    const canonical=await listSupabaseOpenProductionRequestsForIdea(env,idea.id);
-    if(!Array.isArray(canonical)||canonical.length!==1||canonical[0].id!==requestRecord.id)
-      throw new HttpError(409,"Automatic library request ownership requires reconciliation");
-    const profile=await airtableFetch(env,STUDIO_IDEA_PROFILE_TABLE_ID,libraryRecovery.profile_id);
-    if(!f(profile,"Active")||!f(profile,"Autonomous_Produce_Enabled"))
-      return readyProductionFinishClaim(env.STUDIO_MEDIA,lease,{status:"blocked",stage:"profile_auto_produce_disabled",completed_reason:"profile_auto_produce_disabled",production_request_id:requestRecord.id});
-    requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecord.id);
-    const freshIdea=await airtableFetch(env,env.AIRTABLE_IDEA_TABLE_ID,idea.id);
-    const fresh=autonomousLibraryRecoveryEvidence(freshIdea,requestRecord);
-    if(!fresh||fresh.request_id!==libraryRecovery.request_id||
-       fresh.asset_ids.join(",")!==libraryRecovery.asset_ids.join(","))
-      throw new HttpError(409,"Automatic library recovery evidence changed");
-    if(fresh.orphan){
-      // Restore only the machine provenance from the canonical Idea. The
-      // exact obsolete deferral note is not a human approval or revision.
-      await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecord.id,{
-        method:"PATCH",body:JSON.stringify({fields:{Production_Notes:"origin=autonomous cited_trend=library\n\nIdea creative direction (human-authored; never an asset authorization):\n"+String(f(freshIdea,"Idea_Summary")||"")},typecast:true})
-      });
-      requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecord.id);
-      if(!autonomousLibraryRecoveryEvidence(freshIdea,requestRecord))
-        throw new HttpError(409,"Automatic library provenance readback unverified");
-    }
-    if(["Preparing","Error"].includes(String(f(requestRecord,"Studio_Variant_Status")||""))){
-      await item4ResumePendingVariants(env,requestRecord.id,requestRecord);
-      requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecord.id);
-    }
-  }
+  const recovery=await recoverExistingAutomaticLibrary(env,idea,requestRecord,lease,{f,listSupabaseOpenProductionRequestsForIdea,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,PRODUCTION_REQUEST_TABLE,HttpError,item4ResumePendingVariants});
+  if(recovery.blocked)return recovery.result;
+  requestRecord=recovery.requestRecord;
+  const libraryRecovery=recovery.libraryRecovery;
   const plan = readyProductionIdeaPlan(idea, requestRecord);
   if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
   const acceptedEz=automaticEzIdeaKind(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
@@ -14406,8 +14301,8 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     };
     requestRecord = await createDraftForIdea(env, idea, authorization, input);
   }
-  if (!manualAssetSelection && !libraryRecovery) {
-    await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
+  if (!manualAssetSelection) {
+    if(!libraryRecovery)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
   }
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
   const notes = String(f(requestRecord, "Production_Notes") || "");
