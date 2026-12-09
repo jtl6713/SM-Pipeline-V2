@@ -218,3 +218,19 @@ test("compact layout presents both media types, verified progress and warnings",
  assert.doesNotMatch(f.ctx.ideaInlineWatchHtml(base,{showProgress:false}),/assigned photos/);
  assert.match(f.ctx.ideaInlineWatchHtml({...f.idea,candidate_media_watch:{enabled:true}},{showProgress:false,compact:true}),/● Listening/);
 });
+
+test("autonomous library photo draft retains verified workflow after request handoff (Idea 2601)",()=>{
+  const f=fixture(),label=f.ctx.ideaWorkflowDescription,render=f.ctx.ideaWorkflowMarkup;
+  const ids=Array.from({length:10},(_,i)=>"rec"+String(i).padStart(14,"0"));
+  const base={production_mode:"automatic",production_source:"idea",production_request_id:"recDraft",candidate_media_editable:false,content_type:"Vertical Short Video",include_voiceover:"Yes",production_notes:"origin=autonomous\nmedia_asset_ids="+ids.join(",")+"\ncited_trend=library",library_asset_ids:ids,library_asset_kinds:Object.fromEntries(ids.map(id=>[id,"photo"]))};
+  assert.equal(label(base),"Automatic · Narrated photo video · Accepts: Stills only");
+  assert.match(render(base),/aria-label="Stills: supported".*aria-label="Clips: not supported"/);
+  assert.match(render(base),/10 confirmed stills/);
+  assert.doesNotMatch(render(base),/<progress/);
+  for(const override of [{production_mode:"manual"},{production_notes:""},{production_notes:"origin=autonomous"},{include_voiceover:"No"},{library_asset_kinds:{}},{library_asset_ids:[]},{library_asset_kinds:{...base.library_asset_kinds,[ids[0]]:"clip"}}]){
+    assert.match(label({...base,...override}),/Accepts: Not verified/);
+  }
+  assert.match(label({...base,production_notes:base.production_notes+"\nez-input=photos-and-clips"}),/Stills and video clips/);
+  assert.match(label({...base,production_source:"vibe_cut"}),/Source video only/);
+  assert.match(label({...base,production_notes:base.production_notes+"\nez-input=video-clips\nez-input=multiple-photos"}),/Conflicting workflow markers/);
+});
