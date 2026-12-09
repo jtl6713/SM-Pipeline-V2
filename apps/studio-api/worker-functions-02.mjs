@@ -14902,7 +14902,17 @@ export async function createIdeaTimedScriptRoute(request, env, url, authorizatio
         selectedVoPreparationReceipts(pending,existing[0].id);
         intent.preparation = pending.preparation;
       }
-      const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent,{releasePhotoWait});
+      // The dedicated narrated-photo action already authorizes a vertical short.
+      // Capture its effective destination configuration now, not after admission.
+      // Existing drafts retain their own previously committed route.
+      const defaults=productionRequestDefaultsFromIdea(candidate);
+      const explicitPlatforms=arrayOrEmpty(f(candidate,"Production_Target_Platforms"));
+      if (!hasDraft && explicitPlatforms.length &&
+          (defaults.platforms.length!==new Set(explicitPlatforms).size || explicitPlatforms.some(p=>!defaults.platforms.includes(p))))
+        throw new HttpError(409,"Saved target platforms require reconciliation before preparing.");
+      const productionRoute=hasDraft ? null : {content_type:"Vertical Short Video",
+        platforms:defaults.platforms.length ? defaults.platforms : [...AUTONOMOUS_STANDARD_PLATFORMS]};
+      const saved=await writeSelectedVoIntent(env,selectedVoRest,intake.row,intent,{releasePhotoWait,productionRoute});
       return pendingResponse(selectedVoIdeaShape(saved));
     }
     if (pendingIntentId && (pending?.id!==pendingIntentId || !selectedVoIntentMatches(pending,authorization,intakeIds,recordId,profileId) || !selectedVoCandidate(intake.current.fields)))
