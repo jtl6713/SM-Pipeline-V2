@@ -125,7 +125,7 @@ test("Ideas workflow labels distinguish mode, saved route, and accepted media wi
   assert.match(label({...base,production_source:"script_a_short"}),/Scene-specific media/);
   assert.match(label({...base,production_mode:null,production_request_id:"recDraft"}),/Mode not set · Workflow not set · Accepts: Not verified/);
   assert.match(label({...base,production_notes:"ez-input=video-clips; ez-input=multiple-photos"}),/Conflicting workflow markers · Accepts: Not verified/);
-  assert.match(app,/\$\{ideaWorkflowMarkup\(r\)\}/);
+  assert.match(app,/\$\{ideaWorkflowMarkup\(r,\{watchMarkup\}\)\}/);
   assert.match(app,/workflow\.innerHTML = ideaWorkflowMarkup\(idea\)/);
   assert.match(readFileSync(new URL("./index.html",import.meta.url),"utf8"),/id="ideaWorkflowSummary"/);
 });
@@ -199,20 +199,22 @@ test("acquisition cards and Manage show truthful photo readiness and never offer
 });
 
 
-test("approved layout renders actual distinct workflow, media icon and progress rows",()=>{
+test("compact layout presents both media types, verified progress and warnings",()=>{
  const f=fixture(); const render=f.ctx.ideaWorkflowMarkup;
  const base={production_mode:"automatic",production_source:"idea",content_type:"Vertical Short Video",candidate_media_editable:true,required_new_image_count:8,library_asset_ids:["rec1","rec2","rec3"],library_asset_kinds:{rec1:"photo",rec2:"photo",rec3:"photo"}};
  const stills=render(base);
  assert.match(stills,/class="idea-workflow-name">Automatic · Narrated photo video<\/div>/);
- assert.match(stills,/data-media-capability="stills".*data-media-icon="stills".*<span>Stills only<\/span>/);
- assert.doesNotMatch(stills,/data-media-icon="clips"/);
- assert.match(stills,/class="idea-workflow-progress">3 assigned photos \/ 8 required · 5 more needed/);
- const mixed=render({...base,production_mode:"manual",production_notes:"ez-input=photos-and-clips"});
- assert.match(mixed,/data-media-capability="mixed".*data-media-icon="stills".*data-media-icon="clips".*Stills and video clips/);
- const clips=render({...base,production_notes:"ez-input=video-clips"});
- assert.match(clips,/data-media-capability="clips".*data-media-icon="clips".*Video clips only/);
- assert.doesNotMatch(clips,/data-media-icon="stills"/);
+ assert.match(stills,/data-media-capability="stills".*data-supported="true" aria-label="Stills: supported".*data-supported="false" aria-label="Clips: not supported"/);
+ assert.match(stills,/class="idea-media-meter"[^>]*value="3" max="8"/);
+ assert.match(stills,/5 more photos needed/);
+ assert.match(render({...base,production_mode:"manual",production_notes:"ez-input=photos-and-clips"}),/data-media-capability="mixed".*aria-label="Stills: supported".*aria-label="Clips: supported"/);
+ assert.match(render({...base,production_notes:"ez-input=video-clips"}),/data-media-capability="clips".*aria-label="Stills: not supported".*aria-label="Clips: supported"/);
  assert.match(render({...base,library_asset_kinds:{rec1:"photo",rec2:"photo",rec3:"clip"}}),/class="idea-workflow-warning">Saved clips require a clip-capable workflow/);
  assert.match(render({}),/data-media-capability="unknown".*data-media-icon="unknown".*Not verified/);
+ assert.doesNotMatch(render({...base,library_asset_kinds:{}}),/<progress/);
+ assert.match(render({...base,library_asset_kinds:{}}),/Photo count unverified/);
+ assert.match(render({...base,production_source:"finished_video"}),/Finished video only/);
+ assert.doesNotMatch(render({...base,production_source:"finished_video"}),/aria-label="Clips: supported"/);
  assert.doesNotMatch(f.ctx.ideaInlineWatchHtml(base,{showProgress:false}),/assigned photos/);
+ assert.match(f.ctx.ideaInlineWatchHtml({...f.idea,candidate_media_watch:{enabled:true}},{showProgress:false,compact:true}),/● Listening/);
 });
