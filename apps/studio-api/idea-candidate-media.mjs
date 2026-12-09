@@ -78,7 +78,7 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
  * request links, content, leases, jobs, approvals or publication. Explicit
  * selection retires the legacy acquisition wait, without admitting production.
  */
-export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset}, deps = {}) {
+export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset, finalizeSelection}, deps = {}) {
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
   const openRequests = deps.openRequests || listSupabaseOpenProductionRequestsForIdea;
@@ -104,7 +104,7 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
   const current = candidateMediaIds(fields);
   if (!uploaded) {
     const expected = validateCandidateSelection(expectedIds);
-    if (expected.length !== current.length || expected.some(id => !current.includes(id)))
+    if (expected.length !== current.length || expected.some((id,i) => id !== current[i]))
       throw fail(409, "Idea assets changed; reopen Manage and review the current selection");
   }
   // Existing production requests have separate media authority. Do not race a
@@ -118,6 +118,10 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
     await validateAsset(id, fields, profileId, uploaded);
   }
   const patch = candidateMediaPatch(fields, selectedIds, {uploaded});
+  // Explicit Save beside the photos can commit a durable automatic intake
+  // alongside the exact selection. Uploads and ordinary media-only saves cannot.
+  const handoff = !uploaded && finalizeSelection ? await finalizeSelection({id:ideaId,fields:{...fields,...patch}},selectedIds) : null;
+  if (handoff) Object.assign(patch,handoff);
   const payload = {...row.payload, ...patch};
   const next = candidateMediaIds({...fields, ...patch});
   if (JSON.stringify(row.payload) === JSON.stringify(payload)) return record;
@@ -128,6 +132,10 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
     throw fail(409, "Idea changed before the save was confirmed; reload before retrying");
   const result = airtableShapedIdeaFromSupabase(saved[0]);
   const actual = candidateMediaIds(result.fields);
+  const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])) : value;
+  const equal = (a,b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+  if (handoff && Object.keys(handoff).some(key=>!equal(saved[0].payload?.[key],handoff[key])))
+    throw fail(409,"Media save or automatic preparation receipt was not confirmed; reload to reconcile.");
   if (actual.length !== next.length || next.some((id,index) => actual[index] !== id) ||
       saved[0].status !== row.status || saved[0].production_mode !== row.production_mode || saved[0].production_source !== row.production_source ||
       result.fields.Studio_Photo_Wait_Status !== (patch.Studio_Photo_Wait_Status ?? fields.Studio_Photo_Wait_Status) ||
