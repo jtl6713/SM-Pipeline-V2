@@ -43,7 +43,8 @@ AS $fn$
     'render_clip_list_text','creative_render_manifest','creative_render_manifest_text',
     'render_total_frames','selected_assets','voiceover_url','music_url',
     'voiceover_render_volume','music_volume','music_ducked_volume','music_ducking_enabled',
-    'music_duck_fade_frames','video_duration_seconds_override']) k
+    'music_duck_fade_frames','video_duration_seconds_override','studio_effective_voiceover_mode',
+    'studio_effective_background_music_mode','asset_set_revision','thumbnail_url']) k
  ),'{}'::jsonb),'bag',coalesce((
    SELECT jsonb_object_agg(k,p_row->'error_messages'->k)
    FROM unnest(ARRAY['Composition_ID','Studio_Story_Voiceover_Receipt_JSON',
@@ -52,7 +53,10 @@ AS $fn$
     'Voiceover_URL','Music_URL','Voiceover_Render_Volume','Music_Volume',
     'Music_Ducked_Volume','Music_Ducking_Enabled','Music_Duck_Fade_Frames',
     'Studio_Effective_Voiceover_Mode','Studio_Effective_Background_Music_Mode',
-    'Studio_Selected_Photo_Render_Claim','Studio_Render_Review_Hold_ID']) k
+    'Studio_Selected_Photo_Render_Claim','Studio_Render_Review_Hold_ID','Studio_Creative_Settings_JSON',
+    'Studio_Review_Hold_ID','Studio_Review_Hold_Owner','Studio_Render_Review_Hold_Owner',
+    'Studio_Render_Review_Session_ID','Studio_Render_Review_Hold_Active','Timing_Timeline_JSON',
+    'Voiceover_Volume','Video_Duration_Seconds_Override','Output_Notes']) k
  ),'{}'::jsonb));
 $fn$;
 REVOKE ALL ON FUNCTION public.studio_4403_render_source(jsonb) FROM PUBLIC,anon,authenticated;
@@ -116,7 +120,9 @@ BEGIN
    IF p_group_key IS NOT NULL AND (o.content_item_id IS NULL OR p_group_key NOT LIKE o.content_item_id::text||'|%') THEN
      RETURN jsonb_build_object('accepted',false,'reason','group_identity_conflict'); END IF;
    IF c.claim_id IS NOT NULL THEN
-     IF c.state='claimed' AND c.source_snapshot=source THEN
+     IF c.state='claimed' AND c.source_snapshot=source
+       AND bag->'Studio_R4_Render_Claim_4403'->>'claim_id'=p_claim_id::text
+       AND bag->'Studio_R4_Render_Claim_4403'->>'state'='claimed' THEN
        RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'replayed',true);
      END IF;
      RETURN jsonb_build_object('accepted',false,'reason','claim_not_launchable');
@@ -124,6 +130,9 @@ BEGIN
    INSERT INTO public.studio_render_claims_4403(claim_id,output_id,group_key,source_snapshot,payload)
    VALUES(p_claim_id,p_output_id,p_group_key,source,p_payload) ON CONFLICT DO NOTHING RETURNING * INTO c;
    IF NOT FOUND THEN RETURN jsonb_build_object('accepted',false,'reason','claim_contended'); END IF;
+   UPDATE public.platform_outputs SET updated_at=clock_timestamp(),
+     error_messages=bag||jsonb_build_object('Studio_R4_Render_Claim_4403',jsonb_build_object(
+       'claim_id',p_claim_id,'state','claimed')) WHERE id=p_output_id;
    RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'replayed',false);
  END IF;
  IF c.claim_id IS NULL THEN RETURN jsonb_build_object('accepted',false,'reason','claim_missing'); END IF;
@@ -133,10 +142,13 @@ BEGIN
    OR coalesce(p_render_url,'') !~ ('^http://127[.]0[.]0[.]1:3333/out/managed-v1-'||p_job_id||'-[a-f0-9]{32}[.]mp4$')
    THEN RETURN jsonb_build_object('accepted',false,'reason','provider_receipt_invalid'); END IF;
    IF c.state='attached' AND c.job_id=p_job_id AND c.status_url=p_status_url AND c.render_url=p_render_url
-    AND o.remotion_job_id=p_job_id AND bag->>'Remotion_Status_URL'=p_status_url THEN
+    AND o.remotion_job_id=p_job_id AND bag->>'Remotion_Status_URL'=p_status_url
+    AND bag->'Studio_R4_Render_Claim_4403'->>'claim_id'=p_claim_id::text AND o.remotion_props=p_payload THEN
       RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'replayed',true);
    END IF;
    IF c.state<>'claimed' OR c.source_snapshot IS DISTINCT FROM source
+   OR bag->'Studio_R4_Render_Claim_4403'->>'claim_id' IS DISTINCT FROM p_claim_id::text
+   OR bag->'Studio_R4_Render_Claim_4403'->>'state' IS DISTINCT FROM 'claimed'
    OR coalesce(o.remotion_job_id,'')<>'' OR coalesce(bag->>'Remotion_Status_URL','')<>''
    OR coalesce(o.final_file_url,'')<>'' OR coalesce(o.studio_preview_url,'')<>''
    OR o.render_status IS NULL OR o.render_status NOT IN ('Ready for Render','Waiting in Render Queue')
@@ -197,6 +209,9 @@ BEGIN
  THEN RETURN jsonb_build_object('accepted',false,'reason','canonical_terminal_unverified'); END IF;
  UPDATE public.studio_render_claims_4403 SET state='settled',settled_at=clock_timestamp(),terminal_proof=p_terminal_proof
  WHERE claim_id=p_claim_id RETURNING * INTO c;
+ UPDATE public.platform_outputs SET updated_at=clock_timestamp(),
+ error_messages=bag||jsonb_build_object('Studio_R4_Render_Claim_4403',jsonb_build_object(
+  'claim_id',p_claim_id,'state','settled','job_id',p_job_id,'status_url',p_status_url)) WHERE id=p_output_id;
  RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'replayed',false);
 END $fn$;
 REVOKE ALL ON FUNCTION public.studio_4403_render_claim(uuid,uuid,jsonb,text,jsonb,text,text,text,text,jsonb) FROM PUBLIC,anon,authenticated;

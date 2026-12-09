@@ -36,6 +36,8 @@ BEGIN
  SELECT to_jsonb(o) INTO snapshot FROM public.platform_outputs o WHERE id=a;
  r:=public.studio_4403_render_claim(a,token,snapshot,g,p,'claim');
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'claim failed %',r; END IF;
+ SELECT to_jsonb(o) INTO snapshot FROM public.platform_outputs o WHERE id=a;
+ IF snapshot->'error_messages'->'Studio_R4_Render_Claim_4403'->>'state' IS DISTINCT FROM 'claimed' THEN RAISE EXCEPTION 'pending marker absent'; END IF;
  r:=public.studio_4403_render_claim(a,token,snapshot,g,p,'claim');
  IF r->>'replayed' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'exact replay failed'; END IF;
  UPDATE public.platform_outputs SET publish_hold_reason='operator_hold' WHERE id=a;

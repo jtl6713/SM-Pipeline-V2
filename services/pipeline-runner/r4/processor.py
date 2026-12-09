@@ -265,6 +265,14 @@ def process_one(
             fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
             base = get_render_server_url(client)
             return reconcile_versioned_render(client, RemotionClient(base), fresh, selected_identity, base)
+    from render.concurrent_claim import trial_enabled, claim_marker, reconcile, launch
+    ordinary_claim = claim_marker(output)
+    if ordinary_claim and ordinary_claim.get("state") != "settled":
+        if selected_identity is not None or scoped_mix_marker(output) is not None or dry_run:
+            return {"processed": False, "reason": "canonical_render_claim_fenced",
+                    "output_record_id": output["id"]}
+        fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+        return reconcile(client, RemotionClient(get_render_server_url(client)), fresh)
     scoped = scoped_mix_marker(output)
     if scoped and scoped.get("state") == "claimed" and not dry_run:
         if selected_identity is not None:
@@ -467,7 +475,7 @@ def process_one(
     # Single Remotion slot: if Chrome is already busy, park this row in the
     # waiting queue instead of accepting another job that only looks like Rendering.
     if remotion.slot_busy():
-        if selected_identity is None:
+        if selected_identity is None and not trial_enabled():
             client.update_record(
                 PLATFORM_OUTPUTS_TABLE,
                 output["id"],
@@ -524,6 +532,12 @@ def process_one(
             preview=preview,
         )
 
+    if trial_enabled() and not test_run_id:
+        # Never clear or launch unkeyed in the concurrent trial. The ledger
+        # compares the exact canonical snapshot before accepting this payload.
+        return launch(client, remotion, current, payload, preview=preview)
+    if claim_marker(current) and claim_marker(current).get("state") != "settled":
+        return {"processed": False, "reason": "canonical_render_claim_fenced", **preview}
     client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], dict(R4_CLEAR_FIELDS))
 
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])

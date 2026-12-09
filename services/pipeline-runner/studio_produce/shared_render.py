@@ -228,6 +228,10 @@ def _padding_clusters(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 
 def has_unreconciled_renderer_job(output: dict[str, Any]) -> bool:
     """An admitted or ambiguous provider job must keep its own identity until R5."""
+    from render.concurrent_claim import claim_marker
+    claim = claim_marker(output)
+    if claim is not None and claim.get('state') != 'settled':
+        return True
     if not (field_str(output, "Remotion_Job_ID") or field_str(output, "Remotion_Status_URL")):
         return False
     return not (
