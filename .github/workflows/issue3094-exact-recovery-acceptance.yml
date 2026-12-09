@@ -41,9 +41,6 @@ jobs:
           load_dotenv(base/".env",override=False)
           if not os.getenv("PORT"): os.environ["PORT"]="3350"
           assert os.environ.get("SUPABASE_URL","").rstrip("/")=="https://vkwvscgisqsbuwagdvtb.supabase.co", "wrong_project"
-          request_id="recHn0LxcKJP5hpEM"
-          transfer="rec80NfqZSEdxzX9g"
-          identity="ITEM4-VARIANT-fill-crop-v2-recHn0LxcKJP5hpEM-ee0726b8661a448f88-9x16"
           local="http://127.0.0.1:3350"
           auth={"X-Pipeline-Secret":os.environ["PIPELINE_RUNNER_SHARED_SECRET"]}
           health=requests.get(local+"/health",timeout=15).json()
@@ -96,7 +93,7 @@ jobs:
               print("3094_AON_PREFLIGHT="+json.dumps({"eligible":False,"reason":str(exc)[:200]}),flush=True)
           else:
               print("3094_AON_PREFLIGHT="+json.dumps({"eligible":True,"original_request":rid,"destinations":6}),flush=True)
-              claimed=lease("claim")
+              claimed=lease("claim_autonomous_library_fanout")
               if claimed.status_code!=200 or not claimed.json().get("admitted"):
                   print("3094_AON_ADMISSION="+json.dumps({"admitted":False,"http":claimed.status_code}),flush=True)
               else:
@@ -119,7 +116,7 @@ jobs:
           pathlib.Path('/tmp/ops-request.json').write_text(json.dumps({'command':command,'confirm':True}))
           PY
           accepted=false
-          for slot in $(seq 1 8); do
+          for slot in $(seq 1 20); do
             code=$(curl -sS --max-time 25 -o /tmp/ops-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-binary @/tmp/ops-request.json || true)
             if [[ "$code" == 200 || "$code" == 202 ]]; then accepted=true; break; fi
             [[ "$code" == 409 ]] || { echo "Owner Ops returned $code"; exit 2; }
