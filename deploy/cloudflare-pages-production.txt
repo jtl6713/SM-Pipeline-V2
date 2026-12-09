@@ -1069,3 +1069,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-08 UTC — UI 0.6.1176-idea-media-visual-layout: implement owner-approved distinct workflow line, green still/clip vector icons with readable media labels and separate acquisition progress below the title in Ideas and Manage. Preserve readiness/routing/approval behavior. Actual browser geometry regression on phone/tablet/desktop; Pages-only release.
 
 2026-12-08 UTC — UI 0.6.1177-ideas-compact-cards: owner-approved compact Ideas redesign; show both ordinary media compatibility indicators, native verified progress meter, integrated photo-listening switch, compact primary actions and accessible disclosure for secondary actions; preserve current action and readiness eligibility. Real-row browser regression at five viewport widths. Pages-only release.
+
+2026-12-09 UTC — UI 0.6.1178-autonomous-idea-workflow: retain verified autonomous library photo workflow on linked drafts, preserve explicit routes and unknown-media guards; read-only display, no production or publishing mutations. Pages-only release.
