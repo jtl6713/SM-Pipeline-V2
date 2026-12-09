@@ -29,6 +29,7 @@ function fixture(selection, { mismatch = false, fail = false, queued = false, co
       const body = JSON.parse(options.body); calls.push({path,body});
       if (!Object.hasOwn(body,"candidate_media_selection")) { if (configFail) throw Error("Settings validation failed"); return {record:{...sandbox.activeIdea,...receiptRoute}}; }
       if (fail) throw Error("Conflict");
+      if (body.prepare_selected_photos) return {automatic_selected_media:true,queued:true,record:{...idea,library_asset_ids:mismatch?old:body.candidate_media_selection,content_type:"Vertical Short Video",platforms:body.prepare_platforms.length?body.prepare_platforms:["Instagram","Facebook","TikTok","YouTube"],selected_vo_pending:{status:"queued"}}};
       return {candidate_media_only:true,record:{...idea,library_asset_ids:mismatch?old:body.candidate_media_selection}};
     },
   };
@@ -67,7 +68,7 @@ test("mismatch or failed write does not report success or erase checks",async()=
   }
 });
 test("dedicated picker uses same verified commit; closing saves dirty selections",()=>{
-  assert.match(source,/record = await commitManagedCandidateSelection\(idea, fields\.candidate_media_selection\)/);
+  assert.match(source,/await commitManagedCandidateSelection\(idea, fields\.candidate_media_selection\)/);
   assert.match(source,/managedIdeaDraftDirty\(\) \|\| managedIdeaProductionDirty\(\) \|\| managedCandidateMediaDirty\(\)/);
 });
 
@@ -119,4 +120,24 @@ test("blank controls cannot clear a saved destination route (#4378)",async()=>{
   const f=fixture(["recE"],{configDirty:true,savedRoute:{content_type:"Vertical Short Video",platforms:["Instagram"]}});
   await assert.rejects(f.save(),/cannot be cleared/);
   assert.equal(f.calls.length,0);
+});
+
+
+test("#4384 fully armed narrated acquisition picker commits one exact save-and-prepare",async()=>{
+  const selected=Array.from({length:8},(_,i)=>"rec"+String(i).padStart(14,"0"));
+  const f=fixture(selected,{route:{platforms:["Instagram","YouTube"]},savedRoute:{status:"Generated",candidate_media_requires_new:true,required_new_image_count:8,summary:"Create original narration"}});
+  const handoff=vm.runInContext("candidatePhotoSaveHandoff(activeIdea,[...ideaLibrarySelected])",f.sandbox);
+  assert.equal(handoff.prepare_selected_photos,true);
+  const record=await vm.runInContext("commitManagedCandidateSelection(activeIdea,[...ideaLibrarySelected],candidatePhotoSaveHandoff(activeIdea,[...ideaLibrarySelected]))",f.sandbox);
+  assert.equal(f.calls.length,1);
+  assert.deepEqual(f.calls[0].body.candidate_media_selection,selected);
+  assert.deepEqual(f.calls[0].body.prepare_platforms,["Instagram","YouTube"]);
+  assert.equal(record.selected_vo_pending.status,"queued");
+  for(const patch of [{production_mode:"manual"},{is_on_hold:true},{status:"Approved"},{candidate_media_requires_new:false},{selected_vo_pending:{status:"blocked"}},{include_voiceover:"No"},{library_asset_kinds:{[selected[0]]:"clip"}}]){
+    const x=fixture(selected,{savedRoute:{status:"Generated",candidate_media_requires_new:true,required_new_image_count:8,summary:"Create original narration",...patch}});
+    assert.equal(vm.runInContext("candidatePhotoSaveHandoff(activeIdea,[...ideaLibrarySelected])",x.sandbox),null);
+  }
+  const partial=fixture(selected.slice(0,7),{savedRoute:{status:"Generated",candidate_media_requires_new:true,required_new_image_count:8,summary:"Create original narration"}});
+  assert.equal(vm.runInContext("candidatePhotoSaveHandoff(activeIdea,[...ideaLibrarySelected])",partial.sandbox),null);
+  assert.match(source,/Save & prepare for review/);
 });
