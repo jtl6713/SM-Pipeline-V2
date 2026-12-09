@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1182-idea-route-queue-receipt-4378";
+  const BUILD_ID = "item4-0.6.1183-photo-save-handoff-4384";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -18046,7 +18046,8 @@ function timedScriptAssetLabel(asset, index) {
     try {
       let record;
       if (Object.prototype.hasOwnProperty.call(fields, "candidate_media_selection")) {
-        record = prepare ? await commitManagedCandidateSelection(idea,fields.candidate_media_selection,prepare) : await commitManagedCandidateSelection(idea, fields.candidate_media_selection);
+        if (prepare) record = await commitManagedCandidateSelection(idea,fields.candidate_media_selection,prepare);
+        else record = await commitManagedCandidateSelection(idea, fields.candidate_media_selection);
       } else {
         const result=await api(`/api/ideas/${encodeURIComponent(idea.id)}`,{method:"PATCH",body:JSON.stringify({...fields,content_profile_id:profileId}),retries:0});
         if (result?.candidate_media_only!==true || result.record?.id!==idea.id) throw Error("Candidate save not verified; reopen Manage.");
