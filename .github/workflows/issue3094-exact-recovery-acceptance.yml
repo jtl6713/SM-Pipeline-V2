@@ -93,7 +93,13 @@ jobs:
               print("3094_AON_PREFLIGHT="+json.dumps({"eligible":False,"reason":str(exc)[:200]}),flush=True)
           else:
               print("3094_AON_PREFLIGHT="+json.dumps({"eligible":True,"original_request":rid,"destinations":6}),flush=True)
-              claimed=lease("claim_autonomous_library_fanout")
+              # A denied claim records bounded fair-lane demand, not an active lease.
+              # Wait only for natural capacity release, without preempting any job.
+              for attempt in range(7):
+                  claimed=lease("claim_autonomous_library_fanout")
+                  if claimed.status_code==200 and claimed.json().get("admitted"): break
+                  if claimed.status_code!=429 or attempt==6: break
+                  time.sleep(15)
               if claimed.status_code!=200 or not claimed.json().get("admitted"):
                   print("3094_AON_ADMISSION="+json.dumps({"admitted":False,"http":claimed.status_code}),flush=True)
               else:
