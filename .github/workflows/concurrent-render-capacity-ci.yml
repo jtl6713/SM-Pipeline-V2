@@ -7,6 +7,9 @@ on:
       - 'services/remotion-renderer/render-server.js'
       - 'apps/studio-api/render-queue*'
       - 'apps/studio-api/worker-functions-02.mjs'
+      - 'apps/studio-api/worker-functions-03.mjs'
+      - 'apps/studio-api/worker.js'
+      - 'apps/studio-api/render-refill*'
       - 'services/pipeline-runner/render/remotion_client.py'
       - 'services/pipeline-runner/tests/test_render_capacity_contract.py'
       - '.github/workflows/concurrent-render-capacity-ci.yml'
@@ -22,7 +25,8 @@ jobs:
           node-version: '22'
       - run: node --check services/remotion-renderer/render-server.js
       - run: node --test services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js
-      - run: node --check apps/studio-api/worker-functions-02.mjs
+      - run: node --check apps/studio-api/worker-functions-02.mjs && node --check apps/studio-api/worker-functions-03.mjs && node --check apps/studio-api/worker.js
+      - run: node --test apps/studio-api/render-refill.test.mjs
       - run: node --test apps/studio-api/render-queue.test.mjs apps/studio-api/r4-queue-admission.test.mjs
       - uses: actions/setup-python@v5
         with:

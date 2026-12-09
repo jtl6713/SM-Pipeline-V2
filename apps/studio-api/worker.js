@@ -4976,6 +4976,16 @@ export default {
         .then(receipt=>console.info("QA_NATIVE_GALLERY_HANDOFF_3743",JSON.stringify(receipt)))
         .catch(()=>console.warn("QA_NATIVE_GALLERY_HANDOFF_3743_UNAVAILABLE")));
     }
+    // #4403: same coalesced R4 admission on the existing minute trigger.
+    // The function itself checks the authoritative source, health and circuit.
+    if (collectorCron === "* * * * *" && env.STUDIO_CONCURRENT_RENDER_TRIAL === "true"
+        && !windowsOutageState().active && !windowsOutageProductionPaused()
+        && studioWriteSource(env) === "supabase" && studioSupabaseConfigured(env)
+        && !recoverySupabaseCircuitOpen()) {
+      ctx.waitUntil(studioAdmitRenderQueue(env,{limit:80})
+        .then(result=>console.info("4403 minute render refill",JSON.stringify({admitted_count:result?.admitted_count||0,reason:result?.reason})))
+        .catch(()=>console.warn("4403 minute render refill deferred")));
+    }
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {
       const fastQuality = !windowsOutageState().active && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true" && !!env.STUDIO_MEDIA;
@@ -5227,7 +5237,7 @@ export default {
             .then(result => console.info("3159 staged R4 metadata", JSON.stringify(result)))
             .catch(error => console.warn("3159 staged R4 metadata unavailable", String(error?.message || error))));
         }
-        if (collectorMinute % 5 === 3 && r4CronAdmissionAllowed({
+        if (env.STUDIO_CONCURRENT_RENDER_TRIAL !== "true" && collectorMinute % 5 === 3 && r4CronAdmissionAllowed({
           writeSource: studioWriteSource(env),
           supabaseConfigured: studioSupabaseConfigured(env),
           airtableCooldownMs: airtableCooldownWaitMs(),
@@ -5758,7 +5768,7 @@ export default {
     // Render admission must not wait for the multi-minute Factory and publish
     // maintenance chain. One bounded, independent admission on the five-minute
     // cron; never approvals, scheduling, or public publishing.
-    if (r4CronAdmissionAllowed({
+    if (env.STUDIO_CONCURRENT_RENDER_TRIAL !== "true" && r4CronAdmissionAllowed({
       writeSource: studioWriteSource(env),
       supabaseConfigured: studioSupabaseConfigured(env),
       airtableCooldownMs: airtableCooldownWaitMs(),

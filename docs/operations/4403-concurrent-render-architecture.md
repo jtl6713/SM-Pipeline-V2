@@ -20,3 +20,6 @@ Added synchronous per-job reservation before durable renderer acceptance and loc
 
 ## Capacity contract and fail-closed admission preflight
 Worker and Runner now parse a strict versioned host slot count (including invalid/stale availability rejection). Runner legacy fallback remains one slot and counts accepted/preparing work. Worker retains the canonical active-row fence until the universal claim protocol replaces it. Unreachable health cannot be interpreted as idle. Capacity observer deducts existing reservations from sample-based memory/disk headroom to avoid spending it twice. Added CI for both consumers and resource accounting.
+
+## Completion-driven and minute refill
+One R2 CAS wake lease coalesces competing Worker invocations; it is not a second queue or a render ownership record. Bounded sequential refill rechecks live capacity and fair ordering after every saved R4 receipt, stops on ambiguous results, and preserves the shared-group holds. Callback is emitted after terminal journal settlement and physical reservation release; existing minute cron is the fallback. STUDIO_CONCURRENT_RENDER_TRIAL remains unset/off pending universal canonical claim integration. No production deployment or cap change.

@@ -335,6 +335,10 @@ const DEFAULT_R5_DONE_CALLBACK_TOKEN = "r5done_7kqp2nvm4w8x1c9h3z";
 
 function notifyStudioR5Done(job) {
     if(keyedTerminal.isPending(job.jobId))return;
+    if(RESOURCE_CAPACITY_TRIAL){
+        if(!job.capacityCallbackReady||job.capacityCallbackSent)return;
+        job.capacityCallbackSent=true;
+    }
     const url = String(process.env.STUDIO_R5_CALLBACK_URL || DEFAULT_R5_DONE_CALLBACK_URL).trim();
     const secret = String(process.env.STUDIO_R5_CALLBACK_SECRET || DEFAULT_R5_DONE_CALLBACK_TOKEN).trim();
     const target = `${url}${url.includes("?") ? "&" : "?"}k=${encodeURIComponent(secret)}`;
@@ -1893,8 +1897,10 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
                 failedJob.updatedAt = nowIso();
             }
         }).finally(async()=>{
+            let terminalSettled=false;
             try{
                 if(await keyedTerminal.settle(job))notifyStudioR5Done(job);
+                terminalSettled=true;
             }catch{
                 // Preserve uncertain state and suppress terminal callback. The
                 // claim remains fenced; never turn a journal failure into a
@@ -1904,6 +1910,10 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
                 renderCapacityObserver.terminal(job.status, Date.now() - Date.parse(job.createdAt));
                 releaseExecution();
                 releaseAdmission();
+                if(RESOURCE_CAPACITY_TRIAL && terminalSettled && ['completed','failed'].includes(job.status)){
+                    job.capacityCallbackReady=true;
+                    notifyStudioR5Done(job);
+                }
             }
         });
     });
