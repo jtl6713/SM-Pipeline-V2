@@ -262,7 +262,7 @@ test("guarded fanout takes its turn before the competing same-minute ready queue
  assert.match(body,/studioHealPromotedMissingFanout[\s\S]*?\.then\(\(\) => studioReadyProductionCronResume/);
  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  const lane=source.slice(source.indexOf("export async function studioHealPromotedMissingFanout"),source.indexOf("/*__STUDIO_WORKER_END:studioHealPromotedMissingFanout__*/"));
- assert.match(lane,/if \(!admission\.admitted\) \{[\s\S]*?attemptedSubmitted = true;[\s\S]*?throw new Error\("guarded selected-photo admission withheld: "/);
+ assert.match(lane,/if \(!admission\.admitted\) \{[\s\S]*?attemptedSubmitted = true;[\s\S]*?throw new Error\(libraryRecovery[\s\S]*?guarded selected-photo admission withheld: "/);
  assert.ok(lane.indexOf("commitGuardedFanoutProbe({request:")<lane.indexOf('runnerWorkerLease(env,"confirm_selected_photo_fanout"'));
  assert.ok(lane.indexOf('runnerWorkerLease(env,"confirm_selected_photo_fanout"')<lane.indexOf('finalizeProductionRequestPromotion(env, latest.id'));
  assert.match(lane,/if \(leaseToken\) await runnerWorkerLease\(env,"release",leaseIdeaId,leaseToken\)/);
@@ -311,6 +311,6 @@ test("automatic library stamp recovery preserves reverse-owned held Shorts and c
  await assert.rejects(()=>linkAutonomousLibraryFanout({request,parent,rest,assertOwned:()=>{throw Error("lease lost")}}),/lease lost/);
  const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
  assert.match(source,/production_job->>route=eq.uploaded%3Aphoto_sequence/);
- assert.match(source,/libraryRecovery\s*\? await runnerWorkerLease\(env, "claim"/);
+ assert.match(source,/libraryRecovery\s*\? await runnerWorkerLease\(env, "claim_autonomous_library_fanout"/);
  assert.match(source,/recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true/);
 });
