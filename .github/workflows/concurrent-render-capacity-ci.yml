@@ -55,4 +55,4 @@ jobs:
         working-directory: services/pipeline-runner
       - run: python -m unittest discover -s tests -p test_rendering_review_isolated_launch.py
         working-directory: services/pipeline-runner
-      - run: node --check services/ops-dashboard/server.js && node --test services/ops-dashboard/render-capacity-status-4403.test.js
+      - run: node --check services/ops-dashboard/server.js && node --test services/ops-dashboard/render-capacity-status-4403.test.cjs

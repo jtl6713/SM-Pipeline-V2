@@ -24,7 +24,7 @@ import { NYC_20261121_EXACT_HANDOFF, selectExactNycHandoffSlot, exactNycHandoffP
 import { vibeAutoReviewVerifiedSource } from "./vibe-auto-review.mjs";
 import { parseStoryFirstNotes, storyFirstReadiness, validateStoryFirstSelectedMedia } from "./idea-first-storyboard.mjs";
 import { reconcileApprovedStoryFirstSourcePlan } from "./story-first-production-plan-integrity.mjs";
-import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder } from "./r4-queue-admission.mjs";
+import { r4StartConfirmed, rotateR4CandidatesAfterCursor, fairR4ProfileOrder, r4DeferredClaimCursorAllowed } from "./r4-queue-admission.mjs";
 import { storySeedRenderStatus } from "./story-render-admission.mjs";
 import { ideaProducerDirection, mergeIdeaProducerDirection } from "./idea-producer-direction.mjs";
 import { scriptedShortPublishableTitle, scriptedShortExplicitTitle } from "./scripted-short-title.mjs";
@@ -1583,9 +1583,19 @@ export async function studioAdmitRenderQueue(env, options = {}) {
       continue;
     }
 
+    // Never try another launch in this same wake after ambiguity. On the
+    // next wake, rotate past this exact fenced owner; its claim/group
+    // remains intact and the host capacity check must pass again.
+    let deferredCursor=false;
+    if(trial && r4DeferredClaimCursorAllowed(started,head.id,manualPriority)){
+      try{
+        await assertOwned();
+        deferredCursor=Boolean(await env.STUDIO_MEDIA.put(cursorKey,head.id));
+      }catch{}
+    }
     return {
       admitted: false, reason: "r4_launch_not_confirmed", head: head.id,
-      waiting: total, started, skipped,
+      waiting: total, started, skipped, deferred_cursor:deferredCursor,
     };
   }
   return {

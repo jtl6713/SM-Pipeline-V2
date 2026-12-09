@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {summarizeHealth,createSnapshot}=require('./render-capacity-status-4403');
+const {summarizeHealth,createSnapshot}=require('./render-capacity-status-4403.cjs');
 test('invalid capacity is unknown, preparing is independent, no identities exposed',()=>{
  const h={ok:true,remotionActiveRenders:0,remotionPreparingJobs:1,
   remotionExecutionCapacity:{version:1,enabled:true,configured:3,reserved:1,available:3},

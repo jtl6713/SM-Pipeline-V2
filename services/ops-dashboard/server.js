@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { randomUUID } = require('crypto');
-const {createSnapshot,readLocalRendererHealth}=require('./render-capacity-status-4403');
+const {createSnapshot,readLocalRendererHealth}=require('./render-capacity-status-4403.cjs');
 const renderCapacitySnapshot=createSnapshot({readHealth:readLocalRendererHealth});
 
 const ROOT = __dirname;

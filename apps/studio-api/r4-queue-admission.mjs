@@ -77,3 +77,13 @@ export function r4CronAdmissionAllowed({ writeSource, supabaseConfigured, airtab
   if (writeSource === "supabase" && supabaseConfigured === true) return true;
   return Number(airtableCooldownMs) <= Number(failFastMs);
 }
+
+/** An ambiguous launch must end this refill. The next independent wake may
+ * rotate the existing fairness cursor, never clear/release the claim or
+ * count it as a start. Explicit operator priority still wins. */
+export function r4DeferredClaimCursorAllowed(payload,headId,manualPriority=false){
+  const run=payload?.details?.run;
+  return manualPriority!==true && payload?.stage==="r4" && payload?.status==="skipped"
+    && run?.processed===false && run?.output_record_id===headId
+    && run?.reason==="canonical_render_launch_requires_reconciliation";
+}

@@ -41,3 +41,6 @@ A partial index identifies oldest uninspected settled claims, and the existing f
 
 ## Specialized review admission and authenticated host dashboard
 Isolated Rendering Review now consumes the same strict Python physical capacity contract as R4; its durable outbox intent and hold fencing remain independent and unchanged. Authenticated Ops status provides bounded/coalesced host CPU/RAM/renderer-volume observations, physical active/preparing/internal queue counts, configured/available/reserved capacity, throttle reason and historical completion timestamp span. It labels canonical Studio Operations backlog separately and never exposes individual job IDs, credentials, control mutations or claimed live throughput. Initial CPU interval and unavailable health/disk are unknown, never zero. Added regression fixtures. No deployment or activation.
+
+## Stale ordinary claim isolation
+The existing R4 fairness cursor may advance past an exact unresolved ordinary claim only for the next wake, after an explicit skipped reconciliation result and an owned refill lease. Same-wake refill stops, no claim or shared owner is cleared, and explicit operator priority still overrides automatic order. Also corrected Ops dashboard CommonJS file extensions for root ESM CI; isolated Review tests already passed on d576a9ff. This does not claim complete Becky recovery integration.
