@@ -1,0 +1,61 @@
+name: Issue 3094 read exact Ready queue
+on:
+  push:
+    branches: [ops/3094-exact-recovery-acceptance]
+    paths: ['.github/workflows/issue3094-ready-queue-read.yml']
+permissions:
+  contents: read
+concurrency:
+  group: issue3094-read-exact-queue
+  cancel-in-progress: false
+jobs:
+  queue-read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      BRIDGE: chicagoshining-3094-read-${{ github.run_id }}
+    steps:
+      - name: Exact bounded R2 read through temporary token-scoped diagnostic binding
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          auth="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          api="$root/workers/scripts/chicagoshining-studio-api"
+          curl -fsS "$api/deployments" -H "$auth" -o /tmp/deployments.json
+          version=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/deployments.json)
+          curl -fsS "$api/versions/$version" -H "$auth" -o /tmp/bindings.json
+          bucket=$(jq -er '.result.resources.bindings[]|select(.name=="STUDIO_MEDIA" and .type=="r2_bucket")|.bucket_name // .bucket' /tmp/bindings.json)
+          token=$(openssl rand -hex 32)
+          echo "::add-mask::$token"
+          cat >/tmp/read.mjs <<'JS'
+          const ids=["rec4ENUcoKoLHUfeL","recB46HkI75Edw2Gw","recoE881KDJTZeASI","recjf8VLkYZZspWIn","recUYy5bkkQEwcyrp","recVmrbUmhCqGCSnl"];
+          export default {async fetch(req,env) {
+            if(req.method!=="GET" || new URL(req.url).pathname!=="/__TOKEN__") return new Response("Not found",{status:404});
+            const prefix="studio/state/ready-production/v1/";
+            async function read(key){const o=await env.STUDIO_MEDIA.get(prefix+key);if(!o)return null;if(o.size>65536)throw Error("object too large");return o.json();}
+            const jobs=await Promise.all(ids.map(async id=>{const j=await read("jobs/"+id+".json");return {id,found:!!j,status:j?.status,stage:j?.stage,reason:j?.completed_reason,error:String(j?.last_error||"").slice(0,300),attempts:j?.attempts,next_attempt_ms:j?.next_attempt_ms,lease_live:!!j?.owner&&j?.lease_expires_ms>Date.now(),updated_at:j?.updated_at,request:j?.production_request_id};}));
+            const h=await read("last-run.json");
+            return Response.json({jobs,heartbeat:h&&{status:h.status,stage:h.stage,updated_at:h.updated_at,claimed:h.claimed,discovered:h.discovered,backfilled:h.backfilled}},{headers:{"Cache-Control":"no-store"}});
+          }};
+          JS
+          sed -i "s/__TOKEN__/$token/" /tmp/read.mjs
+          jq -n --arg b "$bucket" '{main_module:"worker.js",compatibility_date:"2026-08-02",bindings:[{type:"r2_bucket",name:"STUDIO_MEDIA",bucket_name:$b}]}' >/tmp/metadata.json
+          curl -fsS -X PUT "$root/workers/scripts/$BRIDGE/content" -H "$auth" -F 'metadata=@/tmp/metadata.json;type=application/json' -F 'worker.js=@/tmp/read.mjs;type=application/javascript+module;filename=worker.js' -o /tmp/upload.json
+          jq -e '.success==true' /tmp/upload.json >/dev/null
+          curl -fsS -X POST "$root/workers/scripts/$BRIDGE/subdomain" -H "$auth" -H 'Content-Type: application/json' --data '{"enabled":true,"previews_enabled":false}' -o /tmp/enable.json
+          sub=$(curl -fsS "$root/workers/subdomain" -H "$auth" | jq -er '.result.subdomain')
+          for i in 1 2 3 4 5; do
+            if curl -fsS --max-time 15 "https://$BRIDGE.$sub.workers.dev/$token" -o /tmp/read.json; then break; fi
+            sleep 3
+          done
+          jq -e '.jobs|length==6' /tmp/read.json >/dev/null
+          jq -c . /tmp/read.json | sed 's/^/3094_READY_QUEUE=/'
+      - name: Delete temporary diagnostic Worker
+        if: always()
+        shell: bash
+        run: |
+          code=$(curl -sS -o /tmp/delete.json -w '%{http_code}' -X DELETE "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$BRIDGE" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
+          [[ "$code" == 404 || "$code" == 2* ]]
