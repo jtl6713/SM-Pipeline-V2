@@ -4,15 +4,16 @@ When Joseph (or Home) alerts that tips are in **Approved · Past Due**, do **not
 
 ## Always (same turn as the alert)
 
-1. **Inventory** unpaid All-Profiles Past Due (exclude TikTok emailed handoffs from “real”).
-2. **Classify each tip** into a stable shape id (examples below). Record: city, output #, rec id, platform/type, publish_status, render_status, key bag fields (`Publish_Error_*`, `FB_Slideshow_*`, `IG_Carousel_*`, `Platform_Media_ID` / `Platform_Post_ID`, MAE receipt, handoff email/status).
-3. **Fingerprint** `past_due_<shape>:<rec_or_class>:<error_class>` and ticket the desk (`desk_incident`, `agent_id=3`) with a diagnosis pack: what parked it, what Worker heal cannot fix yet, proposed Worker/cron/eligibility fix.
-4. **Clear the tip** only after the signature is written (or in parallel once the shape is named). Prefer an existing Worker heal; Speakeasy Graph/pulse is fine for the live tip.
+1. **Inventory** unpaid All-Profiles Past Due **and** the near-due window (≈ next 2h Approved unpaid). Exclude TikTok emailed handoffs from “real” Past Due.
+2. **Publish / clear immediately** — anything already Past Due **or** about to tip (pre-due with media and Approved) gets Speakeasy/Worker publish in the same turn. Do not leave armed tips sitting until they age into Past Due.
+3. **Classify each tip** into a stable shape id (examples below). Record: city, output #, rec id, platform/type, publish_status, render_status, key bag fields (`Publish_Error_*`, `FB_Slideshow_*`, `IG_Carousel_*`, `Platform_Media_ID` / `Platform_Post_ID`, MAE receipt, handoff email/status).
+4. **Fingerprint** `past_due_<shape>:<rec_or_class>:<error_class>` and ticket the desk (`desk_incident`, `agent_id=3`) with a diagnosis pack: what parked it, what Worker heal cannot fix yet, proposed Worker/cron/eligibility fix.
 5. **Prevent recurrence** in the same piece of work when the fix is bounded: extend an existing heal, widen eligibility, or pulse the missing stage from light cron. Ship Worker (+ `deploy/cloudflare-worker-production.txt` + version bump) when Worker/runtime changes.
 
 ## Never
 
 - Treat Past Due alerts as publish-only fire drills with no shape note.
+- Clear or harden without **publishing** the live tip (or the pre-due tip that would become Past Due).
 - Assume calendar MAE rebook “solved” a class that will re-enter Past Due at the new slot with the same blocker.
 - Skip desk ticketing for a **new** shape (unknown class).
 
