@@ -1677,6 +1677,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         for row in ctx["outputs"]
     )
     from studio_produce.selected_photo_render import assert_source_receipt
+    from render.concurrent_claim import producer_claim_route
     for output in ordered_outputs:
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
         assert_source_receipt(ctx["request"], fresh)
@@ -1686,6 +1687,27 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             complete_gallery(client, ctx["request"], ctx["parent"], fresh)
             continue
         meta = shared_plan.get(fresh["id"], {"role": "solo", "canonical_id": fresh["id"], "sibling_ids": []})
+        # Claim identity takes precedence over both a stale shared plan and
+        # legacy failed/queued labels. Never let a timeout handler erase a
+        # keyed attempt or launch a fresh one. Other independent outputs can
+        # still progress; the exact failed attempt is left for audited recovery.
+        claim_route = producer_claim_route(fresh)
+        if claim_route:
+            if claim_route == "reconcile":
+                result = process_r4(output_record_id=fresh["id"], test_run_id=test_run_id) or {}
+                if result.get("processed"):
+                    started_r4 = True
+                    busy_rendering = True
+            elif claim_route == "harvest":
+                process_r5(output_record_id=fresh["id"], test_run_id=test_run_id)
+                harvested = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
+                if _output_ready(harvested):
+                    if meta.get("role") == "canonical" and meta.get("sibling_ids"):
+                        propagate_render_result(client, harvested, meta["sibling_ids"])
+                    continue
+            remaining.append(fresh["id"])
+            prelaunch_waits.append("canonical_render_claim_" + claim_route)
+            continue
         if meta.get("role") == "sibling":
             canonical = client.get_record(PLATFORM_OUTPUTS_TABLE, meta["canonical_id"])
             if _output_ready(fresh):

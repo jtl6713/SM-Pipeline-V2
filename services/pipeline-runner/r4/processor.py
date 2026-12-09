@@ -256,6 +256,15 @@ def process_one(
     except SelectedPhotoJobConflict as exc:
         return {"processed": False, "reason": "selected_photo_identity_conflict",
                 "error": str(exc), "output_record_id": output["id"]}
+    from render.concurrent_claim import trial_enabled, claim_marker, reconcile, launch, producer_claim_route
+    ordinary_route = producer_claim_route(output)
+    if ordinary_route:
+        if (ordinary_route != "reconcile" or selected_identity is not None
+                or scoped_mix_marker(output) is not None or dry_run):
+            return {"processed": False, "reason": "canonical_render_claim_fenced",
+                    "output_record_id": output["id"]}
+        fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
+        return reconcile(client, RemotionClient(get_render_server_url(client)), fresh)
     if selected_identity is not None:
         from studio_produce.selected_photo_r4_launch import launch_claim, reconcile_versioned_render
         if launch_claim(output) is not None:
@@ -265,14 +274,6 @@ def process_one(
             fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
             base = get_render_server_url(client)
             return reconcile_versioned_render(client, RemotionClient(base), fresh, selected_identity, base)
-    from render.concurrent_claim import trial_enabled, claim_marker, reconcile, launch
-    ordinary_claim = claim_marker(output)
-    if ordinary_claim and ordinary_claim.get("state") != "settled":
-        if selected_identity is not None or scoped_mix_marker(output) is not None or dry_run:
-            return {"processed": False, "reason": "canonical_render_claim_fenced",
-                    "output_record_id": output["id"]}
-        fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
-        return reconcile(client, RemotionClient(get_render_server_url(client)), fresh)
     scoped = scoped_mix_marker(output)
     if scoped and scoped.get("state") == "claimed" and not dry_run:
         if selected_identity is not None:
@@ -536,7 +537,7 @@ def process_one(
         # Never clear or launch unkeyed in the concurrent trial. The ledger
         # compares the exact canonical snapshot before accepting this payload.
         return launch(client, remotion, current, payload, preview=preview)
-    if claim_marker(current) and claim_marker(current).get("state") != "settled":
+    if producer_claim_route(current):
         return {"processed": False, "reason": "canonical_render_claim_fenced", **preview}
     client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], dict(R4_CLEAR_FIELDS))
 

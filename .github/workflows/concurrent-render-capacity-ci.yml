@@ -27,6 +27,7 @@ on:
       - 'services/ops-dashboard/public/index.html'
       - 'services/pipeline-runner/supabase_reads.py'
       - 'services/pipeline-runner/studio_produce/shared_render.py'
+      - 'services/pipeline-runner/studio_produce/steps.py'
       - '.github/workflows/concurrent-render-capacity-ci.yml'
 permissions:
   contents: read

@@ -64,6 +64,33 @@ class ClaimTest(unittest.TestCase):
     def test_bad_marker_is_fence(self):
         self.assertEqual(c.claim_marker({"fields":{c.MARKER:"corrupt"}}),{"state":"invalid"})
 
+    def test_producer_claim_precedes_stale_status_and_rollback(self):
+        for status in ("Ready for Render", "Waiting in Render Queue", "Rendering", "Failed"):
+            for marker, expected in [
+                ({"state":"claimed","claim_id":TOKEN}, "reconcile"),
+                ({"state":"attached","claim_id":TOKEN,"job_id":JOB}, "harvest"),
+                ({"state":"invalid"}, "fenced"),
+                ({"state":"settled","claim_id":TOKEN,"job_id":JOB}, "terminal"),
+            ]:
+                with self.subTest(status=status, expected=expected):
+                    output = row(marker)
+                    output["fields"].update(Render_Status=status, Remotion_Job_ID=JOB)
+                    with patch.object(c, "trial_enabled", return_value=False):
+                        self.assertEqual(c.producer_claim_route(output), expected)
+
+    def test_producer_claim_terminal_does_not_own_new_revision(self):
+        output = row({"state":"settled","claim_id":TOKEN,"job_id":JOB})
+        output["fields"].update(Render_Status="Ready for Render", Remotion_Job_ID="new-revision")
+        self.assertIsNone(c.producer_claim_route(output))
+        output["fields"].update(Render_Status="Rendered", Remotion_Job_ID=JOB)
+        self.assertIsNone(c.producer_claim_route(output))
+        self.assertIsNone(c.producer_claim_route(row()))
+
+    def test_producer_claim_unknown_or_empty_marker_is_fenced(self):
+        for marker in ({}, {"state":"unknown"}, {"state":"settled"}):
+            output = {"id":"rec-test","fields":{c.MARKER:marker}}
+            self.assertEqual(c.producer_claim_route(output), "fenced")
+
 
 if __name__ == "__main__":
     unittest.main()

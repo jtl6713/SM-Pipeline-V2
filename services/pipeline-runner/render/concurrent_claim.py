@@ -28,6 +28,30 @@ def claim_marker(output):
     return parsed if isinstance(parsed, dict) else {"state": "invalid"}
 
 
+def producer_claim_route(output):
+    """A durable claim outranks legacy status labels, even after trial rollback.
+
+    A settled failed attempt is evidence, not permission to clear its job ID.
+    A later independently authorized revision can use its own job identity.
+    """
+    marker = claim_marker(output)
+    if marker is None:
+        return None
+    state = marker.get("state")
+    if state == "claimed":
+        return "reconcile"
+    if state == "attached":
+        return "harvest"
+    if state != "settled":
+        return "fenced"
+    job_id = field_str(output, "Remotion_Job_ID")
+    if not marker.get("job_id"):
+        return "fenced"
+    if job_id == marker["job_id"] and field_str(output, "Render_Status") != "Rendered":
+        return "terminal"
+    return None
+
+
 def _uuid(value):
     try:
         return str(UUID(str(value))) == value
