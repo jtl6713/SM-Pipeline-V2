@@ -1,6 +1,7 @@
 """Byte-level review admission for generated Studio video, not legacy passthrough."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -19,6 +20,29 @@ RECEIPT_FIELD = "Studio_Media_Contract_Receipt_JSON"
 
 class MediaContractError(RuntimeError):
     pass
+
+
+class MediaProbeDeferred(RuntimeError):
+    """Capacity is not evidence of a bad artifact or failed render."""
+
+
+@contextmanager
+def _media_probe_slot():
+    from render.concurrent_claim import trial_enabled
+    if not trial_enabled():
+        yield False
+        return
+    from studio_produce import workload_governor as governor
+    if not governor.enabled():
+        raise MediaProbeDeferred("media probe governor unavailable")
+    try:
+        # Shared across ordinary, selected-photo, scoped and legacy R5 callers
+        # on this Runner. A busy slot must not stamp a media integrity failure.
+        with governor.resource_slot("render_media_probe_4403", limit=1, wait_seconds=0):
+            yield True
+    except governor.AdmissionDeferred as exc:
+        raise MediaProbeDeferred("media probe capacity deferred") from exc
+
 
 def require(ok: bool, reason: str) -> None:
     if not ok:
@@ -109,15 +133,17 @@ def validate_probe(contract: dict, meta: dict, *, peak_db: float | None, mean_db
             "width":v.get("width"),"height":v.get("height"),"audio_streams":len(audio),
             "peak_db":peak_db,"mean_db":mean_db}
 
-def _probe_file(path: Path, audio_required: bool) -> tuple[dict,float|None,float|None]:
+def _probe_file(path: Path, audio_required: bool, *, bounded: bool = False) -> tuple[dict,float|None,float|None]:
     try:
-        probe=subprocess.run([ffprobe_bin(),"-v","error","-show_streams","-show_format","-of","json",str(path)],
+        decoder_threads = ["-threads","1"] if bounded else []
+        filter_threads = ["-filter_threads","1"] if bounded else []
+        probe=subprocess.run([ffprobe_bin(),"-v","error",*decoder_threads,"-show_streams","-show_format","-of","json",str(path)],
             capture_output=True,text=True,timeout=30,check=False)
         require(probe.returncode==0,"ffprobe could not read final MP4")
         meta=json.loads(probe.stdout)
         if not audio_required:
             return meta,None,None
-        stats=subprocess.run([ffmpeg_bin(),"-nostdin","-hide_banner","-nostats","-i",str(path),"-map","0:a:0",
+        stats=subprocess.run([ffmpeg_bin(),"-nostdin","-hide_banner","-nostats",*decoder_threads,*filter_threads,"-i",str(path),"-map","0:a:0",
              "-af","volumedetect","-f","null","-"],capture_output=True,text=True,timeout=120,check=False)
         require(stats.returncode==0,"encoded audio could not be decoded")
         def db(key: str) -> float|None:
@@ -132,11 +158,16 @@ def verify_rendered_media(output: dict, data: bytes, *, job_id: str) -> dict:
     if contract is None:
         return {}
     require(bool(data) and bool(job_id),"missing rendered bytes or job identity")
-    with tempfile.TemporaryDirectory(prefix="studio-media-qa-") as td:
-        path=Path(td)/"render.mp4"
-        path.write_bytes(data)
-        meta,peak,mean=_probe_file(path,any(contract["required_audio"].values()))
-        encoded=validate_probe(contract,meta,peak_db=peak,mean_db=mean)
+    with _media_probe_slot() as bounded:
+        with tempfile.TemporaryDirectory(prefix="studio-media-qa-") as td:
+            path=Path(td)/"render.mp4"
+            path.write_bytes(data)
+            # Keep the legacy call shape when the trial is disabled.
+            if bounded:
+                meta,peak,mean=_probe_file(path,any(contract["required_audio"].values()),bounded=True)
+            else:
+                meta,peak,mean=_probe_file(path,any(contract["required_audio"].values()))
+            encoded=validate_probe(contract,meta,peak_db=peak,mean_db=mean)
     # The encoded mix probe alone cannot distinguish both stems. This receipt
     # records separately the planned source identities and actual decoded mix.
     receipt={"version":1,"job_id":job_id,"sha256":hashlib.sha256(data).hexdigest(),

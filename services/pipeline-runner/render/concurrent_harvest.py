@@ -7,6 +7,7 @@ from render.concurrent_claim import (
     MARKER, snapshot, claim_marker, binding_from_output, _read_claim, _rest, _fresh,
 )
 from render.fields import field_str
+from render.media_quality import MediaProbeDeferred
 from render.selected_photo_harvest import (
     read_status, read_terminal_proof, read_media, KeyedRenderMissing,
 )
@@ -171,6 +172,9 @@ def harvest(client, output, remotion, *, dry_run=False, expected_existing_job_id
         return _harvest_complete(client, output, binding, claim, terminal, fresh=_fresh, rpc=_harvest_rpc,
                                  download=read_media, verify_media=verify_rendered_media, drive=GoogleDriveClient(),
                                  folder=get_google_drive_folder_id(client), ensure_preview=_ensure_versioned_preview)
+    except MediaProbeDeferred:
+        return {**result, "reason": "r5_harvest_capacity_deferred",
+                "detail": "render_media_probe_capacity"}
     except Exception:
         # Do not clear identity, allocate a replacement job, or turn a DB/Drive
         # timeout into a provider failure. The same claim remains recoverable.

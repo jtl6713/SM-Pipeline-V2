@@ -648,10 +648,13 @@ def _process_one_output(
                         "error": str(exc), **preview}
         else:
             mp4_bytes = remotion.download_render(render_url)
-        from render.media_quality import MediaContractError, verify_rendered_media, RECEIPT_FIELD
+        from render.media_quality import MediaContractError, MediaProbeDeferred, verify_rendered_media, RECEIPT_FIELD
 
         try:
             media_receipt = verify_rendered_media(output, mp4_bytes, job_id=job_id)
+        except MediaProbeDeferred:
+            return {"processed": False, "reason": "r5_harvest_capacity_deferred",
+                    "detail": "render_media_probe_capacity", **preview}
         except MediaContractError as exc:
             current, stale_error = _current_or_stale(
                 client, output["id"], expected_job_id=expected_job_id,
