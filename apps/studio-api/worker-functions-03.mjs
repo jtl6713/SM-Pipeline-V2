@@ -9,6 +9,7 @@ import { studioSideTableRead as candidateMediaCanonicalRead } from "./supabase-p
 import { windowsOutagePublishBlock, windowsOutageRetiredRequest } from "./windows-outage-control.mjs";
 import { runnerWorkerLease, startRunnerWorkerLeaseHeartbeat } from "./worker-shared-admission.mjs";
 import { selectedPhotoReviewFanout } from "./selected-photo-fanout-review.mjs";
+import { selectedVoPreparationError, selectedVoWatermarkFailure } from "./selected-voiceover-pending.mjs";
 import { airtableShapedProductionRequestFromSupabase } from "./supabase-pipeline-reads.mjs";
 import { freshVideoEntryGate, freshVideoRecordGate, freshVideoReservationMatches, freshVideoMarker, FRESH_VIDEO_FENCE_PREFIX, freshVideoTickKey, ordinaryTikTokTickKey, freshVideoTickBudget } from "./staged-fresh-video-policy.mjs";
 import { isExplicitManualIdea } from "./production-mode-capture.mjs";
@@ -1096,8 +1097,8 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     // runner. A disqualified image must never be fed to that service.
     if (ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard })) {
       if (!allowLowQuality || ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true })) {
+        if (selectedPhotoCheckpoint) throw selectedVoPreparationError("asset_policy_rejected",mediaId);
         blockedAssetIds.push(mediaId);
-        if (selectedPhotoCheckpoint) break;
         continue;
       }
     }
@@ -1127,17 +1128,20 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
       // An asset held for third-party overlay review is not an operational
       // error; skip it and consider the next ranked photo. Fail closed on
       // every other watermark, Drive, or transport error.
+      if (selectedPhotoCheckpoint) {
+        const failure=selectedVoWatermarkFailure(error);
+        throw selectedVoPreparationError(failure.code,mediaId,failure.status);
+      }
       if (!photoMatchSkippableOverlayReview(error)) throw error;
       blockedAssetIds.push(mediaId);
-      if (selectedPhotoCheckpoint) break;
       continue;
     }
     const reject = allowLowQuality
       ? ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard, allowLowQuality: true })
       : ideaLibraryRejectReason(media, { allowVideo, approvedStoryboard });
     if (reject) {
+      if (selectedPhotoCheckpoint) throw selectedVoPreparationError("asset_policy_rejected",mediaId);
       blockedAssetIds.push(mediaId);
-      if (selectedPhotoCheckpoint) break;
       continue;
     }
     const driveId = googleDriveFileId(media);
