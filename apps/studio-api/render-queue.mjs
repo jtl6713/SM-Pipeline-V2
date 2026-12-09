@@ -248,6 +248,16 @@ export function sharedRenderGroupKey(record, field = (row, name) => row?.fields?
   return `${contentId}|${composition}|9:16`;
 }
 
+// An ambiguous canonical claim must stay the group owner. The DB ledger
+// remains the final fence; this prevents the queue repeatedly choosing
+// a different sibling instead of reconciling the persisted owner.
+export function unsettledOrdinaryRenderClaim(record, field = (row, name) => row?.fields?.[name]) {
+  let value=field(record,"Studio_R4_Render_Claim_4403");
+  if(value===undefined||value===null||value==="")return false;
+  if(typeof value==="string"){try{value=JSON.parse(value);}catch{return true;}}
+  return !value || typeof value!=="object" || value.state!=="settled";
+}
+
 function platformRank(platform) {
   const index = CANONICAL_PLATFORM_ORDER.indexOf(String(platform || "").trim());
   return index >= 0 ? index : CANONICAL_PLATFORM_ORDER.length;
@@ -257,6 +267,8 @@ export function pickSharedRenderCanonical(records, field = (row, name) => row?.f
   const rows = [...(records || [])];
   if (!rows.length) return null;
   rows.sort((a, b) => {
+    const claimDelta=Number(unsettledOrdinaryRenderClaim(b,field))-Number(unsettledOrdinaryRenderClaim(a,field));
+    if(claimDelta)return claimDelta;
     const rankDelta = platformRank(field(a, "Platform")) - platformRank(field(b, "Platform"));
     if (rankDelta) return rankDelta;
     const aId = Number(field(a, "Output_ID") || 0);
@@ -313,6 +325,9 @@ export function collapseSharedRenderQueueCandidates(
         shared_group_key: key,
       });
     }
+    // Multiple unresolved owners indicate inconsistent historical evidence.
+    // Do not guess which claim to resume or choose a fresh sibling.
+    if(group.filter(row=>unsettledOrdinaryRenderClaim(row,field)).length>1)continue;
     // Canonical already holds Remotion (or a sibling does) — do not admit another.
     if (busyKeys.has(key)) continue;
     admitCandidates.push(canonical);

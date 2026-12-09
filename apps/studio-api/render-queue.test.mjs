@@ -391,3 +391,14 @@ test('#4403 trial capacity is strict and legacy capacity is unchanged',()=>{
   assert.equal(remotionExecutionSlots({remotionExecutionCapacity:{enabled:false}}),null);
   assert.equal(remotionHealthLooksBusy({remotionActiveRenders:1,remotionMaxConcurrent:1}),true);
 });
+
+test("#4403 pending ordinary claim retains shared group ownership instead of preferred platform",()=>{
+  const common={Content_Item:["recContent"],Aspect_Ratio:"9:16",Composition_ID:"ChicagoShiningPhotoSequence"};
+  const ig=row({...common,Platform:"Instagram",Studio_Output_Type:"Reel"},"recIg");
+  const fb=row({...common,Platform:"Facebook",Studio_Output_Type:"Reel",Studio_R4_Render_Claim_4403:{state:"claimed"}},"recFb");
+  const result=collapseSharedRenderQueueCandidates([ig,fb]);
+  assert.deepEqual(result.admitCandidates.map(x=>x.id),["recFb"]);
+  assert.equal(result.siblingMeta.get("recIg").shared_canonical_id,"recFb");
+  const other=row({...ig.fields,Studio_R4_Render_Claim_4403:"malformed"},"recIg");
+  assert.equal(collapseSharedRenderQueueCandidates([other,fb]).admitCandidates.length,0);
+});

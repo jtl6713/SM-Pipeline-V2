@@ -58,7 +58,8 @@ AS $fn$
     'Studio_Selected_Photo_Render_Claim','Studio_Render_Review_Hold_ID','Studio_Creative_Settings_JSON',
     'Studio_Review_Hold_ID','Studio_Review_Hold_Owner','Studio_Render_Review_Hold_Owner',
     'Studio_Render_Review_Session_ID','Studio_Render_Review_Hold_Active','Timing_Timeline_JSON',
-    'Voiceover_Volume','Video_Duration_Seconds_Override','Output_Notes']) k
+    'Voiceover_Volume','Video_Duration_Seconds_Override','Output_Notes','Studio_Output_Directives_JSON',
+    'Studio_Story_Voiceover_Receipt_JSON','Studio_Visual_Integrity_Receipt_JSON']) k
  ),'{}'::jsonb));
 $fn$;
 REVOKE ALL ON FUNCTION public.studio_4403_render_source(jsonb) FROM PUBLIC,anon,authenticated;
@@ -104,6 +105,9 @@ BEGIN
    OR o.studio_scheduled_at IS NOT NULL OR o.auto_publish_enabled IS TRUE
    OR coalesce(o.platform_post_url,'')<>'' OR coalesce(o.test_run_id,'')<>''
    OR coalesce(o.publish_hold_reason,'')<>'' OR o.do_not_publish IS TRUE
+   OR coalesce(to_jsonb(o)->>'publish_asset_url','')<>''
+   OR coalesce(bag->>'Studio_Review_Hold_ID','')<>'' OR coalesce(bag->>'Studio_Review_Hold_Owner','')<>''
+   OR coalesce(bag->>'Studio_Render_Review_Hold_Owner','')<>'' OR coalesce(bag->>'Studio_Render_Review_Hold_Active','false')='true'
    OR coalesce(o.publish_status,'') NOT IN ('','Not Ready','Not Scheduled','Draft','Pending','Ready to Publish')
    OR coalesce(bag->>'Studio_Selected_Photo_Render_Claim','') NOT IN ('','null')
    OR coalesce(bag->>'Studio_Scoped_Mix_4324','') NOT IN ('','null')
@@ -160,6 +164,9 @@ BEGIN
    OR o.studio_scheduled_at IS NOT NULL OR o.auto_publish_enabled IS TRUE
    OR coalesce(o.platform_post_url,'')<>'' OR coalesce(o.test_run_id,'')<>''
    OR coalesce(o.publish_hold_reason,'')<>'' OR o.do_not_publish IS TRUE
+   OR coalesce(to_jsonb(o)->>'publish_asset_url','')<>''
+   OR coalesce(bag->>'Studio_Review_Hold_ID','')<>'' OR coalesce(bag->>'Studio_Review_Hold_Owner','')<>''
+   OR coalesce(bag->>'Studio_Render_Review_Hold_Owner','')<>'' OR coalesce(bag->>'Studio_Render_Review_Hold_Active','false')='true'
    OR coalesce(o.publish_status,'') NOT IN ('','Not Ready','Not Scheduled','Draft','Pending','Ready to Publish')
    THEN RETURN jsonb_build_object('accepted',false,'reason','claim_source_changed'); END IF;
    FOREACH k IN ARRAY ARRAY['Platform_Post_ID','Platform_Media_ID','Publish_Started_At','Last_Publish_Attempt_At',
@@ -252,6 +259,8 @@ BEGIN
  OR o.studio_scheduled_at IS NOT NULL OR o.auto_publish_enabled IS TRUE
  OR coalesce(o.platform_post_url,'')<>'' OR coalesce(o.test_run_id,'')<>''
  OR coalesce(o.publish_hold_reason,'')<>'' OR o.do_not_publish IS TRUE
+ OR coalesce(to_jsonb(o)->>'publish_asset_url','')<>''
+ OR coalesce(bag->>'Studio_Render_Review_Hold_Active','false')='true'
  OR coalesce(o.publish_status,'') NOT IN ('','Not Ready','Not Scheduled','Draft','Pending','Ready to Publish')
  OR coalesce(o.final_file_url,'')<>'' OR coalesce(o.studio_preview_url,'')<>'' OR coalesce(bag->>'Final_File_ID','')<>''
  THEN RETURN jsonb_build_object('accepted',false,'reason','canonical_harvest_fenced'); END IF;
@@ -284,7 +293,7 @@ BEGIN
  ELSE
  artifact:=p_terminal_proof->'artifact';
  IF p_terminal_proof->>'status' IS DISTINCT FROM 'completed' OR jsonb_typeof(artifact) IS DISTINCT FROM 'object'
- OR coalesce(artifact->>'sha256','') !~ '^[a-f0-9]{64}
+ OR coalesce(artifact->>'sha256','') !~ '^[a-f0-9]{64}$'
  OR CASE WHEN jsonb_typeof(artifact->'size_bytes')='number'
    THEN (artifact->>'size_bytes')::numeric NOT BETWEEN 1001 AND 1073741824
       OR (artifact->>'size_bytes')::numeric<>trunc((artifact->>'size_bytes')::numeric)
@@ -293,8 +302,8 @@ BEGIN
  OR p_reservation->>'sha256' IS DISTINCT FROM artifact->>'sha256'
  OR p_reservation->'size_bytes' IS DISTINCT FROM artifact->'size_bytes'
  OR p_reservation->>'filename' IS DISTINCT FROM o.output_filename
- OR coalesce(p_reservation->>'folder_id','') !~ '^[A-Za-z0-9_-]{10,200}
- OR coalesce(p_reservation->>'drive_id','') !~ '^[A-Za-z0-9_-]{10,200}
+ OR coalesce(p_reservation->>'folder_id','') !~ '^[A-Za-z0-9_-]{10,200}$'
+ OR coalesce(p_reservation->>'drive_id','') !~ '^[A-Za-z0-9_-]{10,200}$'
  THEN RETURN jsonb_build_object('accepted',false,'reason','artifact_reservation_invalid'); END IF;
  IF c.artifact_reservation IS NOT NULL AND c.artifact_reservation IS DISTINCT FROM p_reservation
  THEN RETURN jsonb_build_object('accepted',false,'reason','artifact_reservation_conflict'); END IF;
@@ -316,7 +325,7 @@ BEGIN
  OR p_media_proof->'r2_preview_proof'->>'key' IS DISTINCT FROM p_preview_key
  OR p_media_proof->'r2_preview_proof'->>'sha256' IS DISTINCT FROM artifact->>'sha256'
  OR p_media_proof->'r2_preview_proof'->'size_bytes' IS DISTINCT FROM artifact->'size_bytes'
- OR coalesce(p_preview_key,'') !~ '^studio/previews/rec[A-Za-z0-9]{14}/jobs/job-[A-Za-z0-9-]+[.]mp4
+ OR coalesce(p_preview_key,'') !~ '^studio/previews/rec[A-Za-z0-9]{14}/jobs/job-[A-Za-z0-9-]+[.]mp4$'
  OR p_preview_key IS DISTINCT FROM 'studio/previews/'||(to_jsonb(o)->>'airtable_record_id')||'/jobs/'||c.job_id||'.mp4'
  OR coalesce(p_preview_url,'') !~ '^https://'
  OR right(p_preview_url,char_length(p_preview_key)+1) IS DISTINCT FROM '/'||p_preview_key

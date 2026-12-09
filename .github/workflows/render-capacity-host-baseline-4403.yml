@@ -1,0 +1,98 @@
+name: Issue 4403 production host capacity observation (read only)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/render-capacity-host-baseline-4403.yml'
+      - '.github/scripts/render-capacity-host-baseline-4403.ps1'
+permissions:
+  contents: read
+concurrency:
+  group: render-capacity-host-baseline-4403
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref == 'issue-4403-concurrent-render-architecture'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 2
+      - id: changed
+        shell: bash
+        run: |
+          if git diff --name-only HEAD^ HEAD | grep -Eq '^\.github/(workflows/render-capacity-host-baseline-4403\.yml|scripts/render-capacity-host-baseline-4403\.ps1)$'; then
+            echo 'observe=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'observe=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Parse the fixed read-only observation script
+        if: steps.changed.outputs.observe == 'true'
+        shell: pwsh
+        run: |
+          $tokens=$null; $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path '.github/scripts/render-capacity-host-baseline-4403.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count -gt 0){throw 'readonly_capacity_script_parse_failed'}
+      - name: Collect host resources only when Ops is idle
+        if: steps.changed.outputs.observe == 'true'
+        env:
+          OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+          OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+          OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 15 https://pipeline.chicagoshining.com/health -o /tmp/runner-health.json
+          if ! jq -e '.ok==true and .recovery_read_only==false and .recovery_producer_only_enabled==false and .workload_governor_enabled==true' /tmp/runner-health.json >/dev/null; then
+            echo 'render4403_baseline=DEFERRED_RUNNER_GOVERNANCE'; exit 0
+          fi
+          BASE='https://ops.chicagoshining.com'
+          selected=''
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            code=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" "$BASE/api/catalog" || true)
+            if [[ "$code" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then selected="$candidate"; break; fi
+          done
+          if [[ -z "$selected" ]]; then echo 'render4403_baseline=UNAVAILABLE_OPS_AUTH'; exit 0; fi
+          echo "::add-mask::$selected"
+          curl -fsS --max-time 15 -o /tmp/status-before.json -H "Authorization: Bearer $selected" "$BASE/api/status"
+          if ! jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/status-before.json >/dev/null; then
+            echo 'render4403_baseline=DEFERRED_OPS_BUSY'; exit 0
+          fi
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          command=Path('.github/scripts/render-capacity-host-baseline-4403.ps1').read_text()
+          assert len(command)<8000
+          Path('/tmp/host-baseline-command.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          code=$(curl -sS --max-time 20 -o /tmp/started.json -w '%{http_code}' -X POST -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/host-baseline-command.json "$BASE/api/shell" || true)
+          if [[ "$code" == 409 ]]; then echo 'render4403_baseline=DEFERRED_OPS_BUSY'; exit 0; fi
+          if [[ "$code" != 202 && "$code" != 200 ]]; then echo "render4403_baseline=UNAVAILABLE_HTTP_$code"; exit 1; fi
+          job=$(jq -er '.job.id // .jobId' /tmp/started.json)
+          for attempt in $(seq 1 20); do
+            curl -fsS --max-time 15 -o /tmp/job.json -H "Authorization: Bearer $selected" "$BASE/api/jobs/$job"
+            state=$(jq -r '.job.status // empty' /tmp/job.json)
+            if [[ "$state" == ok ]]; then
+              jq -r '.job.log // ""' /tmp/job.json | grep '^render4403_baseline=' | tail -1 | sed 's/^render4403_baseline=//' | jq -e '
+                select(.schema=="studio.render-capacity-baseline.1" and .read_only==true and .render_submissions==0 and (.samples|length)==3) |
+                {schema,total_memory_bytes,disks:[.disks[]|{volume,total_bytes,free_bytes}],samples:[.samples[]|{at_utc,logical_cpu,cpu_percent,free_memory_bytes,max_concurrent,active,in_flight,preparing,queued,renderer_version}],observed_completed_count,observed_created_to_last_update_seconds,read_only,render_submissions}
+              ' > /tmp/render4403-safe.json
+              cat /tmp/render4403-safe.json
+              exit 0
+            fi
+            if [[ "$state" == failed ]]; then
+              echo 'render4403_baseline=FAILED_READ_ONLY'; exit 1
+            fi
+            sleep 3
+          done
+          echo 'render4403_baseline=UNVERIFIED_TIMEOUT'; exit 1
+      - uses: actions/upload-artifact@v4
+        if: steps.changed.outputs.observe == 'true'
+        with:
+          name: render4403-host-baseline-${{ github.run_id }}
+          path: /tmp/render4403-safe.json
+          if-no-files-found: ignore
+          retention-days: 7
