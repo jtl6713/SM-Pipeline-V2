@@ -4090,8 +4090,8 @@
           : idea?.library_asset_ids?.some(id=>idea.library_asset_kinds?.[id]==="clip")
           ? "Your clips are saved. Use a clip-capable Production workflow; Create VO timeline accepts stills only."
           : count >= 2 && count <= 10
-          ? `${count} assigned photos are saved. Select Create VO timeline to prepare a narrated video automatically for Approval Factory. No Production editor or publishing approval is required here.`
-          : "Save 2–10 eligible assigned photos, then select Create VO timeline. Automatic Production stops at Approval Factory.";
+          ? `${count} assigned photos are saved. For complete eligible acquisition Ideas, saving the selection queues automatic preparation for Approval Factory. Create VO timeline remains available for other eligible selections. Nothing publishes.`
+          : "Save eligible assigned photos. Complete automatic acquisition Ideas queue preparation from the photo save; other eligible selections can use Create VO timeline. Automatic Production stops at Approval Factory.";
       }
     }
     if (!blocked) return;
@@ -17136,7 +17136,8 @@ function timedScriptAssetLabel(asset, index) {
     if (button) {
       const candidate = candidateMediaUiAllowed(activeIdea);
       const prepare=candidate && candidatePhotoHandoffRoute(activeIdea,[...ideaLibrarySelected]);
-      button.textContent = candidate ? (prepare ? "Save & prepare video" : "Save selection to Idea") : "Continue to Production";
+      button.textContent = candidate ? "Save selection to Idea" : "Continue to Production";
+      button.title = prepare ? "Save images to this Idea and automatically prepare eligible outputs for human Approval Factory review. Nothing publishes." : "";
       button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || (!prepare && sameOrderedIdeaMedia([...ideaLibrarySelected], activeIdea?.library_asset_ids || [])) : ideaLibrarySelected.size < 1;
     }
     const selectNone = $("ideaLibrarySelectNone");
@@ -18069,7 +18070,6 @@ function timedScriptAssetLabel(asset, index) {
   $("ideaLibraryContinueButton")?.addEventListener("click", async () => {
     if (candidateMediaUiAllowed(activeIdea)) {
       const selected=[...ideaLibrarySelected],prepare=candidatePhotoHandoffRoute(activeIdea,selected);
-      if (prepare && !window.confirm("Save all "+selected.length+" photos and prepare a narrated vertical video for "+prepare.platforms.join(", ")+"? Studio will queue this exact selection for Approval Factory. Nothing publishes.")) return;
       await saveCandidateMediaChange(activeIdea,{candidate_media_selection:selected,expected_media_ids:activeIdea.library_asset_ids||[]},prepare ? "Photos and video configuration saved. Automatic Production queued for Approval Factory." : "Selection saved to Idea. Production mode and lifecycle unchanged.",prepare);
       return;
     }
