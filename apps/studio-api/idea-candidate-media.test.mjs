@@ -303,3 +303,23 @@ test("autonomous existing library media requires exact canonical request, owner,
   assert.equal(await run({...idea,photo_wait_status:"Waiting"},[row]),null);
   assert.equal((await enrichVerifiedLibraryMedia({},[idea],async()=>{throw Error("unavailable")}))[0].library_media_receipt,null);
 });
+
+
+test("#4384 completed acquisition selection and automatic handoff are one revision-guarded commit",async()=>{
+ const ideaId="rec"+"a".repeat(14),profileId="rec"+"b".repeat(14),uuid="profile",selected=Array.from({length:8},(_,i)=>"rec"+String(i).padStart(14,"0"));
+ let row={airtable_record_id:ideaId,content_profile_id:uuid,status:"Generated",production_mode:"automatic",production_source:"idea",updated_at:"2026-11-27T12:00:00Z",created_at:"2026-11-27T00:00:00Z",payload:{Content_Profile:[profileId],Candidate_Status:"Generated",Candidate_Title:"Shining Beyond Downtown",Required_New_Image_Count:8,Studio_Photo_Wait_Status:"Waiting",Production_Config_Notes:"brief"}};
+ const original=structuredClone(row);let writes=0,validations=0,omitReceipt=false;
+ const deps={resolveProfile:async()=>uuid,openRequests:async()=>[],rest:async(_env,url,opts={})=>{
+  if(opts.method!=="PATCH")return [structuredClone(row)];
+  assert.match(url,/updated_at=eq/);writes++;row={...row,...opts.body};
+  const receipt=structuredClone(row);if(omitReceipt)delete receipt.payload.Studio_Selected_VO_Pending;return [receipt];
+ }};
+ const intentId="11111111-1111-4111-8111-111111111111",platforms=["Instagram","Facebook","TikTok","YouTube"];
+ const prepareSelection=(candidate,ids)=>{assert.deepEqual(candidateMediaIds(candidate.fields),selected);assert.equal(candidate.fields.Studio_Photo_Wait_Status,"Not Needed");return {Production_Content_Type:"Vertical Short Video",Production_Target_Platforms:platforms,Studio_Selected_VO_Pending:{id:intentId,status:"queued",selection_revision:intentId,selected_ids:ids}};};
+ const request={ideaId,profileId,selected,expectedIds:[],validateAsset:async()=>{validations++;},prepareSelection};
+ const saved=await commitCandidateMedia(env,request,deps);
+ assert.equal(writes,1);assert.equal(validations,8);assert.equal(saved.fields.Candidate_Status,"Generated");assert.deepEqual(saved.fields.Production_Target_Platforms,platforms);assert.deepEqual(saved.fields.Studio_Selected_VO_Pending.selected_ids,selected);assert.equal(saved.fields.Studio_Selected_VO_Pending.id,intentId);
+ await assert.rejects(commitCandidateMedia(env,request,deps),/locked while preparation/);assert.equal(writes,1);
+ row=structuredClone(original);await assert.rejects(commitCandidateMedia(env,{...request,prepareSelection:()=>{throw Error("No authority")}},deps),/No authority/);assert.equal(writes,1);assert.deepEqual(row,original);
+ omitReceipt=true;await assert.rejects(commitCandidateMedia(env,request,deps),/readback did not match/);
+});
