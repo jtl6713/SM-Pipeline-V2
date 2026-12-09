@@ -194,3 +194,18 @@ export async function discoverAssetReadyProductionDraftsImpl(env, { limit = 120 
     canonical?.find(candidate=>candidate.id===row.id)||row);
 }
 
+
+// Ranking only: actual admission still requires complete canonical Idea/request
+// provenance under the existing claim. Do not grant a lease or revive a hold.
+export function preparedLibraryDraftPriority(draft,ideaId,nowMs=Date.now()) {
+  const f=draft?.fields||{};
+  const note=String(f.Production_Notes||"").trim();
+  const created=Date.parse(f.Created_At||draft?.createdTime||"");
+  return Boolean(draft?.id && /^rec[A-Za-z0-9]{14}$/.test(String(ideaId||"")) &&
+    Array.isArray(f.Idea_Candidate)&&f.Idea_Candidate.length===1&&f.Idea_Candidate[0]===ideaId &&
+    f.Active===true && !f.Test_Run_ID && ["Draft","Ready"].includes(f.Request_Status) &&
+    f.Studio_Master_Asset_Status==="Ready" && f.Studio_Output_Plan_Status==="Ready" && f.Studio_Variant_Status==="Ready" &&
+    !(f.Promoted_Content_Item||[]).length && Number(f.Studio_Master_Asset_Count)>0 &&
+    (note==="autonomous_resume=deferred reason=resume_missing_assets"||/^origin=autonomous cited_trend=library(?:\r?\n|$)/.test(note)) &&
+    !/\[factory-revision/i.test(note) && Number.isFinite(created) && nowMs-created>=30*60*1000);
+}
