@@ -2246,3 +2246,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-09 UTC — #4273 Worker 0.10.1216-fanout-qa-census-4273: independently sample completed automatic library handoff recoveries using the successful promotion receipt, preserve bounded scan budget and emit exact sanitized QA census. Includes #4378 Idea route persistence and destination queue receipt changes through #4381. No production, approval, scheduling or provider mutation.
 
 2026-12-09 UTC — #3094 Worker 0.10.1217-ready-library-priority-3094: prioritize aged prepared library drafts in the durable Ready queue, preserving upload priority and claim gates; recover unique unlinked I4 parent under existing shared lease. Includes #4380 QA census. Protected deployment and live verification required; no approval or provider mutation.
+
+2026-12-09 UTC — Worker 0.10.1218-pastdue-zero-harden-pd12: past-due proactive arm covers overnight PD12 shapes (FB Reel Video Ready CDN, TT emailed handoff Published, IG Story container poll, FB Story media_id Published, FB Photo Image_Output_Selected, YT video-id stage catchup, asset-hold rebook). Schedule-only; no Graph from Worker.
