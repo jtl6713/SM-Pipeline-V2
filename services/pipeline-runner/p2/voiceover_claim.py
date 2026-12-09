@@ -79,7 +79,6 @@ def drive_voiceover_url(file_meta: dict[str, Any] | None, file_id: str) -> str:
 
 def compare_and_set_content_claim(client, item, lease: str, started_at: str) -> bool:
     """Atomically claim the canonical row, not a process-local last-writer-wins lock."""
-    import json
     from urllib.parse import quote
     from render.fields import field_str
     from supabase_pipeline import _rest, studio_write_source, supabase_configured
@@ -111,12 +110,15 @@ def compare_and_set_content_claim(client, item, lease: str, started_at: str) -> 
     if str(extras.get("Voiceover_Normalization_Details") or "").startswith(LEASE_PREFIX):
         # Expiry cannot prove that the earlier provider call did not occur.
         return False
-    patch = {"extras": {**extras, "Voiceover_Normalization_Details": lease,
-                        "Voiceover_Normalized_At": started_at},
-             "updated_at": started_at}
-    where = (base + "&updated_at=eq." + quote(str(row["updated_at"]), safe="")
-             + "&content_profile_id=eq." + quote(str(row["content_profile_id"]), safe="")
-             + "&content_status=eq.Ready%20for%20Voiceover&voiceover_status=eq.Ready"
-             + "&extras=eq." + quote(json.dumps(extras, separators=(",", ":")), safe=""))
-    result = _rest(settings, where, "PATCH", patch, prefer="return=representation")
-    return isinstance(result, list) and len(result) == 1 and result[0].get("airtable_record_id") == content_id
+    # Preserve the entire JSONB compare-and-set, but pass it in a POST body.
+    # Long timed scripts and creative directives can exceed URL limits before
+    # PostgREST sees a PATCH. An ambiguous RPC response never authorizes TTS.
+    result = _rest(settings, "rpc/studio_claim_content_voiceover", "POST", {
+        "p_content_record_id": content_id,
+        "p_profile_id": row["content_profile_id"],
+        "p_expected_updated_at": row["updated_at"],
+        "p_expected_extras": extras,
+        "p_lease": lease,
+        "p_started_at": started_at,
+    }, prefer="return=representation")
+    return result is True
