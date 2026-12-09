@@ -2240,3 +2240,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-09 UTC — #4273 Worker 0.10.1213-fair-fanout-4273: authenticated dedicated automatic fanout turn, bounded shared-governor fairness under two-slot capacity. Preserve all existing admission, circuit, output and publication safeguards. Protected Runner and Worker deployment and exact-family live acceptance required.
 
 2026-12-09 UTC — #4378 Worker 0.10.1214-idea-route-persistence-4378: preserve canonical Idea content type and target platforms on blank generic writes; return actual receipt payload. Protected deployment and live verification required; no direct Idea or publishing mutation.
+
+2026-12-09 UTC — #4378 Worker 0.10.1215-idea-route-queue-receipt-4378: atomically persist and verify selected-photo intake destination configuration with durable pending intent; existing drafts and queue retries retain ownership. No approval, publishing or live data mutation by release.
