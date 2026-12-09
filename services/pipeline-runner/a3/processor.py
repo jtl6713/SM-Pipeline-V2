@@ -130,14 +130,17 @@ def _commit_classification(client, record, fields):
     if fresh_recovery.in_progress(record):
         fields = fresh_recovery.replacement_fields(fields, field_str(record, "Classification_Recovery_Attempt"))
     fields = sanitize_classification_fields(fields)
+    if attempt:
+        # Keep the provider result durable even if the canonical source changed.
+        # Branding is reconciled from the latest matching object at each write,
+        # including replay, rather than being owned by the classification receipt.
+        attempt_ledger.persist_receipt(fields)
     latest = client.get_record(MEDIA_ASSETS_TABLE, record["id"])
     if _held(latest) or field_str(latest, "Google Drive File ID") != field_str(record, "Google Drive File ID"):
         raise RuntimeError("A3 asset identity changed before commit")
     if attempt and (attempt_ledger.identity(latest) != attempt["fingerprint"] or (fresh_recovery.in_progress(record) and not fresh_recovery.in_progress(latest))):
         raise RuntimeError("A3 asset identity or screening changed before commit")
     fields = preserve_branding_receipt(fields, latest)
-    if attempt:
-        attempt_ledger.persist_receipt(fields)
     final = dict(fields)
     final["Classification_Execution_State"] = (
         "completed" if final.get("Classification_Status") == "Classified" else "failed"
