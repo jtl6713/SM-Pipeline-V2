@@ -67,7 +67,7 @@ test("mismatch or failed write does not report success or erase checks",async()=
   }
 });
 test("dedicated picker uses same verified commit; closing saves dirty selections",()=>{
-  assert.match(source,/record = await commitManagedCandidateSelection\(idea, fields\.candidate_media_selection\)/);
+  assert.match(source,/record = await commitManagedCandidateSelection\(idea, fields\.candidate_media_selection,\{prepareOnSave:true,route:managedIdeaProductionPayload\(\)\}\)/);
   assert.match(source,/managedIdeaDraftDirty\(\) \|\| managedIdeaProductionDirty\(\) \|\| managedCandidateMediaDirty\(\)/);
 });
 
@@ -119,4 +119,16 @@ test("blank controls cannot clear a saved destination route (#4378)",async()=>{
   const f=fixture(["recE"],{configDirty:true,savedRoute:{content_type:"Vertical Short Video",platforms:["Instagram"]}});
   await assert.rejects(f.save(),/cannot be cleared/);
   assert.equal(f.calls.length,0);
+});
+
+
+test("#4384 explicit photo Save submits exact ordered selection and route in one request",async()=>{
+ const route={content_type:"Vertical Short Video",platforms:["Instagram","Facebook","TikTok","YouTube"],include_voiceover:"Yes"};
+ const f=fixture(["recE"],{route});
+ f.sandbox.api=async(path,opts)=>{const body=JSON.parse(opts.body);f.calls.push(body);return {candidate_media_only:true,record:{...f.sandbox.activeIdea,library_asset_ids:body.candidate_media_selection,...route,selected_vo_pending:{status:"queued"}}};};
+ const result=await vm.runInContext("commitManagedCandidateSelection(activeIdea,[...ideaLibrarySelected],{prepareOnSave:true,route:managedIdeaProductionPayload()})",f.sandbox);
+ assert.equal(f.calls.length,1);assert.equal(f.calls[0].candidate_prepare_on_save,true);
+ assert.deepEqual(f.calls[0].candidate_production_route,route);
+ assert.deepEqual(f.calls[0].candidate_media_selection,["recE"]);
+ assert.equal(result.selected_vo_pending.status,"queued");
 });
