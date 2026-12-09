@@ -402,3 +402,21 @@ test("#4403 pending ordinary claim retains shared group ownership instead of pre
   const other=row({...ig.fields,Studio_R4_Render_Claim_4403:"malformed"},"recIg");
   assert.equal(collapseSharedRenderQueueCandidates([other,fb]).admitCandidates.length,0);
 });
+
+
+test("#4403 watchdog cannot stamp or share over unresolved durable render ownership", () => {
+  for (const marker of [{state:"claimed"}, {state:"attached"}, {}, "malformed"]) {
+    const ready = row({Render_Status:"Ready for Render",Output_Status:"In Production",Studio_R4_Render_Claim_4403:marker});
+    assert.equal(isRenderQueueWaitingStampEligible(ready),false);
+    assert.equal(completedRenderRecoveryFields(row({...ready.fields,Remotion_Job_ID:"job-existing",Final_File_URL:"https://example.invalid/video.mp4",Final_File_Storage_Status:"Uploaded"})),null);
+    const {source,target}=proofRows();
+    target.fields.Studio_R4_Render_Claim_4403=marker;
+    assert.equal(sharedRenderPropagateFields(source,undefined,target),null);
+    delete target.fields.Studio_R4_Render_Claim_4403;
+    source.fields.Studio_R4_Render_Claim_4403=marker;
+    assert.equal(sharedRenderPropagateFields(source,undefined,target),null);
+  }
+  const {source,target}=proofRows();
+  target.fields.Remotion_Status_URL="https://render.example/status/ambiguous";
+  assert.equal(sharedRenderPropagateFields(source,undefined,target),null);
+});

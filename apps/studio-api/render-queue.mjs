@@ -47,6 +47,7 @@ export function isRenderQueueWaitingStampEligible(record, field = (row, name) =>
   const status = String(field(record, "Render_Status") || "").trim();
   const output = String(field(record, "Output_Status") || "").trim();
   return status === RENDER_STATUS_READY &&
+    !unsettledOrdinaryRenderClaim(record, field) &&
     !String(field(record, "Test_Run_ID") || "").trim() &&
     !String(field(record, "Remotion_Job_ID") || "").trim() &&
     !String(field(record, "Final_File_URL") || "").trim() &&
@@ -65,6 +66,7 @@ export function completedRenderRecoveryFields(record, field = (row, name) => row
   const finalUrl = String(field(record, "Final_File_URL") || "").trim();
   const storage = String(field(record, "Final_File_Storage_Status") || "").trim();
   const jobId = String(field(record, "Remotion_Job_ID") || "").trim();
+  if (unsettledOrdinaryRenderClaim(record, field)) return null;
   const classicRender = ["Rendering", "Ready for Render", "Ready to Render", RENDER_STATUS_WAITING_QUEUE].includes(render);
   // Blank/Rendered + Final_File_URL (IG Reel 10501) never matched the classic
   // Remotion-job gate, so Pipeline kept the package under Rendering forever.
@@ -111,6 +113,7 @@ function exactRenderJson(value) {
 
 export function sharedRenderPropagateFields(source, field = (row, name) => row?.fields?.[name], target = null) {
   if (!source || !target || !isSharedRenderStrandCandidate(target, field)) return null;
+  if (unsettledOrdinaryRenderClaim(source, field)) return null;
   if (!isSharedRenderEligible(source, field) || !isSharedRenderEligible(target, field)) return null;
   if (String(field(source, "Render_Status") || "") !== "Rendered") return null;
   const sourceParent = firstLinkedId(field(source, "Content_Item"));
@@ -165,7 +168,8 @@ export function sharedRenderPropagateFields(source, field = (row, name) => row?.
 }
 
 export function isSharedRenderStrandCandidate(record, field = (row, name) => row?.fields?.[name]) {
-  if (!isSharedRenderEligible(record, field)) return false;
+  if (!isSharedRenderEligible(record, field) || unsettledOrdinaryRenderClaim(record, field)) return false;
+  if (String(field(record, "Remotion_Status_URL") || "").trim()) return false;
   const output = String(field(record, "Output_Status") || "").trim();
   if (!["In Production", "Rendering"].includes(output)) return false;
   for (const key of ["Final_File_URL", "Remotion_Job_ID", "Test_Run_ID", "Published_At", "Scheduled_Post_Date", "Publish_Status"]) {
