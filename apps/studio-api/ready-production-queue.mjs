@@ -340,6 +340,7 @@ export function readyProductionSelectJobs(jobs, {
   maxConcurrency = READY_PRODUCTION_MAX_CONCURRENCY,
   maxPerProfile = READY_PRODUCTION_MAX_PER_PROFILE,
   priorityIdeaIds = [],
+  preparedLibraryIdeaIds = [],
 } = {}) {
   const selected = [];
   const perProfile = new Map();
@@ -347,6 +348,8 @@ export function readyProductionSelectJobs(jobs, {
   // older photo-ready planning claims. Priority changes scheduling order only:
   // the same lease, eligibility, media, revision and human-approval gates apply.
   const priority = new Set(priorityIdeaIds || []);
+  const preparedLibrary = new Set(preparedLibraryIdeaIds || []);
+  const rank = job => priority.has(job.idea_id) ? 2 : preparedLibrary.has(job.idea_id) ? 1 : 0;
   const cap = Math.max(0, Math.min(8, Math.trunc(maxConcurrency) || 0));
   const profileCap = Math.max(1, Math.min(4, Math.trunc(maxPerProfile) || 1));
   const available = (Array.isArray(jobs) ? jobs : []).filter((job) => {
@@ -358,7 +361,7 @@ export function readyProductionSelectJobs(jobs, {
   // render/QA monitor, but never let oldest awaiting_review jobs consume both
   // global slots and block new photo-ready planning indefinitely.
   const planning = available.filter((job) => job.status !== "awaiting_review")
-    .sort((left, right) => Number(priority.has(right.idea_id)) - Number(priority.has(left.idea_id)));
+    .sort((left, right) => rank(right)-rank(left));
   const monitoring = available.filter((job) => job.status === "awaiting_review");
   const take = (candidates, quota) => {
     let taken = 0;
