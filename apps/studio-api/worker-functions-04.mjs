@@ -14351,8 +14351,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
 
 async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   if (!env?.STUDIO_MEDIA) throw new HttpError(503, "Ready-to-produce durable queue storage is unavailable");
-  // P0 #907: bounded run-level trace, independent of authorization and Airtable.
-  // The Worker itself owns its R2 binding; no new token, service or auth bypass.
+  // #907: bounded run trace on the existing Worker R2 binding.
   const startedAt = new Date().toISOString();
   let stage = "authorization";
   const recordRun = async (status, detail = {}) => {
@@ -14391,8 +14390,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
   }
   stage = "list";
-  // Rotate the bounded R2 scan across minutes. Otherwise only the first 500
-  // lexicographic job keys are considered forever as the backlog grows.
+  // Rotate the bounded R2 scan to avoid starving later keys.
   const scanKey = "studio/state/ready-production/v1/scan-cursor.json";
   let scanCursor = null;
   try {
@@ -14421,25 +14419,18 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   } catch (error) {
     console.warn("Ready-production scan cursor write failed", String(error?.message || error).slice(0, 140));
   }
-  // A newly discovered photo-ready Idea must enter selection in THIS minute,
-  // even when its R2 job key belongs to another segment. Claims remain
-  // idempotent and still recheck Airtable holds, assets and duplicate requests.
+  // Include newly discovered jobs across scan segments; claim guards remain.
   const seenJobs = new Set(jobs.map((job) => job.idea_id));
   for (const entry of enqueued) {
     if (!entry.job || seenJobs.has(entry.idea_id)) continue;
     jobs.push(entry.job);
     seenJobs.add(entry.idea_id);
   }
-  // Backfill at most eight NEW reciprocal, photo-wait-off drafts per minute.
-  // Already indexed jobs cost no Airtable per-Idea read, so this remains
-  // low-burn under the hourly refill's large existing backlog.
+  // Backfill at most eight new reciprocal drafts per minute.
   stage = "draft_backfill";
   const known = new Map(jobs.map((job) => [job.idea_id, job]));
   let backfilled = 0;
-  // #2574: these are OPTIONAL backfill queries. The authoritative
-  // ready-production Idea discovery and R2 queue above may already contain
-  // actionable jobs; a failed legacy-shaped Supabase Draft lookup must not
-  // abort the entire dispatch before the claim stage.
+  // #2574: optional draft read failures cannot abort existing R2 claims.
   const draftDiscovered = await Promise.allSettled([
     discoverReadyVibeProductionDrafts(env, { limit: options.vibeDiscoveryLimit || 25 }),
     discoverAssetReadyProductionDrafts(env, { limit: options.draftDiscoveryLimit || 120 }),
@@ -14470,16 +14461,14 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     const verifiedVibeDraft = readyProductionVerifiedVibeDraft(draft);
     const preparedLibrary = preparedLibraryDraftPriority(draft, ideaId, Date.now()) && exactLibraryReads < 8;
     if (preparedLibrary) exactLibraryReads++;
-    // The rotating 500-job R2 page may omit this newly verified upload or prepared library draft.
-    // Read only the exact known Idea key so the old retry lease cannot hide it.
+    // Bounded exact lookups supplement the rotating R2 page.
     const prior = known.get(ideaId) || ((verifiedVibeDraft || preparedLibrary)
       ? await readyProductionRead(env.STUDIO_MEDIA, ideaId).catch(() => null) : null);
     if ((verifiedVibeDraft || preparedLibrary) && prior && !known.has(ideaId)) {
       jobs.push(prior);
       known.set(ideaId, prior);
     }
-    // Ranking changes only. The existing R2 lease, retry deadline, per-profile
-    // cap, shared Runner admission and exact Idea/request check still own work.
+    // Ranking only; all admission and owner fences still apply.
     if (preparedLibrary && prior && (!prior.production_request_id || prior.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);
     // After the full-request bridge preflight fix, release only its obsolete
     // status-snapshot error. Source authority, exact request/Idea identity,
