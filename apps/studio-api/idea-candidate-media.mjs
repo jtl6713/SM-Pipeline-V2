@@ -358,7 +358,7 @@ export function shouldRunCandidateMediaWatchCron({cron,minute,guarded,maintenanc
 // Resolve actual selected IDs from the canonical catalog in one batched read.
  // Missing or mismatched profile/type metadata remains unknown; never infer a
  // photo from an association alone or consult transient suggestions.
-export async function enrichIdeaAssignedMediaKinds(env, ideas, {list = listSupabaseAssetLibraryRecords} = {}) {
+export async function enrichIdeaAssignedMediaKinds(env, ideas, {list = listSupabaseAssetLibraryRecords, rest = supabaseRest} = {}) {
   const selected = [...new Set(ideas.flatMap(idea => ids(idea.library_asset_ids)))];
   let records = [];
   if (selected.length) {
@@ -368,7 +368,7 @@ export async function enrichIdeaAssignedMediaKinds(env, ideas, {list = listSupab
     } catch { /* selection remains intact; counts are explicitly unverified */ }
   }
   const catalog = new Map(records.map(record => [record.id,record.fields || {}]));
-  return ideas.map(idea => {
+  const enriched = ideas.map(idea => {
     const kinds = {};
     const profiles = arr(idea.content_profile_links);
     for (const id of ids(idea.library_asset_ids)) {
@@ -380,5 +380,54 @@ export async function enrichIdeaAssignedMediaKinds(env, ideas, {list = listSupab
       else if (type === "graphic") kinds[id] = "other";
     }
     return {...idea,library_asset_kinds:kinds};
+  });
+  return enrichVerifiedLibraryMedia(env,enriched,rest);
+}
+
+// Display-only evidence from canonical Production Requests. A selected
+// library count alone does not prove that a production plan was completed.
+export async function enrichVerifiedLibraryMedia(env, ideas, rest = supabaseRest) {
+  const eligible = ideas.filter(idea =>
+    idea.production_source === "idea" && idea.production_mode === "automatic" &&
+    idea.content_type === "Vertical Short Video" &&
+    idea.include_voiceover === "Yes" &&
+    !idea.candidate_media_requires_new && idea.photo_wait_status !== "Waiting" &&
+    /^origin=autonomous\r?$/m.test(String(idea.production_notes || "")) &&
+    /^rec[A-Za-z0-9]{14}$/.test(String(idea.production_request_id || "")) &&
+    ids(idea.production_request_links).length === 1 &&
+    ids(idea.production_request_links)[0] === idea.production_request_id &&
+    ids(idea.library_asset_ids).length > 0 &&
+    ids(idea.library_asset_ids).every(id => idea.library_asset_kinds?.[id] === "photo"));
+  const requested = [...new Set(eligible.map(i => i.production_request_id))];
+  const byRequest = new Map();
+  for (let start=0;start<requested.length;start+=40) {
+    const chunk=requested.slice(start,start+40);
+    try {
+      const rows=await rest(env,"production_requests?airtable_record_id=in.("+chunk.map(encodeURIComponent).join(",")+
+        ")&select=airtable_record_id,request_status,master_asset_status,output_plan_status,master_assets,output_plan,idea_candidates(airtable_record_id)&limit=40");
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        if (!chunk.includes(row?.airtable_record_id)) continue;
+        if (byRequest.has(row.airtable_record_id)) byRequest.set(row.airtable_record_id,null);
+        else byRequest.set(row.airtable_record_id,row);
+      }
+    } catch { /* No verified receipt; never manufacture readiness. */ }
+  }
+  const allowed=new Set(eligible);
+  return ideas.map(idea => {
+    const row=allowed.has(idea)?byRequest.get(idea.production_request_id):null;
+    const selected=ids(idea.library_asset_ids);
+    const assets=arr(row?.master_assets);
+    const plan=row?.output_plan;
+    const masterIds=assets.map(a=>a?.media_asset_record_id);
+    const ready=Boolean(row && row.idea_candidates?.airtable_record_id===idea.id &&
+      ["Draft","Ready","Submitted","Promoted"].includes(row.request_status) &&
+      row.master_asset_status==="Ready" && row.output_plan_status==="Ready" &&
+      plan?.production_request_record_id===row.airtable_record_id &&
+      ["single-photo","multiple-photos"].includes(plan?.photo_count_kind) &&
+      plan.source_asset_count===selected.length && arr(plan.items).length>0 &&
+      assets.length===selected.length && new Set(masterIds).size===selected.length &&
+      assets.every(a=>a?.media_kind==="photo" && selected.includes(a.media_asset_record_id)));
+    return {...idea,library_media_receipt:ready?{request_id:row.airtable_record_id,asset_ids:selected}:null};
   });
 }
