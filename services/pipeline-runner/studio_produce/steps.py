@@ -1693,18 +1693,23 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         # still progress; the exact failed attempt is left for audited recovery.
         claim_route = producer_claim_route(fresh)
         if claim_route:
-            if claim_route == "reconcile":
-                result = process_r4(output_record_id=fresh["id"], test_run_id=test_run_id) or {}
-                if result.get("processed"):
-                    started_r4 = True
-                    busy_rendering = True
-            elif claim_route == "harvest":
-                process_r5(output_record_id=fresh["id"], test_run_id=test_run_id)
-                harvested = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
-                if _output_ready(harvested):
-                    if meta.get("role") == "canonical" and meta.get("sibling_ids"):
-                        propagate_render_result(client, harvested, meta["sibling_ids"])
-                    continue
+            try:
+                if claim_route == "reconcile":
+                    result = process_r4(output_record_id=fresh["id"], test_run_id=test_run_id) or {}
+                    if result.get("processed"):
+                        started_r4 = True
+                        busy_rendering = True
+                elif claim_route == "harvest":
+                    process_r5(output_record_id=fresh["id"], test_run_id=test_run_id)
+                    harvested = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
+                    if _output_ready(harvested):
+                        if meta.get("role") == "canonical" and meta.get("sibling_ids"):
+                            propagate_render_result(client, harvested, meta["sibling_ids"])
+                        continue
+            except Exception as exc:
+                if not _is_transient_render_error(exc):
+                    raise
+                transient = True
             remaining.append(fresh["id"])
             prelaunch_waits.append("canonical_render_claim_" + claim_route)
             continue

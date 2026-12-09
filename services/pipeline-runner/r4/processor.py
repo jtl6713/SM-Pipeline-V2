@@ -522,6 +522,11 @@ def process_one(
             **preview,
         }
 
+    # Re-read claim fencing before every special or ordinary launch, not
+    # just the legacy unkeyed path. Another owner may have claimed while
+    # the payload was being prepared.
+    if producer_claim_route(current):
+        return {"processed": False, "reason": "canonical_render_claim_fenced", **preview}
     if scoped:
         return launch_scoped_mix(client, remotion, current, payload)
 
@@ -537,8 +542,6 @@ def process_one(
         # Never clear or launch unkeyed in the concurrent trial. The ledger
         # compares the exact canonical snapshot before accepting this payload.
         return launch(client, remotion, current, payload, preview=preview)
-    if producer_claim_route(current):
-        return {"processed": False, "reason": "canonical_render_claim_fenced", **preview}
     client.update_record(PLATFORM_OUTPUTS_TABLE, output["id"], dict(R4_CLEAR_FIELDS))
 
     current = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
@@ -551,6 +554,8 @@ def process_one(
             **preview,
         }
 
+    if producer_claim_route(current):
+        return {"processed": False, "reason": "canonical_render_claim_fenced", **preview}
     response = remotion.post_render(payload)
     launched_job_id = str(response.get("jobId") or "").strip()
 
