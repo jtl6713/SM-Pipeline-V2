@@ -4015,6 +4015,15 @@
     if (button) { button.disabled = true; button.textContent = "Creating voiceover…"; }
     setManageMessage("Writing narration for your " + ids.length + " assigned photos and preparing Automatic Production. Nothing publishes.");
     try {
+      if (activeIdea?.id === idea.id && $("ideaManageDrawer")?.classList.contains("open")) {
+        const chosen = managedIdeaProductionPayload();
+        const routeDirty = String(chosen.content_type || "") !== String(idea.content_type || "") || !samePlatformList(chosen.platforms, idea.platforms);
+        if (routeDirty) {
+          if (!chosen.content_type || !chosen.platforms.length) throw new Error("Choose both Master Content Type and Target Platforms before preparing.");
+          const saved = await saveManagedIdeaIdentity({quiet: true, reloadList: false, forceProduction: true});
+          verifyManagedIdeaRoute(saved, chosen);
+        }
+      }
       const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}/timed-script`, {
         method: "POST",
         body: JSON.stringify({create_voiceover_timeline: true, automatic_selected_media: true, library_asset_ids: ids,
@@ -4118,6 +4127,12 @@
 
   function updateIdeaDrawer(idea) {
     const sameIdea = Boolean(activeIdea?.id && idea?.id && activeIdea.id === idea.id);
+    // Same-Idea media/watch refreshes must not reset an unsaved destination edit.
+    const routeDraft = sameIdea && $("ideaManageDrawer")?.classList.contains("open") ? {
+      content_type: $("promoteContentType")?.value || "", platforms: selectedPromotionPlatforms(),
+    } : null;
+    const dirtyType = routeDraft && routeDraft.content_type !== String(activeIdea?.content_type || "");
+    const dirtyPlatforms = routeDraft && !samePlatformList(routeDraft.platforms, activeIdea?.platforms);
     const picker = $("ideaLibraryPicker");
     const pickerWasOpen = sameIdea && picker && !picker.hidden;
     const preservedSelected = pickerWasOpen ? new Set(ideaLibrarySelected) : null;
@@ -4154,9 +4169,10 @@
     $("editIdeaTitle").value = idea?.title || "";
     $("editIdeaSummary").value = idea?.summary || "";
 
-    setSelectValue("promoteContentType", idea?.content_type, "");
+    setSelectValue("promoteContentType", dirtyType ? routeDraft.content_type : idea?.content_type, "");
+    const displayedPlatforms = dirtyPlatforms ? routeDraft.platforms : idea?.platforms;
     document.querySelectorAll('input[name="promotePlatform"]').forEach((input) => {
-      input.checked = Array.isArray(idea?.platforms) && idea.platforms.includes(input.value);
+      input.checked = Array.isArray(displayedPlatforms) && displayedPlatforms.includes(input.value);
     });
     setSelectValue("promoteVoiceover", idea?.include_voiceover, "Use Profile Default");
     setSelectValue("promoteMusic", idea?.include_background_music, "Use Profile Default");
