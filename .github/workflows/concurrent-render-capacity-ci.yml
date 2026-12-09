@@ -10,6 +10,8 @@ on:
       - 'apps/studio-api/worker-functions-03.mjs'
       - 'apps/studio-api/worker.js'
       - 'apps/studio-api/render-refill*'
+      - 'apps/studio-api/quality-render-claim-4403*'
+      - 'apps/studio-api/quality-factory-handoff-cron.mjs'
       - 'services/pipeline-runner/render/remotion_client.py'
       - 'services/pipeline-runner/tests/test_render_capacity_contract.py'
       - 'services/pipeline-runner/render/concurrent_claim.py'
@@ -34,7 +36,7 @@ jobs:
       - run: node --check services/remotion-renderer/render-server.js
       - run: node --test services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js
       - run: node --check apps/studio-api/worker-functions-02.mjs && node --check apps/studio-api/worker-functions-03.mjs && node --check apps/studio-api/worker.js
-      - run: node --test apps/studio-api/render-refill.test.mjs
+      - run: node --test apps/studio-api/render-refill.test.mjs apps/studio-api/quality-render-claim-4403.test.mjs apps/studio-api/quality-factory-handoff-cron.test.mjs
       - run: node --test apps/studio-api/render-queue.test.mjs apps/studio-api/r4-queue-admission.test.mjs
       - uses: actions/setup-python@v5
         with:

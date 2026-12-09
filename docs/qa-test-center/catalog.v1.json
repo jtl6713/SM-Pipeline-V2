@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "source": "QA Test Center comprehensive Studio regression plan expanded from 2026-10-31 baseline",
-  "catalogVersion": "2026-12-07.1",
+  "catalogVersion": "2026-12-09.1",
   "tests": [
     {
       "id": "QA-AUTH-001",
@@ -3233,6 +3233,74 @@
         "unbounded_mutation",
         "release_publication_hold",
         "auto_approve"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-RENDER-4403-001",
+      "title": "Concurrent render protected capacity canary",
+      "category": "RENDER",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator",
+        "Protected canary or exact existing read-only evidence; no test render submission"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Review protected host resource baseline and current Ops capacity evidence"
+        },
+        {
+          "order": 2,
+          "instruction": "Observe one then two and three distinct existing authorized render claims from the protected canary evidence; do not create production outputs"
+        },
+        {
+          "order": 3,
+          "instruction": "Compare peak RAM, CPU, disk and elapsed time against baseline; check pressure and failure isolation receipts"
+        }
+      ],
+      "expectedResults": [
+        "Physical reservations never exceed measured safe cap; pressure defers new work; exact job failure does not revoke other reservations. Missing live evidence is Blocked."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation"
+      ],
+      "version": 1
+    },
+    {
+      "id": "QA-RENDER-4403-002",
+      "title": "Exact render recovery and independent technical QA",
+      "category": "RENDER",
+      "severity": "Critical",
+      "automation": "manual",
+      "prerequisites": [
+        "Authenticated QA administrator",
+        "Protected canary or exact existing read-only evidence; no test render submission"
+      ],
+      "steps": [
+        {
+          "order": 1,
+          "instruction": "Inspect a settled ordinary claim and its independently recorded QA receipt"
+        },
+        {
+          "order": 2,
+          "instruction": "Compare claim/job, reserved Drive ID, versioned R2 preview checksum and media contract with canonical Factory card"
+        },
+        {
+          "order": 3,
+          "instruction": "Verify an unresolved, failed, superseded or oversized result is not an automatic approval"
+        }
+      ],
+      "expectedResults": [
+        "Each settled claim has its own inspection outcome; uncertain evidence is Needs Review or Blocked; human Final Approval and provider state are unchanged."
+      ],
+      "prohibitedActions": [
+        "public_publish",
+        "production_delete",
+        "unbounded_mutation"
       ],
       "version": 1
     }

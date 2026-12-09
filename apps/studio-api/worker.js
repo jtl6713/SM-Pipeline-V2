@@ -5520,6 +5520,9 @@ export default {
         read: path=>adminHoldSupabaseRest(env,path),
         readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
         limit:4,minute:collectorMinute,
+        renderClaimQa: env.STUDIO_CONCURRENT_RENDER_TRIAL === "true" && capacityHealthy() ? {
+          healthy:capacityHealthy,write:(path,body)=>adminHoldSupabaseRest(env,path,{method:"POST",body,headers:{Prefer:"return=representation"}}),
+        } : null,
         canaryRecordId: env.QUALITY_FACTORY_HANDOFF_REPAIR_CANARY_RECORD_ID || null,
         repair: report=>recoverNativeReviewWithRebuild(env,report),
         logger: receipt=>console.info("QA_FACTORY_HANDOFF_E2E_2846",

@@ -16,6 +16,10 @@ CREATE TABLE public.studio_render_claims_4403 (
  render_url text,
  terminal_proof jsonb,
  artifact_reservation jsonb,
+ qa_checked_at timestamptz,
+ qa_receipt jsonb,
+ CHECK ((qa_checked_at IS NULL AND qa_receipt IS NULL) OR
+   (state='settled' AND qa_checked_at IS NOT NULL AND jsonb_typeof(qa_receipt)='object')),
  CHECK (artifact_reservation IS NULL OR jsonb_typeof(artifact_reservation)='object'),
  CHECK (group_key IS NULL OR char_length(group_key) BETWEEN 1 AND 256),
  CHECK (jsonb_typeof(source_snapshot)='object' AND jsonb_typeof(payload)='object'),
@@ -28,6 +32,8 @@ CREATE TABLE public.studio_render_claims_4403 (
 );
 CREATE UNIQUE INDEX studio_4403_one_open_output ON public.studio_render_claims_4403(output_id) WHERE state IN ('claimed','attached');
 CREATE UNIQUE INDEX studio_4403_one_open_group ON public.studio_render_claims_4403(group_key) WHERE state IN ('claimed','attached') AND group_key IS NOT NULL;
+CREATE INDEX studio_4403_pending_qa ON public.studio_render_claims_4403(settled_at,claim_id)
+ WHERE state='settled' AND qa_checked_at IS NULL;
 ALTER TABLE public.studio_render_claims_4403 ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.studio_render_claims_4403 FROM PUBLIC,anon,authenticated;
 GRANT SELECT,INSERT,UPDATE ON TABLE public.studio_render_claims_4403 TO service_role;
@@ -348,4 +354,63 @@ BEGIN
 END $fn$;
 REVOKE ALL ON FUNCTION public.studio_4403_render_harvest(uuid,uuid,jsonb,text,jsonb,jsonb,jsonb,text,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_4403_render_harvest(uuid,uuid,jsonb,text,jsonb,jsonb,jsonb,text,text) TO service_role;
+-- Independent technical inspection receipt only. Never changes the output,
+-- approval, hold, schedule, provider state or physical render claim ownership.
+CREATE FUNCTION public.studio_4403_record_render_qa(
+ p_claim_id uuid,p_expected_output jsonb,p_expected_terminal jsonb,p_receipt jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s'
+AS $fn$
+DECLARE o public.platform_outputs%ROWTYPE; c public.studio_render_claims_4403%ROWTYPE;
+ oid uuid; outcome text; reason text; bag jsonb; artifact jsonb; marker jsonb;
+BEGIN
+ IF p_claim_id IS NULL OR jsonb_typeof(p_expected_output) IS DISTINCT FROM 'object'
+ OR jsonb_typeof(p_expected_terminal) IS DISTINCT FROM 'object'
+ OR jsonb_typeof(p_receipt) IS DISTINCT FROM 'object' OR octet_length(p_receipt::text)>4096
+ OR p_receipt->>'schema' IS DISTINCT FROM 'studio.render-qa.1'
+ OR p_receipt->>'claim_id' IS DISTINCT FROM p_claim_id::text
+ OR p_receipt->'publishing_authorized' IS DISTINCT FROM 'false'::jsonb
+ OR p_receipt->'creative_approval' IS DISTINCT FROM 'false'::jsonb
+ THEN RETURN jsonb_build_object('accepted',false,'reason','invalid_qa_receipt'); END IF;
+ SELECT output_id INTO oid FROM public.studio_render_claims_4403 WHERE claim_id=p_claim_id;
+ IF NOT FOUND THEN RETURN jsonb_build_object('accepted',false,'reason','claim_missing'); END IF;
+ SELECT * INTO o FROM public.platform_outputs WHERE id=oid FOR UPDATE;
+ IF NOT FOUND OR to_jsonb(o) IS DISTINCT FROM p_expected_output THEN
+ RETURN jsonb_build_object('accepted',false,'reason','qa_output_changed'); END IF;
+ SELECT * INTO c FROM public.studio_render_claims_4403 WHERE claim_id=p_claim_id AND output_id=oid FOR UPDATE;
+ IF NOT FOUND OR c.state IS DISTINCT FROM 'settled' OR c.terminal_proof IS DISTINCT FROM p_expected_terminal
+ OR p_receipt->>'job_id' IS DISTINCT FROM c.job_id
+ OR p_receipt->>'output_id' IS DISTINCT FROM oid::text
+ THEN RETURN jsonb_build_object('accepted',false,'reason','qa_claim_changed'); END IF;
+ IF c.qa_checked_at IS NOT NULL THEN
+ RETURN jsonb_build_object('accepted',c.qa_receipt=p_receipt,'reason','qa_already_recorded','receipt',c.qa_receipt); END IF;
+ bag:=coalesce(o.error_messages,'{}'::jsonb);
+ marker:=bag->'Studio_R4_Render_Claim_4403'; artifact:=c.terminal_proof->'artifact';
+ outcome:=p_receipt->>'status'; reason:=p_receipt->>'reason';
+ IF outcome IS NULL OR reason IS NULL OR NOT (
+ (outcome='technical_verified' AND reason='independent_preview_sha256_match')
+ OR (outcome='failure_observed' AND reason='renderer_terminal_failed')
+ OR (outcome='superseded' AND reason='output_revision_changed')
+ OR (outcome='needs_review' AND reason IN ('canonical_artifact_conflict','encoded_receipt_conflict','preview_bytes_conflict',
+ 'preview_verification_unavailable','preview_over_budget','terminal_receipt_conflict','output_state_changed'))
+ ) THEN RETURN jsonb_build_object('accepted',false,'reason','qa_outcome_invalid'); END IF;
+ IF outcome='technical_verified' AND (
+ c.terminal_proof->>'status' IS DISTINCT FROM 'completed'
+ OR marker->>'claim_id' IS DISTINCT FROM p_claim_id::text OR marker->>'state' IS DISTINCT FROM 'settled'
+ OR o.remotion_job_id IS DISTINCT FROM c.job_id OR o.render_status IS DISTINCT FROM 'Rendered'
+ OR coalesce(o.final_file_url,'')='' OR coalesce(o.studio_preview_url,'')=''
+ OR p_receipt->>'sha256' IS DISTINCT FROM artifact->>'sha256'
+ OR p_receipt->'size_bytes' IS DISTINCT FROM artifact->'size_bytes'
+ OR p_receipt->>'preview_key' IS DISTINCT FROM bag->>'Studio_Preview_R2_Key'
+ OR p_receipt->'preview_bytes_verified' IS DISTINCT FROM 'true'::jsonb
+ ) THEN RETURN jsonb_build_object('accepted',false,'reason','qa_positive_proof_invalid'); END IF;
+ IF outcome='failure_observed' AND (c.terminal_proof->>'status' IS DISTINCT FROM 'failed'
+ OR marker->>'claim_id' IS DISTINCT FROM p_claim_id::text OR o.remotion_job_id IS DISTINCT FROM c.job_id
+ OR o.render_status IS DISTINCT FROM 'Failed') THEN RETURN jsonb_build_object('accepted',false,'reason','qa_failure_proof_invalid'); END IF;
+ IF outcome='superseded' AND marker->>'claim_id'=p_claim_id::text AND o.remotion_job_id=c.job_id
+ THEN RETURN jsonb_build_object('accepted',false,'reason','qa_superseded_unverified'); END IF;
+ UPDATE public.studio_render_claims_4403 SET qa_checked_at=clock_timestamp(),qa_receipt=p_receipt WHERE claim_id=p_claim_id;
+ RETURN jsonb_build_object('accepted',true,'receipt',p_receipt);
+END $fn$;
+REVOKE ALL ON FUNCTION public.studio_4403_record_render_qa(uuid,jsonb,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_4403_record_render_qa(uuid,jsonb,jsonb,jsonb) TO service_role;
 COMMIT;

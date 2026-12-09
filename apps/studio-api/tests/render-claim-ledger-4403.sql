@@ -109,5 +109,28 @@ BEGIN
  OR r->'output'->'error_messages'->>'preserve' IS DISTINCT FROM 'untouched'
  THEN RAISE EXCEPTION 'atomic harvest finalization failed %',r; END IF;
 END $harvest$;
+DO $qa$
+DECLARE a uuid:='10000000-0000-4000-8000-000000000003';
+ token uuid:='30000000-0000-4000-8000-000000000003';
+ c public.studio_render_claims_4403%ROWTYPE; o jsonb; r jsonb; receipt jsonb;
+BEGIN
+ SELECT * INTO c FROM public.studio_render_claims_4403 WHERE claim_id=token;
+ SELECT to_jsonb(x) INTO o FROM public.platform_outputs x WHERE id=a;
+ receipt:=jsonb_build_object('schema','studio.render-qa.1','claim_id',token,'job_id',c.job_id,'output_id',a,
+ 'status','technical_verified','reason','independent_preview_sha256_match','preview_bytes_verified',true,
+ 'publishing_authorized',false,'creative_approval',false,'sha256',c.terminal_proof->'artifact'->>'sha256',
+ 'size_bytes',c.terminal_proof->'artifact'->'size_bytes','preview_key',o->'error_messages'->>'Studio_Preview_R2_Key');
+ r:=public.studio_4403_record_render_qa(token,o,c.terminal_proof,receipt||'{"publishing_authorized":true}');
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'publishing authority fabricated'; END IF;
+ r:=public.studio_4403_record_render_qa(token,o,c.terminal_proof,receipt||'{"sha256":"wrong"}');
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'false QA passed'; END IF;
+ r:=public.studio_4403_record_render_qa(token,o,c.terminal_proof,receipt);
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'QA receipt rejected %',r; END IF;
+ IF (SELECT to_jsonb(x) FROM public.platform_outputs x WHERE id=a) IS DISTINCT FROM o THEN RAISE EXCEPTION 'QA mutated output'; END IF;
+ r:=public.studio_4403_record_render_qa(token,o,c.terminal_proof,receipt);
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'QA idempotency failed'; END IF;
+ r:=public.studio_4403_record_render_qa(token,o,c.terminal_proof,receipt||'{"reason":"other"}');
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'QA evidence overwritten'; END IF;
+END $qa$;
 RESET ROLE;
 SELECT '4403_RENDER_CLAIM_CONTRACT_PASS' AS proof;
