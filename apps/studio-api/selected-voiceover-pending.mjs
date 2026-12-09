@@ -26,6 +26,46 @@ export function buildSelectedVoIntent({idea, authorization, ids, profileId, id, 
     actor_id:actor(authorization),organization_id:org(authorization),actor_email:email(authorization),
     selected_ids:exact, ...(orderedSelection ? {selection_revision:id} : {}), queued_at:now,attempts:0,reason:"awaiting_capacity"};
 }
+// #4384: completing an explicitly selected new-photo acquisition brief is
+// a production authorization only on the automatic narrated-photo path.
+// Incomplete sets, manual mode, held/test/dedicated Ideas, mixed-media,
+// incompatible destinations and existing owners must remain media-only.
+export function completedPhotoSaveRoute(fields, ids, allowedPlatforms) {
+  if (!selectedVoCandidate(fields) || fields.Studio_Candidate_Manual_Selection!==true ||
+      fields[SELECTED_VO_PENDING] || fields.Studio_Selected_VO_Receipt ||
+      (Array.isArray(fields["Production Requests"]) && fields["Production Requests"].length) ||
+      fields.Production_Request || fields.Production_Include_Voiceover==="No") return null;
+  const acquisition = /Shining Beyond Downtown/i.test(String(fields.Idea_Summary||""));
+  const type = String(fields.Production_Content_Type||"").trim();
+  if (type && type!=="Vertical Short Video") return null;
+  // Legacy acquisition-series blanks use the owner-approved narrated-short
+  // default. Other automatic Ideas must already explicitly request that type.
+  if (!acquisition && (fields.Studio_Production_Mode!=="automatic" || type!=="Vertical Short Video")) return null;
+  const required=Number(fields.Required_New_Image_Count);
+  if (!Number.isInteger(required) || required<2 || required>10 ||
+      !Array.isArray(ids) || ids.length<required || ids.length>10 ||
+      new Set(ids).size!==ids.length || ids.some(id=>!ID.test(id))) return null;
+  if (!Array.isArray(allowedPlatforms) || !allowedPlatforms.length) return null;
+  const explicit=fields.Production_Target_Platforms;
+  if (explicit!=null && !Array.isArray(explicit)) return null;
+  const platforms=explicit?.length ? explicit.slice() : [...allowedPlatforms];
+  if (new Set(platforms).size!==platforms.length || platforms.some(p=>!allowedPlatforms.includes(p))) return null;
+  return {content_type:"Vertical Short Video",platforms};
+}
+
+// One receipt binds the effective destination, original ordered selection and
+// durable queue owner. The caller writes this alongside the media selection.
+export function completedPhotoSavePreparation({idea,authorization,ids,profileId,route,id,now}) {
+  const intent=buildSelectedVoIntent({idea,authorization,ids,profileId,id,now});
+  return {
+    fields:{Production_Content_Type:route.content_type,Production_Target_Platforms:route.platforms,[SELECTED_VO_PENDING]:intent},
+    verify: saved => saved?.id===idea.id &&
+      saved.fields?.Production_Content_Type===route.content_type &&
+      selectedVoPreparationEqual(saved.fields?.Production_Target_Platforms,route.platforms) &&
+      selectedVoPreparationEqual(saved.fields?.[SELECTED_VO_PENDING],intent) &&
+      selectedVoIntentMatches(saved.fields?.[SELECTED_VO_PENDING],authorization,ids,idea.id,profileId),
+  };
+}
 // Receipts are subordinate to the existing pending intent, never a queue or
 // a partial Production manifest. Compare JSON semantically (jsonb key order).
 function canonicalJson(value) {
