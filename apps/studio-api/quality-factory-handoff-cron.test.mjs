@@ -267,3 +267,27 @@ test("recovered Becky jobs have dedicated bounded QA ticks ordered by durable re
     assert.equal(receipt.publish_actions,0);
   }
 });
+
+
+test("completed automatic library handoff recoveries get exact bounded independent QA coverage",async()=>{
+  for(const [minute,order] of [[12,"asc"],[42,"desc"]]){
+    const calls=[],logs=[];
+    const req={airtable_record_id:"recAAAAAAAAAAAAAA",request_status:"Promoted",promoted_content_item_id:"11111111-1111-4111-8111-111111111111",production_notes:"origin=autonomous cited_trend=library",production_job:{step:"done"},output_plan:{items:[{platform:"Instagram",output_type:"Reel"}]}};
+    const receipt=await runQualityFactoryHandoffCron({minute,read:async path=>{calls.push(path);return path.startsWith("production_requests?")?[req]:[];},logger:value=>logs.push(value)});
+    assert.equal(calls.length,2);
+    assert.match(calls[0],/request_status=eq.Promoted/);
+    assert.match(calls[0],/production_job->>step=eq.done/);
+    assert.match(calls[0],/publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null/);
+    assert.match(calls[0],/publish_status->>Studio_Approval_Recovery_Error=is.null/);
+    assert.match(calls[0],/production_notes=like.origin%3Dautonomous%20cited_trend%3Dlibrary\*/);
+    assert.ok(calls[0].includes("order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At."+order+",id.asc&limit=4"));
+    assert.equal(receipt.scope,"completed_automatic_library_fanout_recoveries");
+    assert.equal(receipt.fanout_recovery_checks.length,1);
+    assert.equal(receipt.fanout_recovery_checks[0].request_id,req.airtable_record_id);
+    assert.equal(receipt.fanout_recovery_checks[0].publishing_authorized,false);
+    assert.equal(receipt.repair_required,1);
+    assert.equal(receipt.publish_actions,0);
+    assert.equal(receipt.approval_actions,0);
+    assert.deepEqual(logs,[receipt]);
+  }
+});
