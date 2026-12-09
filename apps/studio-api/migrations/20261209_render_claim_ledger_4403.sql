@@ -3,6 +3,7 @@
 BEGIN;
 CREATE TABLE public.studio_render_claims_4403 (
  claim_id uuid PRIMARY KEY,
+ retry_of uuid UNIQUE REFERENCES public.studio_render_claims_4403(claim_id),
  output_id uuid NOT NULL REFERENCES public.platform_outputs(id),
  group_key text,
  source_snapshot jsonb NOT NULL,
@@ -693,4 +694,76 @@ BEGIN
 END $sharedqa$;
 REVOKE ALL ON FUNCTION public.studio_4403_record_shared_qa(uuid,uuid,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_4403_record_shared_qa(uuid,uuid,jsonb,jsonb) TO service_role;
+-- Becky/Producer can reserve one bounded retry of the exact failed source,
+-- but only after independently observed terminal failure and explicit
+-- authenticated transient classification. No renderer POST occurs here.
+CREATE FUNCTION public.studio_4403_rearm_failed_render(
+ p_output_id uuid,p_old_claim_id uuid,p_new_claim_id uuid,p_expected_output jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s'
+AS $retry$
+DECLARE o public.platform_outputs%ROWTYPE; c public.studio_render_claims_4403%ROWTYPE;
+ n public.studio_render_claims_4403%ROWTYPE; b jsonb; m jsonb; k text;
+BEGIN
+ IF p_new_claim_id IS NULL OR p_old_claim_id IS NULL OR p_new_claim_id=p_old_claim_id
+ OR jsonb_typeof(p_expected_output) IS DISTINCT FROM 'object'
+ THEN RETURN jsonb_build_object('accepted',false,'reason','retry_input_invalid'); END IF;
+ SELECT * INTO o FROM public.platform_outputs WHERE id=p_output_id FOR UPDATE;
+ IF NOT FOUND OR to_jsonb(o) IS DISTINCT FROM p_expected_output
+ THEN RETURN jsonb_build_object('accepted',false,'reason','retry_output_changed'); END IF;
+ SELECT * INTO c FROM public.studio_render_claims_4403 WHERE claim_id=p_old_claim_id AND output_id=p_output_id FOR UPDATE;
+ IF NOT FOUND OR c.state IS DISTINCT FROM 'settled' OR c.retry_of IS NOT NULL
+ OR c.settled_at>clock_timestamp()-interval '10 minutes'
+ OR c.terminal_proof->>'status' IS DISTINCT FROM 'failed'
+ OR c.terminal_proof->'artifact' IS DISTINCT FROM 'null'::jsonb
+ OR c.terminal_proof->>'recovery_class' IS DISTINCT FROM 'transient_child_exit_retry_exhausted'
+ OR c.artifact_reservation IS NOT NULL OR c.qa_checked_at IS NULL
+ OR c.qa_receipt->>'status' IS DISTINCT FROM 'failure_observed'
+ OR c.qa_receipt->>'reason' IS DISTINCT FROM 'renderer_terminal_failed'
+ OR c.qa_receipt->>'claim_id' IS DISTINCT FROM c.claim_id::text
+ OR c.qa_receipt->>'job_id' IS DISTINCT FROM c.job_id
+ OR c.qa_receipt->'publishing_authorized' IS DISTINCT FROM 'false'::jsonb
+ OR c.qa_receipt->'creative_approval' IS DISTINCT FROM 'false'::jsonb
+ OR EXISTS(SELECT 1 FROM public.studio_render_claims_4403 x WHERE x.output_id=p_output_id
+    AND x.source_snapshot=c.source_snapshot AND x.retry_of IS NOT NULL)
+ THEN RETURN jsonb_build_object('accepted',false,'reason','retry_evidence_or_budget_unverified'); END IF;
+ b:=coalesce(o.error_messages,'{}'::jsonb); m:=b->'Studio_R4_Render_Claim_4403';
+ IF m->>'claim_id' IS DISTINCT FROM c.claim_id::text OR m->>'state' IS DISTINCT FROM 'settled'
+ OR m->>'job_id' IS DISTINCT FROM c.job_id OR m->>'status_url' IS DISTINCT FROM c.status_url
+ OR o.remotion_job_id IS DISTINCT FROM c.job_id OR o.remotion_props IS DISTINCT FROM c.payload
+ OR b->>'Remotion_Status_URL' IS DISTINCT FROM c.status_url OR b->>'Render_Server_URL' IS DISTINCT FROM c.render_url
+ OR c.source_snapshot IS DISTINCT FROM public.studio_4403_render_source(to_jsonb(o))
+ OR o.render_status IS DISTINCT FROM 'Failed' OR o.output_status IS DISTINCT FROM 'In Production'
+ OR coalesce(o.review_status,'') NOT IN ('','Pending Review','Changes Requested')
+ OR coalesce(o.publish_status,'') NOT IN ('','Not Ready','Not Scheduled','Draft','Pending')
+ OR o.production_approved_at IS NOT NULL OR o.studio_scheduled_at IS NOT NULL OR o.published_at IS NOT NULL
+ OR o.auto_publish_enabled IS TRUE OR o.do_not_publish IS TRUE OR coalesce(o.publish_hold_reason,'')<>''
+ OR coalesce(o.platform_post_url,'')<>'' OR coalesce(o.test_run_id,'')<>''
+ OR coalesce(to_jsonb(o)->>'publish_asset_url','')<>''
+ OR coalesce(o.final_file_url,'')<>'' OR coalesce(o.studio_preview_url,'')<>''
+ OR coalesce(o.final_file_storage_status,'') NOT IN ('','Not Uploaded')
+ OR coalesce(b->>'Studio_Render_Review_Hold_Active','false')='true'
+ THEN RETURN jsonb_build_object('accepted',false,'reason','retry_output_fenced'); END IF;
+ FOREACH k IN ARRAY ARRAY['Studio_Selected_Photo_Render_Claim','Studio_Scoped_Mix_4324',
+ 'Studio_Render_Review_Hold_ID','Studio_Review_Hold_ID','Studio_Review_Hold_Owner','Studio_Render_Review_Hold_Owner',
+ 'Final_File_ID','Studio_Preview_R2_Key','Platform_Post_ID','Platform_Media_ID','Publish_Started_At',
+ 'Last_Publish_Attempt_At','Studio_Publish_Dispatch_At','Publish_Locked_At','YouTube_Video_ID','YouTube_Upload_ID',
+ 'Scheduled_Post_Date','YouTube_Scheduled_Publish_At'] LOOP
+ IF coalesce(b->>k,'') NOT IN ('','null') THEN RETURN jsonb_build_object('accepted',false,'reason','retry_provider_or_hold_fence'); END IF;
+ END LOOP;
+ IF coalesce(b->>'Publish_Attempt_Count','0') NOT IN ('','0')
+ OR coalesce(b->>'Studio_Publish_Dispatch_Count','0') NOT IN ('','0')
+ THEN RETURN jsonb_build_object('accepted',false,'reason','retry_provider_activity'); END IF;
+ INSERT INTO public.studio_render_claims_4403(claim_id,retry_of,output_id,group_key,source_snapshot,payload)
+ VALUES(p_new_claim_id,c.claim_id,o.id,c.group_key,c.source_snapshot,c.payload)
+ ON CONFLICT DO NOTHING RETURNING * INTO n;
+ IF NOT FOUND THEN RETURN jsonb_build_object('accepted',false,'reason','retry_claim_contended'); END IF;
+ UPDATE public.platform_outputs SET remotion_job_id=NULL,render_status='Ready for Render',updated_at=clock_timestamp(),
+ error_messages=b||jsonb_build_object('Remotion_Status_URL','','Render_Server_URL','','Remotion_Job_ID','',
+ 'Remotion_Error_Message','','Final_File_Error_Message','','Render_Status','',
+ 'Studio_R4_Render_Claim_4403',jsonb_build_object('claim_id',n.claim_id,'state','claimed'))
+ WHERE id=o.id RETURNING * INTO o;
+ RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(n),'output',to_jsonb(o));
+END $retry$;
+REVOKE ALL ON FUNCTION public.studio_4403_rearm_failed_render(uuid,uuid,uuid,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_4403_rearm_failed_render(uuid,uuid,uuid,jsonb) TO service_role;
 COMMIT;

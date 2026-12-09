@@ -61,6 +61,12 @@ class ClaimTest(unittest.TestCase):
         self.assertFalse(c.launch(self.client,self.remotion,row(),BODY,commit=self.commit)["processed"])
         self.commit.assert_not_called()
 
+    def test_failed_recovery_disabled_never_writes(self):
+        rest = Mock()
+        with patch.object(c,"trial_enabled",return_value=False):
+            self.assertFalse(c.rearm_verified_failure(self.client,row(),rest=rest)["processed"])
+        rest.assert_not_called()
+
     def test_bad_marker_is_fence(self):
         self.assertEqual(c.claim_marker({"fields":{c.MARKER:"corrupt"}}),{"state":"invalid"})
 

@@ -210,3 +210,38 @@ def binding_from_output(output):
                "render_url": url, "filename": str(url or "").rsplit("/", 1)[-1]}
     validate_binding(binding)
     return binding
+
+
+def rearm_verified_failure(client, output, *, rest=_rest, fresh=_fresh):
+    """Existing Producer/Becky continuation: reserve, never dispatch a retry."""
+    result = {"processed": False, "reason": "canonical_failed_claim_recovery_deferred"}
+    if not trial_enabled() or os.getenv("STUDIO_CONCURRENT_RENDER_RECOVERY", "").lower() != "true":
+        return result
+    try:
+        from studio_produce import workload_governor as governor
+        if not governor.enabled():
+            return result
+        with governor.resource_slot("render_failed_rearm_4403", limit=1, wait_seconds=0):
+            current = fresh(client, output)
+            if producer_claim_route(current) != "terminal" or field_str(current, "Render_Status") != "Failed":
+                return result
+            old = claim_marker(current)
+            row = snapshot(current)
+            token = str(uuid4())
+            saved = rest(client, "rpc/studio_4403_rearm_failed_render", "POST", {
+                "p_output_id": row["id"], "p_old_claim_id": old["claim_id"],
+                "p_new_claim_id": token, "p_expected_output": row,
+            })
+            new = saved.get("claim") if isinstance(saved, dict) else None
+            if (not isinstance(new, dict) or saved.get("accepted") is not True
+                    or new.get("claim_id") != token or new.get("retry_of") != old["claim_id"]
+                    or new.get("output_id") != row["id"] or new.get("state") != "claimed"
+                    or new.get("payload") != row.get("remotion_props")):
+                return result
+            current = fresh(client, output)
+            if claim_marker(current) != {"claim_id":token,"state":"claimed"} or snapshot(current).get("remotion_job_id"):
+                return result
+            return {"processed": True, "reason": "canonical_failed_claim_rearmed", "claim_id": token}
+    except Exception:
+        # Ambiguous commit is recovered only through the persisted new token.
+        return result

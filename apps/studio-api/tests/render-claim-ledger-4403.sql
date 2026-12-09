@@ -249,4 +249,47 @@ BEGIN
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'shared QA replay failed'; END IF;
 END $sharedqa_test$;
 RESET ROLE;
+INSERT INTO public.platform_outputs(id,content_item_id,render_status,output_status,publish_status,output_filename,error_messages,airtable_record_id)
+ VALUES('10000000-0000-4000-8000-000000000009','20000000-0000-4000-8000-000000000003','Ready for Render','In Production','Not Ready','out-9.mp4','{}','rec00000000000009');
+SET ROLE service_role;
+DO $retry_test$
+DECLARE a uuid:='10000000-0000-4000-8000-000000000009'; old uuid:='30000000-0000-4000-8000-000000000009';
+ new uuid:='30000000-0000-4000-8000-000000000010'; j text:='job-20261209200000-12345678-9234567890abcdef1234567890abcdef';
+ u text; v text; p jsonb:='{"filename":"out-9.mp4"}'; proof jsonb; qa jsonb; r jsonb; snap jsonb;
+BEGIN
+ u:='http://127.0.0.1:3333/status/'||j; v:='http://127.0.0.1:3333/out/managed-v1-'||j||'-1234567890abcdef1234567890abcdef.mp4';
+ r:=public.studio_4403_render_claim(a,old,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),NULL,p,'claim');
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'retry fixture claim failed %',r; END IF;
+ r:=public.studio_4403_render_claim(a,old,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),NULL,p,'attach',j,u,v);
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'retry fixture attach failed %',r; END IF;
+ proof:=jsonb_build_object('ok',true,'schema','studio.selected-photo-terminal.1','claim_id',old,'job_id',j,
+ 'filename',split_part(v,'/',5),'status','failed','artifact',NULL,'recovery_class','transient_child_exit_retry_exhausted');
+ r:=public.studio_4403_render_harvest(a,old,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),'fail',proof);
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'retry fixture fail failed %',r; END IF;
+ SELECT to_jsonb(o) INTO snap FROM public.platform_outputs o WHERE id=a;
+ r:=public.studio_4403_rearm_failed_render(a,old,new,snap);
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'retry without QA/backoff'; END IF;
+ qa:=jsonb_build_object('schema','studio.render-qa.1','claim_id',old,'job_id',j,'output_id',a,
+ 'status','failure_observed','reason','renderer_terminal_failed','publishing_authorized',false,'creative_approval',false,'preview_bytes_verified',false);
+ r:=public.studio_4403_record_render_qa(old,snap,proof,qa);
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'retry QA fixture failed %',r; END IF;
+ r:=public.studio_4403_rearm_failed_render(a,old,new,snap);
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'retry ignored backoff'; END IF;
+ -- Fixture-only passage of time.
+ UPDATE public.studio_render_claims_4403 SET settled_at=clock_timestamp()-interval '11 minutes' WHERE claim_id=old;
+ UPDATE public.platform_outputs SET publish_hold_reason='operator' WHERE id=a;
+ r:=public.studio_4403_rearm_failed_render(a,old,new,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a));
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'held retry admitted'; END IF;
+ UPDATE public.platform_outputs SET publish_hold_reason=NULL WHERE id=a;
+ r:=public.studio_4403_rearm_failed_render(a,old,new,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a));
+ IF r->>'accepted' IS DISTINCT FROM 'true' OR r->'claim'->>'retry_of' IS DISTINCT FROM old::text
+ OR r->'output'->>'render_status' IS DISTINCT FROM 'Ready for Render'
+ OR r->'output'->>'remotion_job_id' IS NOT NULL
+ THEN RAISE EXCEPTION 'retry atomic reservation failed %',r; END IF;
+ IF (SELECT terminal_proof FROM public.studio_render_claims_4403 WHERE claim_id=old) IS DISTINCT FROM proof
+ THEN RAISE EXCEPTION 'old terminal receipt changed'; END IF;
+ r:=public.studio_4403_rearm_failed_render(a,old,'30000000-0000-4000-8000-000000000011',(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a));
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'duplicate retry admitted'; END IF;
+END $retry_test$;
+RESET ROLE;
 SELECT '4403_RENDER_CLAIM_CONTRACT_PASS' AS proof;

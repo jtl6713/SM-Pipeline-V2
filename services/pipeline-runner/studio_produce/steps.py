@@ -1677,7 +1677,7 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
         for row in ctx["outputs"]
     )
     from studio_produce.selected_photo_render import assert_source_receipt
-    from render.concurrent_claim import producer_claim_route
+    from render.concurrent_claim import producer_claim_route, rearm_verified_failure
     for output in ordered_outputs:
         fresh = client.get_record(PLATFORM_OUTPUTS_TABLE, output["id"])
         assert_source_receipt(ctx["request"], fresh)
@@ -1699,6 +1699,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
                     if result.get("processed"):
                         started_r4 = True
                         busy_rendering = True
+                elif claim_route == "terminal":
+                    recovered = rearm_verified_failure(client, fresh)
+                    if recovered.get("processed"):
+                        prelaunch_waits.append("canonical_failed_claim_rearmed")
                 elif claim_route == "harvest":
                     process_r5(output_record_id=fresh["id"], test_run_id=test_run_id)
                     harvested = client.get_record(PLATFORM_OUTPUTS_TABLE, fresh["id"])
