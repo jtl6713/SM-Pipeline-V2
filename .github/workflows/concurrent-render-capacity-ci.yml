@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'services/remotion-renderer/render-capacity-observer*'
+      - 'services/remotion-renderer/render-execution-capacity*'
       - 'services/remotion-renderer/render-server.js'
       - '.github/workflows/concurrent-render-capacity-ci.yml'
 permissions:
@@ -16,4 +17,4 @@ jobs:
         with:
           node-version: '22'
       - run: node --check services/remotion-renderer/render-server.js
-      - run: node --test services/remotion-renderer/render-capacity-observer.test.js
+      - run: node --test services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js

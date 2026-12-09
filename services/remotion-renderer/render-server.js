@@ -104,13 +104,20 @@ const renderCapacityObserver = require('./render-capacity-observer').createResou
 void renderCapacityObserver.sample();
 const renderCapacityTimer = setInterval(() => { void renderCapacityObserver.sample(); }, 5000);
 renderCapacityTimer.unref();
+// The trial is deliberately disabled until canonical claim/refill integration
+// and protected deployment acceptance. Legacy callers retain current behavior.
+const RESOURCE_CAPACITY_TRIAL = process.env.REMOTION_RESOURCE_CAPACITY_TRIAL === '1';
+const executionCapacity = require('./render-execution-capacity').createRenderExecutionCapacity({
+    enabled:RESOURCE_CAPACITY_TRIAL, configuredCap:MAX_CONCURRENT_REMOTION_RENDERS,
+    observe: options => renderCapacityObserver.snapshot({...options,fenced:admissionFence.snapshot().admissionClosed}),
+});
 app.get('/internal/render-capacity', (req,res)=>{
     res.set('Cache-Control','private, no-store');
     if(!isLocalRendererRequest(req)||!authorizeDrain(req.headers.authorization,process.env.REMOTION_ADMISSION_TOKEN))
         return res.status(403).json({ok:false,error:'capacity_authorization_unavailable'});
     const fence = admissionFence.snapshot();
     const occupied = Math.max(countSlotHoldingRemotionJobs(), fence.activeAcceptedOperations);
-    return res.json({ok:true, mode:'observation_only', active:countSlotHoldingRemotionJobs(),
+    return res.json({ok:true, mode:RESOURCE_CAPACITY_TRIAL?'execution_reservation_trial':'observation_only', execution:executionCapacity.snapshot(), active:countSlotHoldingRemotionJobs(),
         preparing:countPreparingRemotionJobs(), queued:remotionRenderWaiters.length,
         ...renderCapacityObserver.snapshot({configuredCap:MAX_CONCURRENT_REMOTION_RENDERS,occupied,fenced:fence.admissionClosed})});
 });
@@ -217,6 +224,7 @@ app.get('/health', (req, res) => {
         watermarkLocalization: true,
         jobAssetsOutsidePublic: true,
         remotionMaxConcurrent: MAX_CONCURRENT_REMOTION_RENDERS,
+        remotionExecutionCapacity: executionCapacity.snapshot(),
         admissionFence: admissionFence.snapshot(),
         selectedPhotoAdmissionV1: true,
         selectedPhotoTerminalJournalV1: true,
@@ -1498,7 +1506,8 @@ function runRemotionRenderAttempt({ jobId, compositionId, filename, propsFilePat
                     `"${outputRelative}" ` +
                     `"--props=${propsRelative}" ` +
                     `--public-dir="${emptyPublicDir}" ` +
-                    `--overwrite${browserFlag}`;
+                    `--overwrite${browserFlag}` +
+                    (Number.isSafeInteger(job.frameWorkers) ? ` --concurrency=${job.frameWorkers}` : '');
 
                 job.status = 'rendering';
                 job.renderCommand = command;
@@ -1712,6 +1721,7 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
     const releaseAdmission=admissionFence.admit();
     if(!releaseAdmission)return res.status(503).set('Retry-After','30').json({accepted:false,error:'Renderer admission temporarily fenced.'});
     let handedOff=false;
+    let releaseExecution=()=>{};
     try {
     await ensureDirectories();
 
@@ -1793,6 +1803,12 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
         logs: [],
     };
 
+    // Existing claim replays above return without consuming a new slot.
+    // This is synchronous and precedes durable renderer receipt creation.
+    const executionReservation=executionCapacity.reserve(jobId);
+    if(!executionReservation.ok)return res.status(503).set('Retry-After','30').json({accepted:false,error:'render_capacity_deferred'});
+    releaseExecution=executionReservation.release;
+    job.frameWorkers=executionReservation.frameWorkers;
     let executionReceipt=null,executionAttempt=null;
     if(claim!==undefined){
         try{
@@ -1886,13 +1902,14 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
                 appendLog(job,'Durable terminal receipt unverified; reconciliation required.');
             }finally{
                 renderCapacityObserver.terminal(job.status, Date.now() - Date.parse(job.createdAt));
+                releaseExecution();
                 releaseAdmission();
             }
         });
     });
     handedOff=true;
     } finally {
-        if(!handedOff)releaseAdmission();
+        if(!handedOff){releaseExecution();releaseAdmission();}
     }
 });
 
