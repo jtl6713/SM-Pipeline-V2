@@ -8,7 +8,7 @@ const start = source.indexOf("  function sameOrderedIdeaMedia(");
 const end = source.indexOf("  async function openIdeaDrawer(", start);
 assert.ok(start >= 0 && end > start, "production save implementation exists");
 const implementation = source.slice(start, end);
-function fixture(selection, { mismatch = false, fail = false, queued = false, configDirty = false, configFail = false, route = {platforms:[]}, receiptRoute = {}, savedRoute = {} } = {}) {
+function fixture(selection, { mismatch = false, fail = false, queued = false, configDirty = false, configFail = false, route = {platforms:[]}, receiptRoute = {}, savedRoute = {}, autoQueue = false } = {}) {
   const old = ["recA", "recB", "recC", "recD"];
   const idea = { id: "recIdea", content_profile_links: ["recProfile"], candidate_media_editable: true, library_asset_ids: old, ...savedRoute, ...(queued ? {selected_vo_pending:{status:"queued"}} : {}) };
   const calls = [];
@@ -29,7 +29,8 @@ function fixture(selection, { mismatch = false, fail = false, queued = false, co
       const body = JSON.parse(options.body); calls.push({path,body});
       if (!Object.hasOwn(body,"candidate_media_selection")) { if (configFail) throw Error("Settings validation failed"); return {record:{...sandbox.activeIdea,...receiptRoute}}; }
       if (fail) throw Error("Conflict");
-      return {candidate_media_only:true,record:{...idea,library_asset_ids:mismatch?old:body.candidate_media_selection}};
+      return {candidate_media_only:true,record:{...idea,library_asset_ids:mismatch?old:body.candidate_media_selection,
+        ...(autoQueue && body.prepare_when_ready ? {content_type:"Vertical Short Video",platforms:["Instagram","Facebook","TikTok","YouTube"],selected_vo_pending:{status:"queued"}} : {})}};
     },
   };
   vm.createContext(sandbox);
@@ -119,4 +120,40 @@ test("blank controls cannot clear a saved destination route (#4378)",async()=>{
   const f=fixture(["recE"],{configDirty:true,savedRoute:{content_type:"Vertical Short Video",platforms:["Instagram"]}});
   await assert.rejects(f.save(),/cannot be cleared/);
   assert.equal(f.calls.length,0);
+});
+
+
+test("#4384 exact near-photo Save turns a zero-image acquisition into one verified automatic handoff",async()=>{
+ const photos=Array.from({length:8},(_,i)=>"rec"+String(i+100).padStart(14,"0"));
+ const f=fixture(photos,{autoQueue:true,savedRoute:{summary:"Shining Beyond Downtown — CHI-02",required_new_image_count:8,library_asset_ids:[],status:"Generated"}});
+ const handlers={},messages=[];
+ f.sandbox.$=id=>id==="ideaLibraryContinueButton"?{addEventListener:(name,fn)=>handlers[name]=fn}:null;
+ f.sandbox.setManageMessage=(message,kind)=>messages.push({message,kind});
+ const start=source.indexOf('$("ideaLibraryContinueButton")?.addEventListener("click"');
+ const end=source.indexOf("  function leaveProductionWorkspace(",start);
+ assert.ok(start>=0&&end>start);
+ vm.runInContext(source.slice(start,end),f.sandbox);
+ await handlers.click();
+ assert.equal(f.calls.length,1);
+ assert.deepEqual(f.calls[0].body,{candidate_media_selection:photos,expected_media_ids:[],content_profile_id:"recProfile",prepare_when_ready:true});
+ assert.equal(f.sandbox.activeIdea.selected_vo_pending.status,"queued");
+ assert.deepEqual(f.sandbox.activeIdea.library_asset_ids,photos);
+ assert.match(messages.at(-1).message,/queued for Automatic Production/);
+});
+
+test("#4384 bottom save commits changed settings before authorizing completed photos",async()=>{
+ const photos=Array.from({length:8},(_,i)=>"rec"+String(i+200).padStart(14,"0"));
+ const route={content_type:"Vertical Short Video",platforms:["Instagram","Facebook","TikTok","YouTube"]};
+ const f=fixture(photos,{autoQueue:true,configDirty:true,route,receiptRoute:route,savedRoute:{summary:"Shining Beyond Downtown — CHI-03",required_new_image_count:8,library_asset_ids:[],status:"Generated"}});
+ const result=await vm.runInContext("saveManagedIdeaIdentity({forceProduction:true,prepareWhenReady:true})",f.sandbox);
+ assert.equal(f.calls.length,3);
+ assert.equal(f.calls[0].body.prepare_when_ready,undefined);
+ assert.equal(f.calls[1].body.save_production_config,true);
+ assert.equal(f.calls[2].body.prepare_when_ready,true);
+ assert.deepEqual(f.calls[2].body.expected_media_ids,photos);
+ assert.equal(result.selected_vo_pending.status,"queued");
+ const fail=fixture(photos,{autoQueue:true,configDirty:true,configFail:true,route,savedRoute:{summary:"Shining Beyond Downtown",required_new_image_count:8,library_asset_ids:[]}});
+ await assert.rejects(vm.runInContext("saveManagedIdeaIdentity({forceProduction:true,prepareWhenReady:true})",fail.sandbox),/Media saved/);
+ assert.equal(fail.calls.length,2);
+ assert.equal(fail.calls[0].body.prepare_when_ready,undefined);
 });
