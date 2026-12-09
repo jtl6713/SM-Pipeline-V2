@@ -1507,3 +1507,42 @@ export async function loadVerifiedAutonomousCityScores(load, profiles, target) {
   }
   return {scores, unavailable};
 }
+
+
+// Exact recovery of a machine-created library Idea whose existing request
+// was deferred after a sparse response. This is not a generic approval route.
+export function autonomousLibraryRecoveryEvidence(idea, request) {
+  const i=idea?.fields||{}, r=request?.fields||{};
+  const notes=String(i.Production_Config_Notes||"");
+  const requestNotes=String(r.Production_Notes||"").trim();
+  const orphan=requestNotes==="autonomous_resume=deferred reason=resume_missing_assets";
+  const generatedOrigin=/^origin=autonomous(?:[ \t].*)?$/m.test(requestNotes);
+  if(!idea?.id || !request?.id || i.Studio_Production_Mode!=="automatic" ||
+     i.Studio_Production_Source!=="idea" || i.Candidate_Status!=="Generated" ||
+     i.Production_Content_Type!=="Vertical Short Video" || i.Production_Include_Voiceover!=="Yes" ||
+     i.Studio_Photo_Wait_Status==="Waiting" || i.Test_Run_ID || r.Test_Run_ID ||
+     i.Promoted_Content_Record_ID || (i["Content Items"]||[]).length ||
+     !Array.isArray(i.Content_Profile) || i.Content_Profile.length!==1 ||
+     !Array.isArray(r.Idea_Candidate) || r.Idea_Candidate.length!==1 || r.Idea_Candidate[0]!==idea.id ||
+     r.Active!==true || !["Draft","Ready","Submitted"].includes(r.Request_Status) ||
+     r.Studio_Master_Asset_Status!=="Ready" || r.Studio_Output_Plan_Status!=="Ready" ||
+     (r.Promoted_Content_Item||[]).length || productionNotesRevisionOpen(requestNotes) ||
+     (!orphan&&!generatedOrigin) || !/^origin=autonomous\r?$/m.test(notes) ||
+     !/^cited_trend=library\r?$/m.test(notes)) return null;
+  const matches=[...notes.matchAll(/^media_asset_ids=(rec[A-Za-z0-9]+(?:,rec[A-Za-z0-9]+)*)\r?$/gm)];
+  if(matches.length!==1)return null;
+  const selected=matches[0][1].split(",");
+  if(new Set(selected).size!==selected.length)return null;
+  let assets,plan;
+  try { assets=JSON.parse(r.Studio_Master_Assets_JSON);plan=JSON.parse(r.Studio_Output_Plan_JSON); } catch{return null;}
+  const actual=autonomousMasterMediaIds(assets);
+  if(!Array.isArray(assets)||assets.length!==selected.length||actual.length!==selected.length||
+     Number(r.Studio_Master_Asset_Count)!==selected.length||
+     assets.some(a=>a?.media_kind!=="photo"||!String(a.google_drive_file_id||"").trim()||!selected.includes(a.media_asset_record_id))||
+     selected.some(id=>!actual.includes(id)) ||
+     plan?.production_request_record_id!==request.id ||
+     plan.source_asset_count!==selected.length ||
+     !["single-photo","multiple-photos"].includes(plan.photo_count_kind) ||
+     !Array.isArray(plan.items)||!plan.items.length)return null;
+  return {request_id:request.id,profile_id:i.Content_Profile[0],asset_ids:selected,orphan};
+}

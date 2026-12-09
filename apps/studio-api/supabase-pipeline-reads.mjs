@@ -3152,6 +3152,24 @@ export async function listSupabaseProductionRequestsByIds(env, ids) {
   return rows.map(airtableShapedProductionRequestFromSupabase).filter((row) => row?.id);
 }
 
+/** Dedicated canonical discovery for existing automatic library work.
+ * The exact lost-origin marker is only a discovery hint; the fenced claim
+ * must verify the reciprocal Idea, actual masters and plan before recovery.
+ */
+export async function listSupabaseReadyAutomaticLibraryDrafts(env,{limit=100}={}) {
+  if (!studioSupabaseConfigured(env) || studioPhase6WriteSource(env)!=="supabase") return null;
+  const cap=Math.max(1,Math.min(100,Number(limit)||100));
+  const select=REQUEST_SELECT.replace("idea_candidates(airtable_record_id)","idea_candidates!inner(airtable_record_id,production_mode,production_source)");
+  const rows=await supabaseRest(env,
+    "production_requests?request_status=in.(Draft,Ready,Submitted)&master_asset_status=eq.Ready&output_plan_status=eq.Ready"+
+    "&idea_candidates.production_mode=eq.automatic&idea_candidates.production_source=eq.idea"+
+    "&or=(production_notes.ilike.*origin=autonomous*,production_notes.eq."+encodeURIComponent("autonomous_resume=deferred reason=resume_missing_assets")+")"+
+    "&"+REQUEST_ACTIVE+"&"+REQUEST_TEST_RUN_QUIET+"&select="+select+
+    "&order=created_at.asc.nullslast&limit="+cap);
+  if(!Array.isArray(rows))return null;
+  return rows.map(airtableShapedProductionRequestFromSupabase).filter(r=>r?.id);
+}
+
 /**
  * Open Draft/Ready/Submitted Production Requests for one Idea via the FK.
  * Phase 6 SoR no longer maintains Airtable's reciprocal "Production Requests"

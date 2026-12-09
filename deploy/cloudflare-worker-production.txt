@@ -2226,3 +2226,5 @@ Deploy #4273 Story stale-admission detection and exact market QA verification.
 2026-12-08 UTC — #4363 Worker 0.10.1207-idea-mixed-media-4363: deploy merged 6313af5 with all 30 PR checks passed; canonical assigned photo/clip counts and existing selection safeguards. No publishing, scheduling or lifecycle changes.
 
 2026-12-09 UTC — Worker 0.10.1208-verified-library-media: canonical exact linked request and ready photo manifest/plan receipt for Ideas media collection; read only. Preserve all lifecycle and publishing controls.
+
+2026-12-09 UTC — #3094 Worker 0.10.1209-autonomous-ready-recovery-3094: canonical automatic library draft discovery and exact claim recovery, full request rereads after variant/notes writes, existing-ready work before hourly refill. Reuse existing request and manifest; preserve all approval and publication safeguards. Protected CI and deployment; live cohort acceptance separate.
