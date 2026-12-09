@@ -1,4 +1,4 @@
-import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl } from "./ready-production-delivery.mjs";
+import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
@@ -14456,6 +14456,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     return [];
   });
   const scannedDrafts = new Set();
+  const priorityLibraryIdeaIds = [];
+  let exactLibraryReads = 0;
   const existingDrafts = [...recentVibes, ...ordinaryDrafts].filter((draft) => {
     if (!draft?.id || scannedDrafts.has(draft.id)) return false;
     scannedDrafts.add(draft.id);
@@ -14466,14 +14468,19 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     const ideaId = firstLinkedRecordId(f(draft, "Idea_Candidate"));
     if (!ideaId || !/^rec[A-Za-z0-9]{14}$/.test(ideaId)) continue;
     const verifiedVibeDraft = readyProductionVerifiedVibeDraft(draft);
-    // The rotating 500-job R2 page may omit this newly verified upload.
+    const preparedLibrary = preparedLibraryDraftPriority(draft, ideaId, Date.now()) && exactLibraryReads < 8;
+    if (preparedLibrary) exactLibraryReads++;
+    // The rotating 500-job R2 page may omit this newly verified upload or prepared library draft.
     // Read only the exact known Idea key so the old retry lease cannot hide it.
-    const prior = known.get(ideaId) || (verifiedVibeDraft
+    const prior = known.get(ideaId) || ((verifiedVibeDraft || preparedLibrary)
       ? await readyProductionRead(env.STUDIO_MEDIA, ideaId).catch(() => null) : null);
-    if (verifiedVibeDraft && prior && !known.has(ideaId)) {
+    if ((verifiedVibeDraft || preparedLibrary) && prior && !known.has(ideaId)) {
       jobs.push(prior);
       known.set(ideaId, prior);
     }
+    // Ranking changes only. The existing R2 lease, retry deadline, per-profile
+    // cap, shared Runner admission and exact Idea/request check still own work.
+    if (preparedLibrary && prior && (!prior.production_request_id || prior.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);
     // After the full-request bridge preflight fix, release only its obsolete
     // status-snapshot error. Source authority, exact request/Idea identity,
     // revision hold and human approval are revalidated on every real claim.
@@ -14506,6 +14513,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         jobs.push(result.job);
       }
       known.set(ideaId, result.job);
+      if (preparedLibrary && result.job && (!result.job.production_request_id || result.job.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);
     } catch (error) {
       console.warn("Ready-to-produce reciprocal draft backfill failed", draft.id, String(error?.message || error).slice(0, 160));
     }
@@ -14535,6 +14543,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
+    preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
   });
   stage = "claim";
   const claims = [];
