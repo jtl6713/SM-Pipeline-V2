@@ -4359,10 +4359,7 @@
 
   function mergeIdeaProduction(saved, sent) {
     const record = { ...(saved || {}) };
-    const sentPlatforms = Array.isArray(sent?.platforms) ? sent.platforms : [];
-    const savedPlatforms = Array.isArray(record.platforms) ? record.platforms : [];
-    if (!samePlatformList(savedPlatforms, sentPlatforms)) record.platforms = sentPlatforms;
-    if (sent?.content_type && !record.content_type) record.content_type = sent.content_type;
+    // The server receipt, never submitted form values, owns the destination route.
     if (sent?.carousel_slide_count && (record.carousel_slide_count == null || record.carousel_slide_count === "")) {
       record.carousel_slide_count = sent.carousel_slide_count;
     }
@@ -4402,6 +4399,14 @@
       && !sameOrderedIdeaMedia([...ideaLibrarySelected], idea.library_asset_ids || []);
   }
 
+  function verifyManagedIdeaRoute(record, expected) {
+    const normalize = list => (Array.isArray(list) ? [...new Set(list.map(v => String(v || "").trim()).filter(Boolean))].sort().join("|") : "");
+    if (String(record?.content_type || "").trim() !== String(expected?.content_type || "").trim()
+        || normalize(record?.platforms) !== normalize(expected?.platforms)) {
+      throw new Error("Master Content Type or Target Platforms were not confirmed saved. Your selections have not been marked saved; retry Save changes.");
+    }
+  }
+
   async function commitManagedCandidateSelection(idea, selected) {
     const profileId = idea.content_profile_links?.[0];
     if (!profileId || !candidateMediaUiAllowed(idea) || idea.selected_vo_pending?.status === "queued")
@@ -4433,6 +4438,11 @@
       throw error;
     }
     const production = managedIdeaProductionPayload();
+    if ((idea.content_type && !production.content_type) || (idea.platforms?.length && !production.platforms?.length)) {
+      const error = new Error("Master Content Type and Target Platforms cannot be cleared. Keep the saved selections or choose valid replacements.");
+      if (!quiet) setManageMessage(error.message, "error-text");
+      throw error;
+    }
     const profile = selectedProfileId;
     if (selectionDirty) { candidateMediaBusy = true; syncIdeaLibraryContinue(); }
     try {
@@ -4463,6 +4473,7 @@
             throw new Error("Settings save could not be verified.");
           if (selectionDirty && !sameOrderedIdeaMedia(selection, result.record.library_asset_ids))
             throw new Error("Settings response does not match the verified media selection.");
+          verifyManagedIdeaRoute(result.record, production);
           merged = mergeIdeaProduction(result.record, production);
         } catch (error) {
           if (selectionDirty) throw new Error(`Media saved (${selection.length} assigned), but other changes could not be confirmed: ${error.message}`);
@@ -4578,7 +4589,7 @@
       const selectedIds = [...ideaLibrarySelected];
       const record = await saveManagedIdeaIdentity({ quiet: false, reloadList: true, forceProduction: true });
       if (record) {
-        activeIdea = mergeIdeaProduction(record, managedIdeaProductionPayload());
+        activeIdea = record;
         if (selectedIds.length) {
           if (!candidateMediaUiAllowed(activeIdea)) activeIdea.library_asset_ids = selectedIds;
           ideaLibrarySelected = new Set(selectedIds);
