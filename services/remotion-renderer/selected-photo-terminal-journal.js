@@ -67,6 +67,10 @@ function createTerminalJournal(root){
    need(iso(receipt.completedAt)&&receipt.artifact&&Number.isSafeInteger(receipt.artifact.bytes)
     &&receipt.artifact.bytes>1000&&receipt.artifact.bytes<=MAX&&typeof receipt.artifact.sha256==='string'&&SHA.test(receipt.artifact.sha256));
   }else need(receipt.completedAt===null&&receipt.artifact===null);
+  // Optional extension; pre-extension receipts remain valid but cannot
+  // authorize an automatic new attempt. No raw diagnostic is persisted.
+  if(receipt.recoveryClass!==undefined)need(receipt.status==='failed'&&
+    receipt.recoveryClass==='transient_child_exit_retry_exhausted');
   return receipt;
  }
  function read(jobId){
@@ -91,7 +95,9 @@ function createTerminalJournal(root){
   const artifact=completed?await proveMedia(root,a.filename):null;
   need(job.status===status&&!job.childPid&&!job.holdsRemotionSlot);
   const value=validate({schema:1,claim,jobId:job.jobId,filename:a.filename,admissionDigest:a.digest,
-   status,createdAt:job.createdAt,updatedAt:job.updatedAt,completedAt:completed?job.completedAt:null,artifact},job.jobId);
+   status,createdAt:job.createdAt,updatedAt:job.updatedAt,completedAt:completed?job.completedAt:null,artifact,
+   ...(!completed&&job.terminalRecoveryClass==='transient_child_exit_retry_exhausted'&&job.renderAttempts===3
+      ?{recoveryClass:job.terminalRecoveryClass}:{})},job.jobId);
   const file=fileFor(job.jobId,true);
   if(!file.startsWith(dir+path.sep))throw Error('terminal_journal_unverified');
   let fd;

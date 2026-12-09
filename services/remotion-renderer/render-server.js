@@ -1618,6 +1618,12 @@ async function runRemotionRender(args) {
         if (job.status !== 'failed') {
             job.status = 'failed';
             job.error = error.message;
+            // Only the final classified child-exit failure is retry evidence.
+            // Operator cancellation and prepare failures never receive it.
+            if(error?.renderFailure?.code === 'transient' && job.renderAttempts === 3 &&
+                !job.childPid && !job.holdsRemotionSlot) {
+                job.terminalRecoveryClass = 'transient_child_exit_retry_exhausted';
+            }
             job.nextRetryAt = null;
             job.updatedAt = nowIso();
             appendLog(job, job.error);

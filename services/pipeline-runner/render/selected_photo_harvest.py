@@ -124,7 +124,12 @@ def validate_terminal_proof(binding, proof, expected_status):
     validate_binding(binding)
     if (expected_status not in ("completed", "failed")
             or not isinstance(proof, dict)
-            or set(proof) != {"ok", "schema", "claim_id", "job_id", "filename", "status", "artifact"}
+            or set(proof) not in (
+                {"ok", "schema", "claim_id", "job_id", "filename", "status", "artifact"},
+                {"ok", "schema", "claim_id", "job_id", "filename", "status", "artifact", "recovery_class"},
+            )
+            or ("recovery_class" in proof and (expected_status != "failed"
+                or proof["recovery_class"] != "transient_child_exit_retry_exhausted"))
             or proof.get("ok") is not True
             or proof.get("schema") != "studio.selected-photo-terminal.1"
             or proof.get("claim_id") != binding["claim_id"]

@@ -5,6 +5,10 @@ on:
       - 'services/remotion-renderer/render-capacity-observer*'
       - 'services/remotion-renderer/render-execution-capacity*'
       - 'services/remotion-renderer/render-server.js'
+      - 'services/remotion-renderer/selected-photo-terminal-journal.js'
+      - 'services/remotion-renderer/selected-photo-terminal-proof.js'
+      - 'services/pipeline-runner/render/selected_photo_harvest.py'
+      - 'services/pipeline-runner/tests/test_render_recovery_evidence_4403.py'
       - 'apps/studio-api/render-queue*'
       - 'apps/studio-api/worker-functions-02.mjs'
       - 'apps/studio-api/worker-functions-03.mjs'
@@ -54,6 +58,8 @@ jobs:
       - run: python -m unittest discover -s tests -p test_render_capacity_contract.py
         working-directory: services/pipeline-runner
       - run: python -m unittest discover -s tests -p test_concurrent_claim.py
+        working-directory: services/pipeline-runner
+      - run: python -m unittest discover -s tests -p test_render_recovery_evidence_4403.py
         working-directory: services/pipeline-runner
       - run: python -m unittest discover -s tests -p test_concurrent_harvest.py
         working-directory: services/pipeline-runner
