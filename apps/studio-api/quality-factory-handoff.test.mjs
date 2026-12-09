@@ -555,3 +555,28 @@ test("independent Story QA rejects known foreign hashtags for all four canonical
     assert.equal(storyMarketIssue(row,{...profile,id:"different"}),"story_market_authority_unverified");
   }
 });
+
+
+test("independent QA surfaces stale automatic library stamp without claiming missing output count",async()=>{
+ const checkedAt="2026-12-09T04:00:00Z";
+ const req={...request(),promoted_content_item_id:null,request_status:"Submitted",
+  production_notes:"origin=autonomous cited_trend=library\n\nIdea creative direction",
+  production_job:{schema_version:"studio.production-job.1",step:"stamp",route:"uploaded:photo_sequence",
+    detail:"Waiting for complete committed platform destination handoff",updated_at:"2026-12-09T01:08:04Z"}};
+ const report=assessProductionFactoryHandoff({request:req,outputs:[],checkedAt});
+ assert.equal(report.status,"repair_required");assert.equal(report.actual_count,null);
+ assert.equal(report.findings[0].reason,"automatic_library_destination_handoff_stale");
+ assert.equal(report.findings[0].automatic_action_authorized,false);
+ assert.equal(report.publishing_authorized,false);
+ const fresh={...req,production_job:{...req.production_job,updated_at:"2026-12-09T03:59:00Z"}};
+ assert.equal(assessProductionFactoryHandoff({request:fresh,outputs:[],checkedAt}).status,"in_progress");
+ const manual={...req,production_notes:"origin=manual"};
+ assert.equal(assessProductionFactoryHandoff({request:manual,outputs:[],checkedAt}).status,"in_progress");
+ const paths=[];
+ const scan=await scanRecentProductionFactoryHandoffs({scope:"unresolved_oldest",checkedAt,read:async path=>{
+  paths.push(path);return [req];
+ }});
+ assert.equal(paths.length,1);assert.match(paths[0],/production_job->>step.eq.stamp/);
+ assert.equal(scan.incomplete_count,1);assert.equal(scan.reports[0].actual_count,null);
+ assert.equal(scan.findings[0].reason,"automatic_library_destination_handoff_stale");
+});
