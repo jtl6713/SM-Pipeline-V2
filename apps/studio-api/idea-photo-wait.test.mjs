@@ -705,3 +705,11 @@ test("Explore sourcing does not impose intermediate approval on canonical automa
   assert.equal(exploreIdeaNeedsApproval({ ...explore, candidateStatus: "Approved" }), false);
   assert.equal(exploreIdeaNeedsApproval({ sourcingMode: "Balanced", candidateStatus: "Generated" }), false);
 });
+
+
+test("empty Manage destination controls never emit a destructive route update (#4378)", () => {
+  const fields = ideaProductionConfigFields({save_production_config:true, content_type:"", platforms:[], production_notes:"Updated notes"});
+  assert.equal(Object.hasOwn(fields,"Production_Content_Type"),false);
+  assert.equal(Object.hasOwn(fields,"Production_Target_Platforms"),false);
+  assert.equal(fields.Production_Config_Notes,"Updated notes");
+});
