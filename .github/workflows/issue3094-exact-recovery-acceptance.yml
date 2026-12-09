@@ -39,6 +39,7 @@ jobs:
           base=Path.cwd()/"Services"/"pipeline-runner"/"service"
           assert (base/".env").is_file(), "owner_runner_env_missing"
           load_dotenv(base/".env",override=False)
+          if not os.getenv("PORT"): os.environ["PORT"]="3350"
           assert os.environ.get("SUPABASE_URL","").rstrip("/")=="https://vkwvscgisqsbuwagdvtb.supabase.co", "wrong_project"
           request_id="recHn0LxcKJP5hpEM"
           transfer="rec80NfqZSEdxzX9g"
