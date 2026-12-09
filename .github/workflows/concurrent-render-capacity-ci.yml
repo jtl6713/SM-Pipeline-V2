@@ -13,6 +13,9 @@ on:
       - 'services/pipeline-runner/render/remotion_client.py'
       - 'services/pipeline-runner/tests/test_render_capacity_contract.py'
       - 'services/pipeline-runner/render/concurrent_claim.py'
+      - 'services/pipeline-runner/render/concurrent_harvest.py'
+      - 'services/pipeline-runner/r5/processor.py'
+      - 'services/pipeline-runner/tests/test_concurrent_harvest.py'
       - 'services/pipeline-runner/tests/test_concurrent_claim.py'
       - 'services/pipeline-runner/r4/processor.py'
       - 'services/pipeline-runner/supabase_reads.py'
@@ -36,8 +39,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install requests==2.32.5
+      - run: python -m pip install -r services/pipeline-runner/requirements.txt
       - run: python -m unittest discover -s tests -p test_render_capacity_contract.py
         working-directory: services/pipeline-runner
       - run: python -m unittest discover -s tests -p test_concurrent_claim.py
+        working-directory: services/pipeline-runner
+      - run: python -m unittest discover -s tests -p test_concurrent_harvest.py
         working-directory: services/pipeline-runner

@@ -15,6 +15,8 @@ CREATE TABLE public.studio_render_claims_4403 (
  status_url text,
  render_url text,
  terminal_proof jsonb,
+ artifact_reservation jsonb,
+ CHECK (artifact_reservation IS NULL OR jsonb_typeof(artifact_reservation)='object'),
  CHECK (group_key IS NULL OR char_length(group_key) BETWEEN 1 AND 256),
  CHECK (jsonb_typeof(source_snapshot)='object' AND jsonb_typeof(payload)='object'),
  CHECK (
@@ -216,4 +218,125 @@ BEGIN
 END $fn$;
 REVOKE ALL ON FUNCTION public.studio_4403_render_claim(uuid,uuid,jsonb,text,jsonb,text,text,text,text,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_4403_render_claim(uuid,uuid,jsonb,text,jsonb,text,text,text,text,jsonb) TO service_role;
+-- Atomic ordinary R5 reserve/finalize/fail. This reuses the exact claim,
+-- prevents duplicate Drive creation, and never advances to publishing.
+CREATE FUNCTION public.studio_4403_render_harvest(
+ p_output_id uuid,p_claim_id uuid,p_expected_output jsonb,p_phase text,
+ p_terminal_proof jsonb DEFAULT NULL,p_reservation jsonb DEFAULT NULL,
+ p_media_proof jsonb DEFAULT NULL,p_preview_key text DEFAULT NULL,p_preview_url text DEFAULT NULL
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s'
+AS $fn$
+DECLARE o public.platform_outputs%ROWTYPE; c public.studio_render_claims_4403%ROWTYPE;
+ bag jsonb; artifact jsonb; k text; file_id text; drive_url text; completed_at timestamptz;
+BEGIN
+ IF p_output_id IS NULL OR p_claim_id IS NULL OR p_phase IS NULL
+ OR p_phase NOT IN ('verify','reserve','finalize','fail')
+ OR jsonb_typeof(p_expected_output) IS DISTINCT FROM 'object'
+ THEN RETURN jsonb_build_object('accepted',false,'reason','invalid_harvest_input'); END IF;
+ SELECT * INTO o FROM public.platform_outputs WHERE id=p_output_id FOR UPDATE;
+ IF NOT FOUND OR to_jsonb(o) IS DISTINCT FROM p_expected_output THEN
+ RETURN jsonb_build_object('accepted',false,'reason','output_changed'); END IF;
+ SELECT * INTO c FROM public.studio_render_claims_4403 WHERE claim_id=p_claim_id AND output_id=p_output_id FOR UPDATE;
+ IF NOT FOUND THEN RETURN jsonb_build_object('accepted',false,'reason','claim_missing'); END IF;
+ bag:=coalesce(o.error_messages,'{}'::jsonb);
+ IF c.state IS DISTINCT FROM 'attached' OR o.remotion_job_id IS DISTINCT FROM c.job_id
+ OR o.remotion_props IS DISTINCT FROM c.payload
+ OR bag->>'Remotion_Status_URL' IS DISTINCT FROM c.status_url
+ OR bag->>'Render_Server_URL' IS DISTINCT FROM c.render_url
+ OR bag->'Studio_R4_Render_Claim_4403'->>'claim_id' IS DISTINCT FROM p_claim_id::text
+ OR bag->'Studio_R4_Render_Claim_4403'->>'state' IS DISTINCT FROM 'attached'
+ OR c.source_snapshot IS DISTINCT FROM public.studio_4403_render_source(to_jsonb(o))
+ OR o.render_status IS DISTINCT FROM 'Rendering' OR o.output_status IS DISTINCT FROM 'In Production'
+ OR lower(coalesce(o.review_status,'')) IN ('approved','final approved')
+ OR o.production_approved_at IS NOT NULL OR o.published_at IS NOT NULL
+ OR o.studio_scheduled_at IS NOT NULL OR o.auto_publish_enabled IS TRUE
+ OR coalesce(o.platform_post_url,'')<>'' OR coalesce(o.test_run_id,'')<>''
+ OR coalesce(o.publish_hold_reason,'')<>'' OR o.do_not_publish IS TRUE
+ OR coalesce(o.publish_status,'') NOT IN ('','Not Ready','Not Scheduled','Draft','Pending','Ready to Publish')
+ OR coalesce(o.final_file_url,'')<>'' OR coalesce(o.studio_preview_url,'')<>'' OR coalesce(bag->>'Final_File_ID','')<>''
+ THEN RETURN jsonb_build_object('accepted',false,'reason','canonical_harvest_fenced'); END IF;
+ FOREACH k IN ARRAY ARRAY['Platform_Post_ID','Platform_Media_ID','Publish_Started_At','Last_Publish_Attempt_At',
+ 'Studio_Publish_Dispatch_At','Publish_Locked_At','YouTube_Video_ID','YouTube_Upload_ID',
+ 'Studio_Render_Review_Hold_ID','Studio_Review_Hold_ID','Studio_Render_Review_Hold_Owner','Studio_Review_Hold_Owner'] LOOP
+ IF coalesce(bag->>k,'')<>'' THEN RETURN jsonb_build_object('accepted',false,'reason','provider_or_hold_fence'); END IF;
+ END LOOP;
+ FOREACH k IN ARRAY ARRAY['Publish_Attempt_Count','Studio_Publish_Dispatch_Count'] LOOP
+ IF coalesce(bag->>k,'0') NOT IN ('','0') THEN RETURN jsonb_build_object('accepted',false,'reason','provider_activity'); END IF;
+ END LOOP;
+ IF p_phase='verify' THEN RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'output',to_jsonb(o)); END IF;
+ IF jsonb_typeof(p_terminal_proof) IS DISTINCT FROM 'object'
+ OR p_terminal_proof->'ok' IS DISTINCT FROM 'true'::jsonb
+ OR p_terminal_proof->>'schema' IS DISTINCT FROM 'studio.selected-photo-terminal.1'
+ OR p_terminal_proof->>'claim_id' IS DISTINCT FROM p_claim_id::text
+ OR p_terminal_proof->>'job_id' IS DISTINCT FROM c.job_id
+ OR p_terminal_proof->>'filename' IS DISTINCT FROM split_part(c.render_url,'/',5)
+ THEN RETURN jsonb_build_object('accepted',false,'reason','terminal_proof_invalid'); END IF;
+ completed_at:=clock_timestamp();
+ IF p_phase='fail' THEN
+ IF p_terminal_proof->>'status' IS DISTINCT FROM 'failed'
+ OR p_terminal_proof->'artifact' IS DISTINCT FROM 'null'::jsonb
+ OR c.artifact_reservation IS NOT NULL THEN RETURN jsonb_build_object('accepted',false,'reason','terminal_failure_unverified'); END IF;
+ UPDATE public.platform_outputs SET render_status='Failed',updated_at=completed_at,
+ error_messages=bag||jsonb_build_object('Render_Status','','Remotion_Error_Message','Keyed renderer reported a verified terminal failure',
+ 'Final_File_Error_Message','Render failed before artifact upload',
+ 'Studio_R4_Render_Claim_4403',jsonb_build_object('claim_id',p_claim_id,'state','settled','job_id',c.job_id,'status_url',c.status_url))
+ WHERE id=p_output_id RETURNING * INTO o;
+ ELSE
+ artifact:=p_terminal_proof->'artifact';
+ IF p_terminal_proof->>'status' IS DISTINCT FROM 'completed' OR jsonb_typeof(artifact) IS DISTINCT FROM 'object'
+ OR coalesce(artifact->>'sha256','') !~ '^[a-f0-9]{64}
+ OR CASE WHEN jsonb_typeof(artifact->'size_bytes')='number'
+   THEN (artifact->>'size_bytes')::numeric NOT BETWEEN 1001 AND 1073741824
+      OR (artifact->>'size_bytes')::numeric<>trunc((artifact->>'size_bytes')::numeric)
+   ELSE true END
+ OR jsonb_typeof(p_reservation) IS DISTINCT FROM 'object'
+ OR p_reservation->>'sha256' IS DISTINCT FROM artifact->>'sha256'
+ OR p_reservation->'size_bytes' IS DISTINCT FROM artifact->'size_bytes'
+ OR p_reservation->>'filename' IS DISTINCT FROM o.output_filename
+ OR coalesce(p_reservation->>'folder_id','') !~ '^[A-Za-z0-9_-]{10,200}
+ OR coalesce(p_reservation->>'drive_id','') !~ '^[A-Za-z0-9_-]{10,200}
+ THEN RETURN jsonb_build_object('accepted',false,'reason','artifact_reservation_invalid'); END IF;
+ IF c.artifact_reservation IS NOT NULL AND c.artifact_reservation IS DISTINCT FROM p_reservation
+ THEN RETURN jsonb_build_object('accepted',false,'reason','artifact_reservation_conflict'); END IF;
+ IF p_phase='reserve' THEN
+ UPDATE public.studio_render_claims_4403 SET artifact_reservation=p_reservation WHERE claim_id=p_claim_id RETURNING * INTO c;
+ UPDATE public.platform_outputs SET final_file_storage_status='Uploading',updated_at=completed_at,
+ error_messages=bag||jsonb_build_object('Final_File_Storage_Status','Uploading')
+ WHERE id=p_output_id RETURNING * INTO o;
+ RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'output',to_jsonb(o)); END IF;
+ file_id:=p_reservation->>'drive_id';
+ IF c.artifact_reservation IS DISTINCT FROM p_reservation OR o.final_file_storage_status IS DISTINCT FROM 'Uploading'
+ OR jsonb_typeof(p_media_proof) IS DISTINCT FROM 'object' OR octet_length(p_media_proof::text)>65536
+ OR p_media_proof->>'version' IS DISTINCT FROM '1' OR p_media_proof->>'job_id' IS DISTINCT FROM c.job_id
+ OR p_media_proof->>'drive_file_id' IS DISTINCT FROM file_id OR p_media_proof->>'preview_url' IS DISTINCT FROM p_preview_url
+ OR p_media_proof->>'sha256' IS DISTINCT FROM artifact->>'sha256' OR p_media_proof->'size_bytes' IS DISTINCT FROM artifact->'size_bytes'
+ OR jsonb_typeof(p_media_proof->'contract') IS DISTINCT FROM 'object' OR jsonb_typeof(p_media_proof->'encoded') IS DISTINCT FROM 'object'
+ OR p_media_proof->'renderer_terminal_proof' IS DISTINCT FROM p_terminal_proof
+ OR p_media_proof->'r2_preview_proof'->>'schema' IS DISTINCT FROM 'studio.r2-render-preview.1'
+ OR p_media_proof->'r2_preview_proof'->>'key' IS DISTINCT FROM p_preview_key
+ OR p_media_proof->'r2_preview_proof'->>'sha256' IS DISTINCT FROM artifact->>'sha256'
+ OR p_media_proof->'r2_preview_proof'->'size_bytes' IS DISTINCT FROM artifact->'size_bytes'
+ OR coalesce(p_preview_key,'') !~ '^studio/previews/rec[A-Za-z0-9]{14}/jobs/job-[A-Za-z0-9-]+[.]mp4
+ OR p_preview_key IS DISTINCT FROM 'studio/previews/'||(to_jsonb(o)->>'airtable_record_id')||'/jobs/'||c.job_id||'.mp4'
+ OR coalesce(p_preview_url,'') !~ '^https://'
+ OR right(p_preview_url,char_length(p_preview_key)+1) IS DISTINCT FROM '/'||p_preview_key
+ THEN RETURN jsonb_build_object('accepted',false,'reason','artifact_finalization_unverified'); END IF;
+ drive_url:='https://drive.google.com/file/d/'||file_id||'/view';
+ UPDATE public.platform_outputs SET final_file_url=drive_url,studio_preview_url=p_preview_url,
+ final_file_storage_status='Uploaded',render_status='Rendered',output_status='Ready for Review',
+ review_status=CASE WHEN lower(coalesce(o.review_status,''))='changes requested' THEN 'Review Sent' ELSE o.review_status END,
+ updated_at=completed_at,error_messages=bag||jsonb_build_object(
+ 'Final_File_Error_Message','','Remotion_Error_Message','','Final_File_ID',file_id,
+ 'Output_URL',drive_url,'Studio_Preview_R2_Key',p_preview_key,'Studio_Preview_Updated_At',completed_at,
+ 'Studio_Media_Contract_Receipt_JSON',p_media_proof::text,'Final_File_URL','','Studio_Preview_URL','',
+ 'Render_Status','','Output_Status','','Review_Status','','Final_File_Storage_Status','Uploaded',
+ 'Studio_R4_Render_Claim_4403',jsonb_build_object('claim_id',p_claim_id,'state','settled','job_id',c.job_id,'status_url',c.status_url))
+ WHERE id=p_output_id RETURNING * INTO o;
+ END IF;
+ UPDATE public.studio_render_claims_4403 SET state='settled',settled_at=completed_at,terminal_proof=p_terminal_proof
+ WHERE claim_id=p_claim_id RETURNING * INTO c;
+ RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'output',to_jsonb(o));
+END $fn$;
+REVOKE ALL ON FUNCTION public.studio_4403_render_harvest(uuid,uuid,jsonb,text,jsonb,jsonb,jsonb,text,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_4403_render_harvest(uuid,uuid,jsonb,text,jsonb,jsonb,jsonb,text,text) TO service_role;
 COMMIT;

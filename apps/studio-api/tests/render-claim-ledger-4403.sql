@@ -8,17 +8,18 @@ CREATE TABLE public.platform_outputs(
  review_status text,publish_status text,production_approved_at timestamptz,published_at timestamptz,
  studio_scheduled_at timestamptz,auto_publish_enabled boolean,platform_post_url text,test_run_id text,
  publish_hold_reason text,do_not_publish boolean,output_filename text,remotion_props jsonb,
- final_file_url text,studio_preview_url text,render_clip_list jsonb,updated_at timestamptz DEFAULT now());
+ airtable_record_id text,final_file_storage_status text,final_file_url text,studio_preview_url text,render_clip_list jsonb,updated_at timestamptz DEFAULT now());
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT SELECT,UPDATE ON public.platform_outputs TO service_role;
 \ir ../migrations/20261209_render_claim_ledger_4403.sql
-INSERT INTO public.platform_outputs(id,content_item_id,render_status,output_status,publish_status,output_filename,error_messages,render_clip_list)
+INSERT INTO public.platform_outputs(id,content_item_id,render_status,output_status,publish_status,output_filename,error_messages,render_clip_list,airtable_record_id)
  SELECT ('10000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
  '20000000-0000-4000-8000-000000000001','Ready for Render','In Production','Not Ready','out-'||n||'.mp4',
- '{"preserve":"untouched"}','[{"id":"original"}]'::jsonb FROM generate_series(1,3)n;
+ '{"preserve":"untouched"}','[{"id":"original"}]'::jsonb,'rec'||lpad(n::text,14,'0') FROM generate_series(1,3)n;
 DO $$ BEGIN
  IF has_table_privilege('anon','public.studio_render_claims_4403','SELECT') OR
  has_table_privilege('authenticated','public.studio_render_claims_4403','INSERT') OR
+ has_function_privilege('anon','public.studio_4403_render_harvest(uuid,uuid,jsonb,text,jsonb,jsonb,jsonb,text,text)','EXECUTE') OR
  has_function_privilege('anon','public.studio_4403_render_claim(uuid,uuid,jsonb,text,jsonb,text,text,text,text,jsonb)','EXECUTE')
  THEN RAISE EXCEPTION 'unexpected public grant'; END IF;
 END $$;
@@ -73,5 +74,40 @@ BEGIN
  r:=public.studio_4403_render_claim(b,rival,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=b),g,q,'claim');
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'verified released group still blocked'; END IF;
 END $test$;
+DO $harvest$
+DECLARE a uuid:='10000000-0000-4000-8000-000000000003';
+ token uuid:='30000000-0000-4000-8000-000000000003';
+ j text:='job-20261209200000-12345678-2234567890abcdef1234567890abcdef';
+ u text; v text; p jsonb:='{"filename":"out-3.mp4"}'; r jsonb; proof jsonb; reservation jsonb;
+ media jsonb; preview_key text; preview_url text; hash text:=repeat('a',64);
+BEGIN
+ u:='http://127.0.0.1:3333/status/'||j; v:='http://127.0.0.1:3333/out/managed-v1-'||j||'-1234567890abcdef1234567890abcdef.mp4';
+ r:=public.studio_4403_render_claim(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),NULL,p,'attach',j,u,v);
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'attach failed %',r; END IF;
+ proof:=jsonb_build_object('ok',true,'schema','studio.selected-photo-terminal.1','claim_id',token,'job_id',j,'filename',split_part(v,'/',5),'status','completed','artifact',jsonb_build_object('sha256',hash,'size_bytes',5000));
+ reservation:=jsonb_build_object('drive_id','drivefile123456','folder_id','folder123456','filename','out-3.mp4','sha256',hash,'size_bytes',5000);
+ r:=public.studio_4403_render_harvest(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),'reserve',proof,reservation);
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'reserve failed %',r; END IF;
+ r:=public.studio_4403_render_harvest(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),'reserve',proof,reservation||'{"drive_id":"otherdrive123456"}');
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'reservation changed'; END IF;
+ r:=public.studio_4403_render_harvest(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),'reserve',proof,reservation);
+ IF r->'claim'->'artifact_reservation' IS DISTINCT FROM reservation THEN RAISE EXCEPTION 'exact reservation replay failed'; END IF;
+ preview_key:='studio/previews/rec00000000000003/jobs/'||j||'.mp4'; preview_url:='https://media.example/'||preview_key;
+ media:=jsonb_build_object('version',1,'job_id',j,'drive_file_id',reservation->>'drive_id','preview_url',preview_url,
+ 'sha256',hash,'size_bytes',5000,'contract','{}'::jsonb,'encoded','{}'::jsonb,'renderer_terminal_proof',proof,
+ 'r2_preview_proof',jsonb_build_object('schema','studio.r2-render-preview.1','key',preview_key,'sha256',hash,'size_bytes',5000));
+ UPDATE public.platform_outputs SET publish_hold_reason='operator' WHERE id=a;
+ r:=public.studio_4403_render_harvest(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),'finalize',proof,reservation,media,preview_key,preview_url);
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'held output finalized'; END IF;
+ UPDATE public.platform_outputs SET publish_hold_reason=NULL WHERE id=a;
+ r:=public.studio_4403_render_harvest(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),'finalize',proof,reservation,media||'{"sha256":"wrong"}',preview_key,preview_url);
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'bad proof finalized'; END IF;
+ r:=public.studio_4403_render_harvest(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),'finalize',proof,reservation,media,preview_key,preview_url);
+ IF r->>'accepted' IS DISTINCT FROM 'true' OR r->'claim'->>'state' IS DISTINCT FROM 'settled'
+ OR r->'output'->>'output_status' IS DISTINCT FROM 'Ready for Review'
+ OR r->'output'->>'publish_status' IS DISTINCT FROM 'Not Ready'
+ OR r->'output'->'error_messages'->>'preserve' IS DISTINCT FROM 'untouched'
+ THEN RAISE EXCEPTION 'atomic harvest finalization failed %',r; END IF;
+END $harvest$;
 RESET ROLE;
 SELECT '4403_RENDER_CLAIM_CONTRACT_PASS' AS proof;
