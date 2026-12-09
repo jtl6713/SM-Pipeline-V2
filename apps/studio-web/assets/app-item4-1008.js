@@ -18070,7 +18070,7 @@ function timedScriptAssetLabel(asset, index) {
   $("ideaLibraryContinueButton")?.addEventListener("click", async () => {
     if (candidateMediaUiAllowed(activeIdea)) {
       const selected=[...ideaLibrarySelected],prepare=candidatePhotoHandoffRoute(activeIdea,selected);
-      await saveCandidateMediaChange(activeIdea,{candidate_media_selection:selected,expected_media_ids:activeIdea.library_asset_ids||[]},prepare ? "Photos and video configuration saved. Automatic Production queued for Approval Factory." : "Selection saved to Idea. Production mode and lifecycle unchanged.",prepare);
+      await saveCandidateMediaChange(activeIdea,{candidate_media_selection:[...ideaLibrarySelected],expected_media_ids:activeIdea.library_asset_ids||[]},prepare ? "Photos and video configuration saved. Automatic Production queued for Approval Factory." : "Selection saved to Idea. Production mode and lifecycle unchanged.",prepare);
       return;
     }
     if (!activeIdea || ideaLibrarySelected.size < 1) return;
