@@ -154,7 +154,7 @@ export function guardedQualityFactoryHandoffMinute(minute) {
 // Both schedulers use the same bounded, conditional R2 object read. No
 // arbitrary URL, producer mutation or provider publication is authorized.
 export async function readQualityFactoryPreview(media,key,size) {
-  if(!media || !/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\\.mp4$/.test(key)
+  if(!media || !/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
       || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024) return null;
   const head=await media.head(key);
   if(!head || head.size!==size || !head.etag) return null;
