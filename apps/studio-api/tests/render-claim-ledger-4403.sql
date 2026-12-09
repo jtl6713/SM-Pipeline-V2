@@ -38,6 +38,11 @@ BEGIN
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'claim failed %',r; END IF;
  r:=public.studio_4403_render_claim(a,token,snapshot,g,p,'claim');
  IF r->>'replayed' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'exact replay failed'; END IF;
+ UPDATE public.platform_outputs SET publish_hold_reason='operator_hold' WHERE id=a;
+ r:=public.studio_4403_render_claim(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),g,p,'claim');
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'held claim replay admitted'; END IF;
+ UPDATE public.platform_outputs SET publish_hold_reason=NULL WHERE id=a;
+ SELECT to_jsonb(o) INTO snapshot FROM public.platform_outputs o WHERE id=a;
  r:=public.studio_4403_render_claim(a,rival,snapshot,g,p,'claim');
  IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'duplicate output admitted'; END IF;
  r:=public.studio_4403_render_claim(b,rival,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=b),g,q,'claim');
@@ -55,10 +60,12 @@ BEGIN
  IF snapshot->>'render_status' IS DISTINCT FROM 'Rendering' OR snapshot->'error_messages'->>'preserve' IS DISTINCT FROM 'untouched' THEN RAISE EXCEPTION 'unexpected output mutation'; END IF;
  r:=public.studio_4403_render_claim(a,token,snapshot,g,p,'attach',j,u,v);
  IF r->>'replayed' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'attach replay failed'; END IF;
- proof:=jsonb_build_object('claim_id',token,'job_id',j,'filename',split_part(v,'/',5),'status','failed');
+ proof:=jsonb_build_object('ok',true,'schema','studio.selected-photo-terminal.1','claim_id',token,'job_id',j,'filename',split_part(v,'/',5),'status','failed','artifact',NULL);
  r:=public.studio_4403_render_claim(a,token,snapshot,g,p,'settle',j,u,v,proof);
  IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'premature settle allowed'; END IF;
  UPDATE public.platform_outputs SET render_status='Failed' WHERE id=a;
+ r:=public.studio_4403_render_claim(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),g,p,'settle',j,u,v,proof-'schema');
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'unverified terminal schema allowed'; END IF;
  r:=public.studio_4403_render_claim(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),g,p,'settle',j,u,v,proof);
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'terminal settlement failed %',r; END IF;
  r:=public.studio_4403_render_claim(b,rival,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=b),g,q,'claim');

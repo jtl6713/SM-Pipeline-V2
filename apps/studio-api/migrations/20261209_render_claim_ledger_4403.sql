@@ -68,7 +68,7 @@ CREATE FUNCTION public.studio_4403_render_claim(
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s'
 AS $fn$
 DECLARE o public.platform_outputs%ROWTYPE; c public.studio_render_claims_4403%ROWTYPE;
- bag jsonb; proof_state text; source jsonb; k text; actual_group text;
+ bag jsonb; proof_state text; source jsonb; k text;
 BEGIN
  IF p_output_id IS NULL OR p_claim_id IS NULL
  OR p_phase IS NULL OR p_phase NOT IN ('claim','attach','settle')
@@ -89,12 +89,6 @@ BEGIN
    RETURN jsonb_build_object('accepted',false,'reason','claim_identity_conflict'); END IF;
 
  IF p_phase='claim' THEN
-   IF c.claim_id IS NOT NULL THEN
-     IF c.state='claimed' AND c.source_snapshot=source THEN
-       RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'replayed',true);
-     END IF;
-     RETURN jsonb_build_object('accepted',false,'reason','claim_not_launchable');
-   END IF;
    IF coalesce(o.remotion_job_id,'')<>'' OR coalesce(bag->>'Remotion_Status_URL','')<>''
    OR coalesce(o.final_file_url,'')<>'' OR coalesce(o.studio_preview_url,'')<>'' OR coalesce(bag->>'Final_File_ID','')<>''
    OR o.render_status IS NULL OR o.render_status NOT IN ('Ready for Render','Waiting in Render Queue')
@@ -121,6 +115,12 @@ BEGIN
    -- group to its canonical content parent; a claim must not fence another parent.
    IF p_group_key IS NOT NULL AND (o.content_item_id IS NULL OR p_group_key NOT LIKE o.content_item_id::text||'|%') THEN
      RETURN jsonb_build_object('accepted',false,'reason','group_identity_conflict'); END IF;
+   IF c.claim_id IS NOT NULL THEN
+     IF c.state='claimed' AND c.source_snapshot=source THEN
+       RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'replayed',true);
+     END IF;
+     RETURN jsonb_build_object('accepted',false,'reason','claim_not_launchable');
+   END IF;
    INSERT INTO public.studio_render_claims_4403(claim_id,output_id,group_key,source_snapshot,payload)
    VALUES(p_claim_id,p_output_id,p_group_key,source,p_payload) ON CONFLICT DO NOTHING RETURNING * INTO c;
    IF NOT FOUND THEN RETURN jsonb_build_object('accepted',false,'reason','claim_contended'); END IF;
@@ -172,12 +172,15 @@ BEGIN
  -- Do not turn a missing process or elapsed time into a terminal proof.
  proof_state:=p_terminal_proof->>'status';
  IF jsonb_typeof(p_terminal_proof) IS DISTINCT FROM 'object'
+ OR p_terminal_proof->'ok' IS DISTINCT FROM 'true'::jsonb
+ OR p_terminal_proof->>'schema' IS DISTINCT FROM 'studio.selected-photo-terminal.1'
  OR p_terminal_proof->>'claim_id' IS DISTINCT FROM p_claim_id::text
  OR p_terminal_proof->>'job_id' IS DISTINCT FROM c.job_id
  OR p_job_id IS DISTINCT FROM c.job_id OR p_status_url IS DISTINCT FROM c.status_url
  OR p_render_url IS DISTINCT FROM c.render_url
  OR proof_state IS NULL OR proof_state NOT IN ('completed','failed')
  OR p_terminal_proof->>'filename' IS DISTINCT FROM split_part(c.render_url,'/',5)
+ OR (proof_state='failed' AND p_terminal_proof->'artifact' IS DISTINCT FROM 'null'::jsonb)
  THEN RETURN jsonb_build_object('accepted',false,'reason','terminal_proof_invalid'); END IF;
  IF c.state='settled' AND c.terminal_proof=p_terminal_proof THEN
    RETURN jsonb_build_object('accepted',true,'claim',to_jsonb(c),'replayed',true); END IF;
@@ -186,7 +189,10 @@ BEGIN
  OR (proof_state='completed' AND (o.render_status IS DISTINCT FROM 'Rendered'
     OR coalesce(o.final_file_url,'')='' OR coalesce(o.studio_preview_url,'')=''
     OR coalesce(p_terminal_proof->'artifact'->>'sha256','') !~ '^[a-f0-9]{64}$'
-    OR coalesce(p_terminal_proof->'artifact'->>'bytes','') !~ '^[1-9][0-9]*$'))
+    OR CASE WHEN jsonb_typeof(p_terminal_proof->'artifact'->'size_bytes')='number'
+        THEN (p_terminal_proof->'artifact'->>'size_bytes')::numeric NOT BETWEEN 1001 AND 1073741824
+          OR (p_terminal_proof->'artifact'->>'size_bytes')::numeric <> trunc((p_terminal_proof->'artifact'->>'size_bytes')::numeric)
+        ELSE true END))
  OR (proof_state='failed' AND o.render_status IS DISTINCT FROM 'Failed')
  THEN RETURN jsonb_build_object('accepted',false,'reason','canonical_terminal_unverified'); END IF;
  UPDATE public.studio_render_claims_4403 SET state='settled',settled_at=clock_timestamp(),terminal_proof=p_terminal_proof
