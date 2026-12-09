@@ -1079,3 +1079,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-09 UTC — #4378 UI 0.6.1181-idea-route-persistence-4378: preserve Manage route edits on refresh, verify destination save receipt and changed route before selected-photo admission. Require same-commit protected Worker verification before Pages; no approval or publishing bypass.
 
 2026-12-09 UTC — #4378 UI 0.6.1182-idea-route-queue-receipt-4378: allow master content type and platform settings before photo readiness; retain queued, linked and hold guards. Require same-commit protected Worker verification before Pages.
+
+2026-12-09 UTC — #4384 UI 0.6.1183-atomic-photo-save-4384: eligible acquisition picker offers Save & prepare for review; verify exact media and queued receipt, preserve general save-only behavior. Same-commit protected Worker verification required before Pages.
