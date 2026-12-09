@@ -4430,13 +4430,14 @@
     }
   }
 
-  async function commitManagedCandidateSelection(idea, selected) {
+  async function commitManagedCandidateSelection(idea, selected, {prepareOnSave = false, route = null} = {}) {
     const profileId = idea.content_profile_links?.[0];
     if (!profileId || !candidateMediaUiAllowed(idea) || idea.selected_vo_pending?.status === "queued")
       throw new Error("Media selection is not editable now. No selection was saved.");
     const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}`, {
       method: "PATCH", retries: 0,
-      body: JSON.stringify({candidate_media_selection: selected, expected_media_ids: idea.library_asset_ids || [], content_profile_id: profileId}),
+      body: JSON.stringify({candidate_media_selection: selected, expected_media_ids: idea.library_asset_ids || [], content_profile_id: profileId,
+        ...(prepareOnSave ? {candidate_prepare_on_save:true,candidate_production_route:{content_type:route?.content_type||"",platforms:route?.platforms||[],include_voiceover:route?.include_voiceover||""}} : {})}),
     });
     if (result?.candidate_media_only !== true || result.record?.id !== idea.id
         || !sameOrderedIdeaMedia(selected, result.record.library_asset_ids))
@@ -4444,7 +4445,7 @@
     return result.record;
   }
 
-  async function saveManagedIdeaIdentity({ quiet = false, reloadList = true, forceProduction = false } = {}) {
+  async function saveManagedIdeaIdentity({ quiet = false, reloadList = true, forceProduction = false, prepareOnSave = false } = {}) {
     const idea = activeIdea;
     if (!idea?.id || !ideaCanModify(idea)) return idea || null;
     flushIdeaManageInputs();
@@ -4474,7 +4475,7 @@
         // Commit exactly the same scoped request as the picker first. A
         // settings-validation error or slow dashboard refresh must not mask
         // a successful media write or prevent it from reaching the server.
-        merged = await commitManagedCandidateSelection(idea, selection);
+        merged = await commitManagedCandidateSelection(idea, selection, {prepareOnSave:prepareOnSave && !identityDirty && !productionDirty,route:production});
         if (selectedProfileId !== profile || activeIdea?.id !== idea.id)
           throw new Error("Idea changed during save. Reopen Manage to verify.");
         ideaAssignedAssetLoadSequence += 1;
@@ -4505,7 +4506,12 @@
       }
       if (selectedProfileId !== profile || activeIdea?.id !== idea.id)
         throw new Error("Idea changed during save. Reopen Manage to verify.");
-      if (selectionDirty) {
+      // The footer saves any other settings first, then uses exactly the same
+      // canonical selection confirmation as the Save beside the photos.
+      if (prepareOnSave && !merged.selected_vo_pending && candidateMediaUiAllowed(merged) && merged.library_asset_ids?.length) {
+        merged=await commitManagedCandidateSelection(merged,merged.library_asset_ids,{prepareOnSave:true,route:production});
+      }
+      if (selectionDirty || merged.selected_vo_pending?.status==="queued") {
         updateIdeaDrawer(merged);
         refreshIdeaListRow(merged);
       } else {
@@ -4610,7 +4616,7 @@
     try {
       const pickerOpen = Boolean($("ideaLibraryPicker") && !$("ideaLibraryPicker").hidden);
       const selectedIds = [...ideaLibrarySelected];
-      const record = await saveManagedIdeaIdentity({ quiet: false, reloadList: true, forceProduction: true });
+      const record = await saveManagedIdeaIdentity({ quiet: false, reloadList: true, forceProduction: true, prepareOnSave: true });
       if (record) {
         activeIdea = record;
         if (selectedIds.length) {
@@ -4625,7 +4631,7 @@
         }
       }
       const kept = candidateMediaUiAllowed(record) ? (record.library_asset_ids || []).length : ideaLibrarySelected.size;
-      setManageMessage(candidateMediaUiAllowed(record) ? `Changes saved. ${kept} assigned media item${kept === 1 ? "" : "s"}.` : (kept ? `Changes saved. ${kept} media item${kept === 1 ? "" : "s"} still selected.` : "Changes saved."), "success");
+      setManageMessage(record?.selected_vo_pending?.status==="queued" ? `Changes saved. ${kept} assigned photos; Automatic Production queued. Nothing publishes.` : candidateMediaUiAllowed(record) ? `Changes saved. ${kept} assigned media item${kept === 1 ? "" : "s"}.` : (kept ? `Changes saved. ${kept} media item${kept === 1 ? "" : "s"} still selected.` : "Changes saved."), "success");
     } catch (e) {
       setManageMessage(e.message, "error-text");
     } finally {
@@ -18022,7 +18028,7 @@ function timedScriptAssetLabel(asset, index) {
     try {
       let record;
       if (Object.prototype.hasOwnProperty.call(fields, "candidate_media_selection")) {
-        record = await commitManagedCandidateSelection(idea, fields.candidate_media_selection);
+        record = await commitManagedCandidateSelection(idea, fields.candidate_media_selection,{prepareOnSave:true,route:managedIdeaProductionPayload()});
       } else {
         const result=await api(`/api/ideas/${encodeURIComponent(idea.id)}`,{method:"PATCH",body:JSON.stringify({...fields,content_profile_id:profileId}),retries:0});
         if (result?.candidate_media_only!==true || result.record?.id!==idea.id) throw Error("Candidate save not verified; reopen Manage.");
@@ -18034,12 +18040,12 @@ function timedScriptAssetLabel(asset, index) {
         ideaAssignedDraftAssets = [];
       }
       updateIdeaDrawer(record); refreshIdeaListRow(record);
-      setManageMessage(message,"success");
+      setManageMessage(record.selected_vo_pending?.status==="queued" ? `Selection saved. ${record.library_asset_ids.length} assigned photos; Automatic Production queued. Nothing publishes.` : message,"success");
     } catch(error) { if (selectedProfileId===profile && activeIdea?.id===idea.id) setManageMessage(error.message || "Candidate save failed; reopen Manage to verify.","error-text"); }
     finally { candidateMediaBusy=false; syncIdeaLibraryContinue(); if (candidateMediaUiAllowed(activeIdea) && $("watchIdeaPhotosButton")) $("watchIdeaPhotosButton").disabled=activeIdea?.selected_vo_pending?.status === "queued"; }
   }
   $("ideaLibraryContinueButton")?.addEventListener("click", async () => {
-    if (candidateMediaUiAllowed(activeIdea)) { await saveCandidateMediaChange(activeIdea,{candidate_media_selection:[...ideaLibrarySelected],expected_media_ids:activeIdea.library_asset_ids||[]},"Selection saved to Idea. Production mode and lifecycle unchanged."); return; }
+    if (candidateMediaUiAllowed(activeIdea)) { await saveCandidateMediaChange(activeIdea,{candidate_media_selection:[...ideaLibrarySelected],expected_media_ids:activeIdea.library_asset_ids||[]},"Selection saved to Idea. Automatic preparation has not been queued; check media requirements and production settings."); return; }
     if (!activeIdea || ideaLibrarySelected.size < 1) return;
     try {
       const idea = await saveManagedIdeaIdentity({ quiet: true, reloadList: true });
