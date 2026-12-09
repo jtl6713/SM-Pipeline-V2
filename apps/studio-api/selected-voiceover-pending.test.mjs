@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError} from "./selected-voiceover-pending.mjs";
+import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError, selectedVoSaveHandoff} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -233,4 +233,22 @@ test("#4384 unavailable visual screening retries same intent; genuine overlay is
  assert.equal((await runSelectedVoPending({},block.deps)).status,"blocked");
  assert.deepEqual(block.get().preparation_failure,{code:"overlay_review",asset_id:ids[2],position:3});
  assert.equal(block.get().next_attempt_at,null);
+});
+
+
+test("#4384 Save after zero-to-eight newly acquired photos atomically authorizes existing automatic route",async()=>{
+ const exact=[11,12,13,14,15,16,17,18].map(rec);
+ const saved={...idea,fields:{...idea.fields,Studio_Matched_Media_Assets:exact,Required_New_Image_Count:8,Studio_Candidate_Manual_Selection:true}};
+ const cfg={idea:saved,ids:exact,profile:{id:profile,fields:{Active:true,Autonomous_Produce_Enabled:true,Default_Platforms:["Instagram","Facebook","TikTok","YouTube","X"]}},authorization,requiresNewMedia:true,id:intent.id,now:intent.queued_at,validatePhoto:async()=>true};
+ const patch=await selectedVoSaveHandoff(cfg);
+ assert.equal(patch.Production_Content_Type,"Vertical Short Video");
+ assert.deepEqual(patch.Production_Target_Platforms,["Instagram","Facebook","TikTok","YouTube"]);
+ assert.deepEqual(patch[SELECTED_VO_PENDING].selected_ids,exact);
+ assert.equal(patch[SELECTED_VO_PENDING].selection_revision,intent.id);
+ assert.equal(patch[SELECTED_VO_PENDING].status,"queued");
+ const selected=await selectedVoSaveHandoff({...cfg,route:{content_type:"Vertical Short Video",platforms:["YouTube","Instagram"]}});
+ assert.deepEqual(selected.Production_Target_Platforms,["YouTube","Instagram"]);
+ for(const bad of [{ids:exact.slice(0,7)},{requiresNewMedia:false},{idea:{...saved,fields:{...saved.fields,Studio_Production_Mode:"manual"}}},{idea:{...saved,fields:{...saved.fields,Candidate_Status:"On Hold"}}},{idea:{...saved,fields:{...saved.fields,Studio_Selected_VO_Pending:intent}}},{idea:{...saved,fields:{...saved.fields,Production_Content_Type:"Carousel"}}},{route:{include_voiceover:"No"}},{authorization:{...authorization,permissions:{}}},{profile:{...cfg.profile,fields:{Active:true,Autonomous_Produce_Enabled:false}}},{validatePhoto:async id=>id!==exact[2]}]){
+  assert.equal((await selectedVoSaveHandoff({...cfg,...bad}))[SELECTED_VO_PENDING],undefined);
+ }
 });
