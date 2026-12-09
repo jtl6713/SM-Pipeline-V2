@@ -1,0 +1,19 @@
+name: Concurrent render capacity observer CI
+on:
+  pull_request:
+    paths:
+      - 'services/remotion-renderer/render-capacity-observer*'
+      - 'services/remotion-renderer/render-server.js'
+      - '.github/workflows/concurrent-render-capacity-ci.yml'
+permissions:
+  contents: read
+jobs:
+  observer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check services/remotion-renderer/render-server.js
+      - run: node --test services/remotion-renderer/render-capacity-observer.test.js

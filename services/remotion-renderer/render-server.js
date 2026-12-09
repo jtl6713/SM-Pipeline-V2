@@ -99,6 +99,21 @@ app.get('/internal/terminal-proof/:jobId',terminalProofLimiter,(req,res)=>{
     return res.status(proof.status).json(proof.body);
 });
 const admissionFence = createAdmissionFence();
+// #4403: baseline observation only; do not change live admission or existing cap.
+const renderCapacityObserver = require('./render-capacity-observer').createResourceMonitor(PROJECT_DIR);
+void renderCapacityObserver.sample();
+const renderCapacityTimer = setInterval(() => { void renderCapacityObserver.sample(); }, 5000);
+renderCapacityTimer.unref();
+app.get('/internal/render-capacity', (req,res)=>{
+    res.set('Cache-Control','private, no-store');
+    if(!isLocalRendererRequest(req)||!authorizeDrain(req.headers.authorization,process.env.REMOTION_ADMISSION_TOKEN))
+        return res.status(403).json({ok:false,error:'capacity_authorization_unavailable'});
+    const fence = admissionFence.snapshot();
+    const occupied = Math.max(countSlotHoldingRemotionJobs(), fence.activeAcceptedOperations);
+    return res.json({ok:true, mode:'observation_only', active:countSlotHoldingRemotionJobs(),
+        preparing:countPreparingRemotionJobs(), queued:remotionRenderWaiters.length,
+        ...renderCapacityObserver.snapshot({configuredCap:MAX_CONCURRENT_REMOTION_RENDERS,occupied,fenced:fence.admissionClosed})});
+});
 // Controlled cutover can start the new listener closed before it accepts work.
 // The owner value is ephemeral, not a credential; the normal authenticated
 // end route releases the lease. Ordinary boots have no bootstrap owner.
@@ -1869,7 +1884,10 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
                 // claim remains fenced; never turn a journal failure into a
                 // new render or fabricate a provider failure.
                 appendLog(job,'Durable terminal receipt unverified; reconciliation required.');
-            }finally{releaseAdmission();}
+            }finally{
+                renderCapacityObserver.terminal(job.status, Date.now() - Date.parse(job.createdAt));
+                releaseAdmission();
+            }
         });
     });
     handedOff=true;

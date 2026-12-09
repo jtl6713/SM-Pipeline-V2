@@ -1,0 +1,16 @@
+# #4403 concurrent render implementation workspace
+
+## Verified source findings (main 51660e434)
+- Worker `studioRemotionRenderBusy` checks canonical Rendering rows first, returning busy for any row, then checks renderer health. Unavailable health currently falls back to idle. `studioAdmitRenderQueue` tries R5 reconciliation and returns after one confirmed start. Existing fair order and shared-group collapse are valuable and must be retained.
+- R4 Python reads health in `RemotionClient.slot_busy` and currently treats failed health as idle. Ordinary R4 checks then launches before writing its job identity; selected-photo R4 has a separate CAS and authenticated durable renderer claim. Extend rather than replace that protocol.
+- Renderer accepts before localizing media; its in-memory frame-slot holders omit accepted preparing jobs. The drain fence tracks accepted operations including localization. Completion callback already exists, but terminal journal ordering matters.
+- Existing workload governor is local SQLite for resource admission, not Supabase production authority. Preserve its #2670 DB protection, and make claims canonical without duplicating queue selection.
+- Render server subprocess does not set an explicit frame concurrency flag. Benchmark before choosing job/frame combinations. Existing private temp and artifact lifecycle must remain intact.
+
+## This commit
+Authenticated loopback-only read-only capacity endpoint (CPU interval delta, logical processors, free/total RAM and volume space, accepted/active/preparing/queued, bounded process-lifetime timings). Advisory slot and frame budget, conservative provisional thresholds, fail closed on stale telemetry. No public host resource exposure, no extra DB requests, no scheduling or cap changes. Tests and dedicated CI. Host measurement requires a protected deployment and authenticated local probe; results in the issue must distinguish actual host from CI simulation.
+
+## Remaining implementation in this same workstream
+1. Map all launch paths, extend canonical Supabase claim protocol across regular and selected-photo/shared/review/story/FFmpeg work, integrate existing governor; use a fenced attempt token, atomic capacity reservation, heartbeat, terminal CAS and recovery reconciliation. No additional scheduling queue.
+2. Replace Worker binary admission with budgeted fill and one minute fallback; coalesce completion callbacks; preserve fairness and priority. Separate canonical stale label from verified execution claim. Don't release a running PID because an expiry passed. Runner and renderer must enforce the same claim; no fail-open health.
+3. Add protected configurable two/three cap with resource pressure hysteresis, per-job frame/FFmpeg budget and isolated workspaces. Add dashboard, Becky and QA evidence, and QA Test Center cases. Stage baseline and canaries; no production activation or merge claim yet.
