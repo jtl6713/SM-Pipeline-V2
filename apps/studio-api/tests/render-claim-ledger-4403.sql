@@ -8,7 +8,7 @@ CREATE TABLE public.platform_outputs(
  review_status text,publish_status text,production_approved_at timestamptz,published_at timestamptz,
  studio_scheduled_at timestamptz,auto_publish_enabled boolean,platform_post_url text,test_run_id text,
  publish_hold_reason text,do_not_publish boolean,output_filename text,remotion_props jsonb,
- airtable_record_id text,final_file_storage_status text,final_file_url text,studio_preview_url text,render_clip_list jsonb,updated_at timestamptz DEFAULT now());
+ airtable_record_id text,final_file_storage_status text,final_file_url text,studio_preview_url text,render_clip_list jsonb,render_total_frames integer,aspect_ratio text,updated_at timestamptz DEFAULT now());
 GRANT USAGE ON SCHEMA public TO service_role;
 GRANT SELECT,UPDATE ON public.platform_outputs TO service_role;
 \ir ../migrations/20261209_render_claim_ledger_4403.sql
@@ -27,6 +27,10 @@ INSERT INTO public.platform_outputs(id,content_item_id,render_status,output_stat
  SELECT ('10000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
  '20000000-0000-4000-8000-000000000002','Ready for Render','In Production','Not Ready','out-'||n||'.mp4',
  '{}'::jsonb,'rec'||lpad(n::text,14,'0') FROM generate_series(4,7)n;
+INSERT INTO public.platform_outputs(id,content_item_id,render_status,output_status,publish_status,output_filename,error_messages,airtable_record_id,aspect_ratio)
+ VALUES('10000000-0000-4000-8000-000000000008','20000000-0000-4000-8000-000000000001','Ready for Render','In Production','Not Ready','out-8.mp4','{"Composition_ID":"test","preserve":"target"}','rec00000000000008','9:16');
+UPDATE public.platform_outputs SET aspect_ratio='9:16',render_total_frames=300,
+ error_messages=error_messages||'{"Composition_ID":"test"}' WHERE id='10000000-0000-4000-8000-000000000003';
 SET ROLE service_role;
 DO $group_test$
 DECLARE a uuid:='10000000-0000-4000-8000-000000000004'; b uuid:='10000000-0000-4000-8000-000000000005';
@@ -106,7 +110,7 @@ BEGIN
  IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'duplicate output admitted'; END IF;
  r:=public.studio_4403_render_claim(b,rival,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=b),g,q,'claim');
  IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'duplicate group admitted'; END IF;
- r:=public.studio_4403_render_claim(c,third,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=c),NULL,'{"filename":"out-3.mp4"}','claim');
+ r:=public.studio_4403_render_claim(c,third,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=c),'20000000-0000-4000-8000-000000000001|other','{"filename":"out-3.mp4"}','claim');
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'unrelated output blocked'; END IF;
  UPDATE public.platform_outputs SET render_clip_list='[{"id":"changed"}]' WHERE id=a;
  r:=public.studio_4403_render_claim(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),g,p,'attach',j,u,v);
@@ -146,7 +150,7 @@ DECLARE a uuid:='10000000-0000-4000-8000-000000000003';
  media jsonb; preview_key text; preview_url text; hash text:=repeat('a',64);
 BEGIN
  u:='http://127.0.0.1:3333/status/'||j; v:='http://127.0.0.1:3333/out/managed-v1-'||j||'-1234567890abcdef1234567890abcdef.mp4';
- r:=public.studio_4403_render_claim(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),NULL,p,'attach',j,u,v);
+ r:=public.studio_4403_render_claim(a,token,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),'20000000-0000-4000-8000-000000000001|other',p,'attach',j,u,v);
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'attach failed %',r; END IF;
  proof:=jsonb_build_object('ok',true,'schema','studio.selected-photo-terminal.1','claim_id',token,'job_id',j,'filename',split_part(v,'/',5),'status','completed','artifact',jsonb_build_object('sha256',hash,'size_bytes',5000));
  reservation:=jsonb_build_object('drive_id','drivefile123456','folder_id','folder123456','filename','out-3.mp4','sha256',hash,'size_bytes',5000);
@@ -196,5 +200,32 @@ BEGIN
  r:=public.studio_4403_record_render_qa(token,o,c.terminal_proof,receipt||'{"reason":"other"}');
  IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'QA evidence overwritten'; END IF;
 END $qa$;
+DO $share_test$
+DECLARE a uuid:='10000000-0000-4000-8000-000000000003'; b uuid:='10000000-0000-4000-8000-000000000008';
+ src jsonb; dst jsonb; r jsonb; g text:='20000000-0000-4000-8000-000000000001|other';
+BEGIN
+ SELECT to_jsonb(o) INTO src FROM public.platform_outputs o WHERE id=a;
+ SELECT to_jsonb(o) INTO dst FROM public.platform_outputs o WHERE id=b;
+ UPDATE public.platform_outputs SET publish_hold_reason='operator' WHERE id=b;
+ r:=public.studio_4403_share_render(a,b,src,dst,g);
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'stale target share allowed'; END IF;
+ r:=public.studio_4403_share_render(a,b,src,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=b),g);
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'held target share allowed'; END IF;
+ UPDATE public.platform_outputs SET publish_hold_reason=NULL WHERE id=b;
+ SELECT to_jsonb(o) INTO dst FROM public.platform_outputs o WHERE id=b;
+ r:=public.studio_4403_share_render(a,b,src,dst,g||'-wrong');
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'wrong group share allowed'; END IF;
+ r:=public.studio_4403_share_render(a,b,src,dst,g);
+ IF r->>'accepted' IS DISTINCT FROM 'true' OR r->'output'->>'output_status' IS DISTINCT FROM 'Ready for Review'
+ OR r->'output'->>'publish_status' IS DISTINCT FROM 'Not Ready'
+ OR r->'output'->>'final_file_url' IS DISTINCT FROM src->>'final_file_url'
+ OR r->'output'->'error_messages'->>'preserve' IS DISTINCT FROM 'target'
+ OR r->'output'->'error_messages'->'Studio_Shared_Render_Receipt_4403'->'publishing_authorized' IS DISTINCT FROM 'false'::jsonb
+ THEN RAISE EXCEPTION 'shared CAS failed %',r; END IF;
+ IF (SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a) IS DISTINCT FROM src
+ THEN RAISE EXCEPTION 'source mutated'; END IF;
+ r:=public.studio_4403_share_render(a,b,src,dst,g);
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'stale share replay allowed'; END IF;
+END $share_test$;
 RESET ROLE;
 SELECT '4403_RENDER_CLAIM_CONTRACT_PASS' AS proof;

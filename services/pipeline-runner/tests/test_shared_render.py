@@ -639,3 +639,25 @@ def test_4403_durable_shared_source_requires_fresh_receipt_and_matching_target()
         for key in changes:
             del target["fields"][key]
     client.update_record.assert_not_called()
+
+
+def test_4403_durable_share_never_falls_back_on_unverified_atomic_checkpoint(monkeypatch):
+    from unittest.mock import Mock
+    from studio_produce import shared_render
+    from studio_produce import selected_photo_render
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    source = _output(id="recFB", Platform="Facebook", Studio_Output_Type="Reel", **common,
+        Render_Status="Rendered", Remotion_Job_ID="job-exact",
+        Studio_R4_Render_Claim_4403={"state":"settled","job_id":"job-exact"},
+        Final_File_URL="https://example.com/exact.mp4", Studio_Preview_URL="https://example.com/preview.mp4",
+        Studio_Media_Contract_Receipt_JSON='{"version":1}')
+    target = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel", **common)
+    client = Mock()
+    client.get_record.side_effect = lambda _table, ident: source if ident == source["id"] else target
+    monkeypatch.setattr(selected_photo_render,"current_render_identity",lambda *a:None)
+    commit=Mock(return_value=False)
+    monkeypatch.setattr(shared_render,"_commit_durable_shared_render",commit)
+    assert shared_render.propagate_render_result(client,source,[target["id"]]) == []
+    commit.assert_called_once_with(client,source,target)
+    client.update_record.assert_not_called()

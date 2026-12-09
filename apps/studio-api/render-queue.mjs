@@ -113,7 +113,9 @@ function exactRenderJson(value) {
 
 export function sharedRenderPropagateFields(source, field = (row, name) => row?.fields?.[name], target = null) {
   if (!source || !target || !isSharedRenderStrandCandidate(target, field)) return null;
-  if (unsettledOrdinaryRenderClaim(source, field)) return null;
+  // Durable artifacts may only be reused through the canonical two-row CAS.
+  const durable = field(source, "Studio_R4_Render_Claim_4403");
+  if (durable !== undefined && durable !== null && durable !== "") return null;
   if (!isSharedRenderEligible(source, field) || !isSharedRenderEligible(target, field)) return null;
   if (String(field(source, "Render_Status") || "") !== "Rendered") return null;
   const sourceParent = firstLinkedId(field(source, "Content_Item"));

@@ -457,6 +457,37 @@ def propagate_fields_from_source(source: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
+def _commit_durable_shared_render(client, source, target):
+    from render.concurrent_claim import snapshot, _group, _rest, claim_marker
+    from render.media_quality import committed_render_receipt_matches, render_contract
+    try:
+        src, dst = snapshot(source), snapshot(target)
+        group = _group(source)
+        job_id = field_str(source, "Remotion_Job_ID")
+        if (not group or group != _group(target) or render_contract(source) is None
+                or not committed_render_receipt_matches(source, job_id=job_id)):
+            return False
+        result = _rest(client, "rpc/studio_4403_share_render", "POST", {
+            "p_source_id": src["id"], "p_target_id": dst["id"],
+            "p_expected_source": src, "p_expected_target": dst, "p_group_key": group,
+        })
+        actual = result.get("output") if isinstance(result, dict) else None
+        provenance = (actual.get("error_messages") or {}).get("Studio_Shared_Render_Receipt_4403") if isinstance(actual, dict) else None
+        return bool(result.get("accepted") is True and isinstance(actual, dict)
+                    and actual.get("id") == dst["id"] and actual.get("render_status") == "Rendered"
+                    and actual.get("output_status") == "Ready for Review"
+                    and actual.get("publish_status") == dst.get("publish_status")
+                    and actual.get("final_file_url") == src.get("final_file_url")
+                    and actual.get("studio_preview_url") == src.get("studio_preview_url")
+                    and isinstance(provenance, dict) and provenance.get("source_output_id") == src["id"]
+                    and provenance.get("source_claim_id") == claim_marker(source).get("claim_id")
+                    and provenance.get("source_job_id") == job_id
+                    and provenance.get("publishing_authorized") is False)
+    except Exception:
+        # An ambiguous CAS must not fall back to a legacy PATCH.
+        return False
+
+
 def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[str]) -> list[str]:
     if not sibling_ids or scoped_mix_isolated(source):
         return []
@@ -544,6 +575,10 @@ def propagate_render_result(client, source: dict[str, Any], sibling_ids: list[st
                 commit_shared_render(client, canonical, target, identity)
                 updated.append(sibling_id)
                 continue
+        if claim_marker(source) is not None or claim_marker(live_source) is not None:
+            if _commit_durable_shared_render(client, live_source, target):
+                updated.append(sibling_id)
+            continue
         client.update_record(PLATFORM_OUTPUTS_TABLE, sibling_id, fields, typecast=True)
         updated.append(sibling_id)
     return updated

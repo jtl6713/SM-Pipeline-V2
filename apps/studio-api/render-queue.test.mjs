@@ -420,3 +420,10 @@ test("#4403 watchdog cannot stamp or share over unresolved durable render owners
   target.fields.Remotion_Status_URL="https://render.example/status/ambiguous";
   assert.equal(sharedRenderPropagateFields(source,undefined,target),null);
 });
+
+
+test("#4403 settled durable source never takes legacy Worker shared PATCH", () => {
+  const {source,target}=proofRows();
+  source.fields.Studio_R4_Render_Claim_4403={state:"settled",job_id:"job-existing"};
+  assert.equal(sharedRenderPropagateFields(source,undefined,target),null);
+});
