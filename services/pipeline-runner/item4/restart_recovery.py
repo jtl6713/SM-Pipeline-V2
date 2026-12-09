@@ -43,14 +43,32 @@ def _instant(s):
 
 
 def recoverable_claim(record_id, transfer_id, stamp):
-    r = receipt(record_id)
-    if not r or r["transfer_id"] != transfer_id:
+    # Read the journal and the current transfer fence in one SQLite snapshot.
+    # A long-lived runner PID alone does not prove that its expired crop
+    # attempt is still executing. An unreserved attempt cannot have uploaded
+    # bytes: reserved_upload must first commit a provider identity under the
+    # exact live token. Never reclaim an unknown/reserved attempt by age.
+    with governor._connect() as db:
+        db.row_factory = __import__("sqlite3").Row
+        r = db.execute("""SELECT a.*,
+            EXISTS(SELECT 1 FROM resource_leases l WHERE l.scope='transfer'
+              AND l.lease_key=a.record_id AND l.lease_until>?) AS active_transfer
+            FROM smv1_crop_attempts a WHERE a.record_id=?""",
+            (time.time(),record_id)).fetchone()
+    if not r or r["transfer_id"] != transfer_id or r["active_transfer"]:
         return False
     try:
-        exact = _instant(r["claim_at"]) == _instant(stamp)
-    except (TypeError, ValueError):
+        claimed = _instant(r["claim_at"])
+        exact = claimed == _instant(stamp)
+        age_seconds = time.time() - claimed.timestamp()
+    except (TypeError, ValueError, OverflowError):
         return False
-    return exact and (r["settled_at"] is not None or governor._process_definitely_exited(r["owner_pid"])) and not governor.resource_active("transfer",record_id)
+    if not exact:
+        return False
+    if r["settled_at"] is not None or governor._process_definitely_exited(r["owner_pid"]):
+        return True
+    return age_seconds >= 45*60 and all(r[k] is None for k in
+        ("drive_id","media_id","digest","size","folder","filename"))
 
 
 def mark_settled(record_id):
@@ -124,8 +142,11 @@ def reserved_upload(drive, record_id, transfer_id, folder, filename, content, *,
         with governor._connect() as db:
             governor._transaction(db)
             changed = db.execute("""UPDATE smv1_crop_attempts SET drive_id=?,media_id=?,digest=?,size=?,folder=?,filename=?
-                WHERE record_id=? AND transfer_id=? AND owner_pid=? AND claim_at=? AND drive_id IS NULL""",
-                (file_id,media_id,digest,len(content),folder,filename,record_id,transfer_id,os.getpid(),r["claim_at"])).rowcount
+                WHERE record_id=? AND transfer_id=? AND owner_pid=? AND claim_at=? AND drive_id IS NULL
+                  AND lease_token=? AND EXISTS(SELECT 1 FROM resource_leases
+                    WHERE scope='transfer' AND lease_key=? AND token=? AND owner_pid=? AND lease_until>?)""",
+                (file_id,media_id,digest,len(content),folder,filename,record_id,transfer_id,os.getpid(),r["claim_at"],
+                 r["lease_token"],record_id,r["lease_token"],os.getpid(),time.time())).rowcount
             db.commit()
         if changed != 1:
             raise RuntimeError("crop upload reservation changed")
