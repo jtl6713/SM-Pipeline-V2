@@ -76,9 +76,10 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
  * Supabase-only candidate mutation. Compare-and-set the exact canonical row
  * revision; never create a row or change typed mode, Idea lifecycle status,
  * request links, content, leases, jobs, approvals or publication. Explicit
- * selection retires the legacy acquisition wait, without admitting production.
+ * selection retires the legacy acquisition wait. An explicit, verified completed-photo
+ * save can atomically authorize a durable queue intent, never heavy-work admission.
  */
-export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset}, deps = {}) {
+export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset, prepareSelection}, deps = {}) {
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
   const openRequests = deps.openRequests || listSupabaseOpenProductionRequestsForIdea;
@@ -118,8 +119,12 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
     await validateAsset(id, fields, profileId, uploaded);
   }
   const patch = candidateMediaPatch(fields, selectedIds, {uploaded});
-  const payload = {...row.payload, ...patch};
   const next = candidateMediaIds({...fields, ...patch});
+  // Explicit completed-photo Save may authorize the existing selected-VO queue.
+  // Media, effective route and intent share one canonical compare-and-set.
+  // Upload/listening/manual curation never acquire this authority implicitly.
+  const preparation = !uploaded && prepareSelection ? await prepareSelection({...record,fields:{...fields,...patch}},next) : null;
+  const payload = {...row.payload, ...patch, ...(preparation?.fields || {})};
   if (JSON.stringify(row.payload) === JSON.stringify(payload)) return record;
   const saved = await rest(env, scope + "&updated_at=eq." + encodeURIComponent(row.updated_at) + "&select=" + select, {
     method: "PATCH", body: {payload, updated_at: new Date().toISOString()}, headers: {Prefer: "return=representation"},
@@ -128,6 +133,7 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
     throw fail(409, "Idea changed before the save was confirmed; reload before retrying");
   const result = airtableShapedIdeaFromSupabase(saved[0]);
   const actual = candidateMediaIds(result.fields);
+  if (preparation && !preparation.verify(result)) throw fail(409, "Completed-photo handoff receipt did not match; reopen Manage before retrying");
   if (actual.length !== next.length || next.some((id,index) => actual[index] !== id) ||
       saved[0].status !== row.status || saved[0].production_mode !== row.production_mode || saved[0].production_source !== row.production_source ||
       result.fields.Studio_Photo_Wait_Status !== (patch.Studio_Photo_Wait_Status ?? fields.Studio_Photo_Wait_Status) ||
