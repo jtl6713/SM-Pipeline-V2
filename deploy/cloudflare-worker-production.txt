@@ -2226,3 +2226,5 @@ Deploy #4273 Story stale-admission detection and exact market QA verification.
 2026-12-08 UTC — #4363 Worker 0.10.1207-idea-mixed-media-4363: deploy merged 6313af5 with all 30 PR checks passed; canonical assigned photo/clip counts and existing selection safeguards. No publishing, scheduling or lifecycle changes.
 
 2026-12-09 UTC — Worker 0.10.1208-verified-library-media: canonical exact linked request and ready photo manifest/plan receipt for Ideas media collection; read only. Preserve all lifecycle and publishing controls.
+
+2026-12-09 UTC — Worker 0.10.1209-past-due-pd5-harden: Past Due PD5 shapes — IG Story FINISHED+Fatal media_publish rebook +24h (11148 duration); unwrap FB render_clip_list {clips} for FB0 preflight (10066); TT Video Drive publish→CDN preview arm (11489/10977); FB Pending Finalize arm for FB3 (10847); catalog + light heal. No Graph invent.
