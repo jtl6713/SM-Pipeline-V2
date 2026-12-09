@@ -1,4 +1,4 @@
-name: Exact #3094 YouTube seed recovery resume (no publish)
+name: "Exact 3094 YouTube seed recovery resume (no publish)"
 on:
   push:
     branches: [main]
@@ -49,7 +49,67 @@ jobs:
           if (-not $line) { throw "runner_auth_unavailable" }
           $secret = ([string]$line -split "=",2)[1].Trim().Trim('"', "'")
           if (-not $secret) { throw "runner_auth_empty" }
-          foreach ($record in @("recmUR0lU9XleGpVr","recaXpL3eQKuzcpqh")) {
+          # Recheck the exact unresolved release scope immediately before admission.
+          # Read canonical Supabase directly with the existing server credential;
+          # no credential, metadata, or response body is printed.
+          $settings = @{}
+          Get-Content $p | ForEach-Object {
+            if ($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)
+            $body = @{ production_request_record_id=$record; resume=$true } | ConvertTo-Json -Compress
+            $reply = Invoke-RestMethod -Uri "http://127.0.0.1:3350/jobs/studio-produce/resume" -Method POST -Headers @{"X-Pipeline-Secret"=$secret} -Body $body -ContentType "application/json" -TimeoutSec 45
+            if ($reply.ok -ne $true -or $reply.production_request_record_id -ne $record -or $reply.accepted -ne $true) { throw "exact_resume_not_accepted" }
+            Write-Output ("exact_3094_youtube_resume_accepted=true request=" + $record + " already_running=" + $reply.already_running + " step=" + $reply.job.step)
+          }
+          PS1
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          Path('/tmp/one-3094-youtube-command.json').write_text(json.dumps({
+              'command':Path('/tmp/one-3094-youtube.ps1').read_text(), 'confirm':True
+          }))
+          PY
+          code=$(curl -sS --max-time 25 -o /tmp/3094-youtube-start.json -w '%{http_code}' \
+            -X POST 'https://ops.chicagoshining.com/api/shell' \
+            -H "Authorization: Bearer $OPS_RUN_TOKEN" -H 'Content-Type: application/json' \
+            --data-binary @/tmp/one-3094-youtube-command.json || true)
+          [ "$code" = 200 ] || [ "$code" = 202 ]
+          job=$(jq -er '.job.id // .jobId' /tmp/3094-youtube-start.json)
+          for i in $(seq 1 80); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_RUN_TOKEN" \
+              "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/3094-youtube-result.json
+            status=$(jq -r '.job.status // empty' /tmp/3094-youtube-result.json)
+            if [ "$status" = ok ]; then
+              jq -r '.job.log // ""' /tmp/3094-youtube-result.json > /tmp/3094-youtube-safe-readback.log
+              for rid in recmUR0lU9XleGpVr recaXpL3eQKuzcpqh; do
+                grep -E "exact_3094_youtube_(resume_accepted|scope_changed)=true request=$rid" /tmp/3094-youtube-safe-readback.log
+              done
+              exit 0
+            fi
+            if [ "$status" = failed ]; then
+              echo "exact_3094-youtube_resume=FAILED"
+              exit 1
+            fi
+            sleep 3
+          done
+          echo "exact_3094-youtube_resume=NOT_VERIFIED"
+          exit 1
+) {
+              $settings[$Matches[1]] = $Matches[2].Trim().Trim('"', "'")
+            }
+          }
+          if (-not $settings["SUPABASE_URL"] -or -not $settings["SUPABASE_SERVICE_ROLE_KEY"]) { throw "canonical_read_unavailable" }
+          $base = $settings["SUPABASE_URL"].TrimEnd('/')
+          $key = $settings["SUPABASE_SERVICE_ROLE_KEY"]
+          $expected = [ordered]@{"recmUR0lU9XleGpVr"="spj-ba9deb959f23";"recaXpL3eQKuzcpqh"="spj-1f1689873c19"}
+          foreach ($record in $expected.Keys) {
+            $uri = "$base/rest/v1/production_requests?airtable_record_id=eq.$record&select=airtable_record_id,request_status,production_job&limit=2"
+            $rows = @(Invoke-RestMethod -Uri $uri -Headers @{apikey=$key;Authorization="Bearer $key"} -TimeoutSec 20)
+            if ($rows.Count -ne 1 -or $rows[0].airtable_record_id -ne $record) { throw "exact_request_unverified" }
+            $prior = $rows[0].production_job
+            if ($rows[0].request_status -ne "Promoted" -or $prior.job_id -ne $expected[$record] -or $prior.step -ne "escalated" -or $prior.error -ne "Outputs are stamped but none are eligible for R3/R4/letter" -or $prior.paused -or $prior.heal.youtube_seed_recovery_4386_at) {
+              Write-Output ("exact_3094_youtube_scope_changed=true request=" + $record)
+              continue
+            }
             $body = @{ production_request_record_id=$record; resume=$true } | ConvertTo-Json -Compress
             $reply = Invoke-RestMethod -Uri "http://127.0.0.1:3350/jobs/studio-produce/resume" -Method POST -Headers @{"X-Pipeline-Secret"=$secret} -Body $body -ContentType "application/json" -TimeoutSec 45
             if ($reply.ok -ne $true -or $reply.production_request_record_id -ne $record -or $reply.accepted -ne $true) { throw "exact_resume_not_accepted" }
