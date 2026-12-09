@@ -26,6 +26,43 @@ export function buildSelectedVoIntent({idea, authorization, ids, profileId, id, 
     actor_id:actor(authorization),organization_id:org(authorization),actor_email:email(authorization),
     selected_ids:exact, ...(orderedSelection ? {selection_revision:id} : {}), queued_at:now,attempts:0,reason:"awaiting_capacity"};
 }
+// Manage's explicit photo Save is an intake confirmation, not publication approval.
+export async function selectedVoSaveHandoff({idea,ids,profile,authorization,route={},requiresNewMedia=false,validatePhoto,id,now}) {
+  const fields=idea.fields, p=profile?.fields||{};
+  const type=String(route.content_type||fields.Production_Content_Type||"").trim();
+  const platforms=route.platforms?.length ? route.platforms : fields.Production_Target_Platforms;
+  const vo=String(route.include_voiceover||fields.Production_Include_Voiceover||"").trim();
+  const routeFields={};
+  if (route.content_type) routeFields.Production_Content_Type=type;
+  if (route.platforms?.length) routeFields.Production_Target_Platforms=route.platforms;
+  if (route.include_voiceover) routeFields.Production_Include_Voiceover=vo;
+  const required=Number(fields.Required_New_Image_Count||fields.Production_Video_Clip_Count||0);
+  // Blank legacy acquisition briefs were displayed as automatic despite having
+  // no typed mode or saved route. Only that explicit new-photo acquisition
+  // contract gets the narrated-short default; never convert a saved format.
+  const legacyDefault=!type && requiresNewMedia && fields.Studio_Production_Mode!=="manual";
+  if (!selectedVoCandidate(fields) || fields.Candidate_Status!=="Generated" ||
+      fields.Studio_Selected_VO_Pending || fields.Studio_Selected_VO_Receipt ||
+      p.Active!==true || p.Autonomous_Produce_Enabled!==true || profile.id!==fields.Content_Profile?.[0] ||
+      !authorization?.authorized || !authorization.permissions?.ideas_promote || !authorization.permissions?.production_configure ||
+      (!legacyDefault && type!=="Vertical Short Video") || vo==="No" ||
+      !Number.isInteger(required) || required<2 || required>10 || ids.length<required || ids.length>10)
+    return routeFields;
+  const standard=["Instagram","Facebook","TikTok","YouTube"];
+  const explicit=Array.isArray(platforms)&&platforms.length>0;
+  const inherited=(Array.isArray(p.Default_Platforms)?p.Default_Platforms:[]).filter(v=>standard.includes(v));
+  const target=explicit?platforms:inherited.length?inherited:standard;
+  if (target.some(v=>!standard.includes(v)) || new Set(target).size!==target.length)
+    return routeFields;
+  // Revalidate retained associations as well as new selections. An unknown
+  // media kind cannot be silently treated as a photo.
+  for (const assetId of ids) if (!(await validatePhoto(assetId,fields))) return routeFields;
+  const next={...fields,...routeFields,Production_Content_Type:"Vertical Short Video",
+    Production_Target_Platforms:target,Production_Include_Voiceover:"Yes"};
+  const intent=buildSelectedVoIntent({idea:{...idea,fields:next},authorization,ids,profileId:profile.id,id,now});
+  return {...routeFields,Production_Content_Type:next.Production_Content_Type,
+    Production_Target_Platforms:target,Production_Include_Voiceover:"Yes",[SELECTED_VO_PENDING]:intent};
+}
 // Receipts are subordinate to the existing pending intent, never a queue or
 // a partial Production manifest. Compare JSON semantically (jsonb key order).
 function canonicalJson(value) {
