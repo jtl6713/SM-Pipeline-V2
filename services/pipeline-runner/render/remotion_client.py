@@ -13,6 +13,38 @@ class SelectedPhotoRecoveryBlocked(RuntimeError):
     pass
 
 
+def available_slots_from_health(health: dict[str, Any]) -> int:
+    """Strict shared admission observation; never grants launch authority."""
+    try:
+        if not isinstance(health, dict) or health.get("ok") is not True:
+            return 0
+        fence = health.get("admissionFence") or {}
+        if not isinstance(fence, dict) or fence.get("admissionClosed") is True:
+            return 0
+        trial = health.get("remotionExecutionCapacity")
+        if trial is not None and (not isinstance(trial, dict) or trial.get("enabled") is not False):
+            if not isinstance(trial, dict) or trial.get("enabled") is not True or trial.get("version") != 1:
+                return 0
+            cap, reserved, available = (trial.get(k) for k in ("configured", "reserved", "available"))
+            if any(type(v) is not int for v in (cap, reserved, available)):
+                return 0
+            if not (1 <= cap <= 3 and reserved >= 0 and 0 <= available <= max(0, cap-reserved)):
+                return 0
+            return available
+        # Legacy renderer does not provide end-to-end execution capacity.
+        # Keep its old maximum at one; preparing jobs are also occupied.
+        counts = [health.get(k, 0) for k in ("remotionActiveRenders", "remotionInFlightJobs", "remotionPreparingJobs", "remotionQueuedRenders")]
+        if any(type(v) is not int or v < 0 for v in counts) or "remotionActiveRenders" not in health:
+            return 0
+        active, in_flight, preparing, queued = counts
+        accepted = fence.get("activeAcceptedOperations", 0)
+        if type(accepted) is not int or accepted < 0:
+            return 0
+        return max(0, 1-max(active,in_flight,preparing,queued,accepted))
+    except Exception:
+        return 0
+
+
 class RemotionClient:
     def __init__(self, base_url: str) -> None:
         self._base_url = base_url.rstrip("/")
@@ -26,32 +58,7 @@ class RemotionClient:
 
     def available_slots(self) -> int:
         try:
-            health = self.get_health()
-            if not isinstance(health, dict) or health.get("ok") is not True:
-                return 0
-            fence = health.get("admissionFence") or {}
-            if fence.get("admissionClosed") is True:
-                return 0
-            trial = health.get("remotionExecutionCapacity")
-            if trial is not None and (not isinstance(trial, dict) or trial.get("enabled") is not False):
-                if not isinstance(trial, dict) or trial.get("enabled") is not True or trial.get("version") != 1:
-                    return 0
-                cap, reserved, available = (trial.get(k) for k in ("configured", "reserved", "available"))
-                if any(type(v) is not int for v in (cap, reserved, available)):
-                    return 0
-                if not (1 <= cap <= 3 and reserved >= 0 and 0 <= available <= max(0, cap-reserved)):
-                    return 0
-                return available
-            # Legacy renderer does not provide end-to-end execution capacity.
-            # Keep its old maximum at one; preparing jobs are also occupied.
-            counts = [health.get(k, 0) for k in ("remotionActiveRenders", "remotionInFlightJobs", "remotionPreparingJobs", "remotionQueuedRenders")]
-            if any(type(v) is not int or v < 0 for v in counts) or "remotionActiveRenders" not in health:
-                return 0
-            active, in_flight, preparing, queued = counts
-            accepted = fence.get("activeAcceptedOperations", 0)
-            if type(accepted) is not int or accepted < 0:
-                return 0
-            return max(0, 1-max(active,in_flight,preparing,queued,accepted))
+            return available_slots_from_health(self.get_health())
         except Exception:
             return 0
 

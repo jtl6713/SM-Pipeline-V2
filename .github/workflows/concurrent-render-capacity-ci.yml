@@ -20,6 +20,11 @@ on:
       - 'services/pipeline-runner/tests/test_concurrent_harvest.py'
       - 'services/pipeline-runner/tests/test_concurrent_claim.py'
       - 'services/pipeline-runner/r4/processor.py'
+      - 'services/pipeline-runner/rendering_review/isolated_launch.py'
+      - 'services/pipeline-runner/tests/test_rendering_review_isolated_launch.py'
+      - 'services/ops-dashboard/render-capacity-status-4403*'
+      - 'services/ops-dashboard/server.js'
+      - 'services/ops-dashboard/public/index.html'
       - 'services/pipeline-runner/supabase_reads.py'
       - 'services/pipeline-runner/studio_produce/shared_render.py'
       - '.github/workflows/concurrent-render-capacity-ci.yml'
@@ -48,3 +53,6 @@ jobs:
         working-directory: services/pipeline-runner
       - run: python -m unittest discover -s tests -p test_concurrent_harvest.py
         working-directory: services/pipeline-runner
+      - run: python -m unittest discover -s tests -p test_rendering_review_isolated_launch.py
+        working-directory: services/pipeline-runner
+      - run: node --check services/ops-dashboard/server.js && node --test services/ops-dashboard/render-capacity-status-4403.test.js

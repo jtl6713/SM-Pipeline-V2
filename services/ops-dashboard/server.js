@@ -7,6 +7,8 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { randomUUID } = require('crypto');
+const {createSnapshot,readLocalRendererHealth}=require('./render-capacity-status-4403');
+const renderCapacitySnapshot=createSnapshot({readHealth:readLocalRendererHealth});
 
 const ROOT = __dirname;
 const CATALOG_PATH = path.join(ROOT, 'catalog.json');
@@ -36,7 +38,7 @@ const TOKEN = String(process.env.DASHBOARD_TOKEN || '').trim();
 const PIPELINE_ROOT = process.env.PIPELINE_ROOT || 'D:\\Content Creation\\ChicagoShining Pipeline';
 const REPO_ROOT = process.env.REPO_ROOT || path.resolve(ROOT, '..', '..');
 const ACTION_PS1 = path.join(REPO_ROOT, 'deploy', 'local-services', 'Invoke-OpsDashboardAction.ps1');
-const OPS_DASHBOARD_VERSION = '2026-10-10-ops-start-port-clear';
+const OPS_DASHBOARD_VERSION = '2026-12-09-render-capacity-observation-4403';
 const SHELL_MAX_CHARS = 8000;
 const SHELL_TIMEOUT_MS = 5 * 60 * 1000;
 const SHELL_BLOCKED = [
@@ -571,6 +573,7 @@ const server = http.createServer(async (req, res) => {
         hostname: os.hostname(),
         activeJobId,
         rows,
+        renderCapacity: await renderCapacitySnapshot(serviceRuntimeRoot(servicesById.get('remotion-renderer'))).catch(()=>null),
       });
       return;
     }

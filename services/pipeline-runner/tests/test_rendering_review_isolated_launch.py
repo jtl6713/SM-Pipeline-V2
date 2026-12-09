@@ -70,7 +70,7 @@ class Renderer:
     def get_health(self):
         if self.health_fail:
             raise RuntimeError("Remotion offline")
-        return {"remotionActiveRenders":0,"remotionMaxConcurrent":1}
+        return {"ok":True,"remotionActiveRenders":0,"remotionMaxConcurrent":1}
 
     def post_render(self,payload):
         self.posts+=1
@@ -139,6 +139,29 @@ class LaunchTests(unittest.TestCase):
             self.launch(args,ops,renderer)
         self.assertEqual(renderer.posts,0)
         self.assertIsNone(ops.reserved)
+
+    def test_trial_pressure_and_preparing_work_defer_before_intent(self):
+        for health in [
+            {"ok":True,"remotionActiveRenders":0,"remotionPreparingJobs":1},
+            {"ok":True,"remotionActiveRenders":0,"remotionExecutionCapacity":
+                {"enabled":True,"version":1,"configured":3,"reserved":1,"available":0}},
+            {"ok":True,"remotionActiveRenders":0,"remotionExecutionCapacity":
+                {"enabled":True,"version":1,"configured":3,"reserved":1,"available":3}},
+        ]:
+            args,ops,renderer=self.prep()
+            renderer.get_health=lambda:health
+            with self.assertRaisesRegex(ReviewLaunchUnverified,"slot_not_available"):
+                self.launch(args,ops,renderer)
+            self.assertIsNone(ops.reserved)
+            self.assertEqual(renderer.posts,0)
+
+    def test_valid_trial_slot_still_requires_durable_review_intent(self):
+        args,ops,renderer=self.prep()
+        renderer.get_health=lambda:{"ok":True,"remotionExecutionCapacity":
+            {"enabled":True,"version":1,"configured":3,"reserved":1,"available":1}}
+        self.assertTrue(self.launch(args,ops,renderer)["ok"])
+        self.assertEqual(ops.reservations,1)
+        self.assertEqual(renderer.posts,1)
 
     def test_remotion_timeout_never_causes_second_post(self):
         args,ops,renderer=self.prep()

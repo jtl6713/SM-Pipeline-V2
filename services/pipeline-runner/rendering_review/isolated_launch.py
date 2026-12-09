@@ -12,6 +12,7 @@ import json
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from render.remotion_client import available_slots_from_health
 from rendering_review.isolated_render import (
     IsolatedRenderDenied, compile_isolated_render_payload,
 )
@@ -102,15 +103,16 @@ def launch_review_render_once(
     before = operations.read_authority(job["job_id"])
     _verify_current_authority(before, job)
 
-    # RemotionClient.slot_busy() intentionally returns false on health error,
-    # which is not safe enough for this pilot. Require a real health response.
+    # All Remotion paths use the same physical slot contract, including
+    # preparing reservations and pressure. Review retains its separate
+    # durable intent/hold authority; capacity alone cannot authorize launch.
     try:
         health = renderer.get_health()
-        active = int(health.get("remotionActiveRenders"))
-        capacity = int(health.get("remotionMaxConcurrent"))
     except Exception as exc:
         raise ReviewLaunchUnverified("remotion_capacity_unverified") from exc
-    if capacity < 1 or active < 0 or active >= capacity:
+    if not isinstance(health, dict) or health.get("ok") is not True:
+        _fail("remotion_capacity_unverified")
+    if available_slots_from_health(health) < 1:
         _fail("remotion_slot_not_available")
 
     # Durable, exact, atomic reservation before the irreversible /render POST.
