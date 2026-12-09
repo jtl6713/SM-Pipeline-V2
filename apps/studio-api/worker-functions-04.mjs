@@ -1,4 +1,4 @@
-import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl } from "./ready-production-delivery.mjs";
+import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl, preparedLibraryDraftPriority } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
@@ -14351,8 +14351,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
 
 async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   if (!env?.STUDIO_MEDIA) throw new HttpError(503, "Ready-to-produce durable queue storage is unavailable");
-  // P0 #907: bounded run-level trace, independent of authorization and Airtable.
-  // The Worker itself owns its R2 binding; no new token, service or auth bypass.
+  // #907: bounded run trace on the existing Worker R2 binding.
   const startedAt = new Date().toISOString();
   let stage = "authorization";
   const recordRun = async (status, detail = {}) => {
@@ -14391,8 +14390,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     }
   }
   stage = "list";
-  // Rotate the bounded R2 scan across minutes. Otherwise only the first 500
-  // lexicographic job keys are considered forever as the backlog grows.
+  // Rotate the bounded R2 scan to avoid starving later keys.
   const scanKey = "studio/state/ready-production/v1/scan-cursor.json";
   let scanCursor = null;
   try {
@@ -14421,25 +14419,18 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
   } catch (error) {
     console.warn("Ready-production scan cursor write failed", String(error?.message || error).slice(0, 140));
   }
-  // A newly discovered photo-ready Idea must enter selection in THIS minute,
-  // even when its R2 job key belongs to another segment. Claims remain
-  // idempotent and still recheck Airtable holds, assets and duplicate requests.
+  // Include newly discovered jobs across scan segments; claim guards remain.
   const seenJobs = new Set(jobs.map((job) => job.idea_id));
   for (const entry of enqueued) {
     if (!entry.job || seenJobs.has(entry.idea_id)) continue;
     jobs.push(entry.job);
     seenJobs.add(entry.idea_id);
   }
-  // Backfill at most eight NEW reciprocal, photo-wait-off drafts per minute.
-  // Already indexed jobs cost no Airtable per-Idea read, so this remains
-  // low-burn under the hourly refill's large existing backlog.
+  // Backfill at most eight new reciprocal drafts per minute.
   stage = "draft_backfill";
   const known = new Map(jobs.map((job) => [job.idea_id, job]));
   let backfilled = 0;
-  // #2574: these are OPTIONAL backfill queries. The authoritative
-  // ready-production Idea discovery and R2 queue above may already contain
-  // actionable jobs; a failed legacy-shaped Supabase Draft lookup must not
-  // abort the entire dispatch before the claim stage.
+  // #2574: optional draft read failures cannot abort existing R2 claims.
   const draftDiscovered = await Promise.allSettled([
     discoverReadyVibeProductionDrafts(env, { limit: options.vibeDiscoveryLimit || 25 }),
     discoverAssetReadyProductionDrafts(env, { limit: options.draftDiscoveryLimit || 120 }),
@@ -14456,6 +14447,8 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     return [];
   });
   const scannedDrafts = new Set();
+  const priorityLibraryIdeaIds = [];
+  let exactLibraryReads = 0;
   const existingDrafts = [...recentVibes, ...ordinaryDrafts].filter((draft) => {
     if (!draft?.id || scannedDrafts.has(draft.id)) return false;
     scannedDrafts.add(draft.id);
@@ -14466,14 +14459,17 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     const ideaId = firstLinkedRecordId(f(draft, "Idea_Candidate"));
     if (!ideaId || !/^rec[A-Za-z0-9]{14}$/.test(ideaId)) continue;
     const verifiedVibeDraft = readyProductionVerifiedVibeDraft(draft);
-    // The rotating 500-job R2 page may omit this newly verified upload.
-    // Read only the exact known Idea key so the old retry lease cannot hide it.
-    const prior = known.get(ideaId) || (verifiedVibeDraft
+    const preparedLibrary = preparedLibraryDraftPriority(draft, ideaId, Date.now()) && exactLibraryReads < 8;
+    if (preparedLibrary) exactLibraryReads++;
+    // Bounded exact lookups supplement the rotating R2 page.
+    const prior = known.get(ideaId) || ((verifiedVibeDraft || preparedLibrary)
       ? await readyProductionRead(env.STUDIO_MEDIA, ideaId).catch(() => null) : null);
-    if (verifiedVibeDraft && prior && !known.has(ideaId)) {
+    if ((verifiedVibeDraft || preparedLibrary) && prior && !known.has(ideaId)) {
       jobs.push(prior);
       known.set(ideaId, prior);
     }
+    // Ranking only; all admission and owner fences still apply.
+    if (preparedLibrary && prior && (!prior.production_request_id || prior.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);
     // After the full-request bridge preflight fix, release only its obsolete
     // status-snapshot error. Source authority, exact request/Idea identity,
     // revision hold and human approval are revalidated on every real claim.
@@ -14506,6 +14502,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
         jobs.push(result.job);
       }
       known.set(ideaId, result.job);
+      if (preparedLibrary && result.job && (!result.job.production_request_id || result.job.production_request_id===draft.id)) priorityLibraryIdeaIds.push(ideaId);
     } catch (error) {
       console.warn("Ready-to-produce reciprocal draft backfill failed", draft.id, String(error?.message || error).slice(0, 160));
     }
@@ -14535,6 +14532,7 @@ async function studioReadyProductionCronResume(env, ctx = null, options = {}) {
     maxConcurrency: options.maxConcurrency || READY_PRODUCTION_MAX_CONCURRENCY,
     maxPerProfile: 1,
     priorityIdeaIds: [...new Set([...priorityVibeIdeaIds, ...overdueReadyIds])],
+    preparedLibraryIdeaIds: [...new Set(priorityLibraryIdeaIds)],
   });
   stage = "claim";
   const claims = [];
