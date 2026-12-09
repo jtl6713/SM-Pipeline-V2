@@ -254,7 +254,7 @@ def reservation_only_render_candidate(output: dict[str, Any]) -> bool:
             or any(field_str(output, name) for name in (
                 "Test_Run_ID", "Remotion_Job_ID", "Remotion_Status_URL", "Final_File_URL",
                 "Studio_Preview_URL", "Final_File_ID", "Publish_Asset_URL", "Production_Approved_At",
-                "Studio_Scheduled_At", "YouTube_Scheduled_Publish_At", "Published_At",
+                "Studio_Scheduled_At", "Published_At",
                 "Platform_Post_ID", "Platform_Media_ID", "Platform_Post_URL", "Publish_Started_At",
                 "Last_Publish_Attempt_At", "Studio_Publish_Dispatch_At", "Publish_Locked_At",
                 "Studio_Render_Review_Hold_ID", "Studio_Render_Review_Hold_Owner",
@@ -265,6 +265,27 @@ def reservation_only_render_candidate(output: dict[str, Any]) -> bool:
                 "Publish_Attempt_Count", "Studio_Publish_Dispatch_Count"))):
         return False
     scheduled = field_str(output, "Scheduled_Post_Date")
+    youtube_mirror = field_str(output, "YouTube_Scheduled_Publish_At")
+    # The atomic Platform Output seed reservation mirrors the requested slot
+    # into both YouTube clocks before approval. It must remain immutable, but
+    # it does not prohibit rendering the never-launched, unapproved media.
+    # Never accept a standalone, mismatched, expired or non-Short mirror.
+    if youtube_mirror:
+        if (field_str(output, "Platform") != "YouTube"
+                or (field_str(output, "Studio_Output_Type") or field_str(output, "Output_Type")) != "Short"
+                or not scheduled
+                or any(field_str(output, key) for key in (
+                    "YouTube_Video_ID", "YouTube_Upload_ID",
+                    "Platform_Publish_Response_JSON"))):
+            return False
+        try:
+            mirror_instant = datetime.fromisoformat(youtube_mirror.replace("Z", "+00:00"))
+            seed_instant = datetime.fromisoformat(scheduled.replace("Z", "+00:00"))
+            if (mirror_instant.tzinfo is None or seed_instant.tzinfo is None
+                    or mirror_instant != seed_instant):
+                return False
+        except ValueError:
+            return False
     if scheduled:
         try:
             instant = datetime.fromisoformat(scheduled.replace("Z", "+00:00"))
