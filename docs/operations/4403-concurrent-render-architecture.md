@@ -44,3 +44,6 @@ Isolated Rendering Review now consumes the same strict Python physical capacity 
 
 ## Stale ordinary claim isolation
 The existing R4 fairness cursor may advance past an exact unresolved ordinary claim only for the next wake, after an explicit skipped reconciliation result and an owned refill lease. Same-wake refill stops, no claim or shared owner is cleared, and explicit operator priority still overrides automatic order. Also corrected Ops dashboard CommonJS file extensions for root ESM CI; isolated Review tests already passed on d576a9ff. This does not claim complete Becky recovery integration.
+
+## Guarded scheduler QA reachability
+The live guarded scheduler returns before legacy handoff cron; therefore the independent settled-claim inspection is now called in the existing normal-capacity quality lease before Becky/fanout reconciliation. The legacy branch uses the same outer health predicate, with no out-of-scope reference. The dedicated QA flag can keep inspections running after admission rollback, but both flags are default off. No work runs under outage, circuit, pause or existing Quality disable controls. Static wiring regression covers both branches.

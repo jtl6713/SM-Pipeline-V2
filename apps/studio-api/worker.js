@@ -48,6 +48,7 @@ import {
   guardedQualityFactoryHandoffMinute,
   readQualityFactoryPreview,
 } from "./quality-factory-handoff-cron.mjs";
+import {inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
 import { shouldRunArtifactLifecycleCensus, runArtifactLifecycleCensus, runPrivateFrameEvidenceCensus, runHistoricalDerivativeReconciliation, runRenderHousekeepingEvidence, runSharedPreviewEvidenceCensus } from "./quality-artifact-lifecycle.mjs";
@@ -4986,6 +4987,19 @@ export default {
         .then(result=>console.info("4403 minute render refill",JSON.stringify({admitted_count:result?.admitted_count||0,reason:result?.reason})))
         .catch(()=>console.warn("4403 minute render refill deferred")));
     }
+    // #4403: keep technical inspection independently enabled after a cap
+    // rollback, and use the existing governed quality cadence/lease.
+    const renderClaimQaHealthy=()=> (env.STUDIO_CONCURRENT_RENDER_QA_ENABLED==="true" ||
+      env.STUDIO_CONCURRENT_RENDER_TRIAL==="true") &&
+      env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED!=="true" &&
+      env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED!=="true" &&
+      !windowsOutageState().active && !windowsOutageProductionPaused() &&
+      studioWriteSource(env)==="supabase" && studioPhase6WriteSource(env)==="supabase" &&
+      studioSupabaseConfigured(env) && !recoverySupabaseCircuitOpen() && !!env.STUDIO_MEDIA;
+    const renderClaimQaOptions={
+      healthy:renderClaimQaHealthy,
+      write:(path,body)=>adminHoldSupabaseRest(env,path,{method:"POST",body,headers:{Prefer:"return=representation"}}),
+    };
     // #3159: emergency scheduler containment. No queued job or provider state is rewritten.
     if (windowsOutageGuardedScheduler()) {
       const fastQuality = !windowsOutageState().active && env.STUDIO_NORMAL_CAPACITY_QUALITY_DISABLED !== "true" && !!env.STUDIO_MEDIA;
@@ -5411,6 +5425,17 @@ export default {
             // Existing one-shot exact parent/plan/ownership and held-output
             // recovery. Never make an approval or provider operation here.
             if(env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED==="true")return {status:"disabled"};
+            // The guarded scheduler returns before the legacy QA cron.
+            // Inspect one settled claim on this SAME quality lease before
+            // existing Becky/fanout recovery; no second competing owner.
+            if(renderClaimQaHealthy()){
+              const receipt=await inspectNextSettledRender({
+                read:path=>adminHoldSupabaseRest(env,path),
+                readPreview:(key,size)=>readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
+                ...renderClaimQaOptions,
+              });
+              console.info("QA_CONCURRENT_RENDER_4403",JSON.stringify(receipt));
+            }
             const result=await studioRecoverEmptyPlatformOutputCron(env,ctx);
             return {status:result?.status||null,skipped:result?.skipped||null,verified:result?.verified===true};
           }
@@ -5520,9 +5545,7 @@ export default {
         read: path=>adminHoldSupabaseRest(env,path),
         readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
         limit:4,minute:collectorMinute,
-        renderClaimQa: env.STUDIO_CONCURRENT_RENDER_TRIAL === "true" && capacityHealthy() ? {
-          healthy:capacityHealthy,write:(path,body)=>adminHoldSupabaseRest(env,path,{method:"POST",body,headers:{Prefer:"return=representation"}}),
-        } : null,
+        renderClaimQa: renderClaimQaHealthy() ? renderClaimQaOptions : null,
         canaryRecordId: env.QUALITY_FACTORY_HANDOFF_REPAIR_CANARY_RECORD_ID || null,
         repair: report=>recoverNativeReviewWithRebuild(env,report),
         logger: receipt=>console.info("QA_FACTORY_HANDOFF_E2E_2846",

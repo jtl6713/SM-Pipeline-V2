@@ -70,14 +70,14 @@ export async function runQualityFactoryHandoffCron({
     minute===17||minute===47?"unresolved_newest":
     minute===22?"recovered_oldest":minute===52?"recovered_newest":
     minute===12?"fanout_recovered_oldest":minute===42?"fanout_recovered_newest":"recent";
-  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit,scope});
-  const receipt=qualityFactoryHandoffCronReceipt(report);
-  logger(receipt);
   if(renderClaimQa && typeof renderClaimQa.write==="function"){
     const result=await inspectNextSettledRender({read,readPreview,...renderClaimQa});
     logger({signature:"QA-CONCURRENT-RENDER-4403",...result,
       approval_actions:0,publish_actions:0,schedule_actions:0});
   }
+  const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit,scope});
+  const receipt=qualityFactoryHandoffCronReceipt(report);
+  logger(receipt);
   // No default write authority. A protected deployment may authorize one
   // exact, independently checked candidate, not a general backlog scan.
   if(typeof repair!=="function" || !/^rec[A-Za-z0-9]{14}$/.test(String(canaryRecordId||""))) return receipt;

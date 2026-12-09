@@ -48,3 +48,17 @@ test("bounded scanner uses exact CAS and honors governance",async()=>{
  assert.equal((await inspectNextSettledRender({read,write,healthy:()=>false})).status,"deferred");
  assert.equal(reads.length,2);
 });
+
+test("guarded and legacy scheduling both reach independent render QA under the same health fence",async()=>{
+ const {readFileSync}=await import("node:fs");
+ const src=readFileSync(new URL("./worker.js",import.meta.url),"utf8");
+ const define=src.indexOf("const renderClaimQaHealthy=");
+ const guarded=src.indexOf("if (windowsOutageGuardedScheduler()) {",define);
+ const qa=src.indexOf("const receipt=await inspectNextSettledRender(",guarded);
+ const recovery=src.indexOf("const result=await studioRecoverEmptyPlatformOutputCron(env,ctx);",qa);
+ const legacy=src.indexOf("renderClaimQa: renderClaimQaHealthy() ? renderClaimQaOptions : null",recovery);
+ assert.ok(define>=0&&guarded>define&&qa>guarded&&recovery>qa&&legacy>recovery);
+ assert.match(src.slice(define,guarded),/STUDIO_CONCURRENT_RENDER_QA_ENABLED/);
+ assert.match(src.slice(define,guarded),/!recoverySupabaseCircuitOpen\(\)/);
+ assert.match(src.slice(guarded,qa),/if\(renderClaimQaHealthy\(\)\)/);
+});
