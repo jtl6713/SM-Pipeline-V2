@@ -515,6 +515,11 @@ def claim_next() -> tuple[str, str] | None:
         # normal concurrency. A successful job finish clears the half-open latch.
         has_outage = db.execute("SELECT 1 FROM governor_control WHERE name='database'").fetchone()
         allowed = 1 if has_outage else max_jobs()
+        # A denied, authenticated fanout request may reserve the next free
+        # Worker turn, not a running slot. Preserve one Python slot, the
+        # global cap, and all circuit/probe/maintenance fences.
+        if not has_outage and allowed > 1 and not worker_active and _fanout_turn_pending(db, now):
+            allowed -= 1
         if active >= allowed:
             db.commit()
             return None
@@ -551,6 +556,19 @@ def claim_next() -> tuple[str, str] | None:
 WORKER_HEAVY_SCOPE = "worker_heavy"
 WORKER_HEAVY_LEASE_SECONDS = 120
 WORKER_HEAVY_LIMIT = 1  # Reserve at least one of the global two slots for Python.
+FANOUT_TURN_SCOPE = "worker_fanout_turn"
+FANOUT_TURN_KEY = "singleton"
+FANOUT_TURN_SECONDS = 330  # one five-minute recovery interval plus jitter
+
+
+def _fanout_turn_pending(db, now):
+    return bool(db.execute("SELECT 1 FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until>?",
+                           (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, now)).fetchone())
+
+
+def claim_worker_fanout_heavy(idea_id: str, token: str) -> bool:
+    """Ordinary closed-circuit admission with one expiring next-turn signal."""
+    return _claim_worker_heavy(idea_id, token, selected_vo=False, fanout=True)[0]
 
 
 # One explicitly selected-photo admission checkpoint may prove a cooled
@@ -582,7 +600,7 @@ def claim_selected_vo_heavy(idea_id: str, token: str) -> tuple[bool, bool]:
     return _claim_worker_heavy(idea_id, token, selected_vo=True)
 
 
-def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool) -> tuple[bool, bool]:
+def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool, fanout: bool = False) -> tuple[bool, bool]:
     if not enabled() or recovery_read_only_active():
         return False, False
     with _connect() as db:
@@ -619,11 +637,25 @@ def _claim_worker_heavy(idea_id: str, token: str, *, selected_vo: bool) -> tuple
                 db.commit()
                 return False, False
         elif (allowed == 1 and python_ready) or worker_running >= worker_limit or running + worker_running >= allowed:
+            if fanout and allowed > 1 and running + worker_running >= allowed:
+                # No lease or write authority is granted here. A bounded,
+                # lane-level demand signal survives a denied token's release.
+                db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=? AND lease_until<=?",
+                           (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, now))
+                db.execute("INSERT OR IGNORE INTO resource_leases(scope,lease_key,token,lease_until) VALUES(?,?,?,?)",
+                           (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY, "pending", now + FANOUT_TURN_SECONDS))
+            db.commit()
+            return False, False
+        elif not fanout and allowed > 1 and _fanout_turn_pending(db, now):
+            # A ready-queue claim cannot steal the reserved fanout turn.
             db.commit()
             return False, False
         claimed = db.execute("""INSERT OR IGNORE INTO resource_leases
             (scope,lease_key,token,lease_until) VALUES (?,?,?,?)""",
             (WORKER_HEAVY_SCOPE, idea_id, token, now + WORKER_HEAVY_LEASE_SECONDS)).rowcount
+        if claimed and fanout:
+            db.execute("DELETE FROM resource_leases WHERE scope=? AND lease_key=?",
+                       (FANOUT_TURN_SCOPE, FANOUT_TURN_KEY))
         if claimed and epoch is not None:
             db.execute("""INSERT INTO resource_leases(scope,lease_key,token,lease_until) VALUES (?,?,?,?)""",
                        (WORKER_RECOVERY_SCOPE, _worker_probe_key(idea_id, epoch), token, now + WORKER_HEAVY_LEASE_SECONDS))
