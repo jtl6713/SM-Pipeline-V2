@@ -847,6 +847,66 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     error=StoryVoiceoverError("Exact Story history recovery failed; no new synthesis")
                     error.history_stage=history_stage
                     raise error from exc
+            elif not known and not history and not allow_generate:
+                # Recover an actual durable provider receipt, not a guessed
+                # historical match. No new TTS call or release of the claim.
+                from studio_produce.story_generation_claim import load_receipted_story_recovery, prepare_receipted_story_recovery
+                from studio_produce.story_history_recovery import download_receipted_history
+                history_stage="durable_receipt"
+                try:
+                    if not story_sentence_recovery_candidate(current,live_parent,cached_only=True):
+                        raise RuntimeError("Story recovery eligibility changed")
+                    durable=load_receipted_story_recovery(client,live_parent,claims,voice_id=voice_id,text=text,
+                        frames=round(cap*30),fingerprint=digest)
+                    owner=client.get_record(PLATFORM_OUTPUTS_TABLE,durable.identity["output_record_id"])
+                    if (not story_sentence_recovery_candidate(owner,live_parent,cached_only=True)
+                            or (parse_json_field(field(owner,RECEIPT)) or {})!=claims[0]
+                            or story_text_for_output(owner,live_parent)!=text or story_seconds(owner)!=cap):
+                        raise RuntimeError("Story original output receipt changed")
+                    history_stage="original_provider_get"
+                    raw=download_receipted_history(durable.provider_receipt,text,voice_id)
+                    settings=pipeline_settings(client)
+                    storage=R2UploadClient(settings)
+                    history_stage="normalized_cache_or_recovery"
+                    if storage.story_audio_exists(key):
+                        if not durable.normalized_sha256:
+                            raise RuntimeError("Story cache has no durable checksum")
+                        data=storage.read_story_audio(key,durable.normalized_sha256)
+                    else:
+                        _,data=normalize_voiceover(raw,filename="story-history-"+digest[:16]+".mp3",
+                            normalizer_base_url=settings.get(PIPELINE_SETTING_NORMALIZER_URL))
+                    measured=checked_voice(data,cap)
+                    history_stage="revision_readback"
+                    latest=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
+                    latest_parent=client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
+                    latest_owner=client.get_record(PLATFORM_OUTPUTS_TABLE,owner["id"])
+                    if (not story_sentence_recovery_candidate(latest,latest_parent,cached_only=True)
+                            or not story_sentence_recovery_candidate(latest_owner,latest_parent,cached_only=True)
+                            or exact_story_snapshot(latest,parent["id"])!=snapshot
+                            or exact_story_snapshot(latest_owner,parent["id"])!=exact_story_snapshot(owner,parent["id"])
+                            or fingerprint(parent["id"],resolve_content_voice_id(latest_parent,client=client),
+                                story_text_for_output(latest,latest_parent),cap)!=digest
+                            or matching_story_claims(client,latest_parent,latest["id"],digest,url)!=claims):
+                        raise RuntimeError("Story recovery revision changed")
+                    checked=load_receipted_story_recovery(client,latest_parent,claims,voice_id=voice_id,text=text,
+                        frames=round(cap*30),fingerprint=digest)
+                    if (checked.identity!=durable.identity or checked.provider_receipt!=durable.provider_receipt
+                            or checked.normalized_sha256!=durable.normalized_sha256 or checked.state!=durable.state):
+                        raise RuntimeError("Story recovery receipt changed")
+                    history_stage="persist_and_verify_recovered_bytes"
+                    sha=prepare_receipted_story_recovery(checked,raw,data)
+                    if not storage.story_audio_exists(key):
+                        storage.put_object(key,data,"audio/mpeg")
+                    readback=storage.read_story_audio(key,sha)
+                    if readback!=data:
+                        raise RuntimeError("Story recovered audio readback changed")
+                    if checked.state=="prepared":
+                        checked.verify(readback)
+                    provenance=checked.provenance()
+                except (OSError, RuntimeError, ValueError, requests.RequestException, TimeoutError) as exc:
+                    error=StoryVoiceoverError("Exact receipted Story history recovery failed; no new synthesis")
+                    error.history_stage=history_stage
+                    raise error from exc
             else:
                 if len(known) != 1:
                     raise StoryVoiceoverError("Story narration attempt already recorded on a sibling; reconcile before retrying paid generation")

@@ -202,3 +202,58 @@ def verified_cached_provenance(client, parent, claims, *, voice_id, text, frames
         or rows[0].get("normalized_sha256")!=audio_sha256):
         raise RuntimeError("Cached Story narration lacks exact durable provider receipt")
     return proof
+
+
+def load_receipted_story_recovery(client, parent, claims, *, voice_id, text, frames, fingerprint):
+    """Reopen the exact durable paid-attempt receipt, never insert a claim."""
+    if len(claims)!=1 or claims[0].get("state") not in {"failed","generating"}:
+        raise RuntimeError("Exact recoverable Story output receipt unavailable")
+    from p2.elevenlabs_client import resolve_content_voice_identity
+    profile_id,current_voice=resolve_content_voice_identity(parent,client=client)
+    if current_voice!=voice_id:
+        raise RuntimeError("Canonical Story narrator changed")
+    try:
+        token=str(uuid.UUID(str(claims[0].get("claim_token"))))
+    except (ValueError,TypeError,AttributeError) as exc:
+        raise RuntimeError("Invalid Story recovery claim token") from exc
+    expected={"content_record_id":parent["id"],"fingerprint":fingerprint,"claim_token":token,
+              "profile_id":profile_id,"voice_id":voice_id,"script_sha256":_hash(text.encode("utf-8")),
+              "timeline_frames":frames}
+    settings=_authority(client)
+    path=TABLE+"?"+"&".join(_eq(k,expected[k]) for k in ("content_record_id","fingerprint","claim_token"))+"&limit=2"
+    rows=_rest(settings,path,"GET")
+    if not isinstance(rows,list) or len(rows)!=1 or any(rows[0].get(k)!=v for k,v in expected.items()):
+        raise RuntimeError("Story durable recovery identity changed")
+    row=rows[0]
+    receipt=row.get("provider_receipt")
+    sha=row.get("normalized_sha256")
+    if (row.get("state") not in {"failed","provider_returned","prepared","verified"}
+            or not RECORD.fullmatch(str(row.get("output_record_id") or ""))
+            or not isinstance(receipt,dict) or receipt.get("provider")!="elevenlabs"
+            or receipt.get("requested_voice_id")!=voice_id
+            or not receipt.get("history_item_id") or not receipt.get("request_id")
+            or not HEX.fullmatch(str(receipt.get("audio_sha256") or ""))
+            or (sha is not None and not HEX.fullmatch(str(sha)))
+            or (row["state"] in {"prepared","verified"} and not sha)):
+        raise RuntimeError("Story durable provider receipt unavailable")
+    _assert_source(settings,client,parent,row["output_record_id"],voice_id,profile_id)
+    result=StoryGenerationClaim(settings,{**expected,"output_record_id":row["output_record_id"]})
+    result.state=row["state"]
+    result.provider_receipt=receipt
+    result.normalized_sha256=sha
+    return result
+
+
+def prepare_receipted_story_recovery(claim, raw, normalized):
+    """Bind recovered bytes to the same claim; never authorize a provider POST."""
+    if not raw or not normalized or claim.provider_receipt.get("audio_sha256")!=_hash(raw):
+        raise RuntimeError("Story provider bytes lack exact receipt attribution")
+    sha=_hash(normalized)
+    if claim.normalized_sha256 is not None and sha!=claim.normalized_sha256:
+        raise RuntimeError("Recovered Story normalized checksum changed")
+    if claim.state in {"failed","provider_returned"}:
+        claim._transition("prepared",normalized_sha256=sha)
+        claim.normalized_sha256=sha
+    elif claim.state not in {"prepared","verified"}:
+        raise RuntimeError("Story recovery ownership changed")
+    return sha

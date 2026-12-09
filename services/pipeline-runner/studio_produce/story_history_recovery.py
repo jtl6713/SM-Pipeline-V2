@@ -161,3 +161,41 @@ def fit_short_audited_history(raw, evidence):
     if not 2.05 <= measured <= 2.65:
         raise RuntimeError("Audited short Story paced duration outside target")
     return paced
+
+
+def download_receipted_history(receipt, text, voice_id):
+    """Reconcile the exact previously paid attempt using read-only provider GETs."""
+    from p2.constants import ELEVENLABS_MODEL_ID
+    item = str(receipt.get("history_item_id") or "")
+    request_id = str(receipt.get("request_id") or "")
+    digest = str(receipt.get("audio_sha256") or "")
+    if (receipt.get("provider") != "elevenlabs"
+            or receipt.get("requested_voice_id") != voice_id
+            or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", item)
+            or not request_id or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        raise RuntimeError("Exact Story provider receipt missing")
+    api_key = str(load_settings().get("elevenlabs_api_key") or "").strip().strip('"').strip("'")
+    if not api_key:
+        raise RuntimeError("Story history credential unavailable")
+    headers = {"xi-api-key":api_key,"Accept":"application/json"}
+    base = "https://api.elevenlabs.io/v1/history/" + item
+    response = requests.get(base, headers=headers, timeout=(5,20), allow_redirects=False)
+    if response.status_code != 200:
+        raise RuntimeError("Exact Story provider history unavailable")
+    meta = response.json()
+    expected = {"history_item_id":item,"request_id":request_id,"text":text,"voice_id":voice_id,
+                "model_id":ELEVENLABS_MODEL_ID,"source":"TTS"}
+    if not isinstance(meta,dict) or any(meta.get(k)!=value for k,value in expected.items()):
+        raise RuntimeError("Story provider history identity changed")
+    raw = bytearray()
+    with requests.get(base+"/audio",headers={**headers,"Accept":"audio/mpeg"},stream=True,
+                      timeout=(5,30),allow_redirects=False) as response:
+        if response.status_code != 200:
+            raise RuntimeError("Exact Story provider audio unavailable")
+        for chunk in response.iter_content(chunk_size=65536):
+            raw.extend(chunk)
+            if len(raw)>MAX_BYTES:
+                raise RuntimeError("Story history audio exceeds bound")
+    if len(raw)<32 or hashlib.sha256(raw).hexdigest()!=digest:
+        raise RuntimeError("Story history original checksum changed")
+    return bytes(raw)
