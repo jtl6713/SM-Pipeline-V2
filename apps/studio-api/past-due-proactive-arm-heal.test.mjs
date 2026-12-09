@@ -13,6 +13,7 @@ import {
   pastDueTikTokEmailHandoffPublishedCandidate,
   pastDueIgStoryContainerPollArmCandidate,
   pastDueFbStoryMediaIdPublishedCandidate,
+  pastDueFbStoryCdnPreviewArmCandidate,
   pastDueFbPhotoImageOutputSelectedCandidate,
   pastDueYoutubeVideoIdStageCatchupCandidate,
   pastDueAssetHoldRebookCandidate,
@@ -257,6 +258,26 @@ test("FB Story Platform_Media_ID stamps Published", () => {
   assert.equal(patch.key, "PAST_DUE_FB_STORY_MEDIA_ID_PUBLISHED");
   assert.equal(patch.body.publish_status, "Published");
   assert.match(patch.body.platform_post_url, /1185885197546046/);
+});
+
+test("FB Story blank Publish_Asset_URL arms CDN preview for FB-STORY-GRAPH", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Publish",
+    publish_asset_url: "",
+    studio_preview_url: URL,
+    fb_publish_status: "Ready for Assets",
+  });
+  assert.equal(pastDueFbStoryCdnPreviewArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_STORY_CDN_PREVIEW_ARM");
+  assert.equal(patch.body.publish_asset_url, URL);
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(pastDueFbStoryCdnPreviewArmCandidate({
+    ...r,
+    publish_asset_url: URL,
+  }, NOW), false);
 });
 
 test("FB Photo Set missing Image_Output_Selected arms FB0", () => {

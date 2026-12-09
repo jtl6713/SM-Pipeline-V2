@@ -24,6 +24,7 @@ When Joseph (or Home) alerts that tips are in **Approved · Past Due**, do **not
 | `tiktok_emailed_handoff` | TikTok + draft email + Draft Delivered (incl. mojibake dash) | `isTikTokEmailedManualHandoff` + `studioHealTikTokEmailedHandoffPastDue`; Manual Needed only |
 | `fb_reel_not_video_ready` | FB Reel, due, CDN MP4 present, `FB_Slideshow_Status` blank/Ready to Render | `studioHealFbReelReadyPublic` → Video Ready; include `studio_preview_url` as CDN |
 | `fb_story_orphan_or_undispatched` | FB Story, CDN MP4, `FB_Publish_Status=Ready for Assets`, media id orphan or blank post | Worker `FB-STORY-GRAPH` / verify-or-republish; not fb0–fbs |
+| `fb_story_cdn_blank_asset` | FB Story past due, CDN `Studio_Preview_URL`, blank/non-CDN `Publish_Asset_URL` (11463) | `studioHealPastDueProactiveArm` copies preview → `Publish_Asset_URL` so `FB-STORY-GRAPH` admits; Speakeasy `publish_fb` is not the Story path |
 | `ig_carousel_ap0c_no_c9` | IG Carousel, `AP0C found no C9 final slides` | Repair slide set / lettered package, then ap0c→ap5c; do not pulse ap3c on dead parent |
 | `ig_carousel_parent_2207032` | Parent ERROR `2207032` after children FINISHED | Fresh children via ap0c (clear child ids), then ap1c→ap5c |
 | `ig_reel_rescue_skip_in_progress` | IG Reel Publishing, `RESCUE_SKIP` / `container_in_progress` | Poll/finish container; do not leave RESCUE_SKIP as terminal |
