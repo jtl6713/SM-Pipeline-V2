@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1177-ideas-compact-cards";
+  const BUILD_ID = "item4-0.6.1178-autonomous-idea-workflow";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -19126,6 +19126,16 @@ function timedScriptAssetLabel(asset, index) {
     else if (source === "finished_video") route = known["finished-video"];
     else if (kinds.length > 1) route = ["Conflicting workflow markers", "Not verified"];
     else if (kind) route = Object.hasOwn(known,kind) ? known[kind] : ["Workflow not recognized", "Not verified"];
+    // Autonomous library harvest selects eligible images only (harvestAutonomousLibraryCatalog).
+    // An existing draft does not erase that route. Require the saved machine
+    // origin, explicit automatic mode/narration, and verified assigned stills;
+    // never infer compatibility merely from a video format or free-text brief.
+    else if (source === "idea" && idea?.production_mode === "automatic" &&
+      idea?.production_request_id && idea?.content_type === "Vertical Short Video" &&
+      idea?.include_voiceover === "Yes" &&
+      /^origin=autonomous\r?$/m.test(String(idea?.production_notes || "")) &&
+      /^media_asset_ids=rec[A-Za-z0-9]+(?:,rec[A-Za-z0-9]+)*\r?$/m.test(String(idea?.production_notes || "")) &&
+      (() => { const a=ideaAssignedMediaCounts(idea); return a.count>0 && !a.clips && !a.other && !a.unknown; })()) route = ["Narrated photo video", "Stills only"];
     else if (idea?.selected_vo_pending || (idea?.candidate_media_editable === true && !idea?.production_request_id &&
       (!source || source === "idea") && idea?.production_mode !== "manual" &&
       idea?.content_type === "Vertical Short Video" && idea?.include_voiceover !== "No")) route = ["Narrated photo video", "Stills only"];
