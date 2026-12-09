@@ -2224,3 +2224,5 @@ Deploy #4273 Story stale-admission detection and exact market QA verification.
 2026-12-08 UTC — Worker 0.10.1206-idea-photo-requirements-4361: deploy merged #4361, expose canonical Required_New_Image_Count to Ideas API. All 27 PR checks green. Preserve #4359 automatic assignments and all approval, production, scheduling and publication safeguards.
 
 2026-12-08 UTC — #4363 Worker 0.10.1207-idea-mixed-media-4363: deploy merged 6313af5 with all 30 PR checks passed; canonical assigned photo/clip counts and existing selection safeguards. No publishing, scheduling or lifecycle changes.
+
+2026-12-09 UTC — Worker 0.10.1208-verified-library-media: canonical exact linked request and ready photo manifest/plan receipt for Ideas media collection; read only. Preserve all lifecycle and publishing controls.

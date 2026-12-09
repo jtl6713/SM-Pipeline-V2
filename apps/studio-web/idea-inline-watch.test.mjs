@@ -234,3 +234,24 @@ test("autonomous library photo draft retains verified workflow after request han
   assert.match(label({...base,production_source:"vibe_cut"}),/Source video only/);
   assert.match(label({...base,production_notes:base.production_notes+"\nez-input=video-clips\nez-input=multiple-photos"}),/Conflicting workflow markers/);
 });
+
+test("verified existing library plan renders complete selection without inventing a minimum",()=>{
+  const f=fixture(),render=f.ctx.ideaMediaCollectionMarkup;
+  const ids=Array.from({length:10},(_,i)=>"rec"+String(i).padStart(14,"0"));
+  const base={production_mode:"automatic",production_source:"idea",production_request_id:"recDraft",library_asset_ids:ids,library_asset_kinds:Object.fromEntries(ids.map(id=>[id,"photo"])),library_media_receipt:{request_id:"recDraft",asset_ids:ids}};
+  const html=render(base);
+  assert.match(html,/>10 stills</);
+  assert.match(html,/Media ready · Existing library media selected automatically/);
+  assert.match(html,/aria-label="Existing library media selection complete" value="1" max="1"/);
+  assert.doesNotMatch(html,/minimum not set|10 \/ 10/);
+  assert.match(f.ctx.ideaPhotoProgressText(base),/10 assigned photos · Media ready/);
+  for(const bad of [{library_media_receipt:null},{production_request_id:"recOther"},{library_media_receipt:{request_id:"recDraft",asset_ids:ids.slice(1)}},{library_asset_kinds:{}},{candidate_media_requires_new:true},{photo_wait_status:"Waiting"},{production_mode:"manual"}]){
+    const h=render({...base,...bad});assert.doesNotMatch(h,/Media ready|<progress/);
+  }
+  const acquisition=render({...base,required_new_image_count:12,candidate_media_requires_new:true});
+  assert.match(acquisition,/value="10" max="12"/);
+  assert.match(acquisition,/2 more photos needed/);
+  assert.doesNotMatch(acquisition,/Media ready/);
+  const mixed=render({...base,library_asset_kinds:{...base.library_asset_kinds,[ids[0]]:"clip"}});
+  assert.match(mixed,/1 clip assigned/);assert.doesNotMatch(mixed,/Media ready|<progress/);
+});

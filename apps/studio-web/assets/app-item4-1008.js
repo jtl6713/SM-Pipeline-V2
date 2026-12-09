@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1178-autonomous-idea-workflow";
+  const BUILD_ID = "item4-0.6.1179-verified-library-media";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -19028,10 +19028,22 @@ function timedScriptAssetLabel(asset, index) {
     if (!target || unknown) return "unverified";
     return count < target.min ? "incomplete" : "complete";
   }
+  function ideaVerifiedLibraryMediaReady(idea) {
+    const receipt=idea?.library_media_receipt;
+    const selected=[...new Set((Array.isArray(idea?.library_asset_ids)?idea.library_asset_ids:[]).filter(id=>typeof id==="string"&&id.trim()).map(id=>id.trim()))];
+    const proof=Array.isArray(receipt?.asset_ids)?receipt.asset_ids:[];
+    const counts=ideaAssignedMediaCounts(idea);
+    return Boolean(receipt?.request_id && receipt.request_id===idea?.production_request_id &&
+      idea?.production_mode==="automatic" && idea?.production_source==="idea" &&
+      !idea?.candidate_media_requires_new && idea?.photo_wait_status!=="Waiting" &&
+      selected.length && counts.count===selected.length && proof.length===selected.length &&
+      new Set(proof).size===selected.length && selected.every(id=>proof.includes(id)));
+  }
   function ideaPhotoProgressText(idea) {
     const {count,clips,other,unknown}=ideaAssignedMediaCounts(idea);
     const target=ideaPhotoRequirement(idea);
     const assigned=count+" assigned photo"+(count===1?"":"s");
+    if (!target && ideaVerifiedLibraryMediaReady(idea)) return assigned+" · Media ready · Existing library media selected automatically";
     const requirement=target ? (target.exact ? target.min+" required" : "minimum "+target.min+" (target "+target.min+"–"+target.max+")") : "minimum not set";
     const remaining=target ? Math.max(0,target.min-count) : 0;
     const progress=unknown ? "photo count unverified" : target ? (remaining ? remaining+" more needed" : count>target.max ? "above configured target" : "minimum count met") : "";
@@ -19187,10 +19199,11 @@ function timedScriptAssetLabel(asset, index) {
     const showProgress=Boolean(target || idea?.library_asset_ids?.length || idea?.candidate_media_requires_new);
     if (!showProgress && !watchMarkup) return "";
     const verified=Boolean(target && !unknown);
-    const ratio=verified ? count+" / "+(target.exact?target.min:target.min+"–"+target.max) : count+" confirmed still"+(count===1?"":"s");
+    const ready=!target && ideaVerifiedLibraryMediaReady(idea);
+    const ratio=verified ? count+" / "+(target.exact?target.min:target.min+"–"+target.max) : ready?count+" still"+(count===1?"":"s"):count+" confirmed still"+(count===1?"":"s");
     const remaining=verified?Math.max(0,target.min-count):0;
-    const meter=verified?'<progress class="idea-media-meter" aria-label="Assigned photos toward required minimum" value="'+Math.min(count,target.min)+'" max="'+target.min+'"></progress>':"";
-    const detail=unknown?"Photo count unverified":target?(remaining?remaining+" more photo"+(remaining===1?"":"s")+" needed":count>target.max?"Above configured target":"Photo requirement met"):"Photo minimum not set";
+    const meter=verified?'<progress class="idea-media-meter" aria-label="Assigned photos toward required minimum" value="'+Math.min(count,target.min)+'" max="'+target.min+'"></progress>' :ready?'<progress class="idea-media-meter" aria-label="Existing library media selection complete" value="1" max="1"></progress>':"";
+    const detail=unknown?"Photo count unverified":target?(remaining?remaining+" more photo"+(remaining===1?"":"s")+" needed":count>target.max?"Above configured target":"Photo requirement met"):ready?"Media ready · Existing library media selected automatically":(idea?.candidate_media_requires_new || idea?.photo_wait_status==="Waiting" || idea?.candidate_media_watch?.enabled===true)?"Photo minimum not set":(count||clips||other)?"Media selected · Readiness not verified":"Photo minimum not set";
     const counts=[clips?clips+" clip"+(clips===1?"":"s")+" assigned":"",other?other+" other media":"",unknown?unknown+" unverified asset"+(unknown===1?"":"s"):""].filter(Boolean);
     return '<div class="idea-media-collection">'+(showProgress?'<div class="idea-collection-header"><strong>Media collection</strong><strong class="idea-collection-ratio">'+escapeHtml(ratio)+'</strong></div>'+meter+'<div class="idea-workflow-progress">'+escapeHtml(detail+(counts.length?" · "+counts.join(" · "):""))+'</div>':'')+watchMarkup+'</div>';
   }

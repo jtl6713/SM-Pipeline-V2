@@ -288,3 +288,18 @@ test("mixed photo and clip candidate save preserves order, selection, and lifecy
   assert.equal(row.status,"Generated");
   assert.equal(row.production_mode,null);
 });
+
+test("autonomous existing library media requires exact canonical request, owner, photo masters and ready saved plan",async()=>{
+  const {enrichVerifiedLibraryMedia}=await import("./idea-candidate-media.mjs");
+  const req="rec12345678901234",ideaId="rec22345678901234",a="rec32345678901234",b="rec42345678901234";
+  const idea={id:ideaId,production_request_id:req,production_request_links:[req],production_source:"idea",production_mode:"automatic",content_type:"Vertical Short Video",include_voiceover:"Yes",production_notes:"origin=autonomous\nmedia_asset_ids="+a+","+b,library_asset_ids:[a,b],library_asset_kinds:{[a]:"photo",[b]:"photo"}};
+  const row={airtable_record_id:req,idea_candidates:{airtable_record_id:ideaId},request_status:"Draft",master_asset_status:"Ready",output_plan_status:"Ready",master_assets:[a,b].map(id=>({media_kind:"photo",media_asset_record_id:id})),output_plan:{production_request_record_id:req,photo_count_kind:"multiple-photos",source_asset_count:2,items:[{platform:"Instagram"}]}};
+  const run=async(i,r)=> (await enrichVerifiedLibraryMedia({},[i],async(_e,url)=>{assert.match(url,/production_requests\?airtable_record_id=in\./);return r;}))[0].library_media_receipt;
+  assert.deepEqual(await run(idea,[row]),{request_id:req,asset_ids:[a,b]});
+  for(const bad of [{...row,request_status:"Cancelled"},{...row,idea_candidates:{airtable_record_id:"other"}},{...row,master_asset_status:"Uploading"},{...row,output_plan_status:"Needs Plan"},{...row,master_assets:[row.master_assets[0],row.master_assets[0]]},{...row,master_assets:[row.master_assets[0],{media_kind:"clip",media_asset_record_id:b}]},{...row,output_plan:{...row.output_plan,source_asset_count:1}},{...row,output_plan:{...row.output_plan,items:[]}}]) assert.equal(await run(idea,[bad]),null);
+  assert.equal(await run(idea,[row,row]),null);
+  assert.equal(await run({...idea,candidate_media_requires_new:true},[row]),null);
+  assert.equal(await run({...idea,library_asset_kinds:{[a]:"photo"}},[row]),null);
+  assert.equal(await run({...idea,photo_wait_status:"Waiting"},[row]),null);
+  assert.equal((await enrichVerifiedLibraryMedia({},[idea],async()=>{throw Error("unavailable")}))[0].library_media_receipt,null);
+});
