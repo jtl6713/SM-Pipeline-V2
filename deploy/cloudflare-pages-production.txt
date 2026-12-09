@@ -1075,3 +1075,5 @@ Deploy #4273 Story canonical blocked-state and Quality Agent receipt validation 
 2026-12-09 UTC — UI 0.6.1179-verified-library-media: distinguish verified completed existing library selection from configured photo acquisition minimum; require exact same-commit Worker verification before Pages. No invented targets or production mutations.
 
 2026-12-09 UTC — UI 0.6.1180-unified-production-inventory: default all-mode read-only Production inventory; exact Home generation parity; preserve authorized manual drafts and approval controls. Deploy only after same-commit Worker verification.
+
+2026-12-09 UTC — #4378 UI 0.6.1181-idea-route-persistence-4378: preserve Manage route edits on refresh, verify destination save receipt and changed route before selected-photo admission. Require same-commit protected Worker verification before Pages; no approval or publishing bypass.
