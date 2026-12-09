@@ -303,3 +303,30 @@ test("autonomous existing library media requires exact canonical request, owner,
   assert.equal(await run({...idea,photo_wait_status:"Waiting"},[row]),null);
   assert.equal((await enrichVerifiedLibraryMedia({},[idea],async()=>{throw Error("unavailable")}))[0].library_media_receipt,null);
 });
+
+
+test("#4384 exact selection, destination and durable intent commit as one revision",async()=>{
+ const ideaId="rec"+"a".repeat(14),profileId="rec"+"b".repeat(14),uuid="profile";
+ const selected=Array.from({length:8},(_,i)=>"rec"+String(i).padStart(14,"0"));
+ const original={airtable_record_id:ideaId,content_profile_id:uuid,status:"Generated",production_mode:"automatic",production_source:"idea",updated_at:"2026-12-09T00:00:00Z",payload:{Candidate_Status:"Generated",Content_Profile:[profileId],Studio_Photo_Wait_Status:"Waiting"}};
+ let row=structuredClone(original),writes=0,conflict=false,requests=[],invalid=false;
+ const deps={resolveProfile:async()=>uuid,openRequests:async()=>requests,rest:async(_env,url,opts={})=>{
+  if(opts.method==="PATCH"){assert.ok(url.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));if(conflict)return [];writes++;row={...row,...opts.body};}
+  return [structuredClone(row)];
+ }};
+ const intent={id:"test-intent",status:"queued",selected_ids:selected};
+ const request={ideaId,profileId,selected,expectedIds:[],validateAsset:async()=>{},prepareSelection:async(candidate,ids)=>{
+  assert.deepEqual(candidateMediaIds(candidate.fields),selected);assert.deepEqual(ids,selected);
+  if(invalid)throw Error("not eligible");
+  return {Production_Content_Type:"Vertical Short Video",Production_Target_Platforms:["Instagram","YouTube"],Studio_Selected_VO_Pending:intent};
+ }};
+ invalid=true;await assert.rejects(commitCandidateMedia(env,request,deps),/not eligible/);assert.equal(writes,0);
+ invalid=false;conflict=true;await assert.rejects(commitCandidateMedia(env,request,deps),/changed before the save/);assert.equal(writes,0);
+ conflict=false;await commitCandidateMedia(env,request,deps);assert.equal(writes,1);
+ assert.deepEqual(row.payload.Studio_Matched_Media_Assets,selected);
+ assert.deepEqual(row.payload.Production_Target_Platforms,["Instagram","YouTube"]);
+ assert.deepEqual(row.payload.Studio_Selected_VO_Pending,intent);
+ assert.equal(row.status,"Generated");assert.equal(row.production_mode,"automatic");
+ await assert.rejects(commitCandidateMedia(env,{...request,expectedIds:selected},deps));assert.equal(writes,1);
+ row=structuredClone(original);requests=[{id:"recOwnedDraft"}];await assert.rejects(commitCandidateMedia(env,request,deps),/already has a Production request/);assert.equal(writes,1);
+});
