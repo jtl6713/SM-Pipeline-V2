@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1181-idea-route-persistence-4378";
+  const BUILD_ID = "item4-0.6.1182-idea-route-queue-receipt-4378";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4265,7 +4265,14 @@
     }
     $("promoteIdeaButton").disabled = !promotable;
     $("ideaPromotionZone").classList.toggle("promotion-disabled", !promotable);
-    $("ideaPromotionZone").querySelectorAll("select,input,textarea").forEach((control) => { control.disabled = !promotable; });
+    // Destination configuration is independent of media/promotion readiness.
+    // Keep the existing queue and linked Production request locks intact.
+    const routeEditable = modifiable && !idea?.is_on_hold && !ideaHasProductionRequest(idea)
+      && idea?.selected_vo_pending?.status !== "queued";
+    $("ideaPromotionZone").querySelectorAll("select,input,textarea").forEach((control) => {
+      const routeControl = control.id === "promoteContentType" || control.name === "promotePlatform";
+      control.disabled = routeControl ? !routeEditable : !promotable;
+    });
     const matchButton = $("matchIdeaPhotosButton");
     if (matchButton) {
       matchButton.hidden = !ideaPhotoWaitActive(idea) || promoted || Boolean(idea?.is_on_hold);
