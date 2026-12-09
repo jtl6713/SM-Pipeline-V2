@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent } from "./submitted-approval-recovery.mjs";
 import { CHICAGO_PROFILE_ID, REVIEW_PILOT, reviewEligibility } from "./rendering-review-policy.mjs";
 
 const requestId = "rec9xNB230bZy3I6K";
@@ -283,6 +283,40 @@ test("automatic library stamp recovery preserves reverse-owned held Shorts and c
  const parent={id:"parent",airtable_record_id:cid,production_request_id:request.id,content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
  const fixture={request,idea,parent};
  assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true);
+ // Exact unlinked I4 owner may be attached only with six empty directives,
+ // no existing owner or outputs, source uniqueness and the shared lease.
+ const orphan={...parent,production_request_id:null,updated_at:"2026-12-09T05:09:00Z"};
+ const emptyRequest={...request,promoted_content_item_id:null,updated_at:"2026-12-09T00:08:00Z"};
+ const emptyPlans=destinations.map(([platform,output_type],n)=>({id:"plan"+n,airtable_record_id:"rec"+String(n).padStart(14,"0"),production_request_id:request.id,enabled:true,platform,output_type,content_item_id:null,platform_output_id:null}));
+ let attaches=0;
+ function makeRest({duplicate=false,existingOutput=false,alreadyLinked=false,stale=false}={}){
+   let live={...orphan};
+   return async(path,opts)=>{
+     if(opts){attaches++;assert.match(path,/production_request_id=is.null&updated_at=eq./);assert.deepEqual(Object.keys(opts.body).sort(),["production_request_id","updated_at"]);
+       if(stale)return [];
+       live={...live,production_request_id:request.id,updated_at:opts.body.updated_at};return [{id:live.id,production_request_id:live.production_request_id}];}
+     if(path.startsWith("production_requests?id="))return [emptyRequest];
+     if(path.startsWith("idea_candidates?"))return [idea];
+     if(path.startsWith("content_items?airtable_record_id="))return [live];
+     if(path.startsWith("content_items?production_request_id="))return alreadyLinked?[{id:"other"}]:[];
+     if(path.startsWith("content_items?extras->Source_Candidate="))return duplicate?[{id:parent.id},{id:"other"}]:[{id:parent.id}];
+     if(path.startsWith("production_requests?idea_candidate_id="))return [{id:request.id}];
+     if(path.startsWith("production_request_outputs?"))return emptyPlans;
+     if(path.startsWith("platform_outputs?"))return existingOutput?[{id:"other"}]:[];
+     throw Error("unexpected path "+path);
+   };
+ }
+ const args={request:emptyRequest,idea,parentId:cid,assertOwned:()=>{}};
+ assert.equal((await linkAutonomousLibraryOrphanParent({...args,rest:makeRest()})).production_request_id,request.id);
+ assert.equal(attaches,1);
+ for(const opts of [{duplicate:true},{existingOutput:true},{alreadyLinked:true}]){
+   await assert.rejects(()=>linkAutonomousLibraryOrphanParent({...args,rest:makeRest(opts)}),/already owned or has destination evidence/);
+ }
+ assert.equal(attaches,1);
+ await assert.rejects(()=>linkAutonomousLibraryOrphanParent({...args,rest:makeRest(),assertOwned:()=>{throw Error("lease lost")}}),/lease lost/);
+ assert.equal(attaches,1);
+ await assert.rejects(()=>linkAutonomousLibraryOrphanParent({...args,rest:makeRest({stale:true})}),/CAS unverified/);
+
  for(const alter of [x=>x.idea.production_mode="manual",x=>x.idea.payload.Studio_Hold_At="now",x=>x.parent.content_profile_id="wrong",
   x=>x.request.production_job.selected_photo_identity={},x=>x.request.production_notes+="\n[factory-revision-open]",
   x=>x.request.master_assets[0].google_drive_file_id="",x=>x.request.output_plan.items.pop(),x=>x.request.publish_status.Approved_At="now"]){

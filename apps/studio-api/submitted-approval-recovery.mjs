@@ -290,3 +290,49 @@ export async function linkAutonomousLibraryFanout({request,parent,rest,assertOwn
   }
   return {linked:decision.links.length,missing:decision.missing.length};
 }
+
+
+/** Recover only an already-created unique I4 parent with NO canonical request
+ * owner and NO outputs. The normal shared Idea lease is required. The linked
+ * clone below is validation only; no review/publish/status fields are written. */
+export async function linkAutonomousLibraryOrphanParent({request,idea,parentId,rest,assertOwned}) {
+  if(!validId(parentId)||!request?.id||request.promoted_content_item_id||!idea?.id)
+    throw new Error("Automatic library orphan parent identity unverified");
+  const exact=async(path)=>{const rows=await rest(path);if(!Array.isArray(rows)||rows.length!==1)throw new Error("Automatic library orphan owner is not unique");return rows[0];};
+  const requestPath="production_requests?id=eq."+encodeURIComponent(request.id)+"&select=*&limit=2";
+  const ideaPath="idea_candidates?id=eq."+encodeURIComponent(idea.id)+"&select=*&limit=2";
+  const parentPath="content_items?airtable_record_id=eq."+encodeURIComponent(parentId)+"&select=*&limit=2";
+  const [fresh,currentIdea,parent]=await Promise.all([exact(requestPath),exact(ideaPath),exact(parentPath)]);
+  if(fresh.updated_at!==request.updated_at || fresh.production_job?.job_id!==request.production_job?.job_id ||
+     fresh.promoted_content_item_id || parent.production_request_id!==null || !parent.updated_at ||
+     !guardedAutonomousLibraryRecoveryEligible({request:fresh,idea:currentIdea,parent:{...parent,production_request_id:fresh.id}}))
+    throw new Error("Automatic library orphan source authority changed");
+  const [owners,reverse,siblings,plans,outputs]=await Promise.all([
+    rest("content_items?production_request_id=eq."+encodeURIComponent(fresh.id)+"&select=id&limit=2"),
+    rest("content_items?extras->Source_Candidate=cs."+encodeURIComponent(JSON.stringify([currentIdea.airtable_record_id]))+"&select=id&limit=2"),
+    rest("production_requests?idea_candidate_id=eq."+encodeURIComponent(currentIdea.id)+"&request_status=in.(Draft,Ready,Submitted,Promoted)&select=id&limit=2"),
+    rest("production_request_outputs?production_request_id=eq."+encodeURIComponent(fresh.id)+"&enabled=eq.true&select=*&limit=7"),
+    rest("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&select=*&limit=7")
+  ]);
+  if(!Array.isArray(owners)||owners.length!==0||reverse?.length!==1||reverse[0].id!==parent.id||
+     siblings?.length!==1||siblings[0].id!==fresh.id||!Array.isArray(outputs)||outputs.length||
+     !planAutonomousLibraryFanout({request:fresh,parent,plans,outputs}).ok ||
+     plans.some(p=>p.platform_output_id||p.content_item_id))
+    throw new Error("Automatic library orphan already owned or has destination evidence");
+  assertOwned();
+  const checked=await exact(requestPath);
+  if(checked.updated_at!==fresh.updated_at||checked.request_status!=="Submitted"||
+     checked.promoted_content_item_id||checked.production_job?.job_id!==fresh.production_job?.job_id)
+    throw new Error("Automatic library orphan request changed before attach");
+  assertOwned();
+  const rows=await rest("content_items?id=eq."+encodeURIComponent(parent.id)+"&production_request_id=is.null&updated_at=eq."+encodeURIComponent(parent.updated_at)+"&select=id,production_request_id",{
+    method:"PATCH",headers:{Prefer:"return=representation"},
+    body:{production_request_id:fresh.id,updated_at:new Date().toISOString()}
+  });
+  if(rows?.length!==1||rows[0].id!==parent.id||rows[0].production_request_id!==fresh.id)
+    throw new Error("Automatic library orphan attach CAS unverified");
+  const rebound=await exact(parentPath);
+  if(rebound.id!==parent.id||!guardedAutonomousLibraryRecoveryEligible({request:fresh,idea:currentIdea,parent:rebound}))
+    throw new Error("Automatic library orphan attach readback unverified");
+  return rebound;
+}

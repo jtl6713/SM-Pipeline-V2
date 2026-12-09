@@ -2244,3 +2244,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-09 UTC — #4378 Worker 0.10.1215-idea-route-queue-receipt-4378: atomically persist and verify selected-photo intake destination configuration with durable pending intent; existing drafts and queue retries retain ownership. No approval, publishing or live data mutation by release.
 
 2026-12-09 UTC — #4273 Worker 0.10.1216-fanout-qa-census-4273: independently sample completed automatic library handoff recoveries using the successful promotion receipt, preserve bounded scan budget and emit exact sanitized QA census. Includes #4378 Idea route persistence and destination queue receipt changes through #4381. No production, approval, scheduling or provider mutation.
+
+2026-12-09 UTC — #3094 Worker 0.10.1217-ready-library-priority-3094: prioritize aged prepared library drafts in the durable Ready queue, preserving upload priority and claim gates; recover unique unlinked I4 parent under existing shared lease. Includes #4380 QA census. Protected deployment and live verification required; no approval or provider mutation.

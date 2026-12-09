@@ -50,7 +50,7 @@ import { withPhase5SyncLease } from "./supabase-sync-lease.mjs";
 import { homeApprovedExceptionKind, homeIsUnpublishedFailure, homeOutputInProduction, homeOwnerManualActionReason } from "./profile-summary-classification.mjs";
 import { productionDiagnosticsSummary } from "./production-output-diagnostics.mjs";
 import { createProfileOnboarding } from "./profile-onboarding.mjs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, autonomousLibraryOrigin, guardedAutonomousLibraryRecoveryEligible, linkAutonomousLibraryFanout, linkAutonomousLibraryOrphanParent } from "./submitted-approval-recovery.mjs";
 import {
   studioReadSource,
   studioPipelineReadSource,
@@ -10635,6 +10635,18 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
           supabaseRest(env,"content_items?production_request_id=eq."+encodeURIComponent(nativeRequest.id)+"&select=*&limit=2"),
           supabaseRest(env,"production_requests?idea_candidate_id=eq."+encodeURIComponent(nativeRequest.idea_candidate_id)+"&request_status=in.(Draft,Ready,Submitted)&select=id&limit=2"),
         ]);
+        if (libraryRecovery && latestProof.repairParentOwner && latestProof.repairLink
+            && nativeIdeas?.length===1 && nativeIdeas[0].airtable_record_id===currentIdea.id
+            && nativeParents?.length===0 && siblings?.length===1 && siblings[0].id===nativeRequest.id) {
+          leaseHeartbeat.assertOwned();
+          if (!(await runnerWorkerLease(env,"renew",leaseIdeaId,leaseToken)).admitted)
+            throw new Error("Automatic library orphan shared production lease lost");
+          const rebound=await linkAutonomousLibraryOrphanParent({
+            request:nativeRequest,idea:nativeIdeas[0],parentId:currentParent.id,
+            rest:(path,options)=>supabaseRest(env,path,options),assertOwned:()=>leaseHeartbeat.assertOwned()
+          });
+          nativeParents.push(rebound);
+        }
         if (nativeIdeas?.length!==1 || nativeParents?.length!==1 || siblings?.length!==1 || siblings[0].id!==nativeRequest.id
           || nativeIdeas[0].airtable_record_id!==currentIdea.id || nativeParents[0].airtable_record_id!==currentParent.id
           || !(libraryRecovery

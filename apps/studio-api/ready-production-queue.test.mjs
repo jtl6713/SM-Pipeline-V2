@@ -580,3 +580,12 @@ test("canonical ready-draft discovery preserves oldest-first fallback and dedupl
     listRecords: async () => { throw Error("fallback unavailable"); }
   }), /fallback unavailable/);
 });
+
+
+test("#3094 aged prepared library drafts are ranked before ordinary backlog without bypassing leases or existing priority",()=>{
+ const now=Date.parse("2026-12-09T05:00:00Z");
+ const make=(idea_id,profile_id,status="queued",extra={})=>({idea_id,profile_id,status,next_attempt_ms:0,...extra});
+ const jobs=[make("old","one"),make("ready","two"),make("monitor","three","awaiting_review"),make("upload","four"),make("leased","five","running",{owner:"x",lease_expires_ms:now+60_000}),make("backoff","six","retry_wait",{next_attempt_ms:now+60_000})];
+ assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now,maxConcurrency:2,preparedLibraryIdeaIds:["ready","leased","backoff"]}).map(x=>x.idea_id),["ready","monitor"]);
+ assert.deepEqual(readyProductionSelectJobs(jobs,{nowMs:now,maxConcurrency:2,priorityIdeaIds:["upload"],preparedLibraryIdeaIds:["ready"]}).map(x=>x.idea_id),["upload","monitor"]);
+});
