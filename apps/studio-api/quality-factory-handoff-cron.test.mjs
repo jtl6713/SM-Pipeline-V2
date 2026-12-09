@@ -241,7 +241,10 @@ test("2853 scheduled scans include older escalated production without widening t
       return path.startsWith("production_requests?")?[pr]:[row];
     },logger:value=>logs.push(value)});
     assert.equal(urls.length,2);
-    assert.match(urls[0],/production_job->>step=in\.\(blocked,failed,error,escalated\)/);
+    assert.match(urls[0],/or=\(production_job->>step\.in\.\(blocked,failed,error,escalated\),and\(production_job->>step\.eq\.stamp,/);
+    assert.match(urls[0],/production_job->>updated_at\.lt\./);
+    assert.match(urls[0],/production_notes\.like\./);
+    assert.match(urls[0],/&limit=4$/);
     assert.ok(urls[0].includes("order=updated_at."+order+",id.asc"));
     assert.equal(receipt.repair_required,1);
     assert.equal(receipt.finding_count,2);
