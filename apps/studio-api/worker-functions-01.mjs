@@ -2,6 +2,8 @@ import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { ownerMayOverride, overrideReviewFields, overlayOnlyHold, readOverrideAsset, executeOwnerPhotoOverride, ownerOverrideReceiptCurrent, protectedPhotoRunnerFetch } from "./existing-photo-overlay-override.mjs";
 import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.mjs";
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
+import { buildSelectedVoIntent } from "./selected-voiceover-pending.mjs";
+import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
@@ -4722,20 +4724,43 @@ export async function updateIdea(request, env, url, authorization) {
     const profileId = String(payload.content_profile_id || "");
     const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
     if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
+    const prepare = payload.candidate_prepare_selected_photos;
+    if (prepare !== undefined) {
+      requirePermission(authorization,"ideas_promote");
+      requirePermission(authorization,"production_configure");
+      if (!productionModeRoutingEnabled(env) || !env.STUDIO_MEDIA || !prepare || prepare.content_type!=="Vertical Short Video" ||
+          !Array.isArray(prepare.platforms) || !prepare.platforms.length || new Set(prepare.platforms).size!==prepare.platforms.length ||
+          prepare.platforms.some(p=>!AUTONOMOUS_STANDARD_PLATFORMS.includes(p)))
+        throw new HttpError(409,"Automatic narrated-photo route is not verified.");
+    }
     const saved = await commitCandidateMedia(env, {
       ideaId: recordId, profileId, selected: payload.candidate_media_selection, expectedIds: payload.expected_media_ids,
+      prepareSelection: prepare ? (candidate,ids) => {
+        const fields=candidate.fields, required=Number(fields.Required_New_Image_Count);
+        if (!candidateRequiresNewMedia(fields) || !Number.isInteger(required) || required<2 || ids.length<required || ids.length>10 ||
+            fields.Studio_Selected_VO_Pending || fields.Studio_Selected_VO_Receipt || fields.Production_Include_Voiceover==="No" ||
+            (fields.Production_Content_Type && fields.Production_Content_Type!=="Vertical Short Video"))
+          throw new HttpError(409,"This acquisition brief is not ready for an initial narrated-photo handoff.");
+        const existing=fields.Production_Target_Platforms;
+        if (Array.isArray(existing) && existing.length && (existing.length!==prepare.platforms.length || existing.some(p=>!prepare.platforms.includes(p))))
+          throw new HttpError(409,"Target platforms changed. Save the intended settings before preparing.");
+        const intent=buildSelectedVoIntent({idea:candidate,authorization,ids,profileId,id:crypto.randomUUID(),now:new Date().toISOString()});
+        return {Production_Content_Type:"Vertical Short Video",Production_Target_Platforms:prepare.platforms,Studio_Selected_VO_Pending:intent};
+      } : null,
       validateAsset: async (id, fields) => {
         const asset = await candidateMediaCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID, id);
         if (!asset || asset.id !== id || firstLinkedRecordId(f(asset, "Content_Profile")) !== profileId)
           throw new HttpError(403, "Selected asset is not in this Idea’s exact Content Profile");
         if (!["owned", "licensed", "public domain", "cleared"].includes(String(f(asset, "Rights_Status") || "").trim().toLowerCase()))
           throw new HttpError(409, "Selected asset has uncleared rights");
-        const reason = ideaLibraryRejectReason(asset, {allowVideo: true, allowLowQuality: true});
+        if (prepare && (f(asset,"Media_Class")!=="Image" || !Array.isArray(f(asset,"Content_Profile")) || f(asset,"Content_Profile").length!==1))
+          throw new HttpError(409,"Only verified still photos in this exact profile can enter automatic narration.");
+        const reason = ideaLibraryRejectReason(asset, {allowVideo: !prepare, allowLowQuality: true});
         if (reason) throw new HttpError(409, reason);
         if (!candidateAssetIsNew(fields, asset)) throw new HttpError(409, "This acquisition brief requires newly acquired media. Upload new photos or select a verified newer intake.");
       },
     });
-    return respond(request, env, {ok: true, updated: true, candidate_media_only: true, record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(saved)]))[0]});
+    return respond(request, env, {ok: true, updated: true, candidate_media_only: true, ...(prepare ? {automatic_selected_media:true,queued:true} : {}), record: (await enrichIdeaAssignedMediaKinds(env, [mapIdea(saved)]))[0]});
   }
   assertIdeaNotApproved(record, "Editing");
   if (/\[automatic-ez-(?:intake|accepted)\.1\]/i.test(String(f(record,"Production_Config_Notes")||"")) ||
