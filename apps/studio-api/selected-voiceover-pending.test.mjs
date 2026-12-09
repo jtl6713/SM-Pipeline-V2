@@ -194,3 +194,23 @@ test("#4273 explicit saved photo wait and durable intent are committed atomicall
  assert.equal(calls,1);
  await assert.rejects(()=>writeSelectedVoIntent({},async()=>[{...row,payload:{...row.payload,[SELECTED_VO_PENDING]:intent}}],row,intent,{releasePhotoWait:true}),/changed while saving/);
 });
+
+
+test("queue intake atomically saves and verifies its effective destination route (#4378)",async()=>{
+ const route={content_type:"Vertical Short Video",platforms:["Instagram","Facebook","TikTok","YouTube"]};
+ const row={airtable_record_id:idea.id,content_profile_id:"profile-uuid",status:"Generated",payload:{Studio_Matched_Media_Assets:ids},updated_at:intent.queued_at,production_mode:null,production_source:null};
+ let committed;
+ const rest=async(env,path,opts)=>{assert.match(path,/updated_at=eq/);committed={...row,...opts.body};return [committed];};
+ const saved=await writeSelectedVoIntent({},rest,row,intent,{productionRoute:route});
+ assert.equal(saved.payload.Production_Content_Type,route.content_type);
+ assert.deepEqual(saved.payload.Production_Target_Platforms,route.platforms);
+ assert.deepEqual(saved.payload.Studio_Matched_Media_Assets,ids);
+ assert.equal(saved.payload[SELECTED_VO_PENDING].id,intent.id);
+ await assert.rejects(()=>writeSelectedVoIntent({},rest,saved,intent,{productionRoute:route}),/route is not verified/);
+ const wrong=async(env,path,opts)=>[{...row,...opts.body,payload:{...opts.body.payload,Production_Target_Platforms:[]}}];
+ await assert.rejects(()=>writeSelectedVoIntent({},wrong,row,intent,{productionRoute:route}),/changed while saving/);
+ const retry={...intent,attempts:1};
+ const verified=await writeSelectedVoIntent({},rest,saved,retry);
+ assert.equal(verified.payload.Production_Content_Type,route.content_type);
+ assert.deepEqual(verified.payload.Production_Target_Platforms,route.platforms);
+});
