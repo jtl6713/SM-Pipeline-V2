@@ -92,6 +92,7 @@ export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoW
       !actual || ["schema","id","status","idea_id","profile_id","actor_id","organization_id","actor_email","reason","attempts","selection_revision","queued_at","next_attempt_at","last_attempt_at","admission_detail"].some(key=>actual[key]!==next[key]) ||
       (next.recovery_probe && (actual.recovery_probe?.schema!==next.recovery_probe.schema || actual.recovery_probe?.intent_id!==next.recovery_probe.intent_id || actual.recovery_probe?.token!==next.recovery_probe.token)) ||
       !selectedVoPreparationEqual(actual.preparation,next.preparation) ||
+      !selectedVoPreparationEqual(actual.preparation_failure,next.preparation_failure) ||
       !Array.isArray(actual.selected_ids) || actual.selected_ids.length!==next.selected_ids.length ||
       actual.selected_ids.some((id,i)=>id!==next.selected_ids[i]))
     throw fail("Idea changed while saving the selected-photo request; reopen Manage.");
@@ -102,6 +103,26 @@ export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoW
 // six attempts; unknown failures retain the existing bounded three attempts.
 const TRANSIENT_ADMISSION = new Set(["broker_timeout","broker_transport_unavailable","broker_http_unavailable","broker_unavailable"]);
 const TRANSIENT_STATUS = new Set([408,425,429,502,503,504]);
+const PREPARATION_FAILURES = new Set(["visual_screen_unavailable","overlay_review","asset_policy_rejected","watermark_service_failed","prepared_asset_changed","checkpoint_unconfirmed","preparation_incomplete"]);
+// Runner currently sends inconclusive screening as 422, just like an actual
+// detected overlay. Retry only fixed known service/response failure evidence;
+// an ambiguous visual observation or detected overlay still requires review.
+export function selectedVoWatermarkFailure(error) {
+  const status=Number(error?.status||0), message=String(error?.message||"");
+  if (status===422 && /Asset held for third-party overlay review \(review\):\s*QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW \[none\]; (?:Visual screening unavailable or inconclusive|Invalid visual-screen response|Invalid visual-screen decision|Invalid visual-screen indicator|Contradictory or unexplained clean screen|Missing evidence for blocked screen); frames_checked=\d+\.?/i.test(message))
+    return {code:"visual_screen_unavailable",status:503};
+  if (status===422 && /Asset held for third-party overlay review/i.test(message)) return {code:"overlay_review",status:409};
+  return {code:"watermark_service_failed",status:status>=400&&status<=599?status:503};
+}
+export function selectedVoPreparationError(code, assetId, status=409) {
+  if (!PREPARATION_FAILURES.has(code)) code="preparation_incomplete";
+  return Object.assign(new Error("Selected-photo preparation: "+code),{status,selectedVoFailure:{code,asset_id:ID.test(String(assetId||""))?assetId:null}});
+}
+function verifiedPreparationFailure(intent, failure) {
+  if (!PREPARATION_FAILURES.has(failure?.code)) return null;
+  const asset_id=Array.isArray(intent?.selected_ids)&&intent.selected_ids.includes(failure.asset_id)?failure.asset_id:null;
+  return {code:failure.code,asset_id,position:asset_id?intent.selected_ids.indexOf(asset_id)+1:null};
+}
 const REVIEW_ADMISSION = new Set(["invalid_lease_identity","shared_admission_not_configured","broker_redirect_rejected","broker_auth_denied","broker_request_rejected","broker_receipt_invalid"]);
 export function selectedVoRetryDecision(intent,{status=0,admissionReason=null,leaseLost=false,nowMs=Date.now()}={}) {
   const revisionBound=Boolean(intent?.selection_revision);
@@ -128,7 +149,7 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
   // Defensive due check even if a storage adapter returns a stale result.
   if (p?.next_attempt_at && !Number.isFinite(Date.parse(p.next_attempt_at))) return {examined:1,status:"unverified",reason:"invalid_retry_receipt"};
   if (p?.next_attempt_at && Date.parse(p.next_attempt_at)>nowMs) return {examined:0,status:"cooldown"};
-  const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null,nextAttempt=null)=>{
+  const finish=async (reason,blocked,attempts=p?.attempts||0,admissionDetail=null,nextAttempt=null,failure=null)=>{
     const fresh=await rest(env,scope(row)+"&select="+PENDING_SELECT+"&limit=2");
     if (!Array.isArray(fresh)||fresh.length!==1) return {examined:1,status:"unverified"};
     const current=fresh[0].payload?.[SELECTED_VO_PENDING];
@@ -137,12 +158,13 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
     if (!current || current.id!==p?.id || current.status!=="queued" || current.queued_at!==p?.queued_at ||
         current.attempts!==p?.attempts || current.last_attempt_at!==p?.last_attempt_at || current.next_attempt_at!==p?.next_attempt_at)
       return {examined:1,status:"changed"};
-    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date(now()).toISOString(),next_attempt_at:nextAttempt});
+    const preparation_failure=verifiedPreparationFailure(current,failure)||current.preparation_failure;
+    await writeSelectedVoIntent(env,rest,fresh[0],{...current,status:blocked?"blocked":"queued",reason,attempts,admission_detail:admissionDetail,last_attempt_at:new Date(now()).toISOString(),next_attempt_at:nextAttempt,...(preparation_failure?{preparation_failure}:{})});
     return {examined:1,status:blocked?"blocked":"queued",reason,next_attempt_at:nextAttempt};
   };
   const retry=options=>{
     const decision=selectedVoRetryDecision(p,{...options,nowMs:now()});
-    return finish(decision.reason,decision.blocked,decision.attempts,decision.admissionDetail,decision.nextAttempt);
+    return finish(decision.reason,decision.blocked,decision.attempts,decision.admissionDetail,decision.nextAttempt,options.failure);
   };
   try {
     const idea=shape(row);
@@ -171,6 +193,6 @@ export async function runSelectedVoPending(env, {rest, shape, authorize, execute
       return {examined:1,status:"accepted"};
     return retry({status:response.status});
   } catch(error) {
-    return retry({status:Number(error?.status||0),leaseLost:error?.message==="shared_workload_lease_lost"});
+    return retry({status:Number(error?.status||0),leaseLost:error?.message==="shared_workload_lease_lost",failure:error?.selectedVoFailure});
   }
 }

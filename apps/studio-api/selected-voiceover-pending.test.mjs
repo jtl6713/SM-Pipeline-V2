@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision} from "./selected-voiceover-pending.mjs";
+import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -213,4 +213,24 @@ test("queue intake atomically saves and verifies its effective destination route
  const verified=await writeSelectedVoIntent({},rest,saved,retry);
  assert.equal(verified.payload.Production_Content_Type,route.content_type);
  assert.deepEqual(verified.payload.Production_Target_Platforms,route.platforms);
+});
+
+
+test("#4384 unavailable visual screening retries same intent; genuine overlay is never accepted",async()=>{
+ const transient={status:422,message:"Asset held for third-party overlay review (review): QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW [none]; Visual screening unavailable or inconclusive; frames_checked=0. No branded derivative was created."};
+ const genuine={status:422,message:"Asset held for third-party overlay review (blocked): QA-ASSET-THIRD-PARTY-OVERLAY: BLOCKED [watermark]; stock watermark at lower right; frames_checked=1. No branded derivative was created."};
+ const ambiguous={status:422,message:"Asset held for third-party overlay review (review): QA-ASSET-THIRD-PARTY-OVERLAY: REVIEW [none]; possible corner logo; frames_checked=1."};
+ assert.deepEqual(selectedVoWatermarkFailure(transient),{code:"visual_screen_unavailable",status:503});
+ for(const error of [genuine,ambiguous]) assert.deepEqual(selectedVoWatermarkFailure(error),{code:"overlay_review",status:409});
+ assert.deepEqual(selectedVoWatermarkFailure({status:503}),{code:"watermark_service_failed",status:503});
+ const make=error=>fixture({execute:()=>{const f=selectedVoWatermarkFailure(error);throw selectedVoPreparationError(f.code,ids[2],f.status);}});
+ const retry=make(transient);
+ assert.equal((await runSelectedVoPending({},retry.deps)).status,"queued");
+ assert.equal(retry.get().id,intent.id);assert.deepEqual(retry.get().selected_ids,ids);
+ assert.deepEqual(retry.get().preparation_failure,{code:"visual_screen_unavailable",asset_id:ids[2],position:3});
+ assert.ok(retry.get().next_attempt_at);
+ const block=make(genuine);
+ assert.equal((await runSelectedVoPending({},block.deps)).status,"blocked");
+ assert.deepEqual(block.get().preparation_failure,{code:"overlay_review",asset_id:ids[2],position:3});
+ assert.equal(block.get().next_attempt_at,null);
 });
