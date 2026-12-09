@@ -294,10 +294,10 @@ BEGIN
  artifact:=p_terminal_proof->'artifact';
  IF p_terminal_proof->>'status' IS DISTINCT FROM 'completed' OR jsonb_typeof(artifact) IS DISTINCT FROM 'object'
  OR coalesce(artifact->>'sha256','') !~ '^[a-f0-9]{64}$'
- OR CASE WHEN jsonb_typeof(artifact->'size_bytes')='number'
+ OR (CASE WHEN jsonb_typeof(artifact->'size_bytes')='number'
    THEN (artifact->>'size_bytes')::numeric NOT BETWEEN 1001 AND 1073741824
       OR (artifact->>'size_bytes')::numeric<>trunc((artifact->>'size_bytes')::numeric)
-   ELSE true END
+   ELSE true END)
  OR jsonb_typeof(p_reservation) IS DISTINCT FROM 'object'
  OR p_reservation->>'sha256' IS DISTINCT FROM artifact->>'sha256'
  OR p_reservation->'size_bytes' IS DISTINCT FROM artifact->'size_bytes'
