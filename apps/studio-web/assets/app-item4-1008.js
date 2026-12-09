@@ -3996,7 +3996,10 @@
     const reason = p.last_attempt_at ? (labels[p.reason] && p.reason === "service_recovery_exhausted" ? labels[p.reason] : details[p.admission_detail] || labels[p.reason] || "Admission restriction not yet verified") : "Waiting for admission check";
     const next = p.status === "queued" && Number.isFinite(Date.parse(p.next_attempt_at || "")) ? "Next automatic retry " + formatStudioDateTime(p.next_attempt_at) : "";
     const progress = Number(p.prepared_count)>0 ? Number(p.prepared_count)+" prepared photos saved" : "";
-    return [reason,progress,age,last,next].filter(Boolean).join(" · ");
+    const failures={visual_screen_unavailable:"Visual screening service unavailable",overlay_review:"Photo needs overlay review",asset_policy_rejected:"Photo is not eligible",watermark_service_failed:"Watermark service failed",prepared_asset_changed:"Previously prepared photo changed",checkpoint_unconfirmed:"Preparation checkpoint not confirmed",preparation_incomplete:"Photo preparation incomplete"};
+    const failure=p.preparation_failure;
+    const exact=failures[failure?.code] ? failures[failure.code]+(Number.isInteger(failure.position)?` (photo ${failure.position})`:"") : "";
+    return [reason,exact,progress,age,last,next].filter(Boolean).join(" · ");
   }
   function automaticSelectedVoEligible(idea) {
     const count = automaticSelectedVoIds(idea).length;
