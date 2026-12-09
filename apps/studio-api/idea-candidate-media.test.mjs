@@ -303,3 +303,21 @@ test("autonomous existing library media requires exact canonical request, owner,
   assert.equal(await run({...idea,photo_wait_status:"Waiting"},[row]),null);
   assert.equal((await enrichVerifiedLibraryMedia({},[idea],async()=>{throw Error("unavailable")}))[0].library_media_receipt,null);
 });
+
+
+test("#4384 exact photo selection and automatic intake are one canonical CAS",async()=>{
+ const ideaId="rec"+"a".repeat(14), profile="rec"+"b".repeat(14), profileUuid="profile-chicago";
+ const selected=Array.from({length:8},(_,i)=>"rec"+String(i+10).padStart(14,"0"));
+ let row={airtable_record_id:ideaId,content_profile_id:profileUuid,status:"Generated",production_mode:null,production_source:null,updated_at:"2026-12-09T12:00:00Z",created_at:"2026-11-27T00:00:00Z",payload:{Candidate_Status:"Generated",Content_Profile:[profile],Studio_Photo_Wait_Status:"Waiting",Required_New_Image_Count:8}};
+ const pending={status:"queued",id:"aabbccdd-1234-4abc-8abc-123456789012",selected_ids:selected};
+ const route={Production_Content_Type:"Vertical Short Video",Production_Target_Platforms:["Instagram","Facebook","TikTok","YouTube"],Studio_Selected_VO_Pending:pending};
+ let writes=0;
+ const deps={resolveProfile:async()=>profileUuid,openRequests:async()=>[],rest:async(_env,url,opts={})=>{
+  if(opts.method==="PATCH"){writes++;assert.match(url,/updated_at=eq/);assert.deepEqual(opts.body.payload.Studio_Matched_Media_Assets,selected);assert.deepEqual(opts.body.payload.Studio_Selected_VO_Pending,pending);row={...row,...opts.body};}
+  return [structuredClone(row)];
+ }};
+ const request={ideaId,profileId:profile,selected,expectedIds:[],validateAsset:async()=>{},finalizeSelection:async(idea,ids)=>{assert.deepEqual(ids,selected);assert.equal(idea.fields.Studio_Photo_Wait_Status,"Not Needed");return route;}};
+ const saved=await commitCandidateMedia(env,request,deps);
+ assert.equal(writes,1);assert.equal(saved.fields.Candidate_Status,"Generated");assert.deepEqual(saved.fields.Studio_Selected_VO_Pending,pending);
+ await assert.rejects(commitCandidateMedia(env,request,deps),/locked while preparation is queued/);assert.equal(writes,1);
+});
