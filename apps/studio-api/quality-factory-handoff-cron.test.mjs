@@ -291,3 +291,34 @@ test("completed automatic library handoff recoveries get exact bounded independe
     assert.deepEqual(logs,[receipt]);
   }
 });
+
+
+test("guarded scheduler preserves all QA scope rotations and independently reads bounded R2 previews",async()=>{
+  const {guardedQualityFactoryHandoffMinute,readQualityFactoryPreview}=await import("./quality-factory-handoff-cron.mjs");
+  for(let minute=4;minute<60;minute+=5)assert.equal(guardedQualityFactoryHandoffMinute(minute),minute-2);
+  for(const minute of [null,0,2,60,-1,4.5])assert.throws(()=>guardedQualityFactoryHandoffMinute(minute));
+  for(const [minute,order] of [[14,"asc"],[44,"desc"]]){
+    const paths=[];
+    const receipt=await runQualityFactoryHandoffCron({minute:guardedQualityFactoryHandoffMinute(minute),read:async path=>{paths.push(path);return []}});
+    assert.equal(paths.length,1);
+    assert.ok(paths[0].includes("order=publish_status->>Studio_Approval_Recovery_Last_Attempt_At."+order+",id.asc&limit=4"));
+    assert.equal(receipt.scope,"completed_automatic_library_fanout_recoveries");
+  }
+  const key="studio/previews/recAAAAAAAAAAAAAA/jobs/job-123.mp4";
+  let gets=0;
+  const buffer=new Uint8Array([1,2,3]).buffer;
+  const media={head:async k=>{assert.equal(k,key);return {size:3,etag:"exact-etag"}},get:async(k,opts)=>{gets++;assert.equal(k,key);assert.deepEqual(opts,{onlyIf:{etagMatches:"exact-etag"}});return {size:3,body:true,arrayBuffer:async()=>buffer}}};
+  assert.equal(await readQualityFactoryPreview(media,key,3),buffer);
+  assert.equal(await readQualityFactoryPreview(media,"https://example.invalid/a.mp4",3),null);
+  assert.equal(await readQualityFactoryPreview(media,key,33*1024*1024),null);
+  assert.equal(await readQualityFactoryPreview(media,key,4),null);
+  assert.equal(gets,1);
+  const worker=await readFile(new URL("./worker.js",import.meta.url),"utf8");
+  const start=worker.indexOf("// No exact-canary repair callback in this recovery phase.");
+  const end=worker.indexOf("if (!fastQuality)",start);
+  assert.ok(start>=0 && end>start);
+  const guarded=worker.slice(start,end);
+  assert.match(guarded,/minute: guardedQualityFactoryHandoffMinute\(collectorMinute\)/);
+  assert.match(guarded,/readPreview: \(key,size\) => readQualityFactoryPreview\(env.STUDIO_MEDIA,key,size\)/);
+  assert.doesNotMatch(guarded,/repair:|canaryRecordId:/);
+});

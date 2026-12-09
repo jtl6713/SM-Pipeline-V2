@@ -141,3 +141,24 @@ export async function runQualityFactoryHandoffCron({
     return result;
   }
 }
+
+
+// Guarded cadence runs two minutes later than ordinary QA; retain the same
+// logical scope rotation, not an additional scan or a default recent scan.
+export function guardedQualityFactoryHandoffMinute(minute) {
+  if (!Number.isInteger(minute) || minute<0 || minute>59 || minute%5!==4)
+    throw Error("Invalid guarded Quality handoff minute");
+  return minute-2;
+}
+
+// Both schedulers use the same bounded, conditional R2 object read. No
+// arbitrary URL, producer mutation or provider publication is authorized.
+export async function readQualityFactoryPreview(media,key,size) {
+  if(!media || !/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
+      || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024) return null;
+  const head=await media.head(key);
+  if(!head || head.size!==size || !head.etag) return null;
+  const object=await media.get(key,{onlyIf:{etagMatches:head.etag}});
+  if(!object || object.size!==size || !object.body || typeof object.arrayBuffer!=="function") return null;
+  return await object.arrayBuffer();
+}
