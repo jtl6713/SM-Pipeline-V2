@@ -577,3 +577,65 @@ def test_youtube_seed_schedule_mirror_admits_only_independent_unapproved_render(
     changed = {"id": pending["id"], "fields": {**pending["fields"],
                "Scheduled_Post_Date": expired, "YouTube_Scheduled_Publish_At": expired}}
     assert not reservation_only_render_candidate(changed)
+
+
+def test_4403_durable_owner_survives_shared_plan_rebuild_and_platform_preference():
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    ig = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel", **common)
+    fb = _output(id="recFB", Platform="Facebook", Studio_Output_Type="Reel", **common)
+    tt = _output(id="recTT", Platform="TikTok", Studio_Output_Type="Video Draft",
+                 Studio_R4_Render_Claim_4403={"state":"claimed","claim_id":"exact"}, **common)
+    for status in ("Ready for Render", "Waiting in Render Queue", "Failed"):
+        tt["fields"]["Render_Status"] = status
+        plan = build_shared_render_plan([ig, fb, tt])
+        assert plan["recTT"]["role"] == "canonical"
+        assert plan["recIG"]["canonical_id"] == "recTT"
+        assert plan["recFB"]["role"] == "sibling"
+    tt["fields"].update(Render_Status="Rendered", Remotion_Job_ID="job-exact",
+                        Final_File_URL="https://example.com/exact.mp4",
+                        Studio_R4_Render_Claim_4403={"state":"settled","job_id":"job-exact"})
+    assert build_shared_render_plan([ig, fb, tt])["recIG"]["canonical_id"] == "recTT"
+    # Two historical active owners must each retain their provider identity.
+    fb["fields"]["Studio_R4_Render_Claim_4403"] = {"state":"attached","claim_id":"other"}
+    tt["fields"]["Studio_R4_Render_Claim_4403"] = {"state":"attached","claim_id":"exact"}
+    tt["fields"]["Render_Status"] = "Rendering"
+    plan = build_shared_render_plan([ig, fb, tt])
+    assert plan["recTT"]["role"] == "solo"
+    assert plan["recFB"]["role"] == "canonical"
+    assert plan["recIG"]["canonical_id"] == "recFB"
+
+
+def test_4403_selected_photo_pending_group_is_owner_before_provider_attachment():
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    ig = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel", **common)
+    fb = _output(id="recFB", Platform="Facebook", Studio_Output_Type="Reel",
+                 Studio_Selected_Photo_Render_Claim={"state":"claimed","claim_id":"exact"},
+                 Remotion_Props_JSON={"studio_selected_photo_admission_v1":{"claim_id":"exact","shared_group_key":"parent|composition|9:16"}},
+                 **common)
+    plan = build_shared_render_plan([ig, fb])
+    assert plan["recFB"]["role"] == "canonical"
+    assert plan["recIG"]["canonical_id"] == "recFB"
+
+
+def test_4403_durable_shared_source_requires_fresh_receipt_and_matching_target():
+    from unittest.mock import Mock
+    from studio_produce.shared_render import propagate_render_result
+    common = dict(Aspect_Ratio="9:16", Composition_ID="ChicagoShiningPhotoSequence",
+                  Render_Clip_List_JSON='[{"url":"https://example.com/still.jpg","durationFrames":90}]')
+    source = _output(id="recFB", Platform="Facebook", Studio_Output_Type="Reel", **common,
+        Render_Status="Rendered", Remotion_Job_ID="job-exact",
+        Studio_R4_Render_Claim_4403={"state":"settled","job_id":"job-exact"},
+        Final_File_URL="https://example.com/exact.mp4", Studio_Preview_URL="https://example.com/preview.mp4",
+        Studio_Media_Contract_Receipt_JSON='{"version":1}')
+    target = _output(id="recIG", Platform="Instagram", Studio_Output_Type="Reel", **common)
+    client = Mock()
+    client.get_record.side_effect = lambda _table, ident: source if ident == source["id"] else target
+    for changes in ({"Do_Not_Publish":True}, {"Music_URL":"https://example.com/different.mp3"},
+                    {"Studio_Review_Hold_ID":"operator"}):
+        target["fields"].update(changes)
+        assert propagate_render_result(client,source,[target["id"]]) == []
+        for key in changes:
+            del target["fields"][key]
+    client.update_record.assert_not_called()
