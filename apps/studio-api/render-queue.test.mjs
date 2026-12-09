@@ -17,6 +17,7 @@ import {
   isRenderQueueCandidateStatus,
   isSharedRenderStrandCandidate,
   remotionHealthLooksBusy,
+  remotionExecutionSlots,
   sharedRenderGroupKey,
   sharedRenderPropagateFields,
   sortRenderQueueCandidates,
@@ -374,3 +375,19 @@ test("#2970 fanout preserves directive fields when Supabase PATCH only echoes ch
   assert.match(worker,/requestRecord = \{\.\.\.requestRecord, fields:\{\.\.\.requestRecord\.fields, \.\.\.assetPatch, \.\.\.receipt\.fields\}\}/);
 });
 
+
+test('#4403 trial capacity is strict and legacy capacity is unchanged',()=>{
+  const c={version:1,enabled:true,configured:3,reserved:1,available:2};
+  const h={ok:true,remotionExecutionCapacity:c};
+  assert.equal(remotionExecutionSlots(h),2);
+  assert.equal(remotionHealthLooksBusy(h),false);
+  assert.equal(remotionExecutionSlots({...h,admissionFence:{admissionClosed:true}}),0);
+  for(const patch of [{available:3},{available:-1},{available:"2"},{configured:4},{version:2},{reserved:-1}]){
+    const bad={...h,remotionExecutionCapacity:{...c,...patch}};
+    assert.equal(remotionExecutionSlots(bad),0);
+    assert.equal(remotionHealthLooksBusy(bad),true);
+  }
+  assert.equal(remotionExecutionSlots({...h,ok:false}),0);
+  assert.equal(remotionExecutionSlots({remotionExecutionCapacity:{enabled:false}}),null);
+  assert.equal(remotionHealthLooksBusy({remotionActiveRenders:1,remotionMaxConcurrent:1}),true);
+});

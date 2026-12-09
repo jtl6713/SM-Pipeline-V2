@@ -5,6 +5,10 @@ on:
       - 'services/remotion-renderer/render-capacity-observer*'
       - 'services/remotion-renderer/render-execution-capacity*'
       - 'services/remotion-renderer/render-server.js'
+      - 'apps/studio-api/render-queue*'
+      - 'apps/studio-api/worker-functions-02.mjs'
+      - 'services/pipeline-runner/render/remotion_client.py'
+      - 'services/pipeline-runner/tests/test_render_capacity_contract.py'
       - '.github/workflows/concurrent-render-capacity-ci.yml'
 permissions:
   contents: read
@@ -18,3 +22,11 @@ jobs:
           node-version: '22'
       - run: node --check services/remotion-renderer/render-server.js
       - run: node --test services/remotion-renderer/render-capacity-observer.test.js services/remotion-renderer/render-execution-capacity.test.js
+      - run: node --check apps/studio-api/worker-functions-02.mjs
+      - run: node --test apps/studio-api/render-queue.test.mjs apps/studio-api/r4-queue-admission.test.mjs
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests==2.32.5
+      - run: python -m unittest discover -s tests -p test_render_capacity_contract.py
+        working-directory: services/pipeline-runner

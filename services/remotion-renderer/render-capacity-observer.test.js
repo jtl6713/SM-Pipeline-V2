@@ -39,3 +39,9 @@ test('host sampler is bounded, private and clears stale measurements after error
     assert.equal(observer.snapshot(opts).processLifetime.recent.length,100);
     fail=true; await observer.sample(); assert.equal(observer.snapshot(opts).sample,null);
 });
+
+test('a second reservation cannot spend memory or disk already reserved since the sample',()=>{
+    assert.equal(estimateCapacity({...sample,freeMemory:6*G},{...opts,occupied:0}).available,1);
+    assert.equal(estimateCapacity({...sample,freeMemory:6*G},{...opts,occupied:1}).available,0);
+    assert.equal(estimateCapacity({...sample,freeDisk:25*G},{...opts,occupied:1}).available,0);
+});

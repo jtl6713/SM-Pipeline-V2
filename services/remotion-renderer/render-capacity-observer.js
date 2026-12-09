@@ -39,8 +39,11 @@ function estimateCapacity(sample, {
     if (!valid) return blocked('telemetry_unavailable_or_stale');
     if (sample.cpuBusy >= cpuCeiling) return blocked('cpu_pressure');
     const cpuSlots = Math.max(0, Math.floor(sample.logicalCpu / 2) - reservations);
-    const memorySlots = Math.max(0, Math.floor((sample.freeMemory - reserveMemory) / memoryPerJob));
-    const diskSlots = Math.max(0, Math.floor((sample.freeDisk - reserveDisk) / diskPerJob));
+    // Accepted preparations can consume their memory/disk after the last
+    // sample. Conservatively budget every outstanding reservation against
+    // that same sample; never grant multiple jobs the same observed headroom.
+    const memorySlots = Math.max(0, Math.floor((sample.freeMemory - reserveMemory) / memoryPerJob) - reservations);
+    const diskSlots = Math.max(0, Math.floor((sample.freeDisk - reserveDisk) / diskPerJob) - reservations);
     const available = Math.max(0, Math.min(cap - reservations, cpuSlots, memorySlots, diskSlots));
     const reason = available > 0 ? 'capacity_available' :
         reservations >= cap ? 'configured_capacity' :
@@ -57,13 +60,14 @@ function createResourceMonitor(projectDir, {host = os, statfs = fs.statfs, now =
         if (pending) return;
         pending = true;
         try {
+            const sampledAt = now();
             const cpus = host.cpus();
             const totals = cpuTotals(cpus);
             const busy = cpuBusy(previous, totals);
             previous = totals;
             const disk = await statfs(projectDir);
             const freeDisk = Number(disk.bavail) * Number(disk.bsize);
-            latest = {sampledAt: now(), sampledAtUtc: new Date().toISOString(),
+            latest = {sampledAt, sampledAtUtc: new Date().toISOString(),
                 logicalCpu: typeof host.availableParallelism === 'function' ? host.availableParallelism() : cpus.length,
                 cpuBusy: busy, totalMemory: host.totalmem(), freeMemory: host.freemem(),
                 freeDisk, totalDisk: Number(disk.blocks) * Number(disk.bsize)};

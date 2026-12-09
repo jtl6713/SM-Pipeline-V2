@@ -367,7 +367,22 @@ export function assignRenderQueuePositions(
   return { ordered: admitCandidates, total, byId, admitCandidates, siblingMeta };
 }
 
+// Health is a capacity hint, never canonical launch authority. An enabled
+// malformed trial contract must not fall back to optimistic legacy counts.
+export function remotionExecutionSlots(health) {
+  const c=health?.remotionExecutionCapacity;
+  if (!c || c.enabled === false) return null;
+  if (c.enabled !== true || health.ok !== true || c.version !== 1 ||
+      !Number.isSafeInteger(c.configured) || c.configured < 1 || c.configured > 3 ||
+      !Number.isSafeInteger(c.reserved) || c.reserved < 0 ||
+      !Number.isSafeInteger(c.available) || c.available < 0 ||
+      c.available > Math.max(0,c.configured-c.reserved)) return 0;
+  if (health.admissionFence?.admissionClosed === true) return 0;
+  return c.available;
+}
 export function remotionHealthLooksBusy(health, maxConcurrent = 1) {
+  const slots=remotionExecutionSlots(health);
+  if (slots !== null) return slots === 0;
   if (!health || typeof health !== "object") return false;
   const max = Math.max(1, Number(health.remotionMaxConcurrent || maxConcurrent) || 1);
   const inFlight = Number(health.remotionInFlightJobs);

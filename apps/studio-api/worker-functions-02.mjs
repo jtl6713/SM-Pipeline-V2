@@ -1143,7 +1143,8 @@ export async function studioRemotionRenderBusy(env) {
     });
     if (response.ok) {
       const payload = await response.json().catch(() => ({}));
-      if (remotionHealthLooksBusy(payload)) {
+      // Unverified health is never an idle capacity observation.
+      if (payload?.ok !== true || remotionHealthLooksBusy(payload)) {
         return {
           busy: true,
           activeCount: Number(payload.remotionActiveRenders || 0),
@@ -1151,9 +1152,12 @@ export async function studioRemotionRenderBusy(env) {
           queued: Number(payload.remotionQueuedRenders || 0),
         };
       }
+      if (Number.isSafeInteger(payload.remotionActiveRenders) && payload.remotionActiveRenders >= 0) {
+        return { busy: false, activeCount: payload.remotionActiveRenders, source: "health" };
+      }
     }
   } catch {}
-  return { busy: false, activeCount: 0, source: "none" };
+    return { busy: true, activeCount: null, source: "health_unverified" };
 }
 /*__STUDIO_WORKER_END:studioRemotionRenderBusy__*/
 
