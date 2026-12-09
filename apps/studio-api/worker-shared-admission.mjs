@@ -15,7 +15,7 @@ export async function runnerWorkerLease(
   env, action, ideaId, token,
   { transport = fetch } = {},
 ) {
-  if (!["claim", "claim_selected_vo", "confirm_selected_vo", "claim_selected_photo_fanout", "confirm_selected_photo_fanout", "renew", "release"].includes(action)
+  if (!["claim", "claim_autonomous_library_fanout", "claim_selected_vo", "confirm_selected_vo", "claim_selected_photo_fanout", "confirm_selected_photo_fanout", "renew", "release"].includes(action)
     || !IDEA_ID.test(String(ideaId || ""))
     || !OWNER_ID.test(String(token || ""))) {
     return { admitted: false, reason: "invalid_lease_identity" };

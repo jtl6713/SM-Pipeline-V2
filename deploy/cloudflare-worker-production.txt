@@ -2236,3 +2236,5 @@ Deploy #4273 Story stale-admission detection and exact market QA verification.
 Same release: verified parent request status, sanitized persisted job step/progress/update timestamp and readiness; no live heartbeat or new action authority.
 
 2026-12-09 UTC — #4273 Worker 0.10.1212-library-handoff-4273: guarded automatic library stamp recovery, exact reverse destination link-only CAS, missing review-only destinations, independent stale handoff diagnosis. Existing publishing holds and approval safeguards preserved; protected CI/deployment and live exact-family media/Factory acceptance required.
+
+2026-12-09 UTC — #4273 Worker 0.10.1213-fair-fanout-4273: authenticated dedicated automatic fanout turn, bounded shared-governor fairness under two-slot capacity. Preserve all existing admission, circuit, output and publication safeguards. Protected Runner and Worker deployment and exact-family live acceptance required.
