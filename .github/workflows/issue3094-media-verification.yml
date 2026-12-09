@@ -11,89 +11,6 @@ permissions:
   contents: read
 
 jobs:
-  read-only-queue:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-    steps:
-      - name: Resolve live R2 binding without printing credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          ROOT="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/chicagoshining-studio-api"
-          curl -fsS "$ROOT/deployments" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o /tmp/deployment.json
-          LIVE=$(jq -er '.result.deployments[0].versions|max_by(.percentage)|.version_id' /tmp/deployment.json)
-          curl -fsS "$ROOT/versions/$LIVE" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -o /tmp/live-version.json
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          r=json.loads(Path('/tmp/live-version.json').read_text())['result']
-          b=next(x for x in r.get('resources',{}).get('bindings',[]) if x.get('name')=='STUDIO_MEDIA')
-          bucket=b.get('bucket_name') or b.get('bucket')
-          if not bucket:
-            raise SystemExit('Live STUDIO_MEDIA R2 binding is missing bucket identifier')
-          Path('/tmp/r2-bucket.txt').write_text(bucket)
-          print('live_r2_binding=available')
-          PY
-      - name: Read representative existing ready-production jobs without mutation
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm install --no-save --prefix /tmp/p0-diagnostic wrangler@4.123.0 >/tmp/wrangler-install.log 2>&1
-          BUCKET=$(cat /tmp/r2-bucket.txt)
-          mkdir -p /tmp/ready-jobs
-          for id in recaCiFBGzuloHHsZ rec4ENUcoKoLHUfeL recrwTOIhczTYNKwJ rec51x6q62DTL1H1K recoE881KDJTZeASI recjf8VLkYZZspWIn recGv6pKSKjJdfcXG recB46HkI75Edw2Gw recUYy5bkkQEwcyrp rec6hEq4BFIqMGNos recVmrbUmhCqGCSnl; do
-            KEY="studio/state/ready-production/v1/jobs/$id.json"
-            if /tmp/p0-diagnostic/node_modules/.bin/wrangler r2 object get "$BUCKET/$KEY" --remote --file="/tmp/ready-jobs/$id.json" >/tmp/ready-job-command.log 2>&1; then
-              echo "r2_job_read=$id:success"
-            else
-              echo "r2_job_read=$id:unavailable"
-              cat /tmp/ready-job-command.log | tail -c 240 | sed 's/[[:cntrl:]]/ /g'
-            fi
-          done
-          for key in studio/state/ready-production/v1/last-run.json studio/state/ready-production/v1/scan-cursor.json; do
-            file="/tmp/ready-jobs/$(basename "$key")"
-            if /tmp/p0-diagnostic/node_modules/.bin/wrangler r2 object get "$BUCKET/$key" --remote --file="$file" >/tmp/ready-meta-command.log 2>&1; then
-              echo "ready_queue_metadata=$(basename "$key"):available"
-            else
-              echo "ready_queue_metadata=$(basename "$key"):unavailable"
-            fi
-          done
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          for name in ['last-run.json','scan-cursor.json']:
-            file=Path('/tmp/ready-jobs')/name
-            if not file.exists(): continue
-            try:
-              data=json.loads(file.read_text())
-              allowed=['started_at','updated_at','status','stage','discovered','enqueued','claimed','results','cursor','scanned']
-              print(json.dumps({'metadata':name,**{k:data.get(k) for k in allowed if k in data}}))
-            except Exception as exc:
-              print('ready_metadata_parse_error='+type(exc).__name__)
-          PY
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          for file in sorted(Path('/tmp/ready-jobs').glob('rec*.json')):
-            try:
-              job=json.loads(file.read_text())
-              print(json.dumps({
-                'idea_record_id':file.stem,
-                'status':job.get('status'),
-                'stage':job.get('stage'),
-                'attempts':job.get('attempts'),
-                'last_error':str(job.get('last_error') or '')[:220],
-                'updated_at':job.get('updated_at'),
-                'next_attempt_ms':job.get('next_attempt_ms'),
-                'lease_expires_ms':job.get('lease_expires_ms')
-              }))
-            except Exception as exc:
-              print(f'R2_JOB_PARSE_ERROR {file.stem}: {type(exc).__name__}')
-          PY
-
   independent-media:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -106,7 +23,7 @@ jobs:
           python - <<'PY'
           import hashlib, json, os, subprocess, tempfile, urllib.request
           from concurrent.futures import ThreadPoolExecutor
-          media=json.loads("[{\"id\":11630,\"url\":\"https://media.chicagoshining.com/studio/previews/recldhMJpcIEyau0G/jobs/job-20261209033403-954a054e-7f083e8971a4c9e58ddc36703927d5c4.mp4\",\"sha\":\"b87e04b4b85b3aee7d94b24b775ef8e13c7d00a71ca09b006a706a7c7c36a439\",\"size\":8738142,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11631,\"url\":\"https://media.chicagoshining.com/studio/previews/rec5VEkCeEQCXmEC0/jobs/job-20261209034023-637873ec-1342446d308710adbdbfef3c802d1c4b.mp4\",\"sha\":\"b87e04b4b85b3aee7d94b24b775ef8e13c7d00a71ca09b006a706a7c7c36a439\",\"size\":8738142,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11632,\"url\":\"https://media.chicagoshining.com/studio/previews/recdO9voQzMIr8Hj1/jobs/job-20261209034324-761e56c1-d8a9c1fc64b163499e90685efd8402c3.mp4\",\"sha\":\"b87e04b4b85b3aee7d94b24b775ef8e13c7d00a71ca09b006a706a7c7c36a439\",\"size\":8738142,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11633,\"url\":\"https://media.chicagoshining.com/studio/previews/rec6uiWzzWLE98iZb/jobs/job-20261209040520-1550898c-1b474145f25353f67c3d3b64d62ac77c.mp4\",\"sha\":\"b87e04b4b85b3aee7d94b24b775ef8e13c7d00a71ca09b006a706a7c7c36a439\",\"size\":8738142,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11634,\"url\":\"https://media.chicagoshining.com/studio/previews/recmNRrx8sv2XrA3a/jobs/job-20261209033738-ba5ea598-9b4dfae4c055791f88a74eff2415aefc.mp4\",\"sha\":\"a83a1205fd31a8ab35fcb36ef970cebe0e40350ad557ac2810b3dfef4aca0189\",\"size\":36310738,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11635,\"url\":\"https://media.chicagoshining.com/studio/previews/recBMnD4d27UGsCuJ/jobs/job-20261209040734-194d51b9-6fc66b765142892a7eb038bfa2d36464.mp4\",\"sha\":\"a83a1205fd31a8ab35fcb36ef970cebe0e40350ad557ac2810b3dfef4aca0189\",\"size\":36310738,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11640,\"url\":\"https://media.chicagoshining.com/studio/previews/recSjTFWBh8lWSGzx/jobs/job-20261209035952-e4906b64-0c7c75a4574543daeaf3ac95049e1090.mp4\",\"sha\":\"63ea9d1e4f23165d47b356f3d05a0cd15837f0f17fff91b79c6c45c446018b7a\",\"size\":12246846,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11641,\"url\":\"https://media.chicagoshining.com/studio/previews/reccPoNHlaR5EH58R/jobs/job-20261209040644-43702f98-fd5ecbe6dba99d8f67460a6396ac246d.mp4\",\"sha\":\"63ea9d1e4f23165d47b356f3d05a0cd15837f0f17fff91b79c6c45c446018b7a\",\"size\":12246846,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11642,\"url\":\"https://media.chicagoshining.com/studio/previews/recYdFaaIUaqo6Zlx/jobs/job-20261209040947-c10691b3-de0e0ce84b4f1ba1e081ddc01dc8b2da.mp4\",\"sha\":\"63ea9d1e4f23165d47b356f3d05a0cd15837f0f17fff91b79c6c45c446018b7a\",\"size\":12246846,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11644,\"url\":\"https://media.chicagoshining.com/studio/previews/reccwGVmMKaHaZJYU/jobs/job-20261209040337-120d28e7-84279681ef9e31e3cdcbbc9d715b0867.mp4\",\"sha\":\"b283b21d7c4a4bd3e2d27422c688983d6904d9a993a321c38fd5209aa859b609\",\"size\":19631287,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true}]")
+          media=json.loads("[{\"id\":11624,\"url\":\"https://media.chicagoshining.com/studio/previews/recB7EDZDh7SIbPhc/jobs/job-20261209045731-c3e2c256-4de31fb5f1329f680f4fd59924368349.mp4\",\"sha\":\"f587a324578b83716b53fa0bc4961bfa79cf573448b227227ac4617a01662f56\",\"size\":17328868,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11630,\"url\":\"https://media.chicagoshining.com/studio/previews/recldhMJpcIEyau0G/jobs/job-20261209033403-954a054e-7f083e8971a4c9e58ddc36703927d5c4.mp4\",\"sha\":\"b87e04b4b85b3aee7d94b24b775ef8e13c7d00a71ca09b006a706a7c7c36a439\",\"size\":8738142,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11631,\"url\":\"https://media.chicagoshining.com/studio/previews/rec5VEkCeEQCXmEC0/jobs/job-20261209034023-637873ec-1342446d308710adbdbfef3c802d1c4b.mp4\",\"sha\":\"b87e04b4b85b3aee7d94b24b775ef8e13c7d00a71ca09b006a706a7c7c36a439\",\"size\":8738142,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11632,\"url\":\"https://media.chicagoshining.com/studio/previews/recdO9voQzMIr8Hj1/jobs/job-20261209034324-761e56c1-d8a9c1fc64b163499e90685efd8402c3.mp4\",\"sha\":\"b87e04b4b85b3aee7d94b24b775ef8e13c7d00a71ca09b006a706a7c7c36a439\",\"size\":8738142,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11633,\"url\":\"https://media.chicagoshining.com/studio/previews/rec6uiWzzWLE98iZb/jobs/job-20261209040520-1550898c-1b474145f25353f67c3d3b64d62ac77c.mp4\",\"sha\":\"b87e04b4b85b3aee7d94b24b775ef8e13c7d00a71ca09b006a706a7c7c36a439\",\"size\":8738142,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11634,\"url\":\"https://media.chicagoshining.com/studio/previews/recmNRrx8sv2XrA3a/jobs/job-20261209033738-ba5ea598-9b4dfae4c055791f88a74eff2415aefc.mp4\",\"sha\":\"a83a1205fd31a8ab35fcb36ef970cebe0e40350ad557ac2810b3dfef4aca0189\",\"size\":36310738,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11635,\"url\":\"https://media.chicagoshining.com/studio/previews/recBMnD4d27UGsCuJ/jobs/job-20261209040734-194d51b9-6fc66b765142892a7eb038bfa2d36464.mp4\",\"sha\":\"a83a1205fd31a8ab35fcb36ef970cebe0e40350ad557ac2810b3dfef4aca0189\",\"size\":36310738,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11636,\"url\":\"https://media.chicagoshining.com/studio/previews/rec9ZiomF7K1GuMvJ/jobs/job-20261209043345-40a10461-673522ee62783dc1b40d373cda632775.mp4\",\"sha\":\"9e8fce566516e5a587aa54bf808d8dc7cc5821e07006e2e8b55943ab6ead8184\",\"size\":8762187,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11637,\"url\":\"https://media.chicagoshining.com/studio/previews/recKT1FI8HeTxHYFH/jobs/job-20261209044519-3d3980c0-bdbb985618d8423429e598107a96b985.mp4\",\"sha\":\"9e8fce566516e5a587aa54bf808d8dc7cc5821e07006e2e8b55943ab6ead8184\",\"size\":8762187,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11638,\"url\":\"https://media.chicagoshining.com/studio/previews/recIcVMsozQQsE8WU/jobs/job-20261209044718-343f8bfd-7ebe97c53a7947bbdb44b477b015096b.mp4\",\"sha\":\"9e8fce566516e5a587aa54bf808d8dc7cc5821e07006e2e8b55943ab6ead8184\",\"size\":8762187,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11639,\"url\":\"https://media.chicagoshining.com/studio/previews/rec4gGg8SGY1AbqVI/jobs/job-20261209045018-a5a41eca-157fc4a9206c2e43071106e17348dd06.mp4\",\"sha\":\"9e8fce566516e5a587aa54bf808d8dc7cc5821e07006e2e8b55943ab6ead8184\",\"size\":8762187,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11640,\"url\":\"https://media.chicagoshining.com/studio/previews/recSjTFWBh8lWSGzx/jobs/job-20261209035952-e4906b64-0c7c75a4574543daeaf3ac95049e1090.mp4\",\"sha\":\"63ea9d1e4f23165d47b356f3d05a0cd15837f0f17fff91b79c6c45c446018b7a\",\"size\":12246846,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11641,\"url\":\"https://media.chicagoshining.com/studio/previews/reccPoNHlaR5EH58R/jobs/job-20261209040644-43702f98-fd5ecbe6dba99d8f67460a6396ac246d.mp4\",\"sha\":\"63ea9d1e4f23165d47b356f3d05a0cd15837f0f17fff91b79c6c45c446018b7a\",\"size\":12246846,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11642,\"url\":\"https://media.chicagoshining.com/studio/previews/recYdFaaIUaqo6Zlx/jobs/job-20261209040947-c10691b3-de0e0ce84b4f1ba1e081ddc01dc8b2da.mp4\",\"sha\":\"63ea9d1e4f23165d47b356f3d05a0cd15837f0f17fff91b79c6c45c446018b7a\",\"size\":12246846,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11643,\"url\":\"https://media.chicagoshining.com/studio/previews/recYV4guPoftbrWpw/jobs/job-20261209042454-d913c6e9-44c1e75f4f142504c691c7443119c76e.mp4\",\"sha\":\"63ea9d1e4f23165d47b356f3d05a0cd15837f0f17fff91b79c6c45c446018b7a\",\"size\":12246846,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11644,\"url\":\"https://media.chicagoshining.com/studio/previews/reccwGVmMKaHaZJYU/jobs/job-20261209040337-120d28e7-84279681ef9e31e3cdcbbc9d715b0867.mp4\",\"sha\":\"b283b21d7c4a4bd3e2d27422c688983d6904d9a993a321c38fd5209aa859b609\",\"size\":19631287,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11645,\"url\":\"https://media.chicagoshining.com/studio/previews/reckmiE9GPzaBOGwX/jobs/job-20261209042826-66374bb0-277636e9d3c5eabe43ba8afaf71b63d2.mp4\",\"sha\":\"b283b21d7c4a4bd3e2d27422c688983d6904d9a993a321c38fd5209aa859b609\",\"size\":19631287,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11650,\"url\":\"https://media.chicagoshining.com/studio/previews/recSdzlN8U5QSjAMb/jobs/job-20261209045508-0a5eecb7-2193bca91202604a883b410392166bd4.mp4\",\"sha\":\"112d346beabb4d60ae6d28f442ae0f445407ef0ead6da698eb154ca4a790ec91\",\"size\":8043482,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11652,\"url\":\"https://media.chicagoshining.com/studio/previews/recECXBn6wjzcehTq/jobs/job-20261209050037-0dcbfd07-812a9eca6981c92978dc5147ba486546.mp4\",\"sha\":\"112d346beabb4d60ae6d28f442ae0f445407ef0ead6da698eb154ca4a790ec91\",\"size\":8043482,\"frames\":900,\"seconds\":30,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11654,\"url\":\"https://media.chicagoshining.com/studio/previews/receO75pVEtJD1YzN/jobs/job-20261209043706-8e84a560-d9e6a58bd944e5888c529aaa39d37924.mp4\",\"sha\":\"7087cf5599c34e058495cc6c06571a47351b0f1724e8494f7d04509c079be415\",\"size\":40522182,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true},{\"id\":11655,\"url\":\"https://media.chicagoshining.com/studio/previews/recKPbCERkW7g74Kg/jobs/job-20261209045330-576d9441-6ff3108b4ffd21aaa4f4d0b1666290bb.mp4\",\"sha\":\"7087cf5599c34e058495cc6c06571a47351b0f1724e8494f7d04509c079be415\",\"size\":40522182,\"frames\":300,\"seconds\":10,\"width\":1080,\"height\":1920,\"matching_job\":true}]")
           def verify(x):
               result={"output":x["id"],"pass":False}
               try:
