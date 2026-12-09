@@ -595,13 +595,14 @@ export async function scanRecentProductionFactoryHandoffs({
   const n=Math.max(1,Math.min(8,Number(limit)||4));
   const failureScope=scope==="unresolved_oldest"||scope==="unresolved_newest";
   const recoveredScope=scope==="recovered_oldest"||scope==="recovered_newest";
-  if(scope!=="recent"&&!failureScope&&!recoveredScope)throw Error("unknown handoff scan scope");
-  const scopeName=recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
-  const requests=await read("production_requests?request_status=in.(Promoted,Submitted)"
-    +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+",production_notes.like."+encodeURIComponent("origin=autonomous cited_trend=library*")+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":"&output_plan_status=eq.Ready")
+  const fanoutScope=scope==="fanout_recovered_oldest"||scope==="fanout_recovered_newest";
+  if(scope!=="recent"&&!failureScope&&!recoveredScope&&!fanoutScope)throw Error("unknown handoff scan scope");
+  const scopeName=fanoutScope?"completed_automatic_library_fanout_recoveries":recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
+  const requests=await read("production_requests?request_status="+(fanoutScope?"eq.Promoted":"in.(Promoted,Submitted)")
+    +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+",production_notes.like."+encodeURIComponent("origin=autonomous cited_trend=library*")+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":fanoutScope?"&production_job->>step=eq.done&output_plan_status=eq.Ready&promoted_content_item_id=not.is.null&publish_status->>Studio_Approval_Recovery_Last_Attempt_At=not.is.null&publish_status->>Studio_Approval_Recovery_Error=is.null&production_notes=like."+encodeURIComponent("origin=autonomous cited_trend=library*"):"&output_plan_status=eq.Ready")
     +"&select=airtable_record_id,promoted_content_item_id,"
     +"request_status,production_notes,output_plan,production_job,updated_at"
-    +"&order="+(recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
+    +"&order="+(fanoutScope?"publish_status->>Studio_Approval_Recovery_Last_Attempt_At":recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
   if(!Array.isArray(requests)||requests.length>n)throw Error("handoff request inventory unavailable");
   const ids=[...new Set(requests.map(r=>str(r.promoted_content_item_id)).filter(x=>
     /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(x)))];
