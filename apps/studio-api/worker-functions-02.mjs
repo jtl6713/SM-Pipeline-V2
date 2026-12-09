@@ -820,6 +820,7 @@ export async function studioHealEscalatedProduce(env, options = {}) {
       // No Worker status patch or counter reset. Runner must revalidate exact
       // parent/child identity and readiness after acquiring its existing lease.
       if (job?.job_id !== correctedSeedJobs.get(row.id) || job?.heal?.youtube_seed_recovery_4386_at
+          || job?.error !== "Outputs are stamped but none are eligible for R3/R4/letter"
           || f(row,"Request_Status") !== "Promoted" || f(row,"Test_Run_ID")) continue;
       try {
         const result = await enqueueStudioProductionJob(env, row.id, {resume:true});
@@ -830,7 +831,6 @@ export async function studioHealEscalatedProduce(env, options = {}) {
       }
       continue;
     }
-    if (correctedSeedJobs.has(row.id) && job?.heal?.youtube_seed_recovery_4386_at) continue;
     if (/clip count mismatch/i.test(err) || isDriveMusic404Error(err) || isProduceStamp422Error(err) || !deskRecoverableEscalatedError(err || "escalated")) {
       pulses.push({ key: "STUDIO_ESCALATED", id: row.id, skipped: "not_recoverable" });
       continue;
