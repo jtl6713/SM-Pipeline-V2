@@ -2242,3 +2242,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-09 UTC — #4378 Worker 0.10.1214-idea-route-persistence-4378: preserve canonical Idea content type and target platforms on blank generic writes; return actual receipt payload. Protected deployment and live verification required; no direct Idea or publishing mutation.
 
 2026-12-09 UTC — #4378 Worker 0.10.1215-idea-route-queue-receipt-4378: atomically persist and verify selected-photo intake destination configuration with durable pending intent; existing drafts and queue retries retain ownership. No approval, publishing or live data mutation by release.
+
+2026-12-09 UTC — #3094 Worker 0.10.1216-ready-library-priority-3094: bounded exact lookup and aged prepared autonomous library draft priority ahead of ordinary backlog, below existing upload/overdue priorities. Preserve shared governor, active claims, retry deadlines, per-profile capacity, canonical ownership and human approval. Protected deployment and live acceptance required.
