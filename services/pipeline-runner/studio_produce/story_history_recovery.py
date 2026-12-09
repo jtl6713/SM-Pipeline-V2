@@ -67,6 +67,30 @@ HISTORY_RECOVERY = {
 MAX_BYTES = 8 * 1024 * 1024
 
 
+def download_receipted_history(receipt):
+    """GET only the immutable provider history item already bound to the claim."""
+    item=str(receipt.get("history_item_id") or "")
+    sha=str(receipt.get("audio_sha256") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}",item) or not re.fullmatch(r"[a-f0-9]{64}",sha):
+        raise RuntimeError("Invalid Story history receipt")
+    api_key=str(load_settings().get("elevenlabs_api_key") or "").strip().strip('"').strip("'")
+    if not api_key:
+        raise RuntimeError("Story history credential unavailable")
+    with requests.get("https://api.elevenlabs.io/v1/history/"+item+"/audio",
+                      headers={"xi-api-key":api_key,"Accept":"audio/mpeg"},
+                      stream=True,timeout=(5,30),allow_redirects=False) as response:
+        if response.status_code!=200:
+            raise RuntimeError("Story history audio unavailable")
+        raw=bytearray()
+        for chunk in response.iter_content(chunk_size=65536):
+            raw.extend(chunk)
+            if len(raw)>MAX_BYTES:
+                raise RuntimeError("Story history audio exceeds bound")
+    if len(raw)<32 or hashlib.sha256(raw).hexdigest()!=sha:
+        raise RuntimeError("Story history original checksum changed")
+    return bytes(raw)
+
+
 def download_audited_history(evidence, text, voice_id):
     """Only GET, exact timestamp/text/voice/model and independent byte checksum."""
     api_key = str(load_settings().get("elevenlabs_api_key") or "").strip().strip('"').strip("'")

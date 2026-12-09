@@ -99,6 +99,58 @@ class StoryGenerationClaim:
             raise RuntimeError("Story narration generation already claimed or ambiguous; reconcile, never retry")
         return cls(settings, identity)
 
+    @classmethod
+    def recover_provider_receipt(cls, client, parent, output, voice_id, text, frames, fingerprint, token):
+        """Resume an existing paid attempt, never create a claim or authorize TTS."""
+        from studio_produce.story_voiceover import fingerprint as story_fingerprint
+        parent_id, output_id = str(parent.get("id") or ""), str(output.get("id") or "")
+        if (not RECORD.fullmatch(parent_id) or not RECORD.fullmatch(output_id)
+                or not isinstance(frames, int) or not 120 <= frames <= 450
+                or story_fingerprint(parent_id, voice_id, text, frames / 30) != fingerprint):
+            raise RuntimeError("Story history recovery identity mismatch")
+        try:
+            token = str(uuid.UUID(str(token)))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise RuntimeError("Story history claim token invalid") from exc
+        settings = _authority(client)
+        profile = _assert_source(settings, client, parent, output_id, voice_id)
+        identity = {"content_record_id":parent_id,"fingerprint":fingerprint,
+                    "claim_token":token,"output_record_id":output_id,"profile_id":profile,
+                    "voice_id":voice_id,"script_sha256":_hash(text.encode("utf-8")),
+                    "timeline_frames":frames}
+        rows = _rest(settings, TABLE+"?"+ "&".join(_eq(k,identity[k]) for k in
+            ("content_record_id","fingerprint","claim_token"))+"&limit=2", "GET")
+        if not isinstance(rows,list) or len(rows)!=1:
+            raise RuntimeError("Exact paid Story history claim unavailable")
+        row=rows[0]
+        receipt=row.get("provider_receipt")
+        sha=row.get("normalized_sha256")
+        if (any(row.get(k)!=v for k,v in identity.items())
+                or row.get("state") not in {"failed","prepared","verified"}
+                or not isinstance(receipt,dict) or receipt.get("provider")!="elevenlabs"
+                or receipt.get("requested_voice_id")!=voice_id
+                or not HEX.fullmatch(str(receipt.get("audio_sha256") or ""))
+                or not re.fullmatch(r"[A-Za-z0-9_-]{8,128}",str(receipt.get("history_item_id") or ""))
+                or (sha is not None and not HEX.fullmatch(str(sha)))
+                or (row["state"] in {"prepared","verified"} and not sha)):
+            raise RuntimeError("Exact paid Story history receipt not recoverable")
+        obj=cls(settings,identity)
+        obj.state=row["state"]
+        obj.provider_receipt=receipt
+        obj.normalized_sha256=sha
+        return obj
+
+    def prepare_recovered(self, raw, normalized):
+        if (self.state not in {"failed","prepared","verified"} or not raw or not normalized
+                or self.provider_receipt.get("audio_sha256")!=_hash(raw)):
+            raise RuntimeError("Recovered Story bytes lack exact original receipt")
+        sha=_hash(normalized)
+        if self.normalized_sha256 is not None and self.normalized_sha256!=sha:
+            raise RuntimeError("Recovered Story normalized checksum changed")
+        if self.state=="failed":
+            self._transition("prepared",normalized_sha256=sha)
+        self.normalized_sha256=sha
+
     def assert_current_source(self, client, parent):
         if self.state != "claimed" or parent.get("id") != self.identity["content_record_id"]:
             raise RuntimeError("Story paid-generation claim is not current")

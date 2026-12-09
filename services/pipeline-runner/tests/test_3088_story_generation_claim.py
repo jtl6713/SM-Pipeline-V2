@@ -125,3 +125,34 @@ def test_missing_or_changed_claim_before_paid_call_fails_closed(store):
     next(iter(store.rows.values()))["state"]="failed"
     with pytest.raises(RuntimeError,match="ownership readback failed"):
         claim.assert_current_source(SimpleNamespace(),{"id":PARENT})
+
+
+def test_recover_existing_failed_receipt_preserves_paid_identity(store):
+    c=begin()
+    raw,normalized=b"original",b"normalized"
+    receipt={"provider":"elevenlabs","requested_voice_id":"voice-id","request_id":"request-id",
+             "history_item_id":"history-item-123","audio_sha256":hashlib.sha256(raw).hexdigest()}
+    c.record_provider(receipt)
+    c.fail()
+    def resume(token=c.identity["claim_token"], text="Story text."):
+        return claims.StoryGenerationClaim.recover_provider_receipt(
+            SimpleNamespace(),{"id":PARENT},{"id":OUTPUT},"voice-id",text,300,DIGEST,token)
+    with pytest.raises(RuntimeError,match="identity mismatch"):
+        resume(text="Changed text.")
+    with pytest.raises(RuntimeError,match="claim unavailable"):
+        resume(token="00000000-0000-4000-8000-000000000009")
+    recovered=resume()
+    with pytest.raises(RuntimeError,match="exact original receipt"):
+        recovered.prepare_recovered(b"wrong",normalized)
+    recovered.prepare_recovered(raw,normalized)
+    resumed=resume()
+    with pytest.raises(RuntimeError,match="checksum changed"):
+        resumed.prepare_recovered(raw,b"different")
+    resumed.prepare_recovered(raw,normalized)
+    resumed.verify(normalized)
+    verified=resume()
+    verified.prepare_recovered(raw,normalized)
+    assert verified.provenance()["claim_token"]==c.identity["claim_token"]
+    assert len(store.rows)==1
+    with pytest.raises(RuntimeError,match="already claimed"):
+        begin()

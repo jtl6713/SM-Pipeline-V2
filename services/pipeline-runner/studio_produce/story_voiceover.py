@@ -794,7 +794,63 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                     or not re.fullmatch(r"[a-f0-9]{64}", str(own.get("sha256") or ""))):
                 raise StoryVoiceoverError("Story verified cache receipt changed; no regeneration")
         if claims:
-            if not known and history and current["id"] in history["outputs"]:
+            own = parse_json_field(field(current, RECEIPT)) or {}
+            if (not known and not history and not exact_cache and not allow_generate
+                    and len(claims)==1 and own==claims[0]
+                    and own.get("state")=="failed" and own.get("claim_token")
+                    and field(current,"Do_Not_Publish") in (None,False)
+                    and story_sentence_recovery_candidate(current,live_parent,cached_only=True)):
+                # Recover only the original owner under the existing parent
+                # governor slot. The sibling waits for its verified cache.
+                history_stage="durable_provider_receipt"
+                try:
+                    from studio_produce.story_history_recovery import download_receipted_history
+                    durable=StoryGenerationClaim.recover_provider_receipt(client,live_parent,current,
+                        voice_id,text,round(cap*30),digest,own["claim_token"])
+                    settings=pipeline_settings(client)
+                    storage=R2UploadClient(settings)
+                    if storage.story_audio_exists(key) and not durable.normalized_sha256:
+                        raise StoryVoiceoverError("Unexpected Story audio without checksum receipt")
+                    history_stage="original_provider_get"
+                    raw=download_receipted_history(durable.provider_receipt)
+                    history_stage="normalize"
+                    _,data=normalize_voiceover(raw,filename="story-history-"+digest[:16]+".mp3",
+                        normalizer_base_url=settings.get(PIPELINE_SETTING_NORMALIZER_URL))
+                    measured=checked_voice(data,cap)
+                    history_stage="revision_readback"
+                    latest=client.get_record(PLATFORM_OUTPUTS_TABLE,current["id"])
+                    latest_parent=client.get_record(CONTENT_ITEMS_TABLE,parent["id"])
+                    if (not story_sentence_recovery_candidate(latest,latest_parent,cached_only=True)
+                            or field(latest,"Do_Not_Publish") not in (None,False)
+                            or exact_story_snapshot(latest,parent["id"])!=snapshot
+                            or fingerprint(parent["id"],resolve_content_voice_id(latest_parent,client=client),
+                                story_text_for_output(latest,latest_parent),cap)!=digest
+                            or matching_story_claims(client,latest_parent,latest["id"],digest,url)!=claims):
+                        raise StoryVoiceoverError("Story history recovery revision changed")
+                    history_stage="persist_prepared_checksum"
+                    durable.prepare_recovered(raw,data)
+                    provenance=durable.provenance()
+                    prepared={**own,"state":"prepared","sha256":hashlib.sha256(data).hexdigest(),**provenance}
+                    # Persist the canonical checksum in the durable claim before
+                    # writing bytes, but leave the original failed output receipt
+                    # until storage is verified. An interrupted upload re-enters
+                    # this same exact owner path, never another paid attempt.
+                    history_stage="checksum_bound_storage"
+                    if not storage.story_audio_exists(key):
+                        storage.put_object(key,data,"audio/mpeg")
+                    if storage.read_story_audio(key,prepared["sha256"])!=data:
+                        raise StoryVoiceoverError("Recovered Story storage checksum changed")
+                    if durable.state!="verified":
+                        durable.verify(data)
+                    history_stage="persist_output_receipt"
+                    client.update_record(PLATFORM_OUTPUTS_TABLE,latest["id"],{RECEIPT:json.dumps(prepared)},typecast=True)
+                    if parse_json_field(field(client.get_record(PLATFORM_OUTPUTS_TABLE,latest["id"]),RECEIPT))!=prepared:
+                        raise StoryVoiceoverError("Recovered Story output receipt not durable")
+                except (OSError, RuntimeError, ValueError, requests.RequestException, TimeoutError) as exc:
+                    error=StoryVoiceoverError("Receipt-bound Story history recovery failed; no new synthesis")
+                    error.history_stage=history_stage
+                    raise error from exc
+            elif not known and history and current["id"] in history["outputs"]:
                 # Only explicitly audited exact pairs, their original failed
                 # receipt and independently verified provider bytes. Default
                 # remains held for the earlier incident; Echo Park is unheld.
