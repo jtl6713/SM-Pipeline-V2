@@ -37,6 +37,15 @@ export function qualityFactoryHandoffCronReceipt(report) {
     // No captions/URLs/media/access tokens or PII in worker logs.
     stages:[...new Set(report.findings.map(x=>String(x.stage||"unknown")))],
     checked_at:report.checked_at,
+    ...(report.scope==="completed_automatic_library_fanout_recoveries"?{
+      scope:report.scope,
+      // Exact bounded identities and counts only; never log media or credentials.
+      fanout_recovery_checks:report.reports.filter(r=>/^rec[A-Za-z0-9]{14}$/.test(r.request_id||"")).slice(0,8).map(r=>({
+        request_id:r.request_id,status:r.status,stage:r.stage,
+        expected_count:r.expected_count,actual_count:r.actual_count,ready_count:r.ready_count,
+        publishing_authorized:false,
+      })),
+    }:{}),
     ...(report.story_preview_verification?{story_preview_verification:report.story_preview_verification}:{}),
     publish_actions:0,schedule_actions:0,approval_actions:0,
   };
@@ -58,7 +67,8 @@ export async function runQualityFactoryHandoffCron({
   // recent and unresolved producer coverage.
   const scope=minute===7||minute===37?"unresolved_oldest":
     minute===17||minute===47?"unresolved_newest":
-    minute===22?"recovered_oldest":minute===52?"recovered_newest":"recent";
+    minute===22?"recovered_oldest":minute===52?"recovered_newest":
+    minute===12?"fanout_recovered_oldest":minute===42?"fanout_recovered_newest":"recent";
   const report=await scanRecentProductionFactoryHandoffs({read,readPreview,limit,scope});
   const receipt=qualityFactoryHandoffCronReceipt(report);
   logger(receipt);
