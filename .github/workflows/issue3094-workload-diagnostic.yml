@@ -1,0 +1,84 @@
+name: Issue 3094 exact workload readback
+on:
+  push:
+    branches: [ops/3094-exact-recovery-acceptance]
+    paths: ['.github/workflows/issue3094-workload-diagnostic.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: issue3094-workload-diagnostic
+  cancel-in-progress: false
+jobs:
+  exact-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
+      OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
+      OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+    steps:
+      - name: Inspect live admission reason without mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          token=''
+          for candidate in "$OPS_TOKEN_A" "$OPS_TOKEN_B" "$OPS_TOKEN_C"; do
+            [[ -n "$candidate" ]] || continue
+            http=$(curl -sS --max-time 15 -o /tmp/catalog.json -w '%{http_code}' -H "Authorization: Bearer $candidate" https://ops.chicagoshining.com/api/catalog || true)
+            if [[ "$http" == 200 ]] && jq -e '.ok==true' /tmp/catalog.json >/dev/null; then
+              token="$candidate"; echo "::add-mask::$token"; break
+            fi
+          done
+          [[ -n "$token" ]] || { echo 'Owner Ops authentication unavailable'; exit 1; }
+          cat > /tmp/inspect.py <<'PY'
+          import json,os,sqlite3,time
+          from pathlib import Path
+          from dotenv import load_dotenv
+          import requests
+          base=Path.cwd()/"Services"/"pipeline-runner"/"service"
+          assert (base/".env").is_file()
+          load_dotenv(base/".env",override=False)
+          assert os.environ.get("SUPABASE_URL","").rstrip("/")=="https://vkwvscgisqsbuwagdvtb.supabase.co"
+          auth={"X-Pipeline-Secret":os.environ["PIPELINE_RUNNER_SHARED_SECRET"]}
+          res=requests.get("http://127.0.0.1:3350/internal/workload/snapshot",headers=auth,timeout=20)
+          res.raise_for_status()
+          raw=res.json()
+          state=raw.get("workload",raw.get("snapshot",raw.get("governor",raw)))
+          keys=["active_jobs","active_worker_heavy","combined_heavy_active","queued_jobs","paused_jobs","max_jobs","database_circuit_phase","admission_paused","smv1_maintenance_active","active_resource_slots"]
+          print("3094_GOVERNOR="+json.dumps({k:state.get(k) for k in keys}),flush=True)
+          path=Path(os.environ["STUDIO_GOVERNOR_DB_PATH"])
+          assert path.is_absolute() and path.is_file()
+          with sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=3) as db:
+              now=time.time()
+              rows=db.execute("SELECT request_id,state,lease_until FROM producer_jobs WHERE state='running' OR request_id IN ('recxJWIquHyk4aSUK','recHn0LxcKJP5hpEM','recBZfqnCzEKTb4K3','rec5vnbK3eh5OQcQ6')").fetchall()
+              print("3094_GOVERNOR_JOBS="+json.dumps([{"request":r,"state":s,"lease_live":l is not None and l>now} for r,s,l in rows]),flush=True)
+              slots=db.execute("SELECT scope,count(*) FROM resource_leases WHERE lease_until>? GROUP BY scope",(now,)).fetchall()
+              print("3094_GOVERNOR_LEASES="+json.dumps(dict(slots)),flush=True)
+          PY
+          python - <<'PY'
+          import json,pathlib
+          script=pathlib.Path('/tmp/inspect.py').read_text()
+          command="$ErrorActionPreference='Stop'; $tmp=Join-Path $env:TEMP 'issue3094-exact-recovery.py'; @'\n"+script+"\n'@ | Set-Content -LiteralPath $tmp -Encoding UTF8; try { & python $tmp; if($LASTEXITCODE -ne 0){throw 'exact_recovery_failed'} } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }"
+          pathlib.Path('/tmp/ops-request.json').write_text(json.dumps({'command':command,'confirm':True}))
+          PY
+          accepted=false
+          for slot in $(seq 1 20); do
+            code=$(curl -sS --max-time 25 -o /tmp/ops-start.json -w '%{http_code}' -X POST https://ops.chicagoshining.com/api/shell -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-binary @/tmp/ops-request.json || true)
+            if [[ "$code" == 200 || "$code" == 202 ]]; then accepted=true; break; fi
+            [[ "$code" == 409 ]] || { echo "Owner Ops returned $code"; exit 2; }
+            sleep 8
+          done
+          [[ "$accepted" == true ]] || { echo 'Owner Ops busy; no duplicate job dispatched'; exit 2; }
+          job=$(jq -er '.job.id // .jobId' /tmp/ops-start.json)
+          for tick in $(seq 1 100); do
+            curl -fsS --max-time 20 -H "Authorization: Bearer $token" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/ops-job.json
+            status=$(jq -r '.job.status // empty' /tmp/ops-job.json)
+            if [[ "$status" == ok || "$status" == failed ]]; then
+              jq -r '.job.log // ""' /tmp/ops-job.json | grep -E '^3094_(GOVERNOR)' || true
+              [[ "$status" == ok ]] || { echo 'Exact runner inspection failed; no forced status reset'; exit 3; }
+              exit 0
+            fi
+            sleep 4
+          done
+          echo 'Owner job not terminal'; exit 4
