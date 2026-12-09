@@ -1,4 +1,4 @@
-import { resolveReadyProductionRequest, verifyReadyProductionDelivery } from "./ready-production-delivery.mjs";
+import { resolveReadyProductionRequest, verifyReadyProductionDelivery,recoverExistingAutomaticLibrary,reconcileAutonomousPlanOutputSpilloverImpl,discoverAssetReadyProductionDraftsImpl } from "./ready-production-delivery.mjs";
 import { hasSelectedVoMarker, selectedVoAcceptedMarker, selectedVoReady, selectedVoDeliveryIdentity } from "./selected-voiceover-intake.mjs";
 import { runStagedPublicReceiptRecovery } from "./staged-public-receipt-recovery.mjs";
 import { factoryProfileBatchStatus } from "./factory-profile-quality-census.mjs";
@@ -180,6 +180,7 @@ import {
   listSupabaseOversizedMedia,
   listSupabaseIdeaLane,
   listSupabaseAutonomousDraftRequests,
+  listSupabaseReadyAutomaticLibraryDrafts,
   listOpenSupabaseIdeaBatches,
   listSupabaseOpenProductionRequestsForIdea,
   readSupabasePipelineSetting,
@@ -375,6 +376,7 @@ import {
   autonomousIdeaConflictsOccupied,
   autonomousIncomingMediaIds,
   autonomousMasterMediaIds,
+  autonomousLibraryRecoveryEvidence,
   autonomousCanonicalContentType,
   autonomousPlanExtras,
   autonomousPlanOverrides,
@@ -14034,6 +14036,7 @@ function readyProductionExistingDraftEligible(idea, requestRecord) {
   if (hasSelectedVoMarker(notes)) return selectedVoAcceptedMarker(idea.fields, notes, requestRecord.id);
   // Verified Vibe Cut upload is explicit acceptance.
   if (readyProductionVerifiedVibeDraft(requestRecord)) return true;
+  if (autonomousLibraryRecoveryEvidence(idea,requestRecord)) return true;
   if (/(?:^|\s)origin=(?:autonomous|prepare-to-review)(?:\s|$)/i.test(notes)) return true;
   // Approved legacy drafts qualify; ez-photo-wait=off preserves selected masters.
   return String(f(idea, "Candidate_Status") || "").trim() === "Approved";
@@ -14100,23 +14103,8 @@ async function discoverReadyProductionIdeas(env, { limit = 100 } = {}) {
  * The photo-ready idea query intentionally excludes photo-wait-off hourly
  * library ideas, even though their linked PR has Studio_Master_Asset_Status=Ready.
  */
-async function discoverAssetReadyProductionDrafts(env, { limit = 120 } = {}) {
-  return listRecords(env, PRODUCTION_REQUEST_TABLE, {
-    limit: Math.max(1, Math.min(150, Number(limit) || 120)),
-    sortField: "Created_At",
-    sortDirection: "asc",
-    // Recheck reciprocal Idea before enqueue; older Approved drafts may lack origin stamps.
-    filterFormula: "AND({Test_Run_ID}=BLANK(),{Active}=1,OR({Request_Status}='Draft',{Request_Status}='Ready',{Request_Status}='Submitted'),{Studio_Master_Asset_Status}='Ready',{Studio_Master_Asset_Count}>0)",
-    fields: [
-      "Idea_Candidate",
-      "Request_Status",
-      "Studio_Master_Asset_Status",
-      "Studio_Master_Asset_Count",
-      "Production_Notes",
-      "Created_At",
-      "Active",
-    ],
-  });
+async function discoverAssetReadyProductionDrafts(env, options = {}) {
+  return discoverAssetReadyProductionDraftsImpl(env,options,{studioSupabaseConfigured,studioWriteSource,listSupabaseReadyAutomaticLibraryDrafts,listRecords,PRODUCTION_REQUEST_TABLE});
 }
 
 async function discoverReadyVibeProductionDrafts(env, { limit = 25 } = {}) {
@@ -14189,64 +14177,7 @@ async function monitorReadyProductionRequest(env, requestRecord) {
 }
 
 async function reconcileAutonomousPlanOutputSpillover(env, requestRecord) {
-  const note = String(f(requestRecord, "Production_Notes") || "");
-  if (!/(?:^|\n)origin=autonomous(?:\n|$)/i.test(note)
-      || productionNotesRevisionOpen(note)) return 0;
-  const rows = await outputRowsForProductionRequest(env, requestRecord.id);
-  const latest = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
-  if (String(f(latest, "Studio_Output_Plan_JSON") || "")
-      !== String(f(requestRecord, "Studio_Output_Plan_JSON") || "")) return 0;
-  const request = {
-    notes: note,
-    active: Boolean(f(latest, "Active")),
-    revisionOpen: productionNotesRevisionOpen(note),
-    status: String(f(latest, "Request_Status") || "").trim(),
-    masterStatus: String(f(latest, "Studio_Master_Asset_Status") || "").trim(),
-    masterAssetCount: Number(f(latest, "Studio_Master_Asset_Count") || 0),
-    planStatus: String(f(latest, "Studio_Output_Plan_Status") || "").trim(),
-    variantStatus: String(f(latest, "Studio_Variant_Status") || "").trim(),
-    promoted: linkedRecordIds(f(latest, "Promoted_Content_Item")).length > 0,
-    createdAt: f(latest, "Created_At") || latest.createdTime,
-  };
-  const decision = autonomousPlanOutputSpilloverRepair({
-    request,
-    plan: item4ParseJson(f(latest, "Studio_Output_Plan_JSON"), null),
-    rows: rows.map((row) => ({
-      id: row.id,
-      platform: String(f(row, "Platform") || "").trim(),
-      outputType: String(f(row, "Output_Type") || "").trim(),
-      enabled: Boolean(f(row, "Enabled")),
-      active: Boolean(f(row, "Active")),
-      status: String(f(row, "Output_Status") || "").trim(),
-      hasPlatformOutput: linkedRecordIds(f(row, "Platform_Output")).length > 0,
-      createdAt: f(row, "Created_At"),
-      updatedAt: f(row, "Updated_At"),
-    })),
-  });
-  if (!decision.repair) return 0;
-  let repaired = 0;
-  for (const id of decision.disableIds) {
-    const original = rows.find((row) => row.id === id);
-    const live = await airtableFetch(env, PRODUCTION_REQUEST_OUTPUT_TABLE, id);
-    if (!original || !f(live, "Active") || !f(live, "Enabled")
-        || String(f(live, "Output_Status") || "").trim() !== "Draft"
-        || String(f(live, "Updated_At") || "") !== String(f(original, "Updated_At") || "")
-        || linkedRecordIds(f(live, "Platform_Output")).length
-        || !linkedRecordIds(f(live, "Production_Request")).includes(requestRecord.id)) {
-      throw new HttpError(409, "Autonomous output choice changed; preserve operator selection");
-    }
-    await airtableFetch(env, PRODUCTION_REQUEST_OUTPUT_TABLE, id, {
-      method: "PATCH",
-      body: JSON.stringify({ fields: {
-        Enabled: false, Active: false, Updated_At: new Date().toISOString(),
-      }, typecast: false }),
-    });
-    repaired++;
-  }
-  console.info("Ready-to-produce reconciled untouched autonomous companions", {
-    production_request_id: requestRecord.id, disabled_unplanned_count: repaired,
-  });
-  return repaired;
+  return reconcileAutonomousPlanOutputSpilloverImpl(env,requestRecord,{f,productionNotesRevisionOpen,outputRowsForProductionRequest,airtableFetch,PRODUCTION_REQUEST_TABLE,linkedRecordIds,autonomousPlanOutputSpilloverRepair,item4ParseJson,PRODUCTION_REQUEST_OUTPUT_TABLE,HttpError});
 }
 
 async function processReadyProductionClaim(env, authorization, ctx, lease, { deferProduce = false } = {}) {
@@ -14327,7 +14258,12 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     }
   }
 
+  const recovery=await recoverExistingAutomaticLibrary(env,idea,requestRecord,lease,{f,listSupabaseOpenProductionRequestsForIdea,airtableFetch,STUDIO_IDEA_PROFILE_TABLE_ID,PRODUCTION_REQUEST_TABLE,HttpError,item4ResumePendingVariants});
+  if(recovery.blocked)return recovery.result;
+  requestRecord=recovery.requestRecord;
+  const libraryRecovery=recovery.libraryRecovery;
   const plan = readyProductionIdeaPlan(idea, requestRecord);
+  if(libraryRecovery)plan.libraryIds=libraryRecovery.asset_ids;
   const acceptedEz=automaticEzIdeaKind(idea)?automaticEzAcceptedContext(requestRecord,idea):null;
   if(automaticEzIdeaKind(idea)&&!acceptedEz)throw new HttpError(409,"Accepted automatic EZ media receipt changed");
   if(acceptedEz){plan.platforms=acceptedEz.destination.platforms;plan.contentType=acceptedEz.destination.contentType;}
@@ -14366,7 +14302,7 @@ async function processReadyProductionClaim(env, authorization, ctx, lease, { def
     requestRecord = await createDraftForIdea(env, idea, authorization, input);
   }
   if (!manualAssetSelection) {
-    await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
+    if(!libraryRecovery)await attachItem4LibraryAssetIds(env, requestRecord.id, plan.libraryIds, authorization);
   }
   requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
   const notes = String(f(requestRecord, "Production_Notes") || "");
@@ -15447,7 +15383,7 @@ export async function waitAutonomousVariantsReady(env, recordId, ctx, maxMs = 80
   let record = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, recordId);
   while (Date.now() < deadline) {
     const reconciled = await item4ReconcileVariants(env, recordId, record).catch(() => null);
-    if (reconciled?.record) record = reconciled.record;
+    if (reconciled?.record) record = await airtableFetch(env,PRODUCTION_REQUEST_TABLE,recordId);
     if (String(f(record, "Studio_Variant_Status") || "").trim() === "Error" || reconciled?.status === "Error") {
       throw new HttpError(409, String(f(record, "Studio_Variant_Error") || reconciled?.error || "Platform variants failed"));
     }
@@ -15563,7 +15499,7 @@ export async function finishAutonomousProductionRequest(env, authorization, ctx,
   const continueAfterPlan = async () => {
     let current = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestId);
     let reconciled = await item4ReconcileVariants(env, requestId, current).catch(() => null);
-    if (reconciled?.record) current = reconciled.record;
+    if (reconciled?.record) current = await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestId);
     if (!autonomousPlanVariantsReady(current, reconciled)) {
       const queued = Array.isArray(reconciled?.queue_rows) && reconciled.queue_rows.length;
       if (!queued) {
@@ -15927,7 +15863,9 @@ export async function annotateAutonomousResumeDrafts(env, drafts) {
       try {
         const resumed = await item4ResumePendingVariants(env, requestRecord.id, requestRecord);
         if (resumed?.record) {
-          requestRecord = resumed.record;
+          // Variant writes may return a sparse PATCH projection. Never
+          // feed that response into the manifest, note or ownership logic.
+          requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
           variantStatus = String(f(requestRecord, "Studio_Variant_Status") || "").trim();
           variantUpdatedAt = f(requestRecord, "Studio_Variant_Updated_At") || requestRecord.createdTime || "";
           notes = String(f(requestRecord, "Production_Notes") || notes);
@@ -15941,11 +15879,12 @@ export async function annotateAutonomousResumeDrafts(env, drafts) {
       && shouldClearAutonomousResumeDeferred(notes, variantStatus, draftCreatedAt, nowMs)) {
       try {
         const cleared = clearAutonomousResumeDeferred(notes);
-        requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
+        await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
           method: "PATCH",
           body: JSON.stringify({ fields: { Production_Notes: cleared }, typecast: true }),
         });
-        notes = cleared;
+        requestRecord = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id);
+        notes = String(f(requestRecord,"Production_Notes")||"");
       } catch (error) {
         console.warn("autonomous undefer for SLA drain failed", requestRecord.id, error);
       }
@@ -16015,8 +15954,13 @@ export async function resumeAutonomousDrafts(env, authorization, ctx, drafts, ch
   }
   // Prefer drafts with masters; park empty ones.
   const withAssets = [];
-  for (const requestRecord of batch) {
+  for (const candidate of batch) {
     if (withAssets.length >= drainLimit) break;
+    // Exact full canonical read before interpreting missing master assets.
+    const requestRecord=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,candidate.id);
+    if(requestRecord?.id!==candidate.id||!f(requestRecord,"Active")||
+      productionNotesRevisionOpen(f(requestRecord,"Production_Notes"))||
+      !["Draft","Ready","Submitted"].includes(String(f(requestRecord,"Request_Status")||"")))continue;
     const mediaAssetIds = autonomousMasterMediaIds(item4ParseJson(f(requestRecord, "Studio_Master_Assets_JSON"), []));
     if (!mediaAssetIds.length) {
       await parkAutonomousResumeDraft(env, requestRecord, "resume_missing_assets");
@@ -16235,9 +16179,14 @@ export async function releaseAutonomousRevisionLock(env, chicago, { productionRe
 
 export async function parkAutonomousResumeDraft(env, requestRecord, reason) {
   if (!requestRecord?.id) return;
-  const notes = String(f(requestRecord, "Production_Notes") || "");
-  if (isAutonomousResumeDeferred(notes)) return;
   try {
+    const fresh=await airtableFetch(env,PRODUCTION_REQUEST_TABLE,requestRecord.id);
+    if(fresh?.id!==requestRecord.id||!f(fresh,"Active")||productionNotesRevisionOpen(f(fresh,"Production_Notes")))return;
+    const notes=String(f(fresh,"Production_Notes")||"");
+    if(isAutonomousResumeDeferred(notes))return;
+    if(reason==="resume_missing_assets"&&autonomousMasterMediaIds(item4ParseJson(f(fresh,"Studio_Master_Assets_JSON"),[])).length)return;
+    if(reason==="resume_missing_assets"&&String(f(fresh,"Studio_Master_Asset_Status")||"")==="Ready")
+      throw new HttpError(503,"Ready master manifest unavailable; preserve request for retry");
     await airtableFetch(env, PRODUCTION_REQUEST_TABLE, requestRecord.id, {
       method: "PATCH",
       body: JSON.stringify({
@@ -16826,6 +16775,15 @@ export async function executeStudioAutonomousProduce(env, ctx, options = {}) {
   // Hourly: up to 10 ideas per city below 1,000 approved unpublished outputs.
   // At cap, drain asset-ready drafts; :05/:30 resume one draft. Cities qualify independently.
   if (harvestThisHour) {
+    // Work already committed to Production is more valuable than speculative
+    // refill. The bounded existing governor and per-profile gates still apply.
+    if(pendingDrafts.length){
+      const priority=await resumeAutonomousDrafts(env,authorization,ctx,pendingDrafts,chicago,slot,{
+        scheduled:true,force:false,deferProduce:priorProduceInFlight,priorProduceRequestId,
+        hourAssetDrain:true,drainLimit:AUTONOMOUS_HOUR_ASSET_DRAIN
+      });
+      if(priority?.status!=="no_enabled_profile")return priority;
+    }
     const openIdeasCount = await countAutonomousOpenIdeas(env);
     const skipCreate = autonomousOpenIdeasAtCap(openIdeasCount);
     let hourPass = null;

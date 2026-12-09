@@ -2228,3 +2228,5 @@ Deploy #4273 Story stale-admission detection and exact market QA verification.
 2026-12-09 UTC — Worker 0.10.1208-verified-library-media: canonical exact linked request and ready photo manifest/plan receipt for Ideas media collection; read only. Preserve all lifecycle and publishing controls.
 
 2026-12-09 UTC — Worker 0.10.1209-past-due-pd5-harden: Past Due PD5 shapes — IG Story FINISHED+Fatal media_publish rebook +24h (11148 duration); unwrap FB render_clip_list {clips} for FB0 preflight (10066); TT Video Drive publish→CDN preview arm (11489/10977); FB Pending Finalize arm for FB3 (10847); catalog + light heal. No Graph invent.
+
+2026-12-09 UTC — #3094 Worker 0.10.1210-autonomous-ready-recovery-3094: canonical automatic library draft discovery and exact claim recovery, full request rereads after variant/notes writes, existing-ready work before hourly refill. Reuse existing request and manifest; preserve all approval and publication safeguards. Protected CI and deployment; live cohort acceptance separate.

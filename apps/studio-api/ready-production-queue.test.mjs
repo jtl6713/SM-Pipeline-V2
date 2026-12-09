@@ -283,7 +283,10 @@ test("Ready production backfills existing linked asset-ready autonomous drafts w
   assert.match(eligibility, /linkedRecordIds\(f\(requestRecord, "Idea_Candidate"\)\)/);
   assert.match(eligibility, /origin=\(\?:autonomous\|prepare-to-review\)/);
   assert.match(eligibility, /return readyProductionExistingDraftEligible\(idea, requestRecord\)/);
-  const draftQuery = eligibility.slice(eligibility.indexOf("async function discoverAssetReadyProductionDrafts("));
+  const delivery = await readFile(new URL("./ready-production-delivery.mjs", import.meta.url), "utf8");
+  const draftQuery = delivery.slice(delivery.indexOf("export async function discoverAssetReadyProductionDraftsImpl("));
+  assert.ok(draftQuery.startsWith("export async function discoverAssetReadyProductionDraftsImpl("));
+  assert.match(eligibility, /return discoverAssetReadyProductionDraftsImpl\(env,options,/);
   assert.match(draftQuery, /sortField: "Created_At"/);
   assert.match(draftQuery, /Studio_Master_Asset_Status}='Ready'/);
   assert.match(draftQuery, /Studio_Master_Asset_Count}>0/);
@@ -536,4 +539,44 @@ test("#4090 existing unbound delivery adopts only verified revision under its li
   assert.equal(bound.owner,"owner-a");
   await assert.rejects(()=>readyProductionBindSelectedPhotoClaim(bucket,claim,{...identity,production_request_id:"rec00000000000014"},profileId,2000),/owner or revision/);
   assert.equal((await readyProductionList(bucket)).length,1);
+});
+
+
+test("canonical ready-draft discovery preserves oldest-first fallback and deduplicates by request identity", async () => {
+  const { discoverAssetReadyProductionDraftsImpl } = await import("./ready-production-delivery.mjs");
+  const exact = { id: "recExisting", fields: { Studio_Master_Assets_JSON: "verified" } };
+  const legacy = { id: "recExisting", fields: {} };
+  const other = { id: "recApprovedLegacy", fields: {} };
+  const calls = [];
+  const deps = {
+    studioSupabaseConfigured: () => true,
+    studioWriteSource: () => "supabase",
+    listSupabaseReadyAutomaticLibraryDrafts: async (_env, options) => {
+      assert.equal(options.limit, 8);
+      return [exact];
+    },
+    listRecords: async (_env, table, options) => {
+      assert.equal(table, "requests");
+      calls.push(options);
+      return [legacy, other];
+    },
+    PRODUCTION_REQUEST_TABLE: "requests",
+  };
+  assert.deepEqual(await discoverAssetReadyProductionDraftsImpl({}, { limit: 8 }, deps), [exact, other]);
+  assert.equal(calls[0].sortField, "Created_At");
+  assert.equal(calls[0].sortDirection, "asc");
+  assert.equal(calls[0].limit, 8);
+  assert.match(calls[0].filterFormula, /Studio_Master_Asset_Status}='Ready'/);
+  assert.match(calls[0].filterFormula, /Studio_Master_Asset_Count}>0/);
+  assert.doesNotMatch(calls[0].filterFormula, /FIND\('origin=autonomous'/);
+  assert.deepEqual(await discoverAssetReadyProductionDraftsImpl({}, { limit: 8 }, {
+    ...deps, listRecords: async () => { throw Error("fallback unavailable"); }
+  }), [exact]);
+  assert.deepEqual(await discoverAssetReadyProductionDraftsImpl({}, { limit: 8 }, {
+    ...deps, listSupabaseReadyAutomaticLibraryDrafts: async () => { throw Error("canonical unavailable"); }
+  }), [legacy, other]);
+  await assert.rejects(discoverAssetReadyProductionDraftsImpl({}, { limit: 8 }, {
+    ...deps, listSupabaseReadyAutomaticLibraryDrafts: async () => { throw Error("canonical unavailable"); },
+    listRecords: async () => { throw Error("fallback unavailable"); }
+  }), /fallback unavailable/);
 });
