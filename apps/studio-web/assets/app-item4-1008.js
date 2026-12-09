@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1182-idea-route-queue-receipt-4378";
+  const BUILD_ID = "item4-0.6.1183-atomic-photo-save-4384";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4430,15 +4430,30 @@
     }
   }
 
-  async function commitManagedCandidateSelection(idea, selected) {
+  function candidatePhotoSaveHandoff(idea,selected) {
+    const target=Number(idea?.required_new_image_count);
+    const chosen=managedIdeaProductionPayload();
+    const type=chosen.content_type||idea?.content_type||"";
+    const narrated=type==="Vertical Short Video" || /\bcreate original narration\b/i.test(String(idea?.summary||""));
+    if (!candidateMediaUiAllowed(idea) || idea?.status!=="Generated" || idea?.is_on_hold ||
+        idea?.production_mode==="manual" || idea?.selected_vo_pending ||
+        !idea?.candidate_media_requires_new || !narrated || (type && type!=="Vertical Short Video") ||
+        chosen.include_voiceover==="No" || idea?.include_voiceover==="No" ||
+        !Number.isInteger(target) || target<2 || target>10 || selected.length<target || selected.length>10)
+      return null;
+    if (selected.some(id=>idea?.library_asset_kinds?.[id]==="clip" ||
+      ideaLibraryPickerItems.some(item=>item.id===id && (item.media_kind==="video" || item.media_class==="Video")))) return null;
+    return {prepare_selected_photos:true,prepare_content_type:"Vertical Short Video",prepare_platforms:chosen.platforms||[]};
+  }
+  async function commitManagedCandidateSelection(idea, selected, handoff = null) {
     const profileId = idea.content_profile_links?.[0];
     if (!profileId || !candidateMediaUiAllowed(idea) || idea.selected_vo_pending?.status === "queued")
       throw new Error("Media selection is not editable now. No selection was saved.");
     const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}`, {
       method: "PATCH", retries: 0,
-      body: JSON.stringify({candidate_media_selection: selected, expected_media_ids: idea.library_asset_ids || [], content_profile_id: profileId}),
+      body: JSON.stringify({candidate_media_selection: selected, expected_media_ids: idea.library_asset_ids || [], content_profile_id: profileId, ...(handoff||{})}),
     });
-    if (result?.candidate_media_only !== true || result.record?.id !== idea.id
+    if ((handoff ? !(result?.automatic_selected_media===true && result?.queued===true && result.record?.selected_vo_pending?.status==="queued" && result.record?.content_type==="Vertical Short Video" && result.record?.platforms?.length && (!handoff.prepare_platforms.length || samePlatformList(handoff.prepare_platforms,result.record.platforms))) : result?.candidate_media_only !== true) || result.record?.id !== idea.id
         || !sameOrderedIdeaMedia(selected, result.record.library_asset_ids))
       throw new Error("Media selection save could not be verified. Reopen Manage to check the saved selection.");
     return result.record;
@@ -17109,8 +17124,9 @@ function timedScriptAssetLabel(asset, index) {
     const button = $("ideaLibraryContinueButton");
     if (button) {
       const candidate = candidateMediaUiAllowed(activeIdea);
-      button.textContent = candidate ? "Save selection to Idea" : "Continue to Production";
-      button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || sameOrderedIdeaMedia([...ideaLibrarySelected], activeIdea?.library_asset_ids || []) : ideaLibrarySelected.size < 1;
+      const handoff=candidate ? candidatePhotoSaveHandoff(activeIdea,[...ideaLibrarySelected]) : null;
+      button.textContent = candidate ? (handoff ? "Save & prepare for review" : "Save selection to Idea") : "Continue to Production";
+      button.disabled = candidate ? activeIdea?.selected_vo_pending?.status === "queued" || candidateMediaBusy || ideaLibrarySelected.size > 50 || (!handoff && sameOrderedIdeaMedia([...ideaLibrarySelected], activeIdea?.library_asset_ids || [])) : ideaLibrarySelected.size < 1;
     }
     const selectNone = $("ideaLibrarySelectNone");
     if (selectNone) { selectNone.checked = ideaLibrarySelected.size === 0; selectNone.disabled = candidateMediaBusy; }
@@ -18022,7 +18038,9 @@ function timedScriptAssetLabel(asset, index) {
     try {
       let record;
       if (Object.prototype.hasOwnProperty.call(fields, "candidate_media_selection")) {
-        record = await commitManagedCandidateSelection(idea, fields.candidate_media_selection);
+        record = fields.prepare_selected_photos === true
+          ? await commitManagedCandidateSelection(idea, fields.candidate_media_selection, fields.handoff)
+          : await commitManagedCandidateSelection(idea, fields.candidate_media_selection);
       } else {
         const result=await api(`/api/ideas/${encodeURIComponent(idea.id)}`,{method:"PATCH",body:JSON.stringify({...fields,content_profile_id:profileId}),retries:0});
         if (result?.candidate_media_only!==true || result.record?.id!==idea.id) throw Error("Candidate save not verified; reopen Manage.");
@@ -18034,12 +18052,18 @@ function timedScriptAssetLabel(asset, index) {
         ideaAssignedDraftAssets = [];
       }
       updateIdeaDrawer(record); refreshIdeaListRow(record);
-      setManageMessage(message,"success");
+      setManageMessage(fields.prepare_selected_photos === true ? "Selection and automatic preparation queued. Studio will prepare the saved photos for Approval Factory. Nothing publishes." : message,"success");
     } catch(error) { if (selectedProfileId===profile && activeIdea?.id===idea.id) setManageMessage(error.message || "Candidate save failed; reopen Manage to verify.","error-text"); }
     finally { candidateMediaBusy=false; syncIdeaLibraryContinue(); if (candidateMediaUiAllowed(activeIdea) && $("watchIdeaPhotosButton")) $("watchIdeaPhotosButton").disabled=activeIdea?.selected_vo_pending?.status === "queued"; }
   }
   $("ideaLibraryContinueButton")?.addEventListener("click", async () => {
-    if (candidateMediaUiAllowed(activeIdea)) { await saveCandidateMediaChange(activeIdea,{candidate_media_selection:[...ideaLibrarySelected],expected_media_ids:activeIdea.library_asset_ids||[]},"Selection saved to Idea. Production mode and lifecycle unchanged."); return; }
+    if (candidateMediaUiAllowed(activeIdea)) {
+      const selection=[...ideaLibrarySelected], handoff=candidatePhotoSaveHandoff(activeIdea,selection);
+      // This labeled action authorizes the exact selection and destinations;
+      // the general Save changes action remains available for curation.
+      await saveCandidateMediaChange(activeIdea,{candidate_media_selection:selection,expected_media_ids:activeIdea.library_asset_ids||[],...(handoff?{prepare_selected_photos:true,handoff}:{})},"Selection saved to Idea. Production mode and lifecycle unchanged.");
+      return;
+    }
     if (!activeIdea || ideaLibrarySelected.size < 1) return;
     try {
       const idea = await saveManagedIdeaIdentity({ quiet: true, reloadList: true });
