@@ -1718,8 +1718,12 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             if _output_ready(fresh):
                 continue
             if _output_ready(canonical):
-                propagate_render_result(client, canonical, [fresh["id"]])
-                continue
+                reused = propagate_render_result(client, canonical, [fresh["id"]]) or []
+                if fresh["id"] in reused:
+                    continue
+                # A held or changed sibling did not complete. Preserve its
+                # identity and yield rather than launching another render.
+                prelaunch_waits.append("shared_render_checkpoint_deferred")
             remaining.append(fresh["id"])
             continue
         if _output_ready(fresh):
@@ -1911,7 +1915,10 @@ def step_render(client: AirtableClient, ctx: dict[str, Any]) -> str:
             continue
         canonical = next((row for row in ctx["outputs"] if row.get("id") == meta.get("canonical_id")), None)
         if canonical and _output_ready(canonical):
-            propagate_render_result(client, canonical, [output["id"]])
+            reused = propagate_render_result(client, canonical, [output["id"]]) or []
+            if output["id"] not in reused:
+                remaining.append(output["id"])
+                prelaunch_waits.append("shared_render_checkpoint_deferred")
     ctx["outputs"] = [client.get_record(PLATFORM_OUTPUTS_TABLE, row["id"]) for row in ctx["outputs"]]
     if all(_output_file_ready(row) for row in ctx["outputs"]):
         if exact_story and any(_output_missing_review_cover(row) for row in ctx["outputs"]):
