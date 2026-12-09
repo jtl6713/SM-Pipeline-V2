@@ -313,6 +313,24 @@ export function assessProductionFactoryHandoff({
     const step=statusName(request.production_job?.step||request.production_job?.status);
     const unfinished= str(request.request_status)==="Submitted"
       && !["done","failed","escalated","error","complete"].includes(step);
+    const job=request.production_job||{};
+    const progress=Date.parse(job.updated_at||"");
+    const observed=Date.parse(at);
+    const staleLibrary=unfinished && step==="stamp"
+      && job.schema_version==="studio.production-job.1" && job.route==="uploaded:photo_sequence"
+      && job.detail==="Waiting for complete committed platform destination handoff"
+      && /^origin=autonomous cited_trend=library(?:\r?\n|$)/.test(str(request.production_notes))
+      && Number.isFinite(progress) && Number.isFinite(observed) && observed-progress>=30*60*1000;
+    if(staleLibrary){
+      // A missing promoted backlink is not proof that no outputs exist.
+      // Independent QA identifies stalled handoff; only Becky may recover it.
+      report.actual_count=null;report.status="repair_required";
+      report.findings.push(incident({stage:"fanout",kind:"production_factory_handoff",
+        reason:"automatic_library_destination_handoff_stale",
+        remediation:"Verify exact typed Idea/request/content ownership and reverse destination receipts, then use guarded Becky fanout recovery; preserve existing output identities and holds. Verify media and Factory separately.",
+        more:{retry_authorized:false,preserve_existing_outputs:true,preserve_existing_holds:true}}));
+      return report;
+    }
     report.status=unfinished?"in_progress":"repair_required";
     report.findings.push(incident({
       stage:"fanout",kind:"production_factory_handoff",
@@ -580,16 +598,16 @@ export async function scanRecentProductionFactoryHandoffs({
   if(scope!=="recent"&&!failureScope&&!recoveredScope)throw Error("unknown handoff scan scope");
   const scopeName=recoveredScope?"completed_becky_recoveries":failureScope?"unresolved_production_requests":"latest_ready_production_requests";
   const requests=await read("production_requests?request_status=in.(Promoted,Submitted)"
-    +(failureScope?"&production_job->>step=in.(blocked,failed,error,escalated)":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":"&output_plan_status=eq.Ready")
+    +(failureScope?"&or=(production_job->>step.in.(blocked,failed,error,escalated),and(production_job->>step.eq.stamp,production_job->>route.eq.uploaded%3Aphoto_sequence,production_job->>updated_at.lt."+encodeURIComponent(new Date(Date.parse(checkedAt)-30*60*1000).toISOString())+",production_notes.like."+encodeURIComponent("origin=autonomous cited_trend=library*")+"))":recoveredScope?"&production_job->>step=eq.done&production_job->heal->>resolved_at=not.is.null&output_plan_status=eq.Ready":"&output_plan_status=eq.Ready")
     +"&select=airtable_record_id,promoted_content_item_id,"
-    +"request_status,output_plan,production_job,updated_at"
+    +"request_status,production_notes,output_plan,production_job,updated_at"
     +"&order="+(recoveredScope?"production_job->heal->>resolved_at":"updated_at")+"."+(scope.endsWith("_oldest")?"asc":"desc")+",id.asc&limit="+n);
   if(!Array.isArray(requests)||requests.length>n)throw Error("handoff request inventory unavailable");
   const ids=[...new Set(requests.map(r=>str(r.promoted_content_item_id)).filter(x=>
     /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(x)))];
   if(!ids.length) {
     const reports=requests.map(request=>assessProductionFactoryHandoff({
-      request,outputs:[],gallerySlides:null,factoryCards:null,
+      request,outputs:[],gallerySlides:null,factoryCards:null,checkedAt,
     }));
     return {
       schema:FACTORY_HANDOFF_SCHEMA,signature:FACTORY_HANDOFF_SIGNATURE,

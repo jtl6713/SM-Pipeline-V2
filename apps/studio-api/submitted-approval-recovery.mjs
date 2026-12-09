@@ -88,7 +88,7 @@ export function verifySubmittedAutonomousOrphan({
 }) {
   const fail = reason => ({ safe: false, reason, parentId: null, repairLink: false, repairParentOwner: false });
   if (!validId(requestId) || requestStatus !== "Submitted") return fail("not_submitted");
-  if (!/(?:^|\r?\n)origin=autonomous(?:\r?\n|$)/i.test(String(requestNotes || "")))
+  if (!autonomousLibraryOrigin(requestNotes) && !/(?:^|\r?\n)origin=autonomous(?:\r?\n|$)/i.test(String(requestNotes || "")))
     return fail("not_autonomous_origin");
   if (ideaStatus !== "Promoted") return fail("idea_not_promoted");
   // An explicit, current Submitted_At wins; a missing timestamp is only
@@ -194,4 +194,99 @@ export async function commitGuardedFanoutProbe({request,idea,parent,token,rest,c
       !rows[0].updated_at||JSON.stringify(canonical(rows[0].production_job))!==JSON.stringify(canonical(next)))
     throw new Error("Guarded fanout probe checkpoint unverified");
   return proof;
+}
+
+
+// Guarded automatic library continuation. This is distinct from selected-VO
+// recovery: no fabricated selected-photo receipt or half-open probe authority.
+export function autonomousLibraryOrigin(notes) {
+  return /^origin=autonomous cited_trend=library(?:\r?\n|$)/.test(String(notes || ""));
+}
+export function guardedAutonomousLibraryRecoveryEligible({request,idea,parent}) {
+  const bag=request?.publish_status||{}, fields=idea?.payload||{}, job=request?.production_job;
+  const plan=request?.output_plan, assets=request?.master_assets;
+  if (!validId(request?.airtable_record_id)||windowsOutageRetiredRequest(request.airtable_record_id)
+    || request.request_status!=="Submitted" || bag.Active!==true || bag.Test_Run_ID
+    || bag.Approved_At || bag.Production_Approved_At
+    || !autonomousLibraryOrigin(request.production_notes)
+    || /\[factory-(?:revision-open|producer-revision)/.test(request.production_notes)
+    || job?.schema_version!=="studio.production-job.1" || job.step!=="stamp"
+    || job.route!=="uploaded:photo_sequence" || !job.job_id || job.selected_photo_identity
+    || job.detail!=="Waiting for complete committed platform destination handoff"
+    || job.heal?.recovery_class==="review_required" || job.heal?.selected_photo_escalation
+    || request.master_asset_status!=="Ready" || request.output_plan_status!=="Ready" || request.variant_status!=="Ready"
+    || !idea?.id || request.idea_candidate_id!==idea.id || !validId(idea.airtable_record_id)
+    || idea.status!=="Promoted" || idea.production_mode!=="automatic" || idea.production_source!=="idea"
+    || (fields.Studio_Production_Mode && fields.Studio_Production_Mode!=="automatic")
+    || (fields.Studio_Production_Source && fields.Studio_Production_Source!=="idea")
+    || fields.Studio_Hold_At || fields.Test_Run_ID
+    || !["","Not Needed"].includes(String(fields.Studio_Photo_Wait_Status||""))
+    || fields.Production_Content_Type!=="Vertical Short Video" || fields.Production_Include_Voiceover!=="Yes"
+    || !parent?.id || !validId(parent.airtable_record_id) || parent.production_request_id!==request.id
+    || !idea.content_profile_id || parent.content_profile_id!==idea.content_profile_id || parent.content_status==="Archived"
+    || (request.promoted_content_item_id && request.promoted_content_item_id!==parent.id)
+    || fields.Promoted_Content_Record_ID!==parent.airtable_record_id
+    || ids(fields["Content Items"]).length!==1 || ids(fields["Content Items"])[0]!==parent.airtable_record_id
+    || ids(fields["Production Requests"]).length!==1 || ids(fields["Production Requests"])[0]!==request.airtable_record_id
+    || ids(parent.extras?.Source_Candidate).length!==1 || ids(parent.extras?.Source_Candidate)[0]!==idea.airtable_record_id
+    || !Array.isArray(assets)||!assets.length || assets.some(a=>a?.media_kind!=="photo"||!validId(a.media_asset_record_id)||!String(a.google_drive_file_id||"").trim())
+    || new Set(assets.map(a=>a.media_asset_record_id)).size!==assets.length
+    || plan?.production_request_record_id!==request.airtable_record_id || plan.source_asset_count!==assets.length
+    || !["single-photo","multiple-photos"].includes(plan.photo_count_kind)
+    || !Array.isArray(plan.items)||plan.items.length!==6) return false;
+  const keys=plan.items.map(p=>p.platform+"::"+p.output_type);
+  return keys.length===new Set(keys).size && ["Instagram::Reel","Instagram::Story","Facebook::Reel","Facebook::Story","YouTube::Short","TikTok::Video Draft"].every(k=>keys.includes(k));
+}
+
+// Existing PO identity comes only from an exact reverse destination receipt.
+// Link-only repair leaves the entire output row, including holds, untouched.
+export function planAutonomousLibraryFanout({request,parent,plans,outputs}) {
+  const deny=()=>({ok:false,links:[],missing:[]});
+  if(!Array.isArray(plans)||plans.length!==6||!Array.isArray(outputs)||outputs.length>6) return deny();
+  const key=p=>p.platform+"::"+p.output_type;
+  const expected=new Set(request.output_plan.items.map(key));
+  const planByRecord=new Map(plans.map(p=>[p.airtable_record_id,p]));
+  if(planByRecord.size!==6||new Set(plans.map(key)).size!==6 || plans.some(p=>!p.id||!validId(p.airtable_record_id)||p.enabled!==true||p.production_request_id!==request.id||!expected.has(key(p))||(p.content_item_id&&p.content_item_id!==parent.id)))return deny();
+  const seen=new Set(), outputIds=new Set(), links=[];
+  for(const o of outputs){
+    const refs=o.error_messages?.Production_Request_Output;
+    const p=Array.isArray(refs)&&refs.length===1?planByRecord.get(refs[0]):null;
+    if(!o.id||!validId(o.airtable_record_id)||outputIds.has(o.id)||!p||seen.has(p.id)
+      ||o.content_item_id!==parent.id||o.content_profile_id!==parent.content_profile_id
+      ||o.platform!==p.platform||o.studio_output_type!==p.output_type
+      ||o.test_run_id||o.published_at||o.platform_post_url||o.platform_publish_response||o.platform_publish_response_text
+      ||o.output_status!=="In Production"||!["",null,undefined,"Pending Review"].includes(o.review_status)
+      ||o.auto_publish_enabled===true
+      ||(p.platform_output_id&&p.platform_output_id!==o.id))return deny();
+    seen.add(p.id);outputIds.add(o.id);
+    if(!p.platform_output_id)links.push({plan:p,output:o});
+    else if(p.content_item_id!==parent.id)return deny();
+  }
+  if(plans.some(p=>p.platform_output_id&&!seen.has(p.id)))return deny();
+  return {ok:true,links,missing:plans.filter(p=>!seen.has(p.id))};
+}
+
+export async function linkAutonomousLibraryFanout({request,parent,rest,assertOwned}) {
+  const base="production_request_outputs?production_request_id=eq."+encodeURIComponent(request.id)+"&enabled=eq.true";
+  const [plans,outputs]=await Promise.all([
+    rest(base+"&select=*&limit=7"),
+    rest("platform_outputs?content_item_id=eq."+encodeURIComponent(parent.id)+"&select=*&limit=7")
+  ]);
+  const decision=planAutonomousLibraryFanout({request,parent,plans,outputs});
+  if(!decision.ok)throw new Error("Automatic library destination ownership unverified");
+  for(const {plan,output} of decision.links){
+    const competing=await rest("production_request_outputs?platform_output_id=eq."+encodeURIComponent(output.id)+"&select=id&limit=2");
+    if(!Array.isArray(competing)||competing.length)throw new Error("Automatic library reverse destination already claimed");
+    assertOwned();
+    const path=base+"&id=eq."+encodeURIComponent(plan.id)+"&platform_output_id=is.null"
+      +"&updated_at=eq."+encodeURIComponent(plan.updated_at)
+      +(plan.content_item_id?"&content_item_id=eq."+encodeURIComponent(parent.id):"&content_item_id=is.null")
+      +"&select=id,content_item_id,platform_output_id";
+    const rows=await rest(path,{method:"PATCH",headers:{Prefer:"return=representation"},body:{
+      content_item_id:parent.id,platform_output_id:output.id,updated_at:new Date().toISOString()
+    }});
+    if(rows?.length!==1||rows[0].id!==plan.id||rows[0].content_item_id!==parent.id||rows[0].platform_output_id!==output.id)
+      throw new Error("Automatic library reverse destination CAS unverified");
+  }
+  return {linked:decision.links.length,missing:decision.missing.length};
 }

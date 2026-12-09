@@ -2234,3 +2234,5 @@ Deploy #4273 Story stale-admission detection and exact market QA verification.
 2026-12-09 UTC — Worker 0.10.1211-unified-production-inventory: include sanitized production diagnostics and typed record update timestamp in existing read-only dashboard inventory. No lifecycle, approval or publishing mutations.
 
 Same release: verified parent request status, sanitized persisted job step/progress/update timestamp and readiness; no live heartbeat or new action authority.
+
+2026-12-09 UTC — #4273 Worker 0.10.1212-library-handoff-4273: guarded automatic library stamp recovery, exact reverse destination link-only CAS, missing review-only destinations, independent stale handoff diagnosis. Existing publishing holds and approval safeguards preserved; protected CI/deployment and live exact-family media/Factory acceptance required.

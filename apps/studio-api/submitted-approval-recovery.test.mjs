@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe } from "./submitted-approval-recovery.mjs";
+import { submittedApprovalAge, verifySubmittedPromotionOwnership, verifySubmittedAutonomousOrphan, orderSubmittedRecoveryRequests, SUBMITTED_RECOVERY_GRACE_MS, guardedSelectedPhotoRecoveryEligible, commitGuardedFanoutProbe, guardedAutonomousLibraryRecoveryEligible, planAutonomousLibraryFanout, linkAutonomousLibraryFanout } from "./submitted-approval-recovery.mjs";
 import { CHICAGO_PROFILE_ID, REVIEW_PILOT, reviewEligibility } from "./rendering-review-policy.mjs";
 
 const requestId = "rec9xNB230bZy3I6K";
@@ -266,4 +266,51 @@ test("guarded fanout takes its turn before the competing same-minute ready queue
  assert.ok(lane.indexOf("commitGuardedFanoutProbe({request:")<lane.indexOf('runnerWorkerLease(env,"confirm_selected_photo_fanout"'));
  assert.ok(lane.indexOf('runnerWorkerLease(env,"confirm_selected_photo_fanout"')<lane.indexOf('finalizeProductionRequestPromotion(env, latest.id'));
  assert.match(lane,/if \(leaseToken\) await runnerWorkerLease\(env,"release",leaseIdeaId,leaseToken\)/);
+});
+
+
+test("automatic library stamp recovery preserves reverse-owned held Shorts and creates only missing Stories",async()=>{
+ const rid="recs3qslILVOAx64x",iid="recyrFR5eCE8NAt32",cid="recnhR2HQBXYs7dBS";
+ const destinations=[["Instagram","Reel"],["Facebook","Reel"],["TikTok","Video Draft"],["YouTube","Short"],["Instagram","Story"],["Facebook","Story"]];
+ const request={id:"request",airtable_record_id:rid,idea_candidate_id:"idea",request_status:"Submitted",
+  production_notes:"origin=autonomous cited_trend=library\n\nIdea creative direction",publish_status:{Active:true},
+  production_job:{schema_version:"studio.production-job.1",step:"stamp",job_id:"spj",route:"uploaded:photo_sequence",detail:"Waiting for complete committed platform destination handoff"},
+  master_asset_status:"Ready",output_plan_status:"Ready",variant_status:"Ready",
+  master_assets:[{media_kind:"photo",media_asset_record_id:"recxkPFegEnCK9rXL",google_drive_file_id:"drive"}],
+  output_plan:{production_request_record_id:rid,source_asset_count:1,photo_count_kind:"single-photo",items:destinations.map(([platform,output_type])=>({platform,output_type}))}};
+ const idea={id:"idea",airtable_record_id:iid,content_profile_id:"profile",status:"Promoted",production_mode:"automatic",production_source:"idea",
+  payload:{Production_Content_Type:"Vertical Short Video",Production_Include_Voiceover:"Yes",Promoted_Content_Record_ID:cid,"Content Items":[cid],"Production Requests":[rid]}};
+ const parent={id:"parent",airtable_record_id:cid,production_request_id:request.id,content_profile_id:"profile",extras:{Source_Candidate:[iid]}};
+ const fixture={request,idea,parent};
+ assert.equal(guardedAutonomousLibraryRecoveryEligible(fixture),true);
+ for(const alter of [x=>x.idea.production_mode="manual",x=>x.idea.payload.Studio_Hold_At="now",x=>x.parent.content_profile_id="wrong",
+  x=>x.request.production_job.selected_photo_identity={},x=>x.request.production_notes+="\n[factory-revision-open]",
+  x=>x.request.master_assets[0].google_drive_file_id="",x=>x.request.output_plan.items.pop(),x=>x.request.publish_status.Approved_At="now"]){
+  const bad=structuredClone(fixture);alter(bad);assert.equal(guardedAutonomousLibraryRecoveryEligible(bad),false);
+ }
+ const plans=destinations.map(([platform,output_type],i)=>({id:"plan"+i,airtable_record_id:"rec"+String(i).padStart(14,"0"),production_request_id:request.id,enabled:true,platform,output_type,updated_at:"2026-12-08T20:00:00Z",content_item_id:i<3?parent.id:null,platform_output_id:i<3?"out"+i:null}));
+ const outputs=plans.slice(0,4).map((p,i)=>({id:"out"+i,airtable_record_id:"rec"+String(20+i).padStart(14,"0"),content_item_id:parent.id,content_profile_id:parent.content_profile_id,platform:p.platform,studio_output_type:p.output_type,output_status:"In Production",review_status:i===3?"Pending Review":null,do_not_publish:i===3,publish_hold_reason:i===3?"original hold":null,auto_publish_enabled:false,error_messages:{Production_Request_Output:[p.airtable_record_id]}}));
+ const data={request,parent,plans,outputs}; const decision=planAutonomousLibraryFanout(data);
+ assert.equal(decision.ok,true);assert.equal(decision.links.length,1);assert.equal(decision.links[0].output.id,"out3");
+ assert.deepEqual(decision.missing.map(p=>p.output_type),["Story","Story"]);
+ for(const alter of [x=>x.outputs[3].error_messages.Production_Request_Output=[],x=>x.outputs[3].platform="Facebook",x=>x.outputs[3].content_profile_id="wrong",x=>x.outputs[3].review_status="Approved",x=>x.outputs.push({...x.outputs[3],id:"other"}),x=>x.plans[3].platform_output_id="wrong",x=>x.plans[4].enabled=false]){
+  const bad=structuredClone(data);alter(bad);assert.equal(planAutonomousLibraryFanout(bad).ok,false);
+ }
+ let writes=0;const before=structuredClone(outputs);
+ const rest=async(path,opts)=>{
+  if(opts){writes++;assert.match(path,/^production_request_outputs\?/);assert.match(path,/platform_output_id=is.null/);
+   assert.deepEqual(Object.keys(opts.body).sort(),["content_item_id","platform_output_id","updated_at"]);
+   assert.equal(opts.body.platform_output_id,"out3");return [{id:"plan3",content_item_id:parent.id,platform_output_id:"out3"}];}
+  if(path.includes("platform_output_id=eq."))return [];
+  if(path.startsWith("platform_outputs?"))return outputs;
+  return plans;
+ };
+ assert.deepEqual(await linkAutonomousLibraryFanout({request,parent,rest,assertOwned:()=>{}}),{linked:1,missing:2});
+ assert.equal(writes,1);assert.deepEqual(outputs,before);
+ await assert.rejects(()=>linkAutonomousLibraryFanout({request,parent,rest:async(path,opts)=>opts?[]:rest(path),assertOwned:()=>{}}),/CAS unverified/);
+ await assert.rejects(()=>linkAutonomousLibraryFanout({request,parent,rest,assertOwned:()=>{throw Error("lease lost")}}),/lease lost/);
+ const source=readFileSync(new URL("./worker-functions-03.mjs",import.meta.url),"utf8");
+ assert.match(source,/production_job->>route=eq.uploaded%3Aphoto_sequence/);
+ assert.match(source,/libraryRecovery\s*\? await runnerWorkerLease\(env, "claim"/);
+ assert.match(source,/recoveryHold:true,recoveryReviewOnly:true,skipDirectiveSync:true/);
 });
