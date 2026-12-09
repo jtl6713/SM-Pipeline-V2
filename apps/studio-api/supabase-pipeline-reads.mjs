@@ -10934,6 +10934,13 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
     const prior = isPlainObject(existing?.payload) ? existing.payload : {};
     assertCandidateSelectionWrite(prior,fields);
     const payload = { ...prior, ...fields };
+    // A generic Idea write must never erase an established production route.
+    // Explicit nonempty edits remain supported; unrelated/blank payloads do not clear it.
+    if (String(prior.Production_Content_Type || "").trim() && !String(payload.Production_Content_Type || "").trim())
+      payload.Production_Content_Type = prior.Production_Content_Type;
+    if (Array.isArray(prior.Production_Target_Platforms) && prior.Production_Target_Platforms.length &&
+        (!Array.isArray(payload.Production_Target_Platforms) || !payload.Production_Target_Platforms.some(value => String(value || "").trim())))
+      payload.Production_Target_Platforms = prior.Production_Target_Platforms;
     // Only the exact candidate selection CAS may establish this authority.
     delete payload.Studio_Candidate_Manual_Selection;
     if (prior.Studio_Candidate_Manual_Selection === true) payload.Studio_Candidate_Manual_Selection = true;
@@ -11010,7 +11017,7 @@ async function commitIdeaRecords(env, records, { creating = false } = {}) {
       if (capturing && readback?.[0]?.production_mode === typed.production_mode && readback[0].production_source === typed.production_source) modeRow = readback[0];
     }
     saved.push({ id: record.id, fields: projectIdeaProductionMode(modeRow, {
-      ...payload,
+      ...(isPlainObject(modeRow?.payload) ? modeRow.payload : payload),
       ...(String(canonicalNumber || "").match(/^[0-9]+$/)
         ? { Candidate_ID: Number(canonicalNumber) } : {}),
     }) });

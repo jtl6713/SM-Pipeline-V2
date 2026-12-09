@@ -358,7 +358,7 @@
   let creativeDirtyTimer = null;
   const creativeSlideCollapsed = new Set();
 
-  const BUILD_ID = "item4-0.6.1180-unified-production-inventory";
+  const BUILD_ID = "item4-0.6.1181-idea-route-persistence-4378";
   const NAV_COLLAPSE_STORAGE_KEY = "studio.nav_collapsed";
   let item4AssetStripSignature = "";
   const ITEM4_ACCEPT_PHOTOS = "image/*,.heic,.heif,image/heic,image/heif,image/heic-sequence,image/heif-sequence";
@@ -4015,6 +4015,15 @@
     if (button) { button.disabled = true; button.textContent = "Creating voiceover…"; }
     setManageMessage("Writing narration for your " + ids.length + " assigned photos and preparing Automatic Production. Nothing publishes.");
     try {
+      if (activeIdea?.id === idea.id && $("ideaManageDrawer")?.classList.contains("open")) {
+        const chosen = managedIdeaProductionPayload();
+        const routeDirty = String(chosen.content_type || "") !== String(idea.content_type || "") || !samePlatformList(chosen.platforms, idea.platforms);
+        if (routeDirty) {
+          if (!chosen.content_type || !chosen.platforms.length) throw new Error("Choose both Master Content Type and Target Platforms before preparing.");
+          const saved = await saveManagedIdeaIdentity({quiet: true, reloadList: false, forceProduction: true});
+          verifyManagedIdeaRoute(saved, chosen);
+        }
+      }
       const result = await api(`/api/ideas/${encodeURIComponent(idea.id)}/timed-script`, {
         method: "POST",
         body: JSON.stringify({create_voiceover_timeline: true, automatic_selected_media: true, library_asset_ids: ids,
@@ -4118,6 +4127,12 @@
 
   function updateIdeaDrawer(idea) {
     const sameIdea = Boolean(activeIdea?.id && idea?.id && activeIdea.id === idea.id);
+    // Same-Idea media/watch refreshes must not reset an unsaved destination edit.
+    const routeDraft = sameIdea && $("ideaManageDrawer")?.classList.contains("open") ? {
+      content_type: $("promoteContentType")?.value || "", platforms: selectedPromotionPlatforms(),
+    } : null;
+    const dirtyType = routeDraft && routeDraft.content_type !== String(activeIdea?.content_type || "");
+    const dirtyPlatforms = routeDraft && !samePlatformList(routeDraft.platforms, activeIdea?.platforms);
     const picker = $("ideaLibraryPicker");
     const pickerWasOpen = sameIdea && picker && !picker.hidden;
     const preservedSelected = pickerWasOpen ? new Set(ideaLibrarySelected) : null;
@@ -4154,9 +4169,10 @@
     $("editIdeaTitle").value = idea?.title || "";
     $("editIdeaSummary").value = idea?.summary || "";
 
-    setSelectValue("promoteContentType", idea?.content_type, "");
+    setSelectValue("promoteContentType", dirtyType ? routeDraft.content_type : idea?.content_type, "");
+    const displayedPlatforms = dirtyPlatforms ? routeDraft.platforms : idea?.platforms;
     document.querySelectorAll('input[name="promotePlatform"]').forEach((input) => {
-      input.checked = Array.isArray(idea?.platforms) && idea.platforms.includes(input.value);
+      input.checked = Array.isArray(displayedPlatforms) && displayedPlatforms.includes(input.value);
     });
     setSelectValue("promoteVoiceover", idea?.include_voiceover, "Use Profile Default");
     setSelectValue("promoteMusic", idea?.include_background_music, "Use Profile Default");
@@ -4359,10 +4375,7 @@
 
   function mergeIdeaProduction(saved, sent) {
     const record = { ...(saved || {}) };
-    const sentPlatforms = Array.isArray(sent?.platforms) ? sent.platforms : [];
-    const savedPlatforms = Array.isArray(record.platforms) ? record.platforms : [];
-    if (!samePlatformList(savedPlatforms, sentPlatforms)) record.platforms = sentPlatforms;
-    if (sent?.content_type && !record.content_type) record.content_type = sent.content_type;
+    // The server receipt, never submitted form values, owns the destination route.
     if (sent?.carousel_slide_count && (record.carousel_slide_count == null || record.carousel_slide_count === "")) {
       record.carousel_slide_count = sent.carousel_slide_count;
     }
@@ -4402,6 +4415,14 @@
       && !sameOrderedIdeaMedia([...ideaLibrarySelected], idea.library_asset_ids || []);
   }
 
+  function verifyManagedIdeaRoute(record, expected) {
+    const normalize = list => (Array.isArray(list) ? [...new Set(list.map(v => String(v || "").trim()).filter(Boolean))].sort().join("|") : "");
+    if (String(record?.content_type || "").trim() !== String(expected?.content_type || "").trim()
+        || normalize(record?.platforms) !== normalize(expected?.platforms)) {
+      throw new Error("Master Content Type or Target Platforms were not confirmed saved. Your selections have not been marked saved; retry Save changes.");
+    }
+  }
+
   async function commitManagedCandidateSelection(idea, selected) {
     const profileId = idea.content_profile_links?.[0];
     if (!profileId || !candidateMediaUiAllowed(idea) || idea.selected_vo_pending?.status === "queued")
@@ -4433,6 +4454,11 @@
       throw error;
     }
     const production = managedIdeaProductionPayload();
+    if ((idea.content_type && !production.content_type) || (idea.platforms?.length && !production.platforms?.length)) {
+      const error = new Error("Master Content Type and Target Platforms cannot be cleared. Keep the saved selections or choose valid replacements.");
+      if (!quiet) setManageMessage(error.message, "error-text");
+      throw error;
+    }
     const profile = selectedProfileId;
     if (selectionDirty) { candidateMediaBusy = true; syncIdeaLibraryContinue(); }
     try {
@@ -4463,6 +4489,7 @@
             throw new Error("Settings save could not be verified.");
           if (selectionDirty && !sameOrderedIdeaMedia(selection, result.record.library_asset_ids))
             throw new Error("Settings response does not match the verified media selection.");
+          verifyManagedIdeaRoute(result.record, production);
           merged = mergeIdeaProduction(result.record, production);
         } catch (error) {
           if (selectionDirty) throw new Error(`Media saved (${selection.length} assigned), but other changes could not be confirmed: ${error.message}`);
@@ -4578,7 +4605,7 @@
       const selectedIds = [...ideaLibrarySelected];
       const record = await saveManagedIdeaIdentity({ quiet: false, reloadList: true, forceProduction: true });
       if (record) {
-        activeIdea = mergeIdeaProduction(record, managedIdeaProductionPayload());
+        activeIdea = record;
         if (selectedIds.length) {
           if (!candidateMediaUiAllowed(activeIdea)) activeIdea.library_asset_ids = selectedIds;
           ideaLibrarySelected = new Set(selectedIds);
