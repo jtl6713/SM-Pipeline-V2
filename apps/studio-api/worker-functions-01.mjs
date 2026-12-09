@@ -13022,6 +13022,7 @@ export function studioProduceHealState(job) {
     last_step: raw.last_step || null,
     escalated_at: raw.escalated_at || null,
     notified_at: raw.notified_at || null,
+    ...(raw.youtube_seed_recovery_4386_at ? {youtube_seed_recovery_4386_at: raw.youtube_seed_recovery_4386_at} : {}),
   };
 }
 /*__STUDIO_WORKER_END:studioProduceHealState__*/
