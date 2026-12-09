@@ -35,6 +35,11 @@ When Joseph (or Home) alerts that tips are in **Approved · Past Due**, do **not
 | `tiktok_photo_video_misroute` | TikTok Photo Set/Slideshow with `TikTok_Draft_Type=Video` → `duration_check` Failed | Rearm Photo Carousel; clear `TikTok_Draft_Publish_ID`; needs 9:16 slides |
 | `fb_photo_location_mismatch` | FB Photo Set title place ≠ Render assetName place (`source_location_mismatch`) | Do not Graph-publish; rebook + creative retarget (Crandon vs Bayfront class) |
 | `fb_story_media_verify` | FB Story has `Platform_Media_ID`, no post URL | Verify `/{page}/stories` exact media_id → stamp Published; never duplicate create |
+| `ig_story_media_publish_fatal` | IG Story `Failed`; container FINISHED then `media_publish` Fatal (often >60s asset) | Clear container; rebook +24h; remotion re-render — do not storm AP1-IGS (CHI 11148) |
+| `ig_carousel_preparing_duplicate_slides` | IG Carousel Preparing Assets with hundreds of linked slides | Soft-delete extras; reseed `sb-native:2294`; AP0C→AP5C (10846) |
+| `fb_photo_pending_finalize` | FB Photo `Published Pending Finalize` + `Platform_Post_ID` | Pulse/arm FB3 only (10847) |
+| `fb_photo_render_clip_list_object` | FB Photo Ready for Assets; typed `render_clip_list` is `{clips:[…]}` | Unwrap to array for FB0 native preflight (10066) |
+| `tiktok_video_drive_pub_cdn_preview` | TT Video past due; Drive `Publish_Asset_URL` + CDN `Studio_Preview_URL` | Arm CDN as publish asset + Ready for Assets → ttd0–ttd3 (11489/10977) |
 
 ## Pre-schedule proactive (predue)
 

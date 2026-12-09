@@ -5,6 +5,10 @@ import {
   pastDueIgReelContainerPollCandidate,
   pastDueIgCarouselAp1cNotDueCandidate,
   pastDueTikTokPhotoVideoMisrouteCandidate,
+  pastDueIgStoryMediaPublishFatalCandidate,
+  pastDueFbPhotoRenderClipListObjectCandidate,
+  pastDueTikTokVideoDrivePubCdnPreviewCandidate,
+  pastDueFbPhotoPendingFinalizeCandidate,
   pastDueProactiveArmPatch,
   studioHealPastDueProactiveArm,
   PAST_DUE_PROACTIVE_ARM_RECEIPT,
@@ -113,6 +117,83 @@ test("TikTok Photo Set Video draft misroute rearms Photo Carousel", () => {
   assert.equal(patch.key, "PAST_DUE_TIKTOK_PHOTO_VIDEO_MISROUTE");
   assert.equal(patch.body.tiktok_draft_type, "Photo Carousel");
   assert.equal(patch.body.error_messages.TikTok_Draft_Publish_ID, "");
+});
+
+test("IG Story FINISHED+Fatal media_publish rebooks +24h", () => {
+  const r = row({
+    platform_output_type: "Instagram Story",
+    publish_status: "Ready to Publish",
+    error_messages: {
+      IG_Story_Status: "Failed",
+      IG_Story_Container_ID: "17914386204575604",
+      IG_Story_Error_Message:
+        "IG Story media_publish failed. HTTP status: 400. Response: Fatal",
+      IG_Story_Response_JSON:
+        "Container status: {'status_code': 'FINISHED'} Publish response: Fatal",
+    },
+  });
+  assert.equal(pastDueIgStoryMediaPublishFatalCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_IG_STORY_MEDIA_PUBLISH_FATAL");
+  assert.equal(patch.body.publish_status, "Ready to Schedule");
+  assert.equal(patch.body.publish_retry_eligible, false);
+  assert.equal(patch.body.error_messages.Publish_Error_Stage, "ASSET_DURATION");
+  assert.equal(patch.body.error_messages.IG_Story_Container_ID, "");
+  assert.ok(Date.parse(patch.body.scheduled_post_date) > NOW);
+});
+
+test("FB Photo render_clip_list object unwraps clips array", () => {
+  const clips = [
+    { order: 1, url: "https://media.chicagoshining.com/studio/previews/lettered/recU31pllksSHrbX9/0.jpg" },
+    { order: 2, url: "https://media.chicagoshining.com/studio/previews/lettered/recU31pllksSHrbX9/1.jpg" },
+  ];
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    render_clip_list: { clips },
+  });
+  assert.equal(pastDueFbPhotoRenderClipListObjectCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_RENDER_CLIP_LIST_OBJECT");
+  assert.deepEqual(patch.body.render_clip_list, clips);
+});
+
+test("TikTok Video Drive publish URL arms CDN preview", () => {
+  const preview = "https://media.chicagoshining.com/studio/previews/recEkLNH6kYcXKDVa/jobs/job.mp4";
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Ready to Publish",
+    publish_asset_url: "https://drive.google.com/file/d/1abc/view",
+    studio_preview_url: preview,
+    tiktok_draft_status: null,
+  });
+  assert.equal(pastDueTikTokVideoDrivePubCdnPreviewCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_VIDEO_DRIVE_PUB_CDN_PREVIEW");
+  assert.equal(patch.body.publish_asset_url, preview);
+  assert.equal(patch.body.tiktok_draft_status, "Ready for Assets");
+});
+
+test("FB Photo Pending Finalize with post id arms FB3 eligibility", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    publish_status: "Publishing",
+    fb_publish_status: "Published Pending Finalize",
+    error_messages: {
+      Platform_Post_ID: "1344485802076021_122134823091474000",
+      FB_Photo_IDs_JSON: "[\"1\",\"2\"]",
+    },
+  });
+  assert.equal(pastDueFbPhotoPendingFinalizeCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_PHOTO_PENDING_FINALIZE");
+  assert.equal(patch.body.publish_status, "Publishing");
+  assert.equal(patch.body.publish_retry_eligible, true);
 });
 
 test("studio heal no-ops without Supabase", async () => {
