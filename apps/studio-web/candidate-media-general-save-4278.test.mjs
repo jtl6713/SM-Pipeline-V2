@@ -8,9 +8,9 @@ const start = source.indexOf("  function sameOrderedIdeaMedia(");
 const end = source.indexOf("  async function openIdeaDrawer(", start);
 assert.ok(start >= 0 && end > start, "production save implementation exists");
 const implementation = source.slice(start, end);
-function fixture(selection, { mismatch = false, fail = false, queued = false, configDirty = false, configFail = false } = {}) {
+function fixture(selection, { mismatch = false, fail = false, queued = false, configDirty = false, configFail = false, route = {platforms:[]}, receiptRoute = {}, savedRoute = {} } = {}) {
   const old = ["recA", "recB", "recC", "recD"];
-  const idea = { id: "recIdea", content_profile_links: ["recProfile"], candidate_media_editable: true, library_asset_ids: old, ...(queued ? {selected_vo_pending:{status:"queued"}} : {}) };
+  const idea = { id: "recIdea", content_profile_links: ["recProfile"], candidate_media_editable: true, library_asset_ids: old, ...savedRoute, ...(queued ? {selected_vo_pending:{status:"queued"}} : {}) };
   const calls = [];
   const sandbox = {
     activeIdea: idea, selectedProfileId:"recProfile", ideaLibraryPickerTouched:true,
@@ -19,7 +19,7 @@ function fixture(selection, { mismatch = false, fail = false, queued = false, co
     ideaCanModify: () => true, flushIdeaManageInputs(){},
     managedIdeaDraftDirty: () => false, managedIdeaProductionDirty: () => configDirty,
     managedIdeaDraft: () => ({title:"River",summary:""}),
-    managedIdeaProductionPayload: () => ({platforms:[]}),
+    managedIdeaProductionPayload: () => route,
     mergeIdeaProduction: row => row, syncIdeaLibraryContinue(){},
     ideaLibraryPickerItems: [], ideaAssignedMediaMetadata: new Map(), ideaAssignedDraftAssets:[],
     ideaAssignedAssetLoadSequence:0,ideaAssignedMediaLoading:false,renderIdeaMatchedPhotos(row){sandbox.painted = row.library_asset_ids;},setManageMessage(){},
@@ -27,7 +27,7 @@ function fixture(selection, { mismatch = false, fail = false, queued = false, co
     loadIdeas: async () => {}, loadDashboard: async () => {},
     api: async (path, options) => {
       const body = JSON.parse(options.body); calls.push({path,body});
-      if (!Object.hasOwn(body,"candidate_media_selection")) { if (configFail) throw Error("Settings validation failed"); return {record:sandbox.activeIdea}; }
+      if (!Object.hasOwn(body,"candidate_media_selection")) { if (configFail) throw Error("Settings validation failed"); return {record:{...sandbox.activeIdea,...receiptRoute}}; }
       if (fail) throw Error("Conflict");
       return {candidate_media_only:true,record:{...idea,library_asset_ids:mismatch?old:body.candidate_media_selection}};
     },
@@ -100,4 +100,23 @@ test("bottom click is directly bound, invokes real media save and displays verif
   assert.deepEqual(messages.at(-1),{message:"Changes saved. 3 assigned media items.",kind:"success"});
   assert.equal(button.disabled,false);
   assert.match(fs.readFileSync(new URL("./index.html",import.meta.url),"utf8"),/<button type="button" class="primary-button" id="saveIdeaButton">Save changes/);
+});
+
+
+test("explicit four-platform settings require exact confirmed receipt (#4378)", async () => {
+  const route={content_type:"Vertical Short Video",platforms:["Instagram","Facebook","TikTok","YouTube"]};
+  const f=fixture(["recE"],{configDirty:true,route,receiptRoute:{content_type:route.content_type,platforms:[...route.platforms].reverse()}});
+  const record=await f.save();
+  assert.equal(record.content_type,route.content_type);
+  assert.deepEqual([...record.platforms].sort(),[...route.platforms].sort());
+  for(const receiptRoute of [{},{content_type:route.content_type,platforms:["Instagram"]}]){
+    const bad=fixture(["recE"],{configDirty:true,route,receiptRoute});
+    await assert.rejects(bad.save(),/not confirmed saved/);
+    assert.deepEqual(bad.sandbox.activeIdea.library_asset_ids,["recE"]);
+  }
+});
+test("blank controls cannot clear a saved destination route (#4378)",async()=>{
+  const f=fixture(["recE"],{configDirty:true,savedRoute:{content_type:"Vertical Short Video",platforms:["Instagram"]}});
+  await assert.rejects(f.save(),/cannot be cleared/);
+  assert.equal(f.calls.length,0);
 });
