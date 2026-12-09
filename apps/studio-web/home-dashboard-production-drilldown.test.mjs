@@ -90,3 +90,13 @@ test('mixed mode production filters preserve count and isolate exceptions withou
  assert.match(source,/selection\.tableProduction\?\.inventory/);
  assert.match(source,/sourceDrawer\?\.close\(\)/);
 });
+
+test('parent request progress is shown as recorded shared evidence and exceptions remain read-only',()=>{
+ const context=vm.createContext({document:{getElementById:()=>null},Date});vm.runInContext(source,context);
+ const row={...record,mode:'automatic',productionRequestEvidence:{status:'Submitted',step:'stamp',percent:58,masterAssetStatus:'Ready',outputPlanStatus:'Ready',variantStatus:'Ready',jobUpdatedAt:'2026-11-29T11:30:00Z'}};
+ const lines=context.productionRecordEvidenceLines(row,'2026-11-29T12:00:00Z').join(' ');
+ assert.match(lines,/Stamp · 58% recorded request progress/);assert.match(lines,/Ready \/ Ready \/ Ready/);assert.match(lines,/shared request; not output progress or live heartbeat/);
+ assert.equal(context.productionInventoryFilter([row],'exceptions').length,0);
+ const blocked={...row,productionRequestEvidence:{...row.productionRequestEvidence,step:'blocked'}};
+ assert.equal(context.productionInventoryFilter([blocked],'exceptions').length,1);
+});

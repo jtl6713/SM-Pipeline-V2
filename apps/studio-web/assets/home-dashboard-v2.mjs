@@ -358,7 +358,7 @@ function mount(){
  }
  function productionInventoryFilter(records,mode){
   if(mode==='all')return records;
-  if(mode==='exceptions')return records.filter(r=>['blocked','reconcile'].includes(productionInventoryDiagnostic(r)?.state));
+  if(mode==='exceptions')return records.filter(r=>['blocked','reconcile'].includes(productionInventoryDiagnostic(r)?.state)||['blocked','escalated'].includes(r.productionRequestEvidence?.step));
   return records.filter(r=>productionInventoryMode(r)===mode);
  }
  function productionRecordEvidenceLines(record,observedAt){
@@ -372,6 +372,16 @@ function mount(){
    lines.push('Recorded stage: '+labels[d.state],'Reason: '+d.reason,'Next action: '+d.next_action,'Recovery route: '+(d.owner==='user'?'Authorized user workflow':'Studio / Operations'));
    if(d.recorded_job_at)lines.push('Recorded job admission: '+new Date(d.recorded_job_at).toLocaleString());
   }else lines.push('Stage unverified — diagnostics unavailable in this snapshot.','Next action: refresh inventory; verify lifecycle evidence before retrying.');
+  const parent=record.productionRequestEvidence;
+  if(parent){
+   const labels={queued:'Queued',ingest:'Ingest',themes:'Themes',stamp:'Stamp',render:'Render',done:'Done',blocked:'Blocked',escalated:'Escalated',plan:'Plan',prepare:'Prepare',assets:'Assets',variants:'Variants',promote:'Promote'};
+   lines.push('Parent request: '+(parent.status||'Unknown')+' · '+(labels[parent.step]||'Stage unverified')+(Number.isFinite(parent.percent)?' · '+parent.percent+'% recorded request progress':''));
+   lines.push('Parent assets / plan / variants: '+[parent.masterAssetStatus,parent.outputPlanStatus,parent.variantStatus].map(s=>s||'Unknown').join(' / '));
+   const parentAt=Date.parse(parent.jobUpdatedAt||'');
+   const parentAge=Number.isFinite(parentAt)&&Number.isFinite(observed)&&parentAt<=observed?Math.floor((observed-parentAt)/60000):null;
+   lines.push('Parent job last recorded update: '+(Number.isFinite(parentAt)?new Date(parentAt).toLocaleString():'Unknown')+(parentAge===null?'':' · '+parentAge+' min before snapshot')+' (shared request; not output progress or live heartbeat)');
+   if(['blocked','escalated'].includes(parent.step))lines.push('Parent recovery: reconcile the existing request through Studio / Operations; do not create a duplicate.');
+  }
   lines.push('Last record update: '+(Number.isFinite(at)?new Date(at).toLocaleString():'Unknown')+(age===null?'':' · '+age+' min before snapshot')+' (not a progress heartbeat)');
   lines.push('Live producer activity / elapsed execution: unverified');
   return lines;

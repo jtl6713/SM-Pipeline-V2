@@ -2232,3 +2232,5 @@ Deploy #4273 Story stale-admission detection and exact market QA verification.
 2026-12-09 UTC — #3094 Worker 0.10.1210-autonomous-ready-recovery-3094: canonical automatic library draft discovery and exact claim recovery, full request rereads after variant/notes writes, existing-ready work before hourly refill. Reuse existing request and manifest; preserve all approval and publication safeguards. Protected CI and deployment; live cohort acceptance separate.
 
 2026-12-09 UTC — Worker 0.10.1211-unified-production-inventory: include sanitized production diagnostics and typed record update timestamp in existing read-only dashboard inventory. No lifecycle, approval or publishing mutations.
+
+Same release: verified parent request status, sanitized persisted job step/progress/update timestamp and readiness; no live heartbeat or new action authority.

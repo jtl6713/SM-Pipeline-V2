@@ -9,13 +9,31 @@ const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 // Same evidence projection as Home, plus title and content ownership.
 const outputSelect='airtable_record_id,output_number,content_profile_id,platform,format,platform_output_type,studio_output_type,aspect_ratio,output_status,render_status,review_status,publish_status,publish_method,do_not_publish,test_run_id,output_title,output_caption,thumbnail_url,final_file_url,studio_preview_url,selected_clip_count,platform_post_url,scheduled_post_date,studio_scheduled_at,youtube_scheduled_publish_at,published_at,remotion_job_id,tiktok_draft_status,auto_publish_enabled,publish_asset_url,publish_next_retry_at,publish_retry_eligible,youtube_stage,tiktok_draft_type,image_count,image_output_selected,fb_publish_status,ig_carousel_status,ig_carousel_next_retry_at,ig_carousel_child_count,ig_carousel_children_ready_count,fb_resolved_publish_mode,error_messages,created_at,updated_at,content_items(airtable_record_id,content_number,content_title)';
 // The #3094 typed ownership chain, never an inferred note or output status.
-const ownerSelect='content_items!platform_outputs_content_item_id_fkey(id,airtable_record_id,content_number,content_title,content_profile_id,production_request_id,production_requests!content_items_production_request_id_fkey(id,idea_candidate_id,idea_candidates!production_requests_idea_candidate_id_fkey(id,content_profile_id,production_mode,production_source)))';
+const ownerSelect='content_items!platform_outputs_content_item_id_fkey(id,airtable_record_id,content_number,content_title,content_profile_id,production_request_id,production_requests!content_items_production_request_id_fkey(id,idea_candidate_id,request_status,master_asset_status,output_plan_status,variant_status,job_step:production_job->>step,job_percent:production_job->>percent,job_updated_at:production_job->>updated_at,idea_candidates!production_requests_idea_candidate_id_fkey(id,content_profile_id,production_mode,production_source)))';
 export function dashboardOutputMode(row){
  const c=row?.content_items,r=c?.production_requests,i=r?.idea_candidates;
  if(!row?.content_item_id||c?.id!==row.content_item_id||!row.content_profile_id||c?.content_profile_id!==row.content_profile_id||
     !c?.production_request_id||r?.id!==c.production_request_id||!r?.idea_candidate_id||i?.id!==r.idea_candidate_id||i?.content_profile_id!==row.content_profile_id)return null;
  const route=productionRouting({source:i.production_source,persistedMode:i.production_mode});
  return route.mode&&route.mode===i.production_mode?route.mode:null;
+}
+// Parent job evidence must use the same verified profile and Idea owner chain.
+const recordedJobSteps=new Set(['queued','ingest','themes','stamp','render','done','blocked','escalated','plan','prepare','assets','variants','promote']);
+const recordedRequestStatuses=new Set(['Draft','Ready','Submitted','Promoted','Cancelled']);
+const recordedReadiness=new Set(['Ready','Pending','Preparing','Failed','Blocked','Complete','Completed']);
+export function dashboardRequestEvidence(row){
+ if(!dashboardOutputMode(row))return null;
+ const r=row.content_items.production_requests;
+ const raw=String(r.job_step||'').trim().toLowerCase();
+ const step=recordedJobSteps.has(raw)?raw:null;
+ const n=String(r.job_percent??'').trim();
+ const percent=step&&/^(?:100|\d{1,2})(?:\.\d+)?$/.test(n)&&Number(n)<=100?Number(n):null;
+ const at=step?Date.parse(String(r.job_updated_at||'')):NaN;
+ return {status:recordedRequestStatuses.has(r.request_status)?r.request_status:null,
+  masterAssetStatus:recordedReadiness.has(r.master_asset_status)?r.master_asset_status:null,
+  outputPlanStatus:recordedReadiness.has(r.output_plan_status)?r.output_plan_status:null,
+  variantStatus:recordedReadiness.has(r.variant_status)?r.variant_status:null,
+  step,percent,jobUpdatedAt:Number.isFinite(at)?new Date(at).toISOString():null};
 }
 const ideaSelect='airtable_record_id,content_profile_id,candidate_title,status,payload,created_at';
 export async function strictDashboardScan(read,path,{profileUuid,limit=4000,pageSize=250}={}){
@@ -43,7 +61,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
  const get=path=>read(path,{signal,headers:{Prefer:'count=none'}});
  const profiles=await get('content_profiles?airtable_record_id=in.('+authorizedIds.join(',')+')&select=id,airtable_record_id&limit='+authorizedIds.length);
  if(!Array.isArray(profiles)||profiles.length!==authorizedIds.length||new Set(profiles.map(p=>p.id)).size!==profiles.length||new Set(profiles.map(p=>p.airtable_record_id)).size!==profiles.length||profiles.some(p=>!uuid(p.id)||!authorizedIds.includes(p.airtable_record_id)))throw new Error('Incomplete authorized profile resolution');
- const outputRows=[],ideas=[],modeById=new Map(),updateById=new Map();
+ const outputRows=[],ideas=[],modeById=new Map(),updateById=new Map(),requestEvidenceById=new Map();
  const selectedOutputFields=productionModeCaptureEnabled(env)?outputSelect.replace('content_items(airtable_record_id,content_number,content_title)','content_item_id,'+ownerSelect):outputSelect;
  // Sequential profiles and two concurrent queries avoid unbounded DB fan-out.
  for(const p of profiles){
@@ -56,6 +74,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
   for(const row of out){
    modeById.set(row.airtable_record_id,dashboardOutputMode(row));
    updateById.set(row.airtable_record_id,row.updated_at||null);
+   requestEvidenceById.set(row.airtable_record_id,dashboardRequestEvidence(row));
    outputRows.push(projectHomeFactoryReviewInventory(airtableShapedOutputFromSupabase({...row,content_profile_airtable_id:p.airtable_record_id,content_item_airtable_id:row.content_items?.airtable_record_id||null,content_number:row.content_items?.content_number??null,content_title:row.content_items?.content_title||null}),reviewInventory));
   }
   for(const row of idea){
@@ -63,7 +82,7 @@ export async function readDashboardSource(env,authorizedIds,{read=(path,options)
    ideas.push({...mapped,profileId:p.airtable_record_id});
   }
  }
- const outputs=stripDeletedDuplicateOutputRecords(outputRows).map(row=>({...mapOutput(row,null),profileId:row.fields.Content_Profile?.[0],production_mode:modeById.get(row.id)||null,record_updated_at:updateById.get(row.id)||null}));
+ const outputs=stripDeletedDuplicateOutputRecords(outputRows).map(row=>({...mapOutput(row,null),profileId:row.fields.Content_Profile?.[0],production_mode:modeById.get(row.id)||null,record_updated_at:updateById.get(row.id)||null,production_request_evidence:requestEvidenceById.get(row.id)||null}));
  if(outputs.some(row=>!authorizedIds.includes(row.profileId))||new Set(outputs.map(x=>x.id)).size!==outputs.length||new Set(ideas.map(x=>x.id)).size!==ideas.length)throw new Error('Dashboard source identity mismatch');
  // Historical evidence must not cause the primary source scan to fail. All
  // rows are independently checked against the authorized profile UUID mapping.
