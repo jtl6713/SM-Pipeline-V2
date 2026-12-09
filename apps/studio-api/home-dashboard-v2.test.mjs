@@ -214,3 +214,16 @@ test('history evidence stays separate from current inventory and retains exact c
  const page=await dashboardV2Request(env,route,profiles,deps);
  assert.equal(page.status,200);assert.equal(page.body.total,1);assert.deepEqual(page.body.records.map(r=>r.id),[publicRow.id]);
 });
+
+test('Production drilldown exposes sanitized diagnostic evidence and typed update time without claiming live activity',()=>{
+ const s=buildDashboardSnapshot({...fixture,outputs:[output(201,{production_mode:'automatic',output_status:'In Production',render_status:'Rendering',remotion_job_id:'job-20261129113000-example',record_updated_at:'2026-11-29T11:31:00Z'}),output(202,{production_mode:'manual',output_status:'In Production',render_status:'Waiting in Render Queue'}),output(203,{output_status:'In Production',render_status:'Rendering'})]},profiles,{now,generation:'g'});
+ const rows=dashboardPage(s,'production.total').records;
+ assert.equal(rows.length,3);
+ assert.equal(rows[0].productionDiagnostic.state,'submitted');
+ assert.equal(rows[0].productionDiagnostic.recorded_job_at,'2026-11-29T11:30:00Z');
+ assert.equal(rows[0].lastRecordUpdateAt,'2026-11-29T11:31:00.000Z');
+ assert.equal(rows[1].productionDiagnostic.state,'queued');
+ assert.equal(rows[2].productionDiagnostic.state,'reconcile');
+ assert.equal(rows[2].lastRecordUpdateAt,null);
+ assert.equal(rows[2].mode,'unknown');
+});

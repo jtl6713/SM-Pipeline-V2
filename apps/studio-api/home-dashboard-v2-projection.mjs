@@ -3,6 +3,7 @@
 import {evaluateReviewPackage,formalFactoryApprovalReady} from './review-package-readiness.mjs';
 import {homeMappedApprovalRecord,homeIdeaContribution,homeOutputContribution,homeApprovedExceptionKind,homeApprovedUpcomingAt,homeApprovedUnpublished,homeOwnerManualActionReason,homeIsUnpublishedFailure,homeOutputInProduction,homeAwaitingApprovalVisible,homeManualPublishHold,HOME_PLATFORMS} from './profile-summary-classification.mjs';
 import {productionRouting} from './production-mode-policy.mjs';
+import {productionOutputDiagnostic} from './production-output-diagnostics.mjs';
 import {MAE_PRIORITY_SCHEDULE_WINDOWS,maeTimeZoneFromTheme,maeNormalizeTimeZone,maeZonedDateTimeParts,maeCivilKey,maeAddCivilDays} from './mae-schedule.mjs';
 const lower=v=>String(v??'').trim().toLowerCase();
 const date=v=>Date.parse(String(v??''));
@@ -11,7 +12,7 @@ const typeOf=r=>String(r.studio_output_type||r.platform_output_type||r.format||'
 const validDays=new Set([7,14,30]);
 const safeDate=ms=>Number.isFinite(ms)?new Date(ms).toISOString():null;
 function outputView(r){
- return {id:r.id,entity:'output',profileId:r.profileId,title:r.output_title||r.content_title||'Untitled output',number:r.output_id??null,platform:r.platform||null,outputType:typeOf(r),status:r.studio_state||r.output_status||'Unknown',renderStatus:r.render_status||null,reviewStatus:r.review_status||null,publishStatus:r.publish_status||null,scheduledAt:r.scheduled_post_date||null,reason:r.meta_repair_reason||r.publish_error_message||r.remotion_error_message||r.final_file_error_message||null,mode:r.production_mode||'unknown'};
+ return {id:r.id,entity:'output',profileId:r.profileId,title:r.output_title||r.content_title||'Untitled output',number:r.output_id??null,platform:r.platform||null,outputType:typeOf(r),status:r.studio_state||r.output_status||'Unknown',renderStatus:r.render_status||null,reviewStatus:r.review_status||null,publishStatus:r.publish_status||null,scheduledAt:r.scheduled_post_date||null,reason:r.meta_repair_reason||r.publish_error_message||r.remotion_error_message||r.final_file_error_message||null,mode:r.production_mode||'unknown',productionDiagnostic:homeOutputInProduction(r)?productionOutputDiagnostic(r):null,lastRecordUpdateAt:safeDate(date(r.record_updated_at))};
 }
 function ideaView(r){return {id:r.id,entity:'idea',profileId:r.profileId,title:r.title||'Untitled idea',number:r.candidate_id??null,status:r.status||'Unknown',mode:modeOf(r),createdAt:r.created_at||null};}
 const colors={automatic:'blue',manual:'purple',unknown:'gray',ready:'green',failed:'red',waiting:'amber'};

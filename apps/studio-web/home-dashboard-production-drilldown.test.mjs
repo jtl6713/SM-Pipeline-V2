@@ -79,3 +79,14 @@ test('immutable membership pins 6 Chicago, 2 LA, 5 Miami, 0 NYC and 13 globally 
  assert.throws(()=>context.makeTableProductionSnapshot({generation:'g3',observedAt:300,profiles},[{id:'bad',entity:'output',profileId:'outside'}],1),/Invalid/);
  assert.throws(()=>context.tableProductionMembers(snap,'outside'),/unavailable/);
 });
+
+test('mixed mode production filters preserve count and isolate exceptions without guessing unknown activity',()=>{
+ const context=vm.createContext({document:{getElementById:()=>null},Date});vm.runInContext(source,context);
+ const rows=[{...record,id:'a',mode:'automatic',productionDiagnostic:{state:'submitted'}},{...record,id:'b',mode:'manual',productionDiagnostic:{state:'blocked'}},{...record,id:'c',mode:'unknown'},{...record,id:'d',mode:'unexpected',productionDiagnostic:{state:'reconcile'}}];
+ for(const [mode,expected] of [['all','abcd'],['automatic','a'],['manual','b'],['unknown','cd'],['exceptions','bd']])assert.equal(context.productionInventoryFilter(rows,mode).map(r=>r.id).join(''),expected);
+ const lines=context.productionRecordEvidenceLines({...record,lastRecordUpdateAt:'2026-11-29T11:30:00Z'},'2026-11-29T12:00:00Z').join(' ');
+ assert.match(lines,/Stage unverified/);assert.match(lines,/30 min before snapshot/);assert.match(lines,/not a progress heartbeat/);assert.match(lines,/elapsed execution: unverified/);
+ assert.match(source,/StudioPinProductionInventory\?\.\(inventory,profileId\)/);
+ assert.match(source,/selection\.tableProduction\?\.inventory/);
+ assert.match(source,/sourceDrawer\?\.close\(\)/);
+});

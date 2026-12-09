@@ -9,6 +9,10 @@ function mount(){
  const button=(label,fn,cls)=>{const b=node('button',label,cls);b.type='button';b.addEventListener('click',fn);return b;};
  let snapshot=null,requestVersion=0,drawerVersion=0,loading=false,selected=null,lastLoad=0,retryTimer=0;
  let productionLoading=false;
+ let pinnedProduction=null,productionProfile='',productionFilter='all',productionOffset=0;
+ const productionHost=document.getElementById('productionInventoryList');
+ const productionScope=document.getElementById('productionInventoryProfile');
+ const productionStatus=document.getElementById('productionInventoryStatus');
  const views=new Map();
  const viewKey=()=>JSON.stringify(filter);
  const filter={profile:'',platform:'',type:'',mode:'',days:'7'};
@@ -185,9 +189,74 @@ function mount(){
   }finally{
    productionLoading=false;
    window.StudioHomeProductionChanged?.();
+   if(!pinnedProduction&&document.getElementById('page-content')?.classList.contains('active'))renderProductionInventory();
   }
  }
  window.StudioRefreshHomeProductionInventory=refreshTableProduction;
+ function renderProductionInventory(){
+  if(!productionHost||!productionScope||!productionStatus)return;
+  const inventory=pinnedProduction||window.StudioHomeProductionSnapshot;
+  if(!inventory?.generation){
+   productionHost.replaceChildren(node('p',inventory?.error?'Inventory unavailable. Refresh to retry.':'Checking verified inventory…'));
+   productionStatus.textContent='No verified count available';
+   return;
+  }
+  if(productionProfile&&!inventory.profiles.some(p=>p.id===productionProfile)) {
+   productionHost.replaceChildren(node('p','Selected profile is not available in the verified inventory. Refresh to retry.'));
+   productionStatus.textContent='Profile inventory unavailable';return;
+  }
+  setOptions(productionScope,[['','All authorized profiles'],...inventory.profiles.map(p=>[p.id,p.name||p.id])]);
+  productionScope.value=productionProfile;
+  const records=tableProductionMembers(inventory,productionProfile);
+  const filtered=productionInventoryFilter(records,productionFilter);
+  const scopeName=inventory.profiles.find(p=>p.id===productionProfile)?.name||'All authorized profiles';
+  productionStatus.textContent=scopeName+' · '+records.length+' unfinished outputs · '+(pinnedProduction?'Home snapshot pinned':inventory.stale?'Cached snapshot':'Verified snapshot')+' · '+new Date(inventory.observedAt).toLocaleString()+(inventory.error?' · refresh unavailable':'')+(pinnedProduction?' · Refresh for newer inventory.':'');
+  const labels={all:'All Production',automatic:'Automatic',manual:'Manual',unknown:'Unclassified',exceptions:'Exceptions'};
+  for(const control of document.querySelectorAll('[data-production-inventory-filter]')){
+   const key=control.dataset.productionInventoryFilter;
+   control.textContent=labels[key]+' · '+productionInventoryFilter(records,key).length;
+   control.setAttribute('aria-pressed',String(key===productionFilter));
+  }
+  const list=node('div',undefined,'home-v2-record-list');
+  if(!filtered.length)list.append(node('p','No matching unfinished outputs in this verified snapshot.'));
+  const limit=25;
+  productionOffset=Math.min(productionOffset,Math.max(0,Math.floor((filtered.length-1)/limit)*limit));
+  for(const record of filtered.slice(productionOffset,productionOffset+limit)){
+   const row=node('article',undefined,'home-v2-record');
+   const name=inventory.profiles.find(p=>p.id===record.profileId)?.name||record.profileId;
+   row.append(node('strong',record.title||'Untitled output'),node('p',[name,record.number!=null?'#'+record.number:record.id,record.platform,record.outputType,'Mode: '+productionInventoryMode(record)].filter(Boolean).join(' · ')));
+   for(const line of productionRecordEvidenceLines(record,inventory.observedAt))row.append(node('p',line));
+   row.append(button('Inspect output',()=>openDashboardProductionRecord(record,name,inventory.observedAt,null)));
+   list.append(row);
+  }
+  if(filtered.length>limit){
+   const nav=node('div',undefined,'home-v2-pagination');
+   nav.append(node('span',(productionOffset+1)+'–'+Math.min(productionOffset+limit,filtered.length)+' of '+filtered.length));
+   if(productionOffset>0)nav.append(button('Previous',()=>{productionOffset-=limit;renderProductionInventory();}));
+   if(productionOffset+limit<filtered.length)nav.append(button('Next',()=>{productionOffset+=limit;renderProductionInventory();}));
+   list.append(nav);
+  }
+  productionHost.replaceChildren(list);
+ }
+ function refreshProductionInventory(){
+  pinnedProduction=null;productionOffset=0;renderProductionInventory();void refreshTableProduction(true);
+ }
+ if(productionHost&&productionScope&&productionStatus){
+  window.StudioEnterProductionInventory=()=>{
+   pinnedProduction=null;productionProfile=document.getElementById('studioProfileSelect')?.value||'';productionFilter='all';productionOffset=0;
+   renderProductionInventory();void refreshTableProduction(false);
+  };
+  window.StudioPinProductionInventory=(inventory,profileId)=>{
+   if(!inventory?.generation)return;
+   tableProductionMembers(inventory,profileId);
+   pinnedProduction=inventory;productionProfile=profileId;productionFilter='all';productionOffset=0;renderProductionInventory();
+  };
+  productionScope.addEventListener('change',()=>{productionProfile=productionScope.value;productionOffset=0;renderProductionInventory();});
+  for(const control of document.querySelectorAll('[data-production-inventory-filter]'))control.addEventListener('click',()=>{productionFilter=control.dataset.productionInventoryFilter;productionOffset=0;renderProductionInventory();});
+  document.getElementById('refreshProductionInventory')?.addEventListener('click',refreshProductionInventory);
+  document.querySelector('#page-content [data-refresh="content"]')?.addEventListener('click',refreshProductionInventory);
+  if(document.getElementById('page-content')?.classList.contains('active'))window.StudioEnterProductionInventory();
+ }
  function openTableProduction(profileId='',expectedCount,inventory){
   ++drawerVersion;
   selected=null;
@@ -198,7 +267,7 @@ function mount(){
    if(records.length!==expectedCount)throw Error('Production inventory changed; close and reopen the current Home count.');
    const label=inventory.profiles.find(p=>p.id===profileId)?.name;
    drawerTitle.textContent='In Production · '+(profileId?(label||'Selected profile'):'All profiles');
-   selected={descriptor:{metricId:'production.total',entity:'output',snapshotGeneration:inventory.generation},label:drawerTitle.textContent,observedAt:inventory.observedAt,profiles:inventory.profiles,tableProduction:{profileId,records},snapshotCount:records.length,stale:inventory.stale};
+   selected={descriptor:{metricId:'production.total',entity:'output',snapshotGeneration:inventory.generation},label:drawerTitle.textContent,observedAt:inventory.observedAt,profiles:inventory.profiles,tableProduction:{profileId,records,inventory},snapshotCount:records.length,stale:inventory.stale};
    page(0);
   }catch(error){
    drawerBody.replaceChildren(node('p',String(error.message||error)),button('Close',()=>drawer.close()));
@@ -227,7 +296,7 @@ function mount(){
    listing.append(node('p',data.total+' matching '+selection.descriptor.entity+' records · '+(data.total?offset+1:0)+'–'+(offset+data.records.length)));
    if(selection.tableProduction){
     const scope=selection.tableProduction;
-    listing.append(node('p','Read-only monitoring of unfinished automatic, manual and unclassified outputs. The ordinary Production list remains manual-only.'));
+    listing.append(node('p','Read-only monitoring of unfinished automatic, manual and unclassified outputs. Production displays every mode; editing remains restricted to authorized manual drafts.'));
     listing.append(node('p',(selection.stale?'Cached production snapshot: ':'Production snapshot: ')+new Date(selection.observedAt).toLocaleString()));
     listing.append(node('p','Exact same inventory generation as the clicked Home count.'));
    }
@@ -246,7 +315,7 @@ function mount(){
       if(selector.value!==record.profileId){selector.value=record.profileId;selector.dispatchEvent(new Event('change',{bubbles:true}));}
       if(selector.value!==record.profileId)throw Error('Profile switch was cancelled');
       if(productionDetail){
-       openDashboardProductionRecord(record,p?.name||record.profileId,selection.observedAt,drawer);
+       openDashboardProductionRecord(record,p?.name||record.profileId,selection.observedAt,drawer,selection.tableProduction?.inventory,selection.tableProduction?.profileId);
        return;
       }
       const fn=record.entity==='idea'?window.StudioOpenIdeaById:window.StudioOpenPipelineOutputById;
@@ -268,7 +337,7 @@ function mount(){
  // Keep the original table mounted, with its existing refresh/actions intact.
  setView(view);
  // Refresh at a bounded interval only while Home and charts are visible (including comparison).
- window.setInterval(()=>{if(!document.hidden&&document.getElementById('page-dashboard')?.classList.contains('active')){if(view!=='table'&&!loading&&!drawer.open&&Date.now()-lastLoad>=30000)load(false);if(view!=='chart')refreshTableProduction(false);}},30000);
+ window.setInterval(()=>{if(document.hidden)return;if(document.getElementById('page-dashboard')?.classList.contains('active')){if(view!=='table'&&!loading&&!drawer.open&&Date.now()-lastLoad>=30000)load(false);if(view!=='chart')refreshTableProduction(false);}else if(productionHost&&!pinnedProduction&&document.getElementById('page-content')?.classList.contains('active'))refreshTableProduction(false);},30000);
 }
 
  // Validate membership before publishing a generation to the Home table.
@@ -280,15 +349,43 @@ function mount(){
   if(!inventory?.generation||!Array.isArray(inventory.records)||!Array.isArray(inventory.profiles)||profileId&&!inventory.profiles.some(p=>p.id===profileId))throw Error('Production inventory unavailable');
   return profileId?inventory.records.filter(r=>r.profileId===profileId):inventory.records;
  }
+ function productionInventoryMode(record){
+  return ['automatic','manual'].includes(record?.mode)?record.mode:'unknown';
+ }
+ function productionInventoryDiagnostic(record){
+  const d=record?.productionDiagnostic;
+  return d&&['queued','preparing','submitted','blocked','reconcile'].includes(d.state)?d:null;
+ }
+ function productionInventoryFilter(records,mode){
+  if(mode==='all')return records;
+  if(mode==='exceptions')return records.filter(r=>['blocked','reconcile'].includes(productionInventoryDiagnostic(r)?.state));
+  return records.filter(r=>productionInventoryMode(r)===mode);
+ }
+ function productionRecordEvidenceLines(record,observedAt){
+  const d=productionInventoryDiagnostic(record);
+  const at=Date.parse(record.lastRecordUpdateAt||'');
+  const observed=typeof observedAt==='number'?observedAt:Date.parse(observedAt||'');
+  const age=Number.isFinite(at)&&Number.isFinite(observed)&&at<=observed?Math.floor((observed-at)/60000):null;
+  const lines=['Saved status: '+(record.status||'Unknown'),'Render status: '+(record.renderStatus||'Unknown'),'Review status: '+(record.reviewStatus||'Unknown')];
+  if(d){
+   const labels={queued:'Queued for admission',preparing:'Preparation / readiness',submitted:'Render job recorded',blocked:'Blocked',reconcile:'Reconciliation required'};
+   lines.push('Recorded stage: '+labels[d.state],'Reason: '+d.reason,'Next action: '+d.next_action,'Recovery route: '+(d.owner==='user'?'Authorized user workflow':'Studio / Operations'));
+   if(d.recorded_job_at)lines.push('Recorded job admission: '+new Date(d.recorded_job_at).toLocaleString());
+  }else lines.push('Stage unverified — diagnostics unavailable in this snapshot.','Next action: refresh inventory; verify lifecycle evidence before retrying.');
+  lines.push('Last record update: '+(Number.isFinite(at)?new Date(at).toLocaleString():'Unknown')+(age===null?'':' · '+age+' min before snapshot')+' (not a progress heartbeat)');
+  lines.push('Live producer activity / elapsed execution: unverified');
+  return lines;
+ }
  // Exact production observation, deliberately not the ordinary editable draft list.
  // The dashboard returns output IDs, not verified Production Request IDs.
  // Opening the ordinary editor can reconcile media and stop photo listening.
- function openDashboardProductionRecord(record,profileName,observedAt,sourceDrawer){
+ function openDashboardProductionRecord(record,profileName,observedAt,sourceDrawer,inventory,profileId=''){
   const nav=document.querySelector('.nav-item[data-page="content"]');
   const production=document.getElementById('page-content');
   if(!nav||!production||record.entity!=='output'||!record.id)throw Error('Exact Production destination unavailable');
-  nav.click();
+  if(sourceDrawer||!production.classList.contains('active'))nav.click();
   if(!production.classList.contains('active'))throw Error('Production navigation was cancelled');
+  if(inventory&&typeof window!=='undefined')window.StudioPinProductionInventory?.(inventory,profileId);
   const prior=document.getElementById('homeProductionObservation');
   if(prior){if(prior.open)prior.close();prior.remove();}
   const detail=document.createElement('dialog');
@@ -304,17 +401,13 @@ function mount(){
     make('p',profileName+' · '+(record.number!=null?'#'+record.number:record.id)),
     make('p','Output record: '+record.id),
     make('p','Platform / type: '+[record.platform,record.outputType].filter(Boolean).join(' · ')),
-    make('p','Production mode: '+(record.mode||'unknown')),
-    make('p','Saved status: '+(record.status||'Unknown')),
-    make('p','Render status: '+(record.renderStatus||'Unknown')),
-    make('p','Review status: '+(record.reviewStatus||'Unknown')),
-    make('p','Stage unverified — this is the exact dashboard output, not proof of an active render or an editable Production Request.'),
+    make('p','Production mode: '+productionInventoryMode(record)),
+    ...productionRecordEvidenceLines(record,observedAt).map(line=>make('p',line)),
     make('p','Snapshot: '+(observedAt?new Date(observedAt).toLocaleString():'Unknown')));
-  if(record.reason)body.append(make('p',record.reason,'home-v2-record-reason'));
-  body.append(make('p','Read-only production observation. Automatic and unclassified items remain outside the ordinary manual Production list.'));
+  body.append(make('p','Read-only observation. Output IDs never authorize edits; use the separate, server-authorized manual Drafts list for editable requests.'));
   detail.append(head,body);
   detail.addEventListener('close',()=>{detail.remove();nav.focus();},{once:true});
   document.body.append(detail);
-  sourceDrawer.close();
+  sourceDrawer?.close();
   detail.showModal();
  }
