@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {assertCandidateSelectionWrite} from "./idea-photo-wait.mjs";
+import {completedPhotoSaveRoute,completedPhotoSavePreparation,SELECTED_VO_PENDING} from "./selected-voiceover-pending.mjs";
 import {enrichIdeaAssignedMediaKinds,candidateMediaEligible,candidateRequiresNewMedia,candidateAssetIsNew,candidateMediaPatch,candidateMediaIds,validateCandidateSelection,candidateWatchState,candidateUploadEligible,commitCandidateMedia,setCandidateMediaWatch,scanCandidateMediaWatches,shouldRunCandidateMediaWatchCron} from "./idea-candidate-media.mjs";
 for(const profile of ["recChicago","recLA","recMiami","recNewYork"]) {
   for(const mode of ["manual","automatic"]) test(profile+" "+mode+" held candidate media is independent of lifecycle",()=>{
@@ -302,4 +303,49 @@ test("autonomous existing library media requires exact canonical request, owner,
   assert.equal(await run({...idea,library_asset_kinds:{[a]:"photo"}},[row]),null);
   assert.equal(await run({...idea,photo_wait_status:"Waiting"},[row]),null);
   assert.equal((await enrichVerifiedLibraryMedia({},[idea],async()=>{throw Error("unavailable")}))[0].library_media_receipt,null);
+});
+
+
+test("#4384 zero to eight explicitly saved acquisition photos commits media, route and queue in one CAS",async()=>{
+ const rec=n=>"rec"+String(n).padStart(14,"0");
+ const ideaId=rec(100),profileId=rec(101),profileUuid="profile-uuid",selected=Array.from({length:8},(_,i)=>rec(200+i));
+ const platforms=["Instagram","Facebook","TikTok","YouTube"];
+ const authorization={authorized:true,user:{record_id:rec(102)},organization:{record_id:rec(103)},email:"owner@example.test",permissions:{ideas_promote:true,production_configure:true}};
+ const base={airtable_record_id:ideaId,content_profile_id:profileUuid,candidate_title:"Woodstock",idea_summary:"Shining Beyond Downtown — CHI-02",status:"Generated",production_mode:null,production_source:null,created_at:"2026-11-27T00:00:00Z",updated_at:"2026-11-27T01:00:00Z",payload:{Content_Profile:[profileId],Candidate_Status:"Generated",Idea_Summary:"Shining Beyond Downtown — CHI-02",Required_New_Image_Count:8,Studio_Photo_Wait_Status:"Waiting",Studio_Matched_Media_Assets:[]}};
+ let row=structuredClone(base),writes=0,prepared=0,conflict=false,wrongReceipt=false,requests=[];
+ const rest=async(_env,path,options={})=>{
+  if(options.method!=="PATCH")return [structuredClone(row)];
+  assert.ok(path.includes("updated_at=eq."+encodeURIComponent(row.updated_at)));
+  if(conflict)return [];
+  writes++;row={...row,...options.body};
+  const result=structuredClone(row);
+  if(wrongReceipt)delete result.payload[SELECTED_VO_PENDING];
+  return [result];
+ };
+ const deps={rest,resolveProfile:async()=>profileUuid,openRequests:async()=>requests};
+ const prepareSelection=async(candidate,ids)=>{
+  const route=completedPhotoSaveRoute(candidate.fields,ids,platforms);
+  if(!route)return null;
+  prepared++;
+  return completedPhotoSavePreparation({idea:candidate,authorization,ids,profileId,route,id:"aabbccdd-1234-4abc-8abc-123456789012",now:"2026-12-09T14:00:00Z"});
+ };
+ const request={ideaId,profileId,selected,expectedIds:[],validateAsset:async()=>{},prepareSelection};
+ const saved=await commitCandidateMedia(env,request,deps);
+ assert.equal(writes,1);assert.equal(prepared,1);
+ assert.deepEqual(candidateMediaIds(saved.fields),selected);
+ assert.equal(row.payload.Production_Content_Type,"Vertical Short Video");
+ assert.deepEqual(row.payload.Production_Target_Platforms,platforms);
+ assert.deepEqual(row.payload[SELECTED_VO_PENDING].selected_ids,selected);
+ assert.equal(row.status,"Generated");assert.equal(row.production_mode,null);
+ await assert.rejects(()=>commitCandidateMedia(env,{...request,expectedIds:selected},deps),/locked while preparation is queued/);
+ assert.equal(writes,1);
+ row=structuredClone(base);
+ const partial=await commitCandidateMedia(env,{...request,selected:selected.slice(0,7)},deps);
+ assert.equal(partial.fields[SELECTED_VO_PENDING],undefined);assert.equal(prepared,1);
+ row=structuredClone(base);requests=[{id:rec(400)}];
+ await assert.rejects(()=>commitCandidateMedia(env,request,deps),/already has a Production request/);
+ requests=[];conflict=true;
+ await assert.rejects(()=>commitCandidateMedia(env,request,deps),/changed before the save/);
+ conflict=false;row=structuredClone(base);wrongReceipt=true;
+ await assert.rejects(()=>commitCandidateMedia(env,request,deps),/handoff receipt did not match/);
 });
