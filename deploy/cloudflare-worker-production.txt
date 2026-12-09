@@ -2250,3 +2250,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-09 UTC — Worker 0.10.1218-pastdue-zero-harden-pd12: past-due proactive arm covers overnight PD12 shapes (FB Reel Video Ready CDN, TT emailed handoff Published, IG Story container poll, FB Story media_id Published, FB Photo Image_Output_Selected, YT video-id stage catchup, asset-hold rebook). Schedule-only; no Graph from Worker.
 
 2026-12-09 UTC — #4384 Worker 0.10.1219-selected-photo-recovery-4384: preserve selected-photo revision and prepared receipts; distinguish service-screen unavailability from actual/ambiguous overlay and policy review, record bounded failing asset diagnostics. No publication or quality bypass.
+
+2026-12-09 UTC — #4384 Worker 0.10.1220-save-photo-auto-handoff-4384: explicit Manage photo Save atomically commits verified exact photo selection, canonical route and existing durable selected-photo automatic intake for eligible complete acquisition briefs. Preserve manual, held, incomplete, non-photo and existing request boundaries; no publishing or review bypass.
