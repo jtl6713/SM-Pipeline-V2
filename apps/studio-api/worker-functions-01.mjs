@@ -4,6 +4,9 @@ import { describeRestrictedIdeaAsset } from "./idea-library-restriction-display.
 import { candidatePhotoWatchEligible } from "./candidate-photo-watch-default.mjs";
 import { ideaModeTransitionEnabled, modeTransitionInput, ordinaryModeChoiceEligible, transitionIdeaMode } from "./idea-mode-transition.mjs";
 import { runnerWorkerLease } from "./worker-shared-admission.mjs";
+import { selectedVoSaveHandoff } from "./selected-voiceover-pending.mjs";
+import { productionModeRoutingEnabled } from "./manual-production-list.mjs";
+import { readSupabaseContentProfile } from "./supabase-pipeline-reads.mjs";
 import { readyProductionRead } from "./ready-production-queue.mjs";
 import { supabaseRest, listSupabaseContentPlatformOutputs, studioSideTableRead as finishedVideoCanonicalRead } from "./supabase-pipeline-reads.mjs";
 import { stageFinishedVideoGroupMember, finishedVideoStageReceipt } from "./az-finished-staging.mjs";
@@ -4722,8 +4725,41 @@ export async function updateIdea(request, env, url, authorization) {
     const profileId = String(payload.content_profile_id || "");
     const profileLinks = Array.isArray(f(record, "Content_Profile")) ? f(record, "Content_Profile") : [];
     if (profileLinks.length !== 1 || profileLinks[0] !== profileId) throw new HttpError(403, "Idea profile changed; reopen Manage");
+    // The explicit Save beside assigned media may also authorize the existing
+    // automatic selected-photo intake. Never let upload or background matching
+    // invoke this branch, and use canonical profile policy and actor permissions.
+    let finalizeSelection;
+    if (payload.candidate_prepare_on_save === true && authorization.authorized &&
+        authorization.permissions?.production_configure && authorization.permissions?.ideas_promote &&
+        productionModeRoutingEnabled(env) && env.STUDIO_MEDIA) {
+      const profile=await readSupabaseContentProfile(env,profileId);
+      if (!profile || profile.id!==profileId) throw new HttpError(503,"Content Profile policy unavailable. Save not confirmed; retry.");
+      const route=payload.candidate_production_route || {};
+      if (typeof route!=="object" || Array.isArray(route) || !Array.isArray(route.platforms || []))
+        throw new HttpError(400,"Choose valid production settings.");
+      let normalized;
+      try {
+        normalized=ideaProductionConfigFields({save_production_config:true,
+          platforms:route.platforms||[],content_type:route.content_type,include_voiceover:route.include_voiceover});
+      } catch(error) { throw new HttpError(400,error.message || "Invalid production settings"); }
+      finalizeSelection=(idea,ids)=>selectedVoSaveHandoff({
+        idea,ids,profile,authorization,requiresNewMedia:candidateRequiresNewMedia(idea.fields),
+        route:{content_type:normalized.Production_Content_Type,platforms:normalized.Production_Target_Platforms,
+          include_voiceover:normalized.Production_Include_Voiceover},
+        id:crypto.randomUUID(),now:new Date().toISOString(),
+        validatePhoto:async (assetId,fields)=>{
+          const asset=await candidateMediaCanonicalRead(env,env.AIRTABLE_MEDIA_TABLE_ID,assetId);
+          const links=f(asset,"Content_Profile");
+          return Boolean(asset?.id===assetId && f(asset,"Media_Class")==="Image" &&
+            Array.isArray(links)&&links.length===1&&links[0]===profileId &&
+            ["owned","licensed","public domain","cleared"].includes(String(f(asset,"Rights_Status")||"").trim().toLowerCase()) &&
+            candidateAssetIsNew(fields,asset) && !ideaLibraryRejectReason(asset,{allowLowQuality:true}));
+        },
+      });
+    }
     const saved = await commitCandidateMedia(env, {
       ideaId: recordId, profileId, selected: payload.candidate_media_selection, expectedIds: payload.expected_media_ids,
+      finalizeSelection,
       validateAsset: async (id, fields) => {
         const asset = await candidateMediaCanonicalRead(env, env.AIRTABLE_MEDIA_TABLE_ID, id);
         if (!asset || asset.id !== id || firstLinkedRecordId(f(asset, "Content_Profile")) !== profileId)
