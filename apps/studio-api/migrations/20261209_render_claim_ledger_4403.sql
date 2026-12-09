@@ -519,6 +519,25 @@ BEGIN
 END $fn$;
 REVOKE ALL ON FUNCTION public.studio_4403_record_render_qa(uuid,jsonb,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_4403_record_render_qa(uuid,jsonb,jsonb,jsonb) TO service_role;
+-- One immutable evidence row per shared output and source attempt; not an
+-- execution queue. The existing Quality tick consumes this alongside claims.
+CREATE TABLE public.studio_shared_render_qa_4403 (
+ target_id uuid NOT NULL REFERENCES public.platform_outputs(id),
+ source_claim_id uuid NOT NULL REFERENCES public.studio_render_claims_4403(claim_id),
+ source_id uuid NOT NULL REFERENCES public.platform_outputs(id),
+ target_snapshot jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ qa_checked_at timestamptz, qa_receipt jsonb,
+ PRIMARY KEY(target_id,source_claim_id),
+ CHECK ((qa_checked_at IS NULL AND qa_receipt IS NULL) OR
+        (qa_checked_at IS NOT NULL AND jsonb_typeof(qa_receipt)='object'))
+);
+CREATE INDEX studio_4403_shared_pending_qa ON public.studio_shared_render_qa_4403(created_at,target_id) WHERE qa_checked_at IS NULL;
+ALTER TABLE public.studio_shared_render_qa_4403 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.studio_shared_render_qa_4403 FROM PUBLIC,anon,authenticated;
+GRANT SELECT,INSERT,UPDATE ON TABLE public.studio_shared_render_qa_4403 TO service_role;
+CREATE POLICY studio_4403_shared_qa_service ON public.studio_shared_render_qa_4403 TO service_role USING (true) WITH CHECK (true);
+
 -- Atomic reuse of a completed ordinary render; source and target are both
 -- exact canonical snapshots. No client-supplied media URL or publish state.
 CREATE FUNCTION public.studio_4403_share_render(
@@ -613,8 +632,65 @@ BEGIN
  'source_output_id',src.id,'source_claim_id',c.claim_id,'source_job_id',c.job_id,
  'sha256',media->>'sha256','preview_key',sb->>'Studio_Preview_R2_Key','publishing_authorized',false))
  WHERE id=dst.id RETURNING * INTO dst;
+ INSERT INTO public.studio_shared_render_qa_4403(target_id,source_claim_id,source_id,target_snapshot)
+ VALUES(dst.id,c.claim_id,src.id,to_jsonb(dst));
  RETURN jsonb_build_object('accepted',true,'output',to_jsonb(dst));
 END $share$;
 REVOKE ALL ON FUNCTION public.studio_4403_share_render(uuid,uuid,jsonb,jsonb,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_4403_share_render(uuid,uuid,jsonb,jsonb,text) TO service_role;
+-- Independent per-recipient technical evidence. The original claim is not
+-- overwritten and QA never mutates the platform output or its review status.
+CREATE FUNCTION public.studio_4403_record_shared_qa(
+ p_target_id uuid,p_source_claim_id uuid,p_expected_target jsonb,p_receipt jsonb
+) RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s'
+AS $sharedqa$
+DECLARE d public.platform_outputs%ROWTYPE; q public.studio_shared_render_qa_4403%ROWTYPE;
+ c public.studio_render_claims_4403%ROWTYPE; m jsonb; outcome text; reason text;
+BEGIN
+ IF jsonb_typeof(p_receipt) IS DISTINCT FROM 'object' OR octet_length(p_receipt::text)>4096
+ OR p_receipt->>'schema' IS DISTINCT FROM 'studio.shared-render-qa.1'
+ OR p_receipt->>'target_id' IS DISTINCT FROM p_target_id::text
+ OR p_receipt->>'source_claim_id' IS DISTINCT FROM p_source_claim_id::text
+ OR p_receipt->'publishing_authorized' IS DISTINCT FROM 'false'::jsonb
+ OR p_receipt->'creative_approval' IS DISTINCT FROM 'false'::jsonb
+ THEN RETURN jsonb_build_object('accepted',false,'reason','shared_qa_invalid'); END IF;
+ SELECT * INTO d FROM public.platform_outputs WHERE id=p_target_id FOR UPDATE;
+ IF NOT FOUND OR to_jsonb(d) IS DISTINCT FROM p_expected_target THEN
+ RETURN jsonb_build_object('accepted',false,'reason','shared_qa_target_changed'); END IF;
+ SELECT * INTO q FROM public.studio_shared_render_qa_4403 WHERE target_id=p_target_id AND source_claim_id=p_source_claim_id FOR UPDATE;
+ IF NOT FOUND THEN RETURN jsonb_build_object('accepted',false,'reason','shared_qa_missing'); END IF;
+ IF q.qa_checked_at IS NOT NULL THEN RETURN jsonb_build_object('accepted',q.qa_receipt=p_receipt,'receipt',q.qa_receipt); END IF;
+ SELECT * INTO c FROM public.studio_render_claims_4403 WHERE claim_id=q.source_claim_id AND output_id=q.source_id;
+ IF NOT FOUND OR c.state IS DISTINCT FROM 'settled' OR c.terminal_proof->>'status' IS DISTINCT FROM 'completed'
+ OR p_receipt->>'source_output_id' IS DISTINCT FROM q.source_id::text
+ OR p_receipt->>'source_job_id' IS DISTINCT FROM c.job_id
+ THEN RETURN jsonb_build_object('accepted',false,'reason','shared_qa_source_unverified'); END IF;
+ m:=d.error_messages->'Studio_Shared_Render_Receipt_4403';
+ outcome:=p_receipt->>'status'; reason:=p_receipt->>'reason';
+ IF outcome='technical_verified' AND reason='independent_shared_preview_sha256_match' THEN
+ IF m IS DISTINCT FROM q.target_snapshot->'error_messages'->'Studio_Shared_Render_Receipt_4403'
+ OR m->>'source_claim_id' IS DISTINCT FROM c.claim_id::text
+ OR m->>'source_job_id' IS DISTINCT FROM c.job_id
+ OR m->>'sha256' IS DISTINCT FROM c.terminal_proof->'artifact'->>'sha256'
+ OR d.render_status IS DISTINCT FROM 'Rendered'
+ OR d.final_file_url IS DISTINCT FROM q.target_snapshot->>'final_file_url'
+ OR d.studio_preview_url IS DISTINCT FROM q.target_snapshot->>'studio_preview_url'
+ OR public.studio_4403_render_source(to_jsonb(d)) IS DISTINCT FROM public.studio_4403_render_source(q.target_snapshot)
+ OR d.error_messages->'Studio_Media_Contract_Receipt_JSON' IS DISTINCT FROM q.target_snapshot->'error_messages'->'Studio_Media_Contract_Receipt_JSON'
+ OR d.error_messages->>'Studio_Preview_R2_Key' IS DISTINCT FROM m->>'preview_key'
+ OR p_receipt->>'preview_key' IS DISTINCT FROM m->>'preview_key'
+ OR p_receipt->>'sha256' IS DISTINCT FROM m->>'sha256'
+ OR p_receipt->'size_bytes' IS DISTINCT FROM c.terminal_proof->'artifact'->'size_bytes'
+ OR p_receipt->'preview_bytes_verified' IS DISTINCT FROM 'true'::jsonb
+ THEN RETURN jsonb_build_object('accepted',false,'reason','shared_qa_positive_proof_invalid'); END IF;
+ ELSIF outcome='needs_review' AND reason IN ('shared_target_changed','shared_source_unverified','shared_preview_unverified','shared_preview_bytes_conflict','shared_preview_over_budget') THEN
+ IF p_receipt->'preview_bytes_verified' IS DISTINCT FROM 'false'::jsonb THEN
+ RETURN jsonb_build_object('accepted',false,'reason','shared_qa_invalid'); END IF;
+ ELSE RETURN jsonb_build_object('accepted',false,'reason','shared_qa_invalid'); END IF;
+ UPDATE public.studio_shared_render_qa_4403 SET qa_checked_at=clock_timestamp(),qa_receipt=p_receipt
+ WHERE target_id=p_target_id AND source_claim_id=p_source_claim_id;
+ RETURN jsonb_build_object('accepted',true,'receipt',p_receipt);
+END $sharedqa$;
+REVOKE ALL ON FUNCTION public.studio_4403_record_shared_qa(uuid,uuid,jsonb,jsonb) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_4403_record_shared_qa(uuid,uuid,jsonb,jsonb) TO service_role;
 COMMIT;

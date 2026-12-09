@@ -227,5 +227,26 @@ BEGIN
  r:=public.studio_4403_share_render(a,b,src,dst,g);
  IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'stale share replay allowed'; END IF;
 END $share_test$;
+DO $sharedqa_test$
+DECLARE b uuid:='10000000-0000-4000-8000-000000000008'; q public.studio_shared_render_qa_4403%ROWTYPE;
+ c public.studio_render_claims_4403%ROWTYPE; d jsonb; receipt jsonb; r jsonb;
+BEGIN
+ SELECT * INTO q FROM public.studio_shared_render_qa_4403 WHERE target_id=b;
+ SELECT * INTO c FROM public.studio_render_claims_4403 WHERE claim_id=q.source_claim_id;
+ SELECT to_jsonb(o) INTO d FROM public.platform_outputs o WHERE id=b;
+ IF q.target_snapshot IS DISTINCT FROM d THEN RAISE EXCEPTION 'shared QA queue not atomic'; END IF;
+ receipt:=jsonb_build_object('schema','studio.shared-render-qa.1','target_id',b,'source_claim_id',c.claim_id,
+ 'source_output_id',q.source_id,'source_job_id',c.job_id,'status','technical_verified','reason','independent_shared_preview_sha256_match',
+ 'publishing_authorized',false,'creative_approval',false,'preview_bytes_verified',true,
+ 'sha256',c.terminal_proof->'artifact'->>'sha256','size_bytes',c.terminal_proof->'artifact'->'size_bytes',
+ 'preview_key',d->'error_messages'->>'Studio_Preview_R2_Key');
+ r:=public.studio_4403_record_shared_qa(b,c.claim_id,d,receipt||'{"sha256":"wrong"}');
+ IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'false shared QA accepted'; END IF;
+ r:=public.studio_4403_record_shared_qa(b,c.claim_id,d,receipt);
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'shared QA failed %',r; END IF;
+ IF (SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=b) IS DISTINCT FROM d THEN RAISE EXCEPTION 'QA mutated target'; END IF;
+ r:=public.studio_4403_record_shared_qa(b,c.claim_id,d,receipt);
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'shared QA replay failed'; END IF;
+END $sharedqa_test$;
 RESET ROLE;
 SELECT '4403_RENDER_CLAIM_CONTRACT_PASS' AS proof;

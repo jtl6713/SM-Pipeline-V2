@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {inspectSettledRenderClaim,inspectNextSettledRender} from "./quality-render-claim-4403.mjs";
+import {inspectSettledRenderClaim,inspectNextSettledRender,inspectNextSharedRender} from "./quality-render-claim-4403.mjs";
 const claim_id="30000000-0000-4000-8000-000000000001",output_id="10000000-0000-4000-8000-000000000001";
 const job_id="job-20261209200000-12345678-1234567890abcdef1234567890abcdef";
 const status_url="http://127.0.0.1:3333/status/"+job_id;
@@ -61,4 +61,22 @@ test("guarded and legacy scheduling both reach independent render QA under the s
  assert.match(src.slice(define,guarded),/STUDIO_CONCURRENT_RENDER_QA_ENABLED/);
  assert.match(src.slice(define,guarded),/!recoverySupabaseCircuitOpen\(\)/);
  assert.match(src.slice(guarded,qa),/if\(renderClaimQaHealthy\(\)\)/);
+});
+
+test("shared recipient QA independently reads exact bytes and never approves",async()=>{
+ const {c,o,proof}=sample(),target_id="10000000-0000-4000-8000-000000000009";
+ const d={...o,id:target_id,remotion_job_id:null,error_messages:{...o.error_messages,
+  Studio_Shared_Render_Receipt_4403:{source_output_id:c.output_id,source_claim_id:c.claim_id,
+    source_job_id:c.job_id,sha256:hash,preview_key:proof.r2_preview_proof.key,publishing_authorized:false}}};
+ const q={target_id,source_claim_id:c.claim_id,source_id:c.output_id,target_snapshot:structuredClone(d)};
+ let writes=[];
+ const read=async path=>path.startsWith("studio_shared")?[q]:path.startsWith("studio_render_claims")?[c]:[d];
+ const write=async(path,b)=>{writes.push(b);return {accepted:true,receipt:b.p_receipt}};
+ let result=await inspectNextSharedRender({read,write,readPreview:async()=>bytes});
+ assert.equal(result.status,"technical_verified");assert.equal(writes[0].p_receipt.creative_approval,false);
+ assert.deepEqual(writes[0].p_expected_target,d);
+ result=await inspectNextSharedRender({read,write,readPreview:async()=>new Uint8Array(5000).fill(1).buffer});
+ assert.equal(result.reason,"shared_preview_bytes_conflict");
+ d.studio_preview_url="https://example.invalid/changed";
+ assert.equal((await inspectNextSharedRender({read,write,readPreview:async()=>bytes})).reason,"shared_target_changed");
 });

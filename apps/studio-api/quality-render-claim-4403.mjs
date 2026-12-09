@@ -75,7 +75,7 @@ export async function inspectNextSettledRender({read,write,readPreview,healthy=(
   try{
     const claims=await read("studio_render_claims_4403?state=eq.settled&qa_checked_at=is.null&select=claim_id,output_id,job_id,state,status_url,render_url,terminal_proof,artifact_reservation&order=settled_at.asc,claim_id.asc&limit=1");
     if(!Array.isArray(claims)||claims.length>1)throw Error("qa_inventory_unverified");
-    if(!claims.length)return {status:"no_pending_claim"};
+    if(!claims.length)return inspectNextSharedRender({read,write,readPreview,healthy});
     const c=claims[0];
     if(!uuid(c?.output_id)||!healthy())return {status:"deferred",reason:"identity_or_governance"};
     const outputs=await read("platform_outputs?id=eq."+c.output_id+"&select=*&limit=2");
@@ -88,4 +88,59 @@ export async function inspectNextSettledRender({read,write,readPreview,healthy=(
     return {status:receipt.status,reason:receipt.reason,claim_id:c.claim_id,job_id:c.job_id,
       output_id:c.output_id,preview_bytes_verified:receipt.preview_bytes_verified,publishing_authorized:false};
   }catch{return {status:"unverified",reason:"qa_inspection_unavailable"};}
+}
+
+// Recipient QA uses the same immutable source proof and independently reads
+// the exact shared bytes. Never call R4, R5, approval or publish from QA.
+export async function inspectNextSharedRender({read,write,readPreview,healthy=()=>true}={}){
+  if(!healthy())return {status:"deferred",reason:"governed_pause"};
+  try{
+    const pending=await read("studio_shared_render_qa_4403?qa_checked_at=is.null&select=*&order=created_at.asc,target_id.asc&limit=1");
+    if(!Array.isArray(pending)||pending.length>1)throw Error("shared_qa_inventory_unverified");
+    if(!pending.length)return {status:"no_pending_claim"};
+    const q=pending[0];
+    if(!uuid(q.target_id)||!uuid(q.source_claim_id)||!uuid(q.source_id)||!healthy())throw Error("shared_qa_identity_unverified");
+    const cs=await read("studio_render_claims_4403?claim_id=eq."+q.source_claim_id+"&select=*&limit=2");
+    const ds=await read("platform_outputs?id=eq."+q.target_id+"&select=*&limit=2");
+    if(!Array.isArray(cs)||cs.length!==1||!Array.isArray(ds)||ds.length!==1)throw Error("shared_qa_read_unverified");
+    const c=cs[0],d=ds[0],old=q.target_snapshot;
+    if(c.claim_id!==q.source_claim_id||c.output_id!==q.source_id||!job(c.job_id)||d.id!==q.target_id||old?.id!==d.id)throw Error("shared_qa_identity_unverified");
+    const b=obj(d.error_messages),ob=obj(old.error_messages),m=obj(b?.Studio_Shared_Render_Receipt_4403),a=obj(c.terminal_proof?.artifact);
+    const base={schema:"studio.shared-render-qa.1",target_id:d.id,source_claim_id:c.claim_id,source_output_id:c.output_id,
+      source_job_id:c.job_id,publishing_authorized:false,creative_approval:false,preview_bytes_verified:false};
+    let receipt={...base,status:"needs_review",reason:"shared_target_changed"};
+    // The SQL receipt CAS additionally compares every creative source field.
+    if(m&&same(m,ob?.Studio_Shared_Render_Receipt_4403)&&m.source_claim_id===c.claim_id&&m.source_output_id===c.output_id&&
+       m.source_job_id===c.job_id&&d.render_status==="Rendered"&&d.final_file_url===old.final_file_url&&
+       d.studio_preview_url===old.studio_preview_url&&same(b.Studio_Media_Contract_Receipt_JSON,ob.Studio_Media_Contract_Receipt_JSON)&&
+       b.Studio_Preview_R2_Key===m.preview_key){
+      const p=obj(b.Studio_Media_Contract_Receipt_JSON);
+      receipt.reason="shared_source_unverified";
+      if(c.state==="settled"&&c.terminal_proof?.status==="completed"&&sha(a?.sha256)&&a.sha256===m.sha256&&
+         Number.isSafeInteger(a.size_bytes)&&a.size_bytes>1000&&p?.sha256===a.sha256&&p.size_bytes===a.size_bytes&&
+         same(p.renderer_terminal_proof,c.terminal_proof)&&p.job_id===c.job_id&&
+         p.r2_preview_proof?.key===m.preview_key&&p.preview_url===d.studio_preview_url&&
+         d.studio_preview_url==="https://media.chicagoshining.com/"+m.preview_key&&
+         /^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(m.preview_key||"")&&
+         m.preview_key.endsWith("/"+c.job_id+".mp4")){
+        receipt.reason=a.size_bytes>bytesMax?"shared_preview_over_budget":"shared_preview_unverified";
+        if(a.size_bytes<=bytesMax&&typeof readPreview==="function"){
+          try{
+            const bytes=await readPreview(m.preview_key,a.size_bytes);
+            if(bytes instanceof ArrayBuffer&&bytes.byteLength===a.size_bytes){
+              const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),b=>b.toString(16).padStart(2,"0")).join("");
+              receipt=digest===a.sha256?{...base,status:"technical_verified",reason:"independent_shared_preview_sha256_match",
+                sha256:digest,size_bytes:a.size_bytes,preview_key:m.preview_key,preview_bytes_verified:true}
+                :{...base,status:"needs_review",reason:"shared_preview_bytes_conflict"};
+            }
+          }catch{}
+        }
+      }
+    }
+    if(!healthy())return {status:"deferred",reason:"governed_pause"};
+    const saved=await write("rpc/studio_4403_record_shared_qa",{p_target_id:d.id,p_source_claim_id:c.claim_id,p_expected_target:d,p_receipt:receipt});
+    if(saved?.accepted!==true||!same(saved.receipt,receipt))return {status:"unverified",reason:"shared_qa_cas_unconfirmed"};
+    return {status:receipt.status,reason:receipt.reason,output_id:d.id,claim_id:c.claim_id,job_id:c.job_id,
+      preview_bytes_verified:receipt.preview_bytes_verified,publishing_authorized:false};
+  }catch{return {status:"unverified",reason:"shared_qa_inspection_unavailable"};}
 }
