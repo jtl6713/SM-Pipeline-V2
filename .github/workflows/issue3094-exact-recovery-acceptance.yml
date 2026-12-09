@@ -18,7 +18,7 @@ jobs:
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
-      - name: Inspect exact owner journal and request one guarded SMV1 drain
+      - name: Inspect exact crop receipt and attempt guarded original Aon Center handoff
         shell: bash
         run: |
           set -euo pipefail
@@ -74,6 +74,67 @@ jobs:
           after=queue()
           print("3094_TRANSFER_AFTER="+json.dumps({k:after.get(k) for k in ("status","last_attempt_at","attempt_count")}),flush=True)
           print("3094_JOURNAL_AFTER="+json.dumps(snapshot()),flush=True)
+          # Exact stranded original Aon Center approval, never a replacement request.
+          # The original runner has since been deployed/restarted. Acquire the
+          # shared worker admission and repeat the existing I3 handoff only if
+          # the original Generated Idea and all six unlinked destinations remain.
+          import sys, uuid, datetime
+          sys.path.insert(0,str(base))
+          from studio_produce.recovery_approval import validate_recovery_promotion_authority
+          def read(table, params):
+              res=requests.get(os.environ["SUPABASE_URL"].rstrip("/")+"/rest/v1/"+table,headers=sb,params=params,timeout=20)
+              res.raise_for_status()
+              return res.json()
+          def one(table,params):
+              rows=read(table,{**params,"limit":2})
+              assert len(rows)==1,"exact_owner_missing"
+              return rows[0]
+          rid="recxJWIquHyk4aSUK"; iid="recB46HkI75Edw2Gw"
+          def preflight():
+              pr=one("production_requests",{"airtable_record_id":"eq."+rid,"select":"*"})
+              idea=one("idea_candidates",{"airtable_record_id":"eq."+iid,"select":"*"})
+              assert pr["idea_candidate_id"]==idea["id"] and pr["request_status"]=="Submitted" and idea["status"]=="Generated" and idea["production_mode"]=="automatic" and idea["production_source"]=="idea","scope_changed"
+              assert pr["production_job"]["job_id"]=="spj-ee45d8298820" and pr["production_job"]["step"]=="stamp" and not pr["promoted_content_item_id"],"job_identity_changed"
+              bag=pr["publish_status"]; fields=idea["payload"]
+              assert bag["Active"] is True and not bag.get("Test_Run_ID") and not bag.get("Approved_At") and not fields.get("Studio_Hold_At") and not fields.get("Content Items") and not fields.get("Promoted_Content_Record_ID"),"approval_or_hold_changed"
+              assert pr["production_notes"].startswith("origin=autonomous cited_trend=library\n") and "[factory-" not in pr["production_notes"],"not_original_automatic_request"
+              assert fields.get("Production Requests")==[rid] and fields.get("Production_Content_Type")=="Vertical Short Video","reciprocal_owner_missing"
+              assert not read("content_items",{"production_request_id":"eq."+pr["id"],"select":"id","limit":1}),"existing_content_owner"
+              assert not read("content_items",{"extras->Source_Candidate":"cs."+json.dumps([iid],separators=(",",":")),"select":"id","limit":1}),"existing_reverse_content_owner"
+              siblings=read("production_requests",{"idea_candidate_id":"eq."+idea["id"],"select":"id","limit":2})
+              assert len(siblings)==1 and siblings[0]["id"]==pr["id"],"duplicate_request"
+              proof=validate_recovery_promotion_authority(rid,iid)
+              assert proof["enabled"]==6,"six_destinations_not_verified"
+              assert bag["Selected_Music_Asset"]==["recetTPqEy6mLFeZV"],"soundtrack_changed"
+              music=one("media_assets",{"airtable_record_id":"eq.recetTPqEy6mLFeZV","select":"asset_status,active,do_not_use,google_drive_file_id,metadata"})
+              assert music["active"] and not music["do_not_use"] and music["asset_status"]=="Available" and music["google_drive_file_id"] and music["metadata"]["rights_status"] in ("Owned","Licensed") and music["metadata"]["duration_seconds"]>0,"music_authority_unverified"
+              assert bag["Video_Clip_Count_Mode"]=="Exact" and bag["Video_Clip_Count_Exact"]==10 and bag["Voiceover_Mode"]=="Yes" and bag["Background_Music_Mode"]=="Yes","saved_configuration_changed"
+              return pr
+          token=str(uuid.uuid4())
+          leaseurl=local+"/internal/workload/worker-lease"
+          def lease(action):
+              return requests.post(leaseurl,headers=auth,json={"action":action,"idea_id":iid,"token":token},timeout=20)
+          try:
+              pr=preflight()
+          except (AssertionError,ValueError) as exc:
+              print("3094_AON_PREFLIGHT="+json.dumps({"eligible":False,"reason":str(exc)[:200]}),flush=True)
+          else:
+              print("3094_AON_PREFLIGHT="+json.dumps({"eligible":True,"original_request":rid,"destinations":6}),flush=True)
+              claimed=lease("claim")
+              if claimed.status_code!=200 or not claimed.json().get("admitted"):
+                  print("3094_AON_ADMISSION="+json.dumps({"admitted":False,"http":claimed.status_code}),flush=True)
+              else:
+                  try:
+                      pr=preflight()
+                      if not lease("renew").json().get("admitted"): raise RuntimeError("shared_lease_lost")
+                      extra={"record_id":iid,"production_request_record_id":rid,"trigger_i4":True,"action":"video_submit","production_content_type":"Vertical Short Video","production_platforms":"Instagram,Facebook,TikTok,YouTube","include_voiceover":"Yes","include_background_music":"Yes","include_thumbnail":"Yes","voiceover_tail_seconds":"0","video_duration":str(pr["publish_status"].get("Video_Duration_Seconds") or 30),"video_clip_count":"10","video_asset_mode":"Make/Render","platform_label":"Instagram,Facebook,TikTok,YouTube","production_config_notes":pr["production_notes"]}
+                      response=requests.post(local+"/stages/i3",headers=auth,json={"extra":extra},timeout=120)
+                      data=response.json()
+                      print("3094_AON_HANDOFF="+json.dumps({"http":response.status_code,"status":data.get("status"),"i4":((data.get("details") or {}).get("run") or {}).get("i4")}),flush=True)
+                  finally:
+                      lease("release")
+              post=one("idea_candidates",{"airtable_record_id":"eq."+iid,"select":"status,payload"})
+              print("3094_AON_AFTER="+json.dumps({"status":post["status"],"content":post["payload"].get("Promoted_Content_Record_ID")}),flush=True)
           PY
           python - <<'PY'
           import json,pathlib
@@ -94,7 +155,7 @@ jobs:
             curl -fsS --max-time 20 -H "Authorization: Bearer $token" "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/ops-job.json
             status=$(jq -r '.job.status // empty' /tmp/ops-job.json)
             if [[ "$status" == ok || "$status" == failed ]]; then
-              jq -r '.job.log // ""' /tmp/ops-job.json | grep -E '^3094_(JOURNAL|TRANSFER|GUARDED_DRAIN)' || true
+              jq -r '.job.log // ""' /tmp/ops-job.json | grep -E '^3094_(JOURNAL|TRANSFER|GUARDED_DRAIN|AON)' || true
               [[ "$status" == ok ]] || { echo 'Exact runner inspection failed; no forced status reset'; exit 3; }
               exit 0
             fi
