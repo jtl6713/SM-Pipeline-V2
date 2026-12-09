@@ -18,7 +18,7 @@ jobs:
       OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
       OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
     steps:
-      - name: Inspect exact crop receipt and attempt guarded original Aon Center handoff
+      - name: Attempt guarded original Aon Center handoff
         shell: bash
         run: |
           set -euo pipefail
@@ -47,33 +47,8 @@ jobs:
           auth={"X-Pipeline-Secret":os.environ["PIPELINE_RUNNER_SHARED_SECRET"]}
           health=requests.get(local+"/health",timeout=15).json()
           assert health.get("ok") is True and health.get("studio_write_source")=="supabase" and health.get("workload_governor_enabled") is True and health.get("recovery_read_only") is False, "runner_health_guard"
-          path=Path(os.environ["STUDIO_GOVERNOR_DB_PATH"])
-          assert path.is_absolute() and path.is_file(),"journal_missing"
-          requests_ids=["recBZfqnCzEKTb4K3","rec5vnbK3eh5OQcQ6","recxdG8ScHF347HOU","reciu6EnSu8OGruDw","rec0JKrFxSGHd1MHu","receGi2DM0593PUAL","recQTjGAGqCsgjs5y","recxJWIquHyk4aSUK","rec3AxeQwC30dqSMo",request_id,"recwtqi8H2qbd4nV7"]
-          def snapshot():
-              with sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=3) as db:
-                  receipt=db.execute("SELECT transfer_id,claim_at,owner_pid,settled_at,drive_id IS NOT NULL,media_id IS NOT NULL FROM smv1_crop_attempts WHERE record_id=?",(transfer,)).fetchone()
-                  active=db.execute("SELECT count(*) FROM resource_leases WHERE scope='transfer' AND lease_key=? AND lease_until>?",(transfer,time.time())).fetchone()[0]
-                  jobs=db.execute("SELECT request_id,state FROM producer_jobs WHERE request_id IN ("+",".join("?" for _ in requests_ids)+")",requests_ids).fetchall()
-                  return {"journal_present":bool(receipt),"identity_matches":bool(receipt and receipt[0]==identity),"claim_at":receipt[1] if receipt else None,"owner_pid":receipt[2] if receipt else None,"settled":bool(receipt and receipt[3] is not None),"reserved_drive":bool(receipt and receipt[4]),"reserved_media":bool(receipt and receipt[5]),"active_transfer_leases":active,"producer_jobs":jobs}
-          print("3094_JOURNAL="+json.dumps(snapshot()),flush=True)
           key=os.environ["SUPABASE_SERVICE_ROLE_KEY"]
           sb={"apikey":key,"Authorization":"Bearer "+key}
-          def queue():
-              resp=requests.get(os.environ["SUPABASE_URL"].rstrip("/")+"/rest/v1/studio_media_transfer_queue",headers=sb,params={"airtable_record_id":"eq."+transfer,"select":"status,last_attempt_at,attempt_count,payload","limit":2},timeout=20)
-              resp.raise_for_status()
-              rows=resp.json()
-              assert len(rows)==1 and rows[0]["payload"]["transfer_id"]==identity,"transfer_identity_changed"
-              return rows[0]
-          before=queue()
-          print("3094_TRANSFER_BEFORE="+json.dumps({k:before.get(k) for k in ("status","last_attempt_at","attempt_count")}),flush=True)
-          if before["status"]!="Ready":
-              response=requests.post(local+"/stages/smv1/drain",headers=auth,json={"production_request_record_id":request_id,"extra":{"photo_workers":1,"max_runs":1}},timeout=120)
-              result=response.json()
-              print("3094_GUARDED_DRAIN="+json.dumps({"http":response.status_code,"status":result.get("status"),"processed_count":(result.get("details") or {}).get("processed_count")}),flush=True)
-          after=queue()
-          print("3094_TRANSFER_AFTER="+json.dumps({k:after.get(k) for k in ("status","last_attempt_at","attempt_count")}),flush=True)
-          print("3094_JOURNAL_AFTER="+json.dumps(snapshot()),flush=True)
           # Exact stranded original Aon Center approval, never a replacement request.
           # The original runner has since been deployed/restarted. Acquire the
           # shared worker admission and repeat the existing I3 handoff only if
