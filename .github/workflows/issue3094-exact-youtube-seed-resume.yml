@@ -54,46 +54,7 @@ jobs:
           # no credential, metadata, or response body is printed.
           $settings = @{}
           Get-Content $p | ForEach-Object {
-            if ($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)
-            $body = @{ production_request_record_id=$record; resume=$true } | ConvertTo-Json -Compress
-            $reply = Invoke-RestMethod -Uri "http://127.0.0.1:3350/jobs/studio-produce/resume" -Method POST -Headers @{"X-Pipeline-Secret"=$secret} -Body $body -ContentType "application/json" -TimeoutSec 45
-            if ($reply.ok -ne $true -or $reply.production_request_record_id -ne $record -or $reply.accepted -ne $true) { throw "exact_resume_not_accepted" }
-            Write-Output ("exact_3094_youtube_resume_accepted=true request=" + $record + " already_running=" + $reply.already_running + " step=" + $reply.job.step)
-          }
-          PS1
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          Path('/tmp/one-3094-youtube-command.json').write_text(json.dumps({
-              'command':Path('/tmp/one-3094-youtube.ps1').read_text(), 'confirm':True
-          }))
-          PY
-          code=$(curl -sS --max-time 25 -o /tmp/3094-youtube-start.json -w '%{http_code}' \
-            -X POST 'https://ops.chicagoshining.com/api/shell' \
-            -H "Authorization: Bearer $OPS_RUN_TOKEN" -H 'Content-Type: application/json' \
-            --data-binary @/tmp/one-3094-youtube-command.json || true)
-          [ "$code" = 200 ] || [ "$code" = 202 ]
-          job=$(jq -er '.job.id // .jobId' /tmp/3094-youtube-start.json)
-          for i in $(seq 1 80); do
-            curl -fsS --max-time 20 -H "Authorization: Bearer $OPS_RUN_TOKEN" \
-              "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/3094-youtube-result.json
-            status=$(jq -r '.job.status // empty' /tmp/3094-youtube-result.json)
-            if [ "$status" = ok ]; then
-              jq -r '.job.log // ""' /tmp/3094-youtube-result.json > /tmp/3094-youtube-safe-readback.log
-              for rid in recmUR0lU9XleGpVr recaXpL3eQKuzcpqh; do
-                grep -E "exact_3094_youtube_(resume_accepted|scope_changed)=true request=$rid" /tmp/3094-youtube-safe-readback.log
-              done
-              exit 0
-            fi
-            if [ "$status" = failed ]; then
-              echo "exact_3094-youtube_resume=FAILED"
-              exit 1
-            fi
-            sleep 3
-          done
-          echo "exact_3094-youtube_resume=NOT_VERIFIED"
-          exit 1
-) {
+            if ($_ -match '^\s*(SUPABASE_URL|SUPABASE_SERVICE_ROLE_KEY)\s*=(.*)$') {
               $settings[$Matches[1]] = $Matches[2].Trim().Trim('"', "'")
             }
           }
@@ -116,6 +77,7 @@ jobs:
             Write-Output ("exact_3094_youtube_resume_accepted=true request=" + $record + " already_running=" + $reply.already_running + " step=" + $reply.job.step)
           }
           PS1
+          pwsh -NoProfile -NonInteractive -Command '$tokens = $null; $errors = $null; [System.Management.Automation.Language.Parser]::ParseFile("/tmp/one-3094-youtube.ps1", [ref]$tokens, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | ForEach-Object { Write-Error $_.Message }; exit 1 }'
           python - <<'PY'
           import json
           from pathlib import Path
@@ -134,7 +96,10 @@ jobs:
               "https://ops.chicagoshining.com/api/jobs/$job" -o /tmp/3094-youtube-result.json
             status=$(jq -r '.job.status // empty' /tmp/3094-youtube-result.json)
             if [ "$status" = ok ]; then
-              jq -r '.job.log // ""' /tmp/3094-youtube-result.json | grep 'exact_3094_youtube_resume_accepted=true'
+              jq -r '.job.log // ""' /tmp/3094-youtube-result.json > /tmp/3094-youtube-safe-readback.log
+              for rid in recmUR0lU9XleGpVr recaXpL3eQKuzcpqh; do
+                grep -E "exact_3094_youtube_(resume_accepted|scope_changed)=true request=$rid" /tmp/3094-youtube-safe-readback.log
+              done
               exit 0
             fi
             if [ "$status" = failed ]; then
