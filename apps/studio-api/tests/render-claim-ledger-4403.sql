@@ -39,6 +39,26 @@ BEGIN
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'claim failed %',r; END IF;
  SELECT to_jsonb(o) INTO snapshot FROM public.platform_outputs o WHERE id=a;
  IF snapshot->'error_messages'->'Studio_R4_Render_Claim_4403'->>'state' IS DISTINCT FROM 'claimed' THEN RAISE EXCEPTION 'pending marker absent'; END IF;
+ BEGIN
+ UPDATE public.platform_outputs SET error_messages=error_messages-'Studio_R4_Render_Claim_4403' WHERE id=a;
+ RAISE EXCEPTION 'legacy marker deletion allowed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+ UPDATE public.platform_outputs SET error_messages=error_messages||'{"Studio_Selected_Photo_Render_Claim":{"state":"claimed"}}' WHERE id=a;
+ RAISE EXCEPTION 'competing selected-photo claim allowed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+ UPDATE public.platform_outputs SET error_messages=error_messages||'{"Studio_Scoped_Mix_4324":{"state":"claimed"}}' WHERE id=a;
+ RAISE EXCEPTION 'competing scoped mix allowed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+ UPDATE public.platform_outputs SET final_file_url='https://example.invalid/other.mp4' WHERE id=a;
+ RAISE EXCEPTION 'competing shared artifact allowed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+ UPDATE public.platform_outputs SET remotion_job_id='unkeyed-duplicate' WHERE id=a;
+ RAISE EXCEPTION 'unconfirmed provider binding allowed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  r:=public.studio_4403_render_claim(a,token,snapshot,g,p,'claim');
  IF r->>'replayed' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'exact replay failed'; END IF;
  UPDATE public.platform_outputs SET publish_hold_reason='operator_hold' WHERE id=a;
@@ -61,6 +81,14 @@ BEGIN
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'exact attach failed %',r; END IF;
  SELECT to_jsonb(o) INTO snapshot FROM public.platform_outputs o WHERE id=a;
  IF snapshot->>'render_status' IS DISTINCT FROM 'Rendering' OR snapshot->'error_messages'->>'preserve' IS DISTINCT FROM 'untouched' THEN RAISE EXCEPTION 'unexpected output mutation'; END IF;
+ BEGIN
+ UPDATE public.platform_outputs SET remotion_job_id=NULL,remotion_props=NULL,error_messages=error_messages-'Remotion_Status_URL' WHERE id=a;
+ RAISE EXCEPTION 'legacy retry erased exact attached job';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+ UPDATE public.platform_outputs SET error_messages=jsonb_set(error_messages,'{Studio_R4_Render_Claim_4403,state}','"settled"') WHERE id=a;
+ RAISE EXCEPTION 'unverified claim settlement allowed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  r:=public.studio_4403_render_claim(a,token,snapshot,g,p,'attach',j,u,v);
  IF r->>'replayed' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'attach replay failed'; END IF;
  proof:=jsonb_build_object('ok',true,'schema','studio.selected-photo-terminal.1','claim_id',token,'job_id',j,'filename',split_part(v,'/',5),'status','failed','artifact',NULL);
