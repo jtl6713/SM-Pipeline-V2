@@ -23,7 +23,43 @@ DO $$ BEGIN
  has_function_privilege('anon','public.studio_4403_render_claim(uuid,uuid,jsonb,text,jsonb,text,text,text,text,jsonb)','EXECUTE')
  THEN RAISE EXCEPTION 'unexpected public grant'; END IF;
 END $$;
+INSERT INTO public.platform_outputs(id,content_item_id,render_status,output_status,publish_status,output_filename,error_messages,airtable_record_id)
+ SELECT ('10000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,
+ '20000000-0000-4000-8000-000000000002','Ready for Render','In Production','Not Ready','out-'||n||'.mp4',
+ '{}'::jsonb,'rec'||lpad(n::text,14,'0') FROM generate_series(4,7)n;
 SET ROLE service_role;
+DO $group_test$
+DECLARE a uuid:='10000000-0000-4000-8000-000000000004'; b uuid:='10000000-0000-4000-8000-000000000005';
+ c uuid:='10000000-0000-4000-8000-000000000006'; d uuid:='10000000-0000-4000-8000-000000000007';
+ t1 uuid:='30000000-0000-4000-8000-000000000004'; t2 uuid:='30000000-0000-4000-8000-000000000005';
+ g text:='20000000-0000-4000-8000-000000000002|same-composition|9:16';
+ g2 text:='20000000-0000-4000-8000-000000000002|other-composition|9:16';
+ r jsonb; marker jsonb; props jsonb;
+BEGIN
+ r:=public.studio_4403_render_claim(a,t1,(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a),g,'{"filename":"out-4.mp4"}','claim');
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'group ordinary claim failed %',r; END IF;
+ marker:=jsonb_build_object('Studio_Selected_Photo_Render_Claim',jsonb_build_object('state','claimed','claim_id',t2));
+ props:=jsonb_build_object('studio_selected_photo_admission_v1',jsonb_build_object('claim_id',t2,'shared_group_key',g));
+ BEGIN
+ UPDATE public.platform_outputs SET error_messages=marker,remotion_props=props WHERE id=b;
+ RAISE EXCEPTION 'selected-photo contender admitted over ordinary owner';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ -- A distinct composition retains independent capacity.
+ props:=jsonb_set(props,'{studio_selected_photo_admission_v1,shared_group_key}',to_jsonb(g2));
+ UPDATE public.platform_outputs SET error_messages=marker,remotion_props=props WHERE id=b;
+ BEGIN
+ r:=public.studio_4403_render_claim(c,'30000000-0000-4000-8000-000000000006',(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=c),g2,'{"filename":"out-6.mp4"}','claim');
+ RAISE EXCEPTION 'ordinary contender admitted over selected-photo owner';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ IF EXISTS(SELECT 1 FROM public.studio_render_claims_4403 WHERE output_id=c) THEN RAISE EXCEPTION 'rejected claim transaction leaked'; END IF;
+ BEGIN
+ UPDATE public.platform_outputs SET error_messages=marker,remotion_props=props WHERE id=d;
+ RAISE EXCEPTION 'second selected-photo contender admitted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ -- Unshared jobs are not blocked by an unrelated group.
+ r:=public.studio_4403_render_claim(d,'30000000-0000-4000-8000-000000000007',(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=d),NULL,'{"filename":"out-7.mp4"}','claim');
+ IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'unshared claim blocked %',r; END IF;
+END $group_test$;
 DO $test$
 DECLARE a uuid:='10000000-0000-4000-8000-000000000001'; b uuid:='10000000-0000-4000-8000-000000000002';
  c uuid:='10000000-0000-4000-8000-000000000003'; token uuid:='30000000-0000-4000-8000-000000000001';

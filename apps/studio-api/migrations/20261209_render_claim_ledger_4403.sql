@@ -91,6 +91,57 @@ REVOKE ALL ON FUNCTION public.studio_4403_guard_output_claim() FROM PUBLIC,anon,
 CREATE TRIGGER studio_4403_guard_output_claim BEFORE UPDATE ON public.platform_outputs
  FOR EACH ROW EXECUTE FUNCTION public.studio_4403_guard_output_claim();
 
+-- A single transaction-scoped group fence shared by ordinary and versioned
+-- selected-photo admissions. No second scheduling queue or extra long lease.
+-- Existing selected-photo RPC retains its own revision/hold authorization.
+CREATE FUNCTION public.studio_4403_guard_shared_group() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
+AS $group$
+DECLARE before_bag jsonb:=coalesce(OLD.error_messages,'{}'::jsonb);
+ after_bag jsonb:=coalesce(NEW.error_messages,'{}'::jsonb);
+ ordinary jsonb; selected jsonb; previous jsonb; g text; owner_id uuid;
+BEGIN
+ ordinary:=after_bag->'Studio_R4_Render_Claim_4403';
+ selected:=after_bag->'Studio_Selected_Photo_Render_Claim';
+ previous:=before_bag->'Studio_Selected_Photo_Render_Claim';
+ IF ordinary->>'state'='claimed' AND ordinary IS DISTINCT FROM before_bag->'Studio_R4_Render_Claim_4403' THEN
+   SELECT group_key INTO g FROM public.studio_render_claims_4403
+   WHERE output_id=NEW.id AND claim_id=(ordinary->>'claim_id')::uuid AND state='claimed';
+ ELSIF selected->>'state'='claimed' AND selected IS DISTINCT FROM previous THEN
+   g:=NEW.remotion_props->'studio_selected_photo_admission_v1'->>'shared_group_key';
+   IF g IS NOT NULL AND NEW.remotion_props->'studio_selected_photo_admission_v1'->>'claim_id'
+      IS DISTINCT FROM selected->>'claim_id'
+   THEN RAISE EXCEPTION '4403 selected-photo group claim binding mismatch' USING ERRCODE='23514'; END IF;
+ ELSE
+   RETURN NEW;
+ END IF;
+ -- Independent Story/isolated/first-frame/reservation-only paths have no
+ -- shared group. Legacy selected-photo claims created before trial rollout
+ -- must be inventoried/drained by the protected activation gate.
+ IF g IS NULL THEN RETURN NEW; END IF;
+ IF NEW.content_item_id IS NULL OR g NOT LIKE NEW.content_item_id::text||'|%'
+ OR char_length(g)>256
+ THEN RAISE EXCEPTION '4403 shared group parent mismatch' USING ERRCODE='23514'; END IF;
+ -- Do not wait on another transaction while holding the output row lock.
+ -- Contention is a bounded defer; retry the original canonical queue later.
+ IF NOT pg_catalog.pg_try_advisory_xact_lock(pg_catalog.hashtextextended(g,4403))
+ THEN RAISE EXCEPTION '4403 shared group transaction contended' USING ERRCODE='55P03'; END IF;
+ SELECT output_id INTO owner_id FROM public.studio_render_claims_4403
+ WHERE group_key=g AND state IN ('claimed','attached') AND output_id<>NEW.id LIMIT 1;
+ IF FOUND THEN RAISE EXCEPTION '4403 shared group has ordinary owner' USING ERRCODE='23514'; END IF;
+ IF EXISTS(SELECT 1 FROM public.platform_outputs p
+ WHERE p.content_item_id=NEW.content_item_id AND p.id<>NEW.id
+ AND p.remotion_props->'studio_selected_photo_admission_v1'->>'shared_group_key'=g
+ AND p.error_messages->'Studio_Selected_Photo_Render_Claim'->>'state' IN ('claimed','attached')
+ AND (p.render_status IS DISTINCT FROM 'Rendered' OR coalesce(p.final_file_url,'')=''
+   OR coalesce(p.studio_preview_url,'')=''))
+ THEN RAISE EXCEPTION '4403 shared group has selected-photo owner' USING ERRCODE='23514'; END IF;
+ RETURN NEW;
+END $group$;
+REVOKE ALL ON FUNCTION public.studio_4403_guard_shared_group() FROM PUBLIC,anon,authenticated;
+CREATE TRIGGER studio_4403_guard_shared_group BEFORE UPDATE ON public.platform_outputs
+ FOR EACH ROW EXECUTE FUNCTION public.studio_4403_guard_shared_group();
+
 -- Stable, narrow render source identity. Compatibility bag can change for
 -- unrelated metadata; source-relevant fields must not change across launch.
 CREATE FUNCTION public.studio_4403_render_source(p_row jsonb) RETURNS jsonb
