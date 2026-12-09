@@ -78,7 +78,7 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
  * request links, content, leases, jobs, approvals or publication. Explicit
  * selection retires the legacy acquisition wait, without admitting production.
  */
-export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset}, deps = {}) {
+export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset, prepareSelection = null}, deps = {}) {
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
   const openRequests = deps.openRequests || listSupabaseOpenProductionRequestsForIdea;
@@ -118,8 +118,14 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
     await validateAsset(id, fields, profileId, uploaded);
   }
   const patch = candidateMediaPatch(fields, selectedIds, {uploaded});
-  const payload = {...row.payload, ...patch};
   const next = candidateMediaIds({...fields, ...patch});
+  // Explicit Save & Prepare is one canonical revision, not a second UI POST.
+  // The caller owns authorization/route validation; plain save/upload/listen
+  // never admits production and keeps its historical contract.
+  if (prepareSelection && (uploaded || fields.Studio_Selected_VO_Pending || fields.Studio_Selected_VO_Receipt))
+    throw fail(409,"Existing selected-photo ownership must be reconciled before preparation.");
+  const handoff = prepareSelection ? await prepareSelection({id:ideaId,fields:{...fields,...patch}}, next) : null;
+  const payload = {...row.payload, ...patch, ...(handoff || {})};
   if (JSON.stringify(row.payload) === JSON.stringify(payload)) return record;
   const saved = await rest(env, scope + "&updated_at=eq." + encodeURIComponent(row.updated_at) + "&select=" + select, {
     method: "PATCH", body: {payload, updated_at: new Date().toISOString()}, headers: {Prefer: "return=representation"},
@@ -128,6 +134,12 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
     throw fail(409, "Idea changed before the save was confirmed; reload before retrying");
   const result = airtableShapedIdeaFromSupabase(saved[0]);
   const actual = candidateMediaIds(result.fields);
+  if (handoff && (saved[0].payload?.Studio_Selected_VO_Pending?.id !== handoff.Studio_Selected_VO_Pending.id ||
+      saved[0].payload.Studio_Selected_VO_Pending.status !== "queued" ||
+      JSON.stringify(saved[0].payload.Studio_Selected_VO_Pending.selected_ids) !== JSON.stringify(next) ||
+      saved[0].payload.Production_Content_Type !== handoff.Production_Content_Type ||
+      JSON.stringify(saved[0].payload.Production_Target_Platforms) !== JSON.stringify(handoff.Production_Target_Platforms)))
+    throw fail(409,"Selection and production handoff readback did not match; refresh before retrying.");
   if (actual.length !== next.length || next.some((id,index) => actual[index] !== id) ||
       saved[0].status !== row.status || saved[0].production_mode !== row.production_mode || saved[0].production_source !== row.production_source ||
       result.fields.Studio_Photo_Wait_Status !== (patch.Studio_Photo_Wait_Status ?? fields.Studio_Photo_Wait_Status) ||
