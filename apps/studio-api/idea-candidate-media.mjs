@@ -78,7 +78,7 @@ export function candidateMediaPatch(fields, selected, {uploaded = false} = {}) {
  * request links, content, leases, jobs, approvals or publication. Explicit
  * selection retires the legacy acquisition wait, without admitting production.
  */
-export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset}, deps = {}) {
+export async function commitCandidateMedia(env, {ideaId, profileId, selected, expectedIds, uploaded = false, validateAsset, prepareSelection = null}, deps = {}) {
   const rest = deps.rest || supabaseRest;
   const resolveProfile = deps.resolveProfile || resolveSupabaseProfileId;
   const openRequests = deps.openRequests || listSupabaseOpenProductionRequestsForIdea;
@@ -114,12 +114,16 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
   if (requests.length || arr(fields["Production Requests"]).length)
     throw fail(409, "This Idea already has a Production request. Candidate media is locked while that request owns the media.");
   for (const id of selectedIds) {
-    if (current.includes(id)) continue; // retained association, idempotent receipt, not newly attached
+    if (current.includes(id) && !prepareSelection) continue; // revalidate retained assets for an explicit production handoff
     await validateAsset(id, fields, profileId, uploaded);
   }
   const patch = candidateMediaPatch(fields, selectedIds, {uploaded});
-  const payload = {...row.payload, ...patch};
   const next = candidateMediaIds({...fields, ...patch});
+  // Only an authenticated explicit Save & prepare action supplies this callback.
+  // The exact selected media, route and durable intent share one revision CAS.
+  // No production admission or external work runs inside the save.
+  const preparation = prepareSelection ? await prepareSelection({...record,fields:{...fields,...patch}},next) : null;
+  const payload = {...row.payload, ...patch, ...(preparation||{})};
   if (JSON.stringify(row.payload) === JSON.stringify(payload)) return record;
   const saved = await rest(env, scope + "&updated_at=eq." + encodeURIComponent(row.updated_at) + "&select=" + select, {
     method: "PATCH", body: {payload, updated_at: new Date().toISOString()}, headers: {Prefer: "return=representation"},
@@ -131,6 +135,12 @@ export async function commitCandidateMedia(env, {ideaId, profileId, selected, ex
   if (actual.length !== next.length || next.some((id,index) => actual[index] !== id) ||
       saved[0].status !== row.status || saved[0].production_mode !== row.production_mode || saved[0].production_source !== row.production_source ||
       result.fields.Studio_Photo_Wait_Status !== (patch.Studio_Photo_Wait_Status ?? fields.Studio_Photo_Wait_Status) ||
+      (preparation && (result.fields.Production_Content_Type!==preparation.Production_Content_Type ||
+        JSON.stringify(result.fields.Production_Target_Platforms)!==JSON.stringify(preparation.Production_Target_Platforms) ||
+        result.fields.Studio_Selected_VO_Pending?.id!==preparation.Studio_Selected_VO_Pending.id ||
+        result.fields.Studio_Selected_VO_Pending?.status!=="queued" ||
+        result.fields.Studio_Selected_VO_Pending?.selection_revision!==preparation.Studio_Selected_VO_Pending.selection_revision ||
+        JSON.stringify(result.fields.Studio_Selected_VO_Pending?.selected_ids)!==JSON.stringify(next))) ||
       (patch.Studio_Candidate_Manual_Selection === true &&
         (result.fields.Studio_Candidate_Manual_Selection !== true ||
          JSON.stringify(result.fields.Studio_Matched_Media_Assets) !== JSON.stringify(next))))
