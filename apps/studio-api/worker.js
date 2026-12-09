@@ -45,6 +45,8 @@ import { supabaseRest as adminHoldSupabaseRest, supabaseCircuitOpen as recoveryS
 import {
   shouldRunQualityFactoryHandoffCron,
   runQualityFactoryHandoffCron,
+  guardedQualityFactoryHandoffMinute,
+  readQualityFactoryPreview,
 } from "./quality-factory-handoff-cron.mjs";
 import { recoverNativeReviewWithRebuild } from "./quality-native-media-rebuild.mjs";
 import {runQualityGalleryHandoff} from "./quality-gallery-handoff-3743.mjs";
@@ -1516,7 +1518,7 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1220-photo-save-handoff-4384",
+          version: "0.10.1221-guarded-qa-handoff-4273",
           scoped_mix_4324_enabled: scopedMixEnabled(env),
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
@@ -5243,6 +5245,8 @@ export default {
             if (env.QUALITY_FACTORY_HANDOFF_CRON_DISABLED !== "true") {
               await runQualityFactoryHandoffCron({
                 read: path => adminHoldSupabaseRest(env, path),
+                readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
+                minute: guardedQualityFactoryHandoffMinute(collectorMinute),
                 limit: 4,
                 logger: receipt => console.info("3159 staged Quality handoff", JSON.stringify(receipt)),
               });
@@ -5504,17 +5508,7 @@ export default {
     })) {
       ctx.waitUntil(runQualityFactoryHandoffCron({
         read: path=>adminHoldSupabaseRest(env,path),
-        readPreview: async (key,size) => {
-          // Quality Agent is a read-only independent observer, not R5.
-          // Never read an arbitrary user URL or a large/unbounded object.
-          if(!env.STUDIO_MEDIA || !/^studio\/previews\/rec[A-Za-z0-9]{14}\/jobs\/job-[A-Za-z0-9-]+\.mp4$/.test(key)
-              || !Number.isSafeInteger(size) || size<1 || size>32*1024*1024) return null;
-          const head=await env.STUDIO_MEDIA.head(key);
-          if(!head || head.size!==size || !head.etag) return null;
-          const object=await env.STUDIO_MEDIA.get(key,{onlyIf:{etagMatches:head.etag}});
-          if(!object || object.size!==size || !object.body || typeof object.arrayBuffer!=="function") return null;
-          return await object.arrayBuffer();
-        },
+        readPreview: (key,size) => readQualityFactoryPreview(env.STUDIO_MEDIA,key,size),
         limit:4,minute:collectorMinute,
         canaryRecordId: env.QUALITY_FACTORY_HANDOFF_REPAIR_CANARY_RECORD_ID || null,
         repair: report=>recoverNativeReviewWithRebuild(env,report),
