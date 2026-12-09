@@ -92,6 +92,58 @@ def corrected_story_job_candidate(request, job, parent, outputs):
     return unfinished > 0
 
 
+# One release-specific replay of the four exhausted jobs diagnosed in #3094.
+# The normal governed resume path retains job identity and retry history.
+SEED_MIRROR_RECOVERY_4386 = {
+    "recmUR0lU9XleGpVr": ("spj-ba9deb959f23", "rec8Xt0TsQ5Jzoygw", "recSpBBGpCzGeERcP"),
+    "recaXpL3eQKuzcpqh": ("spj-1f1689873c19", "reccUuDpdM0MTq81Y", "recEN0QRUrTdLAd6y"),
+    "recKpFezNn1iYQRES": ("spj-30cdc16e3938", "recZKRmouIEq2zftN", "recefjAsjiLS874DD"),
+    "recwtqi8H2qbd4nV7": ("spj-479da8579df1", "recCN8epXGAGfWaPy", "recGj6WeOE3DEo4yo"),
+}
+SEED_MIRROR_OLD_ERROR = "Outputs are stamped but none are eligible for R3/R4/letter"
+
+
+def seed_mirror_recovery_scope(request, job):
+    scope = SEED_MIRROR_RECOVERY_4386.get(request.get("id"))
+    return (scope if scope and job.get("job_id") == scope[0]
+            and job.get("step") == "escalated"
+            and job.get("error") == SEED_MIRROR_OLD_ERROR
+            and not (job.get("heal") or {}).get("youtube_seed_recovery_4386_at")
+            else None)
+
+
+def seed_mirror_recovery_candidate(request, job, parent, outputs):
+    from render.fields import field, field_str, first_linked_id
+    from studio_produce.shared_render import reservation_only_render_candidate
+    scope = seed_mirror_recovery_scope(request, job)
+    if (not scope or job.get("paused") or needs_selected_photo_acceptance(request)
+            or job.get("route") != "uploaded:photo_sequence"
+            or field_str(request, "Request_Status") != "Promoted"
+            or field_str(request, "Test_Run_ID")
+            or field_str(request, "Studio_Master_Asset_Status") != "Ready"
+            or field_str(request, "Studio_Variant_Status") != "Ready"
+            or field_str(request, "Studio_Output_Plan_Status") != "Ready"
+            or not parent or parent.get("id") != scope[1]
+            or first_linked_id(field(request, "Promoted_Content_Item")) != scope[1]
+            or len(outputs) != 6 or len({row.get("id") for row in outputs}) != 6):
+        return False
+    target = None
+    for row in outputs:
+        if first_linked_id(field(row, "Content_Item")) != scope[1]:
+            return False
+        if row.get("id") == scope[2]:
+            target = row
+        elif (field_str(row, "Render_Status") != "Rendered"
+                or field_str(row, "Output_Status") not in {"Ready for Review", "Approved for Publishing", "Published"}
+                or not field_str(row, "Final_File_URL")
+                or not field_str(row, "Studio_Preview_URL")):
+            return False
+    return bool(target and field_str(target, "Platform") == "YouTube"
+                and field_str(target, "Studio_Output_Type") == "Short"
+                and field_str(target, "YouTube_Scheduled_Publish_At")
+                and reservation_only_render_candidate(target))
+
+
 def start_job(
     production_request_record_id: str, *, resume: bool = False, _governed_prepare: bool = False,
 ) -> dict[str, Any]:
@@ -203,8 +255,16 @@ def start_job(
         route = job.get("route") or derive_route(fields, outputs)
         if vibe_cut and is_finished_route(str(route or "")):
             route = derive_route(fields, outputs)
-        step = pick_resume_step(request, outputs, parent=parent, route=route)
+        release_recovery = seed_mirror_recovery_scope(request, job)
+        if release_recovery and not seed_mirror_recovery_candidate(request, job, parent, outputs):
+            return {"accepted": False, "reason": "seed_mirror_recovery_scope_changed",
+                    "job": job, "production_request_record_id": request_id}
+        # Preserve every sibling and route straight to render, which rechecks
+        # committed destinations and all ordinary launch fences.
+        step = "render" if release_recovery else pick_resume_step(request, outputs, parent=parent, route=route)
         heal = dict(job.get("heal") or {}) if isinstance(job.get("heal"), dict) else {}
+        if release_recovery:
+            heal["youtube_seed_recovery_4386_at"] = utc_now()
         if versioned:
             decision = prepare_selected_photo_resume(job)
             if decision.get("step") == "blocked":

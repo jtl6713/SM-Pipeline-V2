@@ -1489,3 +1489,35 @@ def test_home_finished_opaque_filename_uses_only_verified_market(monkeypatch):
     steps._prepare_finished_captions(Client(), request, parent, [output])
     assert output["fields"]["Output_Caption"] == "A moment from our Chicago collection. Follow along for more."
     assert "6B17A4C2" not in output["fields"]["Output_Caption"]
+
+
+def test_release_seed_mirror_recovery_is_one_shot_and_preserves_siblings():
+    from datetime import datetime, timedelta, timezone
+    from studio_produce.processor import (SEED_MIRROR_RECOVERY_4386, SEED_MIRROR_OLD_ERROR,
+                                         seed_mirror_recovery_candidate, seed_mirror_recovery_scope)
+    rid, (jid, parent_id, target_id) = next(iter(SEED_MIRROR_RECOVERY_4386.items()))
+    request = {"id": rid, "fields": {"Request_Status":"Promoted", "Promoted_Content_Item":[parent_id],
+                "Studio_Master_Asset_Status":"Ready", "Studio_Variant_Status":"Ready",
+                "Studio_Output_Plan_Status":"Ready"}}
+    job = {"job_id":jid,"step":"escalated","error":SEED_MIRROR_OLD_ERROR,
+           "route":"uploaded:photo_sequence","heal":{"resume_count":5}}
+    parent = {"id": parent_id}
+    seed = (datetime.now(timezone.utc)+timedelta(days=7)).isoformat()
+    target = {"id":target_id,"fields":{"Content_Item":[parent_id], "Platform":"YouTube",
+              "Studio_Output_Type":"Short", "Output_Status":"In Production",
+              "Render_Status":"Waiting in Render Queue","Do_Not_Publish":False,
+              "Scheduled_Post_Date":seed,"YouTube_Scheduled_Publish_At":seed}}
+    siblings = [{"id":f"recSibling{i}","fields":{"Content_Item":[parent_id],
+                 "Render_Status":"Rendered","Output_Status":"Approved for Publishing",
+                 "Final_File_URL":"https://example.test/final.mp4",
+                 "Studio_Preview_URL":"https://example.test/preview.mp4"}} for i in range(5)]
+    assert seed_mirror_recovery_candidate(request,job,parent,[target]+siblings)
+    assert job["heal"]["resume_count"] == 5
+    for key,value in (("Do_Not_Publish",True),("Review_Status","Approved"),
+                      ("Remotion_Job_ID","existing"),("YouTube_Scheduled_Publish_At","2000-01-01T00:00:00Z")):
+        changed = {**target,"fields":{**target["fields"],key:value}}
+        assert not seed_mirror_recovery_candidate(request,job,parent,[changed]+siblings)
+    assert not seed_mirror_recovery_candidate(request,job,parent,[target]+siblings[:-1])
+    assert not seed_mirror_recovery_candidate(request,job,{ "id":"recOther" },[target]+siblings)
+    assert not seed_mirror_recovery_scope(request,{**job,"job_id":"replacement"})
+    assert not seed_mirror_recovery_scope(request,{**job,"heal":{**job["heal"],"youtube_seed_recovery_4386_at":seed}})

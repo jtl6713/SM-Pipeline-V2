@@ -798,10 +798,39 @@ export async function studioHealEscalatedProduce(env, options = {}) {
     filterFormula: `AND({Test_Run_ID}=BLANK(),{Request_Status}!="Cancelled",{Studio_Production_Job_JSON}!="",OR(FIND('"step":"escalated"',{Studio_Production_Job_JSON}),FIND('"step": "escalated"',{Studio_Production_Job_JSON})))`,
   }).catch(() => []);
   const pulses = [];
-  for (const row of rows || []) {
+  // Exact release recovery: supplement the rotating escalated census, rather
+  // than letting older jobs disappear behind the bounded newest-row scan.
+  const correctedSeedJobs = new Map([
+    ["recmUR0lU9XleGpVr", "spj-ba9deb959f23"],
+    ["recaXpL3eQKuzcpqh", "spj-1f1689873c19"],
+    ["recKpFezNn1iYQRES", "spj-30cdc16e3938"],
+    ["recwtqi8H2qbd4nV7", "spj-479da8579df1"],
+  ]);
+  const exactRows = [];
+  for (const id of correctedSeedJobs.keys()) {
+    const fresh = await airtableFetch(env, PRODUCTION_REQUEST_TABLE, id).catch(() => null);
+    if (fresh?.id === id) exactRows.push(fresh);
+  }
+  const candidates = [...new Map([...(rows || []), ...exactRows].map(row => [row.id, row])).values()];
+  for (const row of candidates) {
     const job = parseStudioProductionJob(row);
     if (String(job?.step || "").trim() !== "escalated") continue;
     const err = String(job?.error || job?.heal?.last_block_error || "");
+    if (correctedSeedJobs.has(row.id) && err === "Outputs are stamped but none are eligible for R3/R4/letter") {
+      // No Worker status patch or counter reset. Runner must revalidate exact
+      // parent/child identity and readiness after acquiring its existing lease.
+      if (job?.job_id !== correctedSeedJobs.get(row.id) || job?.heal?.youtube_seed_recovery_4386_at
+          || f(row,"Request_Status") !== "Promoted" || f(row,"Test_Run_ID")) continue;
+      try {
+        const result = await enqueueStudioProductionJob(env, row.id, {resume:true});
+        pulses.push({key:"STUDIO_ESCALATED",id:row.id,resumed:result?.payload?.accepted===true || result?.accepted===true,
+          recovery:"youtube_seed_4386",payload:result?.payload || result || null});
+      } catch (error) {
+        pulses.push({key:"STUDIO_ESCALATED",id:row.id,error:String(error?.message || error)});
+      }
+      continue;
+    }
+    if (correctedSeedJobs.has(row.id) && job?.heal?.youtube_seed_recovery_4386_at) continue;
     if (/clip count mismatch/i.test(err) || isDriveMusic404Error(err) || isProduceStamp422Error(err) || !deskRecoverableEscalatedError(err || "escalated")) {
       pulses.push({ key: "STUDIO_ESCALATED", id: row.id, skipped: "not_recoverable" });
       continue;
