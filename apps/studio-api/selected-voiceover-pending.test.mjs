@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError} from "./selected-voiceover-pending.mjs";
+import {buildSelectedVoIntent, selectedVoIntentMatches, runSelectedVoPending, writeSelectedVoIntent, SELECTED_VO_PENDING, selectedVoPreparationReceipts, appendSelectedVoPreparation, selectedVoPreparedAssetMatches, selectedVoPreparationEqual, selectedVoRetryDecision, selectedVoWatermarkFailure, selectedVoPreparationError, completedPhotoSaveRoute, completedPhotoSavePreparation} from "./selected-voiceover-pending.mjs";
 const rec=n=>"rec"+String(n).padStart(14,"0");
 const ids=[1,2,3,4,5,6].map(rec),profile=rec(7);
 const authorization={authorized:true,user:{record_id:rec(8)},organization:{record_id:rec(9)},email:"operator@example.test",permissions:{ideas_promote:true,production_configure:true}};
@@ -233,4 +233,32 @@ test("#4384 unavailable visual screening retries same intent; genuine overlay is
  assert.equal((await runSelectedVoPending({},block.deps)).status,"blocked");
  assert.deepEqual(block.get().preparation_failure,{code:"overlay_review",asset_id:ids[2],position:3});
  assert.equal(block.get().next_attempt_at,null);
+});
+
+
+test("#4384 completed acquisition-photo save binds route and original ordered selection",()=>{
+ const photos=Array.from({length:8},(_,i)=>rec(100+i));
+ const fields={...idea.fields,Idea_Summary:"Shining Beyond Downtown — CHI-02",Required_New_Image_Count:8,
+   Studio_Matched_Media_Assets:photos,Studio_Candidate_Manual_Selection:true};
+ const platforms=["Instagram","Facebook","TikTok","YouTube"];
+ const route=completedPhotoSaveRoute(fields,photos,platforms);
+ assert.deepEqual(route,{content_type:"Vertical Short Video",platforms});
+ const prepared=completedPhotoSavePreparation({idea:{...idea,fields},authorization,ids:photos,profileId:profile,route,id:intent.id,now:intent.queued_at});
+ const saved={...idea,fields:{...fields,...prepared.fields}};
+ assert.equal(prepared.verify(saved),true);
+ assert.equal(saved.fields.Candidate_Status,"Generated");
+ assert.deepEqual(saved.fields[SELECTED_VO_PENDING].selected_ids,photos);
+ assert.equal(prepared.verify({...saved,fields:{...saved.fields,Production_Target_Platforms:["Instagram"]}}),false);
+ assert.equal(prepared.verify({...saved,fields:{...saved.fields,[SELECTED_VO_PENDING]:{...saved.fields[SELECTED_VO_PENDING],selected_ids:[...photos].reverse()}}}),false);
+ assert.deepEqual(completedPhotoSaveRoute({...fields,Production_Target_Platforms:["YouTube"]},photos,platforms).platforms,["YouTube"]);
+ for(const changes of [{Studio_Production_Mode:"manual"},{Studio_Hold_At:"now"},{Candidate_Status:"On Hold"},{Test_Run_ID:"test"},
+  {Production_Content_Type:"Carousel"},{Production_Include_Voiceover:"No"},{Production_Target_Platforms:["Instagram","X"]},
+  {Studio_Selected_VO_Pending:intent},{Studio_Selected_VO_Receipt:{}},{"Production Requests":[rec(33)]},
+  {Studio_Candidate_Manual_Selection:false},{Idea_Summary:"Unrelated ordinary idea"}]) {
+  assert.equal(completedPhotoSaveRoute({...fields,...changes},photos,platforms),null,JSON.stringify(changes));
+ }
+ assert.equal(completedPhotoSaveRoute(fields,photos.slice(0,7),platforms),null);
+ assert.equal(completedPhotoSaveRoute(fields,[...photos,photos[0]],platforms),null);
+ assert.equal(completedPhotoSaveRoute({...fields,Required_New_Image_Count:null},photos,platforms),null);
+ assert.deepEqual(completedPhotoSaveRoute({...fields,Idea_Summary:"Another automatic photo brief",Studio_Production_Mode:"automatic",Production_Content_Type:"Vertical Short Video"},photos,platforms),route);
 });
