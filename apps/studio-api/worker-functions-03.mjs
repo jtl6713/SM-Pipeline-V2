@@ -10578,11 +10578,13 @@ export async function studioHealPromotedMissingFanout(env, { limit = 8, ctx = nu
         leaseIdeaId = idea.id;
         leaseToken = crypto.randomUUID();
         const admission = libraryRecovery
-          ? await runnerWorkerLease(env, "claim", leaseIdeaId, leaseToken)
+          ? await runnerWorkerLease(env, "claim_autonomous_library_fanout", leaseIdeaId, leaseToken)
           : await runnerWorkerLease(env, "claim_selected_photo_fanout", leaseIdeaId, leaseToken);
         if (!admission.admitted) {
           attemptedSubmitted = true;
-          throw new Error("guarded selected-photo admission withheld: " + (admission.reason || "broker_receipt_invalid"));
+          throw new Error(libraryRecovery
+            ? "guarded automatic library admission withheld: " + (admission.reason || "broker_receipt_invalid")
+            : "guarded selected-photo admission withheld: " + (admission.reason || "broker_receipt_invalid"));
         }
         recoveryProbe = admission.recovery_probe === true;
         if (libraryRecovery && recoveryProbe) throw new Error("Automatic library recovery requires ordinary shared admission");
