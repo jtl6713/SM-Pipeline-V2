@@ -44,7 +44,26 @@ foreach($job in @($rh.remotionJobs)){
     if($delta -gt 0 -and $delta -lt 86400){$durations+=[math]::Round($delta,2)}
   }catch{}
 }
+# Exact runtime identity for controlled release; expose only known commit,
+# version, boolean capability and aggregate counters, never env/credentials.
+$rendererRoot='D:\Content Creation\ChicagoShining Pipeline\Services\Remotion_Renderer'
+$manifestPath=Join-Path $rendererRoot '.smv2-deployment.json'
+$phase='release_identity'
+$manifest=Get-Content -LiteralPath $manifestPath -Raw|ConvertFrom-Json
+if($manifest.deployed_commit -cnotmatch '^[a-f0-9]{40}$'){throw 'renderer_deploy_identity_unverified'}
+$rendererRelease=[ordered]@{
+ deployed_commit=[string]$manifest.deployed_commit
+ version=[string]$rh.version
+ admission_closed=($rh.admissionFence.admissionClosed -eq $true)
+ active_accepted_operations=[int]$rh.admissionFence.activeAcceptedOperations
+ terminal_map_count=@($rh.remotionJobs).Count
+ nonterminal_map_count=@($rh.remotionJobs|Where-Object {$_.status -notin @('completed','failed')}).Count
+ trial_enabled=($rh.remotionExecutionCapacity.enabled -eq $true)
+ memory_incident_schema_present=($null -ne $rh.remotionMemoryIncident)
+ private_temp_enabled=($rh.cleanup.privateRenderTempEnabled -eq $true)
+}
 $summary=[ordered]@{
+  renderer_release=$rendererRelease
   schema='studio.render-capacity-baseline.1'
   total_memory_bytes=[int64]$os.TotalVisibleMemorySize*1024
   disks=$disks;samples=$samples
