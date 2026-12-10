@@ -4,8 +4,8 @@ When Joseph (or Home) alerts that tips are in **Approved · Past Due**, do **not
 
 ## Always (same turn as the alert)
 
-1. **Inventory** unpaid All-Profiles Past Due **and** the near-due window (≈ next 2h Approved unpaid). Exclude TikTok emailed handoffs from “real” Past Due.
-2. **Publish / clear immediately** — anything already Past Due **or** about to tip (pre-due with media and Approved) gets Speakeasy/Worker publish in the same turn. Do not leave armed tips sitting until they age into Past Due.
+1. **Inventory** unpaid All-Profiles Past Due **and** the near-due window (≈ next 2h Approved unpaid). Exclude TikTok emailed handoffs from “real” Past Due (email receipt / Manual Needed — not Published).
+2. **Publish / clear immediately** — anything already Past Due **or** about to tip (pre-due with media and Approved) gets Speakeasy/Worker publish in the same turn. Do not leave armed tips sitting until they age into Past Due. For TikTok: run TTD0–TTD3 / inbox + email only; do **not** stamp Published until the operator enters the live URL.
 3. **Classify each tip** into a stable shape id (examples below). Record: city, output #, rec id, platform/type, publish_status, render_status, key bag fields (`Publish_Error_*`, `FB_Slideshow_*`, `IG_Carousel_*`, `Platform_Media_ID` / `Platform_Post_ID`, MAE receipt, handoff email/status).
 4. **Fingerprint** `past_due_<shape>:<rec_or_class>:<error_class>` and ticket the desk (`desk_incident`, `agent_id=3`) with a diagnosis pack: what parked it, what Worker heal cannot fix yet, proposed Worker/cron/eligibility fix.
 5. **Prevent recurrence** in the same piece of work when the fix is bounded: extend an existing heal, widen eligibility, or pulse the missing stage from light cron. Ship Worker (+ `deploy/cloudflare-worker-production.txt` + version bump) when Worker/runtime changes.
@@ -16,6 +16,7 @@ When Joseph (or Home) alerts that tips are in **Approved · Past Due**, do **not
 - Clear or harden without **publishing** the live tip (or the pre-due tip that would become Past Due).
 - Assume calendar MAE rebook “solved” a class that will re-enter Past Due at the new slot with the same blocker.
 - Skip desk ticketing for a **new** shape (unknown class).
+- Stamp TikTok emailed inbox handoffs (`TikTok_Draft_Email_Sent_At`) as **Published** / set `published_at` before the operator pastes the live URL in Studio — that blocks URL entry (“already published”). Home excludes via email receipt + Manual Needed only; park `Manual Publish Required` + `Draft Delivered — Manual Action Required` and leave URL entry open.
 
 ## Shape catalog (extend when new)
 
@@ -41,7 +42,7 @@ When Joseph (or Home) alerts that tips are in **Approved · Past Due**, do **not
 | `ig_carousel_preparing_duplicate_slides` | IG Carousel Preparing Assets with hundreds of linked slides | Soft-delete extras; reseed `sb-native:2294`; AP0C→AP5C (10846) |
 | `fb_photo_pending_finalize` | FB Photo `Published Pending Finalize` + `Platform_Post_ID` | Pulse/arm FB3 only (10847) |
 | `fb_reel_video_ready_cdn` | FB Reel due, CDN MP4, `FB_Slideshow_Status` Ready to Render/blank | `studioHealPastDueProactiveArm` + `studioHealFbReelReadyPublic` → Video Ready (PD12 6256/4907/5132) |
-| `tiktok_email_handoff_published` | TikTok + `TikTok_Draft_Email_Sent_At` still unpaid | Stamp Published so Home excludes handoff (8427/11460) |
+| `tiktok_email_handoff_manual` | TikTok + `TikTok_Draft_Email_Sent_At` still unpaid | Park Manual Publish Required + Draft Delivered; Home excludes via email — **never** premature Published (blocks URL entry) |
 | `ig_story_container_poll` | IG Story due with `IG_Story_Container_ID`, no post id | Arm Publishing for AP1-IGS-POLL (5888) |
 | `fb_story_media_id_published` | FB Story `Platform_Media_ID` digits, no permalink | Stamp Published verify-or-stamp (5750/7584) |
 | `fb_photo_image_output_selected` | FB Photo Set Ready for Assets, `Image_Output_Selected` false/blank | Set typed+bag true so FB0 admits (10931) |

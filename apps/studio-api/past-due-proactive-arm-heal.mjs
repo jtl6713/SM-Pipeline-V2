@@ -19,8 +19,9 @@
  *    mark eligible so FB3 cron/pulse can finalize (CHI/NYC 10847 class).
  * 9) fb_reel_video_ready_cdn — FB Reel past due with CDN/public MP4 still on
  *    Ready to Render / blank / Not Required → Video Ready (PD12 overnight reels).
- * 10) tiktok_email_handoff_published — TT draft email already sent / inbox publish id
- *     → stamp Published so Home Past Due excludes the handoff (8427/11460).
+ * 10) tiktok_email_handoff_manual — TT draft email already sent → park Manual Publish
+ *     Required + Draft Delivered (Home excludes via email; NEVER stamp Published before
+ *     operator pastes the live URL — premature Published blocks Studio URL entry).
  * 11) ig_story_container_poll_arm — IG Story past due with container id still Ready
  *     to Publish / Publishing → arm Publishing + retry so AP1-IGS-POLL can finish.
  * 12) fb_story_media_id_published — FB Story with Platform_Media_ID already on Graph
@@ -41,6 +42,15 @@
  */
 import { supabaseRest, studioSupabaseConfigured, studioWriteSource } from "./supabase-pipeline-reads.mjs";
 import { predueRecoverableMediaUrl } from "./predue-hygiene.mjs";
+import {
+  normalizeTikTokDraftStatus,
+  TIKTOK_EMAILED_DRAFT_STATUSES,
+} from "./tiktok-emailed-handoff.mjs";
+
+const TT_HANDOFF_DELIVERED = TIKTOK_EMAILED_DRAFT_STATUSES[0];
+const TT_HANDOFF_STATUS_KEYS = Object.freeze(
+  TIKTOK_EMAILED_DRAFT_STATUSES.map((status) => normalizeTikTokDraftStatus(status)),
+);
 
 export const PAST_DUE_PROACTIVE_ARM_RECEIPT = "Studio_Past_Due_Proactive_Arm_Heal_v1";
 
@@ -206,12 +216,27 @@ export function pastDueFbReelVideoReadyCdnCandidate(row, nowMs = Date.now()) {
   return /^https:\/\/media\.chicagoshining\.com\//i.test(fbReelPublicUrl(row, bag));
 }
 
-/** TikTok inbox handoff already emailed — Home Past Due must exclude it. */
+/**
+ * TikTok inbox handoff already emailed — Home Past Due excludes via email receipt.
+ * Candidate for Manual Needed park only; never for premature Published.
+ */
 export function pastDueTikTokEmailHandoffPublishedCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
   if (row.platform !== "TikTok") return false;
   // Require the email receipt. A bare v_inbox publish id is not proof TTD3 sent.
-  return Boolean(String(bagOf(row).TikTok_Draft_Email_Sent_At || "").trim());
+  if (!String(bagOf(row).TikTok_Draft_Email_Sent_At || "").trim()) return false;
+  // Already Published (even without published_at) must not be rewritten here.
+  if (/^Published$/i.test(String(row.publish_status || "").trim())) return false;
+  return true;
+}
+
+function tiktokEmailedHandoffAlreadyManualNeeded(row) {
+  const pub = String(row.publish_status || "").trim();
+  if (!/^Manual Publish Required$/i.test(pub)) return false;
+  const draft = normalizeTikTokDraftStatus(
+    row.tiktok_draft_status || bagOf(row).TikTok_Draft_Status || "",
+  );
+  return TT_HANDOFF_STATUS_KEYS.includes(draft);
 }
 
 /** IG Story container exists; needs AP1-IGS-POLL rather than another create. */
@@ -332,30 +357,33 @@ function unwrapRenderClipList(row) {
 
 export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
   const bag = bagOf(row);
-  // Home Past Due excludes emailed TikTok handoffs — stamp before other TT arms.
+  // Emailed TikTok handoffs: Home excludes via email; park Manual Needed for URL
+  // entry. Never stamp Published here — that locks Studio tiktok-complete.
   if (pastDueTikTokEmailHandoffPublishedCandidate(row, nowMs)) {
+    if (tiktokEmailedHandoffAlreadyManualNeeded(row)) return null;
     const nextBag = {
       ...bag,
-      TikTok_Draft_Email_Sent_At: bag.TikTok_Draft_Email_Sent_At || new Date(nowMs).toISOString(),
-      TikTok_Draft_Status: bag.TikTok_Draft_Status || "Inbox Ready",
-      Studio_Publish_Dispatch_Note: "past-due-arm: TT handoff email present → Published",
+      TikTok_Draft_Email_Sent_At: bag.TikTok_Draft_Email_Sent_At,
+      TikTok_Draft_Status: TT_HANDOFF_DELIVERED,
+      Manual_Completion_Status: "Required",
+      Studio_Publish_Dispatch_Note:
+        "past-due-arm: TT handoff email present → Manual Publish Required (await URL)",
       [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
         at: new Date(nowMs).toISOString(),
-        arm: "tiktok_email_handoff_published",
+        arm: "tiktok_email_handoff_manual",
         output_number: row.output_number ?? null,
         airtable_record_id: row.airtable_record_id,
       },
     };
     return {
       body: {
-        publish_status: "Published",
-        published_at: row.published_at || new Date(nowMs).toISOString(),
-        tiktok_draft_status: row.tiktok_draft_status || "Inbox Ready",
+        publish_status: "Manual Publish Required",
+        tiktok_draft_status: TT_HANDOFF_DELIVERED,
         publish_retry_eligible: false,
         error_messages: nextBag,
         updated_at: new Date(nowMs).toISOString(),
       },
-      key: "PAST_DUE_TIKTOK_EMAIL_HANDOFF_PUBLISHED",
+      key: "PAST_DUE_TIKTOK_EMAIL_HANDOFF_MANUAL",
     };
   }
   // Before generic Ready to Schedule arm — FB Story needs auto_publish + Ready for Assets.

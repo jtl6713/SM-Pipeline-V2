@@ -2264,3 +2264,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-10 UTC — #4403/#4273 protected Worker release of merged #4414 (2c08e3e8a872040b3596b0607972b8669b7da4f3; all nine pre-merge CI workflows passed). Extend existing selected-photo preapproval rearm protection through Ready for Review, preserving existing authorized approval transitions. Use existing protected deployment and verification; retain all production settings, governor and publication gates. No render launch, approval, provider mutation, hold release or capacity activation. Verify exact active source and canonical #11709 lifecycle separately.
 
 2026-12-10 CT — Worker 0.10.1224-fb-story-rts-cdn-arm-975a: past-due arm for FB Story Ready to Schedule + CDN sets Ready to Publish with auto_publish and Ready for Assets (10386); asset_hold_rebook covers FB Photo source_location_mismatch (10929).
+
+2026-12-10 CT — Worker 0.10.1225-tt-handoff-manual-975a: past-due emailed TikTok handoffs park Manual Publish Required + Draft Delivered; never premature Published (blocks Studio URL entry). Home excludes via email receipt.
