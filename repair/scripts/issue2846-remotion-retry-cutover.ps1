@@ -44,8 +44,23 @@ try{
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
   if($before.ok -ne $true -or $before.version -ne $priorVersion -or $manifest.deployed_commit -ne $priorCommit -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
   if($AdaptiveTwoTrial){
-    $wh=Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
-    if($wh.ok -ne $true -or $wh.enabled -ne $true -or $wh.database_circuit_phase -ne 'closed' -or $wh.admission_paused -ne $false -or $wh.smv1_maintenance_active -ne $false -or $wh.active_jobs -ne 0 -or $wh.queued_jobs -ne 0 -or $wh.active_worker_heavy -ne 0){throw 'dual_governor_busy'}
+    # A healthy Runner can briefly have ordinary work between observation and
+    # cutover. Wait for its natural idle interval; never pause, cancel, unlock,
+    # or accept missing telemetry, circuit faults or another owner's maintenance.
+    $idleClock=[Diagnostics.Stopwatch]::StartNew()
+    $idleSamples=0
+    do{
+      $wh=Invoke-RestMethod -Uri "$runner/admin/workload" -Headers $headers -TimeoutSec 15
+      if($wh.ok -ne $true -or $wh.enabled -ne $true -or $wh.database_circuit_phase -ne 'closed' -or $wh.admission_paused -ne $false -or $wh.smv1_maintenance_active -ne $false){throw 'dual_governor_not_healthy'}
+      foreach($n in @($wh.active_jobs,$wh.queued_jobs,$wh.active_worker_heavy)){
+        if(($n -isnot [int] -and $n -isnot [long]) -or $n -lt 0){throw 'dual_governor_counter_unverified'}
+      }
+      Write-Output ('REMOTION2846_DUAL_GOVERNOR='+(@{active_jobs=$wh.active_jobs;queued_jobs=$wh.queued_jobs;active_worker_heavy=$wh.active_worker_heavy}|ConvertTo-Json -Compress))
+      if($wh.active_jobs -eq 0 -and $wh.queued_jobs -eq 0 -and $wh.active_worker_heavy -eq 0){$idleSamples++}else{$idleSamples=0}
+      if($idleSamples -ge 3){break}
+      Start-Sleep -Seconds 3
+    }while($idleClock.Elapsed.TotalSeconds -lt 90)
+    if($idleSamples -lt 3){throw 'dual_governor_busy'}
     Assert-AdaptiveHeadroom $false
   }
   # Session 0 boot services may not be manageable by the interactive Ops account.
@@ -123,6 +138,13 @@ try{
   $rendererEntered=$false
   Write-Output 'REMOTION2846_LOCAL_AUTH_GATE_PASS'
   Write-Output ('REMOTION2846_DEPLOY_PASS='+(@{commit=$Commit;local=$true;public=$true;artifact_lifecycle=$true;admission_fence=$true;selected_photo_admission=$true;terminal_journal=$true;terminal_proof=$true;interrupted_recovery=$true;private_temp_enabled=$true;cleanup_auth=$true;historical_deleted=0}|ConvertTo-Json -Compress))
+}catch{
+  # Log only an allowlisted error identifier, never exception text or credentials.
+  $reason=[string]$_.FullyQualifiedErrorId
+  if($reason -match '\A(?:dual_[a-z_]+|expected_prior_renderer_unverified|remotion_listener_[a-z_]+|drain_[a-z_]+|active_jobs_not_drained|durable_terminal_handoff_prepare_failed|new_runtime_unverified|inactive_4403_capacity_unverified|exact_deploy_commit_unverified|runner_gate_not_acknowledged|renderer_gate_not_acknowledged|independent_terminal_handoff_readback_failed|new_renderer_gate_release_unverified)\z'){
+    Write-Output ('REMOTION2846_LOCAL_ERROR='+$reason)
+  }else{Write-Output 'REMOTION2846_LOCAL_ERROR=unclassified_local_exception'}
+  throw
 }finally{
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$priorOwnerEnv,'Process')
   try{
