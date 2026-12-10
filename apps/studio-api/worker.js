@@ -4,6 +4,7 @@ import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-f
 import {airtableShapedOutputFromSupabase as scopedShape} from "./supabase-pipeline-reads.mjs";
 import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
+import { concurrentRenderReleaseEnv, concurrentRenderTrial } from "./render-refill.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
@@ -1061,7 +1062,7 @@ const STUDIO_DEFAULT_DUCKED_MUSIC_VOLUME = 0.0504;
 
 export default {
   async fetch(request, env, ctx) {
-    env = productionModeReleaseEnv(env);
+    env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
     try {
       const url = new URL(request.url);
       if (url.pathname.startsWith("/api/internal/qa-agent/"))
@@ -1519,7 +1520,11 @@ export default {
           // breadcrumb for legacy version-presence regression tests; the
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
-          version: "0.10.1225-tt-handoff-manual-975a",
+          // Previous release: 0.10.1224-fb-story-rts-cdn-arm-975a
+          // Previous release: 0.10.1225-tt-handoff-manual-975a
+          version: "0.10.1226-concurrent-dispatch-4403",
+          studio_concurrent_render_trial: concurrentRenderTrial(env),
+          studio_concurrent_render_claim_protocol: 1,
           scoped_mix_4324_enabled: scopedMixEnabled(env),
           airtable_activity: airtableActivity,
           windows_outage: { ...windowsOutageState(), production_paused: windowsOutageProductionPaused(), recovery_stage: 7, guarded_scheduler: windowsOutageGuardedScheduler(), historical_backlog_requires_reconciliation: true, fresh_video_enabled: env.STUDIO_3159_FRESH_VIDEO_DISABLED !== "true", maintenance_enabled: WINDOWS_OUTAGE_MAINTENANCE_ENABLED, native_gallery_recovery_enabled: env.STUDIO_3159_GALLERY_DISABLED !== "true", public_receipt_recovery_enabled: true },
@@ -4863,7 +4868,7 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
-    env = productionModeReleaseEnv(env);
+    env = concurrentRenderReleaseEnv(productionModeReleaseEnv(env));
     // Airtable-retirement evidence: the existing every-minute cron writes
     // one positive durable heartbeat at five-minute cadence. This is
     // independent of GitHub's best-effort hourly schedule and never invokes

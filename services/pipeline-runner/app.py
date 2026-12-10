@@ -522,6 +522,7 @@ def health():
     from airtable.constants import CONTENT_ITEMS_TABLE, PLATFORM_OUTPUTS_TABLE
     from airtable.egress_monitor import read_airtable_egress
     from supabase_reads import runner_table_read_source
+    from render.concurrent_claim import trial_enabled
 
     try:
         airtable_activity = read_airtable_egress(6).get("activity")
@@ -544,6 +545,8 @@ def health():
             "ok": True,
             "service": "pipeline-runner",
             "version": settings["service_version"],
+            "studio_concurrent_render_trial": trial_enabled(),
+            "studio_concurrent_render_claim_protocol": 1,
             "studio_native_gallery_companion_2873": True,
             "studio_native_gallery_distinct_recovery_2873": True,
             "airtable_activity": airtable_activity,

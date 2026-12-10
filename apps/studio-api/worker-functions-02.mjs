@@ -2,7 +2,7 @@ import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mj
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused, windowsOutageState } from "./windows-outage-control.mjs";
 import { supabaseCircuitOpen as renderRefillCircuitOpen } from "./supabase-pipeline-reads.mjs";
-import { concurrentRenderTrial, withRenderRefill, fillRenderSlots } from "./render-refill.mjs";
+import { concurrentRenderTrial, readConcurrentRunnerReady, withRenderRefill, fillRenderSlots } from "./render-refill.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
@@ -1134,13 +1134,17 @@ export async function studioRemotionRenderBusy(env) {
     // Old Rendering labels are not physical slot owners. Shared-group holds
     // remain independently supplied to assignRenderQueuePositions.
     try {
+      // During independent deployments do not bypass the canonical busy fence
+      // unless the live Runner confirms keyed R4 and canonical authority.
+      if(!await readConcurrentRunnerReady())return {busy:true,available:0,activeCount:null,source:"runner_trial_unverified"};
       const response=await fetch("https://render.chicagoshining.com/health",{
         headers:{Accept:"application/json","Cache-Control":"no-cache"},signal:AbortSignal.timeout(4000)
       });
       if(response.ok){
         const h=await response.json();
         const available=remotionExecutionSlots(h);
-        if(available!==null)return {busy:available===0,available,activeCount:h.remotionActiveRenders??null,source:"execution_capacity"};
+        if(available!==null && h.remotionMaxConcurrent===2 && h.remotionExecutionCapacity?.configured===2)
+          return {busy:available===0,available,activeCount:h.remotionActiveRenders??null,source:"execution_capacity"};
       }
     }catch{}
     return {busy:true,available:0,activeCount:null,source:"health_unverified"};
@@ -1385,7 +1389,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
       assertOwned, capacity:async()=>{
         if(windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen())return 0;
         return (await studioRemotionRenderBusy(env)).available??0;
-      }, admitOne,
+      }, admitOne, maxStarts:2,
     }));
   }
   return admitOne(async()=>{});

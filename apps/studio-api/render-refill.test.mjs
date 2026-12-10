@@ -1,6 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {withRenderRefill,fillRenderSlots} from "./render-refill.mjs";
+import {withRenderRefill,fillRenderSlots,concurrentRenderReleaseEnv,concurrentRenderTrial,concurrentRunnerReady,readConcurrentRunnerReady} from "./render-refill.mjs";
+test("production-only source release preserves explicit opt-out and other targets",()=>{
+ const prod={SUPABASE_URL:"https://vkwvscgisqsbuwagdvtb.supabase.co"};
+ assert.equal(concurrentRenderTrial(concurrentRenderReleaseEnv(prod)),true);
+ for(const v of ["false","invalid",""])assert.equal(concurrentRenderTrial(concurrentRenderReleaseEnv({...prod,STUDIO_CONCURRENT_RENDER_TRIAL:v})),false);
+ assert.equal(concurrentRenderTrial(concurrentRenderReleaseEnv({SUPABASE_URL:"https://example.supabase.co"})),false);
+});
+test("live Runner handshake rejects old code, wrong authority, pauses and transport failure",async()=>{
+ const h={ok:true,studio_concurrent_render_trial:true,studio_concurrent_render_claim_protocol:1,studio_write_source:"supabase",studio_phase6_write_source:"supabase",studio_runner_output_read_source:"supabase",studio_runner_content_read_source:"supabase",supabase_pipeline_writes:true,workload_governor_enabled:true,recovery_read_only:false,recovery_producer_only_enabled:false};
+ assert.equal(concurrentRunnerReady(h),true);
+ for(const key of Object.keys(h)){const bad={...h};delete bad[key];assert.equal(concurrentRunnerReady(bad),false,key);}
+ assert.equal(await readConcurrentRunnerReady(async()=>({ok:true,json:async()=>h})),true);
+ assert.equal(await readConcurrentRunnerReady(async()=>{throw Error("unavailable")}),false);
+ assert.equal(await readConcurrentRunnerReady(async()=>({ok:false})),false);
+});
 function bucket(){
  let value=null,seq=0;
  return {async get(){return value?{etag:value.etag,json:async()=>JSON.parse(value.body)}:null},
