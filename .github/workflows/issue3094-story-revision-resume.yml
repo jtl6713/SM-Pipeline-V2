@@ -48,15 +48,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
-      - name: Verify protected Runner deployment of exact revision
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
-          sha=92fa8572be890b9fdfacb98694319b38f448bad7
-          test "$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "$api/commits/$sha/status" | jq -r '[.statuses[] | select(.context=="production/pipeline-runner")][0].state // "pending"')" = success
+      # The protected Windows probe independently checks the exact deployed
+      # commit in both manifests, exact source Git blob, and local/public
+      # health. This also accepts a reviewed owner-local guarded deployment
+      # when the limited Ops account cannot inspect the old listener.
       - name: Submit exact staged revision through existing resume endpoint
         shell: bash
         env:

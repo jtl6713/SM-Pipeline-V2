@@ -48,7 +48,17 @@ def work():
  w=json.loads(get(local+"/admin/workload",auth))
  if not (h.get("ok") and h.get("studio_write_source")=="supabase" and h.get("supabase_pipeline_writes") is True and h.get("workload_governor_enabled") is True and h.get("i1_durable_jobs") is True and h.get("recovery_read_only") is False and w.get("ok") and w.get("enabled") and w.get("database_circuit_phase")=="closed" and isinstance(w.get("max_jobs"),int) and 1<=w["max_jobs"]<=2 and not w.get("admission_paused") and not w.get("smv1_maintenance_active")): raise ValueError("admission_gate")
  root=Path(os.environ["STORY_RESUME_ROOT"])
- if "exact_3094_narration_revision" not in (root/"studio_produce"/"story_voiceover.py").read_text(encoding="utf-8"): raise ValueError("history_runtime_not_installed")
+ # Owner-local controlled deployment is a supported alternative to the
+ # failed limited-identity Ops deployment; never trust a substring alone.
+ deployed=json.loads((root/".smv2-deployment.json").read_text(encoding="utf-8-sig"))
+ qualification=json.loads((root/"qualification_runtime"/"source-manifest.json").read_text(encoding="utf-8-sig"))
+ expected="92fa8572be890b9fdfacb98694319b38f448bad7"
+ if not (deployed.get("schema_version")==1 and deployed.get("service")=="pipeline-runner" and deployed.get("deployed_commit")==expected and qualification.get("source_commit")==expected):raise ValueError("deployment_manifest_gate")
+ raw=(root/"studio_produce"/"story_voiceover.py").read_bytes().replace(b"\r\n",b"\n")
+ blob=hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
+ if blob!="5ebfb7e4982286d999c26aa7a10e8da470e983b2":raise ValueError("revision_source_gate")
+ public=json.loads(get("https://pipeline.chicagoshining.com/health"))
+ if not (public.get("ok") and public.get("version")==h.get("version") and public.get("studio_write_source")=="supabase" and public.get("supabase_pipeline_writes") is True):raise ValueError("public_health_gate")
  return w
 cohort=[
  ("miami","recDIt6Tb4w2sLRJb","recOjzuUGYCrM6Zxn","spj-50ff0bb9dd14",11524,11525,"a1e88940d53b2cea5b66f2f9147899339ee110538fb852fd1af9bf5555051e54","78923b84-738f-4920-aaa6-3f804f72254e","070dc51f7e702313c7c8f3f1fcfd217bde650dc646cb19b5c7410e28eeedf90a"),
