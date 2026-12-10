@@ -657,7 +657,7 @@ function Get-VerifiedRemotionListener {
     if ([int]$Config.Port -ne 3333 -or $Config.StartFile -ne 'render-server.js') {
         throw 'remotion stop scope invalid'
     }
-    $owners = @(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+    $owners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq 3333 } | Select-Object -ExpandProperty OwningProcess -Unique)
     if ($owners.Count -eq 0) { return $null }
     if ($owners.Count -ne 1) { throw 'multiple remotion listener owners; stop deferred' }
     $listenerPid = [int]$owners[0]
@@ -668,12 +668,11 @@ function Get-VerifiedRemotionListener {
     $node = (Get-Command node.exe -ErrorAction Stop).Source
     $runtime = Join-Path $PipelineRoot $Config.RuntimePath
     $expectedScript = Join-Path $runtime 'render-server.js'
-    $scriptArg = '(?i)(^|[\\/\s"])render-server\.js([\s"]|$)'
-    $relativeArg = '(?i)(^|\s)"?render-server\.js"?($|\s)'
+    $nodeArg = '(?:"' + [regex]::Escape($node) + '"|' + [regex]::Escape($node) + '|node(?:\.exe)?)'
+    $scriptArg = '(?:"' + [regex]::Escape($expectedScript) + '"|' + [regex]::Escape($expectedScript) + '|"render-server\.js"|render-server\.js)'
+    $commandPattern = '^\s*' + $nodeArg + '\s+' + $scriptArg + '\s*$'
     $cmd = [string]$proc.CommandLine
-    if ($proc.Name -ne 'node.exe' -or $proc.ExecutablePath -ne $node -or
-        $cmd -notmatch $scriptArg -or
-        ($cmd.IndexOf($expectedScript,[StringComparison]::OrdinalIgnoreCase) -lt 0 -and $cmd -notmatch $relativeArg)) {
+    if ($proc.Name -ne 'node.exe' -or $proc.ExecutablePath -ne $node -or $cmd -notmatch $commandPattern) {
         throw 'remotion listener runtime identity unverified; stop deferred'
     }
     $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwner -ErrorAction Stop
@@ -703,7 +702,16 @@ function Stop-LocalService {
         $terminated = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID',"$listenerPid",'/F') -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
         Write-Host ("REMOTION2846_STOP_RESULT=pid:{0},session:{1},exit:{2}" -f $listenerPid,$proc.SessionId,$terminated.ExitCode)
         if ($terminated.ExitCode -ne 0) { throw 'remotion exact listener termination failed; stop deferred' }
-        $listeners = @()
+        $deadline = (Get-Date).AddSeconds(20)
+        do {
+            $remaining = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq 3333 })
+            if ($remaining.Count -eq 0) { return }
+            if (@($remaining | Where-Object { $_.OwningProcess -ne $listenerPid }).Count -ne 0) {
+                throw 'remotion listener replaced during stop; deployment deferred'
+            }
+            Start-Sleep -Milliseconds 500
+        } while ((Get-Date) -lt $deadline)
+        throw "Port $port is still listening after stop attempt."
     }
     if ($Service -eq 'pipeline-runner') {
         # Windows venv launchers can spawn a separate Python listener.
