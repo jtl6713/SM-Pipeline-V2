@@ -1521,7 +1521,8 @@ export default {
           // authoritative live health version below is the new release.
           // Previous release: 0.10.996-produce-fair-recovery.
           // Previous release: 0.10.1224-fb-story-rts-cdn-arm-975a
-          version: "0.10.1225-concurrent-dispatch-4403",
+          // Previous release: 0.10.1225-tt-handoff-manual-975a
+          version: "0.10.1226-concurrent-dispatch-4403",
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
           scoped_mix_4324_enabled: scopedMixEnabled(env),
