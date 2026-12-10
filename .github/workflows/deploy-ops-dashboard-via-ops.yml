@@ -35,7 +35,7 @@ jobs:
             echo '::warning::Ops Dashboard deploy skipped because no OPS_DASHBOARD_TOKEN, DASHBOARD_TOKEN, or OPS_TOKEN repository secret is configured.'
             exit 0
           fi
-          selected='
+          selected=''
           for candidate in "${OPS_TOKEN_A:-}" "${OPS_TOKEN_B:-}" "${OPS_TOKEN_C:-}"; do
             if [[ -z "$candidate" ]]; then continue; fi
             code=$(curl -sS --max-time 20 -o /tmp/catalog.json -w '%{http_code}' \
