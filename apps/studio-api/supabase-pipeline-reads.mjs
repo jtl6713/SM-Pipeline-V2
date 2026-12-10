@@ -6902,24 +6902,34 @@ export async function resolveOutputProfileForSupabaseSync(env, record) {
   return { profileUuid: null, contentUuidByAirtableId, profileAirtableId: null };
 }
 
-// #4403/#4273: an attached selected-photo render with no review/approval
-// or publication evidence is still production work, not a publisher retry.
-// A stale legacy-shaped PATCH must not rearm it while R5 owns finalization.
-export function selectedPhotoPreapprovalPublishConflict(current, patch) {
+// #4403/#4273: an attached selected-photo render is not a publisher retry
+// before Factory approval, including after R5 transitions it to Ready for Review.
+// Preserve the existing authenticated approval handler's explicit, complete
+// transition packet; this compatibility check does not authorize an approval.
+export function selectedPhotoPreapprovalPublishConflict(current, patch, fields = {}) {
   if (patch?.publish_status !== "Ready to Publish" && patch?.publish_retry_eligible !== true) return false;
   const bag = current?.error_messages || {};
   const claim = bag.Studio_Selected_Photo_Render_Claim;
-  return current?.render_status === "Rendering"
-    && current?.output_status === "In Production"
+  const rendering = current?.render_status === "Rendering" && current?.output_status === "In Production";
+  const reviewReady = current?.render_status === "Rendered" && current?.output_status === "Ready for Review";
+  const preapproval = (rendering || reviewReady)
     && claim?.state === "attached" && Boolean(current.remotion_job_id)
     && claim.job_id === current.remotion_job_id
     && ["", "pending review", "review sent"].includes(String(current.review_status || "").trim().toLowerCase())
     && !current.production_approved_at && !current.published_at
     && !current.platform_post_url && !bag.Platform_Post_ID && !bag.Platform_Media_ID
     && !current.scheduled_post_date && !current.studio_scheduled_at && !current.youtube_scheduled_publish_at
-    && !current.final_file_url && !current.studio_preview_url && !current.publish_asset_url
+    && !current.publish_asset_url
     && current.auto_publish_enabled !== true
     && !bag.SM_Factory_Supabase_Approval_Receipt && !bag.Review_Decision_At;
+  if (!preapproval) return false;
+  const explicitApprovalTransition = reviewReady
+    && Boolean(current.final_file_url && current.studio_preview_url)
+    && patch.review_status === "Approved" && patch.output_status === "Approved for Publishing"
+    && typeof patch.auto_publish_enabled === "boolean"
+    && Number.isFinite(Date.parse(String(fields.Review_Decision_At || "")))
+    && Number.isFinite(Date.parse(String(patch.scheduled_post_date || patch.studio_scheduled_at || patch.youtube_scheduled_publish_at || "")));
+  return !explicitApprovalTransition;
 }
 
 export async function syncAirtableOutputRowToSupabase(env, record, options = {}) {
@@ -6975,7 +6985,7 @@ export async function syncAirtableOutputRowToSupabase(env, record, options = {})
     if (!Array.isArray(current) || current.length !== 1) {
       throw new Error("Publish rearm canonical readback unavailable");
     }
-    if (selectedPhotoPreapprovalPublishConflict(current[0], body)) {
+    if (selectedPhotoPreapprovalPublishConflict(current[0], body, record.fields)) {
       console.warn("selected_photo_preapproval_publish_mutation_rejected", record.id);
       throw new Error("Selected-photo render requires finalization and review before publishing rearm");
     }
