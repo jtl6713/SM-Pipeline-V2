@@ -75,7 +75,21 @@ jobs:
               cat /tmp/dual4403_preflight-safe.json
               exit 0
             fi
-            [[ "$state" != failed ]] || { echo 'dual4403_preflight_observation_failed'; exit 1; }
+            if [[ "$state" == failed ]]; then
+              jq -r '.job.log // ""' /tmp/status.json | grep -E '^dual4403_preflight_error=(identity|authorization|governor|capacity)
+            sleep 3
+          done
+          echo 'dual4403_preflight_observation_timeout'
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dual4403_preflight-artifact-observation
+          path: /tmp/dual4403_preflight-safe.json
+          retention-days: 7
+ || true
+              echo 'dual4403_preflight_observation_failed'
+              exit 1
+            fi
             sleep 3
           done
           echo 'dual4403_preflight_observation_timeout'

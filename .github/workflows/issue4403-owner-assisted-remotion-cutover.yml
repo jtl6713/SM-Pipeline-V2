@@ -14,6 +14,11 @@ on:
         required: true
         type: boolean
         default: false
+      adaptive_two:
+        description: 'Activate renderer ceiling two only, with existing 0/1/2 resource gate; separate Runner/Worker qualification required'
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -57,4 +62,15 @@ jobs:
         run: |
           git fetch --no-tags origin main
           git diff --exit-code "$GITHUB_SHA" FETCH_HEAD -- services/remotion-renderer deploy/local-services/Deploy-SMService.ps1 repair/scripts/issue2846-remotion-retry-cutover.py repair/scripts/issue2846-remotion-retry-cutover.ps1 repair/scripts/issue2846-remotion-terminal-handoff.py deploy/local-services/Confirm-RemotionOwnerAssistedStop.ps1 deploy/local-services/Start-ChicagoShiningHidden.ps1 .github/workflows/issue4403-owner-assisted-remotion-cutover.yml
-      - run: python3 repair/scripts/issue2846-remotion-retry-cutover.py --owner-assisted-stop
+      - name: Require unchanged installed renderer for adaptive same-source release
+        if: inputs.adaptive_two == true
+        run: git diff --exit-code 107ad3bae4af918f1269f2888d2233cb25f1da63 "$GITHUB_SHA" -- services/remotion-renderer
+      - name: Protected owner-assisted release
+        env:
+          ADAPTIVE_TWO: ${{ inputs.adaptive_two }}
+        run: |
+          if [[ "$ADAPTIVE_TWO" == true ]]; then
+            python3 repair/scripts/issue2846-remotion-retry-cutover.py --owner-assisted-stop --adaptive-two
+          else
+            python3 repair/scripts/issue2846-remotion-retry-cutover.py --owner-assisted-stop
+          fi
