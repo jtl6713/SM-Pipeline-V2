@@ -41,10 +41,9 @@ def remove_rule(cfg):
  out["ingress"]=rows[1:]
  return out
 def main(owner_assisted_stop=False, adaptive_two=False):
- if adaptive_two and not owner_assisted_stop:raise RuntimeError('adaptive_two_owner_assisted_required')
  prior=NEW if adaptive_two else LEGACY
  expected_cap=2 if adaptive_two else 1
- if owner_assisted_stop and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
+ if (owner_assisted_stop or adaptive_two) and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
   raise RuntimeError("owner_assisted_dispatch_required")
  sha=os.environ["GITHUB_SHA"]
  if not re.fullmatch("[a-f0-9]{40}",sha):raise RuntimeError("commit_unverified")

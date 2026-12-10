@@ -599,7 +599,7 @@ function Enter-Smv1DeploymentMaintenance([string]$Root) {
 
 function Assert-RemotionDeploymentDrain {
     if (-not $RemotionControlledBootstrap) { throw 'Remotion deployment requires controlled admission and consumer checks' }
-    if ($RemotionAdaptiveTwoTrial -and (-not $RemotionOwnerAssistedStop -or -not $RemotionTerminalHandoffScript -or $RollbackLatest -or $RemotionInitialCredentialBootstrap)) { throw 'adaptive trial requires exact owner-assisted protected handoff' }
+    if ($RemotionAdaptiveTwoTrial -and (-not $RemotionTerminalHandoffScript -or $RollbackLatest -or $RemotionInitialCredentialBootstrap)) { throw 'adaptive trial requires exact protected handoff' }
     # The orchestrator has already fenced the exact public render path;
     # recheck after potentially lengthy backup, just before stop.
     $gateCode=$null
@@ -638,6 +638,10 @@ function Assert-RemotionDeploymentDrain {
         if (($n -isnot [int] -and $n -isnot [long]) -or $n -ne 0) { throw 'legacy renderer not idle' }
     }
     if ($RemotionAdaptiveTwoTrial -and -not $allowedCurrent) { throw 'exact current inactive renderer required' }
+    if($RemotionAdaptiveTwoTrial){
+        $priorManifest=Get-Content -LiteralPath (Join-Path (Join-Path $PipelineRoot $Config.RuntimePath) '.smv2-deployment.json') -Raw|ConvertFrom-Json
+        if($priorManifest.deployed_commit -cne '107ad3bae4af918f1269f2888d2233cb25f1da63'){throw 'adaptive prior manifest unverified'}
+    }
     if ($RemotionTerminalHandoffScript) {
         if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or (-not $allowedCurrent -and $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1')) -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
         $rendererRoot=Join-Path $PipelineRoot 'Services\Remotion_Renderer'
@@ -687,6 +691,7 @@ function Get-VerifiedRemotionListener {
     if ($null -eq $owner -or $owner.ReturnValue -ne 0) {
         throw 'remotion listener owner inaccessible; stop deferred'
     }
+    if($RemotionAdaptiveTwoTrial -and ($proc.SessionId -ne [System.Diagnostics.Process]::GetCurrentProcess().SessionId -or ($owner.Domain+'\'+$owner.User) -ine [Security.Principal.WindowsIdentity]::GetCurrent().Name)){throw 'adaptive same-session owner unverified; stop deferred'}
     return $proc
 }
 

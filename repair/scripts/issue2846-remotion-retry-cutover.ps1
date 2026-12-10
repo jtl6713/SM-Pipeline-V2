@@ -1,6 +1,5 @@
 param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[switch]$OwnerAssistedStop,[switch]$AdaptiveTwoTrial)
 $ErrorActionPreference='Stop'
-if($AdaptiveTwoTrial -and -not $OwnerAssistedStop){throw 'adaptive_two_owner_assisted_required'}
 $priorVersion=if($AdaptiveTwoTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
 $priorCommit=if($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
 $expectedCap=if($AdaptiveTwoTrial){2}else{1}
@@ -74,6 +73,7 @@ try{
       Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_runtime_unverified'
       throw 'remotion_listener_runtime_unverified'
     }
+    if($AdaptiveTwoTrial -and ($listener.SessionId -ne [System.Diagnostics.Process]::GetCurrentProcess().SessionId -or ($listenerOwner.Domain+'\'+$listenerOwner.User) -ine [Security.Principal.WindowsIdentity]::GetCurrent().Name)){throw 'dual_same_session_owner_unverified'}
     Write-Output 'REMOTION2846_STOP_PREFLIGHT_PASS'
   }
   $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
