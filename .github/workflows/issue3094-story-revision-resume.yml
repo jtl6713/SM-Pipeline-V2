@@ -5,10 +5,12 @@ on:
     paths:
       - '.github/workflows/issue3094-story-revision-resume.yml'
       - '.github/scripts/issue3094-story-revision-resume.ps1'
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/issue3094-story-revision-resume.yml'
+  workflow_dispatch:
+    inputs:
+      deployment_commit:
+        description: Exact approved main commit installed on the Windows Runner
+        required: true
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -42,12 +44,25 @@ jobs:
               compile(source, f"read_only_probe_{i}", "exec")
           PY
   readback:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify selected deployed revision is reviewed main ancestry and has the exact narration policy
+        shell: bash
+        env:
+          APPROVED_DEPLOY_COMMIT: ${{ inputs.deployment_commit }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_DEPLOY_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor ca8ab4930003d1f439cc1a762ecc23aaf80644c3 "$APPROVED_DEPLOY_COMMIT"
+          git merge-base --is-ancestor "$APPROVED_DEPLOY_COMMIT" "$GITHUB_SHA"
+          test "$(git rev-parse "$APPROVED_DEPLOY_COMMIT:services/pipeline-runner/studio_produce/story_voiceover.py")" = 4e7e22c8a311043c8069bb9251af118652597b7f
       # The protected Windows probe independently checks the exact deployed
       # commit in both manifests, exact source Git blob, and local/public
       # health. This also accepts a reviewed owner-local guarded deployment
@@ -58,6 +73,7 @@ jobs:
           OPS_TOKEN_A: ${{ secrets.OPS_DASHBOARD_TOKEN }}
           OPS_TOKEN_B: ${{ secrets.DASHBOARD_TOKEN }}
           OPS_TOKEN_C: ${{ secrets.OPS_TOKEN }}
+          APPROVED_DEPLOY_COMMIT: ${{ inputs.deployment_commit }}
         run: |
           set -euo pipefail
           BASE=https://ops.chicagoshining.com
@@ -75,9 +91,12 @@ jobs:
           source=Path('.github/scripts/issue3094-story-revision-resume.ps1')
           sha=os.environ['GITHUB_SHA']
           assert re.fullmatch(r'[0-9a-f]{40}',sha)
+          deploy=os.environ['APPROVED_DEPLOY_COMMIT']
+          assert re.fullmatch(r'[0-9a-f]{40}',deploy)
           expected=hashlib.sha256(source.read_bytes()).hexdigest()
           url=f'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{source.as_posix()}'
           command=("$ErrorActionPreference='Stop';"
+            f"$env:STORY_RESUME_APPROVED_COMMIT='{deploy}';"
             "$tmp=Join-Path $env:TEMP ('issue3094-paid-story-'+[guid]::NewGuid().ToString('N')+'.ps1');"
             f"Invoke-WebRequest -Uri '{url}' -OutFile $tmp -UseBasicParsing -TimeoutSec 55;"
             f"if((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{expected}'){{throw 'audit_source_hash_mismatch'}};"

@@ -13,7 +13,7 @@ $env:STORY_RESUME_RUNNER=Read-Setting 'PIPELINE_RUNNER_SHARED_SECRET'
 $env:STORY_RESUME_DB=Read-Setting 'STUDIO_GOVERNOR_DB_PATH'
 $env:STORY_RESUME_ROOT=Split-Path -Parent $envPath
 $code=@'
-import os,json,hashlib,urllib.request,urllib.parse,urllib.error,sqlite3
+import os,json,hashlib,re,urllib.request,urllib.parse,urllib.error,sqlite3
 from pathlib import Path
 class NoRedirect(urllib.request.HTTPRedirectHandler):
  def redirect_request(self,*a,**k): return None
@@ -52,11 +52,12 @@ def work():
  # failed limited-identity Ops deployment; never trust a substring alone.
  deployed=json.loads((root/".smv2-deployment.json").read_text(encoding="utf-8-sig"))
  qualification=json.loads((root/"qualification_runtime"/"source-manifest.json").read_text(encoding="utf-8-sig"))
- expected="92fa8572be890b9fdfacb98694319b38f448bad7"
+ expected=os.environ.get("STORY_RESUME_APPROVED_COMMIT","")
+ if not re.fullmatch(r"[a-f0-9]{40}",expected):raise ValueError("approved_commit_gate")
  if not (deployed.get("schema_version")==1 and deployed.get("service")=="pipeline-runner" and deployed.get("deployed_commit")==expected and qualification.get("source_commit")==expected):raise ValueError("deployment_manifest_gate")
  raw=(root/"studio_produce"/"story_voiceover.py").read_bytes().replace(b"\r\n",b"\n")
  blob=hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
- if blob!="5ebfb7e4982286d999c26aa7a10e8da470e983b2":raise ValueError("revision_source_gate")
+ if blob!="4e7e22c8a311043c8069bb9251af118652597b7f":raise ValueError("revision_source_gate")
  public=json.loads(get("https://pipeline.chicagoshining.com/health"))
  if not (public.get("ok") and public.get("version")==h.get("version") and public.get("studio_write_source")=="supabase" and public.get("supabase_pipeline_writes") is True):raise ValueError("public_health_gate")
  return w
