@@ -103,9 +103,12 @@ jobs:
             $p=Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
             $parent=Get-CimInstance Win32_Process -Filter "ProcessId=$($p.ParentProcessId)" -ErrorAction SilentlyContinue
             $cmd=[string]$p.CommandLine
+            $owner=Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction SilentlyContinue
+            $sameOwner=($owner.ReturnValue -eq 0 -and ([string]$owner.Domain+'\'+[string]$owner.User) -ieq [Security.Principal.WindowsIdentity]::GetCurrent().Name)
+            $metadataReadable=([bool]($p.ExecutablePath -and $p.CommandLine -and $p.CreationDate))
             $parentCmd=[string]$parent.CommandLine
             $exe=(Get-Command node.exe -ErrorAction SilentlyContinue).Source
-            @{pid=[int]$id;node=($p.Name -eq 'node.exe');nodePathMatches=([bool]($exe -and $p.ExecutablePath -eq $exe));scriptArg=($cmd -match '(?i)(^|[\\/\s"])render-server\.js([\s"]|$)');absoluteScript=($cmd.IndexOf((Join-Path $root 'render-server.js'),[StringComparison]::OrdinalIgnoreCase) -ge 0);parentShell=($parent.Name -in @('cmd.exe','powershell.exe','pwsh.exe'));parentStartupHelper=($parentCmd -match '_startup_helpers');parentRendererArg=($parentCmd -match 'render-server\.js');parentOps=($parentCmd -match 'ops-dashboard');parentPredates=([bool]($parent -and $parent.CreationDate -le $p.CreationDate))}
+            @{pid=[int]$id;node=($p.Name -eq 'node.exe');commandLinePresent=([bool]$cmd);executablePresent=([bool]$p.ExecutablePath);creationDatePresent=([bool]$p.CreationDate);metadataReadable=$metadataReadable;ownerQueryStatus=$owner.ReturnValue;sameOwner=$sameOwner;sessionId=$p.SessionId;opsSessionId=(Get-Process -Id $PID).SessionId;nodePathMatches=([bool]($exe -and $p.ExecutablePath -eq $exe));scriptArg=($cmd -match '(?i)(^|[\\/\s"])render-server\.js([\s"]|$)');absoluteScript=($cmd.IndexOf((Join-Path $root 'render-server.js'),[StringComparison]::OrdinalIgnoreCase) -ge 0);parentShell=($parent.Name -in @('cmd.exe','powershell.exe','pwsh.exe'));parentStartupHelper=($parentCmd -match '_startup_helpers');parentRendererArg=($parentCmd -match 'render-server\.js');parentOps=($parentCmd -match 'ops-dashboard');parentPredates=([bool]($parent -and $parent.CreationDate -le $p.CreationDate))}
           })
           Start-Sleep -Seconds 2
           $next=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
