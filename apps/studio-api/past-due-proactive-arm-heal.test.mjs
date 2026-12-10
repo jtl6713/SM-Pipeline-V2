@@ -14,6 +14,7 @@ import {
   pastDueIgStoryContainerPollArmCandidate,
   pastDueFbStoryMediaIdPublishedCandidate,
   pastDueFbStoryCdnPreviewArmCandidate,
+  pastDueFbStoryReadyToScheduleCdnArmCandidate,
   pastDueFbPhotoImageOutputSelectedCandidate,
   pastDueYoutubeVideoIdStageCatchupCandidate,
   pastDueAssetHoldRebookCandidate,
@@ -278,6 +279,48 @@ test("FB Story blank Publish_Asset_URL arms CDN preview for FB-STORY-GRAPH", () 
     ...r,
     publish_asset_url: URL,
   }, NOW), false);
+});
+
+test("FB Story Ready to Schedule with CDN arms auto_publish for FB-STORY-GRAPH", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Story",
+    publish_status: "Ready to Schedule",
+    publish_asset_url: URL,
+    studio_preview_url: URL,
+    fb_publish_status: "Ready for Assets",
+    auto_publish_enabled: false,
+  });
+  assert.equal(pastDueFbStoryReadyToScheduleCdnArmCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_FB_STORY_READY_TO_SCHEDULE_CDN_ARM");
+  assert.equal(patch.body.publish_status, "Ready to Publish");
+  assert.equal(patch.body.auto_publish_enabled, true);
+  assert.equal(patch.body.fb_publish_status, "Ready for Assets");
+  assert.equal(patch.body.publish_asset_url, URL);
+  assert.equal(pastDueFbStoryReadyToScheduleCdnArmCandidate({
+    ...r,
+    publish_status: "Ready to Publish",
+  }, NOW), false);
+});
+
+test("FB Photo source_location_mismatch rebooks +24h", () => {
+  const r = row({
+    platform: "Facebook",
+    platform_output_type: "Facebook Photo Set",
+    studio_output_type: "Multi-Image Post",
+    publish_status: "Ready to Publish",
+    fb_publish_status: "Ready for Assets",
+    scheduled_post_date: "2026-12-08T01:00:00.000Z",
+    error_messages: {
+      Publish_Error_Stage: "source_location_mismatch",
+      Publish_Error_Message: "FB0 source_location_mismatch",
+    },
+  });
+  assert.equal(pastDueAssetHoldRebookCandidate(r, NOW), true);
+  const patch = pastDueProactiveArmPatch(r, NOW);
+  assert.equal(patch.key, "PAST_DUE_ASSET_HOLD_REBOOK");
+  assert.match(String(patch.body.scheduled_post_date || ""), /^2026-12-09T/);
 });
 
 test("FB Photo Set missing Image_Output_Selected arms FB0", () => {

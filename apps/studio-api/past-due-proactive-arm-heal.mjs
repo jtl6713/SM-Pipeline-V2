@@ -27,12 +27,15 @@
  *     → stamp Published (verify-or-stamp; 5750/7584).
  * 13) fb_story_cdn_preview_arm — FB Story past due with CDN studio_preview_url but
  *     blank/non-CDN Publish_Asset_URL → copy preview so FB-STORY-GRAPH admits (11463).
- * 14) fb_photo_image_output_selected — FB Photo Set Ready for Assets missing typed
+ * 14) fb_story_ready_to_schedule_cdn_arm — FB Story past due still Ready to Schedule
+ *     with CDN on publish or preview and no Graph media id → Ready to Publish +
+ *     auto_publish + Ready for Assets so FB-STORY-GRAPH can dispatch (10386).
+ * 15) fb_photo_image_output_selected — FB Photo Set Ready for Assets missing typed
  *     Image_Output_Selected → set true so FB0 admits (10931).
- * 15) youtube_video_id_stage_catchup — YT Short with YouTube_Video_ID but stage still
+ * 16) youtube_video_id_stage_catchup — YT Short with YouTube_Video_ID but stage still
  *     YT0/YT1 → advance to YT2 so YTS2/YTS3 can finalize (4947/7591).
- * 16) asset_hold_rebook — TikTok Needs Asset Repair / 9:16 or blank FB Story media →
- *     rebook +24h (7878 / 11507).
+ * 17) asset_hold_rebook — TikTok Needs Asset Repair / 9:16, blank FB Story media, or
+ *     FB Photo source_location_mismatch → rebook +24h (7878 / 11507 / 10929).
  *
  * Never calls Graph / Make. Never invents media.
  */
@@ -251,6 +254,24 @@ export function pastDueFbStoryCdnPreviewArmCandidate(row, nowMs = Date.now()) {
   return /^(Ready to Publish|Ready to Schedule|Publishing)$/i.test(status);
 }
 
+/**
+ * FB Story already has CDN on publish or preview but is still Ready to Schedule.
+ * Generic ready_to_schedule arm does not set auto_publish / FB Ready for Assets,
+ * so Graph never dispatches (10386 overnight).
+ */
+export function pastDueFbStoryReadyToScheduleCdnArmCandidate(row, nowMs = Date.now()) {
+  if (!pastDueApprovedBase(row, nowMs)) return false;
+  if (row.platform !== "Facebook") return false;
+  if (!/Story/i.test(String(row.platform_output_type || row.format || ""))) return false;
+  if (String(row.publish_status || "").trim() !== "Ready to Schedule") return false;
+  const bag = bagOf(row);
+  if (/^[0-9]{6,}$/.test(String(bag.Platform_Media_ID || "").trim())) return false;
+  const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+  const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
+  return /^https:\/\/media\.chicagoshining\.com\//i.test(pub)
+    || /^https:\/\/media\.chicagoshining\.com\//i.test(preview);
+}
+
 /** FB Photo Set past due missing Image_Output_Selected blocks FB0. */
 export function pastDueFbPhotoImageOutputSelectedCandidate(row, nowMs = Date.now()) {
   if (!pastDueApprovedBase(row, nowMs)) return false;
@@ -284,7 +305,12 @@ export function pastDueAssetHoldRebookCandidate(row, nowMs = Date.now()) {
   const draft = String(row.tiktok_draft_status || bag.TikTok_Draft_Status || "").trim();
   const stage = String(bag.Publish_Error_Stage || row.publish_error_stage || "").trim();
   if (row.platform === "TikTok" && /Needs Asset Repair/i.test(draft)) return true;
-  if (/TIKTOK_9X16|ASSET_DURATION|FB_STORY_NO_MEDIA/i.test(stage)) return true;
+  if (/TIKTOK_9X16|ASSET_DURATION|FB_STORY_NO_MEDIA|source_location_mismatch/i.test(stage)) return true;
+  if (row.platform === "Facebook"
+    && /Photo Set|Multi-Image/i.test(`${row.platform_output_type || ""} ${row.studio_output_type || ""}`)
+    && /source_location_mismatch/i.test(String(bag.Publish_Error_Message || row.publish_error_message || ""))) {
+    return true;
+  }
   if (row.platform === "Facebook"
     && /Story/i.test(String(row.platform_output_type || row.format || ""))
     && !String(bag.Platform_Media_ID || "").trim()
@@ -330,6 +356,39 @@ export function pastDueProactiveArmPatch(row, nowMs = Date.now()) {
         updated_at: new Date(nowMs).toISOString(),
       },
       key: "PAST_DUE_TIKTOK_EMAIL_HANDOFF_PUBLISHED",
+    };
+  }
+  // Before generic Ready to Schedule arm — FB Story needs auto_publish + Ready for Assets.
+  if (pastDueFbStoryReadyToScheduleCdnArmCandidate(row, nowMs)) {
+    const pub = String(row.publish_asset_url || bag.Publish_Asset_URL || "").trim();
+    const preview = String(row.studio_preview_url || bag.Studio_Preview_URL || "").trim();
+    const cdn = /^https:\/\/media\.chicagoshining\.com\//i.test(pub) ? pub : preview;
+    const nextBag = {
+      ...bag,
+      Publish_Asset_URL: cdn,
+      Studio_Preview_URL: bag.Studio_Preview_URL || preview || cdn,
+      FB_Publish_Status: "Ready for Assets",
+      Publish_Error_Stage: "",
+      Publish_Error_Message: "",
+      Studio_Publish_Dispatch_Note: "past-due-arm: FB Story Ready to Schedule + CDN → Ready to Publish for FB-STORY-GRAPH",
+      [PAST_DUE_PROACTIVE_ARM_RECEIPT]: {
+        at: new Date(nowMs).toISOString(),
+        arm: "fb_story_ready_to_schedule_cdn_arm",
+        output_number: row.output_number ?? null,
+        airtable_record_id: row.airtable_record_id,
+      },
+    };
+    return {
+      body: {
+        publish_asset_url: cdn,
+        publish_status: "Ready to Publish",
+        publish_retry_eligible: true,
+        auto_publish_enabled: true,
+        fb_publish_status: "Ready for Assets",
+        error_messages: nextBag,
+        updated_at: new Date(nowMs).toISOString(),
+      },
+      key: "PAST_DUE_FB_STORY_READY_TO_SCHEDULE_CDN_ARM",
     };
   }
   if (pastDueReadyToScheduleArmCandidate(row, nowMs)) {
