@@ -63,3 +63,17 @@ $p=ProcessFixture;$p.ProcessId=5678;Expect-IdentityBlocked $p 'PID mismatch'
 $p=ProcessFixture;$p.SessionId=1;Expect-IdentityBlocked $p 'session mismatch'
 $p=ProcessFixture;$p.Name='other.exe';Expect-IdentityBlocked $p 'process name'
 Write-Output 'REMOTION4403_OWNER_PROCESS_IDENTITY_TESTS=13_PASS'
+
+# Pure launch setting checks, no runtime/process mutation in CI.
+$deploymentPath=Join-Path $PSScriptRoot 'Deploy-SMService.ps1'
+$t=$null;$e=$null
+$deployAst=[System.Management.Automation.Language.Parser]::ParseFile($deploymentPath,[ref]$t,[ref]$e)
+if($e.Count){throw 'deploy helper parse failed'}
+$launchFn=$deployAst.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-AdaptiveTwoLaunchEnv'},$true)
+if(-not $launchFn){throw 'adaptive launch settings missing'}
+. ([scriptblock]::Create($launchFn.Extent.Text))
+$enabled=Get-AdaptiveTwoLaunchEnv $true
+$rollback=Get-AdaptiveTwoLaunchEnv $false
+if($enabled.Count -ne 2 -or $enabled.REMOTION_MAX_CONCURRENT -ne '2' -or $enabled.REMOTION_RESOURCE_CAPACITY_TRIAL -ne '1'){throw 'adaptive trial settings invalid'}
+if($rollback.Count -ne 2 -or $rollback.REMOTION_MAX_CONCURRENT -ne '1' -or $rollback.REMOTION_RESOURCE_CAPACITY_TRIAL -ne '0'){throw 'adaptive rollback settings invalid'}
+Write-Output 'REMOTION4403_ADAPTIVE_LAUNCH_ROLLBACK_TESTS=2_PASS'

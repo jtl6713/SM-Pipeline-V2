@@ -22,6 +22,7 @@
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$script:RemotionAdaptiveTwoLaunch=$false
 $FrameworkVersion = '1.0.2-keep-dirty-checkout'
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
@@ -872,6 +873,11 @@ function Stop-LocalService {
     throw "Port $port is still listening after stop attempt."
 }
 
+# Explicit, process-scoped trial settings. Independent restarts keep safe defaults.
+function Get-AdaptiveTwoLaunchEnv([bool]$activate){
+    if($activate){return @{REMOTION_MAX_CONCURRENT='2';REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
+    return @{REMOTION_MAX_CONCURRENT='1';REMOTION_RESOURCE_CAPACITY_TRIAL='0'}
+}
 function Start-LocalService {
     param(
         [string]$ServiceName,
@@ -884,7 +890,21 @@ function Start-LocalService {
         throw "Missing hidden launcher: $hidden"
     }
     Write-Host "Starting $($Config.DisplayName) hidden (no extra console window)." -ForegroundColor Yellow
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hidden -Service $ServiceName
+    if($RemotionAdaptiveTwoTrial -and $ServiceName -eq 'remotion-renderer'){
+        $trialEnv=Get-AdaptiveTwoLaunchEnv $script:RemotionAdaptiveTwoLaunch
+        $savedTrialEnv=@{}
+        try{
+            foreach($key in $trialEnv.Keys){
+                $savedTrialEnv[$key]=[Environment]::GetEnvironmentVariable($key,'Process')
+                [Environment]::SetEnvironmentVariable($key,$trialEnv[$key],'Process')
+            }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hidden -Service $ServiceName
+        }finally{
+            foreach($key in $savedTrialEnv.Keys){[Environment]::SetEnvironmentVariable($key,$savedTrialEnv[$key],'Process')}
+        }
+    }else{
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $hidden -Service $ServiceName
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Hidden start failed for $($Config.DisplayName), exit code $LASTEXITCODE."
     }
@@ -1352,6 +1372,7 @@ try {
         Install-Dependencies -Config $Config -RuntimeRoot $RuntimeRoot -ForceInstall:$dependenciesChanged
 
         Write-Step '7/8  Restart only selected service and verify local/public health'
+        $script:RemotionAdaptiveTwoLaunch=[bool]$RemotionAdaptiveTwoTrial
         Start-LocalService -ServiceName $Service -Config $Config -RuntimeRoot $RuntimeRoot
         $Stopped = $false
         # Remotion cold-starts (bundle + Chromium) regularly exceed 90s on this box.
@@ -1372,7 +1393,15 @@ try {
 
         if ($Service -eq 'remotion-renderer' -and $RemotionTerminalHandoffScript) {
             $handoffRunner=Join-Path $PipelineRoot 'Services\pipeline-runner\service'
-            & python $RemotionTerminalHandoffScript readback --renderer $RuntimeRoot --runner $handoffRunner
+            $handoffArgs=@('readback','--renderer',$RuntimeRoot,'--runner',$handoffRunner)
+            if($RemotionAdaptiveTwoTrial){
+                $handoffArgs+='--current-release'
+                foreach($url in @('http://127.0.0.1:3333/health','https://render.chicagoshining.com/health')){
+                    $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
+                    if($h.ok -ne $true -or $h.version -ne '2026-12-09-4403-concurrent-memory-v1' -or $h.remotionMaxConcurrent -ne 2 -or $h.remotionExecutionCapacity.enabled -ne $true -or $h.admissionFence.admissionClosed -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0){throw 'adaptive two first boot unverified'}
+                }
+            }
+            & python $RemotionTerminalHandoffScript @handoffArgs
             if ($LASTEXITCODE -ne 0) { throw 'new runtime terminal status handoff not verified' }
         }
 
@@ -1417,6 +1446,7 @@ try {
         Write-Host "DEPLOYMENT FAILED: $($deploymentFailure.Exception.Message)" -ForegroundColor Red
 
         if ($Modified -or $Stopped) {
+            $script:RemotionAdaptiveTwoLaunch=$false
             Write-Host 'Automatic rollback starting...' -ForegroundColor Yellow
             try {
                 Stop-LocalService -Config $Config
@@ -1428,6 +1458,12 @@ try {
                 Start-LocalService -ServiceName $Service -Config $Config -RuntimeRoot $RuntimeRoot
                 $rollbackHealthSeconds = if ($Service -eq 'remotion-renderer') { 240 } else { 90 }
                 Wait-ServiceHealth -Config $Config -Seconds $rollbackHealthSeconds
+                if($RemotionAdaptiveTwoTrial){
+                    foreach($url in @('http://127.0.0.1:3333/health','https://render.chicagoshining.com/health')){
+                        $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
+                        if($h.ok -ne $true -or $h.remotionMaxConcurrent -ne 1 -or $h.remotionExecutionCapacity.enabled -ne $false){throw 'adaptive rollback cap one unverified'}
+                    }
+                }
 
                 Write-DeploymentHistory -Record @{
                     action = 'automatic_rollback'
