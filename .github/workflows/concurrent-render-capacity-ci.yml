@@ -5,6 +5,7 @@ on:
       - 'services/remotion-renderer/render-capacity-observer*'
       - 'services/remotion-renderer/render-execution-capacity*'
       - 'services/remotion-renderer/render-server.js'
+      - 'services/remotion-renderer/first-frame-verify.js'
       - 'services/remotion-renderer/selected-photo-terminal-journal.js'
       - 'services/remotion-renderer/selected-photo-terminal-proof.js'
       - 'services/pipeline-runner/render/selected_photo_harvest.py'

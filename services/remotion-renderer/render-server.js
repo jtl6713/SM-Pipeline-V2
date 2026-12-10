@@ -542,6 +542,7 @@ function probeMediaDurationSeconds(filePath, job) {
         const args = [
             '-v',
             'error',
+            ...(RESOURCE_CAPACITY_TRIAL?['-threads','1']:[]),
             '-show_entries',
             'format=duration',
             '-of',
@@ -1560,7 +1561,7 @@ function runRemotionRenderAttempt({ jobId, compositionId, filename, propsFilePat
                                 if (!coverPath) throw new Error('Cover path missing after MP4 encoding.');
                                 const videoPath = path.join(OUT_DIR, filename);
                                 const previewPath = path.join(OUT_DIR, filename.replace(/\.mp4$/i, '') + '-opening.jpg');
-                                job.firstFrameVerification = await verifyFirstFrame({videoPath, coverPath, previewPath});
+                                job.firstFrameVerification = await verifyFirstFrame({videoPath, coverPath, previewPath,bounded:RESOURCE_CAPACITY_TRIAL});
                                 job.firstFramePreviewUrl = job.renderUrl.replace(/\.mp4$/i, '-opening.jpg');
                                 appendLog(job, 'YouTube first encoded frame verified against the intended Studio cover.');
                             }
@@ -1815,7 +1816,7 @@ app.post('/render', renderRateLimiter, parseJson, async (req, res) => {
 
     // Existing claim replays above return without consuming a new slot.
     // This is synchronous and precedes durable renderer receipt creation.
-    const executionReservation=executionCapacity.reserve(jobId);
+    const executionReservation=executionCapacity.reserve(jobId,{keyed:claim!==undefined});
     if(!executionReservation.ok)return res.status(503).set('Retry-After','30').json({accepted:false,error:'render_capacity_deferred'});
     releaseExecution=executionReservation.release;
     job.frameWorkers=executionReservation.frameWorkers;

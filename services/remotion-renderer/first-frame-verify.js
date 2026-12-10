@@ -49,34 +49,38 @@ function pixelError(a, b) {
   return sum / a.length;
 }
 
-async function sampleVideo(file, seconds) {
-  const args = ['-hide_banner', '-loglevel', 'error'];
+function mediaThreads(bounded, filters=false) {
+  return bounded?['-threads','1',...(filters?['-filter_threads','1']:[])]:[];
+}
+
+async function sampleVideo(file, seconds, bounded=false) {
+  const args = ['-hide_banner', '-loglevel', 'error', ...mediaThreads(bounded,true)];
   if (seconds > 0) args.push('-ss', String(seconds));
   args.push('-i', file, '-vf', `scale=${SAMPLE_DIM}:${SAMPLE_DIM}:flags=lanczos,format=rgb24`,
-    '-frames:v', '1', '-f', 'rawvideo', 'pipe:1');
+    '-frames:v', '1', ...mediaThreads(bounded), '-f', 'rawvideo', 'pipe:1');
   return execute(FFMPEG, args);
 }
 
-async function sampleCover(file, width, height) {
+async function sampleCover(file, width, height, bounded=false) {
   return execute(FFMPEG, [
-    '-hide_banner', '-loglevel', 'error', '-i', file,
+    '-hide_banner', '-loglevel', 'error', ...mediaThreads(bounded,true), '-i', file,
     '-vf', `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${height},scale=${SAMPLE_DIM}:${SAMPLE_DIM}:flags=lanczos,format=rgb24`,
-    '-frames:v', '1', '-f', 'rawvideo', 'pipe:1',
+    '-frames:v', '1', ...mediaThreads(bounded), '-f', 'rawvideo', 'pipe:1',
   ]);
 }
 
-async function verifyFirstFrame({videoPath, coverPath, previewPath, threshold = 24}) {
+async function verifyFirstFrame({videoPath, coverPath, previewPath, threshold = 24,bounded=false}) {
   if (!fs.existsSync(videoPath) || !fs.existsSync(coverPath)) {
     throw new Error('Missing completed MP4 or Studio cover for first-frame verification.');
   }
   const dimensions = JSON.parse((await execute(FFPROBE, [
-    '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
+    '-v', 'error', ...mediaThreads(bounded), '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
     '-of', 'json', videoPath,
   ])).toString('utf8'));
   const {width, height} = dimensions.streams?.[0] || {};
   if (!width || !height) throw new Error('Finished MP4 has no readable video dimensions.');
   const coverDimensions = JSON.parse((await execute(FFPROBE, [
-    '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
+    '-v', 'error', ...mediaThreads(bounded), '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
     '-of', 'json', coverPath,
   ])).toString('utf8'));
   const coverWidth = Number(coverDimensions.streams?.[0]?.width);
@@ -86,12 +90,12 @@ async function verifyFirstFrame({videoPath, coverPath, previewPath, threshold = 
   if (aspectError > 0.05) {
     throw new Error(`YouTube cover aspect mismatch: cover ${coverWidth}x${coverHeight}, MP4 ${width}x${height}.`);
   }
-  const reference = await sampleCover(coverPath, width, height);
+  const reference = await sampleCover(coverPath, width, height,bounded);
   if (averageRgb(reference) < 5) throw new Error('Intended cover is nearly blank/black.');
 
   const errors = [];
   for (const seconds of [0, 0.25, 0.5]) {
-    const frame = await sampleVideo(videoPath, seconds);
+    const frame = await sampleVideo(videoPath, seconds,bounded);
     if (averageRgb(frame) < 5) throw new Error(`MP4 frame at ${seconds}s is blank/black.`);
     const mae = pixelError(reference, frame);
     errors.push({seconds, mae: Number(mae.toFixed(2))});
@@ -99,11 +103,11 @@ async function verifyFirstFrame({videoPath, coverPath, previewPath, threshold = 
       throw new Error(`YouTube cover differs from encoded MP4 at ${seconds}s (MAE ${mae.toFixed(2)} > ${threshold}).`);
     }
   }
-  const endHold = await sampleVideo(videoPath, 0.75);
+  const endHold = await sampleVideo(videoPath, 0.75,bounded);
   if (averageRgb(endHold) < 5) throw new Error('MP4 opening transition has a blank/black frame at 0.75s.');
-  await execute(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-i', videoPath,
-    '-frames:v', '1', '-q:v', '2', previewPath], 2 * 1024 * 1024);
+  await execute(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...mediaThreads(bounded,true), '-i', videoPath,
+    '-frames:v', '1', ...mediaThreads(bounded), '-q:v', '2', previewPath], 2 * 1024 * 1024);
   return {passed: true, samples: errors, width, height, previewPath};
 }
 
-module.exports = {verifyFirstFrame, averageRgb, pixelError};
+module.exports = {verifyFirstFrame, averageRgb, pixelError, mediaThreads};

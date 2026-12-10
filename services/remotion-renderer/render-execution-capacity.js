@@ -9,15 +9,20 @@ function createRenderExecutionCapacity({enabled, configuredCap, observe}) {
         const recommendation = metrics?.recommendation;
         const valid = cap > 0 && Number.isSafeInteger(recommendation?.available)
             && recommendation.available >= 0 && recommendation.occupied === reserved.size;
-        const available = valid ? Math.min(Math.max(0,cap-reserved.size),recommendation.available) : 0;
+        const exclusive = [...reserved.values()].some(x=>x.exclusive);
+        const available = valid && !exclusive ? Math.min(Math.max(0,cap-reserved.size),recommendation.available) : 0;
         return {version:1, enabled:enabled === true, configured:cap,
-            reserved:reserved.size, available,
-            reason:valid ? recommendation.reason : 'capacity_unverified'};
+            reserved:reserved.size, available, exclusive,
+            reason:exclusive?'legacy_exclusive_execution':valid ? recommendation.reason : 'capacity_unverified'};
     }
-    function reserve(jobId) {
+    function reserve(jobId, {keyed=false}={}) {
         if (enabled !== true) return {ok:true, release:()=>{}, frameWorkers:null};
         if (typeof jobId !== 'string' || !jobId || reserved.has(jobId)) return {ok:false,reason:'duplicate_execution'};
         const status=snapshot();
+        // An unkeyed legacy or isolated Review launch cannot consume one of
+        // several concurrent slots. It runs alone, including preparation,
+        // until a separately verified durable protocol replaces that route.
+        if (!keyed && reserved.size>0) return {ok:false,reason:'legacy_exclusive_execution'};
         if (status.available < 1) return {ok:false,reason:status.reason};
         const metrics=observe({configuredCap:cap,occupied:reserved.size});
         // Divide against the full configured ceiling, not currently idle slots.
@@ -25,7 +30,7 @@ function createRenderExecutionCapacity({enabled, configuredCap, observe}) {
         const cpus=metrics?.sample?.logicalCpu;
         if (!Number.isSafeInteger(cpus)||cpus<2) return {ok:false,reason:'capacity_unverified'};
         const frameWorkers=Math.max(1,Math.min(4,Math.floor((cpus-1)/cap)));
-        const owner=Symbol(jobId);
+        const owner={token:Symbol(jobId),exclusive:!keyed};
         reserved.set(jobId,owner);
         return {ok:true,frameWorkers,release:()=>{
             if(reserved.get(jobId)===owner)reserved.delete(jobId);
