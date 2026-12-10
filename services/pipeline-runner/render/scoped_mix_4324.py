@@ -78,6 +78,34 @@ def _mix_payload(payload, receipt):
     return payload
 
 
+def selected_story_source_matches(row, receipt):
+    """Canonical source snapshot is produced only by the atomic acceptance RPC."""
+    snapshot = receipt.get("source_snapshot")
+    if snapshot is None:
+        return not (row.get("error_messages") or {}).get(KEY, {}).get("source_identity")
+    live = (row.get("error_messages") or {}).get(KEY) or {}
+    identity = snapshot.get("identity") if isinstance(snapshot, dict) else None
+    props = snapshot.get("props") if isinstance(snapshot, dict) else None
+    return (isinstance(identity, dict) and isinstance(props, dict)
+            and row.get("studio_output_type") == "Story"
+            and live.get("source_identity") == identity
+            and live.get("previous_claim_id") == snapshot.get("prior_claim_id")
+            and (row.get("selected_assets") or {}).get("selected_photo_render_identity") == identity
+            and props.get("selected_photo_render_identity") == identity
+            and not (row.get("error_messages") or {}).get("Studio_Selected_Photo_Render_Claim"))
+
+
+def _selected_story_payload(row, receipt):
+    if not selected_story_source_matches(row, receipt):
+        raise RuntimeError("Scoped Story source identity changed")
+    # Copy the exact old source/timing/narration package, not the old admission
+    # claim or shared group. The new revision owns its own provider job.
+    source = dict(receipt["source_snapshot"]["props"])
+    source.pop("studio_selected_photo_admission_v1", None)
+    source["filename"] = row["output_filename"]
+    return _mix_payload(source, receipt)
+
+
 def launch_scoped_mix(client, remotion, output, payload=None, *, rest_output=_output, rest_receipt=_receipt, commit=_cas):
     """Create or recover only this exact UUID/payload. Never unkeyed POST."""
     record_id = output["id"]
@@ -93,14 +121,18 @@ def launch_scoped_mix(client, remotion, output, payload=None, *, rest_output=_ou
                 or receipt.get("state") not in ("accepted", "claimed")
                 or row.get("render_status") != "Ready for Render" or row.get("remotion_job_id")
                 or row.get("do_not_publish") is not True or row.get("publish_hold_source") != "factory-scoped-mix-4324"
-                or row.get("publish_status") != "Not Ready" or row.get("auto_publish_enabled") is True):
+                or row.get("publish_status") != "Not Ready" or row.get("auto_publish_enabled") is True
+                or not selected_story_source_matches(row, receipt)):
             return result
         if not remotion.selected_photo_admission_ready():
             return {**result, "reason": "scoped_mix_keyed_renderer_unavailable"}
         if receipt["state"] == "accepted":
-            if not isinstance(payload, dict) or payload.get("filename") != row.get("output_filename"):
-                return result
-            body = _mix_payload(payload, receipt)
+            if receipt.get("source_snapshot") is not None:
+                body = _selected_story_payload(row, receipt)
+            else:
+                if not isinstance(payload, dict) or payload.get("filename") != row.get("output_filename"):
+                    return result
+                body = _mix_payload(payload, receipt)
             commit(client, revision, row, "claim", body)
             receipt = rest_receipt(client, revision)
             row = rest_output(client, record_id)
@@ -109,6 +141,8 @@ def launch_scoped_mix(client, remotion, output, payload=None, *, rest_output=_ou
         else:
             body = receipt.get("payload")
         if not isinstance(body, dict) or body.get("filename") != row.get("output_filename"):
+            return result
+        if receipt.get("source_snapshot") is not None and body != _selected_story_payload(row, receipt):
             return result
         # The local renderer verifies claim+canonical payload, including across
         # process restart. No newly allocated claim on transport failure.
@@ -138,6 +172,9 @@ def attached_binding(client, output, job_id, status_url, *, rest_output=_output,
             or row.get("remotion_job_id") != job_id or receipt.get("status_url") != status_url
             or bag.get("Remotion_Status_URL") != status_url
             or row.get("remotion_props") != receipt.get("payload")
+            or not selected_story_source_matches(row, receipt)
+            or (receipt.get("source_snapshot") is not None
+                and receipt.get("payload") != _selected_story_payload(row, receipt))
             or row.get("do_not_publish") is not True
             or row.get("publish_hold_source") != "factory-scoped-mix-4324"
             or row.get("publish_status") != "Not Ready" or row.get("auto_publish_enabled") is True):
