@@ -101,3 +101,55 @@ test("an accepted atomic receipt without current job evidence is an actionable r
  await h.api.refresh(true);assert.equal(h.rows()[0].status,"needs_attention");
  assert.match(h.rows()[0].detail,/job marker is missing/);
 });
+
+
+const creativeSource=readFileSync(new URL("./assets/app-item4-1008.js",import.meta.url),"utf8");
+function remixHarness({reject=false,refreshFails=false,wrongReceipt=false}={}){
+ const start=creativeSource.indexOf("  async function reviewActiveCreative(");
+ const end=creativeSource.indexOf("  // Same Home definition",start);
+ const calls=[],stored=new Map(),messages=[],button={dataset:{},textContent:""};
+ const outputId="rec11111111111111",nonce="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+ let saved=0;
+ const context={activeCreativeOutputId:outputId,creativeFeatures:{scoped_mix_4324:true,visual_timeline_v1:true},
+  creativeHandoffStatus:null,crypto:{randomUUID:()=>nonce},
+  $:id=>id==="creativeRequestChanges"?button:{value:""},
+  creativeWatchOnly:()=>true,
+  collectCreativeAudioMix:()=>({normal_volume:.3,ducked_volume:.1,voiceover_volume:1,ducking_enabled:true,duck_fade_frames:6}),
+  collectCreativePayload:()=>{throw Error("Remix must not collect visual fields")},
+  collectCreativeSchedulePayload:()=>{throw Error("Remix must not submit scheduling")},
+  saveActiveCreative:()=>{throw Error("Remix must not save the whole creative")},
+  phase6Message:(m,t)=>messages.push([m,t]),setCreativeBusy:b=>button.dataset.busy=String(b),
+  phase6MarkSaved:()=>saved++,localStorage:{getItem:k=>stored.get(k)||null,setItem:(k,v)=>stored.set(k,v),removeItem:k=>stored.delete(k)},
+  api:async(path,options)=>{calls.push({path,body:options?.body?JSON.parse(options.body):null});
+   if(path.endsWith("/review")){
+    if(reject)throw Object.assign(Error("Selected output rejected"),{status:409});
+    return {accepted:true,revision_id:wrongReceipt?"wrong":nonce,output_record_id:outputId};
+   }
+   if(refreshFails)throw Error("Refresh failed");
+   return {handoff:null};
+  },populateCreativeEditor:()=>{},renderCreativeChangeProgress:()=>{},phase6HandoffNeedsContinuation:()=>false,
+  loadOutputs:async()=>{}};
+ vm.runInNewContext(creativeSource.slice(start,end),context);
+ return {run:()=>context.reviewActiveCreative("apply_audio_mix_single"),calls,stored,messages,saved:()=>saved};
+}
+test("Remix alone submits only audio with exact output and durable nonce",async()=>{
+ const h=remixHarness();await h.run();
+ assert.equal(h.calls.length,2);
+ assert.equal(h.calls[0].body.action,"apply_audio_mix_single");
+ assert.equal(h.calls[0].body.audio.normal_volume,.3);
+ assert.equal(h.calls[0].body.audio.voiceover_volume,1);
+ assert.deepEqual(Object.keys(h.calls[0].body).sort(),["action","audio","revision_id"]);
+ assert.equal(h.saved(),1);assert.equal(h.stored.size,0);
+});
+test("confirmed remix remains saved even when subsequent refresh fails",async()=>{
+ const h=remixHarness({refreshFails:true});await h.run();
+ assert.equal(h.saved(),1);assert.equal(h.stored.size,0);
+ assert.match(h.messages.at(-1)[0],/Your mix was saved/);
+});
+test("rejected or mismatched remix retains draft and never falsely marks saved",async()=>{
+ for(const opts of [{reject:true},{wrongReceipt:true}]){
+  const h=remixHarness(opts);await h.run();
+  assert.equal(h.saved(),0);assert.equal(h.stored.size,1);
+  assert.match(h.messages.at(-1)[0],/Remix not confirmed/);
+ }
+});
