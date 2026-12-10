@@ -4,7 +4,7 @@ import {resolveWorkingContentProfile as scopedAuthorizeProfile} from "./worker-f
 import {airtableShapedOutputFromSupabase as scopedShape} from "./supabase-pipeline-reads.mjs";
 import { runPublishedReservationRecovery } from "./published-reservation-recovery.mjs";
 import { productionModeReleaseEnv } from "./production-mode-capture.mjs";
-import { concurrentRenderReleaseEnv, concurrentRenderTrial } from "./render-refill.mjs";
+import { concurrentRenderReleaseEnv, concurrentRenderTrial, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { scanCandidateMediaWatches, shouldRunCandidateMediaWatchCron } from "./idea-candidate-media.mjs";
 import { runSelectedVoPending } from "./selected-voiceover-pending.mjs";
 import { supabaseRest as selectedVoPendingRest, airtableShapedIdeaFromSupabase as selectedVoPendingShape } from "./supabase-pipeline-reads.mjs";
@@ -1522,7 +1522,9 @@ export default {
           // Previous release: 0.10.996-produce-fair-recovery.
           // Previous release: 0.10.1224-fb-story-rts-cdn-arm-975a
           // Previous release: 0.10.1225-tt-handoff-manual-975a
-          version: "0.10.1226-concurrent-dispatch-4403",
+          // Previous release: 0.10.1226-concurrent-dispatch-4403
+          version: "0.10.1227-adaptive-three-4403",
+          studio_concurrent_render_max: CONCURRENT_RENDER_MAX,
           studio_concurrent_render_trial: concurrentRenderTrial(env),
           studio_concurrent_render_claim_protocol: 1,
           scoped_mix_4324_enabled: scopedMixEnabled(env),

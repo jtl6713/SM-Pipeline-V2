@@ -24,6 +24,18 @@ export async function readConcurrentRunnerReady(fetcher=fetch) {
     return r.ok && concurrentRunnerReady(await r.json());
   } catch { return false; }
 }
+// The physical renderer is authoritative for its separately approved ceiling.
+export const CONCURRENT_RENDER_MAX = 3;
+export function concurrentRendererSlots(h) {
+  const c=h?.remotionExecutionCapacity;
+  if(h?.ok!==true || h.admissionFence?.admissionClosed!==false ||
+     c?.version!==1 || c.enabled!==true || ![2,CONCURRENT_RENDER_MAX].includes(c.configured) ||
+     h.remotionMaxConcurrent!==c.configured || !Number.isSafeInteger(c.reserved) ||
+     c.reserved<0 || c.reserved>c.configured || !Number.isSafeInteger(c.available) ||
+     c.available<0 || c.available>c.configured-c.reserved ||
+     (c.exclusive!==false && !(c.exclusive===true && c.available===0))) return null;
+  return c.available;
+}
 export function concurrentRenderTrial(env) {
   return env?.STUDIO_CONCURRENT_RENDER_TRIAL === "true";
 }

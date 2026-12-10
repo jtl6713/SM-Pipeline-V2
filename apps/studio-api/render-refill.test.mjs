@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {withRenderRefill,fillRenderSlots,concurrentRenderReleaseEnv,concurrentRenderTrial,concurrentRunnerReady,readConcurrentRunnerReady} from "./render-refill.mjs";
+import {withRenderRefill,fillRenderSlots,concurrentRenderReleaseEnv,concurrentRenderTrial,concurrentRunnerReady,readConcurrentRunnerReady,concurrentRendererSlots,CONCURRENT_RENDER_MAX} from "./render-refill.mjs";
 test("production-only source release preserves explicit opt-out and other targets",()=>{
  const prod={SUPABASE_URL:"https://vkwvscgisqsbuwagdvtb.supabase.co"};
  assert.equal(concurrentRenderTrial(concurrentRenderReleaseEnv(prod)),true);
@@ -63,4 +63,19 @@ test("stale owner cannot release or launch under a successor lease",async()=>{
  await ready;release();assert.equal((await a).reason,"render_refill_unverified");
  assert.equal((await withRenderRefill(b,async()=>{}, {owner:"c",now:()=>clock})).reason,"render_refill_coalesced");
  end();await other;
+});
+
+test("adaptive release honors only verified cap two or three and zero through three available",()=>{
+ const health=(cap,reserved,available)=>({ok:true,remotionMaxConcurrent:cap,admissionFence:{admissionClosed:false},remotionExecutionCapacity:{version:1,enabled:true,configured:cap,reserved,available,exclusive:false}});
+ assert.equal(CONCURRENT_RENDER_MAX,3);
+ for(const cap of [2,3]) for(let n=0;n<=cap;n++) assert.equal(concurrentRendererSlots(health(cap,0,n)),n);
+ assert.equal(concurrentRendererSlots(health(3,2,1)),1);
+ for(const cap of [1,4])assert.equal(concurrentRendererSlots(health(cap,0,cap)),null);
+ assert.equal(concurrentRendererSlots(health(3,2,2)),null);
+ assert.equal(concurrentRendererSlots(health(3,4,0)),null);
+ assert.equal(concurrentRendererSlots({...health(3,0,3),remotionMaxConcurrent:2}),null);
+ assert.equal(concurrentRendererSlots({...health(3,0,3),admissionFence:{}}),null);
+ assert.equal(concurrentRendererSlots({...health(3,0,3),admissionFence:{admissionClosed:true}}),null);
+ const h=health(3,1,0);h.remotionExecutionCapacity.exclusive=true;assert.equal(concurrentRendererSlots(h),0);
+ h.remotionExecutionCapacity.available=1;assert.equal(concurrentRendererSlots(h),null);
 });

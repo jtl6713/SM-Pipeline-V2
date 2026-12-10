@@ -2268,3 +2268,5 @@ Same release: verified parent request status, sanitized persisted job step/progr
 2026-12-10 CT — Worker 0.10.1225-tt-handoff-manual-975a: past-due emailed TikTok handoffs park Manual Publish Required + Draft Delivered; never premature Published (blocks Studio URL entry). Home excludes via email receipt.
 
 2026-12-10 CT — #4403 coordinated dual dispatch activation: owner-verified renderer cutover 48546576200; require exact protected Runner deploy and live claim protocol/dual-cap health before Worker activation. Existing binding values preserved, no cap3 or publication changes.
+
+2026-12-10 CT — #4403 adaptive three dispatch compatibility: preserve live cap two until protected separate renderer activation; require fresh Runner claim/authority and renderer capacity health at admission. Maximum three, no publication or binding changes.
