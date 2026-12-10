@@ -12,6 +12,7 @@
     [switch]$RemotionControlledBootstrap,
     [switch]$RemotionOwnerAssistedStop,
     [switch]$RemotionAdaptiveTwoTrial,
+    [switch]$RemotionAdaptiveThreeTrial,
     [switch]$RemotionInitialCredentialBootstrap,
     [string]$RemotionTerminalHandoffScript = '',
 
@@ -23,6 +24,14 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $script:RemotionAdaptiveTwoLaunch=$false
+if($RemotionAdaptiveThreeTrial){
+    if($RemotionAdaptiveTwoTrial -or $RemotionOwnerAssistedStop -or $Service -ne 'remotion-renderer'){throw 'adaptive three requires exclusive verified Ops stop mode'}
+    $RemotionAdaptiveTwoTrial=$true
+}
+$adaptivePriorCap=if($RemotionAdaptiveThreeTrial){2}else{1}
+$adaptivePriorEnabled=[bool]$RemotionAdaptiveThreeTrial
+$adaptiveNextCap=if($RemotionAdaptiveThreeTrial){3}else{2}
+$adaptivePriorCommit=if($RemotionAdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}else{'107ad3bae4af918f1269f2888d2233cb25f1da63'}
 $FrameworkVersion = '1.0.2-keep-dirty-checkout'
 
 if ([string]::IsNullOrWhiteSpace($RepoRoot)) {
@@ -607,7 +616,7 @@ function Assert-RemotionDeploymentDrain {
     catch { if ($_.Exception.Response) { $gateCode=[int]$_.Exception.Response.StatusCode } }
     if ($gateCode -ne 503) { throw 'public renderer admission fence not verified' }
     $h=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
-    $allowedCurrent=($RemotionAdaptiveTwoTrial -and $h.version -ceq '2026-12-09-4403-concurrent-memory-v1' -and $h.remotionMaxConcurrent -eq 1 -and $h.remotionExecutionCapacity.enabled -eq $false)
+    $allowedCurrent=($RemotionAdaptiveTwoTrial -and $h.version -ceq '2026-12-09-4403-concurrent-memory-v1' -and $h.remotionMaxConcurrent -eq $adaptivePriorCap -and $h.remotionExecutionCapacity.enabled -eq $adaptivePriorEnabled)
     if ($h.ok -ne $true -or (-not $allowedCurrent -and $h.version -notin @('2026-10-28-3129-visual-integrity-guard','2026-11-30-3498-render-artifact-fence-v1','2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1')) -or $null -eq $h.remotionJobs) { throw 'unexpected renderer runtime' }
     if ($RemotionInitialCredentialBootstrap) {
         # One-time compatibility path for the exact previously controlled
@@ -640,7 +649,16 @@ function Assert-RemotionDeploymentDrain {
     if ($RemotionAdaptiveTwoTrial -and -not $allowedCurrent) { throw 'exact current inactive renderer required' }
     if($RemotionAdaptiveTwoTrial){
         $priorManifest=Get-Content -LiteralPath (Join-Path (Join-Path $PipelineRoot $Config.RuntimePath) '.smv2-deployment.json') -Raw|ConvertFrom-Json
-        if($priorManifest.deployed_commit -cne '107ad3bae4af918f1269f2888d2233cb25f1da63'){throw 'adaptive prior manifest unverified'}
+        if($priorManifest.deployed_commit -cne $adaptivePriorCommit){throw 'adaptive prior manifest unverified'}
+        if($RemotionAdaptiveThreeTrial){
+            $cred=Get-Content -LiteralPath (Join-Path $PipelineRoot 'Services\pipeline-runner\service\.env.remotion-housekeeping') -Raw|ConvertFrom-Json
+            if($cred.version -ne 1 -or $cred.admission -cnotmatch '\A[a-f0-9]{64}\z'){throw 'adaptive three credential identity unverified'}
+            $capacity=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/internal/render-capacity' -Headers @{Authorization=('Bearer '+$cred.admission)} -TimeoutSec 10
+            $sample=$capacity.sample
+            if($capacity.ok -ne $true -or $null -eq $sample -or $null -eq $sample.sampledAtUtc -or $null -eq $sample.cpuBusy -or $null -eq $sample.freeMemory -or $null -eq $sample.freeDisk -or $capacity.memory.cooldownActive -ne $false){throw 'adaptive three telemetry unverified'}
+            $age=([DateTimeOffset]::UtcNow-([DateTimeOffset]$sample.sampledAtUtc).ToUniversalTime()).TotalSeconds
+            if($age -lt 0 -or $age -gt 15 -or $sample.logicalCpu -lt 6 -or $sample.cpuBusy -lt 0 -or $sample.cpuBusy -ge 0.8 -or $sample.freeMemory -lt 10GB -or $sample.freeDisk -lt 35GB -or @(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'" -ErrorAction Stop).Count -ne 0){throw 'adaptive three resource floor unverified'}
+        }
     }
     if ($RemotionTerminalHandoffScript) {
         if ($RollbackLatest -or $RemotionInitialCredentialBootstrap -or (-not $allowedCurrent -and $h.version -notin @('2026-12-02-3498-private-housekeeping-v1','2026-12-04-2853-render-retry-v2','2026-12-06-4090-render-admission-v1','2026-12-06-4090-terminal-journal-v1','2026-12-06-4090-terminal-proof-v1','2026-12-06-4090-interrupted-recovery-v1')) -or -not (Test-Path -LiteralPath $RemotionTerminalHandoffScript -PathType Leaf)) { throw 'terminal handoff scope invalid' }
@@ -879,8 +897,9 @@ function Stop-LocalService {
 }
 
 # Explicit, process-scoped trial settings. Independent restarts keep safe defaults.
-function Get-AdaptiveTwoLaunchEnv([bool]$activate){
-    if($activate){return @{REMOTION_MAX_CONCURRENT='2';REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
+function Get-AdaptiveTwoLaunchEnv([bool]$activate,[ValidateSet(2,3)][int]$target=2){
+    if($activate){return @{REMOTION_MAX_CONCURRENT=[string]$target;REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
+    if($target -eq 3){return @{REMOTION_MAX_CONCURRENT='2';REMOTION_RESOURCE_CAPACITY_TRIAL='1'}}
     return @{REMOTION_MAX_CONCURRENT='1';REMOTION_RESOURCE_CAPACITY_TRIAL='0'}
 }
 function Start-LocalService {
@@ -896,7 +915,7 @@ function Start-LocalService {
     }
     Write-Host "Starting $($Config.DisplayName) hidden (no extra console window)." -ForegroundColor Yellow
     if($RemotionAdaptiveTwoTrial -and $ServiceName -eq 'remotion-renderer'){
-        $trialEnv=Get-AdaptiveTwoLaunchEnv $script:RemotionAdaptiveTwoLaunch
+        $trialEnv=Get-AdaptiveTwoLaunchEnv $script:RemotionAdaptiveTwoLaunch $adaptiveNextCap
         $savedTrialEnv=@{}
         try{
             foreach($key in $trialEnv.Keys){
@@ -1403,7 +1422,7 @@ try {
                 $handoffArgs+='--current-release'
                 foreach($url in @('http://127.0.0.1:3333/health','https://render.chicagoshining.com/health')){
                     $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
-                    if($h.ok -ne $true -or $h.version -ne '2026-12-09-4403-concurrent-memory-v1' -or $h.remotionMaxConcurrent -ne 2 -or $h.remotionExecutionCapacity.enabled -ne $true -or $h.admissionFence.admissionClosed -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0){throw 'adaptive two first boot unverified'}
+                    if($h.ok -ne $true -or $h.version -ne '2026-12-09-4403-concurrent-memory-v1' -or $h.remotionMaxConcurrent -ne $adaptiveNextCap -or $h.remotionExecutionCapacity.configured -ne $adaptiveNextCap -or $h.remotionExecutionCapacity.enabled -ne $true -or $h.admissionFence.admissionClosed -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0){throw 'adaptive two first boot unverified'}
                 }
             }
             & python $RemotionTerminalHandoffScript @handoffArgs
@@ -1466,7 +1485,7 @@ try {
                 if($RemotionAdaptiveTwoTrial){
                     foreach($url in @('http://127.0.0.1:3333/health','https://render.chicagoshining.com/health')){
                         $h=Invoke-RestMethod -Uri $url -TimeoutSec 15
-                        if($h.ok -ne $true -or $h.remotionMaxConcurrent -ne 1 -or $h.remotionExecutionCapacity.enabled -ne $false){throw 'adaptive rollback cap one unverified'}
+                        if($h.ok -ne $true -or $h.remotionMaxConcurrent -ne $adaptivePriorCap -or $h.remotionExecutionCapacity.configured -ne $adaptivePriorCap -or $h.remotionExecutionCapacity.enabled -ne $adaptivePriorEnabled){throw 'adaptive rollback capacity unverified'}
                     }
                 }
 

@@ -1,8 +1,14 @@
-param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[switch]$OwnerAssistedStop,[switch]$AdaptiveTwoTrial)
+param([string]$Commit,[string]$DeployScript,[string]$HandoffScript,[switch]$OwnerAssistedStop,[switch]$AdaptiveTwoTrial,[switch]$AdaptiveThreeTrial)
 $ErrorActionPreference='Stop'
+if($AdaptiveThreeTrial){if($AdaptiveTwoTrial -or $OwnerAssistedStop){throw 'dual_three_stop_mode_invalid'};$AdaptiveTwoTrial=$true}
+$priorCap=if($AdaptiveThreeTrial){2}else{1}
+$priorEnabled=[bool]$AdaptiveThreeTrial
+$floorCpu=if($AdaptiveThreeTrial){6}else{4}
+$floorRam=if($AdaptiveThreeTrial){10GB}else{8GB}
+$floorDisk=if($AdaptiveThreeTrial){35GB}else{30GB}
 $priorVersion=if($AdaptiveTwoTrial){'2026-12-09-4403-concurrent-memory-v1'}else{'2026-12-06-4090-interrupted-recovery-v1'}
-$priorCommit=if($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
-$expectedCap=if($AdaptiveTwoTrial){2}else{1}
+$priorCommit=if($AdaptiveThreeTrial){'92089794a6a2d6d9dfdf43a984c3e991e185ed59'}elseif($AdaptiveTwoTrial){'107ad3bae4af918f1269f2888d2233cb25f1da63'}else{'747fbfdec8b68a195004b82d6e59f251a88213c2'}
+$expectedCap=if($AdaptiveThreeTrial){3}elseif($AdaptiveTwoTrial){2}else{1}
 $handoffArgs=@();if($AdaptiveTwoTrial){$handoffArgs=@('--current-release')}
 $base='D:\Content Creation\ChicagoShining Pipeline'
 $root=Join-Path $base 'Services\pipeline-runner\service'
@@ -28,12 +34,12 @@ $priorOwnerEnv=[Environment]::GetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSI
 function Assert-AdaptiveHeadroom([bool]$Fenced){
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 10
   $m=Invoke-RestMethod -Uri "$local/internal/render-capacity" -Headers $rendererHeaders -TimeoutSec 10
-  if($h.ok -ne $true -or $h.version -cne $priorVersion -or $h.remotionMaxConcurrent -ne 1 -or $h.remotionExecutionCapacity.enabled -ne $false -or $h.admissionFence.admissionClosed -ne $Fenced -or $h.admissionFence.activeAcceptedOperations -ne 0 -or $h.remotionActiveRenders -ne 0 -or $h.remotionInFlightJobs -ne 0 -or $h.remotionPreparingJobs -ne 0 -or $h.remotionQueuedRenders -ne 0){throw 'dual_prior_idle_unverified'}
+  if($h.ok -ne $true -or $h.version -cne $priorVersion -or $h.remotionMaxConcurrent -ne $priorCap -or $h.remotionExecutionCapacity.configured -ne $priorCap -or $h.remotionExecutionCapacity.enabled -ne $priorEnabled -or $h.admissionFence.admissionClosed -ne $Fenced -or $h.admissionFence.activeAcceptedOperations -ne 0 -or $h.remotionActiveRenders -ne 0 -or $h.remotionInFlightJobs -ne 0 -or $h.remotionPreparingJobs -ne 0 -or $h.remotionQueuedRenders -ne 0){throw 'dual_prior_idle_unverified'}
   if($m.ok -ne $true -or $null -eq $m.sample -or $null -eq $m.sample.sampledAtUtc -or $null -eq $m.sample.cpuBusy -or $null -eq $m.sample.freeMemory -or $null -eq $m.sample.freeDisk -or $m.memory.cooldownActive -ne $false){throw 'dual_telemetry_unavailable'}
   $stamp=[DateTimeOffset]$m.sample.sampledAtUtc
   $age=([DateTimeOffset]::UtcNow-$stamp.ToUniversalTime()).TotalSeconds
   $media=@(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'")
-  if($age -lt 0 -or $age -gt 15 -or $m.sample.cpuBusy -lt 0 -or $m.sample.cpuBusy -ge 0.8 -or $m.sample.logicalCpu -lt 4 -or $m.sample.freeMemory -lt 8GB -or $m.sample.freeDisk -lt 30GB -or $media.Count -ne 0){throw 'dual_resource_floor_unverified'}
+  if($age -lt 0 -or $age -gt 15 -or $m.sample.cpuBusy -lt 0 -or $m.sample.cpuBusy -ge 0.8 -or $m.sample.logicalCpu -lt $floorCpu -or $m.sample.freeMemory -lt $floorRam -or $m.sample.freeDisk -lt $floorDisk -or $media.Count -ne 0){throw 'dual_resource_floor_unverified'}
   Write-Output ('REMOTION2846_DUAL_PREFLIGHT='+(@{fenced=$Fenced;free_memory_bytes=$m.sample.freeMemory;free_disk_bytes=$m.sample.freeDisk;cpu_busy=$m.sample.cpuBusy;logical_cpu=$m.sample.logicalCpu;sample_age_s=$age}|ConvertTo-Json -Compress))
 }
 function RendererGate($action){
@@ -118,7 +124,7 @@ try{
   Write-Output 'REMOTION2846_DRAIN_PASS=runner_and_renderer_idle_terminal_handoff_verified'
   # The new process starts with its local admission closed, before listen().
   [Environment]::SetEnvironmentVariable('REMOTION_BOOTSTRAP_ADMISSION_OWNER',$rendererOwner,'Process')
-  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionOwnerAssistedStop:$OwnerAssistedStop -RemotionAdaptiveTwoTrial:$AdaptiveTwoTrial
+  & $DeployScript -Service remotion-renderer -Commit $Commit -Yes -RemotionControlledBootstrap -RemotionTerminalHandoffScript $HandoffScript -RemotionOwnerAssistedStop:$OwnerAssistedStop -RemotionAdaptiveTwoTrial:($AdaptiveTwoTrial -and -not $AdaptiveThreeTrial) -RemotionAdaptiveThreeTrial:$AdaptiveThreeTrial
   if($LASTEXITCODE -and $LASTEXITCODE -ne 0){throw 'deploy_script_failed'}
   $h=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $p=Invoke-RestMethod -Uri 'https://render.chicagoshining.com/health' -TimeoutSec 15
@@ -127,7 +133,7 @@ try{
   }
   $rendererEntered=$true
   foreach($x in @($h,$p)){
-    if($x.remotionMaxConcurrent -ne $expectedCap -or $x.remotionExecutionCapacity.enabled -ne [bool]$AdaptiveTwoTrial -or $null -eq $x.remotionMemoryIncident){throw 'inactive_4403_capacity_unverified'}
+    if($x.remotionMaxConcurrent -ne $expectedCap -or $x.remotionExecutionCapacity.configured -ne $expectedCap -or $x.remotionExecutionCapacity.enabled -ne [bool]$AdaptiveTwoTrial -or $null -eq $x.remotionMemoryIncident){throw 'inactive_4403_capacity_unverified'}
   }
   & python $HandoffScript readback --renderer $rendererRoot --runner $root @handoffArgs
   if($LASTEXITCODE -ne 0){throw 'independent_terminal_handoff_readback_failed'}

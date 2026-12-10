@@ -2,7 +2,7 @@ import { readFactoryRevisionProgressReceipt } from "./factory-revision-atomic.mj
 import { secureProductionIdSuffix } from "./secure-production-id.mjs";
 import { windowsOutageProductionPaused, windowsOutageState } from "./windows-outage-control.mjs";
 import { supabaseCircuitOpen as renderRefillCircuitOpen } from "./supabase-pipeline-reads.mjs";
-import { concurrentRenderTrial, readConcurrentRunnerReady, withRenderRefill, fillRenderSlots } from "./render-refill.mjs";
+import { concurrentRenderTrial, readConcurrentRunnerReady, withRenderRefill, fillRenderSlots, concurrentRendererSlots, CONCURRENT_RENDER_MAX } from "./render-refill.mjs";
 import { commitSelectedPhotoManifest } from "./selected-photo-manifest-cas.mjs";
 import { commitSelectedPhotoAcceptance, selectedPhotoReadyNotes } from "./selected-photo-acceptance-cas.mjs";
 import { selectedPhotoReviewFanout, safeUnapprovedSeed, reviewSeedFields } from "./selected-photo-fanout-review.mjs";
@@ -1142,8 +1142,8 @@ export async function studioRemotionRenderBusy(env) {
       });
       if(response.ok){
         const h=await response.json();
-        const available=remotionExecutionSlots(h);
-        if(available!==null && h.remotionMaxConcurrent===2 && h.remotionExecutionCapacity?.configured===2)
+        const available=concurrentRendererSlots(h);
+        if(available!==null)
           return {busy:available===0,available,activeCount:h.remotionActiveRenders??null,source:"execution_capacity"};
       }
     }catch{}
@@ -1389,7 +1389,7 @@ export async function studioAdmitRenderQueue(env, options = {}) {
       assertOwned, capacity:async()=>{
         if(windowsOutageProductionPaused()||windowsOutageState().active||renderRefillCircuitOpen())return 0;
         return (await studioRemotionRenderBusy(env)).available??0;
-      }, admitOne, maxStarts:2,
+      }, admitOne, maxStarts:CONCURRENT_RENDER_MAX,
     }));
   }
   return admitOne(async()=>{});

@@ -137,6 +137,17 @@ jobs:
           done
           echo '4403 exact Runner deployment not verified; refusing Worker activation' >&2
           exit 1
+      - name: Gate adaptive three Worker compatibility release on verified prior runtime
+        if: github.event_name == 'push'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth=1 origin "$BEFORE_SHA"
+          if ! git diff "$BEFORE_SHA" HEAD -- deploy/cloudflare-worker-production.txt | grep -F '+2026-12-10 CT — #4403 adaptive three dispatch compatibility' >/dev/null; then exit 0; fi
+          curl -fsS --max-time 15 'https://pipeline.chicagoshining.com/health' | jq -e '.ok==true and .studio_concurrent_render_trial==true and .studio_concurrent_render_claim_protocol==1 and .studio_write_source=="supabase" and .studio_phase6_write_source=="supabase" and .studio_runner_output_read_source=="supabase" and .studio_runner_content_read_source=="supabase" and .supabase_pipeline_writes==true and .workload_governor_enabled==true and .recovery_read_only==false and .recovery_producer_only_enabled==false' >/dev/null
+          curl -fsS --max-time 15 'https://render.chicagoshining.com/health' | jq -e '.ok==true and .remotionMaxConcurrent==2 and .remotionExecutionCapacity.configured==2 and .remotionExecutionCapacity.enabled==true and .admissionFence.admissionClosed==false' >/dev/null
       - name: Fail closed unless active runner exposes shared Worker admission broker
         shell: bash
         run: |
