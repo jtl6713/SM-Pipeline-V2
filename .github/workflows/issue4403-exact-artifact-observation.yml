@@ -48,12 +48,23 @@ jobs:
           done
           [[ -n "$selected" ]] || { echo "exact4403_ops_auth_unavailable"; exit 1; }
           echo "exact4403_ops_auth_pass"
-          curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-status.json
-          jq -e '.ok==true and has("activeJobId") and .activeJobId==null' /tmp/ops-status.json >/dev/null || { echo 'exact4403_deferred_ops_busy'; exit 1; }
-          echo 'exact4403_ops_idle_pass'
           jq -Rs '{command:.,confirm:true}' .github/scripts/issue4403-exact-artifact-observation.ps1 >/tmp/exact4403.json
-          code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/exact4403.json || true)
-          [[ "$code" == 202 || "$code" == 200 ]] || { echo "exact4403_launch_http=$code"; exit 1; }
+          code=''
+          for attempt in $(seq 1 8); do
+            curl -fsS --max-time 15 -H "Authorization: Bearer $selected" "$BASE/api/status" -o /tmp/ops-status.json
+            jq -e '.ok==true and has("activeJobId")' /tmp/ops-status.json >/dev/null || { echo 'exact4403_ops_status_invalid'; exit 1; }
+            if ! jq -e '.activeJobId==null' /tmp/ops-status.json >/dev/null; then
+              echo "exact4403_ops_busy_attempt=$attempt"
+              sleep 5
+              continue
+            fi
+            code=$(curl -sS --max-time 20 -o /tmp/start.json -w '%{http_code}' -X POST "$BASE/api/shell" -H "Authorization: Bearer $selected" -H 'Content-Type: application/json' --data-binary @/tmp/exact4403.json || true)
+            if [[ "$code" == 202 || "$code" == 200 ]]; then break; fi
+            [[ "$code" == 409 ]] || { echo "exact4403_launch_http=$code"; exit 1; }
+            echo "exact4403_ops_contended_attempt=$attempt"
+            sleep 5
+          done
+          [[ "$code" == 202 || "$code" == 200 ]] || { echo 'exact4403_ops_busy_no_receipt'; exit 1; }
           job=$(jq -er '.job.id // .jobId' /tmp/start.json)
           echo "exact4403_ops_job_id=$job"
           for attempt in $(seq 1 30); do
