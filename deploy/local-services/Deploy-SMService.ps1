@@ -10,6 +10,7 @@
 
     [switch]$Yes,
     [switch]$RemotionControlledBootstrap,
+    [switch]$RemotionOwnerAssistedStop,
     [switch]$RemotionInitialCredentialBootstrap,
     [string]$RemotionTerminalHandoffScript = '',
 
@@ -682,6 +683,64 @@ function Get-VerifiedRemotionListener {
     return $proc
 }
 
+# #4403: one-time owner-assisted release. The Ops process remains non-elevated.
+# An explicitly consenting local operator stops only the proven listener.
+$script:RemotionOwnerStopConsumed = $false
+function Wait-RemotionOwnerAssistedStop {
+    param([hashtable]$Config)
+    if ($Service -ne 'remotion-renderer' -or -not $RemotionControlledBootstrap -or
+        $RollbackLatest -or $RemotionInitialCredentialBootstrap -or -not $RemotionTerminalHandoffScript -or
+        $Commit -cnotmatch '^[a-f0-9]{40}$' -or [int]$Config.Port -ne 3333) { throw 'owner assisted stop scope invalid' }
+    $root = Join-Path $PipelineRoot $Config.RuntimePath
+    $manifest = Get-Content -LiteralPath (Join-Path $root '.smv2-deployment.json') -Raw | ConvertFrom-Json
+    if ($manifest.deployed_commit -ne '747fbfdec8b68a195004b82d6e59f251a88213c2') { throw 'owner stop prior commit unverified' }
+    $ids = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -eq 3333} | Select-Object -ExpandProperty OwningProcess -Unique)
+    if ($ids.Count -ne 1) { throw 'owner stop incumbent unverified' }
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($ids[0])" -ErrorAction Stop
+    if (-not $proc -or $proc.Name -ne 'node.exe' -or $proc.SessionId -ne 0 -or -not $proc.CreationDate) { throw 'owner stop incumbent unverified' }
+    $h = Invoke-RestMethod -Uri 'http://127.0.0.1:3333/health' -TimeoutSec 10
+    if ($h.version -ne '2026-12-06-4090-interrupted-recovery-v1' -or $h.admissionFence.admissionClosed -ne $true -or
+        $h.admissionFence.admittedOperationsDrained -ne $true -or $h.admissionFence.activeAcceptedOperations -ne 0 -or
+        $h.admissionFence.remainingMs -lt 65000) { throw 'owner stop fence unverified' }
+    $dir = Get-Item -LiteralPath (Join-Path $root 'render-props') -ErrorAction Stop
+    if (-not $dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'owner stop archive directory unverified' }
+    $archive = Join-Path $dir.FullName 'terminal-status-handoff-4403.json'
+    $archiveItem = Get-Item -LiteralPath $archive -ErrorAction Stop
+    if ($archiveItem.PSIsContainer -or ($archiveItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'owner stop archive unverified' }
+    $seconds = [Math]::Min(120,[Math]::Floor(($h.admissionFence.remainingMs-40000)/1000))
+    $deadline = [DateTime]::UtcNow.AddSeconds($seconds)
+    $request = Join-Path $dir.FullName 'owner-assisted-stop-4403.json'
+    $payload = @{schema=1;commit=$Commit;pid=[int]$ids[0];created_utc=$proc.CreationDate.ToUniversalTime().ToString('o');
+        issued_utc=[DateTime]::UtcNow.ToString('o');expires_utc=$deadline.ToString('o');
+        archive_sha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()}
+    $raw = $payload | ConvertTo-Json -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($raw)
+    $file = [IO.File]::Open($request,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+    try { $file.Write($bytes,0,$bytes.Length); $file.Flush() } finally { $file.Dispose() }
+    Write-Host 'REMOTION2846_OWNER_STOP_READY'
+    try {
+        do {
+            $now = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object {$_.LocalPort -eq 3333} | Select-Object -ExpandProperty OwningProcess -Unique)
+            if ($now.Count -eq 0) {
+                $script:RemotionOwnerStopConsumed = $true
+                Write-Host 'REMOTION2846_OWNER_STOP_PORT_RELEASED'
+                return
+            }
+            if ($now.Count -ne 1 -or $now[0] -ne $ids[0]) { throw 'owner stop replacement listener; deploy deferred' }
+            Start-Sleep -Milliseconds 400
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw 'owner assisted stop timed out; preserve incumbent'
+    } finally {
+        try {
+            $item = Get-Item -LiteralPath $request -ErrorAction Stop
+            if (-not $item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+                [IO.File]::ReadAllText($request) -ceq $raw) {
+                Remove-Item -LiteralPath $request -ErrorAction Stop
+            }
+        } catch { Write-Warning 'owner stop request cleanup not verified; do not reuse' }
+    }
+}
+
 function Stop-LocalService {
     param([hashtable]$Config)
 
@@ -690,6 +749,10 @@ function Stop-LocalService {
 
     $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
     if ($Service -eq 'remotion-renderer') {
+        if ($RemotionOwnerAssistedStop -and -not $script:RemotionOwnerStopConsumed) {
+            Wait-RemotionOwnerAssistedStop -Config $Config
+            return
+        }
         $proc = Get-VerifiedRemotionListener -Config $Config
         if (-not $proc) { return }
         $listenerPid = [int]$proc.ProcessId

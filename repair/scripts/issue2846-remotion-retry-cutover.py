@@ -2,7 +2,7 @@
 Only exact render path is temporarily fenced; no unrelated ingress edits.
 The public gate is removed in finally, including unsuccessful cutover.
 """
-import copy,hashlib,json,os,re,time
+import argparse,copy,hashlib,json,os,re,time
 from pathlib import Path
 from urllib.request import Request,build_opener,HTTPRedirectHandler
 from urllib.error import HTTPError
@@ -40,7 +40,9 @@ def remove_rule(cfg):
  if not rows or rows[0]!=RULE or rows.count(RULE)!=1:raise RuntimeError("owned_gate_not_exact")
  out["ingress"]=rows[1:]
  return out
-def main():
+def main(owner_assisted_stop=False):
+ if owner_assisted_stop and (os.environ.get("GITHUB_EVENT_NAME")!="workflow_dispatch" or os.environ.get("GITHUB_REF")!="refs/heads/main" or os.environ.get("GITHUB_RUN_ATTEMPT")!="1"):
+  raise RuntimeError("owner_assisted_dispatch_required")
  sha=os.environ["GITHUB_SHA"]
  if not re.fullmatch("[a-f0-9]{40}",sha):raise RuntimeError("commit_unverified")
  mapping=json.loads(Path("deploy/cloud-vm/hostname-map.json").read_text())
@@ -110,7 +112,8 @@ def main():
    pieces.append(f"{var}=Join-Path $env:TEMP ('2846-cutover-{i}-'+[guid]::NewGuid()+'{suffix}');")
    pieces.append(f"Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jtl6713/SM-Pipeline-V2/{sha}/{path}' -UseBasicParsing -OutFile {var} -TimeoutSec 55;")
    pieces.append(f"if((Get-FileHash -LiteralPath {var} -Algorithm SHA256).Hash.ToLowerInvariant() -ne '{digest}'){{throw 'source_hash_mismatch'}};")
-  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2 -Force -ErrorAction SilentlyContinue}}")
+  owner_flag=" -OwnerAssistedStop" if owner_assisted_stop else ""
+  pieces.append(f"try{{& $p0 -Commit '{sha}' -DeployScript $p1 -HandoffScript $p2{owner_flag}}}finally{{Remove-Item -LiteralPath $p0,$p1,$p2 -Force -ErrorAction SilentlyContinue}}")
   # Retry only explicit lock refusals (no command accepted). Bound the
   # interval with the public fence installed. Ambiguous responses stop.
   for _ in range(12):
@@ -154,7 +157,10 @@ def main():
    else:raise RuntimeError("public_admission_restore_unverified")
  print("REMOTION2846_CUTOVER_PASS",flush=True)
 if __name__=="__main__":
- try:main()
+ parser=argparse.ArgumentParser()
+ parser.add_argument("--owner-assisted-stop",action="store_true")
+ args=parser.parse_args()
+ try:main(args.owner_assisted_stop)
  except Exception as e:
   print("REMOTION2846_CUTOVER_ERROR="+(str(e) if isinstance(e,RuntimeError) and re.fullmatch("[a-zA-Z0-9_]{1,100}",str(e)) else type(e).__name__),flush=True)
   raise SystemExit(1)
