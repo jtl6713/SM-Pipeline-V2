@@ -60,6 +60,24 @@ BEGIN
  UPDATE public.platform_outputs SET error_messages=marker,remotion_props=props WHERE id=d;
  RAISE EXCEPTION 'second selected-photo contender admitted';
  EXCEPTION WHEN check_violation THEN NULL; END;
+ -- Generic metadata and attaching the same group remain permitted;
+ -- erasing or changing a pending group's identity does not.
+ UPDATE public.platform_outputs SET error_messages=error_messages||'{"preserve":"metadata"}' WHERE id=b;
+ BEGIN
+ UPDATE public.platform_outputs SET remotion_props=remotion_props-'studio_selected_photo_admission_v1' WHERE id=b;
+ RAISE EXCEPTION 'selected-photo group removed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+ UPDATE public.platform_outputs SET remotion_props=jsonb_set(remotion_props,'{studio_selected_photo_admission_v1,shared_group_key}',to_jsonb(g)) WHERE id=b;
+ RAISE EXCEPTION 'selected-photo group changed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+ UPDATE public.platform_outputs SET error_messages=error_messages-'Studio_Selected_Photo_Render_Claim' WHERE id=b;
+ RAISE EXCEPTION 'selected-photo claim removed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ UPDATE public.platform_outputs SET error_messages=jsonb_set(error_messages,'{Studio_Selected_Photo_Render_Claim,state}','"attached"') WHERE id=b;
+ IF (SELECT error_messages->'Studio_Selected_Photo_Render_Claim'->>'state' FROM public.platform_outputs WHERE id=b) IS DISTINCT FROM 'attached'
+ THEN RAISE EXCEPTION 'exact selected-photo attach rejected'; END IF;
  -- Unshared jobs are not blocked by an unrelated group.
  r:=public.studio_4403_render_claim(d,'30000000-0000-4000-8000-000000000007',(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=d),NULL,'{"filename":"out-7.mp4"}','claim');
  IF r->>'accepted' IS DISTINCT FROM 'true' THEN RAISE EXCEPTION 'unshared claim blocked %',r; END IF;

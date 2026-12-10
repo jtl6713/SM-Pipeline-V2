@@ -100,11 +100,26 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path=''
 AS $group$
 DECLARE before_bag jsonb:=coalesce(OLD.error_messages,'{}'::jsonb);
  after_bag jsonb:=coalesce(NEW.error_messages,'{}'::jsonb);
- ordinary jsonb; selected jsonb; previous jsonb; g text; owner_id uuid;
+ ordinary jsonb; selected jsonb; previous jsonb; g text; old_group text; owner_id uuid;
 BEGIN
  ordinary:=after_bag->'Studio_R4_Render_Claim_4403';
  selected:=after_bag->'Studio_Selected_Photo_Render_Claim';
  previous:=before_bag->'Studio_Selected_Photo_Render_Claim';
+ old_group:=OLD.remotion_props->'studio_selected_photo_admission_v1'->>'shared_group_key';
+ -- Preserve the exact selected-photo group through claim/attach and harvest.
+ -- A completed prior artifact may be independently revised by its existing
+ -- versioned workflow. A mere status change is not a release receipt.
+ IF old_group IS NOT NULL AND previous->>'state' IN ('claimed','attached')
+ AND (OLD.render_status IS DISTINCT FROM 'Rendered' OR coalesce(OLD.final_file_url,'')=''
+      OR coalesce(OLD.studio_preview_url,'')='') THEN
+   IF selected->>'claim_id' IS DISTINCT FROM previous->>'claim_id'
+   OR selected->>'state' NOT IN ('claimed','attached')
+   OR selected->>'state' IS NULL
+   OR NEW.content_item_id IS DISTINCT FROM OLD.content_item_id
+   OR NEW.remotion_props->'studio_selected_photo_admission_v1' IS DISTINCT FROM OLD.remotion_props->'studio_selected_photo_admission_v1'
+   OR (previous->>'state'='attached' AND selected IS DISTINCT FROM previous)
+   THEN RAISE EXCEPTION '4403 unresolved selected-photo group identity cannot be replaced' USING ERRCODE='23514'; END IF;
+ END IF;
  IF ordinary->>'state'='claimed' AND ordinary IS DISTINCT FROM before_bag->'Studio_R4_Render_Claim_4403' THEN
    SELECT group_key INTO g FROM public.studio_render_claims_4403
    WHERE output_id=NEW.id AND claim_id=(ordinary->>'claim_id')::uuid AND state='claimed';
