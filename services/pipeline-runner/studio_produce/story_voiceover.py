@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 
 import requests
@@ -54,7 +55,10 @@ def fingerprint(parent_id,voice_id,text,seconds):
 def checked_voice(data,cap):
     duration=probe_audio_duration_bytes(data)
     peak=probe_max_volume_db(data)
-    if duration is None or not 2<=duration<=cap-0.1 or peak is None or peak<-18:
+    # Owner policy: short speech is a creative review decision, not a
+    # technical render blocker. Keep decode/audibility and timeline fit.
+    if (duration is None or not math.isfinite(duration) or not 0 < duration <= cap-0.1
+            or peak is None or not math.isfinite(peak) or peak < -18):
         raise StoryVoiceoverError("Story narration must be audible and finish within its own timeline")
     return round(duration,3)
 
@@ -907,10 +911,10 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                         raise StoryVoiceoverError("Unexpected existing Story audio without receipt checksum")
                     history_stage = "original_provider_get"
                     raw = download_audited_history(history,text,voice_id)
-                    history_stage = "audited_pitch_preserving_pace"
-                    paced = fit_short_audited_history(raw,history)
+                    history_stage = "audited_original_byte_verification"
+                    original = fit_short_audited_history(raw,history)
                     history_stage = "normalize"
-                    _,data=normalize_voiceover(paced,filename="story-history-"+digest[:16]+".mp3",
+                    _,data=normalize_voiceover(original,filename="story-history-"+digest[:16]+".mp3",
                         normalizer_base_url=settings.get(PIPELINE_SETTING_NORMALIZER_URL))
                     history_stage = "normalized_duration_and_peak"
                     measured=checked_voice(data,cap)
@@ -1046,6 +1050,11 @@ def ensure_story_voiceover(client,output,parent, *, allow_generate=True):
                         or parse_json_field(field(paid_output,RECEIPT))!=claim):
                     raise StoryVoiceoverError("Story voice or claim changed before paid synthesis")
                 durable.assert_current_source(client, paid_parent)
+                # LLM prompts require a 10–16-word opening. Existing source
+                # revisions may legitimately be shorter; never rearm a paid
+                # claim or stop production solely for this creative concern.
+                if len(text.split()) < 10:
+                    logger.info("Story narration below preferred 10-word opening; final review may assess it")
                 raw=synthesize_voiceover_by_id(text,voice_id=voice_id,on_provider_receipt=durable.record_provider)
                 settings=pipeline_settings(client)
                 _,data=normalize_voiceover(raw,filename="story-"+digest[:16]+".mp3",

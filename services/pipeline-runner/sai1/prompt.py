@@ -54,8 +54,8 @@ IMAGE PROMPT RULES
 VOICEOVER RULES
 - slide_voiceovers length must equal TOTAL SLIDE COUNT. One entry per finished slide, in order: first the ALREADY COVERED entries, then the slides you just chose.
 - Each line is read aloud over that still, so write only spoken words. Name the thing recognizably, but speak naturally rather than reading the on-photo caption verbatim.
-- Open the first spoken line with a short hook drawn from the VIDEO TITLE, then let later lines carry the rest of the slides.
-- Pace it as a short Reel or Short. Judge the length from the stills themselves. Do not aim for a second count, a word quota, or a fixed video length.
+- Open the first spoken line with a complete, natural sentence of at least 10 words (prefer 10–16, maximum 20), grounded in the VIDEO TITLE, first visible subject and TARGET MARKET. That opening is reused for a companion Story and sent to ElevenLabs. Never start with a standalone short question, slogan, fragment, filler, profanity, or nonsense. Use relevant descriptive words, not padding.
+- Pace the remaining narration as a short Reel or Short. Judge the length from the stills themselves; do not impose a word quota on later lines or a fixed total duration.
 - A slide with no speech is allowed only when that still is stronger with no words. Then leave line empty and set hold_seconds to how long the still should stay up, between 1 and 6. Do not add a global tail after the last spoken line.
 - voiceover_script is the spoken lines joined in order with spaces. Leave silent slides out of voiceover_script.
 - No emoji, no hashtags, no stage directions, no speaker labels, no numbered lists, no markdown.
@@ -96,7 +96,7 @@ FINAL SELF-CHECK BEFORE RETURNING
 - Every slides[].caption is 42 characters or fewer.
 - Every image_prompt asks for no text or logos of any kind.
 - slide_voiceovers.length equals TOTAL SLIDE COUNT, in slide order.
-- voiceover_script is the spoken lines joined in that same order.
+- voiceover_script is the spoken lines joined in that same order. Before returning, count the words in its first complete spoken sentence: it must contain 10–20 meaningful words and be usable on its own for a Story. Rewrite that opening if shorter.
 - post_caption is newly written audience-facing prose, does not copy any ALREADY COVERED label, contains no Featuring line/asset inventory/filename/asset name/internal media identifier, is 500 characters or fewer, and contains no hashtags.
 - hashtags contains exactly 5 space separated tags.
 - Output is valid JSON only."""

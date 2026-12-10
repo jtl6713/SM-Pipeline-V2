@@ -59,6 +59,13 @@ def test_story_accepts_only_audible_narration_with_room_to_finish(monkeypatch):
     monkeypatch.setattr(story,"probe_audio_duration_bytes",lambda _:9.7)
     monkeypatch.setattr(story,"probe_max_volume_db",lambda _:-8)
     assert story.checked_voice(b"audio",10)==9.7
+    for seconds in (0.25, 1.207438, 1.300317, 1.99, 2.0):
+        monkeypatch.setattr(story,"probe_audio_duration_bytes",lambda _, s=seconds:s)
+        assert story.checked_voice(b"audio",10)==round(seconds,3)
+    for invalid in (0, -1, float("nan"), float("inf")):
+        monkeypatch.setattr(story,"probe_audio_duration_bytes",lambda _, s=invalid:s)
+        with pytest.raises(story.StoryVoiceoverError):
+            story.checked_voice(b"audio",10)
     monkeypatch.setattr(story,"probe_audio_duration_bytes",lambda _:9.94)
     with pytest.raises(story.StoryVoiceoverError):
         story.checked_voice(b"audio",10)
@@ -600,33 +607,40 @@ def test_3159_exact_history_pair_preserves_approved_scope(monkeypatch, request_i
     assert steps._verified_story_recovery_scope(ctx)==frozenset(evidence["outputs"])
 
 
-def test_audited_short_history_pitch_correction_is_checksum_bound(monkeypatch):
+def test_audited_short_history_preserves_original_bytes(monkeypatch):
     import hashlib
-    from types import SimpleNamespace
-    from pathlib import Path
     from studio_produce import story_history_recovery as history
-    from audio import voiceover_duration, speech_activity
 
     original=b"original speech bytes "*100
-    paced=b"pitch preserved speech "*100
     digest=hashlib.sha256(original).hexdigest()
     monkeypatch.setattr(history,"_SHORT_AUDITED_ORIGINALS",{digest})
-    monkeypatch.setattr(voiceover_duration,"probe_audio_duration_bytes",lambda data:1.439637 if data==original else 2.24)
-    monkeypatch.setattr(speech_activity,"probe_max_volume_db",lambda data:-21.6)
-    def transcode(cmd,**kw):
-        assert "-xerror" in cmd and "apad" not in " ".join(cmd)
-        assert 0.60 <= float(cmd[cmd.index("-af")+1].split("=")[1]) < 1.0
-        assert Path(cmd[cmd.index("-i")+1]).read_bytes()==original
-        Path(cmd[-1]).write_bytes(paced)
-        return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(history.subprocess,"run",transcode)
-    assert history.fit_short_audited_history(original,{"sha256":digest})==paced
+    assert history.fit_short_audited_history(original,{"sha256":digest})==original
     with pytest.raises(RuntimeError,match="checksum mismatch"):
         history.fit_short_audited_history(original+b"changed",{"sha256":digest})
     assert history.fit_short_audited_history(original,{"sha256":"unrelated"})==original
-    monkeypatch.setattr(speech_activity,"probe_max_volume_db",lambda data:-45)
-    with pytest.raises(RuntimeError,match="not safely pace-correctable"):
-        history.fit_short_audited_history(original,{"sha256":digest})
+
+
+def test_sai1_story_opening_prompt_requires_ten_meaningful_words():
+    from sai1.prompt import build_themer_prompt
+    prompt=build_themer_prompt(title="Clark/Lake Station", covered_text="Station", needed=0, total=1, market="Chicago")
+    assert "at least 10 words" in prompt
+    assert "rewrite" in prompt.lower()
+    assert "ElevenLabs" in prompt
+    assert "standalone short question" in prompt
+
+
+def test_p1_story_opening_guidance_precedes_paid_generation(monkeypatch):
+    from p1 import openai_package
+    result=Mock(ok=True)
+    result.json.return_value={"output_text":'{"voiceover_script":"A complete natural opening that describes the real scene for visitors."}'}
+    call=Mock(return_value=result)
+    monkeypatch.setattr(openai_package,"post_responses",call)
+    monkeypatch.setattr(openai_package,"load_settings",lambda: {})
+    openai_package.generate_package({"fields":{}},"Chicago travel context")
+    prompt=call.call_args.args[1]["input"]
+    assert "at least 10 words" in prompt
+    assert "ElevenLabs" in prompt
+    assert "creator-supplied exact scripts" in prompt
 
 
 @pytest.mark.parametrize("mode, expected", [
