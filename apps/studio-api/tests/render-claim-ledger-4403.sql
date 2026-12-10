@@ -309,5 +309,23 @@ BEGIN
  r:=public.studio_4403_rearm_failed_render(a,old,'30000000-0000-4000-8000-000000000011',(SELECT to_jsonb(o) FROM public.platform_outputs o WHERE id=a));
  IF r->>'accepted' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'duplicate retry admitted'; END IF;
 END $retry_test$;
+DO $inventory_test$
+DECLARE r jsonb; before_row jsonb; after_row jsonb;
+BEGIN
+ SELECT to_jsonb(o) INTO before_row FROM public.platform_outputs o WHERE id='10000000-0000-4000-8000-000000000005';
+ r:=public.studio_4403_pretrial_inventory();
+ IF r->>'schema' IS DISTINCT FROM 'studio.render-pretrial-inventory.1'
+ OR r->'canonical_quiescent' IS DISTINCT FROM 'false'::jsonb
+ OR r->'activation_authorized' IS DISTINCT FROM 'false'::jsonb
+ OR (r->>'open_ledger')::int<1 OR (r->>'grouped_selected')::int<1
+ THEN RAISE EXCEPTION 'pretrial inventory missing active ownership %',r; END IF;
+ SELECT to_jsonb(o) INTO after_row FROM public.platform_outputs o WHERE id='10000000-0000-4000-8000-000000000005';
+ IF before_row IS DISTINCT FROM after_row THEN RAISE EXCEPTION 'inventory wrote output'; END IF;
+END $inventory_test$;
 RESET ROLE;
+DO $$ BEGIN
+ IF has_function_privilege('anon','public.studio_4403_pretrial_inventory()','EXECUTE')
+ OR has_function_privilege('authenticated','public.studio_4403_pretrial_inventory()','EXECUTE')
+ THEN RAISE EXCEPTION 'inventory exposed'; END IF;
+END $$;
 SELECT '4403_RENDER_CLAIM_CONTRACT_PASS' AS proof;

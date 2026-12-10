@@ -786,4 +786,57 @@ BEGIN
 END $retry$;
 REVOKE ALL ON FUNCTION public.studio_4403_rearm_failed_render(uuid,uuid,uuid,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.studio_4403_rearm_failed_render(uuid,uuid,uuid,jsonb) TO service_role;
+-- Protected rollout inventory, not a scheduler or authority to enable a cap.
+-- A canonical count can only certify this part of preflight, not renderer
+-- process liveness, Review outbox state, source media or host capacity.
+CREATE FUNCTION public.studio_4403_pretrial_inventory()
+RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' SET statement_timeout='8s'
+AS $inventory$
+ WITH active AS (
+ SELECT o.id,o.render_status,o.remotion_job_id,o.remotion_props,
+ coalesce(o.error_messages,'{}'::jsonb) AS b
+ FROM public.platform_outputs o
+ WHERE o.render_status='Rendering'
+ OR coalesce(o.error_messages->>'Render_Status','')='Rendering'
+ OR o.error_messages->'Studio_R4_Render_Claim_4403'->>'state' IN ('claimed','attached')
+ OR (o.error_messages->'Studio_Selected_Photo_Render_Claim'->>'state' IN ('claimed','attached')
+  AND (o.render_status IS DISTINCT FROM 'Rendered' OR coalesce(o.final_file_url,'')='' OR coalesce(o.studio_preview_url,'')=''))
+ OR (coalesce(o.remotion_job_id,'')<>'' AND coalesce(o.final_file_url,'')=''
+  AND coalesce(o.render_status,'') NOT IN ('Rendered','Failed'))
+ OR (coalesce(o.error_messages->>'Remotion_Status_URL','')<>'' AND coalesce(o.remotion_job_id,'')=''
+  AND coalesce(o.final_file_url,'')='')
+ ), groups AS (
+ SELECT a.*,
+ b->'Studio_R4_Render_Claim_4403' AS ordinary,
+ b->'Studio_Selected_Photo_Render_Claim' AS selected,
+ remotion_props->'studio_selected_photo_admission_v1'->>'shared_group_key' AS selected_group
+ FROM active a
+ ), tally AS (
+ SELECT count(*) AS active_outputs,
+ count(*) FILTER (WHERE ordinary->>'state' IN ('claimed','attached')) AS ordinary_open_markers,
+ count(*) FILTER (WHERE selected->>'state' IN ('claimed','attached') AND coalesce(selected_group,'')='') AS ungrouped_selected,
+ count(*) FILTER (WHERE selected->>'state' IN ('claimed','attached') AND coalesce(selected_group,'')<>'') AS grouped_selected,
+ count(*) FILTER (WHERE coalesce(ordinary->>'state','') NOT IN ('claimed','attached')
+ AND coalesce(selected->>'state','') NOT IN ('claimed','attached')) AS other_unresolved,
+ count(*) FILTER (WHERE ordinary->>'state' IN ('claimed','attached') AND NOT EXISTS (
+ SELECT 1 FROM public.studio_render_claims_4403 c WHERE c.output_id=groups.id AND c.claim_id::text=ordinary->>'claim_id'
+ AND c.state=ordinary->>'state' AND (c.state='claimed' OR c.job_id=groups.remotion_job_id))) AS orphan_markers
+ FROM groups
+ ), ledger AS (
+ SELECT count(*) AS open_ledger,
+ count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM groups g WHERE g.id=c.output_id
+ AND g.ordinary->>'claim_id'=c.claim_id::text AND g.ordinary->>'state'=c.state)) AS orphan_ledger
+ FROM public.studio_render_claims_4403 c WHERE c.state IN ('claimed','attached')
+ )
+ SELECT jsonb_build_object('schema','studio.render-pretrial-inventory.1','checked_at',statement_timestamp(),
+ 'read_only',true,'activation_authorized',false,
+ 'canonical_quiescent',t.active_outputs=0 AND l.open_ledger=0,
+ 'active_outputs',t.active_outputs,'ordinary_open_markers',t.ordinary_open_markers,
+ 'ungrouped_selected',t.ungrouped_selected,'grouped_selected',t.grouped_selected,
+ 'other_unresolved',t.other_unresolved,'orphan_markers',t.orphan_markers,
+ 'open_ledger',l.open_ledger,'orphan_ledger',l.orphan_ledger)
+ FROM tally t CROSS JOIN ledger l;
+$inventory$;
+REVOKE ALL ON FUNCTION public.studio_4403_pretrial_inventory() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.studio_4403_pretrial_inventory() TO service_role;
 COMMIT;
