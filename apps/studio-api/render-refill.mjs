@@ -2,6 +2,28 @@
 // Only a canonical saved R4 receipt may consume the next iteration.
 export const RENDER_REFILL_LEASE = "studio/state/render-refill-v1.json";
 const TTL = 10 * 60 * 1000;
+// Reviewed source release avoids allocating a Cloudflare plaintext binding.
+export function concurrentRenderReleaseEnv(env) {
+  if (!/^https:\/\/vkwvscgisqsbuwagdvtb\.supabase\.co\/?$/.test(String(env?.SUPABASE_URL || ""))) return env;
+  if (env.STUDIO_CONCURRENT_RENDER_TRIAL !== undefined) return env;
+  return {...env, STUDIO_CONCURRENT_RENDER_TRIAL:"true"};
+}
+export function concurrentRunnerReady(h) {
+  return h?.ok===true && h.studio_concurrent_render_trial===true &&
+    h.studio_concurrent_render_claim_protocol===1 && h.studio_write_source==="supabase" &&
+    h.studio_phase6_write_source==="supabase" && h.studio_runner_output_read_source==="supabase" &&
+    h.studio_runner_content_read_source==="supabase" && h.supabase_pipeline_writes===true &&
+    h.workload_governor_enabled===true && h.recovery_read_only===false &&
+    h.recovery_producer_only_enabled===false;
+}
+export async function readConcurrentRunnerReady(fetcher=fetch) {
+  try {
+    const r=await fetcher("https://pipeline.chicagoshining.com/health", {
+      headers:{Accept:"application/json","Cache-Control":"no-cache"},redirect:"error",signal:AbortSignal.timeout(4000)
+    });
+    return r.ok && concurrentRunnerReady(await r.json());
+  } catch { return false; }
+}
 export function concurrentRenderTrial(env) {
   return env?.STUDIO_CONCURRENT_RENDER_TRIAL === "true";
 }

@@ -100,3 +100,16 @@ class ClaimTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProductionReleaseFlagTests(unittest.TestCase):
+    def test_exact_target_and_explicit_override(self):
+        import os
+        from unittest.mock import patch
+        target = "https://vkwvscgisqsbuwagdvtb.supabase.co"
+        with patch.dict(os.environ, {"SUPABASE_URL": target}, clear=True):
+            self.assertTrue(c.trial_enabled())
+        with patch.dict(os.environ, {"SUPABASE_URL": target, "STUDIO_CONCURRENT_RENDER_TRIAL": "false"}, clear=True):
+            self.assertFalse(c.trial_enabled())
+        with patch.dict(os.environ, {"SUPABASE_URL": "https://example.supabase.co"}, clear=True):
+            self.assertFalse(c.trial_enabled())

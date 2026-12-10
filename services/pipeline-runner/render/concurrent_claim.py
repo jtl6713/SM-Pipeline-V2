@@ -16,8 +16,12 @@ MARKER = "Studio_R4_Render_Claim_4403"
 LEDGER = "studio_render_claims_4403"
 
 
+# Exact owner-approved production source release; explicit override wins.
 def trial_enabled():
-    return os.getenv("STUDIO_CONCURRENT_RENDER_TRIAL", "").lower() == "true"
+    override = os.getenv("STUDIO_CONCURRENT_RENDER_TRIAL")
+    if override is not None:
+        return override.lower() == "true"
+    return os.getenv("SUPABASE_URL", "").strip().rstrip("/") == "https://vkwvscgisqsbuwagdvtb.supabase.co"
 
 
 def claim_marker(output):
