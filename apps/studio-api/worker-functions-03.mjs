@@ -1119,10 +1119,16 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
     // branding is a Production warning, not an attachment-time dependency on
     // the watermark runner. Preserve the source master; branding must be
     // verified on the rendered deliverable before publication.
+    // A captured operator release applies only to this revision-bound
+    // selected-photo job, exact original media identity, and a still-eligible
+    // source. It waives a duplicate *input overlay* model call, not final
+    // ChicagoShining branding or any creative/publish gate.
+    const selectedPhotoOriginalReviewRelease = Boolean(selectedPhotoCheckpoint &&
+      await selectedPhotoCheckpoint.ownerReviewedSource(media,mediaId,appended.length+1));
     const storyboardBrandingPending = approvedStoryboard
       && !/\\[watermarked:chicagoshining[^\\]]*\\]/i.test(String(f(media, "Asset_Description") || ""));
     try {
-      if (!approvedStoryboard) {
+      if (!approvedStoryboard && !selectedPhotoOriginalReviewRelease) {
         media = await ensureChicagoWatermarkedLibraryAsset(env, media, requestRecord);
       }
     } catch (error) {
@@ -1179,6 +1185,11 @@ export async function applyLibraryAssetsToProductionRequest(env, requestRecord, 
       url: driveUrl || null,
       uploaded_at: new Date().toISOString(),
       source: "idea_photo_wait",
+      ...(selectedPhotoOriginalReviewRelease ? {
+        branding_status: "chicagoshining_watermark_unverified",
+        branding_warning: "Owner reviewed the original still after a false-positive source-overlay warning. Final ChicagoShining watermark must be verified on rendered output before approval or publishing.",
+        source_overlay_screen: "operator_release_original_not_rescanned",
+      } : {}),
       ...(approvedStoryboard ? {
         branding_status: storyboardBrandingPending ? "chicagoshining_watermark_unverified" : "chicagoshining_watermark_recorded",
         branding_warning: storyboardBrandingPending
