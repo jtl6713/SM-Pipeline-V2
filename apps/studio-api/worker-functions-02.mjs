@@ -7852,6 +7852,21 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
   const nativeReady = nativePhoto && clips.length > 0;
   const nativeMissing = nativePhoto && clips.length === 0;
   const remotionReady = !nativePhoto && sourcePackage?.status === "Ready" && Boolean(sourcePackage?.selected_assets_json);
+  // A normal autonomous library promotion can commit before its acknowledgement.
+  // The existing source authority and formal approval gate are sufficient; a
+  // successful readback is not itself a creative/publishing safety incident.
+  // Explicit zero-output repair, revisions, tests, unresolved media, and
+  // provider/publisher recovery retain their existing hold contract.
+  const ordinaryPromotionReadback = options.promotionReadbackRecovery === true
+    && options.recoveryHold === true && !productionRequestRevisionOpen(requestRecord)
+    && !String(f(requestRecord,"Test_Run_ID") || "").trim() && !producerPending
+    && /^origin=autonomous cited_trend=library$/m.test(String(f(requestRecord,"Production_Notes") || ""))
+    && ["Ready","Submitted"].includes(String(f(requestRecord,"Request_Status") || ""))
+    && ["Studio_Master_Asset_Status","Studio_Output_Plan_Status","Studio_Variant_Status"].every(k=>f(requestRecord,k)==="Ready")
+    && ![true,"true","Yes"].includes(f(parentContentItem,"Do_Not_Produce"))
+    && !studioIsFinishedPassthrough(requestRecord) && !studioIsAzFinishedVideo(requestRecord)
+    && !effective.recovery_media_issue && sourcePackage?.status === "Ready"
+    && clips.length>0 && (remotionReady || nativeReady);
   const snapshot = {
     production_request_record_id: requestRecord.id,
     production_request_output_record_id: outputRow.id,
@@ -8000,7 +8015,10 @@ export function platformOutputSeedFields(parentContentItem, requestRecord, outpu
       // Ordinary zero-output recovery is a production/readiness state, not
       // a discretionary publishing hold. Omit the field on newly created
       // review-only rows; legacy fenced recovery remains unchanged.
-      ...(options.recoveryReviewOnly === true ? {} : { Do_Not_Publish: true }),
+      ...(ordinaryPromotionReadback ? {} : (options.recoveryReviewOnly === true ? {} : { Do_Not_Publish: true })),
+      ...(!ordinaryPromotionReadback && options.recoveryReviewOnly !== true ? {
+        Publish_Hold_Reason: effective.recovery_media_issue || "Recovery fanout requires separate safety verification before publishing.",
+      } : {}),
       Auto_Publish_Enabled: false,
       Output_Status: "In Production",
       Review_Status: "Pending Review",
@@ -11575,6 +11593,7 @@ export async function fanoutProductionRequestOutputsToContentItems(env, requestR
     let seed=platformOutputSeedFields(parent,requestRecord,outputRow,effective,sourcePackage,{
       recoveryHold:options.recoveryHold===true,
       recoveryReviewOnly:options.recoveryReviewOnly===true,
+      promotionReadbackRecovery:options.promotionReadbackRecovery===true,
     });
     let atomicSeedSchedule = null;
     let atomicSeedVacate = false;
@@ -11766,7 +11785,8 @@ export async function completeProductionRequestPromotionSideEffects(env, request
         studioFinishedOriginKind(current) === "finished-video"
           ? { onlyMissing: true, limit: Math.min(2, azExpectedOutputCount(studioRequestNotesText(current))) }
           : { onlyMissing: !productionRequestRevisionOpen(current), recoveryHold: options.recoveryHold === true,
-              recoveryReviewOnly: options.recoveryReviewOnly === true }
+              recoveryReviewOnly: options.recoveryReviewOnly === true,
+              promotionReadbackRecovery: options.promotionReadbackRecovery === true }
       );
     } catch (error) {
       if (options.recoveryHold === true) {
@@ -12691,6 +12711,7 @@ export async function finalizeProductionRequestPromotion(env, requestRecordId, i
       contentItemId,
       { routingOnly: true, recoveryHold: options.recoveryHold === true,
         recoveryReviewOnly: options.recoveryReviewOnly === true,
+        promotionReadbackRecovery: options.promotionReadbackRecovery === true,
         skipDirectiveSync: options.recoveryHold === true && options.skipDirectiveSync === true }
     );
     requestRecord = routing.requestRecord || requestRecord;
@@ -13024,7 +13045,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
 
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
-      env, requestRecordId, ideaRecord, ctx, { recoveryHold: requestStatus !== "Promoted" }
+      env, requestRecordId, ideaRecord, ctx, { recoveryHold: requestStatus !== "Promoted", promotionReadbackRecovery: true }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -13066,7 +13087,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     ideaRecord = await waitForPromotionResult(env, ideaRecordId, autonomous ? 24 : 3, autonomous ? 1250 : 750);
     if (promotionCompleted(ideaRecord)) {
       const finalized = await finalizeProductionRequestPromotion(
-        env, requestRecordId, ideaRecord, ctx, { recoveryHold: true }
+        env, requestRecordId, ideaRecord, ctx, { recoveryHold: true, promotionReadbackRecovery: true }
       );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {
@@ -13158,7 +13179,7 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
     const persistedIdea = await airtableFetch(env, env.AIRTABLE_IDEA_TABLE_ID, ideaRecordId).catch(() => null);
     if (persistedIdea && promotionCompleted(persistedIdea)) {
       ideaRecord = persistedIdea;
-      promotionHandoff = { recoveryHold: true };
+      promotionHandoff = { recoveryHold: true, promotionReadbackRecovery: true };
     } else {
       const candidateStatus = String(f(persistedIdea || {}, "Candidate_Status") || "");
       // Exact explicit runner fence rejection cannot have started I3 writes.
@@ -13187,7 +13208,8 @@ export async function promoteProductionRequestViaI3I4(request, env, url, authori
   );
   if (promotionCompleted(ideaRecord)) {
     const finalized = await finalizeProductionRequestPromotion(
-      env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true }
+      env, requestRecordId, ideaRecord, ctx, { recoveryHold: promotionHandoff?.recoveryHold === true,
+        promotionReadbackRecovery: promotionHandoff?.promotionReadbackRecovery === true }
     );
     if (finalized.supersededByRequestId) {
       return respond(request, env, {

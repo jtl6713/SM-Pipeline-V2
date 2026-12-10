@@ -143,6 +143,33 @@ test("execute real seed: ordinary recovery cannot arm publication; legacy and te
  assert.equal(versionedSeed.Publish_Status,"Not Ready");
  assert.equal(versionedSeed.Auto_Publish_Enabled,false);
  for(const key of ["Scheduled_Post_Date","Studio_Scheduled_At","YouTube_Scheduled_Publish_At"]) assert.ok(versionedSeed[key]==null,key);
+ // Exact normal promotion readback is not a publishing safety incident.
+ const autoRequest={...request,fields:{Request_Status:"Submitted",Production_Notes:"origin=autonomous cited_trend=library\n\nIdea creative direction (human-authored; never an asset authorization):\nLibrary stills.",Studio_Master_Asset_Status:"Ready",Studio_Output_Plan_Status:"Ready",Studio_Variant_Status:"Ready"}};
+ const complete={status:"Ready",story_teaser:true,clips:[{url:"https://media.example.test/asset.jpg",media_asset_record_id:"rec00000000000003"}],clip_count:1,total_frames:300,selected_assets_json:"{}"};
+ const readyEffective={...effective,recovery_media_issue:null};
+ const opt={recoveryHold:true,promotionReadbackRecovery:true};
+ const receiptSeed=seed(parent,autoRequest,output,readyEffective,complete,opt);
+ assert.equal(Object.hasOwn(receiptSeed,"Do_Not_Publish"),false);
+ assert.equal(Object.hasOwn(receiptSeed,"Publish_Hold_Reason"),false);
+ assert.match(receiptSeed.Asset_Selection_Notes,/exact source authority locked/);
+ for(const [key,value] of Object.entries({Output_Status:"In Production",Review_Status:"Pending Review",Publish_Status:"Not Ready",Auto_Publish_Enabled:false,Scheduled_Post_Date:null,Studio_Scheduled_At:null,YouTube_Scheduled_Publish_At:null})) assert.equal(receiptSeed[key],value,key);
+ const receiptRow=mapAirtableOutputToSupabase({id:"rec00000000000001",fields:receiptSeed},context);
+ assert.equal(receiptRow.do_not_publish,false);
+ assert.equal(assessFreshSupabasePublish(airtableShapedOutputFromSupabase(receiptRow)).reason,"auto_publish_disabled");
+ for(const [req,eff,pack,opts,p] of [
+   [autoRequest,readyEffective,complete,{recoveryHold:true},parent],
+   [autoRequest,{...readyEffective,recovery_media_issue:"Music source unavailable"},complete,opt,parent],
+   [autoRequest,readyEffective,{...complete,status:"Pending"},opt,parent],
+   [{...autoRequest,fields:{...autoRequest.fields,Test_Run_ID:"test"}},readyEffective,complete,opt,parent],
+   [{...autoRequest,fields:{...autoRequest.fields,revision:true}},readyEffective,complete,opt,parent],
+   [autoRequest,readyEffective,complete,opt,{...parent,fields:{Do_Not_Produce:true}}],
+   [{...autoRequest,fields:{...autoRequest.fields,Production_Notes:"origin=manual"}},readyEffective,complete,opt,parent],
+ ]) {
+   const guarded=seed(p,req,output,eff,pack,opts);
+   assert.equal(guarded.Do_Not_Publish,true);
+   assert.ok(guarded.Publish_Hold_Reason);
+   assert.equal(guarded.Auto_Publish_Enabled,false);
+ }
  const legacy=seed(parent,request,output,effective,pkg,{recoveryHold:true});
  assert.equal(legacy.Do_Not_Publish,true);
  assert.equal(legacy.Auto_Publish_Enabled,false);
@@ -253,4 +280,14 @@ test("Geneva paid narration gates exact 2+2+2 fanout, receipt replay, and ordina
  assert.equal((await cron(env)).after,6);assert.equal(writes,2);assert.equal(finalize,0);
  assert.equal((await cron(env)).status,"verified_fanout_resume_accepted");assert.equal(finalize,1);assert.equal(resumes,1);
  await cron(env);assert.equal(finalize,1,"receipt prevents replay");assert.equal(writes,2);
+});
+
+
+test("ordinary acknowledgement recovery is wired separately from escalated zero-output recovery",()=>{
+ assert.match(code,/recoveryHold: requestStatus !== "Promoted", promotionReadbackRecovery: true/);
+ assert.match(code,/recoveryHold: true, promotionReadbackRecovery: true/);
+ assert.match(code,/promotionHandoff = \{ recoveryHold: true, promotionReadbackRecovery: true \}/);
+ assert.match(code,/promotionReadbackRecovery: promotionHandoff\?\.promotionReadbackRecovery === true/);
+ assert.match(code,/promotionReadbackRecovery:options\.promotionReadbackRecovery===true/);
+ assert.match(code,/promotionReadbackRecovery: options\.promotionReadbackRecovery === true/);
 });
