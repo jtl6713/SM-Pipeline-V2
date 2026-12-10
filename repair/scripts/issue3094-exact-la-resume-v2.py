@@ -1,6 +1,7 @@
 """One exact governed LA resume. Never delete or replace the original create-once marker."""
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 
@@ -95,5 +96,5 @@ if __name__=="__main__":
         main()
     except Exception as e:
         msg=str(e)
-        print("LA_RESUME_STOP="+(msg if isinstance(e,ValueError) and msg.replace("_","").isalnum() else type(e).__name__),flush=True)
+        print("LA_RESUME_STOP="+(msg if isinstance(e,ValueError) and re.fullmatch(r"[A-Za-z0-9_]+",msg) else type(e).__name__),flush=True)
         raise SystemExit(1)
