@@ -38,7 +38,9 @@ for($i=0;$i -lt 3;$i++){
   $c=Invoke-RestMethod -Uri 'http://127.0.0.1:3333/internal/render-capacity' -Headers @{Authorization=('Bearer '+$cred.admission)} -TimeoutSec 10
   if($c.ok -ne $true -or $h.ok -ne $true -or $h.version -cne '2026-12-09-4403-concurrent-memory-v1' -or $h.remotionMaxConcurrent -ne 1 -or $h.remotionExecutionCapacity.enabled -ne $false){throw 'inactive_renderer_unverified'}
   $m=$c.sample
-  $age=([DateTimeOffset]::UtcNow-[DateTimeOffset]::Parse($m.sampledAtUtc)).TotalSeconds
+  if($null -eq $m -or $null -eq $m.sampledAtUtc){throw 'sample_unavailable'}
+  $stamp=[DateTimeOffset]$m.sampledAtUtc
+  $age=([DateTimeOffset]::UtcNow-$stamp.ToUniversalTime()).TotalSeconds
   $media=@(Get-CimInstance Win32_Process -Filter "Name='ffmpeg.exe' OR Name='ffprobe.exe'")
   $idle=($h.admissionFence.admissionClosed -eq $false -and $h.admissionFence.activeAcceptedOperations -eq 0 -and $h.remotionActiveRenders -eq 0 -and $h.remotionInFlightJobs -eq 0 -and $h.remotionPreparingJobs -eq 0 -and $h.remotionQueuedRenders -eq 0 -and $media.Count -eq 0)
   $fresh=($age -ge 0 -and $age -le 15 -and $null -ne $m.cpuBusy -and $null -ne $m.freeMemory -and $null -ne $m.freeDisk -and $c.memory.cooldownActive -eq $false)
