@@ -34,7 +34,7 @@ try{
   if($listenerIds.Count -ne 1){throw 'remotion_listener_identity_unverified'}
   $listener=Get-CimInstance Win32_Process -Filter "ProcessId=$($listenerIds[0])" -ErrorAction Stop
   if($OwnerAssistedStop){
-    $principal=New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    $principal=[Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
     if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'owner_assisted_ops_must_remain_limited'}
     if(-not $listener -or $listener.Name -ne 'node.exe' -or $listener.SessionId -ne 0 -or -not $listener.CreationDate){throw 'owner_assisted_listener_unverified'}
     Write-Output 'REMOTION2846_OWNER_STOP_PREFLIGHT_PASS'
