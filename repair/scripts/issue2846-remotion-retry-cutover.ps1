@@ -28,6 +28,26 @@ try{
   $before=Invoke-RestMethod -Uri "$local/health" -TimeoutSec 15
   $manifest=Get-Content -LiteralPath (Join-Path $rendererRoot '.smv2-deployment.json') -Raw|ConvertFrom-Json
   if($before.ok -ne $true -or $before.version -ne '2026-12-06-4090-interrupted-recovery-v1' -or $manifest.deployed_commit -ne '747fbfdec8b68a195004b82d6e59f251a88213c2' -or $before.cleanup.privateRenderTempV1 -ne $true -or $before.cleanup.cleanupAuthorizationConfigured -ne $true -or $before.admissionFence.admissionClosed -ne $false){throw 'expected_prior_renderer_unverified'}
+  # Session 0 boot services may not be manageable by the interactive Ops account.
+  # Fail before starting the Runner drain or preparing another archive.
+  $listenerIds=@(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction Stop|Select-Object -ExpandProperty OwningProcess -Unique)
+  if($listenerIds.Count -ne 1){throw 'remotion_listener_identity_unverified'}
+  $listener=Get-CimInstance Win32_Process -Filter "ProcessId=$($listenerIds[0])" -ErrorAction Stop
+  if(-not $listener -or -not $listener.ExecutablePath -or -not $listener.CommandLine -or -not $listener.CreationDate){
+    Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_metadata_access_denied'
+    throw 'remotion_listener_metadata_inaccessible'
+  }
+  $listenerOwner=Invoke-CimMethod -InputObject $listener -MethodName GetOwner -ErrorAction Stop
+  if($null -eq $listenerOwner -or $listenerOwner.ReturnValue -ne 0){
+    Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_owner_unverified'
+    throw 'remotion_listener_owner_unverified'
+  }
+  if($listener.Name -ne 'node.exe' -or $listener.ExecutablePath -ne (Get-Command node.exe -ErrorAction Stop).Source -or
+     ([string]$listener.CommandLine -notmatch '(?i)(^|[\\/\s"])render-server\.js([\s"]|$)')){
+    Write-Output 'REMOTION2846_STOP_PREFLIGHT_BLOCKED=listener_runtime_unverified'
+    throw 'remotion_listener_runtime_unverified'
+  }
+  Write-Output 'REMOTION2846_STOP_PREFLIGHT_PASS'
   $g=Invoke-RestMethod -Method POST -Uri "$runner/admin/workload/smv1-maintenance" -Headers $headers -ContentType 'application/json' -Body (@{action='begin';token=$owner}|ConvertTo-Json -Compress) -TimeoutSec 15
   if($g.ok -ne $true){throw 'runner_gate_not_acknowledged'}
   $entered=$true
