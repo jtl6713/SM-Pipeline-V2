@@ -219,7 +219,7 @@ test("FB Reel Ready to Render + CDN arms Video Ready", () => {
   assert.equal(patch.body.error_messages.FB_Slideshow_Status, "Video Ready");
 });
 
-test("TikTok emailed handoff stamps Published for Home exclude", () => {
+test("TikTok emailed handoff parks Manual Needed — never premature Published", () => {
   const r = row({
     platform: "TikTok",
     platform_output_type: "TikTok Video",
@@ -228,8 +228,23 @@ test("TikTok emailed handoff stamps Published for Home exclude", () => {
   });
   assert.equal(pastDueTikTokEmailHandoffPublishedCandidate(r, NOW), true);
   const patch = pastDueProactiveArmPatch(r, NOW);
-  assert.equal(patch.key, "PAST_DUE_TIKTOK_EMAIL_HANDOFF_PUBLISHED");
-  assert.equal(patch.body.publish_status, "Published");
+  assert.equal(patch.key, "PAST_DUE_TIKTOK_EMAIL_HANDOFF_MANUAL");
+  assert.equal(patch.body.publish_status, "Manual Publish Required");
+  assert.match(patch.body.tiktok_draft_status, /Draft Delivered/);
+  assert.equal(patch.body.published_at, undefined);
+  assert.notEqual(patch.body.publish_status, "Published");
+});
+
+test("TikTok emailed handoff already Manual Needed is a no-op (URL entry stays open)", () => {
+  const r = row({
+    platform: "TikTok",
+    platform_output_type: "TikTok Video",
+    publish_status: "Manual Publish Required",
+    tiktok_draft_status: "Draft Delivered — Manual Action Required",
+    error_messages: { TikTok_Draft_Email_Sent_At: "2026-12-09T12:00:00Z" },
+  });
+  assert.equal(pastDueTikTokEmailHandoffPublishedCandidate(r, NOW), true);
+  assert.equal(pastDueProactiveArmPatch(r, NOW), null);
 });
 
 test("IG Story with container arms Publishing for AP1-IGS-POLL", () => {
