@@ -75,7 +75,72 @@ BEGIN
    OR jsonb_typeof(source_identity) IS DISTINCT FROM 'object'
    OR o.remotion_props->'selected_photo_render_identity' IS DISTINCT FROM source_identity
    OR source_identity->>'content_profile_id' IS DISTINCT FROM o.content_profile_id::text
-   OR coalesce(source_identity->>'production_request_id','') !~ '^rec[A-Za-z0-9]{14} Do not change
+   OR coalesce(source_identity->>'production_request_id','') !~ '^rec[A-Za-z0-9]{14}$'
+   OR coalesce(source_identity->>'selection_revision','') !~ '^[0-9a-f-]{36}$'
+   OR jsonb_typeof(source_identity->'selected_ids') IS DISTINCT FROM 'array'
+   OR o.final_file_storage_status IS DISTINCT FROM 'Uploaded'
+   OR coalesce(o.remotion_job_id,'') !~ '^job-[0-9]{14}-[a-f0-9]{8}-[a-f0-9]{32}$'
+   OR jsonb_typeof(o.remotion_props->'clips') IS DISTINCT FROM 'array'
+   OR o.remotion_props->>'filename' IS DISTINCT FROM o.output_filename
+   OR proof->>'job_id' IS DISTINCT FROM o.remotion_job_id
+   OR proof->>'preview_url' IS DISTINCT FROM o.studio_preview_url
+   OR coalesce(proof->>'drive_file_id','')=''
+   OR position('/'||(proof->>'drive_file_id')||'/' in o.final_file_url)=0
+   OR coalesce(proof->>'sha256','') !~ '^[a-f0-9]{64}$'
+   OR jsonb_typeof(proof->'size_bytes') IS DISTINCT FROM 'number'
+   OR proof->'renderer_terminal_proof'->>'ok' IS DISTINCT FROM 'true'
+   OR proof->'renderer_terminal_proof'->>'schema' IS DISTINCT FROM 'studio.selected-photo-terminal.1'
+   OR proof->'renderer_terminal_proof'->>'status' IS DISTINCT FROM 'completed'
+   OR proof->'renderer_terminal_proof'->>'job_id' IS DISTINCT FROM o.remotion_job_id
+   OR proof->'renderer_terminal_proof'->'artifact'->>'sha256' IS DISTINCT FROM proof->>'sha256'
+   OR proof->'renderer_terminal_proof'->'artifact'->>'size_bytes' IS DISTINCT FROM proof->>'size_bytes'
+   OR proof->'r2_preview_proof'->>'schema' IS DISTINCT FROM 'studio.r2-render-preview.1'
+   OR proof->'r2_preview_proof'->>'key' IS DISTINCT FROM bag->>'Studio_Preview_R2_Key'
+   OR coalesce(proof->'r2_preview_proof'->>'key','') NOT LIKE '%/jobs/'||o.remotion_job_id||'.mp4'
+   OR proof->'r2_preview_proof'->>'sha256' IS DISTINCT FROM proof->>'sha256'
+   OR proof->'r2_preview_proof'->>'size_bytes' IS DISTINCT FROM proof->>'size_bytes'
+   OR proof->'contract'->>'frames' IS DISTINCT FROM o.render_total_frames::text
+   THEN RETURN jsonb_build_object('accepted',false,'reason','Selected-photo Story needs exact completed source media and ownership proof before remix'); END IF;
+   IF jsonb_array_length(source_identity->'selected_ids')=0
+   OR jsonb_array_length(o.remotion_props->'clips')=0
+   OR jsonb_array_length(o.remotion_props->'clips')>100
+   OR (proof->>'size_bytes')::numeric<=1000
+   THEN RETURN jsonb_build_object('accepted',false,'reason','Invalid original Story render package'); END IF;
+   IF prior_claim IS NOT NULL THEN
+     IF prior_claim->>'schema' IS DISTINCT FROM 'studio.selected-photo.render-claim.1'
+     OR prior_claim->>'state' IS DISTINCT FROM 'attached'
+     OR prior_claim->>'job_id' IS DISTINCT FROM o.remotion_job_id
+     OR prior_claim->'identity' IS DISTINCT FROM source_identity
+     OR prior_claim->>'status_url' IS DISTINCT FROM bag->>'Remotion_Status_URL'
+     OR prior_claim->>'claim_id' IS DISTINCT FROM proof->'renderer_terminal_proof'->>'claim_id'
+     OR coalesce(prior_claim->>'claim_id','') !~ '^[0-9a-f-]{36}$'
+     THEN RETURN jsonb_build_object('accepted',false,'reason','Original selected-photo render claim is not settled'); END IF;
+     IF prior_reservation->>'schema' IS DISTINCT FROM 'studio.selected-photo-r5-artifact.1'
+     OR prior_reservation->>'job_id' IS DISTINCT FROM o.remotion_job_id
+     OR prior_reservation->>'output_id' IS DISTINCT FROM o.id::text
+     OR prior_reservation->'identity' IS DISTINCT FROM source_identity
+     OR prior_reservation->>'drive_id' IS DISTINCT FROM proof->>'drive_file_id'
+     OR prior_reservation->>'sha256' IS DISTINCT FROM proof->>'sha256'
+     OR prior_reservation->>'size_bytes' IS DISTINCT FROM proof->>'size_bytes'
+     THEN RETURN jsonb_build_object('accepted',false,'reason','Original Story artifact reservation is not settled'); END IF;
+     prior_id:=prior_claim->>'claim_id';
+   ELSE
+     prior_id:=prior_marker->>'revision_id';
+     IF prior_marker->>'state' IS DISTINCT FROM 'completed'
+     OR prior_marker->>'job_id' IS DISTINCT FROM o.remotion_job_id
+     OR prior_marker->'source_identity' IS DISTINCT FROM source_identity
+     OR prior_id IS DISTINCT FROM proof->'renderer_terminal_proof'->>'claim_id'
+     OR NOT EXISTS (SELECT 1 FROM public.factory_scoped_mix_4324 x
+       WHERE x.revision_id::text=prior_id AND x.output_id=o.id AND x.state='completed'
+         AND x.job_id=o.remotion_job_id AND x.payload=o.remotion_props)
+     THEN RETURN jsonb_build_object('accepted',false,'reason','Previous Story mix is not independently verified'); END IF;
+   END IF;
+   source_snapshot:=jsonb_build_object('identity',source_identity,'props',o.remotion_props,
+      'claim',prior_claim,'prior_claim_id',prior_id,'proof',proof,'reservation',prior_reservation,
+      'legacy_render_receipt',bag->'Studio_Selected_Photo_Render_Receipt',
+      'legacy_source_receipt',bag->'Studio_Selected_Photo_Source_Receipt');
+ END IF;
+ -- Only audio mixing of an existing generated video is allowed. Do not change
  -- audio intent, mute a required stem, or change the verified source package.
  IF (o.studio_effective_background_music_mode='Yes' AND (p_mix->>'music')::numeric<=0)
  OR (o.studio_effective_voiceover_mode='Yes' AND (p_mix->>'voice')::numeric<=0)
@@ -112,224 +177,9 @@ BEGIN
  THEN RAISE EXCEPTION 'scoped mix admission not verified'; END IF;
  RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'output_record_id',o.airtable_record_id,'state','accepted');
 END $$;
-   OR coalesce(source_identity->>'selection_revision','') !~ '^[0-9a-f-]{36} Do not change
- -- audio intent, mute a required stem, or enter selected-photo-specific ownership.
- IF (o.studio_effective_background_music_mode='Yes' AND (p_mix->>'music')::numeric<=0)
- OR (o.studio_effective_voiceover_mode='Yes' AND (p_mix->>'voice')::numeric<=0)
- OR coalesce(o.remotion_props->>'sceneVoiceoverAuthority','false')='true'
- OR o.studio_effective_background_music_mode NOT IN ('Yes','No') OR o.studio_effective_background_music_mode IS NULL
- OR o.studio_effective_voiceover_mode NOT IN ('Yes','No') OR o.studio_effective_voiceover_mode IS NULL
- OR (o.studio_effective_background_music_mode='No' AND o.studio_effective_voiceover_mode='No')
- THEN RETURN jsonb_build_object('accepted',false,'reason','mix would invalidate the required audio contract'); END IF;
- filename:=left(regexp_replace(o.output_filename,'(-mix-[a-f0-9-]{36})?[.]mp4$',''),140)||'-mix-'||p_revision::text||'.mp4';
- marker:=jsonb_build_object('revision_id',p_revision,'state','accepted','accepted_at',stamp,'mix',p_mix);
- INSERT INTO public.factory_scoped_mix_4324(revision_id,output_id,output_record_id,actor,mix,state,previous_final,previous_preview,previous_job,accepted_at)
- VALUES(p_revision,o.id,o.airtable_record_id,p_actor,p_mix,'accepted',o.final_file_url,o.studio_preview_url,o.remotion_job_id,stamp);
- UPDATE public.platform_outputs p SET output_status='In Production',review_status='Changes Requested',
-   render_status='Ready for Render',publish_status='Not Ready',do_not_publish=true,auto_publish_enabled=false,
-   publish_hold_source='factory-scoped-mix-4324',publish_hold_reason='Selected-output mix requires independent QA',
-   publish_hold_actor=p_actor,output_filename=filename,final_file_url=NULL,publish_asset_url=NULL,
-   studio_preview_url=NULL,remotion_job_id=NULL,remotion_props=NULL,remotion_props_text=NULL,final_file_storage_status=NULL,
-   error_messages=(bag-ARRAY['Final_File_ID','Final_File_Name','Output_URL','Remotion_Status_URL','Remotion_Props_JSON','Render_Server_URL',
-    'Studio_Preview_R2_Key','Studio_Preview_Updated_At','Studio_Media_Contract_Receipt_JSON','Remotion_Error_Message','Final_File_Error_Message'])
-   ||jsonb_build_object('Studio_Scoped_Mix_4324',marker,'Review_Decision_At',stamp,
-    'Voiceover_Volume',p_mix->'voice','Voiceover_Render_Volume',p_mix->'voice','Music_Volume',p_mix->'music',
-    'Music_Ducked_Volume',p_mix->'ducked','Music_Ducking_Enabled',p_mix->'ducking','Music_Duck_Fade_Frames',p_mix->'fade'),
-   updated_at=stamp WHERE p.id=o.id RETURNING p.* INTO o;
- IF o.render_status IS DISTINCT FROM 'Ready for Render' OR o.do_not_publish IS DISTINCT FROM true
- OR o.publish_hold_source IS DISTINCT FROM 'factory-scoped-mix-4324' OR o.remotion_job_id IS NOT NULL
- OR o.final_file_url IS NOT NULL OR o.studio_preview_url IS NOT NULL
- OR o.error_messages->'Studio_Scoped_Mix_4324' IS DISTINCT FROM marker
- THEN RAISE EXCEPTION 'scoped mix admission not verified'; END IF;
- RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'output_record_id',o.airtable_record_id,'state','accepted');
-END $$;
-   OR jsonb_typeof(source_identity->'selected_ids') IS DISTINCT FROM 'array'
-   OR o.final_file_storage_status IS DISTINCT FROM 'Uploaded'
-   OR coalesce(o.remotion_job_id,'') !~ '^job-[0-9]{14}-[a-f0-9]{8}-[a-f0-9]{32} Do not change
- -- audio intent, mute a required stem, or enter selected-photo-specific ownership.
- IF (o.studio_effective_background_music_mode='Yes' AND (p_mix->>'music')::numeric<=0)
- OR (o.studio_effective_voiceover_mode='Yes' AND (p_mix->>'voice')::numeric<=0)
- OR coalesce(o.remotion_props->>'sceneVoiceoverAuthority','false')='true'
- OR o.studio_effective_background_music_mode NOT IN ('Yes','No') OR o.studio_effective_background_music_mode IS NULL
- OR o.studio_effective_voiceover_mode NOT IN ('Yes','No') OR o.studio_effective_voiceover_mode IS NULL
- OR (o.studio_effective_background_music_mode='No' AND o.studio_effective_voiceover_mode='No')
- THEN RETURN jsonb_build_object('accepted',false,'reason','mix would invalidate the required audio contract'); END IF;
- filename:=left(regexp_replace(o.output_filename,'(-mix-[a-f0-9-]{36})?[.]mp4$',''),140)||'-mix-'||p_revision::text||'.mp4';
- marker:=jsonb_build_object('revision_id',p_revision,'state','accepted','accepted_at',stamp,'mix',p_mix);
- INSERT INTO public.factory_scoped_mix_4324(revision_id,output_id,output_record_id,actor,mix,state,previous_final,previous_preview,previous_job,accepted_at)
- VALUES(p_revision,o.id,o.airtable_record_id,p_actor,p_mix,'accepted',o.final_file_url,o.studio_preview_url,o.remotion_job_id,stamp);
- UPDATE public.platform_outputs p SET output_status='In Production',review_status='Changes Requested',
-   render_status='Ready for Render',publish_status='Not Ready',do_not_publish=true,auto_publish_enabled=false,
-   publish_hold_source='factory-scoped-mix-4324',publish_hold_reason='Selected-output mix requires independent QA',
-   publish_hold_actor=p_actor,output_filename=filename,final_file_url=NULL,publish_asset_url=NULL,
-   studio_preview_url=NULL,remotion_job_id=NULL,remotion_props=NULL,remotion_props_text=NULL,final_file_storage_status=NULL,
-   error_messages=(bag-ARRAY['Final_File_ID','Final_File_Name','Output_URL','Remotion_Status_URL','Remotion_Props_JSON','Render_Server_URL',
-    'Studio_Preview_R2_Key','Studio_Preview_Updated_At','Studio_Media_Contract_Receipt_JSON','Remotion_Error_Message','Final_File_Error_Message'])
-   ||jsonb_build_object('Studio_Scoped_Mix_4324',marker,'Review_Decision_At',stamp,
-    'Voiceover_Volume',p_mix->'voice','Voiceover_Render_Volume',p_mix->'voice','Music_Volume',p_mix->'music',
-    'Music_Ducked_Volume',p_mix->'ducked','Music_Ducking_Enabled',p_mix->'ducking','Music_Duck_Fade_Frames',p_mix->'fade'),
-   updated_at=stamp WHERE p.id=o.id RETURNING p.* INTO o;
- IF o.render_status IS DISTINCT FROM 'Ready for Render' OR o.do_not_publish IS DISTINCT FROM true
- OR o.publish_hold_source IS DISTINCT FROM 'factory-scoped-mix-4324' OR o.remotion_job_id IS NOT NULL
- OR o.final_file_url IS NOT NULL OR o.studio_preview_url IS NOT NULL
- OR o.error_messages->'Studio_Scoped_Mix_4324' IS DISTINCT FROM marker
- THEN RAISE EXCEPTION 'scoped mix admission not verified'; END IF;
- RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'output_record_id',o.airtable_record_id,'state','accepted');
-END $$;
-   OR jsonb_typeof(o.remotion_props->'clips') IS DISTINCT FROM 'array'
-   OR o.remotion_props->>'filename' IS DISTINCT FROM o.output_filename
-   OR proof->>'job_id' IS DISTINCT FROM o.remotion_job_id
-   OR proof->>'preview_url' IS DISTINCT FROM o.studio_preview_url
-   OR coalesce(proof->>'drive_file_id','')=''
-   OR position('/'||(proof->>'drive_file_id')||'/' in o.final_file_url)=0
-   OR coalesce(proof->>'sha256','') !~ '^[a-f0-9]{64} Do not change
- -- audio intent, mute a required stem, or enter selected-photo-specific ownership.
- IF (o.studio_effective_background_music_mode='Yes' AND (p_mix->>'music')::numeric<=0)
- OR (o.studio_effective_voiceover_mode='Yes' AND (p_mix->>'voice')::numeric<=0)
- OR coalesce(o.remotion_props->>'sceneVoiceoverAuthority','false')='true'
- OR o.studio_effective_background_music_mode NOT IN ('Yes','No') OR o.studio_effective_background_music_mode IS NULL
- OR o.studio_effective_voiceover_mode NOT IN ('Yes','No') OR o.studio_effective_voiceover_mode IS NULL
- OR (o.studio_effective_background_music_mode='No' AND o.studio_effective_voiceover_mode='No')
- THEN RETURN jsonb_build_object('accepted',false,'reason','mix would invalidate the required audio contract'); END IF;
- filename:=left(regexp_replace(o.output_filename,'(-mix-[a-f0-9-]{36})?[.]mp4$',''),140)||'-mix-'||p_revision::text||'.mp4';
- marker:=jsonb_build_object('revision_id',p_revision,'state','accepted','accepted_at',stamp,'mix',p_mix);
- INSERT INTO public.factory_scoped_mix_4324(revision_id,output_id,output_record_id,actor,mix,state,previous_final,previous_preview,previous_job,accepted_at)
- VALUES(p_revision,o.id,o.airtable_record_id,p_actor,p_mix,'accepted',o.final_file_url,o.studio_preview_url,o.remotion_job_id,stamp);
- UPDATE public.platform_outputs p SET output_status='In Production',review_status='Changes Requested',
-   render_status='Ready for Render',publish_status='Not Ready',do_not_publish=true,auto_publish_enabled=false,
-   publish_hold_source='factory-scoped-mix-4324',publish_hold_reason='Selected-output mix requires independent QA',
-   publish_hold_actor=p_actor,output_filename=filename,final_file_url=NULL,publish_asset_url=NULL,
-   studio_preview_url=NULL,remotion_job_id=NULL,remotion_props=NULL,remotion_props_text=NULL,final_file_storage_status=NULL,
-   error_messages=(bag-ARRAY['Final_File_ID','Final_File_Name','Output_URL','Remotion_Status_URL','Remotion_Props_JSON','Render_Server_URL',
-    'Studio_Preview_R2_Key','Studio_Preview_Updated_At','Studio_Media_Contract_Receipt_JSON','Remotion_Error_Message','Final_File_Error_Message'])
-   ||jsonb_build_object('Studio_Scoped_Mix_4324',marker,'Review_Decision_At',stamp,
-    'Voiceover_Volume',p_mix->'voice','Voiceover_Render_Volume',p_mix->'voice','Music_Volume',p_mix->'music',
-    'Music_Ducked_Volume',p_mix->'ducked','Music_Ducking_Enabled',p_mix->'ducking','Music_Duck_Fade_Frames',p_mix->'fade'),
-   updated_at=stamp WHERE p.id=o.id RETURNING p.* INTO o;
- IF o.render_status IS DISTINCT FROM 'Ready for Render' OR o.do_not_publish IS DISTINCT FROM true
- OR o.publish_hold_source IS DISTINCT FROM 'factory-scoped-mix-4324' OR o.remotion_job_id IS NOT NULL
- OR o.final_file_url IS NOT NULL OR o.studio_preview_url IS NOT NULL
- OR o.error_messages->'Studio_Scoped_Mix_4324' IS DISTINCT FROM marker
- THEN RAISE EXCEPTION 'scoped mix admission not verified'; END IF;
- RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'output_record_id',o.airtable_record_id,'state','accepted');
-END $$;
-   OR jsonb_typeof(proof->'size_bytes') IS DISTINCT FROM 'number'
-   OR proof->'renderer_terminal_proof'->>'ok' IS DISTINCT FROM 'true'
-   OR proof->'renderer_terminal_proof'->>'schema' IS DISTINCT FROM 'studio.selected-photo-terminal.1'
-   OR proof->'renderer_terminal_proof'->>'status' IS DISTINCT FROM 'completed'
-   OR proof->'renderer_terminal_proof'->>'job_id' IS DISTINCT FROM o.remotion_job_id
-   OR proof->'renderer_terminal_proof'->'artifact'->>'sha256' IS DISTINCT FROM proof->>'sha256'
-   OR proof->'renderer_terminal_proof'->'artifact'->>'size_bytes' IS DISTINCT FROM proof->>'size_bytes'
-   OR proof->'r2_preview_proof'->>'schema' IS DISTINCT FROM 'studio.r2-render-preview.1'
-   OR proof->'r2_preview_proof'->>'key' IS DISTINCT FROM bag->>'Studio_Preview_R2_Key'
-   OR coalesce(proof->'r2_preview_proof'->>'key','') NOT LIKE '%/jobs/'||o.remotion_job_id||'.mp4'
-   OR proof->'r2_preview_proof'->>'sha256' IS DISTINCT FROM proof->>'sha256'
-   OR proof->'r2_preview_proof'->>'size_bytes' IS DISTINCT FROM proof->>'size_bytes'
-   OR proof->'contract'->>'frames' IS DISTINCT FROM o.render_total_frames::text
-   THEN RETURN jsonb_build_object('accepted',false,'reason','Selected-photo Story needs exact completed source media and ownership proof before remix'); END IF;
-   IF jsonb_array_length(source_identity->'selected_ids')=0
-   OR jsonb_array_length(o.remotion_props->'clips')=0
-   OR jsonb_array_length(o.remotion_props->'clips')>100
-   OR (proof->>'size_bytes')::numeric<=1000
-   THEN RETURN jsonb_build_object('accepted',false,'reason','Invalid original Story render package'); END IF;
-   IF prior_claim IS NOT NULL THEN
-     IF prior_claim->>'schema' IS DISTINCT FROM 'studio.selected-photo.render-claim.1'
-     OR prior_claim->>'state' IS DISTINCT FROM 'attached'
-     OR prior_claim->>'job_id' IS DISTINCT FROM o.remotion_job_id
-     OR prior_claim->'identity' IS DISTINCT FROM source_identity
-     OR prior_claim->>'status_url' IS DISTINCT FROM bag->>'Remotion_Status_URL'
-     OR prior_claim->>'claim_id' IS DISTINCT FROM proof->'renderer_terminal_proof'->>'claim_id'
-     OR coalesce(prior_claim->>'claim_id','') !~ '^[0-9a-f-]{36} Do not change
- -- audio intent, mute a required stem, or enter selected-photo-specific ownership.
- IF (o.studio_effective_background_music_mode='Yes' AND (p_mix->>'music')::numeric<=0)
- OR (o.studio_effective_voiceover_mode='Yes' AND (p_mix->>'voice')::numeric<=0)
- OR coalesce(o.remotion_props->>'sceneVoiceoverAuthority','false')='true'
- OR o.studio_effective_background_music_mode NOT IN ('Yes','No') OR o.studio_effective_background_music_mode IS NULL
- OR o.studio_effective_voiceover_mode NOT IN ('Yes','No') OR o.studio_effective_voiceover_mode IS NULL
- OR (o.studio_effective_background_music_mode='No' AND o.studio_effective_voiceover_mode='No')
- THEN RETURN jsonb_build_object('accepted',false,'reason','mix would invalidate the required audio contract'); END IF;
- filename:=left(regexp_replace(o.output_filename,'(-mix-[a-f0-9-]{36})?[.]mp4$',''),140)||'-mix-'||p_revision::text||'.mp4';
- marker:=jsonb_build_object('revision_id',p_revision,'state','accepted','accepted_at',stamp,'mix',p_mix);
- INSERT INTO public.factory_scoped_mix_4324(revision_id,output_id,output_record_id,actor,mix,state,previous_final,previous_preview,previous_job,accepted_at)
- VALUES(p_revision,o.id,o.airtable_record_id,p_actor,p_mix,'accepted',o.final_file_url,o.studio_preview_url,o.remotion_job_id,stamp);
- UPDATE public.platform_outputs p SET output_status='In Production',review_status='Changes Requested',
-   render_status='Ready for Render',publish_status='Not Ready',do_not_publish=true,auto_publish_enabled=false,
-   publish_hold_source='factory-scoped-mix-4324',publish_hold_reason='Selected-output mix requires independent QA',
-   publish_hold_actor=p_actor,output_filename=filename,final_file_url=NULL,publish_asset_url=NULL,
-   studio_preview_url=NULL,remotion_job_id=NULL,remotion_props=NULL,remotion_props_text=NULL,final_file_storage_status=NULL,
-   error_messages=(bag-ARRAY['Final_File_ID','Final_File_Name','Output_URL','Remotion_Status_URL','Remotion_Props_JSON','Render_Server_URL',
-    'Studio_Preview_R2_Key','Studio_Preview_Updated_At','Studio_Media_Contract_Receipt_JSON','Remotion_Error_Message','Final_File_Error_Message'])
-   ||jsonb_build_object('Studio_Scoped_Mix_4324',marker,'Review_Decision_At',stamp,
-    'Voiceover_Volume',p_mix->'voice','Voiceover_Render_Volume',p_mix->'voice','Music_Volume',p_mix->'music',
-    'Music_Ducked_Volume',p_mix->'ducked','Music_Ducking_Enabled',p_mix->'ducking','Music_Duck_Fade_Frames',p_mix->'fade'),
-   updated_at=stamp WHERE p.id=o.id RETURNING p.* INTO o;
- IF o.render_status IS DISTINCT FROM 'Ready for Render' OR o.do_not_publish IS DISTINCT FROM true
- OR o.publish_hold_source IS DISTINCT FROM 'factory-scoped-mix-4324' OR o.remotion_job_id IS NOT NULL
- OR o.final_file_url IS NOT NULL OR o.studio_preview_url IS NOT NULL
- OR o.error_messages->'Studio_Scoped_Mix_4324' IS DISTINCT FROM marker
- THEN RAISE EXCEPTION 'scoped mix admission not verified'; END IF;
- RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'output_record_id',o.airtable_record_id,'state','accepted');
-END $$;
-     THEN RETURN jsonb_build_object('accepted',false,'reason','Original selected-photo render claim is not settled'); END IF;
-     IF prior_reservation->>'schema' IS DISTINCT FROM 'studio.selected-photo-r5-artifact.1'
-     OR prior_reservation->>'job_id' IS DISTINCT FROM o.remotion_job_id
-     OR prior_reservation->>'output_id' IS DISTINCT FROM o.id::text
-     OR prior_reservation->'identity' IS DISTINCT FROM source_identity
-     OR prior_reservation->>'drive_id' IS DISTINCT FROM proof->>'drive_file_id'
-     OR prior_reservation->>'sha256' IS DISTINCT FROM proof->>'sha256'
-     OR prior_reservation->>'size_bytes' IS DISTINCT FROM proof->>'size_bytes'
-     THEN RETURN jsonb_build_object('accepted',false,'reason','Original Story artifact reservation is not settled'); END IF;
-     prior_id:=prior_claim->>'claim_id';
-   ELSE
-     prior_id:=prior_marker->>'revision_id';
-     IF prior_marker->>'state' IS DISTINCT FROM 'completed'
-     OR prior_marker->>'job_id' IS DISTINCT FROM o.remotion_job_id
-     OR prior_marker->'source_identity' IS DISTINCT FROM source_identity
-     OR prior_id IS DISTINCT FROM proof->'renderer_terminal_proof'->>'claim_id'
-     OR NOT EXISTS (SELECT 1 FROM public.factory_scoped_mix_4324 x
-       WHERE x.revision_id::text=prior_id AND x.output_id=o.id AND x.state='completed'
-         AND x.job_id=o.remotion_job_id AND x.payload=o.remotion_props)
-     THEN RETURN jsonb_build_object('accepted',false,'reason','Previous Story mix is not independently verified'); END IF;
-   END IF;
-   source_snapshot:=jsonb_build_object('identity',source_identity,'props',o.remotion_props,
-      'claim',prior_claim,'prior_claim_id',prior_id,'proof',proof,'reservation',prior_reservation,
-      'legacy_render_receipt',bag->'Studio_Selected_Photo_Render_Receipt',
-      'legacy_source_receipt',bag->'Studio_Selected_Photo_Source_Receipt');
- END IF;
- -- Only audio mixing of an existing generated video is allowed. Do not change
- -- audio intent, mute a required stem, or enter selected-photo-specific ownership.
- IF (o.studio_effective_background_music_mode='Yes' AND (p_mix->>'music')::numeric<=0)
- OR (o.studio_effective_voiceover_mode='Yes' AND (p_mix->>'voice')::numeric<=0)
- OR coalesce(o.remotion_props->>'sceneVoiceoverAuthority','false')='true'
- OR o.studio_effective_background_music_mode NOT IN ('Yes','No') OR o.studio_effective_background_music_mode IS NULL
- OR o.studio_effective_voiceover_mode NOT IN ('Yes','No') OR o.studio_effective_voiceover_mode IS NULL
- OR (o.studio_effective_background_music_mode='No' AND o.studio_effective_voiceover_mode='No')
- THEN RETURN jsonb_build_object('accepted',false,'reason','mix would invalidate the required audio contract'); END IF;
- filename:=left(regexp_replace(o.output_filename,'(-mix-[a-f0-9-]{36})?[.]mp4$',''),140)||'-mix-'||p_revision::text||'.mp4';
- marker:=jsonb_build_object('revision_id',p_revision,'state','accepted','accepted_at',stamp,'mix',p_mix);
- INSERT INTO public.factory_scoped_mix_4324(revision_id,output_id,output_record_id,actor,mix,state,previous_final,previous_preview,previous_job,accepted_at)
- VALUES(p_revision,o.id,o.airtable_record_id,p_actor,p_mix,'accepted',o.final_file_url,o.studio_preview_url,o.remotion_job_id,stamp);
- UPDATE public.platform_outputs p SET output_status='In Production',review_status='Changes Requested',
-   render_status='Ready for Render',publish_status='Not Ready',do_not_publish=true,auto_publish_enabled=false,
-   publish_hold_source='factory-scoped-mix-4324',publish_hold_reason='Selected-output mix requires independent QA',
-   publish_hold_actor=p_actor,output_filename=filename,final_file_url=NULL,publish_asset_url=NULL,
-   studio_preview_url=NULL,remotion_job_id=NULL,remotion_props=NULL,remotion_props_text=NULL,final_file_storage_status=NULL,
-   error_messages=(bag-ARRAY['Final_File_ID','Final_File_Name','Output_URL','Remotion_Status_URL','Remotion_Props_JSON','Render_Server_URL',
-    'Studio_Preview_R2_Key','Studio_Preview_Updated_At','Studio_Media_Contract_Receipt_JSON','Remotion_Error_Message','Final_File_Error_Message'])
-   ||jsonb_build_object('Studio_Scoped_Mix_4324',marker,'Review_Decision_At',stamp,
-    'Voiceover_Volume',p_mix->'voice','Voiceover_Render_Volume',p_mix->'voice','Music_Volume',p_mix->'music',
-    'Music_Ducked_Volume',p_mix->'ducked','Music_Ducking_Enabled',p_mix->'ducking','Music_Duck_Fade_Frames',p_mix->'fade'),
-   updated_at=stamp WHERE p.id=o.id RETURNING p.* INTO o;
- IF o.render_status IS DISTINCT FROM 'Ready for Render' OR o.do_not_publish IS DISTINCT FROM true
- OR o.publish_hold_source IS DISTINCT FROM 'factory-scoped-mix-4324' OR o.remotion_job_id IS NOT NULL
- OR o.final_file_url IS NOT NULL OR o.studio_preview_url IS NOT NULL
- OR o.error_messages->'Studio_Scoped_Mix_4324' IS DISTINCT FROM marker
- THEN RAISE EXCEPTION 'scoped mix admission not verified'; END IF;
- RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'output_record_id',o.airtable_record_id,'state','accepted');
-END $$;
 
 CREATE OR REPLACE FUNCTION public.studio_4324_scoped_mix_launch(p_revision uuid,p_expected jsonb,p_phase text,p_payload jsonb,p_job text,p_status text,p_render text)
-RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $$
 DECLARE o public.platform_outputs%ROWTYPE; r public.factory_scoped_mix_4324%ROWTYPE; marker jsonb; stamp timestamptz:=clock_timestamp();
 BEGIN
  SELECT p.* INTO o FROM public.platform_outputs p WHERE p.id=(p_expected->>'id')::uuid FOR UPDATE;
@@ -363,9 +213,9 @@ BEGIN
   UPDATE public.factory_scoped_mix_4324 SET state='claimed',payload=p_payload,last_checked_at=stamp WHERE revision_id=p_revision;
   UPDATE public.platform_outputs p SET error_messages=p.error_messages||jsonb_build_object('Studio_Scoped_Mix_4324',marker||'{"state":"claimed"}'::jsonb),updated_at=stamp WHERE p.id=o.id;
  ELSIF p_phase='attach' AND r.state='claimed' AND r.payload=p_payload
- AND coalesce(p_job,'') ~ '^job-[0-9]{14}-[a-f0-9]{8}-[a-f0-9]{32}
+ AND coalesce(p_job,'') ~ '^job-[0-9]{14}-[a-f0-9]{8}-[a-f0-9]{32}$'
  AND p_status='http://127.0.0.1:3333/status/'||p_job
- AND p_render ~ ('^http://127[.]0[.]0[.]1:3333/out/managed-v1-'||p_job||'-[a-f0-9]{32}[.]mp4) THEN
+ AND p_render ~ ('^http://127[.]0[.]0[.]1:3333/out/managed-v1-'||p_job||'-[a-f0-9]{32}[.]mp4$') THEN
   UPDATE public.factory_scoped_mix_4324 SET state='attached',job_id=p_job,status_url=p_status,last_checked_at=stamp WHERE revision_id=p_revision;
   UPDATE public.platform_outputs p SET remotion_job_id=p_job,remotion_props=p_payload,remotion_props_text=p_payload::text,
     render_status='Rendering',error_messages=p.error_messages||jsonb_build_object(
@@ -374,10 +224,10 @@ BEGIN
  ELSE PERFORM set_config('studio.scoped_mix_write','',true); RETURN jsonb_build_object('accepted',false); END IF;
  PERFORM set_config('studio.scoped_mix_write','',true);
  RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'phase',p_phase);
-END $;
+END $$;
 
 CREATE OR REPLACE FUNCTION public.studio_4324_reconcile_scoped_mix(p_revision uuid,p_expected jsonb,p_action text)
-RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $
+RETURNS jsonb LANGUAGE plpgsql SECURITY INVOKER SET search_path='' SET lock_timeout='2s' AS $$
 DECLARE o public.platform_outputs%ROWTYPE; r public.factory_scoped_mix_4324%ROWTYPE;
  marker jsonb; proof jsonb; stamp timestamptz:=clock_timestamp();
 BEGIN
@@ -417,7 +267,7 @@ BEGIN
   OR coalesce(o.final_file_url,'')='' OR o.final_file_url=r.previous_final
   OR coalesce(o.studio_preview_url,'')='' OR o.studio_preview_url=r.previous_preview
   OR proof->>'job_id' IS DISTINCT FROM r.job_id OR proof->>'preview_url' IS DISTINCT FROM o.studio_preview_url
-  OR coalesce(proof->>'sha256','') !~ '^[a-f0-9]{64} OR jsonb_typeof(proof->'encoded') IS DISTINCT FROM 'object'
+  OR coalesce(proof->>'sha256','') !~ '^[a-f0-9]{64}$' OR jsonb_typeof(proof->'encoded') IS DISTINCT FROM 'object'
   OR coalesce(proof->>'drive_file_id','')='' OR position('/'||(proof->>'drive_file_id')||'/' in o.final_file_url)=0
   OR o.remotion_props IS DISTINCT FROM r.payload OR r.payload->>'filename' IS DISTINCT FROM o.output_filename
   OR (o.error_messages->>'Studio_Preview_Updated_At')::timestamptz IS NULL
@@ -470,7 +320,7 @@ BEGIN
   PERFORM set_config('studio.scoped_mix_write','',true);
  ELSE RETURN jsonb_build_object('accepted',false); END IF;
  RETURN jsonb_build_object('accepted',true,'revision_id',p_revision,'action',p_action);
-END $;
+END $$;
 
 CREATE OR REPLACE FUNCTION public.guard_scoped_mix_4324() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $fence$
@@ -535,8 +385,8 @@ BEGIN
  OR o.remotion_props IS DISTINCT FROM r.payload OR coalesce(o.final_file_url,'')<>'' OR coalesce(o.studio_preview_url,'')<>''
  OR jsonb_typeof(p_binding) IS DISTINCT FROM 'object'
  OR p_binding->>'job_id' IS DISTINCT FROM r.job_id OR p_binding->>'filename' IS DISTINCT FROM o.output_filename
- OR coalesce(p_binding->>'folder_id','') !~ '^[A-Za-z0-9_-]{10,200}
- OR coalesce(p_binding->>'sha256','') !~ '^[a-f0-9]{64}
+ OR coalesce(p_binding->>'folder_id','') !~ '^[A-Za-z0-9_-]{10,200}$'
+ OR coalesce(p_binding->>'sha256','') !~ '^[a-f0-9]{64}$'
  OR jsonb_typeof(p_binding->'size_bytes') IS DISTINCT FROM 'number'
  OR p_binding ? 'drive_id' THEN RETURN jsonb_build_object('accepted',false); END IF;
  IF (p_binding->>'size_bytes')::numeric<=1000 THEN RETURN jsonb_build_object('accepted',false); END IF;
@@ -544,7 +394,7 @@ BEGIN
   IF r.artifact_reservation-'drive_id' IS DISTINCT FROM p_binding THEN RETURN jsonb_build_object('accepted',false); END IF;
   RETURN jsonb_build_object('accepted',true,'reservation',r.artifact_reservation);
  END IF;
- IF coalesce(p_candidate,'') !~ '^[A-Za-z0-9_-]{10,200}
+ IF coalesce(p_candidate,'') !~ '^[A-Za-z0-9_-]{10,200}$'
  OR p_candidate IS NOT DISTINCT FROM r.source_snapshot->'proof'->>'drive_file_id'
  THEN RETURN jsonb_build_object('accepted',false); END IF;
  saved:=p_binding||jsonb_build_object('drive_id',p_candidate);
