@@ -103,6 +103,32 @@ export async function writeSelectedVoIntent(env, rest, row, next, {releasePhotoW
 // six attempts; unknown failures retain the existing bounded three attempts.
 const TRANSIENT_ADMISSION = new Set(["broker_timeout","broker_transport_unavailable","broker_http_unavailable","broker_unavailable"]);
 const TRANSIENT_STATUS = new Set([408,425,429,502,503,504]);
+
+/**
+ * Owner-reviewed original stills can bypass only the *repeat* AI overlay
+ * screening at watermark-preparation time. The source was already admitted
+ * into the catalog, and the exact same ordered selection, Drive masters,
+ * original job revision and authenticated actor must match a durable release.
+ * This does not mean a watermark was applied or authorize publication.
+ */
+export function selectedVoOwnerReviewedSource(intent, {assetId, order, driveId, catalogEligible, catalogOverlayHold} = {}) {
+  const release=intent?.operator_overlay_release;
+  const ids=intent?.selected_ids, drives=release?.source_drive_ids;
+  const index=Number(order)-1;
+  if (intent?.status!=="queued" || release?.schema!=="studio.selected-vo-operator-overlay-release.1"
+    || release?.actor_id!==intent.actor_id || release?.selection_revision!==intent.selection_revision
+    || release?.idea_id!==intent.idea_id || release?.profile_id!==intent.profile_id
+    || !Number.isFinite(Date.parse(String(release.approved_at||"")))
+    || !Array.isArray(ids) || !Array.isArray(release.selected_ids) || !Array.isArray(drives)
+    || ids.length<2 || ids.length>10 || drives.length!==ids.length
+    || release.selected_ids.length!==ids.length
+    || ids.some((id,i)=>id!==release.selected_ids[i])
+    || !Number.isInteger(index) || index<0 || index>=ids.length
+    || ids[index]!==assetId || !driveId || drives[index]!==driveId
+    || catalogEligible!==true || catalogOverlayHold===true) return false;
+  return true;
+}
+
 const PREPARATION_FAILURES = new Set(["visual_screen_unavailable","overlay_review","asset_policy_rejected","watermark_service_failed","prepared_asset_changed","checkpoint_unconfirmed","preparation_incomplete"]);
 // Runner currently sends inconclusive screening as 422, just like an actual
 // detected overlay. Retry only fixed known service/response failure evidence;
