@@ -650,6 +650,39 @@ function Assert-RemotionDeploymentDrain {
     if ($RemotionTerminalHandoffScript) { Write-Host 'REMOTION2846_PRESTOP_PASS=terminal_handoff_verified' } else { Write-Host 'REMOTION3498_PRESTOP_PASS=public_admission_fenced_runner_drained_empty_job_map' }
 }
 
+# Remotion can be launched by the unattended S4U boot task in Session 0.
+# Never guess its owner, terminate a parent shell, or swallow access errors.
+function Get-VerifiedRemotionListener {
+    param([hashtable]$Config)
+    if ([int]$Config.Port -ne 3333 -or $Config.StartFile -ne 'render-server.js') {
+        throw 'remotion stop scope invalid'
+    }
+    $owners = @(Get-NetTCPConnection -LocalPort 3333 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+    if ($owners.Count -eq 0) { return $null }
+    if ($owners.Count -ne 1) { throw 'multiple remotion listener owners; stop deferred' }
+    $listenerPid = [int]$owners[0]
+    $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$listenerPid" -ErrorAction Stop
+    if (-not $proc -or -not $proc.ExecutablePath -or -not $proc.CommandLine -or -not $proc.CreationDate) {
+        throw 'remotion listener metadata inaccessible; stop deferred'
+    }
+    $node = (Get-Command node.exe -ErrorAction Stop).Source
+    $runtime = Join-Path $PipelineRoot $Config.RuntimePath
+    $expectedScript = Join-Path $runtime 'render-server.js'
+    $scriptArg = '(?i)(^|[\\/\s"])render-server\.js([\s"]|$)'
+    $relativeArg = '(?i)(^|\s)"?render-server\.js"?($|\s)'
+    $cmd = [string]$proc.CommandLine
+    if ($proc.Name -ne 'node.exe' -or $proc.ExecutablePath -ne $node -or
+        $cmd -notmatch $scriptArg -or
+        ($cmd.IndexOf($expectedScript,[StringComparison]::OrdinalIgnoreCase) -lt 0 -and $cmd -notmatch $relativeArg)) {
+        throw 'remotion listener runtime identity unverified; stop deferred'
+    }
+    $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwner -ErrorAction Stop
+    if ($null -eq $owner -or $owner.ReturnValue -ne 0) {
+        throw 'remotion listener owner inaccessible; stop deferred'
+    }
+    return $proc
+}
+
 function Stop-LocalService {
     param([hashtable]$Config)
 
@@ -657,6 +690,21 @@ function Stop-LocalService {
     Write-Host "Stopping $($Config.DisplayName) on port $port..." -ForegroundColor Yellow
 
     $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+    if ($Service -eq 'remotion-renderer') {
+        $proc = Get-VerifiedRemotionListener -Config $Config
+        if (-not $proc) { return }
+        $listenerPid = [int]$proc.ProcessId
+        $now = Get-VerifiedRemotionListener -Config $Config
+        if (-not $now -or $now.ProcessId -ne $listenerPid -or $now.CreationDate -ne $proc.CreationDate -or
+            $now.ExecutablePath -ne $proc.ExecutablePath -or $now.CommandLine -ne $proc.CommandLine) {
+            throw 'remotion listener identity changed; stop deferred'
+        }
+        # Only the proven listener, not its parent shell or arbitrary Node tree.
+        $terminated = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID',"$listenerPid",'/F') -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+        Write-Host ("REMOTION2846_STOP_RESULT=pid:{0},session:{1},exit:{2}" -f $listenerPid,$proc.SessionId,$terminated.ExitCode)
+        if ($terminated.ExitCode -ne 0) { throw 'remotion exact listener termination failed; stop deferred' }
+        $listeners = @()
+    }
     if ($Service -eq 'pipeline-runner') {
         # Windows venv launchers can spawn a separate Python listener.
         # Resolve and recheck exact identity; do not kill by port alone.
